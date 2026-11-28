@@ -2881,6 +2881,19 @@ stopping the hub. `cas update`, including the update invoked by
 clears the intent. Foreground service launches and crash recovery do not clear it.
 A hub that crashes without an explicit stop remains eligible for update recovery.
 
+## Bounded MCP status reads
+
+`factory action=worker_status`, `epic_status id=<epic>` and `gc_report`, and
+`coordination action=remind_list`, default to summaries below 1,500 bytes.
+Each includes a command with `full=true` to retrieve all detail. Worker
+`summary_mode=true` keeps its fast diagnostic view; `detail=true` inspects
+all deferred relays. GC `json=true` and explicit inventory pages still work.
+Task show and notes lead with status, assignee, recorded source branch and
+next action, within the existing 2,000-byte default budget; full reads and
+UTF-8 byte pages preserve every byte. `cas factory gc report --full` and
+`--json` use the same GC renderer. Other terminal factory commands retain
+their existing interfaces.
+
 ## Build, assembly and CI policy
 
 `task action=update labels=...` replaces ordinary labels with trimmed, unique
