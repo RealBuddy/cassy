@@ -636,12 +636,18 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         commands = self.root / 'bin'
         commands.mkdir()
         producer = commands / 'python3'
-        producer.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"phase":"compile","seconds":7}\'\nprintf \'%s\\n\' \'{"phase":"tests","count":3}\' >&2\nexit "$FIXTURE_EXIT"\n')
+        producer.write_text('#!/bin/sh\necho own >> "$CALLS"\nprintf \'%s\\n\' \'{"phase":"compile","seconds":7}\'\nprintf \'%s\\n\' \'{"phase":"tests","count":3}\' >&2\nexit "$FIXTURE_EXIT"\n')
         producer.chmod(0o755)
+        cargo = commands / 'cargo'
+        cargo.write_text('#!/bin/sh\n[ "$*" = "tree --workspace --locked --target x86_64-unknown-linux-gnu" ]\n')
+        cargo.chmod(0o755)
+        calls = self.root / 'calls'
         for status in (0, 17):
+            calls.write_text('')
             result = self.run_body(body, dict(PATH=str(commands) + os.pathsep + os.environ['PATH'],
-                GITHUB_OUTPUT=str(self.root / 'outputs'), FIXTURE_EXIT=str(status)))
+                GITHUB_OUTPUT=str(self.root / 'outputs'), FIXTURE_EXIT=str(status), CALLS=str(calls)))
             self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+            self.assertEqual(calls.read_text().splitlines(), ['own'])
             log = self.root / 'target/ci-impact/own-build.log'
             self.assertEqual(log.read_text().splitlines(),
                 ['{"phase":"compile","seconds":7}', '{"phase":"tests","count":3}'])
