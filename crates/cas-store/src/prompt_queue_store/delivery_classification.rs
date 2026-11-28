@@ -37,7 +37,7 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "reminder_fired:event" | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
         | "notice:merge_outcome" | "notice:train_merge" | "notice:release_closeout"
         | "notice:repeat-review-train-detached" | "notice:send_outcome" | "notice:registration_outcome"
-        | "notice:reminder_cancelled" | "supervisor-wake-cap"
+        | "notice:reminder_cancelled" | "notice:batch_close_hold" | "notice:batch_receipt_offer" | "supervisor-wake-cap"
         | "state" | "notice_digest" | "supervisor_digest" | "worker_peer_copy" => State,
         _ if kind.starts_with("merge_ready:") || kind.starts_with("cut_ready:") => Wake,
         _ => return None,
@@ -147,7 +147,6 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
         match kind {
             "worker_stalled" => "worker_stalled:decision".into(),
             "worker_progress_stalled" | "progress_stalled" => "worker_attention:progress_stalled".into(),
-            "supervisor_unread" => kind.into(),
             "worker_approval_pending" | "workers_died_together" | "pr_lane_failed" | "merged_close_blocked"
             | "delivery_pr_merge_timeout" | "sweep_failed" | "supervisor_stalled" => "notice:blocker".into(),
             _ => kind.into(),
@@ -155,8 +154,7 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
     } else if daemon && cas_types::parse_ci_red_run_envelope(prompt).is_some() {
         "director_ci_failed".into()
     } else if prompt.contains("<cas-worker-action kind=\"status\"") {
-        if prompt.lines().any(|line| line.trim() == "status: blocked") { "worker_status:blocked".into() }
-        else { "agent_msg:status".into() }
+        "agent_msg:status".into()
     } else if daemon && prompt.contains("<cas-director-ready>") {
         "director_ready_to_merge".into()
     } else if !daemon {
@@ -220,6 +218,8 @@ mod tests {
             ("director", "restart".into(), Some(("factory_binary_skew", serde_json::json!({}))), DeliveryClass::Wake),
             ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({"decision_required":true}))), DeliveryClass::Wake),
             ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({}))), DeliveryClass::State),
+            ("director", "batch hold".into(), Some(("batch_close_hold", serde_json::json!({}))), DeliveryClass::State),
+            ("director", "batch receipt".into(), Some(("batch_receipt_offer", serde_json::json!({}))), DeliveryClass::State),
             ("director", "sync".into(), Some(("train_main_sync", serde_json::json!({"rebase_required":true}))), DeliveryClass::Wake),
         ];
         for (kind, class) in [

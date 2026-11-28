@@ -5731,6 +5731,11 @@ fn supervisor_delivery_kind(
         DeliveryClass::Delete => return Ok(Some("delete".into())),
         DeliveryClass::Wake => {}
     }
+    if !matches!(event.kind.as_str(), "premerge_candidate_ready" | "director_ready_to_merge" | "task_awaiting_merge")
+        && !(event.kind == "wake" && !daemon)
+    {
+        return Ok(wake_kind);
+    }
     let supervisor: Option<String> = if has_agents {
         conn.query_row(
             "SELECT id FROM agents WHERE role='supervisor' AND factory_session IS ?1
@@ -22593,6 +22598,24 @@ mod cas_bf890_notice_digest_tests {
             .poll_named_for_recipient("lead-sup", Some(SESSION), &[duplicate])
             .unwrap();
         assert_eq!(evidence[0].prompt, merge('a'));
+
+        for phase in ["duplicate", "automatic", "landed"] {
+            store.conn.lock().unwrap().execute("UPDATE verification_dispatches SET state=?1 WHERE id='auto-review'",
+                [if phase == "automatic" { "claimed" } else { "resolved" }]).unwrap();
+            task.deliverables.green_merge_commit = (phase == "landed").then(|| "d".repeat(40));
+            tasks.update(&task).unwrap();
+            for (index, (source, origin, body)) in [
+                ("w", worker.clone(), format!("Which base? <cas-message-kind kind=\"ask\"/>\n{}", merge('a'))),
+                ("w", worker.clone(), format!("<cas-blocker worker=\"w\" task_id=\"{}\">Need a decision.</cas-blocker>\n{}", task.id, merge('a'))),
+                ("supervisor", QueueOrigin::Daemon, format!("<cas-assignment task_id=\"{}\" intent=\"continue\">Continue work.</cas-assignment>\n{director_body}", task.id)),
+            ].into_iter().enumerate() {
+                let id = match store.enqueue_idempotent(source, "lead-sup", &body, Some(SESSION), None, None,
+                    &format!("action-footer-{phase}-{index}"), Some(&origin)).unwrap() {
+                    EnqueueIdempotentResult::Created(id) | EnqueueIdempotentResult::AlreadyExists(id) => id,
+                };
+                assert!(selected(&store).contains(&id), "{phase}:{index}");
+            }
+        }
     }
 
     /// Acceptance 2: an abandoned message to a recipient from an earlier
