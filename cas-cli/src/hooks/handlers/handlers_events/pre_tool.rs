@@ -533,6 +533,81 @@ fn shadowed_by_sandbox(input: &HookInput, tool_name: &str, cas_root: Option<&Pat
     true
 }
 
+/// Pre-tool guards that keep denying: the census KEEP rows. Every other guard
+/// records a fact and warns, whatever its code family.
+const BLOCKING_GUARDS: [&str; 35] = [
+    "H-02", "H-03", "H-04", "H-06", "H-09", "H-11", "H-12", "H-14", "H-16", "H-17", "H-22", "H-23",
+    "H-28", "H-29", "H-31", "H-33", "G-19", "G-36", "G-59", "G-73", "G-92", "G-104", "G-111", "G-135",
+    "G-136", "G-137", "G-138", "G-139", "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165",
+];
+
+/// `Some(deny)` for a blocking refusal; a demoted guard records its fact, queues a
+/// warning and returns `None` so the remaining guards still run.
+fn refuse(input: &HookInput, cas_root: Option<&Path>, reason: String, warnings: &mut Vec<String>) -> Option<HookOutput> {
+    let codes = crate::gates::codes_in(&reason);
+    if codes.is_empty() || codes.iter().any(|code| BLOCKING_GUARDS.contains(code)) {
+        return Some(HookOutput::with_pre_tool_permission("deny", &reason));
+    }
+    if let Some(root) = cas_root {
+        record_demoted(Some(input), root, &reason);
+    }
+    let heading = reason.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    warnings.push(format!("Warning only, the call proceeds: {heading} {}", codes.iter().map(|code| format!("[{code}]")).collect::<Vec<_>>().join(" ")));
+    None
+}
+
+pub(crate) fn record_demoted(input: Option<&HookInput>, cas_root: &Path, reason: &str) {
+    let codes = crate::gates::codes_in(reason);
+    let actor = std::env::var("CAS_AGENT_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| input.map(current_agent_id))
+        .unwrap_or_else(|| "unknown".into());
+    let harness = cas_core::env_overlay::var("CAS_HOOK_HARNESS")
+        .ok()
+        .filter(|harness| !harness.trim().is_empty())
+        .unwrap_or_else(|| format!("{:?}", crate::harness_policy::own_harness_from_env()))
+        .to_lowercase();
+    let task_id = input
+        .and_then(|input| agent_active_tasks(&mut ToolHookStores::new(cas_root), input).into_iter().next())
+        .map(|task| task.id);
+    let recorded = crate::store::open_event_store(cas_root).map_err(anyhow::Error::from).and_then(|store| {
+        crate::gates::facts::record_allowed(store.as_ref(), &codes, task_id.as_deref(), &actor, &harness, reason)
+    });
+    if let Err(error) = recorded {
+        tracing::warn!(%error, ?codes, "could not record demoted guard fact");
+    }
+}
+
+/// The native entry's fail-open answer when the hook cannot run with its stores: the guards
+/// that need none, then the default secret-file patterns (R5).
+pub(crate) fn pre_tool_without_stores(input: &HookInput) -> HookOutput {
+    let output = handle_pre_tool_use(input, None).unwrap_or_else(|_| HookOutput::empty());
+    if crate::gates::facts::hook_denial(&output).is_some() {
+        return output;
+    }
+    let protection = crate::config::PreToolUseProtectionConfig::default();
+    let shell_targets: Vec<String> = input
+        .tool_input
+        .as_ref()
+        .and_then(|tool_input| tool_input.get("command").and_then(|command| command.as_str()))
+        .filter(|_| input.tool_name.as_deref() == Some("Bash"))
+        .map(bash_write_targets)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|target| Path::new(&input.cwd).join(target).to_string_lossy().into_owned())
+        .collect();
+    let file_path = input.tool_input.as_ref().and_then(|tool_input| tool_input.get("file_path")).and_then(|path| path.as_str());
+    let secret = file_path.into_iter().chain(shell_targets.iter().map(String::as_str)).any(|path| {
+        protection.files.iter().any(|pattern| path.ends_with(pattern.as_str()) || path.contains(&format!("/{pattern}")))
+            || protection.patterns.iter().any(|pattern| path.ends_with(pattern.as_str()) || path.contains(pattern.as_str()))
+    });
+    if secret {
+        return HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-33", "Protected file: may contain secrets or credentials"));
+    }
+    output
+}
+
 /// Pure admission selection; safe before logging, DB discovery or telemetry.
 pub(crate) fn worker_cargo_request(input: &HookInput) -> bool {
     crate::harness_policy::is_worker(input)
@@ -553,7 +628,11 @@ fn handle_pre_tool_use_inner(
     turn_cwd: &Path,
 ) -> Result<HookOutput, MemError> {
     let mut accepted_override_codes = Vec::new();
-    let mut output = handle_pre_tool_use_checked(input, cas_root, prepared_cargo_input, turn_cwd, &mut accepted_override_codes)?;
+    let mut warnings = Vec::new();
+    let mut output = handle_pre_tool_use_checked(input, cas_root, prepared_cargo_input, turn_cwd, &mut accepted_override_codes, &mut warnings)?;
+    for warning in &warnings {
+        output.append_pre_tool_context(warning);
+    }
     if crate::gates::facts::hook_denial(&output).is_none() {
         for code in accepted_override_codes {
             output.system_message = Some(crate::gates::override_tag(code, output.system_message.take().unwrap_or_default()));
@@ -570,6 +649,7 @@ fn handle_pre_tool_use_checked(
     prepared_cargo_input: Option<serde_json::Value>,
     turn_cwd: &Path,
     accepted_override_codes: &mut Vec<&'static str>,
+    warnings: &mut Vec<String>,
 ) -> Result<HookOutput, MemError> {
     let tool_name = match &input.tool_name {
         Some(name) => name.as_str(),
@@ -592,12 +672,16 @@ fn handle_pre_tool_use_checked(
     {
         // A post-release hold already carries its own gate code (G-120).
         let reason = if crate::gates::codes_in(&reason).is_empty() { crate::gates::tag("H-07", reason) } else { reason };
-        return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
+        if let Some(denial) = refuse(input, cas_root, reason, warnings) {
+            return Ok(denial);
+        }
     }
 
     // gate[H-08 pre-tool]: Browser test tier
-    if let Some(reason) = super::browser_tier_guard::denial(input) {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-08", reason)));
+    if let Some(reason) = super::browser_tier_guard::denial(input)
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-08", reason), warnings)
+    {
+        return Ok(denial);
     }
 
     // gate[H-09 pre-tool]: Worker operator-credential store read
@@ -621,8 +705,15 @@ fn handle_pre_tool_use_checked(
     // MCP tools are the supervisor's. Workers only; before auto-approval and
     // the missing-root early return.
     // gate[H-10 pre-tool]: Worker-denied CLIs and MCP tools
-    if let Some(reason) = super::worker_denied_tools::denial(input, tool_name, cas_root) {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-10", reason)));
+    if let Some((production_rail, reason)) = super::worker_denied_tools::denial(input, tool_name, cas_root)
+        && let Some(denial) = refuse(
+            input,
+            cas_root,
+            if production_rail { crate::gates::tag("H-17", reason) } else { crate::gates::tag("H-10", reason) },
+            warnings,
+        )
+    {
+        return Ok(denial);
     }
 
     // cas-3147 (GH #1169): write roots and grants are operator-only. Every
@@ -656,8 +747,10 @@ fn handle_pre_tool_use_checked(
     // cas-803f: a supervisor in a long foreground Bash call cannot hear the
     // operator; such calls run in the background or go to a worker.
     // gate[H-49 pre-tool]: Supervisor long foreground Bash
-    if let Some(reason) = super::supervisor_foreground::denial(input) {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-49", reason)));
+    if let Some(reason) = super::supervisor_foreground::denial(input)
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-49", reason), warnings)
+    {
+        return Ok(denial);
     }
 
     let is_factory_agent = crate::harness_policy::is_factory_agent(input);
@@ -675,11 +768,9 @@ fn handle_pre_tool_use_checked(
             .and_then(|tool_input| tool_input.get("command"))
             .and_then(|command| command.as_str())
             .is_some_and(git_push_bypasses_required_hooks)
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-15", "🚫 WORKER PUSH POLICY: `--no-verify`, Git config environment overrides, and `core.hooksPath` overrides can skip required factory push checks. `-n` is a dry-run and still runs the pre-push hook; worker pushes must use a plain `git push`. If an exception is needed, ask the supervisor to run the supervisor-approved push."), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission(
-            "deny",
-            &crate::gates::tag("H-15", "🚫 WORKER PUSH POLICY: `--no-verify`, Git config environment overrides, and `core.hooksPath` overrides can skip required factory push checks. `-n` is a dry-run and still runs the pre-push hook; worker pushes must use a plain `git push`. If an exception is needed, ask the supervisor to run the supervisor-approved push."),
-        ));
+        return Ok(denial);
     }
 
     // ========================================================================
@@ -720,17 +811,16 @@ fn handle_pre_tool_use_checked(
             .and_then(|tool_input| tool_input.get("command"))
             .and_then(|command| command.as_str());
         // gate[H-05 pre-tool]: Unscoped worker format run
-        if command.is_some_and(worker_command_runs_dangerous_formatter) {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &crate::gates::tag("H-05", "🚫 UNSCOPED WORKER FORMAT RUN: this repository is not workspace-rustfmt-clean, and rustfmt follows child modules by default. Either command can rewrite hundreds of unrelated files.\n\n\
+        if command.is_some_and(worker_command_runs_dangerous_formatter)
+            && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-05", "🚫 UNSCOPED WORKER FORMAT RUN: this repository is not workspace-rustfmt-clean, and rustfmt follows child modules by default. Either command can rewrite hundreds of unrelated files.\n\n\
                  Use a non-mutating check:\n  \
                  `cargo fmt --all -- --check`\n  \
                  `rustfmt --edition 2024 --check --config skip_children=true <task-files>`\n\n\
                  To format task files, make recursion explicit:\n  \
                  `rustfmt --edition 2024 --config skip_children=true <task-files>`\n\n\
-                 A workspace normalization requires separate operator approval and must not be run from a worker."),
-            ));
+                 A workspace normalization requires separate operator approval and must not be run from a worker."), warnings)
+        {
+            return Ok(denial);
         }
         if let Some(updated) = prepared_cargo_input {
             let mut rewritten_input = input.clone();
@@ -825,14 +915,13 @@ fn handle_pre_tool_use_checked(
             // tells the supervisor what IT can call, so it needs the
             // supervisor's own tool prefix, not a hardcoded mcp__cas__.
             let prefix = crate::harness_policy::own_tool_prefix();
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &crate::gates::tag("H-18", format!(
-                    "🚫 Supervisors must not spawn isolated-worktree subagents.\n\
-                    Use {prefix}factory action=spawn_workers — factory-managed worktrees get cleaned up; Agent(isolation=\"worktree\") ones leak.\n\
-                    If you genuinely need a throwaway subagent, drop `isolation` or run as a worker via `cas factory`."
-                )),
-            ));
+            if let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-18", format!(
+                "🚫 Supervisors must not spawn isolated-worktree subagents.\n\
+                Use {prefix}factory action=spawn_workers — factory-managed worktrees get cleaned up; Agent(isolation=\"worktree\") ones leak.\n\
+                If you genuinely need a throwaway subagent, drop `isolation` or run as a worker via `cas factory`."
+            )), warnings) {
+                return Ok(denial);
+            }
         }
     }
 
@@ -843,8 +932,9 @@ fn handle_pre_tool_use_checked(
         && tool_name == "SendMessage"
         && crate::harness_policy::is_worker(input)
         && !owns_native_message_target(input, cas_root)
+        && let Some(denial) = refuse(input, cas_root, factory_worker_send_message_denial(), warnings)
     {
-        return Ok(deny_factory_worker_send_message());
+        return Ok(denial);
     }
 
     // ========================================================================
@@ -952,8 +1042,9 @@ fn handle_pre_tool_use_checked(
             .and_then(|ti| ti.get("command").and_then(|v| v.as_str()))
         && let Some(refusal) =
             crate::qa_pass::supervisor_merge_refusal(root, std::path::Path::new(&input.cwd), cmd)
+        && let Some(denial) = refuse(input, Some(root), crate::gates::tag("H-24", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-24", refusal)));
+        return Ok(denial);
     }
 
     // cas-2ee2 (GH #1023): a pull request merged on GitHub skips both Cassy
@@ -970,8 +1061,9 @@ fn handle_pre_tool_use_checked(
             .and_then(|ti| ti.get("command").and_then(|v| v.as_str()))
         && let Some(refusal) =
             crate::qa_pass::github_merge_refusal(root, std::path::Path::new(&input.cwd), cmd)
+        && let Some(denial) = refuse(input, Some(root), crate::gates::tag("H-25", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-25", refusal)));
+        return Ok(denial);
     }
 
     // cas-bddf9: a supervisor's raw PR merge waits on its own unanswered ask
@@ -993,8 +1085,9 @@ fn handle_pre_tool_use_checked(
             std::env::var("CAS_FACTORY_SESSION").ok().as_deref(),
             accepted_override_codes,
         )
+        && let Some(denial) = refuse(input, Some(root), crate::gates::tag("H-26", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-26", refusal)));
+        return Ok(denial);
     }
 
     // cas-fee3: an epic PR opens as a draft so every merge into the epic does
@@ -1014,8 +1107,9 @@ fn handle_pre_tool_use_checked(
                 .filter(|out| out.status.success())
                 .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         })
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-27", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-27", refusal)));
+        return Ok(denial);
     }
 
     // ========================================================================
@@ -1282,17 +1376,16 @@ fn handle_pre_tool_use_checked(
                             pending_merge_tasks.iter().map(|t| t.id.as_str()).collect();
                         let task_list = task_ids.join(", ");
 
-                        return Ok(HookOutput::with_pre_tool_permission(
-                            "deny",
-                            &crate::gates::tag("H-30", format!(
+                        if let Some(denial) = refuse(input, Some(cas_root), crate::gates::tag("H-30", format!(
                                 "🔒 WORKTREE MERGE JAIL: Task(s) {task_list} require worktree merge before you can continue.\n\n\
                             Merge and clean up each task's worktree with \
                             `{prefix}factory action=worktree_merge id=<worktree branch> task_id=<task-id> cleanup=true` \
                             (the close rejection names the branch). That call is allowed through the jail and releases it; \
                             then retry `{prefix}task action=close id=<task-id>`.",
                                 prefix = crate::harness_policy::own_tool_prefix()
-                            )),
-                        ));
+                            )), warnings) {
+                            return Ok(denial);
+                        }
                     }
                 }
             }
@@ -1574,15 +1667,13 @@ fn handle_pre_tool_use_checked(
         && dispatch.state == cas_types::VerificationDispatchState::Claimed
         && let Some(verifier) = dispatch.verifier_agent_id.as_deref()
         && stores.agents().is_some_and(|agents| agents.get(verifier).is_ok_and(|agent| crate::mcp::tools::service::agent_liveness::verifier_is_running(&agent)))
+        && let Some(denial) = refuse(input, Some(cas_root), crate::gates::tag("H-34", format!(
+            "Verifier {verifier} is already running on dispatch {} for task {task_id}; a second verifier's verdict could not be recorded once that dispatch resolves. Next: wait for its verdict or supervisor_call (`{}verification action=latest task_id={task_id}`).",
+            dispatch.id,
+            crate::harness_policy::own_tool_prefix(),
+        )), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission(
-            "deny",
-            &crate::gates::tag("H-34", format!(
-                "Verifier {verifier} is already running on dispatch {} for task {task_id}; a second verifier's verdict could not be recorded once that dispatch resolves. Next: wait for its verdict or supervisor_call (`{}verification action=latest task_id={task_id}`).",
-                dispatch.id,
-                crate::harness_policy::own_tool_prefix(),
-            )),
-        ));
+        return Ok(denial);
     }
 
     // Mint verifier authority only on the authenticated parent's Task/Agent
@@ -1610,46 +1701,32 @@ fn handle_pre_tool_use_checked(
         use crate::mcp::tools::core::task::lifecycle::close_ops::gate_text::{
             VerifierSpawnDenial, verifier_spawn_denial,
         };
-        let verifier_denial = |denial: VerifierSpawnDenial, task_id: Option<&str>| {
-            crate::gates::tag("H-35", verifier_spawn_denial(denial, task_id, crate::harness_policy::own_tool_prefix()))
+        let mut verifier_denial = |denial: VerifierSpawnDenial, task_id: Option<&str>| {
+            let reason = crate::gates::tag("H-35", verifier_spawn_denial(denial, task_id, crate::harness_policy::own_tool_prefix()));
+            refuse(input, Some(cas_root), reason, warnings).unwrap_or_else(HookOutput::empty)
         };
         let Some(agent_store) = stores.agents() else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::RegistryUnavailable, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::RegistryUnavailable, None));
         };
         let Ok(parent) = agent_store.get(&current_agent_id) else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::UnregisteredParent, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::UnregisteredParent, None));
         };
         if !matches!(
             parent.status,
             crate::types::AgentStatus::Active | crate::types::AgentStatus::Idle
         ) {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::InactiveParent, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::InactiveParent, None));
         }
 
         let Some(tool_input) = input.tool_input.as_ref() else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::MissingPrompt, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::MissingPrompt, None));
         };
         let prompt = tool_input
             .get("prompt")
             .and_then(|value| value.as_str())
             .unwrap_or_default();
         let Some(task_id) = unique_existing_task_id(prompt, stores.tasks()) else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::NoUniqueTask, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::NoUniqueTask, None));
         };
         let dispatch_id = match cas_store::get_latest_verification_dispatch(cas_root, &task_id) {
             Ok(Some(dispatch))
@@ -1660,36 +1737,18 @@ fn handle_pre_tool_use_checked(
                 ) =>
             {
                 if dispatch.owner_agent_id != current_agent_id {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &verifier_denial(
-                            VerifierSpawnDenial::DispatchOwnedElsewhere,
-                            Some(task_id.as_str()),
-                        ),
-                    ));
+                    return Ok(verifier_denial(VerifierSpawnDenial::DispatchOwnedElsewhere, Some(task_id.as_str())));
                 }
                 if dispatch.deadline_at <= chrono::Utc::now() {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &verifier_denial(
-                            VerifierSpawnDenial::DispatchDeadlineElapsed,
-                            Some(task_id.as_str()),
-                        ),
-                    ));
+                    return Ok(verifier_denial(VerifierSpawnDenial::DispatchDeadlineElapsed, Some(task_id.as_str())));
                 }
                 dispatch.id
             }
             Ok(_) => {
-                return Ok(HookOutput::with_pre_tool_permission(
-                    "deny",
-                    &verifier_denial(VerifierSpawnDenial::NoActiveDispatch, Some(task_id.as_str())),
-                ));
+                return Ok(verifier_denial(VerifierSpawnDenial::NoActiveDispatch, Some(task_id.as_str())));
             }
             Err(_) => {
-                return Ok(HookOutput::with_pre_tool_permission(
-                    "deny",
-                    &verifier_denial(VerifierSpawnDenial::DispatchUnreadable, Some(task_id.as_str())),
-                ));
+                return Ok(verifier_denial(VerifierSpawnDenial::DispatchUnreadable, Some(task_id.as_str())));
             }
         };
         let Some(tool_use_id) = input
@@ -1698,10 +1757,7 @@ fn handle_pre_tool_use_checked(
             .map(str::trim)
             .filter(|id| !id.is_empty())
         else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::MissingToolUseId, Some(task_id.as_str())),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::MissingToolUseId, Some(task_id.as_str())));
         };
         match issue_hook_verifier_handoff(
             cas_root,
@@ -1714,18 +1770,9 @@ fn handle_pre_tool_use_checked(
             Err(error) => {
                 let message = error.to_string();
                 if message.contains("already awaiting SubagentStart") {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &verifier_denial(
-                            VerifierSpawnDenial::SpawnAlreadyPending,
-                            Some(task_id.as_str()),
-                        ),
-                    ));
+                    return Ok(verifier_denial(VerifierSpawnDenial::SpawnAlreadyPending, Some(task_id.as_str())));
                 }
-                return Ok(HookOutput::with_pre_tool_permission(
-                    "deny",
-                    &verifier_denial(VerifierSpawnDenial::HandoffFailed, Some(task_id.as_str())),
-                ));
+                return Ok(verifier_denial(VerifierSpawnDenial::HandoffFailed, Some(task_id.as_str())));
             }
         }
         return Ok(HookOutput::empty());
@@ -2748,13 +2795,9 @@ pub(crate) fn effective_worker_delivery_mode(
     }
 }
 
-/// Delivery modes of the in-progress tasks assigned to this worker, by its
-/// registered id or its pane name. Unreadable task state yields none, which
-/// leaves the session's mode in charge (the pre-cas-6db4 behaviour).
-fn worker_active_task_delivery_modes(
-    stores: &mut ToolHookStores<'_>,
-    input: &HookInput,
-) -> Vec<cas_types::DeliveryMode> {
+/// The in-progress tasks assigned to this agent, by its registered id or its
+/// pane name. Unreadable task state yields none.
+fn agent_active_tasks(stores: &mut ToolHookStores<'_>, input: &HookInput) -> Vec<cas_types::Task> {
     let agent_id = current_agent_id(input);
     let agent_name = std::env::var("CAS_AGENT_NAME")
         .ok()
@@ -2769,8 +2812,17 @@ fn worker_active_task_delivery_modes(
                 assignee == agent_id || agent_name.as_deref() == Some(assignee)
             })
         })
-        .map(|task| task.delivery_mode)
         .collect()
+}
+
+/// Delivery modes of the in-progress tasks assigned to this worker. Unreadable
+/// task state yields none, which leaves the session's mode in charge (the
+/// pre-cas-6db4 behaviour).
+fn worker_active_task_delivery_modes(
+    stores: &mut ToolHookStores<'_>,
+    input: &HookInput,
+) -> Vec<cas_types::DeliveryMode> {
+    agent_active_tasks(stores, input).into_iter().map(|task| task.delivery_mode).collect()
 }
 
 fn local_merge_push_override() -> bool {
@@ -12207,17 +12259,14 @@ fn owns_native_message_target(input: &HookInput, cas_root: Option<&Path>) -> boo
     crate::hooks::handlers::owns_native_subagent(root, &input.session_id, target)
 }
 
-/// Deny the host harness transport for factory workers.
-fn deny_factory_worker_send_message() -> HookOutput {
+/// The refusal of the host harness transport for factory workers.
+fn factory_worker_send_message_denial() -> String {
     let prefix = crate::harness_policy::own_tool_prefix();
-    HookOutput::with_pre_tool_permission(
-        "deny",
-        &crate::gates::tag("H-21", format!(
-            "🚫 Native SendMessage is limited to this session's recorded subagent IDs.\n\n\
-             Use {prefix}coordination action=message target=<peer> summary=\"<brief summary>\" message=\"<message>\".\n\n\
-             This sends the message through the durable factory coordination path."
-        )),
-    )
+    crate::gates::tag("H-21", format!(
+        "🚫 Native SendMessage is limited to this session's recorded subagent IDs.\n\n\
+         Use {prefix}coordination action=message target=<peer> summary=\"<brief summary>\" message=\"<message>\".\n\n\
+         This sends the message through the durable factory coordination path."
+    ))
 }
 
 #[cfg(test)]
@@ -13485,7 +13534,7 @@ mod worker_commit_guard_tests {
     }
 
     #[test]
-    fn worker_git_push_hook_bypass_is_refused_but_supervisor_is_unaffected() {
+    fn worker_git_push_hook_bypass_is_flagged_but_supervisor_is_unaffected() {
         let repo = make_git_repo();
         let repo_path = repo.path().to_string_lossy().to_string();
         let switched = std::process::Command::new("git")
@@ -13545,26 +13594,10 @@ mod worker_commit_guard_tests {
                 let mut input = hook_git_write_input(&repo_path, command);
                 input.agent_role = Some(role.to_string());
                 let output = handle_pre_tool_use(&input, None).expect("pre-tool hook");
-                let value = serde_json::to_value(output).expect("serialize hook result");
-                let hook_output = &value["hookSpecificOutput"];
-                if hook_output["permissionDecision"] != "deny" {
-                    mismatches.push(format!("{role}: expected refusal: {command}: {value}"));
-                    continue;
-                }
-                let reason = hook_output["permissionDecisionReason"]
-                    .as_str()
-                    .unwrap_or_default();
-                if !reason.contains("supervisor-approved") || !reason.contains("plain `git push`")
+                if crate::test_support::pretool_blocked(&output)
+                    || !crate::test_support::pretool_warned(&output).contains(&"H-15")
                 {
-                    mismatches.push(format!("{role}: unclear exception route: {command}: {reason}"));
-                }
-                if command
-                    .split_whitespace()
-                    .any(|word| matches!(word, "-n" | "--dry-run"))
-                    && (!reason.contains("`-n` is a dry-run")
-                        || !reason.contains("still runs the pre-push hook"))
-                {
-                    mismatches.push(format!("{role}: inaccurate dry-run explanation: {reason}"));
+                    mismatches.push(format!("{role}: expected a warning, not a block: {command}: {output:?}"));
                 }
             }
         }
@@ -13689,11 +13722,6 @@ mod worker_commit_guard_tests {
             (format!("git -C '{repo_path}' log --grep commit"), false),
             ("GIT_CONFIG_KEY_0=core.hooksPath git status".to_string(), false),
             (format!("git -C '{linked_path}' push origin factory/linked-worker"), false),
-            (format!("git -C '{linked_path}' config --remove-section core"), true),
-            (format!("git -C '{linked_path}' config --worktree --remove-section core"), true),
-            (format!("set -ae; GIT_CONFIG_COUNT=1; GIT_CONFIG_KEY_0=core.hooksPath; GIT_CONFIG_VALUE_0=/dev/null; git -C '{linked_path}' push origin factory/linked-worker"), true),
-            (format!("set -euax; GIT_CONFIG_COUNT=1; GIT_CONFIG_KEY_0=core.hooksPath; GIT_CONFIG_VALUE_0=/dev/null; git -C '{linked_path}' push origin factory/linked-worker"), true),
-            (format!("declare -gx GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git -C '{linked_path}' push origin factory/linked-worker"), true),
             (format!("git -C '{linked_path}' commit -m work"), false),
             (format!("{ledger}\ngit -C '{repo_path}' commit -m work"), true),
             (format!("cat > LEDGER.md <<EOF\n$(git -C '{repo_path}' commit -m work)\nEOF"), true),
@@ -14096,8 +14124,8 @@ mod worker_commit_guard_tests {
                 .clone()
         };
         let refused = decision(&input);
-        assert_eq!(refused["permissionDecision"], "deny", "{refused}");
-        assert!(refused["permissionDecisionReason"].as_str().unwrap().contains(&bound.id), "{refused}");
+        assert_ne!(refused["permissionDecision"], "deny", "{refused}");
+        assert!(refused["additionalContext"].as_str().is_some_and(|context| crate::gates::codes_in(context).contains(&"H-34")), "{refused}");
 
         agents.graceful_shutdown(&bound.id).expect("bound verifier finished");
         assert_ne!(decision(&input)["permissionDecision"], "deny");
@@ -14139,11 +14167,11 @@ mod worker_commit_guard_tests {
             "prompt": "Review Cassy task cas-hook-capability"
         }));
 
-        let denied = handle_pre_tool_use(&input, Some(&cas_root)).expect("pretool denial");
-        let denied_value = serde_json::to_value(denied).expect("serialize denial");
-        assert_eq!(
-            denied_value["hookSpecificOutput"]["permissionDecision"], "deny",
-            "verifier capability mint must fail closed without an active dispatch"
+        let flagged = handle_pre_tool_use(&input, Some(&cas_root)).expect("pretool warning");
+        assert!(
+            !crate::test_support::pretool_blocked(&flagged)
+                && crate::test_support::pretool_warned(&flagged).contains(&"H-35"),
+            "a spawn without an active dispatch is flagged, not blocked"
         );
 
         cas_store::create_verification_dispatch_bound(
@@ -14161,11 +14189,10 @@ mod worker_commit_guard_tests {
         missing_tool_use.tool_use_id = None;
         let missing_output =
             handle_pre_tool_use(&missing_tool_use, Some(&cas_root)).expect("missing correlation");
-        assert_eq!(
-            serde_json::to_value(missing_output).expect("serialize missing correlation")["hookSpecificOutput"]
-                ["permissionDecision"],
-            "deny",
-            "missing official PreToolUse tool_use_id must fail closed"
+        assert!(
+            !crate::test_support::pretool_blocked(&missing_output)
+                && crate::test_support::pretool_warned(&missing_output).contains(&"H-35"),
+            "a missing PreToolUse tool_use_id is flagged, not blocked"
         );
 
         let sentinel = b"CAS_SENTINEL_RAW_VERIFIER_CREDENTIAL_6939";
@@ -14186,24 +14213,13 @@ mod worker_commit_guard_tests {
         let mut concurrent = input.clone();
         concurrent.tool_use_id = Some("tool-use-concurrent-6939".to_string());
         let concurrent_output =
-            handle_pre_tool_use(&concurrent, Some(&cas_root)).expect("concurrent spawn denial");
+            handle_pre_tool_use(&concurrent, Some(&cas_root)).expect("concurrent spawn warning");
         let concurrent_json =
-            serde_json::to_value(concurrent_output).expect("serialize concurrent denial");
-        assert_eq!(
-            concurrent_json["hookSpecificOutput"]["permissionDecision"],
-            "deny"
-        );
-        use crate::mcp::tools::core::task::lifecycle::close_ops::gate_text::{
-            VerifierSpawnDenial, verifier_spawn_denial,
-        };
-        assert_eq!(
-            concurrent_json["hookSpecificOutput"]["permissionDecisionReason"],
-            crate::gates::tag("H-35", verifier_spawn_denial(
-                VerifierSpawnDenial::SpawnAlreadyPending,
-                Some("cas-hook-capability"),
-                crate::harness_policy::own_tool_prefix(),
-            )),
-            "the concurrent spawn is refused as already pending: {concurrent_json}"
+            serde_json::to_value(&concurrent_output).expect("serialize concurrent warning");
+        assert!(
+            !crate::test_support::pretool_blocked(&concurrent_output)
+                && crate::test_support::pretool_warned(&concurrent_output).contains(&"H-35"),
+            "the concurrent spawn is flagged as already pending: {concurrent_json}"
         );
         assert!(!concurrent_json.to_string().contains(sentinel_text));
 
