@@ -609,7 +609,7 @@ mod tests {
         let tasks = crate::store::open_task_store_local(&root).unwrap();
         let mut task =
             crate::types::Task::new("cas-snapshot-blocked".into(), "blocked fixture".into());
-        task.status = TaskStatus::Blocked;
+        task.status = TaskStatus::InProgress;
         tasks.add(&task).unwrap();
         let blocker_body = "BLOCKER PAYLOAD: retain every byte";
         let blocker = crate::prompt_revalidation::attach_blocker_envelope(
@@ -617,7 +617,7 @@ mod tests {
             "worker",
             Some(&task.id),
         );
-        queue
+        let blocker_id = queue
             .enqueue_with_session("worker", "supervisor", &blocker, "snapshot-factory")
             .unwrap();
         let operator_body = "OPERATOR PAYLOAD: retain every byte";
@@ -638,6 +638,16 @@ mod tests {
         let prompt = input("UserPromptSubmit");
         let before =
             state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+        assert!(
+            before.text.contains(&format!("msg {ask},")),
+            "{}",
+            before.text
+        );
+        assert!(
+            before.text.contains(&format!("msg {blocker_id},")),
+            "{}",
+            before.text
+        );
         let surfaced = surface_factory_inbox(Some(&root), &prompt).unwrap();
         assert!(surfaced.contains(operator_body));
         assert!(surfaced.contains(&blocker));
@@ -659,6 +669,8 @@ mod tests {
             state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
         assert_ne!(answered.hash, before.hash);
         assert!(!answered.text.contains(&format!("msg {ask},")));
+        task.status = TaskStatus::Blocked;
+        tasks.update(&task).unwrap();
         task.status = TaskStatus::InProgress;
         tasks.update(&task).unwrap();
         let resumed =
