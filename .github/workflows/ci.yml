@@ -1820,7 +1820,7 @@ jobs:
           make -C cas-cli test-real-store-untouched REAL_STORE_ARGS="-E 'test(mcp_protocol_test::)'"
 
       - name: Publish queue rust first-failure receipts
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-')))) }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && (inputs.full-set || startsWith(github.ref, 'refs/heads/epic/release-train-'))))) }}"
         uses: actions/upload-artifact@v6
         with:
           name: queue-flakes-rust-${{ matrix.shard }}
@@ -2053,15 +2053,16 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - uses: actions/download-artifact@v7
-        if: always() && (inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
+        if: always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && (inputs.full-set || startsWith(github.ref, 'refs/heads/epic/release-train-')))) && needs.ci-diff.outputs.class != 'docs-only'
         with:
           pattern: queue-flakes-*
           path: target/queue-flake-receipts
       - name: Persist every first native failure as a P0 repair
         id: queue-publication
-        if: always() && (inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
+        if: always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && (inputs.full-set || startsWith(github.ref, 'refs/heads/epic/release-train-')))) && needs.ci-diff.outputs.class != 'docs-only'
         env:
           GH_TOKEN: ${{ github.token }}
+          FULL_SET: ${{ inputs.full-set }}
         run: |
           # Reused successful jobs have no new failure observations. Each native
           # shard still independently gates Fast Validation on its first exit.
@@ -2069,7 +2070,7 @@ jobs:
           python3 scripts/ci-queue-flakes.py reconcile --issues-repo Richards-LLC/cassy \
             --receipts target/queue-flake-receipts
       - uses: actions/upload-artifact@v6
-        if: always() && (inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
+        if: always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && (inputs.full-set || startsWith(github.ref, 'refs/heads/epic/release-train-')))) && needs.ci-diff.outputs.class != 'docs-only'
         with:
           name: queue-flake-publication
           path: target/queue-flake-receipts/publication.json
@@ -2094,7 +2095,7 @@ jobs:
           echo "Fast Validation is deferred to the canonical merge-queue tree."
 
       - name: Require durable test repair publication
-        if: inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))
+        if: github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && (inputs.full-set || startsWith(github.ref, 'refs/heads/epic/release-train-')))
         env:
           PUBLICATION: ${{ steps.queue-publication.outcome }}
         run: |
