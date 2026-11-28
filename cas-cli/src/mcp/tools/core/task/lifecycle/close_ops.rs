@@ -15617,9 +15617,8 @@ fn anchored_delivery_content_gate_unbounded(
     // Require the active anchor to be the live assigned tip, so serial work
     // cannot authorize an older task, and preserve unmerged/unknown failures.
     if crate::qa_batch::release_close::delivery_base(repo_path, anchor, parent_branch).is_none()
-        && let Some(active) = task.deliverables.factory_branch_anchor.as_deref()
+        && let Some(active) = resolve_branch_sha(repo_path, anchor)
         && let Some(assignee) = task.assignee.as_deref()
-        && resolve_branch_sha(repo_path, anchor).as_deref() == Some(active.as_str())
         && resolve_branch_sha(
             repo_path,
             &close_measured_factory_branch(repo_path, task, assignee),
