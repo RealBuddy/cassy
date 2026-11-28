@@ -462,8 +462,6 @@ async fn b8916_owned_verification_block_is_a_non_waking_receipt() {
                 cas_store::HookDrain::Unseen, 10, 10000).unwrap().rows.is_empty());
             assert!(queue.surface_for_recipient_within_budget(&supervisor.name, None,
                 cas_store::HookDrain::NoticeDigest, 10, 10000).unwrap().rows.is_empty());
-            assert_eq!(queue.poll_named_for_recipient(&supervisor.name, None, &[rows[0].id])
-                .unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), vec![rows[0].id]);
         }
         use crate::mcp::tools::core::task::lifecycle::supervisor_push::reconcile_blocked_task_alert;
         for _ in 0..3 {
@@ -487,6 +485,8 @@ async fn b8916_owned_verification_block_is_a_non_waking_receipt() {
             }
             assert_eq!(queue.peek_all(10).unwrap().len(), 2,
                 "{cause}: verification outside the expiry relay window gets one deadline alert");
+            assert_eq!(queue.poll_named_for_recipient(&supervisor.name, None, &[rows[0].id])
+                .unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), vec![rows[0].id]);
         }
     }
 }
