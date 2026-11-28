@@ -7576,10 +7576,15 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             )?;
             let retry = delivery_retry_on_conn(&tx, prompt_id)?.narrative();
             let notice = format!("{notice}\nDelivery retry state: {retry}.\nChannel degraded at first detection: {unread} unconfirmed message(s) for {recipient} since {}. Further delivery-stalled notices are paused until the recipient reads or acknowledges a message.", since.as_deref().unwrap_or("unknown"));
+            let kind = match delivery_class("delivery_stalled_notice") {
+                DeliveryClass::Wake => None,
+                DeliveryClass::State => Some("state"),
+                DeliveryClass::Delete => Some("delete"),
+            };
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO prompt_queue
-                    (source, target, prompt, created_at, factory_session, summary, priority, urgent, dedupe_key)
-                 VALUES ('delivery-watchdog', ?, ?, ?, ?, ?, ?, 0, ?)",
+                    (source, target, prompt, created_at, factory_session, summary, priority, urgent, dedupe_key, origin_kind, kind)
+                 VALUES ('delivery-watchdog', ?, ?, ?, ?, ?, ?, 0, ?, 'daemon', ?)",
                 params![
                     sender,
                     notice,
@@ -7587,7 +7592,8 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                     factory_session,
                     summary,
                     i32::from(NotificationPriority::High),
-                    dedupe_key
+                    dedupe_key,
+                    kind
                 ],
             )?;
             let bounce_id: i64 = tx.query_row(
@@ -18506,6 +18512,11 @@ mod tests {
             None,
             "the original row can create only one sender bounce"
         );
+        assert!(store.peek_for_targets(&["supervisor"], Some("session"), 10).unwrap().is_empty());
+        for mode in [HookDrain::Unseen, HookDrain::NoticeDigest] {
+            assert!(store.surface_for_recipient_within_budget("supervisor", Some("session"), mode, 10, 10_000).unwrap().rows.is_empty());
+        }
+        assert_eq!(store.poll_named_for_recipient("supervisor", Some("session"), &[bounce]).unwrap().len(), 1);
         let bounced = store.message_delivery_report(bounce).unwrap().unwrap();
         assert_eq!(bounced.target, "supervisor");
         let original_report = store.message_delivery_report(urgent).unwrap().unwrap();
