@@ -68,6 +68,7 @@ pub(crate) fn state_snapshot(
         .iter()
         .find(|agent| agent.name == recipient && agent.factory_session.as_deref() == Some(session));
     let aliases = crate::harness_policy::inbox_aliases(recipient, true);
+    let has_outbox: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='peer_message_outbox')", [], |row| row.get(0))?;
     let mut asks = Vec::new();
     let mut ci = Vec::new();
     let mut query = db.prepare(
@@ -76,9 +77,9 @@ pub(crate) fn state_snapshot(
            AND (q.target=?2 OR q.target='supervisor')
            AND NOT EXISTS (SELECT 1 FROM prompt_queue_recipient_ack a
              WHERE a.prompt_id=q.id AND a.recipient IN (?2,'supervisor') AND a.reply_prompt_id IS NOT NULL)
-           AND (q.kind IN ('ask','blocker') OR instr(q.prompt,'<cas-message-kind kind=\"ask\"/>')>0
+           AND (q.kind IN ('ask','blocker','agent_msg:ask','peer_message:ask','notice:blocker','worker_status:blocked','lifecycle_relay:task_blocked') OR instr(q.prompt,'<cas-message-kind kind=\"ask\"/>')>0
              OR instr(q.prompt,'<cas-blocker ')>0 OR instr(q.prompt,'<cas-peer-message')>0
-             OR instr(q.prompt,'task_blocked')>0 OR instr(q.prompt,'<ci-red-run ')>0)
+             OR instr(q.prompt,'<cas-supervisor-notice kind=\"blocker\"')>0 OR instr(q.prompt,'task_blocked')>0 OR instr(q.prompt,'<ci-red-run ')>0)
          ORDER BY q.created_at,q.id")?;
     for id in query.query_map(params![session, recipient], |row| row.get::<_, i64>(0))? {
         let Some(row) = queue.queued_prompt(id?)? else {
@@ -105,19 +106,38 @@ pub(crate) fn state_snapshot(
         if crate::mcp::tools::core::task::block_hold::answered_blocker_alert(root, &row) {
             continue;
         }
-        let peer_ask =
-            crate::cloud::peer_mailbox::parse_envelope(&row.prompt).is_some_and(|peer| {
-                matches!(
-                    peer.kind,
-                    Some(
-                        crate::cloud::peer_mailbox::PeerMessageKind::Ask
-                            | crate::cloud::peer_mailbox::PeerMessageKind::Blocker
-                    )
+        let peer = crate::cloud::peer_mailbox::parse_envelope(&row.prompt);
+        if let Some(peer) = &peer && has_outbox && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM peer_message_outbox WHERE sender_name=?1 AND state='sent'
+               AND json_valid(payload) AND json_extract(payload,'$.in_reply_to')=?2
+               AND json_extract(payload,'$.recipient_agent_id')=?3)",
+            params![recipient, peer.id, peer.sender_agent_id], |row| row.get::<_, bool>(0))?
+        { continue; }
+        let peer_ask = peer.is_some_and(|peer| {
+            matches!(
+                peer.kind,
+                Some(
+                    crate::cloud::peer_mailbox::PeerMessageKind::Ask
+                        | crate::cloud::peer_mailbox::PeerMessageKind::Blocker
                 )
-            });
+            )
+        });
         let handle = format!("msg {}", row.id);
-        if matches!(row.kind.as_deref(), Some("ask" | "blocker"))
-            || crate::supervisor_message_wakes::is_ask(&row.prompt)
+        if matches!(
+            row.kind.as_deref(),
+            Some(
+                "ask"
+                    | "blocker"
+                    | "agent_msg:ask"
+                    | "peer_message:ask"
+                    | "notice:blocker"
+                    | "worker_status:blocked"
+                    | "lifecycle_relay:task_blocked"
+            )
+        ) || crate::supervisor_message_wakes::is_ask(&row.prompt)
+            || row
+                .prompt
+                .starts_with("<cas-supervisor-notice kind=\"blocker\"")
             || blocker.is_some()
             || blocked_task.is_some()
             || peer_ask
@@ -143,7 +163,11 @@ pub(crate) fn state_snapshot(
     }
     let merge: Vec<_> = all_tasks
         .iter()
-        .filter(|task| task.status == TaskStatus::AwaitingMerge)
+        .filter(|task| {
+            !task.is_terminal()
+                && (task.status == TaskStatus::AwaitingMerge
+                    || task.deliverables.premerge_repair.is_some())
+        })
         .filter_map(|task| {
             let state = tasks
                 .get_execution_state(&task.id)
@@ -153,8 +177,16 @@ pub(crate) fn state_snapshot(
             let held = state.get("merge_hold").filter(|hold| !hold.is_null());
             let reason = if task.deliverables.merge_conflicted {
                 Some("conflict")
+            } else if task.deliverables.premerge_repair.is_some() {
+                Some("changes requested")
             } else {
-                held.and_then(|hold| hold["reason"].as_str())
+                held.filter(|hold| {
+                    hold["until"]
+                        .as_str()
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        .is_none_or(|at| at > chrono::Utc::now())
+                })
+                .and_then(|hold| hold["reason"].as_str())
             };
             reason.map(|reason| {
                 (
@@ -289,11 +321,7 @@ fn receipt_path(root: &Path, session: &str, recipient: &str) -> PathBuf {
 pub(crate) fn reset(root: &Path, input: &HookInput) {
     let recipient = std::env::var("CAS_AGENT_NAME").unwrap_or_default();
     let path = receipt_path(root, &input.session_id, &recipient);
-    if let Ok(file) = OpenOptions::new().write(true).open(path)
-        && file.try_lock_exclusive().is_ok()
-    {
-        let _ = file.set_len(0);
-    }
+    let _ = fs::remove_file(path);
 }
 
 pub(crate) fn enabled(input: &HookInput) -> bool {
@@ -330,14 +358,34 @@ pub(crate) fn surface(root: &Path, input: &HookInput) -> Option<String> {
     Some(snapshot.text)
 }
 
-pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> String {
+pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
+    if matches!(
+        row.origin,
+        Some(cas_store::QueueOrigin::PairedDevice { .. })
+    ) || matches!(
+        row.kind.as_deref(),
+        Some(
+            "blocker" | "notice:blocker" | "worker_status:blocked" | "lifecycle_relay:task_blocked"
+        )
+    ) || crate::prompt_revalidation::parse_blocker_envelope(&row.prompt).is_some()
+        || row
+            .prompt
+            .starts_with("<cas-supervisor-notice kind=\"blocker\"")
+        || cas_types::parse_lifecycle_envelope(&row.prompt)
+            .is_some_and(|event| event.transition.as_deref() == Some("task_blocked"))
+        || crate::cloud::peer_mailbox::parse_envelope(&row.prompt).is_some_and(|peer| {
+            peer.kind == Some(crate::cloud::peer_mailbox::PeerMessageKind::Blocker)
+        })
+    {
+        return None;
+    }
     let kind = row.kind.as_deref().unwrap_or("message");
-    format!(
+    Some(format!(
         "wake: {} from {} (msg {}) · state below",
         short(kind, 25),
         short(&row.source, 35),
         row.id
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -390,10 +438,53 @@ mod tests {
                 )
                 .unwrap();
         }
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let mut held =
+            crate::types::Task::new("cas-snapshot-merge".into(), "conflict fixture".into());
+        held.status = TaskStatus::AwaitingMerge;
+        held.deliverables.merge_conflicted = true;
+        tasks.add(&held).unwrap();
+        let mut train =
+            crate::types::Task::new("cas-snapshot-train".into(), "train fixture".into());
+        train.task_type = crate::types::TaskType::Epic;
+        train.labels.push("release-train".into());
+        tasks.add(&train).unwrap();
+        let mut worker = crate::types::Agent::new_with_role(
+            "snapshot-worker-id".into(),
+            "snapshot-worker".into(),
+            AgentRole::Worker,
+        );
+        worker.factory_session = Some("snapshot-factory".into());
+        worker.active_tasks = 1;
+        crate::store::open_agent_store(&root)
+            .unwrap()
+            .register(&worker)
+            .unwrap();
+        let red = queue.enqueue_with_session("lifecycle-wake:ci-red-run:factory/snapshot:head", "supervisor",
+            "<ci-red-run branch=\"factory/snapshot\" head_sha=\"abc\" run_id=\"42\">fixture</ci-red-run>", "snapshot-factory").unwrap();
         let prompt = input("UserPromptSubmit");
         let first = surface_factory_inbox(Some(&root), &prompt).unwrap();
         let snapshot = snapshot_part(&first);
         assert!(snapshot.chars().count() <= 1000);
+        assert!(snapshot.contains(&held.id));
+        assert!(snapshot.contains(&train.id));
+        assert!(
+            snapshot
+                .lines()
+                .find(|line| line.starts_with("ci:"))
+                .unwrap()
+                .contains(&format!("msg {red}"))
+        );
+        assert_eq!(
+            snapshot
+                .lines()
+                .find(|line| line.starts_with("workers:"))
+                .unwrap()
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>(),
+            ["1", "0", "0", "0"]
+        );
         assert_eq!(
             snapshot.lines().filter(|line| line.contains(':')).count(),
             7
@@ -422,6 +513,11 @@ mod tests {
             "session_id":"snapshot-session", "agent_role":"supervisor", "agent_id":"child-hex"
         }))
         .unwrap();
+        let old = OpenOptions::new()
+            .write(true)
+            .open(receipt_path(&root, &tool.session_id, "snapshot-supervisor"))
+            .unwrap();
+        old.try_lock_exclusive().unwrap();
         reset(&root, &tool);
         assert!(surface(&root, &child).is_none());
         assert!(surface(&root, &tool).is_some());
@@ -506,5 +602,78 @@ mod tests {
         let output = crate::hooks::handle_stop(&stop, Some(&root)).unwrap();
         assert!(output.system_message.is_none());
         assert!(resumed.text.lines().any(|line| line == "next: none"));
+        let db = Connection::open(root.join("cas.db")).unwrap();
+        for kind in [
+            "notice:blocker",
+            "worker_status:blocked",
+            "lifecycle_relay:task_blocked",
+        ] {
+            let payload = format!("{kind}: {}", "界".repeat(50));
+            let id = queue
+                .enqueue_with_session("worker", "supervisor", &payload, "snapshot-factory")
+                .unwrap();
+            db.execute(
+                "UPDATE prompt_queue SET kind=?1 WHERE id=?2",
+                params![kind, id],
+            )
+            .unwrap();
+            assert!(
+                surface_factory_inbox(Some(&root), &prompt)
+                    .unwrap()
+                    .contains(&payload)
+            );
+        }
+        let peer = crate::cloud::peer_mailbox::PeerEnvelope {
+            id: "cloud-ask-snapshot".into(),
+            sender_name: "remote-peer".into(),
+            sender_agent_id: "remote-peer-id".into(),
+            machine: "other-machine".into(),
+            session: Some("remote-session".into()),
+            repo: "fixture-repo".into(),
+            in_reply_to: None,
+            kind: Some(crate::cloud::peer_mailbox::PeerMessageKind::Ask),
+            scope: crate::cloud::peer_mailbox::PeerScope::Project,
+        };
+        let id = queue
+            .enqueue_with_session(
+                "peer:remote-peer@other-machine",
+                "snapshot-supervisor",
+                &crate::cloud::peer_mailbox::render_envelope(&peer),
+                "snapshot-factory",
+            )
+            .unwrap();
+        queue.ack(id).unwrap();
+        assert!(
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+                .unwrap()
+                .text
+                .contains(&format!("msg {id},"))
+        );
+        db.execute_batch(
+            "CREATE TABLE peer_message_outbox(sender_name TEXT,state TEXT,payload TEXT)",
+        )
+        .unwrap();
+        let payload =
+            serde_json::json!({"in_reply_to":peer.id, "recipient_agent_id":peer.sender_agent_id})
+                .to_string();
+        db.execute(
+            "INSERT INTO peer_message_outbox VALUES('snapshot-supervisor','pending',?1)",
+            [&payload],
+        )
+        .unwrap();
+        assert!(
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+                .unwrap()
+                .text
+                .contains(&format!("msg {id},"))
+        );
+        db.execute("UPDATE peer_message_outbox SET state='sent'", [])
+            .unwrap();
+        assert!(
+            !state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+                .unwrap()
+                .text
+                .contains(&format!("msg {id},"))
+        );
     }
 }

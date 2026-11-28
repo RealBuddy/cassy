@@ -2913,6 +2913,7 @@ mod tests {
         let _env = TestEnvGuard::with_optional_vars(&[
             ("CAS_AGENT_NAME", Some("parent-supervisor")),
             ("CAS_AGENT_ROLE", Some("supervisor")),
+            ("CAS_FACTORY_SUPERVISOR_CLI", Some("claude")),
             ("CAS_FACTORY_SESSION", Some("badb-factory")),
             (crate::internal_llm::INTERNAL_LLM_ENV, None),
         ]);
@@ -3063,7 +3064,9 @@ mod tests {
             &hook,
         )
         .unwrap();
-        assert!(block.contains(&first_body));
+        assert!(block.contains(&format!("(msg {first})")));
+        assert!(!block.contains(&first_body));
+        let snapshot = block[block.find("<cas-state>").unwrap()..].trim().to_string();
         assert!(!block.contains(&second_body), "overflow must remain unread");
         assert!(block.contains(&second.to_string()));
         // pin: overflow is actionable by id and original summary, not an anonymous count.
@@ -3083,6 +3086,7 @@ mod tests {
                 .is_none()
         );
         // The parent's next tool boundary recovers overflow without an explicit inbox poll.
+        crate::state_snapshot::reset(temp.path(), &hook);
         let output = service
             .append_factory_context_for_caller(
                 Ok(CasCore::success("parent result")),
@@ -3092,7 +3096,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(output.content.len(), 2);
-        assert!(result_text(&output).contains(&second_body));
+        assert!(result_text(&output).contains(&format!("(msg {second})")));
+        assert!(!result_text(&output).contains(&second_body));
+        assert!(result_text(&output).contains(&snapshot));
         assert_eq!(
             queue
                 .recipient_receipt(second, "parent-supervisor")

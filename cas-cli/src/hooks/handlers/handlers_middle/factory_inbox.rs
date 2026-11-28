@@ -1155,14 +1155,8 @@ fn render_rows(rows: &[QueuedPrompt], lanes: &[InboxLane], header: &str, compact
     let mut out = format!("[incoming messages]\n{header}\n");
     for (index, row) in rows.iter().enumerate() {
         let label = lanes.get(index).copied().unwrap_or(InboxLane::Ordinary).label();
-        if compact && lanes.get(index) != Some(&InboxLane::Operator)
-            && row.origin.as_ref().is_none_or(|origin| !matches!(origin, cas_store::QueueOrigin::PairedDevice { .. }))
-            && crate::prompt_revalidation::parse_blocker_envelope(&row.prompt).is_none()
-            && !cas_types::parse_lifecycle_envelope(&row.prompt).is_some_and(|event| event.transition.as_deref() == Some("task_blocked"))
-            && !matches!(row.kind.as_deref(), Some("blocker"))
-            && !crate::cloud::peer_mailbox::parse_envelope(&row.prompt).is_some_and(|peer| peer.kind == Some(crate::cloud::peer_mailbox::PeerMessageKind::Blocker))
-        {
-            out.push_str(&crate::state_snapshot::wake(row));
+        if compact && let Some(wake) = crate::state_snapshot::wake(row) {
+            out.push_str(&wake);
             out.push('\n');
             continue;
         }

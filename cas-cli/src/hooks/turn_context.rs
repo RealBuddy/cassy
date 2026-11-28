@@ -797,6 +797,7 @@ mod tests {
     fn ct2_p1_teams_supervisor_owns_inbox_but_its_subagent_does_not() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_AGENT_ROLE", "supervisor");
+        env.set("CAS_FACTORY_SUPERVISOR_CLI", "claude");
         env.set("CAS_AGENT_NAME", "lead-sup");
         env.set("CAS_FACTORY_SESSION", "sess-7bfa");
         env.remove(crate::internal_llm::INTERNAL_LLM_ENV);
@@ -832,7 +833,8 @@ mod tests {
         let hook = teams_input(&transcript, "supervisor@sess-7bfa");
         let mail = fallback_context(dir.path(), &hook)
             .expect("supervisor@<session> is the supervisor itself");
-        assert!(mail.contains(&bodies[0]), "{mail}");
+        assert!(mail.contains(&format!("(msg {})", ids[0])), "{mail}");
+        assert!(!mail.contains(&bodies[0]));
         assert!(!mail.contains(&bodies[1]), "second row exceeds this block's body budget");
         assert_eq!(
             queue.message_delivery_report(ids[1]).unwrap().unwrap().recipient_receipt,
@@ -841,7 +843,8 @@ mod tests {
         );
         let next = fallback_context(dir.path(), &hook)
             .expect("the busy supervisor's next tool boundary must retry overflow without new mail");
-        assert!(next.contains(&bodies[1]), "{next}");
+        assert!(next.contains(&format!("(msg {})", ids[1])), "{next}");
+        assert!(!next.contains(&bodies[1]));
         assert!(!next.contains(&bodies[0]), "a rendered row is never repeated");
         assert_eq!(
             queue.message_delivery_report(ids[1]).unwrap().unwrap().recipient_receipt,
