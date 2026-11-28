@@ -1864,7 +1864,7 @@ mod lifecycle_friction_tests {
             findings.push(serde_json::json!({"file":"src/view.rs", "category":"fixture_fidelity",
                 "problem":"The observed result differs", "severity":"warning", "impact":impact}));
             let request = serde_json::json!({"task_id":task.id, "dispatch_id":dispatch.id,
-                "status":submitted, "summary":"Review finding", "issues":findings.to_string()});
+                "status":submitted, "summary":"Review finding", "issues":serde_json::to_string(&findings).unwrap()});
             for _ in 0..2 {
                 core.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap();
             }
