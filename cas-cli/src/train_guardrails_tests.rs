@@ -208,7 +208,23 @@ fn readiness_emitters_share_one_queue_wake_per_tip_and_child_state_cas_8a6c() {
     let poll = |minute| {
         let epic = tasks.get(EPIC).unwrap();
         let head = run(repo, &["rev-parse", TRAIN]);
-        let state = serde_json::json!({"outcome": "PASS", "head": head, "run_id": "8a6c"});
+        let required_jobs = [
+            "fast-validation-preflight", "fast-validation-ci-tiers", "fast-validation-web",
+            "fast-validation-suite-build", "fast-validation-suite-shards", "fast-validation-docs",
+        ];
+        let jobs: serde_json::Map<String, serde_json::Value> = required_jobs.iter()
+            .map(|name| ((*name).into(), serde_json::json!("success"))).collect();
+        let state = serde_json::json!({
+            "schema": 2, "branch": TRAIN, "head": head, "run_id": "8a6c", "run_attempt": 1,
+            "scope": "full-set", "tree": run(repo, &["rev-parse", &format!("{TRAIN}^{{tree}}")]),
+            "main_baseline": run(repo, &["rev-parse", "main"]),
+            "parent": run(repo, &["rev-parse", &format!("{TRAIN}^1")]),
+            "outcome": "PASS", "failures": [], "job_receipts": [],
+            "journeys_required": false, "bridge_required": false,
+            "required_jobs": required_jobs, "jobs": jobs,
+            "checks": {"gate": "success", "repair-publication": "success"}, "elapsed_seconds": 1,
+            "artifact": "train-full-gate",
+        });
         crate::train_ci::notify(&cas_dir, &epic, None, &state).unwrap();
         notify_train_cuts(&cas_dir, &BTreeSet::new(), now + chrono::Duration::minutes(minute)).unwrap();
         crate::ui::factory::daemon::runtime::progress_watchdog::sweep(
