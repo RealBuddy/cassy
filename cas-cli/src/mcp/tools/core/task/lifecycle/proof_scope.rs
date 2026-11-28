@@ -255,7 +255,7 @@ pub(crate) fn guard_task_proof_scope(
     if matches!(operation, ProofScopeOperation::CompletionReceipt)
         && super::stale_close_guard::is_terminal_closed(task.status)
     {
-        return Err(TaskLifecycleGateError::ProofScope { message: crate::gates::tag("G-28", format!(
+        return Err(TaskLifecycleGateError::ProofScope { message: crate::gates::tag("G-29", format!(
             "DELIVERY RECEIPT REJECTED: task {} is already Closed. A terminal task cannot accept or replay a completion receipt; task, delivery, dispatch, verdict, and event state were left unchanged.",
             task.id
         )) });
