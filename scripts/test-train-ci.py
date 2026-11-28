@@ -29,7 +29,8 @@ elif args[0]=='api':
  endpoint=next(a.lstrip('/') for a in args if a.lstrip('/').startswith('repos/'))
  if '/actions/artifacts?' in endpoint: print(json.dumps({'artifacts':data.get('job_artifacts',[])}))
  elif endpoint.endswith('/artifacts'): print(json.dumps({'artifacts':data.get('job_outputs',[])}))
- elif '/actions/runs/' in endpoint and endpoint.rsplit('/',1)[-1].isdigit(): print(json.dumps(data['job_run']))
+ elif '/actions/runs/' in endpoint and endpoint.rsplit('/',1)[-1].isdigit():
+  print(data['job_run']['run_started_at'] if args[-2:]==['--jq','.run_started_at'] else json.dumps(data['job_run']))
  elif endpoint.split('?')[0].endswith('/pulls'): print('[]')
  elif '/pulls/' in endpoint: print(json.dumps(data['pr']))
  elif '/statuses?' in endpoint: print(json.dumps(data.get('statuses_by_head',{}).get(endpoint.split('/commits/')[1].split('/')[0],data['statuses'])))
@@ -99,6 +100,72 @@ class TrainReceipts(unittest.TestCase):
                                '--publication-status', 'success'], env=self.env, capture_output=True, text=True)
         self.assertEqual(full.returncode, int(failed), full.stdout+full.stderr)
         return json.loads(full.stdout)
+
+    def test_promoted_epic_publishes_repairs_before_full_receipt(self):
+        self.env.update(GITHUB_REF_NAME='epic/promoted-fixture',
+            GITHUB_REF='refs/heads/epic/promoted-fixture', GITHUB_EVENT_NAME='workflow_dispatch')
+        workflow = yaml.safe_load((SCRIPT.parent.parent/'.github/workflows/ci.yml').read_text())
+        steps = workflow['jobs']['fast-validation']['steps']
+        publication_steps = [step for step in steps if step.get('id') == 'queue-publication'
+            or step.get('with', {}).get('pattern') == 'queue-flakes-*'
+            or step.get('with', {}).get('name') == 'queue-flake-publication'
+            or 'PUBLICATION' in step.get('env', {})]
+        self.assertEqual(len(publication_steps), 4)
+        rust_upload = next(step for step in workflow['jobs']['fast-validation-suite-shards']['steps']
+            if step.get('with', {}).get('name') == 'queue-flakes-rust-${{ matrix.shard }}')
+        for event, ref, full_set, expected in (
+                ('workflow_dispatch', self.env['GITHUB_REF'], True, True),
+                ('workflow_dispatch', self.env['GITHUB_REF'], False, False),
+                ('workflow_dispatch', 'refs/heads/epic/release-train-fixture', False, True),
+                ('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1', False, True),
+                ('push', self.env['GITHUB_REF'], True, False)):
+            for step in [*publication_steps, rust_upload]:
+                condition = step['if'].strip().removeprefix('${{').removesuffix('}}')
+                for key, value in {'inputs.full-set': full_set, 'github.event_name': event,
+                        'github.ref': ref, 'needs.ci-diff.outputs.class': 'rust-touched',
+                        'steps.job-receipt.outputs.reused': 'false'}.items():
+                    condition = condition.replace(key, repr(value))
+                self.assertEqual(eval(condition.replace('&&', ' and ').replace('||', ' or '),
+                    {'__builtins__': {}, 'always': lambda: True, 'startsWith': str.startswith}), expected)
+        scripts = self.repo/'scripts'
+        scripts.mkdir()
+        for name in ('train-ci.py', 'ci-queue-flakes.py'):
+            shutil.copyfile(SCRIPT.with_name(name), scripts/name)
+        receipts = self.repo/'target/queue-flake-receipts/queue-flakes-commander-1'
+        receipts.mkdir(parents=True)
+        test = {'runner': 'playwright', 'project': 'journeys', 'file': 'journeys/commander-journal.journey.ts',
+            'titles': ['Commander', 'opens'], 'passed': True, 'output': '[]'}
+        (receipts/'receipt.json').write_text(json.dumps({'schema': 1, 'head': self.env['GITHUB_SHA'],
+            'tree': self.git('rev-parse', 'HEAD^{tree}'), 'run_id': self.env['GITHUB_RUN_ID'],
+            'runner': 'playwright', 'shard': '1/6', 'outcome': 'PASS', 'initial_status': 0,
+            'failed': [], 'report_error': None, 'attempts': [{'status': 0, 'seconds': 1, 'tests': [test]}]}))
+        context = {'inputs.full-set': 'true', 'github.token': ''}
+        def step_env(step):
+            return {key: context[value.removeprefix('${{').removesuffix('}}').strip()]
+                for key, value in step.get('env', {}).items()}
+        publication = next(step for step in publication_steps if step.get('id') == 'queue-publication')
+        result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', publication['run']],
+            cwd=self.repo, env={**self.env, **step_env(publication)}, capture_output=True, text=True)
+        publication_status = 'success' if result.returncode == 0 else 'failure'
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertEqual(json.loads((receipts.parent/'publication.json').read_text())['published'], [])
+        jobs = {name: {'result': 'success'} for name in (*runpy.run_path(str(SCRIPT))['REQUIRED_JOBS'],
+            'fast-validation-journeys')}
+        jobs['ci-diff'] = {'outputs': {'journeys-check-needed': 'true', 'bridge-check-needed': 'false'}}
+        (self.root/'forge.json').write_text(json.dumps({'job_run': {'run_started_at': '2026-01-01T00:00:00Z'}}))
+        context.update({'toJSON(needs)': json.dumps(jobs), 'job.status': 'success',
+            'needs.ci-diff.outputs.main-baseline': self.git('rev-parse', 'origin/main'),
+            'steps.queue-publication.outcome': publication_status})
+        collection = next(step for step in steps if 'NEEDS_JSON' in step.get('env', {}))
+        result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', collection['run']],
+            cwd=self.repo, env={**self.env, **step_env(collection),
+                'PATH': str(self.gh.parent)+os.pathsep+self.env['PATH']}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        receipt = json.loads((self.repo/'target/full-gate/receipt.json').read_text())
+        self.assertEqual(receipt['outcome'], 'PASS')
+        self.assertEqual(receipt['branch'], self.env['GITHUB_REF_NAME'])
+        self.assertEqual(receipt['checks']['repair-publication'], publication_status)
+        self.assertTrue(receipt['journeys_required'])
 
 
     def test_cross_tree_requeue_reuses_only_successful_job_receipts(self):

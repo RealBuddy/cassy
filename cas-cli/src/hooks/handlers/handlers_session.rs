@@ -24,6 +24,7 @@ pub fn handle_session_start(
     input: &HookInput,
     cas_root: Option<&Path>,
 ) -> Result<HookOutput, MemError> {
+    let snapshot_reset_error = cas_root.and_then(|root| crate::state_snapshot::reset(root, input));
     let timer = TraceTimer::new();
 
     // Computed inside the inner `cas_root` block and applied to the output
@@ -597,6 +598,7 @@ pub fn handle_session_start(
     // Render under the aggregate budget before the worktree assertion, which
     // must stay verbatim at the very top of whatever survives.
     let context = assembler.render();
+    let context = snapshot_reset_error.map(|error| format!("{error}\n{context}")).unwrap_or(context);
 
     // ========================================================================
     // WORKER WORKTREE ASSERTION (cas-bea2 LAYER 3)

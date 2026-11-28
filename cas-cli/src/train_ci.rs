@@ -198,12 +198,13 @@ pub(crate) fn notify(
         state["artifact"],
         state["run_url"]
     );
-    crate::supervisor_notices::release_action(
+    crate::supervisor_notices::release_action_with_context(
         root,
         epic,
         crate::supervisor_notices::ReleaseNoticePhase::RustRed,
         &format!("{}:{}", state["run_id"], state["run_attempt"]),
         &detail,
+        Some(serde_json::json!({"branch": state["branch"], "head": state["head"], "run_id": state["run_id"], "run_attempt": state["run_attempt"]})),
     )?;
     Ok(())
 }
