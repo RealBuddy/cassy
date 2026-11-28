@@ -93,7 +93,7 @@ fn ci_resolved(
            AND json_extract(run.value,'$.status')='completed'
            AND json_extract(run.value,'$.conclusion')='success'
            AND (json_extract(run.value,'$.id')>?3 OR (json_extract(run.value,'$.id')=?3 AND json_extract(run.value,'$.attempt')>1)))",
-        params![row.created_at.to_rfc3339(), branch, run], |r| r.get(0),
+        params![row.created_at.to_rfc3339(), branch, i64::try_from(run)?], |r| r.get(0),
     )?)
 }
 
