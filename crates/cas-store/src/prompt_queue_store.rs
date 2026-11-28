@@ -11504,9 +11504,6 @@ mod tests {
         }
     }
 
-    /// GH #1731 §2: `task_started (17:10:32Z) [delayed 15m; cause unrecorded]`.
-    /// A row queued long after its occurrence carries that known cause; only
-    /// a row that waited in the queue with no hold stays unexplained.
     #[test]
     fn cas_1485_current_terminal_reports_and_uncertain_payloads_still_surface() {
         for (source, current, announced, missing_task, malformed) in [

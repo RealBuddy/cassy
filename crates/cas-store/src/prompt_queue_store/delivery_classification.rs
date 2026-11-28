@@ -375,11 +375,11 @@ mod tests {
         let origin = QueueOrigin::RegisteredAgent { agent_id:"w".into() };
         let ready = queue.enqueue_worker_action_with_outcome("worker", "supervisor", "Need a decision.\n<cas-worker-action kind=\"ready\" worker=\"w\"></cas-worker-action>",
             "w", "session", None, None, false, &origin).unwrap().id();
-        for body in ["status: in_progress".to_string(), format!("{QUIET_MESSAGE_MARKER}\nstatus: in_progress")] {
+        for body in ["status: in_progress\nfolded update".to_string(), format!("{QUIET_MESSAGE_MARKER}\nstatus: in_progress\nfolded update")] {
             let folded = queue.enqueue_worker_action_with_outcome("worker", "supervisor", &format!("{body}\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>"),
                 "w", "session", None, None, false, &origin).unwrap().id();
             let rows = queue.peek_for_targets(&["supervisor"], Some("session"), 100).unwrap();
-            assert!(rows.iter().any(|row| row.id == folded), "folded={folded}, stored={:?}, pending={rows:?}", queue.queued_prompt(folded).unwrap());
+            assert!(rows.iter().any(|row| row.id == folded));
             assert!(!rows.iter().any(|row| row.id == ready));
         }
     }
