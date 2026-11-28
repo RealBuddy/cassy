@@ -72,15 +72,13 @@ pub(crate) fn state_snapshot(
     let mut asks = Vec::new();
     let mut ci = Vec::new();
     let mut query = db.prepare(
-        "SELECT q.id FROM prompt_queue q
+        r#"SELECT q.id FROM prompt_queue q
          WHERE (q.factory_session=?1 OR q.factory_session IS NULL)
            AND (q.target=?2 OR q.target='supervisor')
-           AND NOT EXISTS (SELECT 1 FROM prompt_queue_recipient_ack a
-             WHERE a.prompt_id=q.id AND a.recipient IN (?2,'supervisor') AND a.reply_prompt_id IS NOT NULL)
-           AND (q.kind IN ('ask','blocker','agent_msg:ask','peer_message:ask','notice:blocker','worker_status:blocked','lifecycle_relay:task_blocked') OR instr(q.prompt,'<cas-message-kind kind=\"ask\"/>')>0
+           AND (q.kind IN ('ask','blocker','agent_msg:ask','peer_message:ask','notice:blocker','worker_status:blocked','lifecycle_relay:task_blocked') OR instr(q.prompt,'<cas-message-kind kind="ask"/>')>0
              OR instr(q.prompt,'<cas-blocker ')>0 OR instr(q.prompt,'<cas-peer-message')>0
-             OR instr(q.prompt,'<cas-supervisor-notice kind=\"blocker\"')>0 OR instr(q.prompt,'task_blocked')>0 OR instr(q.prompt,'<ci-red-run ')>0)
-         ORDER BY q.created_at,q.id")?;
+             OR instr(q.prompt,'<cas-supervisor-notice kind="blocker"')>0 OR instr(q.prompt,'task_blocked')>0 OR instr(q.prompt,'<ci-red-run ')>0 OR instr(q.prompt,'<cas-supervisor-notice kind="train_ci_red"')>0)
+         ORDER BY q.created_at,q.id"#)?;
     for id in query.query_map(params![session, recipient], |row| row.get::<_, i64>(0))? {
         let Some(row) = queue.queued_prompt(id?)? else {
             continue;
@@ -96,16 +94,6 @@ pub(crate) fn state_snapshot(
                     .filter(|e| e.transition.as_deref() == Some("task_blocked"))
                     .map(|e| e.task_id.as_str())
             });
-        if blocked_task.is_some_and(|id| {
-            all_tasks
-                .iter()
-                .any(|task| task.id == id && task.status != TaskStatus::Blocked)
-        }) {
-            continue;
-        }
-        if crate::mcp::tools::core::task::block_hold::answered_blocker_alert(root, &row) {
-            continue;
-        }
         let peer = crate::cloud::peer_mailbox::parse_envelope(&row.prompt);
         if let Some(peer) = &peer && has_outbox && db.query_row(
             "SELECT EXISTS(SELECT 1 FROM peer_message_outbox WHERE sender_name=?1 AND state='sent'
@@ -142,6 +130,28 @@ pub(crate) fn state_snapshot(
             || blocked_task.is_some()
             || peer_ask
         {
+            let replied: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM prompt_queue_recipient_ack WHERE prompt_id=?1 AND recipient IN (?2,'supervisor') AND reply_prompt_id IS NOT NULL)",
+                params![row.id, recipient], |answer| answer.get(0),
+            )?;
+            let resolved = if let Some(task_id) = blocked_task {
+                let transitioned: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE entity_type='task' AND entity_id=?1 AND event_type IN ('task_started','task_completed') AND created_at>?2)",
+                    params![task_id, row.created_at.to_rfc3339()], |event| event.get(0),
+                )?;
+                transitioned
+                    && all_tasks
+                        .iter()
+                        .any(|task| task.id == task_id && task.status != TaskStatus::Blocked)
+            } else {
+                false
+            };
+            if replied
+                || resolved
+                || crate::mcp::tools::core::task::block_hold::answered_blocker_alert(root, &row)
+            {
+                continue;
+            }
             let age = (chrono::Utc::now() - row.created_at).num_minutes().max(0);
             let summary = row.summary.as_deref().unwrap_or("question/blocker");
             asks.push((
@@ -684,6 +694,37 @@ mod tests {
         assert!(output.system_message.is_none());
         assert!(resumed.text.lines().any(|line| line == "next: none"));
         let db = Connection::open(root.join("cas.db")).unwrap();
+        crate::supervisor_notices::enqueue(
+            &root,
+            &crate::supervisor_notices::Recipient {
+                id: "snapshot-supervisor-id".into(),
+                name: "snapshot-supervisor".into(),
+                session: Some("snapshot-factory".into()),
+            },
+            "blocker",
+            "producer blocker notice",
+            "snapshot-notice-blocker",
+        )
+        .unwrap();
+        let notice: i64 = db.query_row("SELECT id FROM prompt_queue WHERE source LIKE 'supervisor-notice:%' ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
+        let outstanding =
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+        assert!(
+            outstanding.text.contains(&format!("msg {notice},")),
+            "{}",
+            outstanding.text
+        );
+        let notice_reply = queue
+            .enqueue_with_session(
+                "snapshot-supervisor",
+                "worker",
+                "resolved",
+                "snapshot-factory",
+            )
+            .unwrap();
+        queue
+            .acknowledge_for_recipients(notice, &["snapshot-supervisor".into()], Some(notice_reply))
+            .unwrap();
         for kind in [
             "notice:blocker",
             "worker_status:blocked",
