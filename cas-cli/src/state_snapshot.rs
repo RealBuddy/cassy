@@ -1,0 +1,510 @@
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use fs2::FileExt;
+use rusqlite::{Connection, OpenFlags, params};
+use sha2::{Digest, Sha256};
+
+use crate::hooks::HookInput;
+use crate::types::{AgentRole, AgentStatus, TaskStatus};
+
+pub(crate) struct Snapshot {
+    pub text: String,
+    pub hash: String,
+}
+
+fn short(text: &str, cap: usize) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(cap)
+        .collect()
+}
+
+fn line(label: &str, rows: &[(String, String)], cap: usize) -> String {
+    if rows.is_empty() {
+        return format!("{label}: none");
+    }
+    let mut shown = Vec::new();
+    for (index, (text, _)) in rows.iter().enumerate() {
+        let mut candidate = shown.clone();
+        candidate.push(short(text, 100));
+        let tail = rows
+            .get(index + 1)
+            .map(|(_, handle)| format!(" · and {} more: {handle}", rows.len() - index - 1))
+            .unwrap_or_default();
+        let value = format!("{label}: {} · {}{tail}", rows.len(), candidate.join(" · "));
+        if value.chars().count() > cap {
+            break;
+        }
+        shown = candidate;
+    }
+    let tail = rows.get(shown.len()).map(|(_, handle)| {
+        format!(
+            "and {} more: {}",
+            rows.len() - shown.len(),
+            short(handle, 50)
+        )
+    });
+    shown.extend(tail);
+    format!("{label}: {} · {}", rows.len(), shown.join(" · "))
+}
+
+pub(crate) fn state_snapshot(
+    root: &Path,
+    session: &str,
+    recipient: &str,
+    input: &HookInput,
+) -> anyhow::Result<Snapshot> {
+    let db = Connection::open_with_flags(root.join("cas.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_millis(50))?;
+    let queue = crate::store::open_prompt_queue_store(root)?;
+    let tasks = crate::store::open_task_store_local(root)?;
+    let all_tasks = tasks.list(None)?;
+    let agents = crate::store::open_agent_store(root)?.list(None)?;
+    let own = agents
+        .iter()
+        .find(|agent| agent.name == recipient && agent.factory_session.as_deref() == Some(session));
+    let aliases = crate::harness_policy::inbox_aliases(recipient, true);
+    let mut asks = Vec::new();
+    let mut ci = Vec::new();
+    let mut query = db.prepare(
+        "SELECT q.id FROM prompt_queue q
+         WHERE (q.factory_session=?1 OR q.factory_session IS NULL)
+           AND (q.target=?2 OR q.target='supervisor')
+           AND NOT EXISTS (SELECT 1 FROM prompt_queue_recipient_ack a
+             WHERE a.prompt_id=q.id AND a.recipient IN (?2,'supervisor') AND a.reply_prompt_id IS NOT NULL)
+           AND (q.kind IN ('ask','blocker') OR instr(q.prompt,'<cas-message-kind kind=\"ask\"/>')>0
+             OR instr(q.prompt,'<cas-blocker ')>0 OR instr(q.prompt,'<cas-peer-message')>0
+             OR instr(q.prompt,'task_blocked')>0 OR instr(q.prompt,'<ci-red-run ')>0)
+         ORDER BY q.created_at,q.id")?;
+    for id in query.query_map(params![session, recipient], |row| row.get::<_, i64>(0))? {
+        let Some(row) = queue.queued_prompt(id?)? else {
+            continue;
+        };
+        let blocker = crate::prompt_revalidation::parse_blocker_envelope(&row.prompt);
+        let lifecycle = cas_types::parse_lifecycle_envelope(&row.prompt);
+        let blocked_task = blocker
+            .as_ref()
+            .and_then(|b| b.task_id.as_deref())
+            .or_else(|| {
+                lifecycle
+                    .as_ref()
+                    .filter(|e| e.transition.as_deref() == Some("task_blocked"))
+                    .map(|e| e.task_id.as_str())
+            });
+        if blocked_task.is_some_and(|id| {
+            all_tasks
+                .iter()
+                .any(|task| task.id == id && task.status != TaskStatus::Blocked)
+        }) {
+            continue;
+        }
+        if crate::mcp::tools::core::task::block_hold::answered_blocker_alert(root, &row) {
+            continue;
+        }
+        let peer_ask =
+            crate::cloud::peer_mailbox::parse_envelope(&row.prompt).is_some_and(|peer| {
+                matches!(
+                    peer.kind,
+                    Some(
+                        crate::cloud::peer_mailbox::PeerMessageKind::Ask
+                            | crate::cloud::peer_mailbox::PeerMessageKind::Blocker
+                    )
+                )
+            });
+        let handle = format!("msg {}", row.id);
+        if matches!(row.kind.as_deref(), Some("ask" | "blocker"))
+            || crate::supervisor_message_wakes::is_ask(&row.prompt)
+            || blocker.is_some()
+            || blocked_task.is_some()
+            || peer_ask
+        {
+            let age = (chrono::Utc::now() - row.created_at).num_minutes().max(0);
+            let summary = row.summary.as_deref().unwrap_or("question/blocker");
+            asks.push((
+                format!(
+                    "{} {} ({handle}, {age}m)",
+                    short(&row.source, 24),
+                    short(summary, 35)
+                ),
+                handle,
+            ));
+        } else if let Some(red) = cas_types::parse_ci_red_run_envelope(&row.prompt)
+            && !all_tasks.iter().any(|task| {
+                task.is_terminal() && task.branch.as_deref() == Some(red.branch.as_str())
+            })
+            && row.created_at > chrono::Utc::now() - chrono::Duration::hours(1)
+        {
+            ci.push((format!("{} ({handle})", short(&red.branch, 45)), handle));
+        }
+    }
+    let merge: Vec<_> = all_tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::AwaitingMerge)
+        .filter_map(|task| {
+            let state = tasks
+                .get_execution_state(&task.id)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let held = state.get("merge_hold").filter(|hold| !hold.is_null());
+            let reason = if task.deliverables.merge_conflicted {
+                Some("conflict")
+            } else {
+                held.and_then(|hold| hold["reason"].as_str())
+            };
+            reason.map(|reason| {
+                (
+                    format!("{} {}", task.id, short(reason, 48)),
+                    task.id.clone(),
+                )
+            })
+        })
+        .collect();
+    let mut executing = 0;
+    let mut idle = 0;
+    let mut blocked = 0;
+    let mut stalled = 0;
+    for agent in agents.iter().filter(|agent| {
+        agent.role == AgentRole::Worker
+            && agent.factory_session.as_deref() == Some(session)
+            && agent.status != AgentStatus::Shutdown
+    }) {
+        if agent.status == AgentStatus::Stale {
+            stalled += 1;
+        } else if all_tasks.iter().any(|task| {
+            task.status == TaskStatus::Blocked
+                && task
+                    .assignee
+                    .as_deref()
+                    .is_some_and(|owner| owner == agent.name || owner == agent.id)
+        }) {
+            blocked += 1;
+        } else if agent.active_tasks > 0 {
+            executing += 1;
+        } else {
+            idle += 1;
+        }
+    }
+    let trains: Vec<_> = all_tasks
+        .iter()
+        .filter(|task| {
+            !task.is_terminal()
+                && crate::mcp::tools::core::task::release_train::is_release_train(task)
+        })
+        .collect();
+    let train: Vec<_> = trains
+        .iter()
+        .map(|task| {
+            let state =
+                if crate::mcp::tools::core::workflow::release_freeze::freeze_of(task).is_some() {
+                    "frozen"
+                } else if crate::mcp::tools::core::task::release_train::is_cut_train(task) {
+                    "cut"
+                } else {
+                    "open"
+                };
+            (format!("{} {state}", task.id), task.id.clone())
+        })
+        .collect();
+    let reminders = crate::store::open_reminder_store(root)?.list_all_pending()?;
+    let mut reminders: Vec<_> = reminders
+        .into_iter()
+        .filter(|reminder| {
+            reminder.session_id.as_deref() == Some(session)
+                && (aliases.iter().any(|alias| reminder.target_id == *alias)
+                    || own.is_some_and(|agent| reminder.target_id == agent.id))
+        })
+        .collect();
+    reminders.sort_by_key(|reminder| {
+        (
+            reminder.trigger_at.is_none(),
+            reminder.trigger_at,
+            reminder.id,
+        )
+    });
+    let next: Vec<_> = reminders
+        .first()
+        .map(|reminder| {
+            let when = reminder
+                .trigger_at
+                .map(|at| format!("in {}m", (at - chrono::Utc::now()).num_minutes().max(0)))
+                .or_else(|| reminder.trigger_event.clone())
+                .unwrap_or_default();
+            (
+                format!(
+                    "{when} {} (reminder {})",
+                    short(&reminder.message, 35),
+                    reminder.id
+                ),
+                format!("reminder {}", reminder.id),
+            )
+        })
+        .into_iter()
+        .collect();
+    let config = crate::config::Config::load(root).unwrap_or_default();
+    let context = input
+        .transcript_path
+        .as_deref()
+        .and_then(|path| {
+            crate::mcp::tools::service::factory_ops::read_context_usage_from_tail_for_cli(
+                Path::new(path),
+                cas_mux::SupervisorCli::Claude,
+            )
+        })
+        .map(|usage| {
+            let window = usage
+                .model_context_window
+                .or_else(|| crate::supervisor_auto_clear::harness_window(root, &input.session_id));
+            let cap = config.factory().supervisor_wake_input_budget;
+            let threshold = window
+                .map(|window| window * 80 / 100)
+                .map_or(cap, |window| if cap == 0 { 0 } else { cap.min(window) });
+            format!("{}K of {}K", usage.input_tokens / 1000, threshold / 1000)
+        })
+        .unwrap_or_else(|| "unknown".into());
+    let text = format!(
+        "<cas-state>\n{}\n{}\n{}\nworkers: {executing} executing · {idle} idle · {blocked} blocked · {stalled} stalled\n{}\n{}\ncontext: {context}\n</cas-state>",
+        line("asks", &asks, 240),
+        line("merge", &merge, 150),
+        line("ci", &ci, 120),
+        line("train", &train, 95),
+        line("next", &next, 125)
+    );
+    let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
+    Ok(Snapshot { text, hash })
+}
+
+fn receipt_path(root: &Path, session: &str, recipient: &str) -> PathBuf {
+    let key = format!(
+        "{:x}",
+        Sha256::digest(format!("{session}\0{recipient}").as_bytes())
+    );
+    root.join("state-snapshot").join(key)
+}
+
+pub(crate) fn reset(root: &Path, input: &HookInput) {
+    let recipient = std::env::var("CAS_AGENT_NAME").unwrap_or_default();
+    let path = receipt_path(root, &input.session_id, &recipient);
+    if let Ok(file) = OpenOptions::new().write(true).open(path)
+        && file.try_lock_exclusive().is_ok()
+    {
+        let _ = file.set_len(0);
+    }
+}
+
+pub(crate) fn enabled(input: &HookInput) -> bool {
+    crate::harness_policy::is_supervisor(input)
+        && crate::harness_policy::own_harness_from_env() == cas_mux::SupervisorCli::Claude
+        && crate::hooks::handlers::handlers_middle::factory_inbox::owns_factory_inbox(input)
+}
+
+pub(crate) fn surface(root: &Path, input: &HookInput) -> Option<String> {
+    if !enabled(input) {
+        return None;
+    }
+    let recipient = std::env::var("CAS_AGENT_NAME").ok()?;
+    let session = std::env::var("CAS_FACTORY_SESSION").ok()?;
+    let snapshot = state_snapshot(root, &session, &recipient, input).ok()?;
+    let path = receipt_path(root, &input.session_id, &recipient);
+    fs::create_dir_all(path.parent()?).ok()?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .ok()?;
+    file.try_lock_exclusive().ok()?;
+    let mut previous = String::new();
+    (&mut file).take(128).read_to_string(&mut previous).ok()?;
+    if previous == snapshot.hash {
+        return None;
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.write_all(snapshot.hash.as_bytes()).ok()?;
+    file.set_len(snapshot.hash.len() as u64).ok()?;
+    Some(snapshot.text)
+}
+
+pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> String {
+    let kind = row.kind.as_deref().unwrap_or("message");
+    format!(
+        "wake: {} from {} (msg {}) · state below",
+        short(kind, 25),
+        short(&row.source, 35),
+        row.id
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::handlers::handlers_middle::factory_inbox::surface_factory_inbox;
+    use cas_store::QueueOrigin;
+
+    fn input(event: &str) -> HookInput {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "snapshot-session", "hook_event_name": event,
+            "agent_role": "supervisor", "agent_id": "supervisor@snapshot-factory",
+            "prompt": "continue", "cwd": "/tmp", "tool_name": "Bash"
+        }))
+        .unwrap()
+    }
+
+    fn env(root: &Path) -> crate::test_support::TestEnvGuard {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_ROOT", root);
+        env.set("CAS_AGENT_NAME", "snapshot-supervisor");
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        env.set("CAS_FACTORY_SESSION", "snapshot-factory");
+        env.set("CAS_FACTORY_SUPERVISOR_CLI", "claude");
+        env.remove(crate::internal_llm::INTERNAL_LLM_ENV);
+        env
+    }
+
+    fn snapshot_part(text: &str) -> &str {
+        let start = text.find("<cas-state>").expect("state block");
+        &text[start..text[start..].find("</cas-state>").unwrap() + start + "</cas-state>".len()]
+    }
+
+    #[test]
+    fn claude_snapshot_is_bounded_shared_and_reset_after_start_compaction_clear() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = env(temp.path());
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        for n in 0..40 {
+            queue
+                .enqueue_with_session(
+                    "worker",
+                    "supervisor",
+                    &crate::supervisor_message_wakes::attach_waking_kind(
+                        &format!("{n} {}", "界".repeat(500)),
+                        "ask",
+                    ),
+                    "snapshot-factory",
+                )
+                .unwrap();
+        }
+        let prompt = input("UserPromptSubmit");
+        let first = surface_factory_inbox(Some(&root), &prompt).unwrap();
+        let snapshot = snapshot_part(&first);
+        assert!(snapshot.chars().count() <= 1000);
+        assert_eq!(
+            snapshot.lines().filter(|line| line.contains(':')).count(),
+            7
+        );
+        let again = surface_factory_inbox(Some(&root), &prompt);
+        assert!(!again.as_deref().unwrap_or("").contains("<cas-state>"));
+        let tool = input("PostToolUse");
+        assert!(
+            !crate::hooks::turn_context::fallback_context(&root, &tool)
+                .as_deref()
+                .unwrap_or("")
+                .contains("<cas-state>")
+        );
+        for source in ["startup", "compact", "clear"] {
+            let start: HookInput = serde_json::from_value(serde_json::json!({
+                "session_id": "snapshot-session", "hook_event_name": "SessionStart",
+                "agent_role": "supervisor", "source": source
+            }))
+            .unwrap();
+            crate::hooks::handle_session_start(&start, Some(&root)).unwrap();
+            let fallback = crate::hooks::turn_context::fallback_context(&root, &tool).unwrap();
+            assert_eq!(snapshot_part(&fallback), snapshot);
+            assert!(surface(&root, &tool).is_none());
+        }
+        let child: HookInput = serde_json::from_value(serde_json::json!({
+            "session_id":"snapshot-session", "agent_role":"supervisor", "agent_id":"child-hex"
+        }))
+        .unwrap();
+        reset(&root, &tool);
+        assert!(surface(&root, &child).is_none());
+        assert!(surface(&root, &tool).is_some());
+    }
+
+    #[test]
+    fn asks_survive_surfacing_until_reply_or_task_action_and_operator_blockers_stay_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = env(temp.path());
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let ask = queue
+            .enqueue_with_session(
+                "worker",
+                "supervisor",
+                &crate::supervisor_message_wakes::attach_waking_kind("choose retry", "ask"),
+                "snapshot-factory",
+            )
+            .unwrap();
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let mut task =
+            crate::types::Task::new("cas-snapshot-blocked".into(), "blocked fixture".into());
+        task.status = TaskStatus::Blocked;
+        tasks.add(&task).unwrap();
+        let blocker_body = "BLOCKER PAYLOAD: retain every byte";
+        let blocker = crate::prompt_revalidation::attach_blocker_envelope(
+            blocker_body,
+            "worker",
+            Some(&task.id),
+        );
+        queue
+            .enqueue_with_session("worker", "supervisor", &blocker, "snapshot-factory")
+            .unwrap();
+        let operator_body = "OPERATOR PAYLOAD: retain every byte";
+        queue
+            .enqueue_urgent_with_outcome(
+                "phone",
+                "supervisor",
+                operator_body,
+                Some("snapshot-factory"),
+                None,
+                None,
+                false,
+                Some(&QueueOrigin::PairedDevice {
+                    device_id: "phone".into(),
+                }),
+            )
+            .unwrap();
+        let prompt = input("UserPromptSubmit");
+        let before =
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+        let surfaced = surface_factory_inbox(Some(&root), &prompt).unwrap();
+        assert!(surfaced.contains(operator_body));
+        assert!(surfaced.contains(&blocker));
+        assert!(surfaced.contains(&format!("(msg {ask})")));
+        assert!(!surfaced.contains("choose retry"));
+        let after =
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+        assert_eq!(
+            before.hash, after.hash,
+            "a display receipt cannot answer an ask"
+        );
+        let reply = queue
+            .enqueue_with_session("supervisor", "worker", "use retry=3", "snapshot-factory")
+            .unwrap();
+        queue
+            .acknowledge_for_recipients(ask, &["supervisor".into()], Some(reply))
+            .unwrap();
+        let answered =
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+        assert_ne!(answered.hash, before.hash);
+        assert!(!answered.text.contains(&format!("msg {ask},")));
+        task.status = TaskStatus::InProgress;
+        tasks.update(&task).unwrap();
+        let resumed =
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+        assert_ne!(resumed.hash, answered.hash);
+        assert!(resumed.text.lines().any(|line| line == "asks: none"));
+        let stop: HookInput = serde_json::from_value(serde_json::json!({
+            "session_id":"snapshot-session", "hook_event_name":"Stop", "agent_role":"supervisor", "stop_hook_active":true
+        })).unwrap();
+        let output = crate::hooks::handle_stop(&stop, Some(&root)).unwrap();
+        assert!(output.system_message.is_none());
+        assert!(resumed.text.lines().any(|line| line == "next: none"));
+    }
+}

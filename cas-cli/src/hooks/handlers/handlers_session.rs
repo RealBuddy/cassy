@@ -24,6 +24,7 @@ pub fn handle_session_start(
     input: &HookInput,
     cas_root: Option<&Path>,
 ) -> Result<HookOutput, MemError> {
+    if let Some(root) = cas_root { crate::state_snapshot::reset(root, input); }
     let timer = TraceTimer::new();
 
     // Computed inside the inner `cas_root` block and applied to the output

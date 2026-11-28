@@ -317,6 +317,8 @@ pub fn handle_pre_compact(
         None => return Ok(HookOutput::empty()),
     };
 
+    crate::state_snapshot::reset(cas_root, input);
+
     // Native PreCompact is an execution fact, unlike submission of /compact.
     // Record it before optional context work; failures must not block compaction.
     let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(

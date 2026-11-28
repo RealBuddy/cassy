@@ -342,6 +342,8 @@ pub(crate) fn fallback_context_within(
         CurrentTurn, inbox_signal_stamp, names_wake_pointer, surface_factory_inbox_after_tool_result,
         surface_polled_unacked, surface_turn_prompt_rows,
     };
+    let snapshot = crate::state_snapshot::surface(root, input);
+    let reserved = reserved + snapshot.as_ref().map_or(0, |text| text.chars().count());
     let turn = input
         .transcript_path
         .as_deref()
@@ -359,9 +361,9 @@ pub(crate) fn fallback_context_within(
         })
         .unwrap_or((false, false, false));
     if signal.is_none() && !turn_unserved && !pointers_pending && !polled_pending {
-        return None;
+        return snapshot;
     }
-    let mut receipt = Receipt::open(root, &input.session_id)?;
+    let Some(mut receipt) = Receipt::open(root, &input.session_id) else { return snapshot; };
     let mut parts = Vec::new();
     let mut changed = false;
     // cas-1f0c: one render budget for every block this output carries.
@@ -465,6 +467,7 @@ pub(crate) fn fallback_context_within(
             "cas-1f0c: turn-context receipt not saved; returning the rendered context anyway"
         );
     }
+    parts.extend(snapshot);
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
