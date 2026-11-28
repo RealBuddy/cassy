@@ -974,79 +974,48 @@ mod tests {
         }
     }
 
-    /// A dead process releases no train authority. Only the pinned owner
-    /// may admit this train, even when another supervisor can run locally.
     #[tokio::test]
-    async fn train_owner_remains_required_after_previous_process_exits_cas_b674() {
+    async fn registered_supervisors_resume_any_train_cas_90d3() {
         let fixture = Fixture::new();
         fixture.start().await;
         let agents = fixture.core.open_agent_store().unwrap();
-        let mut successor = Agent::new("supervisor-2".into(), "supervisor-2".into());
-        successor.role = AgentRole::Supervisor;
-        successor.factory_session = Some("queue-session".into());
+        let tasks = fixture.core.open_task_store().unwrap();
+        let mut successor = Agent::new_with_role("supervisor-2".into(), "supervisor-2".into(), AgentRole::Supervisor);
+        successor.factory_session = Some("successor-session".into());
         agents.register(&successor).unwrap();
-        let takeover = || async {
-            let core = CasCore::with_daemon(fixture.root.clone(), None, None);
-            core.set_agent_id_for_testing("supervisor-2".into());
-            let service = crate::mcp::CasService::new(core, None);
+        let core = CasCore::with_daemon(fixture.root.clone(), None, None);
+        core.set_agent_id_for_testing(successor.id.clone());
+        let service = crate::mcp::CasService::new(core, None);
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead_pid = child.id();
+        child.wait().unwrap();
+        for (pid, owner) in [
+            (Some(std::process::id()), Some("supervisor")),
+            (Some(dead_pid), Some("supervisor")),
+            (Some(std::process::id()), Some("supervisor-2")),
+            (Some(std::process::id()), None),
+        ] {
+            let mut prior = agents.get("supervisor").unwrap();
+            prior.pid = pid;
+            agents.update(&prior).unwrap();
+            let mut epic = tasks.get("cas-train").unwrap();
+            epic.epic_verification_owner = owner.map(str::to_string);
+            tasks.update(&epic).unwrap();
+            let queue_path = path(&fixture.root, fixture._repo.path(), "epic/train").unwrap();
+            let mut queue = read(&queue_path).unwrap().unwrap();
+            queue.supervisor = prior.id;
+            queue.session = "queue-session".into();
+            save(&queue_path, &mut queue).unwrap();
             let request = serde_json::from_value(serde_json::json!({
                 "action": "train_merge", "id": "cas-train", "task_ids": fixture.ids
-            }))
-            .unwrap();
-            service.factory(Parameters(request)).await
-        };
-
-        // The owner's recorded process is this test: live, so it keeps the train.
-        let mut owner = agents.get("supervisor").unwrap();
-        owner.pid = Some(std::process::id());
-        agents.update(&owner).unwrap();
-        let held = takeover().await;
-        assert!(held.is_err() || held.unwrap().is_error == Some(true));
-
-        // Its process exits; the row stays `active`.
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        owner.pid = Some(child.id());
-        child.wait().unwrap();
-        agents.update(&owner).unwrap();
-        let held = takeover().await;
-        assert!(held.is_err() || held.unwrap().is_error == Some(true));
-        let queue = read(&path(&fixture.root, fixture._repo.path(), "epic/train").unwrap()).unwrap().unwrap();
-        assert_eq!(queue.supervisor, "supervisor");
-    }
-
-    /// GH #2316: a train handed to a new live owner is held only by a live
-    /// prior owner. Once that session ends, the current owner adopts the queue.
-    #[tokio::test]
-    async fn ended_prior_owner_queue_is_adopted_by_current_train_owner_gh_2316() {
-        let fixture = Fixture::new();
-        fixture.start().await;
-        let agents = fixture.core.open_agent_store().unwrap();
-        let mut successor = Agent::new("supervisor-2".into(), "supervisor-2".into());
-        successor.role = AgentRole::Supervisor;
-        successor.factory_session = Some("queue-session".into());
-        agents.register(&successor).unwrap();
-        let tasks = fixture.core.open_task_store().unwrap();
-        let mut epic = tasks.get("cas-train").unwrap();
-        epic.epic_verification_owner = Some("supervisor-2".into());
-        tasks.update(&epic).unwrap();
-        let takeover = || {
-            let core = CasCore::with_daemon(fixture.root.clone(), None, None);
-            core.set_agent_id_for_testing("supervisor-2".into());
-            core.train_merge("cas-train", Some(&fixture.ids), false, None)
-        };
-        let queue = || read(&path(&fixture.root, fixture._repo.path(), "epic/train").unwrap()).unwrap().unwrap();
-
-        let held = takeover().unwrap_err().to_string();
-        assert!(held.contains("[G-113]"), "{held}");
-        assert_eq!(queue().supervisor, "supervisor");
-
-        let mut prior = agents.get("supervisor").unwrap();
-        prior.status = cas_types::AgentStatus::Shutdown;
-        agents.update(&prior).unwrap();
-        takeover().unwrap();
-        let adopted = queue();
-        assert_eq!(adopted.supervisor, "supervisor-2");
-        assert_eq!(adopted.entries.len(), fixture.ids.len());
+            })).unwrap();
+            let response = service.factory(Parameters(request)).await.unwrap();
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+            let resumed = read(&queue_path).unwrap().unwrap();
+            assert_eq!(resumed.supervisor, successor.id);
+            assert_eq!(resumed.session, "successor-session");
+            assert_eq!(resumed.entries.len(), fixture.ids.len());
+        }
     }
 
     #[tokio::test]

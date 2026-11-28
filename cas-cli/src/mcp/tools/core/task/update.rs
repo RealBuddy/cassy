@@ -3944,6 +3944,59 @@ mod epic_owner_transfer_auth_tests {
         a
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peer_epic_owner_transfer_uses_project_directory_cas_90d3() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::matchers::{method, path};
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        core.set_agent_id_for_testing("local".into());
+        let agents = core.open_agent_store().unwrap();
+        agents.register(&Agent::new_with_role("local".into(), "local".into(), AgentRole::Supervisor)).unwrap();
+        let tasks = core.open_task_store().unwrap();
+        let mut epic = cas_types::Task::new("cas-peer-train".into(), "Peer transfer".into());
+        epic.task_type = cas_types::TaskType::Epic;
+        epic.epic_verification_owner = Some("local".into());
+        tasks.add(&epic).unwrap();
+        let server = MockServer::start().await;
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='github.com/acme/owner-transfer'\n").unwrap();
+        crate::cloud::CloudConfig {
+            endpoint: server.uri(), token: Some("fixture-token".into()), ..Default::default()
+        }.save_to_cas_dir(&root).unwrap();
+        let row = |id: &str, role: &str, project: &str, user: &str, age: i64| serde_json::json!({
+            "id": id, "name": id, "agent_type": "primary", "status": "active", "active_tasks": 0,
+            "last_heartbeat": (chrono::Utc::now()-chrono::Duration::seconds(age)).to_rfc3339(),
+            "machine_id": "peer-box", "user_id": user,
+            "metadata": {"role":role,"canonical_id":project,"factory_session":"peer-session","hostname":"peer-box"}
+        });
+        let project = "github.com/acme/owner-transfer";
+        Mock::given(method("GET")).and(path("/api/agents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"agents":[
+                row("local","supervisor",project,"account",0),
+                row("remote-a","supervisor",project,"account",0),
+                row("remote-b","supervisor",project,"account",0),
+                row("foreign","supervisor","github.com/acme/other","account",0),
+                row("teammate","supervisor",project,"other-account",0),
+                row("worker","worker",project,"account",0),
+                row("stale","supervisor",project,"account",600)
+            ]}))).mount(&server).await;
+        for (selector, canonical) in [("remote-a", "remote-a"), ("remote-b@peer-box", "remote-b")] {
+            let request = serde_json::from_value(serde_json::json!({"id":epic.id,"epic_verification_owner":selector})).unwrap();
+            let response = core.cas_task_update(Parameters(request)).await.unwrap();
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+            assert_eq!(tasks.get(&epic.id).unwrap().epic_verification_owner.as_deref(), Some(canonical));
+        }
+        for selector in ["foreign", "teammate", "worker", "stale", "missing"] {
+            let request = serde_json::from_value(serde_json::json!({"id":epic.id,"epic_verification_owner":selector})).unwrap();
+            assert!(core.cas_task_update(Parameters(request)).await.is_err(), "{selector}");
+            assert_eq!(tasks.get(&epic.id).unwrap().epic_verification_owner.as_deref(), Some("remote-b"));
+        }
+        assert_eq!(agents.list(None).unwrap().len(), 1);
+    }
+
     #[test]
     fn test_bf98_normalize_assignee_empty_clears() {
         assert_eq!(normalize_assignee_update_value(""), None);
