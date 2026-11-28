@@ -1,11 +1,12 @@
 use crate::mcp::tools::core::imports::*;
+use cas_types::IssueSeverity;
 
 /// Structured task label marking an Open task that was reopened by a rejected
 /// supervisor review and therefore needs a supervisor recovery decision.
 pub const VERIFICATION_REJECTED_REOPEN_LABEL: &str = "verification-rejected-reopen";
 
 const MAX_VERIFICATION_ISSUES_BYTES: usize = 512 * 1024;
-const VERIFICATION_ISSUE_FIELDS: &str = "each issue requires string fields `file`, `category`, and `problem` (`description` or `message` may replace `problem`); optional fields are `line`, `severity`, `code`, and `suggestion` (`fix` may replace `suggestion`)";
+const VERIFICATION_ISSUE_FIELDS: &str = "each issue requires string fields `file`, `category`, and `problem` (`description` or `message` may replace `problem`); optional fields are `line`, `severity`, `impact` (correctness, safety, signal, user_experience, improvement), `code`, and `suggestion` (`fix` may replace `suggestion`)";
 
 fn invalid_verification_issues(reason: impl std::fmt::Display) -> String {
     format!("Invalid verification issues: {reason}; input omitted; {VERIFICATION_ISSUE_FIELDS}.")
@@ -84,6 +85,11 @@ fn parse_verification_issues(issues_json: &str) -> Result<Vec<VerificationIssue>
             )));
         }
 
+        if let Some(impact) = object.get("impact") {
+            if !impact.is_null() && !matches!(impact.as_str(), Some("correctness" | "safety" | "signal" | "user_experience" | "improvement")) {
+                return Err(invalid_verification_issues(format!("item {index} has an unknown impact")));
+            }
+        }
         for field in ["code", "suggestion"] {
             if let Some(value) = object.get(field) {
                 if !value.is_string() && !(field == "suggestion" && value.is_null()) {
@@ -122,7 +128,71 @@ fn parse_verification_issues(issues_json: &str) -> Result<Vec<VerificationIssue>
         .map_err(|_| invalid_verification_issues("could not decode issue objects"))
 }
 
+fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -> VerificationStatus {
+    if !matches!(status, VerificationStatus::Approved | VerificationStatus::Rejected) {
+        return status;
+    }
+    let mut explicit_blocker = false;
+    for issue in &mut content.issues {
+        if let Some(impact) = issue.impact {
+            issue.severity = if impact == cas_types::ReviewImpact::Improvement {
+                IssueSeverity::Warning
+            } else {
+                explicit_blocker = true;
+                IssueSeverity::Blocking
+            };
+        }
+    }
+    let normalized = if explicit_blocker {
+        VerificationStatus::Rejected
+    } else if status == VerificationStatus::Rejected && !content.issues.is_empty()
+        && content.issues.iter().all(|issue| issue.impact == Some(cas_types::ReviewImpact::Improvement))
+    {
+        VerificationStatus::Approved
+    } else {
+        status
+    };
+    if normalized != status {
+        content.summary = format!("{} (finding impact policy).\n{}", normalized, content.summary);
+    }
+    normalized
+}
+
 impl CasCore {
+    fn record_review_improvements(&self, source: &Task) -> Result<(), McpError> {
+        let fail = |error| Self::error(ErrorCode::INTERNAL_ERROR, format!("Review follow-up: {error}"));
+        let mut findings = std::collections::BTreeSet::new();
+        for verdict in self.open_verification_store()?.get_for_task(&source.id).map_err(|e| fail(e.to_string()))? {
+            if !matches!(verdict.status, VerificationStatus::Approved | VerificationStatus::Rejected) { continue; }
+            for issue in verdict.issues.iter().filter(|issue| issue.impact == Some(cas_types::ReviewImpact::Improvement)) {
+                findings.insert(serde_json::to_string(issue).map_err(|e| fail(e.to_string()))?);
+            }
+        }
+        if findings.is_empty() { return Ok(()); }
+        let store = self.open_task_store()?;
+        let id = format!("{}-improvements", source.id);
+        let description = format!("Non-blocking review improvements for {}.\n\n{}", source.id,
+            findings.into_iter().collect::<Vec<_>>().join("\n"));
+        match store.get(&id) {
+            Ok(current) => {
+                if current.description != description {
+                    let mut updated = current.clone();
+                    updated.description = description;
+                    store.update_if_current(&updated, &current).map_err(|e| fail(e.to_string()))?;
+                }
+            }
+            Err(cas_store::StoreError::NotFound(_) | cas_store::StoreError::TaskNotFound(_)) => {
+                let mut followup = Task::new(id, format!("Review improvements: {}", source.title));
+                followup.description = description;
+                followup.origin_project = source.origin_project.clone();
+                followup.priority = cas_types::Priority(4);
+                store.add(&followup).map_err(|e| fail(e.to_string()))?;
+            }
+            Err(error) => return Err(fail(error.to_string())),
+        }
+        Ok(())
+    }
+
     pub async fn cas_verification_add(
         &self,
         Parameters(req): Parameters<VerificationAddRequest>,
@@ -187,6 +257,9 @@ impl CasCore {
         authored_content.files_reviewed = files_reviewed;
         authored_content.sanitize_verifier_authored_content();
         let submitted_summary = authored_content.summary.clone();
+        let review_status = apply_review_policy(
+            VerificationStatus::from_storage(&req.status, None), &mut authored_content,
+        );
 
         let verification_store = self.open_verification_store()?;
         let task_store = self.open_task_store()?;
@@ -233,7 +306,7 @@ impl CasCore {
                     .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
             {
                 let mut candidate = authored_content.clone();
-                candidate.status = VerificationStatus::from_storage(&req.status, None);
+                candidate.status = review_status;
                 candidate.set_agent(caller_id.clone());
                 candidate.provenance = cas_types::VerificationProvenance::SupervisorDirect;
                 candidate.dispatch_id = Some(dispatch_id.to_string());
@@ -243,6 +316,7 @@ impl CasCore {
                     candidate.verification_type = VerificationType::Epic;
                 }
                 if supervisor_verification_retry_matches(&existing, &candidate, req.duration_ms) {
+                    self.record_review_improvements(&task)?;
                     return Ok(Self::success(format!("Verification {} for task {} (idempotent retry; already closed).", existing.id, req.task_id)));
                 }
             }
@@ -269,7 +343,7 @@ impl CasCore {
                 "Invalid verification status. Expected: approved, rejected, supervisor_call, error, or skipped.",
             ));
         }
-        let status = VerificationStatus::from_storage(&req.status, None);
+        let status = review_status;
 
         if status == VerificationStatus::Pending {
             return Err(Self::error(
@@ -814,6 +888,7 @@ impl CasCore {
             {
                 if supervisor_verification_retry_matches(&existing, &verification, req.duration_ms)
                 {
+                    self.record_review_improvements(&task)?;
                     // The verdict may have committed while the best-effort
                     // post-commit wake failed. An identical supervisor retry
                     // repairs that wake without recording a second verdict.
@@ -1247,6 +1322,7 @@ impl CasCore {
             crate::factory_review_scratch::reclaim_task_targets(&self.cas_root, &req.task_id).await;
         }
 
+        self.record_review_improvements(&task)?;
         let status_emoji = verification_status_emoji(verification.status);
 
         // Queue recovery only after the verdict transaction commits, so its
@@ -1770,6 +1846,42 @@ mod lifecycle_friction_tests {
         )
         .unwrap();
         (dir, core, task, dispatch)
+    }
+
+    #[tokio::test]
+    async fn review_impact_controls_verdict_and_one_followup_cas_8e19() {
+        let mut env = TestEnvGuard::temp_home();
+        for (impact, submitted, expected) in [
+            ("improvement", "rejected", VerificationStatus::Approved),
+            ("correctness", "approved", VerificationStatus::Rejected),
+            ("safety", "approved", VerificationStatus::Rejected),
+            ("signal", "approved", VerificationStatus::Rejected),
+            ("user_experience", "approved", VerificationStatus::Rejected),
+        ] {
+            let (_dir, core, task, dispatch) = fixture(&mut env);
+            let mut findings = vec![serde_json::json!({"file":"src/view.rs", "category":"unnecessary_complexity",
+                "problem":"A smaller implementation suffices", "severity":"blocking", "impact":"improvement"})];
+            findings.push(serde_json::json!({"file":"src/view.rs", "category":"fixture_fidelity",
+                "problem":"The observed result differs", "severity":"warning", "impact":impact}));
+            let request = serde_json::json!({"task_id":task.id, "dispatch_id":dispatch.id,
+                "status":submitted, "summary":"Review finding", "issues":findings.to_string()});
+            for _ in 0..2 {
+                core.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap();
+            }
+            let verdict = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id).unwrap().unwrap();
+            assert_eq!(verdict.status, expected, "{impact}");
+            assert!(!verdict.issues[0].is_blocking());
+            assert_eq!(verdict.issues[1].is_blocking(), impact != "improvement");
+            let tasks = core.open_task_store().unwrap().list(None).unwrap();
+            let followups: Vec<_> = tasks.iter().filter(|row| row.id == format!("{}-improvements", task.id)).collect();
+            assert_eq!(followups.len(), 1);
+            assert_eq!(followups[0].priority, cas_types::Priority(4));
+            assert!(followups[0].assignee.is_none());
+            let saved: Vec<serde_json::Value> = followups[0].description.lines()
+                .filter_map(|line| serde_json::from_str(line).ok()).collect();
+            assert_eq!(saved.len(), if impact == "improvement" { 2 } else { 1 });
+            assert!(saved.iter().all(|issue| issue["impact"] == "improvement"));
+        }
     }
 
     #[tokio::test]
