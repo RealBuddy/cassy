@@ -82,6 +82,8 @@ fn landed_release_flows_into_the_open_train_and_tells_its_workers() {
     assert_eq!(run(origin.path(), &["rev-parse", LANE]), local, "and origin carries it");
     let queue = open_supervisor_queue_store(&cas_dir).unwrap();
     assert_eq!(queue.peek("w-id", 10).unwrap().len(), 1, "the in-flight worker is told");
+    let notice: serde_json::Value = serde_json::from_str(&queue.peek("w-id", 10).unwrap()[0].payload).unwrap();
+    assert_eq!(notice["context"]["rebase_required"], true);
 
     assert_eq!(sync_open_trains(&cas_dir).unwrap(), 0, "a synced train is left alone");
     assert_eq!(run(dir.path(), &["rev-parse", LANE]), local);

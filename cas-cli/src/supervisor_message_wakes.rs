@@ -84,6 +84,11 @@ pub(crate) fn quiet(text: &str) -> bool {
         .strip_prefix("[CAS reply:")
         .and_then(|s| s.split_once('\n').map(|(_, text)| text))
         .unwrap_or(text);
+    let unframed = text.strip_prefix(QUIET).unwrap_or(text).trim_start();
+    if cas_types::parse_lifecycle_envelope(unframed)
+        .is_some_and(|event| event.new_status == cas_types::TaskStatus::Blocked) {
+        return false;
+    }
     text.starts_with(QUIET) || pure_ack(text)
 }
 

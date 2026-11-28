@@ -5724,6 +5724,8 @@ fn supervisor_delivery_kind(
     let has_agents = agents_table_exists(conn)?;
     let daemon = matches!(origin, Some(QueueOrigin::Daemon));
     let event = delivery_classification::event(conn, source, prompt, daemon)?;
+    let wake_kind = delivery_classification::explicit_class(&event.kind).is_none()
+        .then(|| event.kind.clone());
     match delivery_class(&event.kind) {
         DeliveryClass::State => return Ok(Some("state".into())),
         DeliveryClass::Delete => return Ok(Some("delete".into())),
@@ -5738,7 +5740,7 @@ fn supervisor_delivery_kind(
     } else {
         (target == "supervisor").then(|| target.to_string())
     };
-    let Some(supervisor) = supervisor else { return Ok(None); };
+    let Some(supervisor) = supervisor else { return Ok(wake_kind); };
     let mut boundary = event.boundary;
     if daemon {
         if let Some((_, json)) = prompt.rsplit_once("\n\n<cas-director-ready>")
@@ -5764,7 +5766,7 @@ fn supervisor_delivery_kind(
                 None
             };
         let Some(worker) = worker else {
-            return Ok(None);
+            return Ok(wake_kind);
         };
         if let Some((_, json)) = prompt.rsplit_once("<cas-merge-request>")
             && let Some(json) = json.strip_suffix("</cas-merge-request>")
@@ -5775,7 +5777,7 @@ fn supervisor_delivery_kind(
                 .get("source_freshness_unavailable")
                 .is_none_or(|v| v.is_null())
             {
-                return Ok(None);
+                return Ok(wake_kind);
             }
             if let (Some(task), Some(head)) =
                 (event["task_id"].as_str(), event["branch_tip"].as_str())
@@ -5819,10 +5821,10 @@ fn supervisor_delivery_kind(
         }
     }
     let Some((task, head)) = boundary else {
-        return Ok(None);
+        return Ok(wake_kind);
     };
     if task.is_empty() || head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(None);
+        return Ok(wake_kind);
     }
     // Cassy owns verdict/close once this exact delivery has landed. Keep a
     // late readiness fact, but do not ask the supervisor to merge it again.
@@ -6804,7 +6806,9 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                 "SELECT id, prompt, summary, kind FROM prompt_queue
                  WHERE factory_session = ? AND origin_agent_id = ?
                    AND processed_at IS NULL AND transport_delivered_at IS NULL
-                   AND (kind IS NULL OR kind IN ('state', 'supervisor_digest'))
+                   AND (kind IS NULL OR kind IN ('state', 'supervisor_digest') OR
+                       json_extract(CASE WHEN json_valid(attribution_json) THEN attribution_json ELSE '{}' END,
+                           '$.delivery_classification.default_wake')=1)
                    AND COALESCE(highest_stage, 'enqueued')
                        NOT IN ('confirmed', 'dropped', 'suppressed', 'abandoned')
                  ORDER BY id",
@@ -6827,7 +6831,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             let candidates = pending.into_iter().filter(|(_, old_prompt, _, old_kind)| {
                 // Quiet actions still fold; a digest of an independent merge
                 // episode must retain its own evidence and reservation.
-                (old_kind.is_none() || split_quiet_marker(old_prompt).0
+                (old_kind.is_none() || old_kind.as_deref().is_some_and(|kind| delivery_classification::explicit_class(kind).is_none()) || split_quiet_marker(old_prompt).0
                     || (old_kind.as_deref() == Some("state") && old_prompt.rsplit_once("<cas-worker-action ")
                         .is_some_and(|(_, tag)| tag.starts_with("kind=\"status\""))))
                     && old_prompt.ends_with("</cas-worker-action>")
@@ -6888,7 +6892,8 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             let mut folded_len = new_prompt.len() + fold_end.len()
                 + if new_quiet { QUIET_MESSAGE_MARKER.len() + 1 } else { 0 };
             let mut superseded = Vec::new();
-            for (old_id, old_prompt, old_summary, _) in candidates {
+            let mut folded_wake = false;
+            for (old_id, old_prompt, old_summary, old_kind) in candidates {
                 let (old_quiet, old_prompt) = split_quiet_marker(&old_prompt);
                 let old_body = body_of(&old_prompt);
                 // Split before the closing line's own trailing blank line:
@@ -6920,6 +6925,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                 }
                 // An absorbed identical/empty body still carries wake intent.
                 all_quiet &= old_quiet;
+                folded_wake |= !old_quiet && delivery_class(old_kind.as_deref().unwrap_or("wake")) == DeliveryClass::Wake;
                 folded_len += added;
                 blocks.extend(pieces);
                 superseded.push(old_id);
@@ -6944,8 +6950,11 @@ impl PromptQueueStore for SqlitePromptQueueStore {
 
             // Classify the complete fold, not just the latest body: an older
             // actionable message keeps its wake when the latest is quiet.
-            let kind = supervisor_delivery_kind(&tx, source, target, &stored_prompt, Some(factory_session), urgent, Some(origin))?;
+            let kind = if folded_wake { None } else {
+                supervisor_delivery_kind(&tx, source, target, &stored_prompt, Some(factory_session), urgent, Some(origin))?
+            };
             tx.execute("UPDATE prompt_queue SET prompt = ?1, kind = ?2 WHERE id = ?3", params![stored_prompt, kind, id])?;
+            delivery_classification::record_default_wake(&tx, id, source, kind.as_deref())?;
             let detail = format!(
                 "newer worker action message {id} superseded this pending wake and carries its body"
             );
@@ -7157,6 +7166,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             )?;
 
             let id = tx.last_insert_rowid();
+            delivery_classification::record_default_wake(&tx, id, source, kind.as_deref())?;
             tx.commit()?;
             Ok(EnqueueOutcome::Created(id))
         })?; // with_write_retry
@@ -7253,6 +7263,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
 
             if changed > 0 {
                 let id = tx.last_insert_rowid();
+                delivery_classification::record_default_wake(&tx, id, source, kind.as_deref())?;
                 tx.commit()?;
                 return Ok(EnqueueIdempotentResult::Created(id));
             }
@@ -8924,15 +8935,23 @@ impl PromptQueueStore for SqlitePromptQueueStore {
     fn rewrite_pending(&self, prompt_id: i64, prompt: &str, summary: Option<&str>) -> Result<bool> {
         crate::shared_db::with_write_retry(|| {
             let conn = crate::shared_db::lock_connection(&self.conn)?;
-            let changed = conn.execute(
+            let tx = ImmediateTx::new(&conn)?;
+            let Some(row) = Self::queued_prompt_on_conn(&tx, prompt_id)? else { return Ok(false); };
+            let kind = supervisor_delivery_kind(&tx, &row.source, &row.target, prompt,
+                row.factory_session.as_deref(), row.urgent, row.origin.as_ref())?;
+            let changed = tx.execute(
                 "UPDATE prompt_queue
-                 SET prompt = ?, summary = ?
+                 SET prompt = ?, summary = ?, kind = ?
                  WHERE id = ?
                    AND processed_at IS NULL
                    AND acked_at IS NULL
                    AND (highest_stage IS NULL OR highest_stage IN ('queued', 'selected'))",
-                params![prompt, summary, prompt_id],
+                params![prompt, summary, kind, prompt_id],
             )?;
+            if changed > 0 {
+                delivery_classification::record_default_wake(&tx, prompt_id, &row.source, kind.as_deref())?;
+            }
+            tx.commit()?;
             Ok(changed > 0)
         })
     }
@@ -22457,7 +22476,7 @@ mod cas_bf890_notice_digest_tests {
             ("lifecycle:1", format!("<task-lifecycle transition=\"task_started\" task_id=\"cas-fixture\" old=\"open\" new=\"in_progress\" actor=\"w\" notification_id=\"1\" occurrence=\"{at}\">started, no action</task-lifecycle>")),
             ("lifecycle:2", format!("<task-lifecycle transition=\"task_closed\" task_id=\"cas-fixture\" old=\"in_progress\" new=\"closed\" actor=\"w\" notification_id=\"2\" occurrence=\"{at}\">closed</task-lifecycle>")),
             ("lifecycle-wake:worker-attention:3", "<worker-attention kind=\"worker_idle\" worker=\"w\" notification_id=\"3\">idle</worker-attention>".into()),
-            ("lifecycle-wake:worker-attention:4", "<worker-attention kind=\"verification_dispatch_expired\" worker=\"supervisor\" notification_id=\"4\">expired</worker-attention>".into()),
+            ("lifecycle-wake:worker-attention:4", "<worker-attention kind=\"progress_close_refused\" worker=\"supervisor\" notification_id=\"4\">held close</worker-attention>".into()),
         ];
         let mut ids = Vec::new();
         for (source, body) in &fixtures {

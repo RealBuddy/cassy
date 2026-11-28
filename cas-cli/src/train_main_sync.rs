@@ -144,7 +144,8 @@ fn notify_deliveries(
             agents.iter().filter(|a| a.id == assignee || a.name == assignee).max_by_key(|a| a.registered_at)
         });
         if let Some(worker) = worker
-            && let Err(error) = supervisor_notices::enqueue(cas_dir, &Recipient::agent(worker), NOTICE, &detail, tip)
+            && let Err(error) = supervisor_notices::enqueue_with_context(cas_dir, &Recipient::agent(worker), NOTICE, &detail, tip,
+                Some(serde_json::json!({"rebase_required":true})))
         {
             tracing::warn!(task = %child.id, %error, "train main sync notice not queued");
         }

@@ -8,8 +8,12 @@ pub enum DeliveryClass {
 }
 
 pub fn delivery_class(kind: &str) -> DeliveryClass {
+    explicit_class(kind).unwrap_or(DeliveryClass::Wake)
+}
+
+pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
     use DeliveryClass::*;
-    match kind {
+    Some(match kind {
         "wake" | "ask" | "answer" | "blocker" | "secret" | "operator_commander_msg" | "notice:blocker" | "worker_status:blocked"
         | "lifecycle_relay:task_blocked" | "worker_attention:progress_stalled"
         | "supervisor_unread" | "director_ci_failed" | "notice:train_ci_red"
@@ -30,11 +34,24 @@ pub fn delivery_class(kind: &str) -> DeliveryClass {
         | "auto_clear_done" | "supervisor-handoff" | "supervisor_boot_prompt"
         | "release_train_cut" | "train_main_sync" | "worker_boot_prompt"
         | "notice:premerge_verification:approved" | "capacity_wait"
-        | "reminder_fired:event" | "peer_message:status" | "agent_msg:status"
+        | "reminder_fired:event" | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
+        | "notice:merge_outcome" | "notice:train_merge" | "notice:release_closeout"
+        | "notice:repeat-review-train-detached" | "notice:send_outcome" | "notice:registration_outcome"
+        | "notice:reminder_cancelled" | "supervisor-wake-cap"
         | "state" | "notice_digest" | "supervisor_digest" | "worker_peer_copy" => State,
         _ if kind.starts_with("merge_ready:") || kind.starts_with("cut_ready:") => Wake,
-        _ => State,
+        _ => return None,
+    })
+}
+
+pub(super) fn record_default_wake(conn: &Connection, id: i64, source: &str, kind: Option<&str>) -> Result<()> {
+    if let Some(kind) = kind.filter(|kind| explicit_class(kind).is_none()) {
+        let fact = serde_json::json!({"default_wake":true,"source":source,"kind":kind});
+        conn.execute("UPDATE prompt_queue SET attribution_json=json_set(
+            CASE WHEN json_valid(attribution_json) AND json_type(attribution_json)='object' THEN attribution_json ELSE '{}' END,
+            '$.delivery_classification',json(?2)) WHERE id=?1", params![id, fact.to_string()])?;
     }
+    Ok(())
 }
 
 fn attribute<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -48,8 +65,15 @@ pub(super) struct Event {
 
 pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool) -> Result<Event> {
     let mut boundary = None;
+    let (quiet, unframed) = split_quiet_marker(prompt);
+    let lifecycle = daemon.then(|| cas_types::parse_lifecycle_envelope(&unframed)).flatten();
     let kind = if prompt.contains("<cas-blocker ") {
         "notice:blocker".into()
+    } else if lifecycle.as_ref().is_some_and(|event| event.new_status == cas_types::TaskStatus::Blocked) {
+        "lifecycle_relay:task_blocked".into()
+    } else if prompt.contains("<cas-worker-action kind=\"status\"")
+        && prompt.lines().any(|line| line.trim() == "status: blocked") {
+        "worker_status:blocked".into()
     } else if prompt.contains("<cas-message-kind kind=\"ask\"/>") {
         "agent_msg:ask".into()
     } else if prompt.contains("<cas-message-kind kind=\"answer\"/>") {
@@ -65,7 +89,7 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
         || cas_types::parse_verification_dispatch_envelope(prompt).is_some()
         || prompt.trim() == "\u{1}cas-control:context-reset\u{1}") {
         "task_assignment".into()
-    } else if split_quiet_marker(prompt).0 {
+    } else if quiet {
         "supervisor_digest:quiet".into()
     } else if daemon && prompt.starts_with("<cas-supervisor-notice ") {
         let tag = prompt.lines().next().unwrap_or_default();
@@ -90,11 +114,24 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
             _ => format!("notice:{notice}"),
         }
     } else if daemon && let Some(id) = crate::parse_reminder_delivery_id(prompt) {
-        let trigger: Option<String> = if table_exists(conn, "reminders")? {
-            conn.query_row("SELECT trigger_type FROM reminders WHERE id=?1", [id], |row| row.get(0)).optional()?
+        let trigger: Option<(String, Option<String>, Option<String>)> = if table_exists(conn, "reminders")? {
+            conn.query_row("SELECT trigger_type, trigger_event, fired_event FROM reminders WHERE id=?1", [id], |row|
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?
         } else { None };
-        format!("reminder_fired:{}", trigger.as_deref().unwrap_or("time"))
-    } else if daemon && let Some(envelope) = cas_types::parse_lifecycle_envelope(prompt) {
+        match trigger {
+            Some((trigger, event, fired)) if trigger == "event" => {
+                let fired: serde_json::Value = fired.as_deref().and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
+                let event = fired["event_type"].as_str().or(event.as_deref()).unwrap_or("unknown");
+                if matches!(event, "task_completed" | "epic_completed" | "ci_completed" | "branch_contained_in" | "tag_exists")
+                    && !matches!(fired["data"]["outcome"].as_str(), Some("failure" | "red"))
+                    && !fired["data"]["runs"].as_array().is_some_and(|runs| runs.iter().any(|run|
+                        matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")))) {
+                    "reminder_fired:event".into()
+                } else { format!("reminder_fired:event:{event}") }
+            }
+            _ => "reminder_fired:time".into(),
+        }
+    } else if let Some(envelope) = lifecycle {
         match envelope.transition.as_deref() {
             Some("task_blocked") => "lifecycle_relay:task_blocked".into(),
             Some("task_reopened") => "lifecycle:reopened".into(),
@@ -108,6 +145,7 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
     } else if daemon && prompt.starts_with("<worker-attention ") {
         let kind = attribute(prompt.split('>').next().unwrap_or_default(), "kind").unwrap_or_default();
         match kind {
+            "worker_stalled" => "worker_stalled:decision".into(),
             "worker_progress_stalled" | "progress_stalled" => "worker_attention:progress_stalled".into(),
             "supervisor_unread" => kind.into(),
             "worker_approval_pending" | "workers_died_together" | "pr_lane_failed" | "merged_close_blocked"
@@ -176,7 +214,6 @@ mod tests {
             ("director", "<ci-red-run branch=\"main\" head_sha=\"abc\" run_id=\"1\">red</ci-red-run>".into(), None, DeliveryClass::Wake),
             ("supervisor", crate::format_reminder_delivery(time, "watchdog", None), None, DeliveryClass::Wake),
             ("supervisor", crate::format_reminder_delivery(event, "completion", None), None, DeliveryClass::State),
-            ("director", "future event".into(), None, DeliveryClass::State),
             ("worker", "status: in_progress\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::State),
             ("worker", "status: blocked\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::Wake),
             ("context_reset_notice", "reset".into(), None, DeliveryClass::Delete),
@@ -198,6 +235,70 @@ mod tests {
                 "<cas-peer-message v=\"1\" id=\"pm-{kind}\" from=\"remote\" from_agent=\"remote-sup\" machine=\"box\" session=\"remote-session\" repo=\"github.com/acme/widgets\" kind=\"{kind}\"/>\nPlease coordinate."
             ), None, class));
         }
+        let peer = |kind| format!(
+            "<cas-peer-message v=\"1\" id=\"pm-{kind}\" from=\"remote\" from_agent=\"remote-sup\" machine=\"box\" session=\"remote-session\" repo=\"github.com/acme/widgets\" kind=\"{kind}\"/>\nPlease coordinate."
+        );
+        let mut defaults = vec![
+            ("train_ci_red", "The train CI is red; inspect the failed run.".into(), "train_ci_red"),
+            ("task-assignment", "You are assigned cas-x. Run task start id=cas-x.".into(), "task-assignment"),
+            ("supervisor", "Task cas-x is now unblocked: run task start id=cas-x.".into(), "supervisor"),
+            ("supervisor", "Task cas-x is Open again: repair the rejected delivery.".into(), "supervisor"),
+            ("supervisor", "Task cas-x requires merge conflict repair.".into(), "supervisor"),
+            ("supervisor", "Task cas-x requires a source fix after merge.".into(), "supervisor"),
+            ("supervisor", "Task cas-x requires automatic premerge repair.".into(), "supervisor"),
+            ("supervisor", "Task cas-x changes requested: resume the task.".into(), "supervisor"),
+            ("supervisor", "The obsolete request is superseded; continue cas-x.".into(), "supervisor"),
+            ("qa-dispatch:pass-x", format!("<cas-qa-dispatch pass_id=\"pass-x\" task_id=\"cas-x\" qa_task_id=\"cas-qa\" round=\"1\" bound_head=\"{}\" deadline=\"{at}\">Review this delivery.</cas-qa-dispatch>", "a".repeat(40)), "qa-dispatch:pass-x"),
+            ("qa-dispatch:superseded:pass-x", "Stop the superseded QA round.".into(), "qa-dispatch:superseded:pass-x"),
+            ("qa-verdict:pass-x", "QA passed; merge the reviewed delivery.".into(), "qa-verdict:pass-x"),
+            ("qa-verdict:pass-x", "QA rejected; coordinate repair.".into(), "qa-verdict:pass-x"),
+            ("qa-verdict:pass-x:implementer", "QA rejected; repair the delivery.".into(), "qa-verdict:pass-x:implementer"),
+            ("lifecycle-wake:worker-died:1", "<worker-died worker_id=\"w\" worker_name=\"worker\" incident=\"exit-1\" notification_id=\"1\">Reassign unattended tasks.</worker-died>".into(), "lifecycle-wake:worker-died:1"),
+            ("epic-design-review", "Staffing is paused; complete design review.".into(), "epic-design-review"),
+            ("lifecycle-wake:missing-watch", "Repair the missing durable delivery watch.".into(), "lifecycle-wake:missing-watch"),
+            ("director", "Task regressed to Open; recover the worker.".into(), "director"),
+            ("director", "Resolve the rejected close or held merge.".into(), "director"),
+            ("director", "Verify integrated epic work and close it.".into(), "director"),
+            ("director", "A new event requires a decision.".into(), "director"),
+            ("lifecycle-wake:train:ready", peer("ready"), "peer_message:ready"),
+            ("peer:remote@box", peer("epic_split_decided"), "peer_message:epic_split_decided"),
+            ("peer-claims", "Your claim was lost; stop work or coordinate.".into(), "peer-claims"),
+            ("violet-activity:channel", "Addressed mention: please investigate.".into(), "violet-activity:channel"),
+            ("violet-activity:thread", "Claimed thread reply: please repair.".into(), "violet-activity:thread"),
+            ("release-train", "Update the successor train source base.".into(), "release-train"),
+            ("lifecycle-wake:spawn-preassign-failed:1", "Assign the promised task explicitly.".into(), "lifecycle-wake:spawn-preassign-failed:1"),
+            ("director", "Inspect cleanup before reusing the worker name.".into(), "director"),
+            ("daemon", "Deferred inbox handoff failed; repair delivery.".into(), "daemon"),
+            ("integrated-delivery-recovery", "Reconcile the integrated delivery before proceeding.".into(), "integrated-delivery-recovery"),
+            ("supervisor-auto-clear", "Save judgement before the context reset.".into(), "supervisor-auto-clear"),
+            ("worker-check", "Detached job exited with EXIT 1. Continue the assigned task.".into(), "worker-check"),
+        ];
+        for kind in ["worker_unavailable", "verification_dispatch_expired", "merge_queue_ejected", "worker_delivery_stalled"] {
+            defaults.push(("lifecycle-wake:worker-attention:1", format!(
+                "<worker-attention kind=\"{kind}\" worker=\"w\" notification_id=\"1\">Recovery is required.</worker-attention>"
+            ), kind));
+        }
+        defaults.push(("lifecycle-wake:worker-attention:2", "<worker-attention kind=\"worker_stalled\" worker=\"w\" task_id=\"cas-x\" notification_id=\"2\">Escalated stall.</worker-attention>".into(), "worker_stalled:decision"));
+        defaults.push(("lifecycle-wake:worker-attention:3", "<worker-attention kind=\"worker_delivery_stalled\" worker=\"w\" task_id=\"cas-x\" notification_id=\"3\">Reconcile the merged PR approval.</worker-attention>".into(), "worker_delivery_stalled"));
+        defaults.push(("merge-queue-ejection", "Start the returned task now.".into(), "merge-queue-ejection"));
+        for kind in ["verification_close_recovery", "post_merge_close_recovery", "release_post_publish", "release_post_publish_failed", "train_drop", "epic_orphaned", "integration_conflict", "epic_ready", "reminder_expiring"] {
+            defaults.push(("supervisor-notice:1", format!(
+                "<cas-supervisor-notice kind=\"{kind}\" notification_id=\"999999\">\nRecovery is required.\n</cas-supervisor-notice>"
+            ), kind));
+        }
+        let mut default_facts = std::collections::HashMap::new();
+        for (source, body, kind) in defaults {
+            let kind = if source == "supervisor-notice:1" { format!("notice:{kind}") } else { kind.to_string() };
+            default_facts.insert((source, body.clone()), kind);
+            cases.push((source, body, None, DeliveryClass::Wake));
+        }
+        for event_kind in ["task_blocked", "ci_red"] {
+            let id = reminders.create("supervisor", Some("supervisor"), "action", crate::ReminderTriggerType::Event,
+                None, Some(event_kind), None, 3600, None).unwrap();
+            cases.push(("supervisor", crate::format_reminder_delivery(id, "action", None), None, DeliveryClass::Wake));
+        }
+        cases.push(("lifecycle:blocked", format!("{QUIET_MESSAGE_MARKER}\n<task-lifecycle transition=\"task_blocked\" task_id=\"cas-x\" new=\"blocked\" occurrence=\"{at}\">Wait requires a decision.</task-lifecycle>"), None, DeliveryClass::Wake));
+        cases.push(("worker", format!("{QUIET_MESSAGE_MARKER}\nstatus: blocked\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>"), None, DeliveryClass::Wake));
         let mut wakes = Vec::new();
         let mut state = Vec::new();
         for (index, (source, mut body, notice, class)) in cases.into_iter().enumerate() {
@@ -211,6 +312,17 @@ mod tests {
             };
             let stored = queue.conn.lock().unwrap().query_row("SELECT kind FROM prompt_queue WHERE id=?1", [id], |row| row.get::<_, Option<String>>(0)).unwrap();
             assert_eq!(delivery_class(stored.as_deref().unwrap_or("wake")), class);
+            if let Some(expected) = default_facts.get(&(source, body.clone())) {
+                assert_eq!(stored.as_deref(), Some(expected.as_str()), "{source}");
+                assert!(matches!(queue.enqueue_idempotent(source, "supervisor", &body, Some("session"), None, None,
+                    &format!("case-{index}"), Some(&origin)).unwrap(), EnqueueIdempotentResult::AlreadyExists(existing) if existing == id));
+                let count: usize = queue.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM prompt_queue WHERE id=?1 AND kind=?2
+                    AND json_extract(attribution_json,'$.delivery_classification.default_wake')=1
+                    AND json_extract(attribution_json,'$.delivery_classification.kind')=kind
+                    AND json_extract(attribution_json,'$.delivery_classification.source')=source",
+                    params![id, expected], |row| row.get(0)).unwrap();
+                assert_eq!(count, 1);
+            }
             match class { DeliveryClass::Wake => wakes.push(id), _ => state.push(id) }
         }
         for (index, status) in ["rejected", "supervisor_call", "approved", "decision"].iter().enumerate() {
@@ -243,6 +355,25 @@ mod tests {
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), wakes);
         assert!(queue.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::NoticeDigest, 100, 100_000).unwrap().rows.is_empty());
         assert_eq!(queue.poll_named_for_recipient("supervisor", Some("session"), &state).unwrap().len(), state.len());
-        assert_eq!(delivery_class("unknown-future-kind"), DeliveryClass::State);
+        assert_eq!(delivery_class("unknown-future-kind"), DeliveryClass::Wake);
+
+        let old = match queue.enqueue_idempotent("task-assignment", "worker", &format!("{QUIET_MESSAGE_MARKER}\nold assignment"),
+            Some("session"), None, None, "upgrade", Some(&QueueOrigin::Daemon)).unwrap() {
+            EnqueueIdempotentResult::Created(id) | EnqueueIdempotentResult::AlreadyExists(id) => id,
+        };
+        assert!(!queue.peek_for_targets(&["worker"], Some("session"), 100).unwrap().iter().any(|row| row.id == old));
+        assert!(queue.rewrite_pending(old, "<cas-assignment task_id=\"cas-x\" intent=\"continue\">Continue cas-x.</cas-assignment>", None).unwrap());
+        assert!(queue.peek_for_targets(&["worker"], Some("session"), 100).unwrap().iter().any(|row| row.id == old));
+
+        let origin = QueueOrigin::RegisteredAgent { agent_id:"w".into() };
+        let ready = queue.enqueue_worker_action_with_outcome("worker", "supervisor", "Need a decision.\n<cas-worker-action kind=\"ready\" worker=\"w\"></cas-worker-action>",
+            "w", "session", None, None, false, &origin).unwrap().id();
+        for body in ["status: in_progress".to_string(), format!("{QUIET_MESSAGE_MARKER}\nstatus: in_progress")] {
+            let folded = queue.enqueue_worker_action_with_outcome("worker", "supervisor", &format!("{body}\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>"),
+                "w", "session", None, None, false, &origin).unwrap().id();
+            let rows = queue.peek_for_targets(&["supervisor"], Some("session"), 100).unwrap();
+            assert!(rows.iter().any(|row| row.id == folded));
+            assert!(!rows.iter().any(|row| row.id == ready));
+        }
     }
 }
