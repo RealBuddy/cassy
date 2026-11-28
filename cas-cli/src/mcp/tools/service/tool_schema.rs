@@ -86,7 +86,8 @@ pub(crate) const COORDINATION_FIELDS: &[&str] = &[
 pub(crate) const COORDINATION_DESCRIPTIONS: &[(&str, &str)] = &[
     ("action", "`inbox` is an alias of `inbox_poll`."),
     ("id", "Agent id (self); message_status: id."),
-    ("full", "remind_list: complete reminder detail."),
+    ("full", "remind_list: full detail."),
+    ("summary", "message/interrupt: required one-line UI preview."),
     ("target", "To: agent|supervisor|all_workers|operator|commander:<label>; remind=self."),
     ("message", "Caps: message 1200, blocker/merge 2500, notes 1500. Over-cap operator/Commander refused; supervisor spills to artifact."),
     ("urgent", "Discard in-flight work; inject next."),
