@@ -323,7 +323,7 @@ mod tests {
                 assert_eq!(stored.as_deref(), Some(expected.as_str()), "{source}");
                 assert!(matches!(queue.enqueue_idempotent(source, "supervisor", &body, Some("session"), None, None,
                     &format!("case-{index}"), Some(&origin)).unwrap(), EnqueueIdempotentResult::AlreadyExists(existing) if existing == id));
-                let count: usize = queue.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM prompt_queue WHERE id=?1 AND kind=?2
+                let count: i64 = queue.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM prompt_queue WHERE id=?1 AND kind=?2
                     AND json_extract(attribution_json,'$.delivery_classification.default_wake')=1
                     AND json_extract(attribution_json,'$.delivery_classification.kind')=kind
                     AND json_extract(attribution_json,'$.delivery_classification.source')=source",
