@@ -2053,13 +2053,13 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - uses: actions/download-artifact@v7
-        if: always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
+        if: always() && (inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
         with:
           pattern: queue-flakes-*
           path: target/queue-flake-receipts
       - name: Persist every first native failure as a P0 repair
         id: queue-publication
-        if: always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
+        if: always() && (inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -2069,7 +2069,7 @@ jobs:
           python3 scripts/ci-queue-flakes.py reconcile --issues-repo Richards-LLC/cassy \
             --receipts target/queue-flake-receipts
       - uses: actions/upload-artifact@v6
-        if: always() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
+        if: always() && (inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))) && needs.ci-diff.outputs.class != 'docs-only'
         with:
           name: queue-flake-publication
           path: target/queue-flake-receipts/publication.json
@@ -2094,7 +2094,7 @@ jobs:
           echo "Fast Validation is deferred to the canonical merge-queue tree."
 
       - name: Require durable test repair publication
-        if: github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))
+        if: inputs.full-set || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-'))
         env:
           PUBLICATION: ${{ steps.queue-publication.outcome }}
         run: |

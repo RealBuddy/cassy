@@ -75,7 +75,7 @@ class TrainReceipts(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout+result.stderr)
         return json.loads(result.stdout) if result.stdout and args[0] != 'reuse' else None
 
-    def evidence(self, name, failed=False):
+    def evidence(self, name, failed=False, publication_status='success'):
         out = self.root/name
         for slot in range(1, 7):
             log, junit = self.root/'native.log', self.root/'junit.xml'
@@ -96,9 +96,34 @@ class TrainReceipts(unittest.TestCase):
                                '--evidence', str(out), '--jobs-json', json.dumps(jobs),
                                '--main-baseline', self.git('rev-parse', 'origin/main'),
                                '--started-at', '2026-01-01T00:00:00Z', '--gate-status', 'success',
-                               '--publication-status', 'success'], env=self.env, capture_output=True, text=True)
+                               '--publication-status', publication_status], env=self.env, capture_output=True, text=True)
         self.assertEqual(full.returncode, int(failed), full.stdout+full.stderr)
         return json.loads(full.stdout)
+
+    def test_promoted_epic_publishes_repairs_before_full_receipt(self):
+        self.env['GITHUB_REF_NAME'] = 'epic/promoted-fixture'
+        workflow = yaml.safe_load((SCRIPT.parent.parent/'.github/workflows/ci.yml').read_text())
+        steps = workflow['jobs']['fast-validation']['steps']
+        publication_steps = [step for step in steps if step.get('id') == 'queue-publication'
+            or step.get('with', {}).get('pattern') == 'queue-flakes-*'
+            or step.get('with', {}).get('name') == 'queue-flake-publication'
+            or 'PUBLICATION' in step.get('env', {})]
+        self.assertEqual(len(publication_steps), 4)
+        for step in publication_steps:
+            condition = step['if']
+            for key, value in {'inputs.full-set': True, 'github.event_name': 'workflow_dispatch',
+                    'github.ref': 'refs/heads/'+self.env['GITHUB_REF_NAME'],
+                    'needs.ci-diff.outputs.class': 'rust'}.items():
+                condition = condition.replace(key, repr(value))
+            self.assertTrue(eval(condition.replace('&&', ' and ').replace('||', ' or '),
+                {'__builtins__': {}, 'always': lambda: True, 'startsWith': str.startswith}))
+        publication = next(step for step in publication_steps if step.get('id') == 'queue-publication')
+        result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', publication['run']],
+            cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        receipt = self.evidence('promoted', publication_status='success' if result.returncode == 0 else 'failure')
+        self.assertEqual(receipt['outcome'], 'PASS')
+        self.assertEqual(receipt['branch'], self.env['GITHUB_REF_NAME'])
 
 
     def test_cross_tree_requeue_reuses_only_successful_job_receipts(self):
