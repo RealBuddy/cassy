@@ -90,6 +90,8 @@ fn ci_resolved(
            AND json_extract(r.fired_event,'$.event_type')='ci_completed'
            AND json_extract(r.fired_event,'$.data.outcome')='success'
            AND json_extract(run.value,'$.head_branch')=?2
+           AND json_extract(run.value,'$.name')='CI'
+           AND json_extract(run.value,'$.event') IN ('push','merge_group')
            AND json_extract(run.value,'$.status')='completed'
            AND json_extract(run.value,'$.conclusion')='success'
            AND (json_extract(run.value,'$.id')>?3 OR (json_extract(run.value,'$.id')=?3 AND json_extract(run.value,'$.attempt')>1)))",

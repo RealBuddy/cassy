@@ -1143,12 +1143,7 @@ pub(crate) fn wake_named_ids(prompt: &str) -> Vec<i64> {
 /// to acknowledge or reply is to name that id back.
 #[cfg(test)]
 pub(crate) fn render_surfaced(rows: &[QueuedPrompt]) -> String {
-    render_rows_with_header(rows, &[], TURN_START_HEADER)
-}
-
-/// `lanes[i]` labels `rows[i]`; a missing lane renders as ordinary.
-fn render_rows_with_header(rows: &[QueuedPrompt], lanes: &[InboxLane], header: &str) -> String {
-    render_rows(rows, lanes, header, false)
+    render_rows(rows, &[], TURN_START_HEADER, false)
 }
 
 fn render_rows(rows: &[QueuedPrompt], lanes: &[InboxLane], header: &str, compact: bool) -> String {

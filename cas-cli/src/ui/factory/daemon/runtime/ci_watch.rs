@@ -3268,11 +3268,13 @@ esac
         let reply = queue.enqueue_with_session("supervisor", "worker", "investigating", "factory-session").unwrap();
         queue.acknowledge_for_recipients(rows[0].id, &["supervisor".into()], Some(reply)).unwrap();
         assert!(ci().contains(&handle));
-        for (branch, run, attempt, conclusion, resolved) in [
-            ("other-branch", 43, 1, "success", false),
-            (failure.branch.as_str(), 41, 1, "success", false),
-            (failure.branch.as_str(), 42, 1, "failure", false),
-            (failure.branch.as_str(), 42, 2, "success", true),
+        for (branch, run, attempt, name, event, conclusion, resolved) in [
+            ("other-branch", 43, 1, "CI", "push", "success", false),
+            (failure.branch.as_str(), 44, 1, "Docs", "push", "success", false),
+            (failure.branch.as_str(), 45, 1, "CI", "schedule", "success", false),
+            (failure.branch.as_str(), 41, 1, "CI", "push", "success", false),
+            (failure.branch.as_str(), 42, 1, "CI", "push", "failure", false),
+            (failure.branch.as_str(), 42, 2, "CI", "push", "success", true),
         ] {
             let filter = serde_json::json!({"sha": FIXTURE_SHA});
             let id = reminders.create_with_scope("supervisor", None, "CI done", cas_store::ReminderTriggerType::Event,
@@ -3281,8 +3283,8 @@ esac
                 reminder: reminders.list_all_pending().unwrap().into_iter().find(|r| r.id == id).unwrap(),
                 condition: parse_ci_completed(&filter).unwrap(),
                 runs: vec![serde_json::from_value(serde_json::json!({"id":run,"run_attempt":attempt,
-                    "name":"CI", "head_branch":branch, "head_sha":FIXTURE_SHA,
-                    "html_url":format!("https://github.test/runs/{run}"), "status":"completed", "conclusion":conclusion, "event":"push"})).unwrap()],
+                    "name":name, "head_branch":branch, "head_sha":FIXTURE_SHA,
+                    "html_url":format!("https://github.test/runs/{run}"), "status":"completed", "conclusion":conclusion, "event":event})).unwrap()],
             };
             reminders.mark_fired(id, Some(&serde_json::json!({"event_type":"ci_completed", "data":wake.to_json()}))).unwrap();
             assert_eq!(!ci().contains(&handle), resolved, "{branch} {run}:{attempt}");
