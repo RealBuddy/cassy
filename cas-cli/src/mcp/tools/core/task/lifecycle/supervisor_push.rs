@@ -1294,7 +1294,7 @@ fn emit_task_lifecycle_transition_in_project(
         branch_tip,
         &recipient.name,
         recipient.session.as_deref(),
-        verification_wait || answered_blocker,
+        verification_wait,
     )
     .map_err(|error| error.to_string())?;
 
@@ -1909,8 +1909,7 @@ fn deliver_lifecycle_outbox_row_with_agents(
                 None => factory_session,
             },
         },
-        ["verification_wait", "answered_blocker"].iter().any(|key|
-            payload.get(key).and_then(|value| value.as_bool()).unwrap_or(false))
+        payload.get("verification_wait").and_then(|value| value.as_bool()).unwrap_or(false)
             && kind == LifecycleTransition::Blocked
             && recipient.as_ref().is_none_or(|current| {
                 payload.get("supervisor_id").and_then(|value| value.as_str()) == Some(current.id.as_str())
