@@ -958,7 +958,7 @@ mod tests {
     fn rereview_prompt_scopes_repair_and_expands_changed_scope_cas_8e19() {
         use cas_store::VerificationStore;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
-        for change in ["repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy"] {
+        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy"] {
             let (dir, core, owner, mut rows) = contention_fixture(&["cas-8e19-fixture"]);
             env.set("CAS_ROOT", &core.cas_root);
             env.set("CAS_AGENT_ROLE", "supervisor");
@@ -1005,6 +1005,7 @@ mod tests {
             core.open_verification_store().unwrap().add(&rejected).unwrap();
             cas_store::request_changes_for_parked_delivery(&core.cas_root, &task.id, &owner.id, "Repair result").unwrap();
             task = tasks.get(&task.id).unwrap();
+            if change == "merged_repair" { task.deliverables.factory_branch_start.as_mut().unwrap().base_sha = head.clone(); }
             if change == "legacy" { std::fs::remove_file(core.cas_root.join("verification-runs").join(&dispatch.id).join("scope.json")).unwrap(); }
             let next = match change {
                 "new_module" => commit("src/consumer.rs", "fn caller() { crate::review::apply(); }\nfn unrelated() {}\n"),
@@ -1016,7 +1017,7 @@ mod tests {
             dispatch.id = "vd-8e19-next".into();
             dispatch.repository.as_mut().unwrap().head_commit = next.clone();
             let input = context(&task, &dispatch);
-            if matches!(change, "repair" | "same_module") {
+            if matches!(change, "repair" | "merged_repair" | "same_module") {
                 assert_eq!(input["review"]["mode"], "delta", "{change}");
                 assert_eq!(input["review"]["prior_reviewed_sha"], head);
                 assert_eq!(input["review"]["head"], next);

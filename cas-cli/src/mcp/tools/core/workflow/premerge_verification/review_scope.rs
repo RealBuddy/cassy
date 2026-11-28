@@ -50,7 +50,7 @@ pub(super) fn inputs(core: &CasCore, task: &Task, parent: Option<&Task>, dispatc
     if previous.criteria != current.criteria || previous.parent_criteria != current.parent_criteria {
         return Ok(full("criteria_changed"));
     }
-    if previous.base != current.base || git(&current.repository, &["merge-base", "--is-ancestor", &previous.head, &current.head]).is_err() {
+    if git(&current.repository, &["merge-base", "--is-ancestor", &previous.head, &current.head]).is_err() {
         return Ok(full("source_scope_changed"));
     }
     let changed = git(&current.repository, &["diff", "--name-only", &previous.head, &current.head, "--"])?;

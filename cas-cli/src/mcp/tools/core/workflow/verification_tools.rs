@@ -260,6 +260,7 @@ impl CasCore {
         let review_status = apply_review_policy(
             VerificationStatus::from_storage(&req.status, None), &mut authored_content,
         );
+        authored_content.sanitize_verifier_authored_content();
 
         let verification_store = self.open_verification_store()?;
         let task_store = self.open_task_store()?;
