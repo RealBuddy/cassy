@@ -516,7 +516,7 @@ mod tests {
                 .lines()
                 .find(|line| line.starts_with("next:"))
                 .unwrap()
-                .contains(&format!("reminder {}", reminder.id))
+                .contains(&format!("reminder {reminder}"))
         );
         assert_eq!(
             snapshot
