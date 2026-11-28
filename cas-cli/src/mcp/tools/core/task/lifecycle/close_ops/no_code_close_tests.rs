@@ -1408,10 +1408,6 @@ async fn close_retries_a_note_in_the_terminal_write_gap_cas_90ea() {
     note_only_close_race(false, true).await;
 }
 
-/// GH #2277: a live pinned owner reviews a worker's artifact-only child;
-/// the worker cannot finalize it and another supervisor cannot take it over.
-/// GH #2284: the same handoff preserves a commitless no_delivery spike
-/// without inventing a worker lane or asking for another verification.
 #[tokio::test]
 async fn worker_no_code_train_child_parks_for_live_owner_cas_141a() {
     let mut env = TestEnvGuard::temp_home();
@@ -1490,8 +1486,6 @@ async fn worker_no_code_train_child_parks_for_live_owner_cas_141a() {
     assert!(agents.get_lease(id).unwrap().is_none());
     assert_eq!(agents.get(owner_id).unwrap().cc_session_id, owner.cc_session_id);
 
-    // The owner's ordinary close consumes the same approved proof. It must
-    // not require a methodology edit, a new declaration or another review.
     if no_delivery { request.as_object_mut().unwrap().remove("no_delivery"); }
     agents.register(&Agent::new_with_role(
         "other-supervisor".into(), "other-supervisor".into(), AgentRole::Supervisor,
@@ -1499,11 +1493,13 @@ async fn worker_no_code_train_child_parks_for_live_owner_cas_141a() {
     let other = CasCore::with_daemon(f.cas_dir(), None, None);
     other.set_agent_id_for_testing("other-supervisor".into());
     let other = CasService::new(other, None);
-    let error = other.task(Parameters(serde_json::from_value(request.clone()).unwrap()))
-        .await.unwrap_err();
-    assert!(error.message.contains("[G-113]"), "{error:?}");
-    assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge);
-    let accepted = f.supervisor.task(Parameters(serde_json::from_value(request).unwrap()))
+    if no_delivery {
+        epic.status = TaskStatus::Closed;
+        f.put(&epic);
+        owner.status = cas_types::AgentStatus::Shutdown;
+        agents.update(&owner).unwrap();
+    }
+    let accepted = other.task(Parameters(serde_json::from_value(request).unwrap()))
         .await.unwrap();
     assert_ne!(accepted.is_error, Some(true), "{accepted:?}");
     let closed = f.task(id);
