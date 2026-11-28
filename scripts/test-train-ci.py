@@ -113,7 +113,7 @@ class TrainReceipts(unittest.TestCase):
             condition = step['if']
             for key, value in {'inputs.full-set': True, 'github.event_name': 'workflow_dispatch',
                     'github.ref': 'refs/heads/'+self.env['GITHUB_REF_NAME'],
-                    'needs.ci-diff.outputs.class': 'rust'}.items():
+                    'needs.ci-diff.outputs.class': 'rust-touched'}.items():
                 condition = condition.replace(key, repr(value))
             self.assertTrue(eval(condition.replace('&&', ' and ').replace('||', ' or '),
                 {'__builtins__': {}, 'always': lambda: True, 'startsWith': str.startswith}))
