@@ -7,14 +7,13 @@ use cas_core::hooks::types::{HookInput, HookOutput};
 use serde_json::{Value, json};
 
 fn input(tool: &str, args: Value, cwd: &std::path::Path) -> HookInput {
-    HookInput {
-        session_id: "worker-denied-session".into(),
-        cwd: cwd.display().to_string(),
-        hook_event_name: "PreToolUse".into(),
-        tool_name: Some(tool.into()),
-        tool_input: Some(args),
-        ..HookInput::default()
-    }
+    serde_json::from_value(json!({
+        "session_id": "worker-denied-session",
+        "cwd": cwd.display().to_string(),
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool,
+        "tool_input": args,
+    })).unwrap()
 }
 
 fn bash(command: &str, cwd: &std::path::Path) -> HookInput {
@@ -98,30 +97,69 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
     let (_env, home) = role_env("worker");
     let project = tempfile::tempdir().unwrap();
     let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let skill = project.path().join(".claude/skills/neon-database");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `demo` |\n| **databaseName** | `neondb` |\n| **production branchId** | `br-recorded-production` |\n| **staging branchId** | `br-demo` |\n<!-- /keep neon-ids -->\n").unwrap();
     let refused = |input: HookInput, root: Option<&std::path::Path>| {
         let reason = denial(handle_pre_tool_use(&input, root).unwrap()).expect("refused");
         crate::gates::codes_in(&reason)
     };
     for command in [
         "neonctl branches reset production",
+        "neonctl branches reset br-recorded-production",
+        "neonctl branches reset br-unrecorded",
+        "neonctl branches reset \"$UNRESOLVED_BRANCH\"",
+        "neonctl branches reset --project-id demo production",
+        "neonctl --project-id=demo branches reset br-recorded-production",
+        "neonctl branches reset --project-id demo br-unrecorded",
+        "neonctl branches reset --project-id other br-demo",
+        "neonctl branches reset --branch main br-demo",
         "vercel ls; neonctl projects delete demo",
         "npx -y neonctl@latest projects delete demo",
         "sh -c 'neonctl databases delete --name app'",
     ] {
         assert!(refused(bash(command, home.path()), Some(&cas_root)).contains(&"H-17"), "{command}");
     }
-    for command in ["neonctl branches delete br-demo", "sh -c 'neonctl connection-string main'", "neonctl databases delete --name app --branch br-demo"] {
+    for command in [
+        "neonctl branches delete br-demo",
+        "neonctl --project-id demo branches reset --branch-id br-demo",
+        "neonctl branches reset --project-id demo br-demo",
+        "neonctl databases delete --name app --branch br-demo",
+        "neonctl --project-id demo branches list",
+        "neonctl branches --project-id demo list",
+        "neonctl branches list --project-id=demo --output json",
+        "neonctl branches schema-diff main br-qa",
+        "neonctl --project-id demo branches schema-diff main br-qa",
+        "neonctl --project-id demo connection-string main",
+        "sh -c 'neonctl connection-string main'",
+        "npx -y neonctl@latest --project-id demo branches list",
+    ] {
         assert!(flagged(handle_pre_tool_use(&bash(command, home.path()), Some(&cas_root)).unwrap()), "{command}: only a production mutation is the rail");
     }
     let mut config = Config::load(&cas_root).unwrap_or_default();
     config.set("factory.worker_denied_clis", "").unwrap();
     config.save(&cas_root).unwrap();
-    assert!(refused(bash("neonctl branches reset production", home.path()), Some(&cas_root)).contains(&"H-17"));
+    for (command, root) in [
+        ("neonctl branches reset production", Some(cas_root.as_path())),
+        ("neonctl branches reset br-unrecorded", Some(cas_root.as_path())),
+        ("neonctl branches reset br-demo", None),
+    ] {
+        assert!(refused(bash(command, home.path()), root).contains(&"H-17"), "{command}");
+    }
     assert!(denial(handle_pre_tool_use(&bash("neonctl branches delete br-demo", home.path()), Some(&cas_root)).unwrap()).is_none());
     let output = handle_pre_tool_use(&bash("neonctl projects list", home.path()), Some(&cas_root)).unwrap();
     assert!(denial(output).is_none(), "a neonctl read is not the rail");
+    let read_call = input("mcp__cas__mcp_execute", json!({"code": {
+        "server": "neon", "tool": "run_sql", "args": {"sql": "SELECT 1"},
+        "arguments": {"sql": "SELECT 2"}
+    }}), home.path());
+    assert!(denial(handle_pre_tool_use(&read_call, Some(&cas_root)).unwrap()).is_none());
     for code in [
         json!({"server": "neon", "tool": "run_sql", "arguments": {"sql": "DELETE FROM users"}}),
+        json!({"server": "neon", "tool": "run_sql", "arguments": {"sql": "SELECT 1"}, "args": {"sql": "DELETE FROM users"}}),
+        json!({"server": "neon", "tool": "run_sql", "args": {"sql": "SELECT 1"}, "arguments": {"sql": "DELETE FROM users"}}),
+        json!([{"server": "neon", "tool": "run_sql_transaction", "arguments": {"sqlStatements": ["SELECT 1"]}, "args": {"sqlStatements": ["SELECT 1", "DELETE FROM users"]}}]),
+        json!(json!({"server": "neon", "tool": "run_sql", "arguments": {"sql": "SELECT 1"}, "args": {"sql": "DELETE FROM users"}}).to_string()),
         json!("neon.run_sql({\"sql\": \"UPDATE users SET admin = true\"})"),
     ] {
         let call = input("mcp__cas__mcp_execute", json!({ "code": code }), home.path());

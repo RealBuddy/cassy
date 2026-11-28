@@ -215,12 +215,11 @@ fn dispatched_calls(code: &serde_json::Value) -> Vec<(String, serde_json::Value)
         Value::Array(items) => items.iter().flat_map(dispatched_calls).collect(),
         Value::Object(call) => {
             let field = |key: &str| call.get(key).and_then(Value::as_str).unwrap_or_default();
-            let input = ["arguments", "args", "input", "params"]
+            ["args", "arguments", "input", "params"]
                 .iter()
-                .find_map(|key| call.get(*key))
-                .cloned()
-                .unwrap_or(Value::Null);
-            vec![(format!("mcp__{}__{}", field("server"), field("tool")), input)]
+                .filter_map(|key| call.get(*key))
+                .map(|input| (format!("mcp__{}__{}", field("server"), field("tool")), input.clone()))
+                .collect()
         }
         Value::String(text) => {
             if let Ok(dispatch) = serde_json::from_str::<Value>(text) {
