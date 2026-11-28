@@ -1679,7 +1679,7 @@ fn deliver_prompt_for_notification(
         branch_tip,
     );
     let summary = format!("{}: {} ({})", kind.as_event_type(), task_id, occurrence_id);
-    let source = if quiet_blocked_wait && kind != LifecycleTransition::Blocked {
+    let source = if quiet_blocked_wait {
         body = format!("{}\n{body}", crate::supervisor_message_wakes::QUIET);
         format!("{LIFECYCLE_SOURCE_PREFIX}{notification_id}")
     } else {

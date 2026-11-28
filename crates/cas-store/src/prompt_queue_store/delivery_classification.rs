@@ -69,6 +69,10 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
     let lifecycle = daemon.then(|| cas_types::parse_lifecycle_envelope(&unframed)).flatten();
     let kind = if prompt.contains("<cas-blocker ") {
         "notice:blocker".into()
+    } else if daemon && quiet
+        && source.strip_prefix("lifecycle:").and_then(|id| id.parse::<i64>().ok()).is_some()
+        && lifecycle.as_ref().is_some_and(|event| event.new_status == cas_types::TaskStatus::Blocked) {
+        "supervisor_digest:quiet".into()
     } else if lifecycle.as_ref().is_some_and(|event| event.new_status == cas_types::TaskStatus::Blocked) {
         "lifecycle_relay:task_blocked".into()
     } else if prompt.contains("<cas-worker-action kind=\"status\"")
@@ -306,6 +310,9 @@ mod tests {
         }
         cases.push(("lifecycle:blocked", format!("{QUIET_MESSAGE_MARKER}\n<task-lifecycle transition=\"task_blocked\" task_id=\"cas-x\" new=\"blocked\" occurrence=\"{at}\">Wait requires a decision.</task-lifecycle>"), None, DeliveryClass::Wake));
         cases.push(("worker", format!("{QUIET_MESSAGE_MARKER}\nstatus: blocked\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>"), None, DeliveryClass::Wake));
+        for (source, class) in [("lifecycle:1", DeliveryClass::State), ("lifecycle-wake:1", DeliveryClass::Wake)] {
+            cases.push((source, format!("{QUIET_MESSAGE_MARKER}\n<task-lifecycle transition=\"task_blocked\" task_id=\"cas-x\" new=\"blocked\" occurrence=\"{at}\">wait</task-lifecycle>"), None, class));
+        }
         let mut wakes = Vec::new();
         let mut state = Vec::new();
         for (index, (source, mut body, notice, class)) in cases.into_iter().enumerate() {
