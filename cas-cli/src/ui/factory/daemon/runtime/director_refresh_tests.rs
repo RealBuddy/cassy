@@ -734,8 +734,10 @@ async fn answered_blocker_stays_quiet_across_verifier_reject_and_reblock_cas_4e8
             "merge-w", None, LifecycleTransition::Blocked, &chrono::Utc::now().to_rfc3339()).unwrap();
         let rows = queue.peek_all(30).unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(!is_lifecycle_wake_source(&rows[0].source));
-        assert!(crate::supervisor_message_wakes::quiet(&rows[0].prompt));
+        assert!(is_lifecycle_wake_source(&rows[0].source));
+        assert!(super::super::queue_and_events::read_row_facts(
+            &root, queue.as_ref(), Some(tasks.as_ref()), &agents.list(None).unwrap(), &rows[0],
+        ).answered_blocker);
     }
     let asked = worker_service.coordination(Parameters(serde_json::from_value(serde_json::json!({
         "action": "message", "target": "supervisor", "task_id": task.id, "blocker": true,

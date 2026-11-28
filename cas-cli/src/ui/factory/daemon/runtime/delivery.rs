@@ -2788,7 +2788,10 @@ mod tests {
             &lifecycle_body("task_started", "in_progress"),
             cas_store::QueueOrigin::Daemon,
         );
-        assert!(compact_routine_supervisor_body(&started).is_none());
+        let started_card = compact_routine_supervisor_body(&started).unwrap();
+        assert!(started_card.contains(&started.id.to_string()));
+        assert!(started_card.contains("cas-f9b7"));
+        assert!(started_card.lines().count() <= 4);
         assert!(
             crate::mcp::tools::service::agent_search_system::message::queued_message_provenance(
                 &started
@@ -2820,10 +2823,10 @@ mod tests {
             .unwrap();
         let mut peer = queue.queued_prompt(ids.supervisor_copy_id).unwrap().unwrap();
         peer.id = 4196667;
-        let peer_card = compact_routine_supervisor_body(&peer).unwrap();
-        assert!(peer_card.contains(&peer.id.to_string()));
-        assert!(peer_card.contains(peer.summary.as_deref().unwrap()));
-        assert!(peer_card.lines().count() <= 4);
+        assert!(compact_routine_supervisor_body(&peer).is_none());
+        let named = queue.poll_named_for_recipient("true-leopard-45", Some("factory-1"), &[ids.supervisor_copy_id]).unwrap();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].prompt, copy);
     }
 
     /// cas-8cbe: decisions, operator turns and anything CAS cannot prove

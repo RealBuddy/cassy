@@ -1032,7 +1032,7 @@ mod tests {
             0,
             "state notices stay out of automatic hooks"
         );
-        let notices = queue.peek_all(30).unwrap().into_iter().filter(|row| row.source == "supervisor-wake-cap").collect::<Vec<_>>();
+        let notices = queue.peek_all(30).unwrap().into_iter().filter(|row| row.source == "supervisor-wake-cap" && row.target == "supervisor").collect::<Vec<_>>();
         assert_eq!(notices.len(), 1);
         let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[notices[0].id]).unwrap();
         assert_eq!(named.len(), 1);
