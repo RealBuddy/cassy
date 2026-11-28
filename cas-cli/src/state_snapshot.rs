@@ -465,6 +465,16 @@ mod tests {
             .unwrap();
         let red = queue.enqueue_with_session("lifecycle-wake:ci-red-run:factory/snapshot:head", "supervisor",
             "<ci-red-run branch=\"factory/snapshot\" head_sha=\"abc\" run_id=\"42\">fixture</ci-red-run>", "snapshot-factory").unwrap();
+        Connection::open(root.join("cas.db"))
+            .unwrap()
+            .execute(
+                "UPDATE prompt_queue SET created_at=?1 WHERE id=?2",
+                params![
+                    (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339(),
+                    red
+                ],
+            )
+            .unwrap();
         let reminder = crate::store::open_reminder_store(&root)
             .unwrap()
             .create_with_scope(
@@ -565,6 +575,19 @@ mod tests {
         reset(&root, &tool);
         assert!(surface(&root, &child).is_none());
         assert!(surface(&root, &tool).is_some());
+        let mut delivered =
+            crate::types::Task::new("cas-snapshot-delivered".into(), "delivered fixture".into());
+        delivered.branch = Some("factory/snapshot".into());
+        delivered.status = TaskStatus::Closed;
+        tasks.add(&delivered).unwrap();
+        let resolved = surface(&root, &tool).unwrap();
+        assert!(
+            !resolved
+                .lines()
+                .find(|line| line.starts_with("ci:"))
+                .unwrap()
+                .contains(&format!("msg {red}"))
+        );
     }
 
     #[test]
@@ -696,23 +719,55 @@ mod tests {
                 .text
                 .contains(&format!("msg {id},"))
         );
-        let payload =
-            serde_json::json!({"in_reply_to":peer.id, "recipient_agent_id":peer.sender_agent_id})
-                .to_string();
-        db.execute(
-            "INSERT INTO peer_message_outbox(sender_agent_id,sender_name,recipient,payload,created_at,next_attempt_at)
-             VALUES('snapshot-supervisor-id','snapshot-supervisor','remote-peer',?1,0,0)",
-            [&payload],
-        )
-        .unwrap();
+        let mut sender = crate::types::Agent::new_with_role(
+            "snapshot-supervisor-id".into(),
+            "snapshot-supervisor".into(),
+            AgentRole::Supervisor,
+        );
+        sender.factory_session = Some("snapshot-factory".into());
+        crate::store::open_agent_store(&root)
+            .unwrap()
+            .register(&sender)
+            .unwrap();
+        let message = crate::cloud::peer_mailbox::PeerSend {
+            project_id: "fixture-project-id".into(),
+            sender_agent_id: sender.id.clone(),
+            recipient_agent_id: peer.sender_agent_id.clone(),
+            body: "use retry=3".into(),
+            summary: Some("retry answer".into()),
+            in_reply_to: Some(peer.id.clone()),
+            dedupe_key: "snapshot-peer-answer".into(),
+            scope: crate::cloud::peer_mailbox::PeerScope::Project,
+            recipient_project_id: None,
+        };
+        let outbox =
+            crate::cloud::peer_mailbox::enqueue_notice(&root, message.clone(), &peer.sender_name)
+                .unwrap();
+        let payload: String = db
+            .query_row(
+                "SELECT payload FROM peer_message_outbox WHERE id=?1",
+                [outbox],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::cloud::peer_mailbox::PeerSend>(&payload).unwrap(),
+            message
+        );
         assert!(
             state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
                 .unwrap()
                 .text
                 .contains(&format!("msg {id},"))
         );
-        db.execute("UPDATE peer_message_outbox SET state='sent'", [])
-            .unwrap();
+        let receipt = crate::cloud::peer_mailbox::SendReceipt {
+            id: "cloud-answer-snapshot".into(),
+            status: "queued".into(),
+        };
+        db.execute(
+            "UPDATE peer_message_outbox SET state='sent', attempts=1, cloud_id=?2, last_error=NULL, next_attempt_at=?3 WHERE id=?1 AND state='pending'",
+            params![outbox, receipt.id, chrono::Utc::now().timestamp() + 120],
+        ).unwrap();
         assert!(
             !state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
                 .unwrap()
