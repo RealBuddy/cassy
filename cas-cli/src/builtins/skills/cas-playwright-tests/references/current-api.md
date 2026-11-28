@@ -5,7 +5,7 @@ metadata:
 
 # Current Playwright authoring APIs
 
-Verify the latest stable package/lock and matching browser binaries using official release notes and the project's runtime. These examples were checked against 1.65.0 on November 12, 2026. Node 26 exposed old tracing failures in a surveyed project; that incident is not a universal package-engine requirement. Keep Node as the default runner unless this project measures another supported runner.
+Verify the latest stable package/lock and matching browser binaries using official release notes and the project's runtime. Keep Node as the default runner unless this project measures another supported runner.
 
 ## Locators and evidence
 
@@ -14,6 +14,18 @@ Verify the latest stable package/lock and matching browser binaries using offici
 - ariaSnapshotJSON() provides structured evidence for final.aria.json. Retained evidence may include full copy; assertions still prove structure/state or independent fixture values.
 - getByRef('e2') consumes the current AI-mode snapshot's reference. Refresh snapshots after changes and translate exploratory refs into durable semantic locators before committing a spec.
 - Use .visible() for hidden retained matches and the public upload/drop/passkey APIs for those behaviors; let actionability wait for non-inert controls rather than forcing clicks.
+
+## Fixtures and persisted outcomes
+
+Select live fixtures from server state using the UI's actual prerequisites, including required payload/version fields; missing data fails with a seed instruction. Seed through the current product write path; prefer a documented no-model-spend operation over retired seed endpoints. Arm response observation before navigation/action, match the resource id and query, and wait for the page's own read before interacting. Compare rendered lists to that captured payload, not a second query with different ordering.
+
+For Cancel/Save, read the original value, seed a run-unique marker and verify server read-back. At 390 and 1440 pixels, record backend non-GET requests across edit → blur → Cancel and await the app's settled discard state; assert no write, no edited marker, and unchanged UI/server seed. For Save, assert the expected write count/method/status, rendered value and independent server read-back; reload at the second viewport and assert ARIA structure with fixture-derived values. Restore the original in finally and verify restoration, including after failed assertions.
+
+## Media and timers
+
+For Chromium microphone journeys, use launchOptions.args `['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']` and permissions `['microphone']`; drive the real recorder/transcription endpoint and assert composer text or its documented stable refusal code.
+
+On a hermetic timer page, install `await page.clock.install()` before goto, then `await page.clock.fastForward('02:01')` and `fastForward('12:00')` across product thresholds. Assert each state transition, count mocked refreshes to prove manual retry reads again, then make the fixture ready. Keep real network completion event-driven.
 
 ## Async jobs
 
@@ -32,7 +44,7 @@ await expect.poll(async () => {
   .toMatch(/^(complete|failed)$/); // every terminal status, copied from the backend
 ```
 
-Matching every terminal status ends the wait early on failure. Copy the names from the backend code: a guessed `completed` for a real `analysis_complete` polls until the timeout. Then assert success separately: the final status plus the domain result.
+Matching every terminal status ends the wait early on failure. Copy the names from the backend code: a guessed `completed` for a real `analysis_complete` polls until the timeout. Then assert success separately: the final status plus the domain result. For a UI completion promise, also observe the page's own terminal poll. To prove polling cannot block input, hold every poll request until the input assertion completes, then release in finally; a fixed delay proves only that delay.
 
 ## Reports and iteration
 
@@ -50,4 +62,4 @@ Description-only skip/fixme/fail/slow overloads are additions; boolean and callb
 
 After upgrading, generate init-agents and init-skills for the project's harness in scratch, inspect the diff and retain this policy layer. Do not commit an upstream healer that edits assertions or hides product bugs.
 
-Sources: [release notes](https://playwright.dev/docs/release-notes), [test locks](https://playwright.dev/docs/test-parallel#test-locks), [reporters](https://playwright.dev/docs/test-reporters), [agents](https://playwright.dev/docs/test-agents), [tagged types](https://github.com/microsoft/playwright/blob/v1.65.0/packages/playwright/types/test.d.ts).
+Sources: [release notes](https://playwright.dev/docs/release-notes), [test locks](https://playwright.dev/docs/test-parallel#test-locks), [reporters](https://playwright.dev/docs/test-reporters), [agents](https://playwright.dev/docs/test-agents), [clock](https://playwright.dev/docs/clock), [tagged types](https://github.com/microsoft/playwright/blob/v1.65.0/packages/playwright/types/test.d.ts).
