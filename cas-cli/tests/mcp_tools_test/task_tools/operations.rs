@@ -631,7 +631,7 @@ async fn task_read_byte_budget_and_lossless_pages() {
     task.description = "Current scope: preserve evidence".into();
     task.acceptance_criteria = "All evidence remains reachable".into();
     task.execution_note = Some("test-first".into());
-    task.status = TaskStatus::InProgress;
+    task.status = cas::types::TaskStatus::InProgress;
     task.assignee = Some("read-budget-owner".into());
     task.branch = Some("factory/read-budget-source".into());
     task.notes = format!(
