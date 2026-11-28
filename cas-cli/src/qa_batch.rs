@@ -493,7 +493,9 @@ pub(crate) fn delivery_anchor(repo: &Path, task: &Task) -> Option<String> {
     if !matches!(task.status, cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled)
         && let Some(branch) = task_delivery_branch(repo, task)
     {
-        return delivery_branch_tip(repo, task, &branch);
+        if let Some(tip) = delivery_branch_tip(repo, task, &branch) {
+            return Some(tip);
+        }
     }
     task.deliverables
         .factory_branch_anchor

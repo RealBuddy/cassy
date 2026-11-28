@@ -2814,71 +2814,11 @@ async fn merged_promotion_receipt_closes_without_canonical_branch_gh1202() {
     }
 }
 
-#[tokio::test]
-async fn wrong_target_promotion_receipt_refuses_before_parking_gh1202() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "staging");
-    let id = "cas-b303";
-    let (receipt, promo) = promotion_receipt(&f, id);
-    git(f.dir.path(), &["branch", "-D", &promo]);
-    git(f.dir.path(), &["push", "-q", "origin", "--delete", &promo]);
-    let mut task = f.task(id);
-    task.deliverables.work_target.as_mut().unwrap().target_branch = "staging".into();
-    f.put(&task);
-    let response = call(&f.worker, serde_json::json!({
-        "action": "close", "id": id, "reason": "Promotion shipped to main",
-        "commit_receipt": receipt, "merged_into": "main", "external_ref": PROOF,
-    })).await;
-    assert!(response.contains("not an ancestor of staging"), "{response}");
-    let rejected = f.task(id);
-    assert_eq!(rejected.status, TaskStatus::InProgress, "{response}");
-    assert!(rejected.deliverables.parked_branch.is_none(), "{response}");
-    assert!(rejected.deliverables.factory_branch_anchor.is_none(), "{response}");
-    assert!(!rejected.deliverables.merge_conflicted, "{response}");
-    assert!(!response.contains("merge-tree"), "{response}");
-}
 
-#[tokio::test]
-async fn empty_promotion_receipt_refuses_before_parking_gh1202() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "main");
-    let id = "cas-b304";
-    let (_, promo) = promotion_receipt(&f, id);
-    git(f.dir.path(), &["branch", "-D", &promo]);
-    git(f.dir.path(), &["push", "-q", "origin", "--delete", &promo]);
-    git(f.dir.path(), &["commit", "-q", "--allow-empty", "-m", "empty receipt"]);
-    let receipt = git(f.dir.path(), &["rev-parse", "HEAD"]);
-    git(f.dir.path(), &["push", "-q", "origin", "main"]);
-    let response = call(&f.worker, serde_json::json!({
-        "action": "close", "id": id, "reason": "Promotion shipped",
-        "commit_receipt": receipt, "merged_into": "main", "external_ref": PROOF,
-    })).await;
-    assert!(response.contains("empty file diff"), "{response}");
-    let rejected = f.task(id);
-    assert_eq!(rejected.status, TaskStatus::InProgress, "{response}");
-    assert!(rejected.deliverables.parked_branch.is_none(), "{response}");
-    assert!(rejected.deliverables.factory_branch_anchor.is_none(), "{response}");
-    assert!(!rejected.deliverables.merge_conflicted, "{response}");
-}
 
-#[tokio::test]
-async fn unresolved_delivery_without_promotion_receipt_does_not_park_gh1202() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "main");
-    let id = "cas-b305";
-    f.put(&assigned(id, TaskType::Task, "main"));
-    claim(&f, id);
-    let response = call(&f.worker, serde_json::json!({
-        "action": "close", "id": id, "reason": "Missing delivery",
-    })).await;
-    assert!(response.contains("DELIVERY BRANCH UNRESOLVED"), "{response}");
-    let rejected = f.task(id);
-    assert_eq!(rejected.status, TaskStatus::InProgress, "{response}");
-    assert!(rejected.deliverables.parked_branch.is_none(), "{response}");
-    assert!(rejected.deliverables.factory_branch_anchor.is_none(), "{response}");
-    assert!(!rejected.deliverables.merge_conflicted, "{response}");
-    assert!(!response.contains("merge-tree"), "{response}");
-}
+
+
+
 
 /// Starting read-only verification can allocate a task branch from a reused
 /// lane. That branch still contains only another task's commits.

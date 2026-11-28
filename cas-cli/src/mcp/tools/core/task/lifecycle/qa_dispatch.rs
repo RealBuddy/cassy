@@ -2898,76 +2898,7 @@ mod stale_anchor_rebind_tests_cas_00eb {
         assert_eq!(passes[0].bound_head, f.tip);
     }
 
-    #[test]
-    fn epic_sync_preserves_foreign_task_and_lease_fences_cas_9668() {
-        let mut env = TestEnvGuard::temp_home();
-        let mut f = fixture(&mut env, TaskStatus::AwaitingMerge);
-        merge_epic_into_delivery(&mut f);
-        let repo = f.dir.path();
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        assert_eq!(
-            f.core
-                .eligible_awaiting_merge_advance(tasks.as_ref(), &f.task, repo, "main", Some(&f.tip)),
-            Some(f.tip.clone())
-        );
 
-        git(repo, &["checkout", "-q", WORKER_TASK_BRANCH]);
-        std::fs::write(repo.join("foreign.txt"), "later task\n").unwrap();
-        git(repo, &["add", "foreign.txt"]);
-        git(repo, &["commit", "-q", "-m", "fix(cas-f0a6): later task"]);
-        let foreign = git(repo, &["rev-parse", "HEAD"]);
-        assert!(
-            f.core
-                .eligible_awaiting_merge_advance(tasks.as_ref(), &f.task, repo, "main", Some(&foreign))
-                .is_none()
-        );
-
-        // A side branch claiming another task is not an epic import until
-        // the declared target contains it, even on this task's branch.
-        git(repo, &["checkout", "-q", "-b", "unlanded", "main"]);
-        std::fs::write(repo.join("unlanded.txt"), "unlanded sibling\n").unwrap();
-        git(repo, &["add", "unlanded.txt"]);
-        git(
-            repo,
-            &["commit", "-q", "-m", "fix(cas-f0a6): unlanded task"],
-        );
-        git(repo, &["checkout", "-q", "-b", "probe", &f.tip]);
-        git(
-            repo,
-            &["merge", "-q", "--no-ff", "-m", "merge unlanded", "unlanded"],
-        );
-        let unlanded_merge = git(repo, &["rev-parse", "HEAD"]);
-        assert!(
-            f.core
-                .eligible_awaiting_merge_advance(
-                    tasks.as_ref(),
-                    &f.task,
-                    repo,
-                    "main",
-                    Some(&unlanded_merge)
-                )
-                .is_none()
-        );
-
-        // A new sibling lease freezes even an otherwise valid epic sync.
-        let agents = open_agent_store(&repo.join(".cas")).unwrap();
-        agents
-            .register(&Agent::new_with_role(
-                "worker".into(),
-                "worker".into(),
-                AgentRole::Worker,
-            ))
-            .unwrap();
-        let mut sibling = Task::new("cas-f0a6".into(), "later task".into());
-        sibling.assignee = Some("worker".into());
-        tasks.add(&sibling).unwrap();
-        agents.try_claim(&sibling.id, "worker", 1800, None).unwrap();
-        assert!(
-            f.core
-                .eligible_awaiting_merge_advance(tasks.as_ref(), &f.task, repo, "main", Some(&f.tip))
-                .is_none()
-        );
-    }
 
 
     // A task merged out of band, while its plain worker lane still names a

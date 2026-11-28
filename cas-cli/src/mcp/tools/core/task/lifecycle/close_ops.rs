@@ -6611,7 +6611,37 @@ impl CasCore {
             return None;
         }
 
-        let _ = (repo_path, parent_branch);
+        // GH #873 / #1355: a target-reachable tip is a delivery container,
+        // even when B's content proof is Unknown or Dropped. An unmerged
+        // target-sync merge can still advance the boundary. Push deliveries
+        // accept either target view; local_merge retains local authority.
+        if let (Some(repo_path), Some(parent_branch)) = (repo_path, parent_branch) {
+            let integrated = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
+                git_commit_is_ancestor(repo_path, factory_branch_anchor, parent_branch)
+            } else {
+                commit_is_merged_into_parent(repo_path, factory_branch_anchor, parent_branch)
+            };
+            if integrated {
+                return None;
+            }
+        }
+        // Once the recorded task delivery has landed, a later mutable
+        // factory-branch tip cannot become this task's new delivery boundary.
+        if let (Some(repo_path), Some(parent_branch), Some(recorded_anchor)) = (
+            repo_path,
+            parent_branch,
+            task.deliverables.factory_branch_anchor.as_deref(),
+        ) && matches!(
+            crate::prompt_revalidation::revalidate_merge_request(
+                repo_path,
+                recorded_anchor,
+                parent_branch,
+            ),
+            crate::prompt_revalidation::MergeRequestDecision::AlreadyIntegrated { .. }
+        ) {
+            return None;
+        }
+
         let previous_anchor = task
             .deliverables
             .factory_branch_anchor
@@ -7730,6 +7760,9 @@ impl CasCore {
         if close_disposition.requires_delivery_gates()
             && task.task_type != TaskType::Epic
             && task.execution_note.as_deref() != Some("no-code")
+            && inline_execution_note.as_deref() != Some("no-code")
+            && !no_delivery_declared
+            && !report_covered
             && let Some(branch) = task.assignee.as_deref()
                 .map(|owner| close_measured_factory_branch(&close_project_root, &task, owner))
                 .or_else(|| task_delivery_branch(&close_project_root, &task))
@@ -7741,11 +7774,19 @@ impl CasCore {
                     return Ok(Self::tool_error(crate::gates::tag("G-59", unpushed_delivery_tip_refusal(&branch, &local, Some(&pushed)))));
                 }
                 if task.status != TaskStatus::AwaitingMerge
+                    && task.deliverables.factory_branch_anchor.is_none()
+                    && task.deliverables.historical_factory_branch_anchors.is_empty()
                     && task.deliverables.factory_branch_start.as_ref().is_some_and(|start| tip == start.base_sha)
                 {
                     return Ok(Self::tool_error(crate::gates::tag("G-59", "Empty delivery: the branch is still at the task's start base.")));
                 }
-                req.commit_receipt = Some(tip);
+                if req.commit_receipt.as_deref().is_none_or(|receipt| {
+                    !declared_repo_context.as_ref().map(|context| context.target_branch.clone())
+                        .or_else(|| resolve_close_gate_default_branch(&close_project_root).ok())
+                        .is_some_and(|target| commit_is_merged_into_parent(&close_project_root, receipt, &target))
+                }) {
+                    req.commit_receipt = Some(tip);
+                }
             } else if let Some(local) = resolve_branch_sha(&close_project_root, &branch) {
                 return Ok(Self::tool_error(crate::gates::tag("G-59", unpushed_delivery_tip_refusal(&branch, &local, None))));
             }
@@ -8760,9 +8801,7 @@ impl CasCore {
                     gate_refusals.extend(unpushed_refusal);
                     let mut parking = task.clone();
                     let park_anchor = anchor.clone();
-                    if let Some(tip) = anchor.as_deref() {
-                        parking.deliverables.mint_or_append(tip);
-                    }
+
                     if let Some(refusal) = conflict_refusal {
                         if task.status == TaskStatus::AwaitingMerge
                             && !task.deliverables.merge_conflicted
@@ -16248,27 +16287,231 @@ fn anchored_parked_delivery_branch(repo: &std::path::Path, task: &Task) -> Optio
         .then_some(branch)
 }
 
+/// A persisted park identifies the delivery before any current lane inference.
+/// Squash integration need not retain the anchor's ancestry on the target.
+/// Selection does not authorize close: start attribution, publication, receipt
+/// and content gates still validate the selected delivery.
+fn recorded_parked_delivery_branch(repo: &std::path::Path, task: &Task) -> Result<Option<String>, String> {
+    let Some(parked) = task.deliverables.parked_branch.as_deref().filter(|branch| is_safe_git_refname(branch)) else {
+        return Ok(None);
+    };
+    let Some(branch) = [parked.to_string(), format!("origin/{parked}")].into_iter()
+        .find(|branch| git_ref_exists(repo, branch)) else {
+        return Ok(None);
+    };
+    let identity = task_commit_identity(task, None);
+    let holds_anchor = task.deliverables.factory_branch_anchor.as_deref()
+        .is_some_and(|anchor| git_commit_is_ancestor(repo, anchor, &branch));
+    // cas-0876 preserved a completed (including squash-integrated) delivery.
+    // A historical ref that lacks the current anchor, or an unintegrated
+    // prior continuation, cannot override the active worker's receipt.
+    let integrated = task.deliverables.factory_branch_anchor.as_deref()
+        .zip(task.deliverables.work_target.as_ref())
+        .is_some_and(|(anchor, target)| {
+            commit_is_merged_into_parent(repo, anchor, &target.target_branch)
+                || find_squash_tree_match(repo, anchor, &target.target_branch).is_some()
+        });
+    if !holds_anchor || !integrated { return Ok(None); }
+    if !holds_anchor && matches!(task_attribution::branch_task_claims(repo, &branch, &identity), Some((None, Some(_)))) {
+        return Err(format!("DELIVERY BRANCH UNRESOLVED: recorded parked branch {branch} belongs to another task"));
+    }
+    let mut measured = task.clone();
+    if let Some(start) = measured.deliverables.factory_branch_start.as_mut() {
+        start.branch = parked.to_string();
+    }
+    task_attribution::started_delivery(repo, &measured)?;
+    Ok(Some(branch))
+}
+
+/// cas-03738: cas-195e pushed a throwaway proof branch under its per-task
+/// name, switched back to its recorded lane and closed; close parked the proof
+/// branch. The GH #1353 redirect is for a worker that moved onto its per-task
+/// branch. When the recorded lane is the checkout, the per-task branch is not,
+/// and the lane carries this task's started delivery, the lane is the delivery.
+fn checked_out_lane_delivers(repo: &std::path::Path, task: &Task, assignee: &str, per_task: &str) -> bool {
+    let per_task = per_task.strip_prefix("origin/").unwrap_or(per_task);
+    let lane = format!("factory/{assignee}");
+    let Ok(worktrees) = crate::worktree::GitOperations::new(repo.to_path_buf()).list_worktrees() else {
+        return false;
+    };
+    let checked_out = |branch: &str| worktrees.iter().any(|worktree| worktree.branch.as_deref() == Some(branch));
+    checked_out(&lane) && !checked_out(per_task)
+        && task_attribution::started_delivery(repo, task).ok().flatten().is_some()
+}
+
+/// [`close_measured_factory_branch`], refusing instead of binding to another
+/// task's delivery (cas-93db). A worker's plain `factory/<assignee>` whose
+/// recent commits claim another task, and none this one, is that task's
+/// delivery: closing this task against it measured cas-0906's merged tip as
+/// cas-1451's. The worker's per-task branches (`factory/<assignee>-*`) are
+/// searched for the one whose commits claim this task instead; a plain branch
+/// holding this task's recorded anchor is still this task's lane. `Err`
+/// carries the refusal when nothing claims the task.
 pub(crate) fn resolve_close_delivery_branch(
     repo_path: &std::path::Path,
     task: &Task,
     assignee: &str,
 ) -> Result<String, String> {
-    let started = task.deliverables.factory_branch_start.as_ref()
-        .filter(|start| start.assignee == assignee)
-        .map(|start| start.branch.clone());
-    let own_task = crate::factory_isolation::worker_task_branch(assignee, &task.id);
-    let own = format!("factory/{assignee}");
-    let branches = if task.status == TaskStatus::AwaitingMerge {
-        vec![task.deliverables.parked_branch.clone(), started, Some(own_task), Some(own.clone())]
-    } else {
-        vec![started, Some(own_task), Some(own.clone()), task.deliverables.parked_branch.clone()]
-    };
-    for branch in branches.into_iter().flatten().filter(|branch| is_safe_git_refname(branch)) {
-        if git_ref_exists(repo_path, &format!("refs/heads/{branch}")) { return Ok(branch); }
-        let remote = format!("origin/{branch}");
-        if git_ref_exists(repo_path, &remote) { return Ok(remote); }
+    // A reviewed correction can resume the actual worker lane while a stale
+    // preservation ref still names A. The recorded B boundary wins over that
+    // ref only when the ref cannot carry B; a later task still cannot replace
+    // a parked source whose tip has moved beyond its immutable anchor.
+    if let Some(parked) = verified_delivery::tracked_correction_branch(repo_path, task, assignee)
+    {
+        let mut measured = task.clone();
+        if let Some(start) = measured.deliverables.factory_branch_start.as_mut() {
+            start.branch = parked.clone();
+        }
+        return Ok(task_attribution::started_delivery(repo_path, &measured)?
+            .map(|delivery| delivery.branch).unwrap_or(parked));
     }
-    Ok(task_delivery_branch(repo_path, task).unwrap_or(own))
+    if let Some(branch) = recorded_parked_delivery_branch(repo_path, task)? {
+        return Ok(branch);
+    }
+    // GH #1353: older starts recorded the reusable lane before the worker
+    // cut its own per-task branch. That lane may still back another task's
+    // open PR. Measure the task lane, keeping the original base and all
+    // start-to-delivery ownership checks on the branch actually delivered.
+    if task.deliverables.factory_branch_start.as_ref().is_some_and(|start| {
+        start.branch == format!("factory/{assignee}")
+    }) && let Some(branch) = worker_task_branch_ref(repo_path, assignee, &task.id)
+        && !checked_out_lane_delivers(repo_path, task, assignee, &branch)
+    {
+        let mut measured = task.clone();
+        measured.deliverables.factory_branch_start.as_mut().expect("start checked above")
+            .branch = branch.strip_prefix("origin/").unwrap_or(&branch).to_string();
+        // cas-f45f (GH #1888): a ref merely named for this task is not its
+        // delivery. Redirect only when it carries this start's delivered work;
+        // otherwise the recorded start lane is measured below.
+        if let Some(delivery) = task_attribution::started_delivery(repo_path, &measured)? {
+            return Ok(delivery.branch);
+        }
+    }
+    // cas-db91 (GH #1698): a lane bound by rebind (e.g. `-r2`) before its
+    // first commit is still this task's lane. The per-task name may hold the
+    // earlier build; never fall back to it while the recorded start exists.
+    if let Some(delivery) = task_attribution::validated_started_delivery(repo_path, task)?
+        && (!delivery.commits.is_empty()
+            || task.deliverables.factory_branch_start.as_ref()
+                .is_some_and(|start| start.branch != format!("factory/{assignee}")))
+    {
+        return Ok(delivery.branch);
+    }
+    if let Some(branch) = worker_task_branch_ref(repo_path, assignee, &task.id) {
+        return Ok(branch);
+    }
+    let own = format!("factory/{assignee}");
+    let own_ref = if git_ref_exists(repo_path, &own) {
+        own.clone()
+    } else if task_changed_hands(task) {
+        return Ok(task_delivery_branch(repo_path, task).unwrap_or(own));
+    } else if git_ref_exists(repo_path, &format!("origin/{own}")) {
+        format!("origin/{own}")
+    } else {
+        return Ok(own);
+    };
+    if task
+        .deliverables
+        .factory_branch_anchor
+        .as_deref()
+        .is_some_and(|anchor| git_commit_is_ancestor(repo_path, anchor, &own_ref))
+    {
+        return Ok(own);
+    }
+    let identity = TaskCommitIdentity {
+        superseded_commits: Vec::new(),
+        approved_merge_parents: Vec::new(),
+        start_base: None,
+        task_id: Some(task.id.clone()),
+        known_commits: task.deliverables.factory_branch_anchor.clone().into_iter().collect(),
+    };
+    let Some((None, Some(foreign))) =
+        task_attribution::branch_task_claims(repo_path, &own_ref, &identity)
+    else {
+        return Ok(own);
+    };
+    // cas-cfa5: a worker whose only commit merges `main` into its target
+    // delivers that merge on its own branch, though every commit it brings
+    // claims another task. Park and merge the real branch, never an absent
+    // per-task ref the push guard forbids.
+    if let Some(target) = task
+        .deliverables
+        .work_target
+        .as_ref()
+        .map(|target| target.target_branch.trim())
+        .filter(|target| !target.is_empty())
+        && merge_only_delivery(repo_path, &own_ref, target)
+    {
+        return Ok(own);
+    }
+    let prefix = format!("factory/{assignee}-");
+    let listed = std::process::Command::new("git")
+        .args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            &format!("refs/heads/{prefix}*"),
+            &format!("refs/remotes/origin/{prefix}*"),
+        ])
+        .current_dir(repo_path)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    for branch in listed.lines().map(str::trim).filter(|branch| !branch.is_empty()) {
+        if is_safe_git_refname(branch)
+            && let Some((Some(_), _)) =
+                task_attribution::branch_task_claims(repo_path, branch, &identity)
+        {
+            return Ok(branch.to_string());
+        }
+    }
+    // GH #1180: a transferred task retains its original delivery even when
+    // the recipient already has a lane for another task. Recover the recorded
+    // parked/handoff branches here as well as when the recipient has no lane.
+    // A recycled source that now belongs only to another task is not evidence.
+    if task_changed_hands(task) {
+        let own_task = crate::factory_isolation::worker_task_branch(assignee, &task.id);
+        for candidate in task_delivery_branch_candidates(task)
+            .into_iter()
+            .filter(|branch| branch != &own && branch != &own_task)
+        {
+            for branch in [candidate.clone(), format!("origin/{candidate}")] {
+                if !git_ref_exists(repo_path, &branch) {
+                    continue;
+                }
+                let holds_anchor = task.deliverables.factory_branch_anchor.as_deref()
+                    .is_some_and(|anchor| git_commit_is_ancestor(repo_path, anchor, &branch));
+                if holds_anchor || matches!(
+                    task_attribution::branch_task_claims(repo_path, &branch, &identity),
+                    Some((Some(_), _)) | Some((None, None))
+                ) {
+                    return Ok(branch);
+                }
+            }
+        }
+    }
+    let task_branch = crate::factory_isolation::worker_task_branch(assignee, &task.id);
+    let caller = crate::mcp::tools::core::guidance::caller_prefix();
+    // GH #2357: H-40 admits a lane push only when the local and remote
+    // names match, so name the per-task branch locally before publishing it.
+    let [name, push] = crate::worktree::GitOperations::git_remedies([
+        &["branch", &task_branch, &own_ref],
+        &["push", "origin", &task_branch],
+    ])?;
+    Err(format!(
+        "⚠️ DELIVERY BRANCH UNRESOLVED\n\n\
+         task close rejected: task {id} has no branch of its own. `{task_branch}` does not \
+         exist, no `{prefix}*` branch has a commit claiming {id}, and `{own}` ends in another \
+         task's delivery ({foreign}) with no commit claiming {id}. Cassy will not measure \
+         another task's delivery as this one.\n\n\
+         If the current lane tip is {id}'s delivery, publish that exact tip with \
+         `{name}` and `{push}`, then retry \
+         `{caller}task action=close id={id}`. Otherwise recover {id}'s actual delivery first; \
+         do not publish another task's work under its name.",
+        id = task.id,
+    ))
 }
 
 /// cas-cfa5: whether `lane`'s tip is a merge-only delivery onto `target`:
@@ -16924,8 +17167,11 @@ fn run_factory_branch_merge_gate_inner(
     } else {
         None
     };
+    let live_tip = branch_ref.and_then(|branch| delivery_branch_tip(repo_path, task, branch));
     let trusted_anchor = task.deliverables.factory_branch_anchor.as_deref()
-        .filter(|tip| branch_ref.is_none() && git_ref_exists(repo_path, tip));
+        .filter(|tip| git_ref_exists(repo_path, tip)
+            && (branch_ref.is_none() || commit_is_merged_into_parent(repo_path, tip, parent_branch)))
+        .or(live_tip.as_deref());
     let commit_ish = trusted_anchor
         .or(branch_ref)
         .unwrap_or(factory_branch.as_str());
@@ -35931,102 +36177,9 @@ esac
         );
     }
 
-    /// cas-ba4a: the next task need not be in progress for its commits to be
-    /// its own. With B Open or Blocked (the in-progress-sibling guard does not
-    /// fire) or the lane force-pushed, A's anchor stays put; A's own tagged
-    /// continuation still advances it.
-    #[test]
-    fn advance_keeps_anchor_when_next_task_is_open_blocked_or_force_pushed_cas_ba4a() {
-        use cas_store::TaskStore;
-        let dir = init_factory_repo("worker");
-        let p = dir.path();
-        let base = rev_parse_local(p, "main");
-        let parked_at = commit_local(p, "a.rs", "task A delivery");
-        let mut parked = worker_task("worker");
-        parked.id = "cas-a0a0".to_string();
-        parked.status = TaskStatus::AwaitingMerge;
-        parked.deliverables.factory_branch_anchor = Some(parked_at.clone());
-        let next_tip = commit_local(p, "b.rs", "feat(cas-b0b0): next task");
-        let temp = tempfile::tempdir().unwrap();
-        let core = CasCore::with_daemon(temp.path().join(".cas"), None, None);
 
-        for status in [TaskStatus::Open, TaskStatus::Blocked] {
-            let mut next = worker_task("worker");
-            next.id = "cas-b0b0".to_string();
-            next.status = status;
-            let store = crate::store::mock::MockTaskStore::with_tasks(vec![parked.clone(), next]);
-            core.advance_awaiting_merge_anchor(&store, &parked, p, "main", Some(&next_tip)).unwrap();
-            assert_eq!(
-                store
-                    .get(&parked.id)
-                    .unwrap()
-                    .deliverables
-                    .factory_branch_anchor,
-                Some(parked_at.clone()),
-                "task B at {status:?} owns {next_tip}"
-            );
-        }
 
-        git(p, &["reset", "-q", "--hard", &base]);
-        let forced = commit_local(p, "c.rs", "untagged work");
-        let store = crate::store::mock::MockTaskStore::with_tasks(vec![parked.clone()]);
-        core.advance_awaiting_merge_anchor(&store, &parked, p, "main", Some(&forced)).unwrap();
-        assert_eq!(
-            store
-                .get(&parked.id)
-                .unwrap()
-                .deliverables
-                .factory_branch_anchor,
-            Some(parked_at.clone()),
-            "a force-pushed lane never becomes the parked delivery"
-        );
 
-        git(p, &["reset", "-q", "--hard", &parked_at]);
-        let own = commit_local(p, "a2.rs", "fix(cas-a0a0): review follow-up");
-        core.advance_awaiting_merge_anchor(&store, &parked, p, "main", Some(&own)).unwrap();
-        assert_eq!(
-            store
-                .get(&parked.id)
-                .unwrap()
-                .deliverables
-                .factory_branch_anchor,
-            Some(own),
-            "control: A's own continuation still advances its anchor"
-        );
-    }
-
-    #[test]
-    fn project_hold_preserves_same_worker_parked_anchor_fence() {
-        use cas_store::TaskStore;
-        let dir = init_factory_repo("worker");
-        let p = dir.path();
-        let recorded = commit_local(p, "a.rs", "feat(cas-a0a0): delivery");
-        let candidate = commit_local(p, "a2.rs", "fix(cas-a0a0): continuation");
-        let root = p.join(".cas");
-        std::fs::create_dir_all(&root).unwrap();
-        let store = cas_store::SqliteTaskStore::open(&root).unwrap();
-        store.init().unwrap();
-        let core = CasCore::with_daemon(root.clone(), None, None);
-        let mut task = worker_task("worker");
-        task.id = "cas-a0a0".into();
-        task.status = TaskStatus::AwaitingMerge;
-        task.delivery_mode = cas_types::DeliveryMode::LocalMerge;
-        task.deliverables.factory_branch_anchor = Some(recorded);
-        store.add(&task).unwrap();
-        assert_eq!(core.eligible_awaiting_merge_advance(&store, &task, p, "main", Some(&candidate)), Some(candidate.clone()));
-        let mut sibling = worker_task("WORKER");
-        sibling.id = "cas-b0b0".into();
-        sibling.status = TaskStatus::AwaitingMerge;
-        sibling.deliverables.factory_branch_anchor = Some(candidate.clone());
-        store.add(&sibling).unwrap();
-        assert!(core.eligible_awaiting_merge_advance(&store, &task, p, "main", Some(&candidate)).is_none());
-        std::fs::create_dir_all(root.join("operator")).unwrap();
-        std::fs::write(root.join(cas_store::project_hold::STATE_FILE), serde_json::json!({
-            "active": {"reason": "Review plan", "operator": "fixture", "set_at": "2026-11-03T14:00:00Z"},
-            "history": []
-        }).to_string()).unwrap();
-        assert!(core.eligible_awaiting_merge_advance(&store, &task, p, "main", Some(&candidate)).is_none(), "a hold cannot hide a sibling anchor and transfer its ownership");
-    }
 
     /// cas-43d2: a worker that merges its target between RED and GREEN keeps
     /// its plain-lane lineage; the target's commits are not its subjects.

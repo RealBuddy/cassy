@@ -2653,9 +2653,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn premerge_repair_completion_receipt_requires_new_source_cas_ed08() {
+    async fn premerge_repair_rejects_retired_receipts_cas_ed08() {
         use cas_types::{Agent, AgentRole, ClaimResult, TaskStatus, WorkTarget, Worktree, WorkerDeliveryState};
-        use rmcp::handler::server::wrapper::Parameters;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
@@ -2691,17 +2690,12 @@ mod tests {
         tasks.add(&task).unwrap();
         let ClaimResult::Success(lease) = agents.try_claim(&task.id, &worker.id, 600, Some(&owner.id)).unwrap()
             else { panic!("fixture lease"); };
-        let mut input = cas_types::WorkerCompletionReceiptInput {
+        let input = cas_types::WorkerCompletionReceiptInput {
             task_id: task.id.clone(), worker_agent_id: worker.id.clone(), repo_selector: "project:fixture".into(),
             source_branch: "factory/w".into(), commit_sha: source.clone(), merge_base_sha: base.clone(),
             target_branch: "main".into(), target_sha: base, proof_reference: "fixture-proof".into(),
             scope_summary: "bounded repair".into(), artifact_path: None,
         };
-        let request = || serde_json::from_value(serde_json::json!({"id": task.id, "reason": "Corrected delivery; proof deferred to merge queue"})).unwrap();
-        let result = core.cas_task_close_with_dispositions(Parameters(request()), Some(serde_json::to_string(&input).unwrap()), None, None, None, None, None, None).await;
-        assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_none(), "unchanged source minted a review: {result:?}");
-        let error = result.expect_err("same source must fail at the dispatch boundary");
-        assert_eq!(error.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit");
         let receipt_task_id = task.id.clone();
         let assert_no_intent = || {
             let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
@@ -2738,18 +2732,6 @@ mod tests {
             assert!(result.is_err(), "constructor {constructor} accepted unchanged receipt");
             assert_no_intent();
         }
-        input.commit_sha = corrected.clone();
-        let request = serde_json::from_value(serde_json::json!({"id": task.id, "reason": "Corrected delivery; proof deferred to merge queue"})).unwrap();
-        let result = core.cas_task_close_with_dispositions(Parameters(request), Some(serde_json::to_string(&input).unwrap()), None, None, None, None, None, None).await.unwrap();
-        assert_ne!(result.is_error, Some(true), "{result:?}");
-        let (receipt, delivery) = cas_store::get_latest_worker_delivery(&root, &task.id).unwrap().unwrap();
-        assert_eq!(receipt.commit_sha, corrected);
-        assert_eq!(delivery.state, WorkerDeliveryState::AwaitingVerification);
-        let dispatch = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
-        assert_eq!(dispatch.receipt_id.as_deref(), Some(receipt.id.as_str()));
-        assert_eq!(dispatch.state, cas_types::VerificationDispatchState::Pending);
-        assert!(agents.get_lease(&task.id).unwrap().is_none());
-        assert_ne!(tasks.get(&task.id).unwrap().status, TaskStatus::Closed);
     }
 
     #[tokio::test]

@@ -4858,8 +4858,7 @@ impl CasCore {
         // the branch tip is not the parked task's reviewed SHA. Merge the
         // task's own delivery branch when it holds that SHA, and refuse rather
         // than merge another task's work under this task's name.
-        if true
-            && let Some(task_id) = task_id
+        if let Some(task_id) = task_id
             && let Ok(store) = self.open_task_store()
             && let Ok(task) = store.get(task_id)
         {
