@@ -33,21 +33,35 @@ fn record(
     detail: &str,
     context: Option<&serde_json::Value>,
 ) -> Result<()> {
+    record_with(store, kind, codes, task_id, detail, context, serde_json::Map::new())
+}
+
+fn record_with(
+    store: &dyn EventStore,
+    kind: EventType,
+    codes: &[&str],
+    task_id: Option<&str>,
+    detail: &str,
+    context: Option<&serde_json::Value>,
+    extra: serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
     let detail: String = detail.chars().take(400).collect();
     let fact_id = uuid::Uuid::new_v4().to_string();
     for code in codes {
+        let mut metadata = serde_json::json!({
+            "task_id": task_id,
+            "codes": codes,
+            "detail": detail,
+            "fact_id": fact_id,
+            "actor": context.and_then(|c| c.get("actor")),
+            "role": context.and_then(|c| c.get("role")),
+            "harness": context.and_then(|c| c.get("harness")),
+            "tool": context.and_then(|c| c.get("tool")),
+            "action": context.and_then(|c| c.get("action")),
+        });
+        metadata.as_object_mut().expect("object literal").extend(extra.clone());
         let event = Event::new(kind, EventEntityType::Gate, *code, format!("{kind} {code}"))
-            .with_metadata(serde_json::json!({
-                "task_id": task_id,
-                "codes": codes,
-                "detail": detail,
-                "fact_id": fact_id,
-                "actor": context.and_then(|c| c.get("actor")),
-                "role": context.and_then(|c| c.get("role")),
-                "harness": context.and_then(|c| c.get("harness")),
-                "tool": context.and_then(|c| c.get("tool")),
-                "action": context.and_then(|c| c.get("action")),
-            }));
+            .with_metadata(metadata);
         store.record(&event)?;
     }
     Ok(())
@@ -78,6 +92,23 @@ pub fn codes_named(text: &str) -> Vec<&'static str> {
         }
     }
     codes
+}
+
+/// A demoted guard's refusal: counted like any refusal, `outcome: allowed` marks that the call proceeded.
+pub fn record_allowed(
+    store: &dyn EventStore,
+    codes: &[&str],
+    task_id: Option<&str>,
+    actor: &str,
+    harness: &str,
+    detail: &str,
+) -> Result<()> {
+    let heading = detail.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    let extra = [("outcome", "allowed"), ("actor", actor), ("harness", harness)]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), serde_json::Value::from(value)))
+        .collect();
+    record_with(store, EventType::GateRefused, codes, task_id, heading, None, extra)
 }
 
 /// Codes of the latest recorded refusal of `task_id`.
