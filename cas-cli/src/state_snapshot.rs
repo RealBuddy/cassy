@@ -107,10 +107,10 @@ fn train_red(
     else {
         return Ok(None);
     };
-    let (key, owner): (String, String) = db.query_row(
-        "SELECT transition_key,supervisor_id FROM supervisor_queue WHERE id=?1",
+    let (key, owner, payload): (String, String, String) = db.query_row(
+        "SELECT transition_key,supervisor_id,payload FROM supervisor_queue WHERE id=?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let Some(occurrence) = key
         .strip_prefix("supervisor-notice:train_ci_red:")
@@ -138,12 +138,60 @@ fn train_red(
     let observed = (run_number(&state["run_id"]), state["run_attempt"].as_u64());
     let branch = task.effective_epic_branch();
     let same_branch = branch.is_some() && state["branch"].as_str() == branch;
-    let green = same_branch
-        && state["outcome"] == "PASS"
-        && observed
-            .0
-            .zip(observed.1)
-            .is_some_and(|run| run > (red_run, red_attempt));
+    let payload: serde_json::Value = serde_json::from_str(&payload)?;
+    let context = &payload["context"];
+    let red_receipt = crate::train_ci::directory(root, train)?
+        .join(format!("{red_run}-{red_attempt}/receipt.json"));
+    let historical: Option<serde_json::Value> = match fs::read(red_receipt) {
+        Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let red_head = context["head"]
+        .as_str()
+        .filter(|_| context["branch"].as_str() == branch)
+        .or_else(|| {
+            historical.as_ref().and_then(|receipt| {
+                receipt["head"]
+                    .as_str()
+                    .filter(|_| receipt["branch"].as_str() == branch)
+            })
+        })
+        .or_else(|| {
+            (observed == (Some(red_run), Some(red_attempt)))
+                .then(|| state["red_head"].as_str())
+                .flatten()
+        });
+    let mut green = false;
+    if same_branch && let Some(red_head) = red_head {
+        let repo = crate::train_guardrails::train_repo_root(root, task)?;
+        for entry in fs::read_dir(crate::train_ci::directory(root, train)?)? {
+            let path = entry?.path().join("receipt.json");
+            let receipt: serde_json::Value = match fs::read(path) {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let run = run_number(&receipt["run_id"]).zip(receipt["run_attempt"].as_u64());
+            if receipt["outcome"] == "PASS"
+                && receipt["branch"].as_str() == branch
+                && run.is_some_and(|run| run > (red_run, red_attempt))
+                && receipt["head"].as_str().is_some_and(|head| {
+                    crate::git_evidence::git_commit_is_ancestor(&repo, red_head, head)
+                })
+            {
+                green = true;
+                break;
+            }
+        }
+    }
     let closed = same_branch
         && observed == (Some(red_run), Some(red_attempt))
         && state["head"]
@@ -285,41 +333,44 @@ pub(crate) fn state_snapshot(
         }
     }
 
-    let merge: Vec<_> = all_tasks
-        .iter()
-        .filter(|task| {
-            !task.is_terminal()
-                && (task.status == TaskStatus::AwaitingMerge
-                    || task.deliverables.premerge_repair.is_some())
-        })
-        .filter_map(|task| {
-            let state = tasks
-                .get_execution_state(&task.id)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let held = state.get("merge_hold").filter(|hold| !hold.is_null());
-            let reason = if task.deliverables.merge_conflicted {
-                Some("conflict")
-            } else if task.deliverables.premerge_repair.is_some() {
-                Some("changes requested")
-            } else {
-                held.filter(|hold| {
-                    hold["until"]
-                        .as_str()
-                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                        .is_none_or(|at| at > chrono::Utc::now())
-                })
-                .and_then(|hold| hold["reason"].as_str())
-            };
-            reason.map(|reason| {
-                (
-                    format!("{} {}", task.id, short(reason, 48)),
-                    task.id.clone(),
-                )
+    let mut merge = Vec::new();
+    let mut merge_error = None;
+    for task in all_tasks.iter().filter(|task| {
+        !task.is_terminal()
+            && (task.status == TaskStatus::AwaitingMerge
+                || task.deliverables.premerge_repair.is_some())
+    }) {
+        let state = match tasks.get_execution_state(&task.id) {
+            Ok(state) => state.unwrap_or_default(),
+            Err(error) => {
+                merge_error = Some(format!(
+                    "merge_state_read: {}",
+                    short(&error.to_string(), 75)
+                ));
+                continue;
+            }
+        };
+        let held = state.get("merge_hold").filter(|hold| !hold.is_null());
+        let reason = if task.deliverables.merge_conflicted {
+            Some("conflict")
+        } else if task.deliverables.premerge_repair.is_some() {
+            Some("changes requested")
+        } else {
+            held.filter(|hold| {
+                hold["until"]
+                    .as_str()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .is_none_or(|at| at > chrono::Utc::now())
             })
-        })
-        .collect();
+            .and_then(|hold| hold["reason"].as_str())
+        };
+        if let Some(reason) = reason {
+            merge.push((
+                format!("{} {}", task.id, short(reason, 48)),
+                task.id.clone(),
+            ));
+        }
+    }
     let mut executing = 0;
     let mut idle = 0;
     let mut blocked = 0;
@@ -425,7 +476,9 @@ pub(crate) fn state_snapshot(
     let text = format!(
         "<cas-state>\n{}\n{}\n{}\nworkers: {executing} executing · {idle} idle · {blocked} blocked · {stalled} stalled\n{}\n{}\ncontext: {context}\n</cas-state>",
         line("asks", &asks, 240),
-        line("merge", &merge, 150),
+        merge_error
+            .map(|error| format!("merge: unavailable ({error})"))
+            .unwrap_or_else(|| line("merge", &merge, 150)),
         line("ci", &ci, 120),
         line("train", &train, 95),
         line("next", &next, 125)
@@ -536,10 +589,18 @@ pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
     {
         return None;
     }
-    if row.kind.is_none() && !crate::supervisor_message_wakes::is_ask(&row.prompt) {
+    let worker_action = crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt);
+    if row.kind.is_none()
+        && !crate::supervisor_message_wakes::is_ask(&row.prompt)
+        && worker_action.is_none()
+    {
         return None;
     }
-    let kind = row.kind.as_deref().unwrap_or("ask");
+    let kind = row.kind.as_deref().unwrap_or(if worker_action.is_some() {
+        "status"
+    } else {
+        "ask"
+    });
     Some(format!(
         "wake: {} from {} (msg {}) · state below",
         short(kind, 25),
@@ -787,6 +848,20 @@ mod tests {
         assert!(surface(&root, &hook).unwrap().contains("reset_read"));
         fs::remove_dir(&marker).unwrap();
         assert!(surface(&root, &hook).unwrap().starts_with("<cas-state>"));
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let mut held =
+            crate::types::Task::new("cas-invalid-merge-state".into(), "held merge".into());
+        held.status = TaskStatus::AwaitingMerge;
+        tasks.add(&held).unwrap();
+        Connection::open(root.join("cas.db")).unwrap().execute("INSERT INTO task_execution_states(task_id,state,updated_at) VALUES (?1,'invalid-json',CURRENT_TIMESTAMP)", [&held.id]).unwrap();
+        let snapshot = surface(&root, &hook).unwrap();
+        let merge = snapshot
+            .lines()
+            .find(|line| line.starts_with("merge:"))
+            .unwrap();
+        assert!(merge.contains("merge_state_read"));
+        assert!(merge.len() > "merge:".len());
+        assert!(surface(&root, &hook).is_none());
         let db = root.join("cas.db");
         fs::rename(&db, root.join("cas.db.saved")).unwrap();
         assert!(surface(&root, &hook).unwrap().contains("snapshot_render"));
@@ -904,6 +979,12 @@ mod tests {
             "{}",
             outstanding.text
         );
+        let notice_body = queue.queued_prompt(notice).unwrap().unwrap().prompt;
+        assert!(
+            surface_factory_inbox(Some(&root), &prompt)
+                .unwrap()
+                .contains(&notice_body)
+        );
         let notice_reply = queue
             .enqueue_with_session(
                 "snapshot-supervisor",
@@ -915,29 +996,68 @@ mod tests {
         queue
             .acknowledge_for_recipients(notice, &["snapshot-supervisor".into()], Some(notice_reply))
             .unwrap();
-        for kind in [
-            "notice:blocker",
-            "worker_status:blocked",
-            "lifecycle_relay:task_blocked",
-        ] {
-            let payload = format!("{kind}: {}", "界".repeat(50));
-            let id = queue
-                .enqueue_with_session("worker", "supervisor", &payload, "snapshot-factory")
-                .unwrap();
-            db.execute(
-                "UPDATE prompt_queue SET kind=?1 WHERE id=?2",
-                params![kind, id],
+        let mut sender = crate::types::Agent::new_with_role(
+            "snapshot-supervisor-id".into(),
+            "snapshot-supervisor".into(),
+            AgentRole::Supervisor,
+        );
+        sender.factory_session = Some("snapshot-factory".into());
+        crate::store::open_agent_store(&root)
+            .unwrap()
+            .register(&sender)
+            .unwrap();
+        let mut worker = crate::types::Agent::new_with_role(
+            "snapshot-worker-id".into(),
+            "snapshot-worker".into(),
+            AgentRole::Worker,
+        );
+        worker.factory_session = Some("snapshot-factory".into());
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        agents.register(&worker).unwrap();
+        task.status = TaskStatus::Blocked;
+        tasks.update(&task).unwrap();
+        let supervisor_queue = crate::store::open_supervisor_queue_store(&root).unwrap();
+        use crate::mcp::tools::core::task::lifecycle::supervisor_push::{
+            LifecycleTransition, emit_task_lifecycle_transition,
+        };
+        emit_task_lifecycle_transition(
+            supervisor_queue.as_ref(),
+            Some(queue.as_ref()),
+            agents.as_ref(),
+            &task.id,
+            &task.title,
+            TaskStatus::InProgress,
+            TaskStatus::Blocked,
+            &worker.name,
+            Some("fixture blocker"),
+            LifecycleTransition::Blocked,
+            &task.updated_at.to_rfc3339(),
+        )
+        .unwrap();
+        let relay = queue
+            .peek_all(30)
+            .unwrap()
+            .into_iter()
+            .find(|row| cas_types::parse_lifecycle_envelope(&row.prompt).is_some())
+            .unwrap();
+        assert_eq!(relay.origin, Some(QueueOrigin::Daemon));
+        let shown = surface_factory_inbox(Some(&root), &prompt).unwrap();
+        assert!(shown.contains(&relay.prompt));
+        assert!(
+            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+                .unwrap()
+                .text
+                .contains(&format!("msg {},", relay.id))
+        );
+        queue
+            .acknowledge_for_recipients(
+                relay.id,
+                &["snapshot-supervisor".into()],
+                Some(notice_reply),
             )
             .unwrap();
-            let shown = surface_factory_inbox(Some(&root), &prompt).unwrap();
-            assert!(shown.contains(&payload), "{kind}: {shown}");
-            let reply = queue
-                .enqueue_with_session("supervisor", "worker", "resolved", "snapshot-factory")
-                .unwrap();
-            queue
-                .acknowledge_for_recipients(id, &["supervisor".into()], Some(reply))
-                .unwrap();
-        }
+        task.status = TaskStatus::InProgress;
+        tasks.update(&task).unwrap();
         let peer = crate::cloud::peer_mailbox::PeerEnvelope {
             id: "cloud-ask-snapshot".into(),
             sender_name: "remote-peer".into(),
@@ -964,16 +1084,6 @@ mod tests {
                 .text
                 .contains(&format!("msg {id},"))
         );
-        let mut sender = crate::types::Agent::new_with_role(
-            "snapshot-supervisor-id".into(),
-            "snapshot-supervisor".into(),
-            AgentRole::Supervisor,
-        );
-        sender.factory_session = Some("snapshot-factory".into());
-        crate::store::open_agent_store(&root)
-            .unwrap()
-            .register(&sender)
-            .unwrap();
         let message = crate::cloud::peer_mailbox::PeerSend {
             project_id: "fixture-project-id".into(),
             sender_agent_id: sender.id.clone(),

@@ -3225,7 +3225,11 @@ esac
         let temp = tempfile::TempDir::new().unwrap();
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_ROOT", temp.path());
-        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let generated = std::process::Command::new("python3").arg(source.join("cas-cli/tests/fixtures/state_snapshot_train.py")).arg(source).arg(temp.path()).output().unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        let fixture = |name: &str| -> serde_json::Value { serde_json::from_slice(&std::fs::read(temp.path().join(format!("{name}.json"))).unwrap()).unwrap() };
+        let root = crate::store::init_cas_dir(&temp.path().join("producer/repo")).unwrap();
         std::fs::write(root.join("config.toml"), format!("[factory]\nartifacts_root=\"{}\"\n", temp.path().join("artifacts").display())).unwrap();
         let queue = crate::store::open_prompt_queue_store(&root).unwrap();
         let tasks = crate::store::open_task_store_local(&root).unwrap();
@@ -3239,7 +3243,7 @@ esac
         };
         let failure = CiFailure {
             branch: "factory/snapshot".to_string(),
-            head_sha: "abc123".to_string(),
+            head_sha: FIXTURE_SHA.to_string(),
             run_id: 42,
             run_url: "https://github.test/runs/42".to_string(),
             failing_job: "Fast Validation".to_string(),
@@ -3261,11 +3265,11 @@ esac
         let reply = queue.enqueue_with_session("supervisor", "worker", "investigating", "factory-session").unwrap();
         queue.acknowledge_for_recipients(rows[0].id, &["supervisor".into()], Some(reply)).unwrap();
         assert!(ci().contains(&handle));
-        for (branch, run, attempt, resolved) in [
-            ("other-branch", 43, 1, false),
-            (failure.branch.as_str(), 41, 1, false),
-            (failure.branch.as_str(), 42, 1, false),
-            (failure.branch.as_str(), 42, 2, true),
+        for (branch, run, attempt, conclusion, resolved) in [
+            ("other-branch", 43, 1, "success", false),
+            (failure.branch.as_str(), 41, 1, "success", false),
+            (failure.branch.as_str(), 42, 1, "failure", false),
+            (failure.branch.as_str(), 42, 2, "success", true),
         ] {
             let filter = serde_json::json!({"sha": FIXTURE_SHA});
             let id = reminders.create_with_scope("supervisor", None, "CI done", cas_store::ReminderTriggerType::Event,
@@ -3275,12 +3279,12 @@ esac
                 condition: parse_ci_completed(&filter).unwrap(),
                 runs: vec![serde_json::from_value(serde_json::json!({"id":run,"run_attempt":attempt,
                     "name":"CI", "head_branch":branch, "head_sha":FIXTURE_SHA,
-                    "html_url":"https://github.test/runs/green", "status":"completed", "conclusion":"success", "event":"push"})).unwrap()],
+                    "html_url":format!("https://github.test/runs/{run}"), "status":"completed", "conclusion":conclusion, "event":"push"})).unwrap()],
             };
             reminders.mark_fired(id, Some(&serde_json::json!({"event_type":"ci_completed", "data":wake.to_json()}))).unwrap();
             assert_eq!(!ci().contains(&handle), resolved, "{branch} {run}:{attempt}");
         }
-        let next = CiFailure { head_sha: "next-red".into(), run_id: 50, ..failure };
+        let next = CiFailure { head_sha: "b".repeat(40), run_id: 50, ..failure };
         emit_failure(queue.as_ref(), "factory-session", &next).unwrap();
         unrelated.deliverables.factory_branch_anchor = Some(next.head_sha.clone());
         unrelated.closed_at = Some(chrono::Utc::now() - chrono::Duration::hours(1));
@@ -3296,28 +3300,32 @@ esac
         let mut train = Task::new("cas-snapshot-train".into(), "snapshot train".into());
         train.task_type = TaskType::Epic;
         train.labels.push("release-train".into());
-        train.branch = Some("factory/train".into());
+        train.branch = Some("epic/release-train-fixture".into());
         train.epic_verification_owner = Some(owner.id.clone());
         tasks.add(&train).unwrap();
-        let mut state = serde_json::json!({"branch":"factory/train", "head":"train-red", "outcome":"FAIL", "run_id":"100", "run_attempt":1,
-            "red_since":"train-red", "last_green":null, "merge_range":[], "failures":["fixture"], "complete_log":"fixture.log"});
+        let state = fixture("red");
+        let dir = crate::train_ci::directory(&root, &train.id).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let persist = |state: &serde_json::Value| {
+            let original = std::path::Path::new(state["receipt"].as_str().unwrap());
+            let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(original).unwrap()).unwrap();
+            let run_dir = dir.join(format!("{}-{}", receipt["run_id"].as_str().unwrap(), receipt["run_attempt"].as_u64().unwrap()));
+            std::fs::create_dir_all(&run_dir).unwrap();
+            std::fs::copy(original, run_dir.join("receipt.json")).unwrap();
+            std::fs::write(dir.join("state.json"), serde_json::to_vec(state).unwrap()).unwrap();
+        };
+        persist(&state);
         crate::train_ci::notify(&root, &train, None, &state).unwrap();
         assert!(ci().contains(&train.id));
         let train_row = queue.peek_all(20).unwrap().into_iter().find(|row| row.prompt.starts_with("<cas-supervisor-notice kind=\"train_ci_red\"")).unwrap();
         queue.acknowledge_for_recipients(train_row.id, &["supervisor".into()], Some(reply)).unwrap();
-        let dir = crate::train_ci::directory(&root, &train.id).unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
-        for (branch, run, attempt, resolved) in [
-            ("other-train", "101", 1, false),
-            ("factory/train", "99", 1, false),
-            ("factory/train", "100", 1, false),
-            ("factory/train", "100", 2, true),
-        ] {
-            state["branch"] = branch.into(); state["run_id"] = run.into(); state["run_attempt"] = attempt.into();
-            state["outcome"] = "PASS".into(); state["last_green"] = "train-green".into(); state["red_since"] = serde_json::Value::Null;
-            std::fs::write(dir.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
-            assert_eq!(!ci().contains(&train.id), resolved, "{branch} {run}:{attempt}");
+        for (name, resolved) in [("older-green", false), ("red", false), ("green", true), ("pending", true), ("later-red", true)] {
+            let state = fixture(name);
+            persist(&state);
+            assert_eq!(!ci().contains(&train.id), resolved, "{name}");
         }
+        crate::train_ci::notify(&root, &train, Some(&fixture("green")), &fixture("later-red")).unwrap();
+        assert!(ci().contains(&train.id));
     }
 
     /// cas-6c13: a red run on a lane already merged into an integration
