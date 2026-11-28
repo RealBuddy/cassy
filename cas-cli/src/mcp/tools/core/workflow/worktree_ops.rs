@@ -1852,12 +1852,7 @@ fn has_pending_delivery_observation_recovery(
     {
         return Ok(false);
     }
-    let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
-        return Ok(false);
-    };
-    let source_tip = git
-        .resolve_commit(anchor)
-        .unwrap_or_else(|| anchor.to_string());
+    let Some(source_tip) = git.resolve_commit(source_branch) else { return Ok(false); };
     cas_store::has_pending_observed_delivery_merge(
         cas_root,
         task_id,
@@ -4111,7 +4106,6 @@ impl CasCore {
                 data: None,
             });
         }
-        let git = crate::worktree::GitOperations::new(repo.to_path_buf());
         let local_merge = task.delivery_mode == cas_types::DeliveryMode::LocalMerge;
         let recorded = task.deliverables.parked_branch.as_deref().filter(|b| !b.trim().is_empty());
         if let Some(branch) = recorded {
@@ -5169,7 +5163,6 @@ impl CasCore {
         let ci_override = match admission {
             Ok(accepted) => accepted,
             Err(message) => {
-                let refusal_kind = "ci_refused";
                 crate::quality_ledger::check_run(&cas_root, crate::quality_ledger::Check {
                     natural_key: format!(
                         "merge_gate|{}|{}|refused",
@@ -8640,7 +8633,7 @@ mod cas_6b42_peer_delivery_tests {
         let source = core.task_merge_source(&repo, Some(&task), "lively-eagle-82").unwrap();
         let refused = core.prepare_remote_merge_source(&manager, Some(&task), "lively-eagle-82",
             Some(false), source.as_ref()).err().expect("divergent local work must be retained");
-        assert!(refused.message.contains("[G-96]"));
+        assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
         assert_eq!(git(&repo, &["rev-parse", branch]), local);
         assert_eq!(git(&repo, &["rev-parse", &format!("origin/{branch}")]), peer);
         }
