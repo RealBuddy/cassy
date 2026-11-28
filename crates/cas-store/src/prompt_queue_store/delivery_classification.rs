@@ -138,6 +138,7 @@ pub(super) fn automatic_merge_pending(conn: &Connection, task: &str, head: &str)
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM verification_dispatches d JOIN agents a ON a.id=d.verifier_agent_id
           WHERE d.task_id=?1 AND d.state IN ('pending','claimed') AND a.status IN ('active','idle')
+            AND julianday(d.deadline_at) > julianday('now')
             AND CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.automatic_premerge_dispatch')=d.id ELSE 0 END
             AND CASE WHEN json_valid(d.repository_proof) THEN
               EXISTS(SELECT 1 FROM json_each(d.repository_proof,'$.anchor_commits') WHERE value=?2) ELSE 0 END)",

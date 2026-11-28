@@ -6827,7 +6827,9 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             let candidates = pending.into_iter().filter(|(_, old_prompt, _, old_kind)| {
                 // Quiet actions still fold; a digest of an independent merge
                 // episode must retain its own evidence and reservation.
-                (old_kind.is_none() || old_kind.as_deref() == Some("state") || split_quiet_marker(old_prompt).0)
+                (old_kind.is_none() || split_quiet_marker(old_prompt).0
+                    || (old_kind.as_deref() == Some("state") && old_prompt.rsplit_once("<cas-worker-action ")
+                        .is_some_and(|(_, tag)| tag.starts_with("kind=\"status\""))))
                     && old_prompt.ends_with("</cas-worker-action>")
                     && ["status", "ready"].iter().any(|kind| {
                         old_prompt.contains(&format!(
