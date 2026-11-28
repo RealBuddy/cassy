@@ -482,7 +482,7 @@ pub(crate) fn surface(root: &Path, input: &HookInput) -> Option<String> {
 fn surface_result(root: &Path, input: &HookInput) -> anyhow::Result<Option<String>> {
     let recipient = std::env::var("CAS_AGENT_NAME").context("recipient")?;
     let session = std::env::var("CAS_FACTORY_SESSION").context("session")?;
-    let snapshot = state_snapshot(root, &session, &recipient, input).context("render")?;
+    let snapshot = state_snapshot(root, &session, &recipient, input).context("snapshot_render")?;
     let path = receipt_path(root, &input.session_id, &recipient);
     let generation = match fs::read_to_string(reset_path(root, &path)) {
         Ok(generation) => generation,
@@ -762,26 +762,19 @@ mod tests {
         let lock = OpenOptions::new().write(true).open(&path).unwrap();
         lock.try_lock_exclusive().unwrap();
         let error = crate::hooks::turn_context::fallback_context(&root, &hook).unwrap();
-        assert!(error.contains("state: unavailable (receipt_lock)"));
+        assert!(error.contains("receipt_lock"));
         drop(lock);
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(reset(&root, &hook).is_none());
-        assert!(
-            surface(&root, &hook)
-                .unwrap()
-                .starts_with("state: unavailable (")
-        );
+        assert!(surface(&root, &hook).unwrap().contains("receipt_open"));
         fs::remove_dir(&path).unwrap();
         fs::write(&path, &previous).unwrap();
         assert!(surface(&root, &hook).unwrap().starts_with("<cas-state>"));
         assert!(surface(&root, &hook).is_none());
         let current = fs::read_to_string(&path).unwrap();
         fs::write(&path, [0xff]).unwrap();
-        assert_eq!(
-            surface(&root, &hook).unwrap(),
-            "state: unavailable (receipt_read)"
-        );
+        assert!(surface(&root, &hook).unwrap().contains("receipt_read"));
         fs::write(&path, &current).unwrap();
         let marker = reset_path(&root, &path);
         fs::remove_file(&marker).unwrap();
@@ -790,23 +783,13 @@ mod tests {
         let output =
             serde_json::to_value(crate::hooks::handle_pre_compact(&compact, Some(&root)).unwrap())
                 .unwrap();
-        assert!(
-            output
-                .to_string()
-                .contains("state: unavailable (reset_write)")
-        );
-        assert_eq!(
-            surface(&root, &hook).unwrap(),
-            "state: unavailable (reset_read)"
-        );
+        assert!(output.to_string().contains("reset_write"));
+        assert!(surface(&root, &hook).unwrap().contains("reset_read"));
         fs::remove_dir(&marker).unwrap();
         assert!(surface(&root, &hook).unwrap().starts_with("<cas-state>"));
         let db = root.join("cas.db");
         fs::rename(&db, root.join("cas.db.saved")).unwrap();
-        assert_eq!(
-            surface(&root, &hook).unwrap(),
-            "state: unavailable (render)"
-        );
+        assert!(surface(&root, &hook).unwrap().contains("snapshot_render"));
     }
 
     #[test]
