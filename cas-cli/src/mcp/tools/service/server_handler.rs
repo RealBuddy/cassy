@@ -2978,7 +2978,7 @@ mod tests {
             .enqueue_with_summary(
                 "worker-a",
                 "parent-supervisor",
-                &first_body,
+                &crate::supervisor_message_wakes::attach_waking_kind(&first_body, "ask"),
                 Some("badb-factory"),
                 Some("review the pending branch"),
             )
@@ -2997,7 +2997,7 @@ mod tests {
             .enqueue_with_summary(
                 "worker-b",
                 "parent-supervisor",
-                &second_body,
+                &crate::supervisor_message_wakes::attach_waking_kind(&second_body, "ask"),
                 Some("badb-factory"),
                 Some("second pending decision"),
             )

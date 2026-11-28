@@ -156,7 +156,6 @@ pub(crate) fn state_snapshot(
             && !all_tasks.iter().any(|task| {
                 task.is_terminal() && task.branch.as_deref() == Some(red.branch.as_str())
             })
-            && row.created_at > chrono::Utc::now() - chrono::Duration::hours(1)
         {
             ci.push((format!("{} ({handle})", short(&red.branch, 45)), handle));
         }
@@ -382,7 +381,10 @@ pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
     {
         return None;
     }
-    let kind = row.kind.as_deref().unwrap_or("message");
+    if row.kind.is_none() && !crate::supervisor_message_wakes::is_ask(&row.prompt) {
+        return None;
+    }
+    let kind = row.kind.as_deref().unwrap_or("ask");
     Some(format!(
         "wake: {} from {} (msg {}) · state below",
         short(kind, 25),

@@ -817,6 +817,9 @@ mod tests {
         ];
         let ids: Vec<_> = bodies.iter().map(|body| {
             let id = queue.enqueue_with_session("worker-7bfa", "supervisor", body, "sess-7bfa").unwrap();
+            rusqlite::Connection::open(dir.path().join("cas.db")).unwrap().execute(
+                "UPDATE prompt_queue SET kind='worker_status:in_progress' WHERE id=?1", [id],
+            ).unwrap();
             assert!(queue.claim_recipient_transport(id, "supervisor").unwrap());
             queue.record_deferred_inbox(id, 0).unwrap();
             id
