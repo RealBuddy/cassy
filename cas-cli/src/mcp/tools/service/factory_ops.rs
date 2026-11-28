@@ -5115,13 +5115,15 @@ impl CasService {
             },
             Err(error) => binary_versions.push_str(&format!("\nTask queues unavailable: {error}")),
         }
-        let (scoped_worker_count, outside_scope_worker_count) =
-            worker_status_scope_counts(store.as_ref(), factory_session.as_deref())
+        let (scoped_workers, outside_scope_worker_count) =
+            worker_status_scope_workers(store.as_ref(), factory_session.as_deref())
                 .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
+        let scoped_worker_count = scoped_workers.len();
         let compact = req.full != Some(true) && req.detail != Some(true) && req.summary != Some(true);
         if (compact || req.summary == Some(true)) && req.full != Some(true) {
             let mut summary = render_worker_liveness_summary_scoped(
                 &liveness_rows,
+                &scoped_workers,
                 factory_session.as_deref(),
                 scoped_worker_count,
                 outside_scope_worker_count,
@@ -12951,10 +12953,10 @@ pub(crate) fn worker_liveness_rows(
     Ok(rows)
 }
 
-fn worker_status_scope_counts(
+fn worker_status_scope_workers(
     store: &dyn cas_store::AgentStore,
     session: Option<&str>,
-) -> Result<(usize, usize), String> {
+) -> Result<(Vec<cas_types::Agent>, usize), String> {
     let workers: Vec<cas_types::Agent> = store
         .list(None)
         .map_err(|e| format!("Cannot read worker roster for session scope: {e}"))?
@@ -12975,7 +12977,7 @@ fn worker_status_scope_counts(
         .collect();
     let (scoped, _) = dedupe_authoritative_agents(scoped);
     let (outside_scope, _) = dedupe_authoritative_agents(outside_scope);
-    Ok((scoped.len(), outside_scope.len()))
+    Ok((scoped, outside_scope.len()))
 }
 
 fn render_worker_status_scope(
@@ -12995,6 +12997,7 @@ fn render_worker_status_scope(
 
 fn render_worker_liveness_summary_scoped(
     rows: &[(String, super::worker_liveness::Observation)],
+    agents: &[cas_types::Agent],
     session: Option<&str>,
     scoped_worker_count: usize,
     outside_scope_worker_count: usize,
@@ -13003,7 +13006,14 @@ fn render_worker_liveness_summary_scoped(
         render_worker_status_scope(session, scoped_worker_count, outside_scope_worker_count);
     let workers = rows
         .iter()
-        .map(|(name, observation)| observation.summary(name))
+        .map(|(name, observation)| {
+            let rehome = agents
+                .iter()
+                .find(|agent| &agent.name == name)
+                .map(factory_rehome_label)
+                .unwrap_or_default();
+            format!("{}{rehome}", observation.summary(name))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     if workers.is_empty() {
