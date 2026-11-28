@@ -232,7 +232,9 @@ fn wake(
         Some(payload.get("kind").or_else(|| payload.get("transition")).and_then(Value::as_str)
             .unwrap_or(&event.event_type).to_string())
     });
-    let stamped = row.kind.as_deref().and_then(|kind| kind.split(':').next()).map(str::to_string);
+    let stamped = row.kind.as_deref()
+        .filter(|kind| *kind != row.source && !kind.starts_with("notice:") && !kind.starts_with("reminder_fired:"))
+        .and_then(|kind| kind.split(':').next()).map(str::to_string);
     let notice = stamped.filter(|kind| !matches!(kind.as_str(), "worker-attention" | "task_lifecycle" | "unknown"))
         .or(durable)
         .or_else(|| match &row.origin {
