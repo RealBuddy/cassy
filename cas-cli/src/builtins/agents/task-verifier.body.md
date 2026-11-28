@@ -72,7 +72,7 @@ acceptance criterion. Actual missing planned behavior remains correctness.
 
 ## Recording the verdict
 
-Record one independent verdict through `verification action=add`; no extra
+Record one independent verdict through `verification action=add files="<comma-separated reviewed paths>"`; no extra
 review or gate. Use the evidence gate's issue template. Each issue carries
 `impact`: `correctness`, `safety`, `signal`, `user_experience`, or `improvement`.
 The first four mean `severity=blocking`; `improvement` means `severity=warning`.
