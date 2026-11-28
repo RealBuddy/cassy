@@ -3465,11 +3465,8 @@ async fn parked_close_survives_worker_shutdown_cas_d893() {
     }
 }
 
-/// GH #2310: the train belongs to a supervisor on another machine. G-113 refuses
-/// this supervisor's close, so the reconcile pass neither attempts it nor sends
-/// the post-merge recovery notice that quoted that refusal.
 #[tokio::test]
-async fn reconcile_leaves_a_peer_owned_trains_delivery_to_its_owner_gh2310() {
+async fn reconcile_adopts_a_peer_owned_trains_delivery_gh2310() {
     let mut env = TestEnvGuard::temp_home();
     let (f, _supervisor, tasks) = parked_for(&mut env, "develop").await;
     let repo = f.dir.path();
@@ -3483,7 +3480,8 @@ async fn reconcile_leaves_a_peer_owned_trains_delivery_to_its_owner_gh2310() {
     )).unwrap();
     merge_into(repo, "develop", BRANCH, "Merge pull request #43 from factory/recovered-worker");
     crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
-    assert!(cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().is_none());
-    assert!(tasks.get(TASK).unwrap().deliverables.green_merge_commit.is_none());
+    let dispatch = cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().unwrap();
+    assert!(matches!(dispatch.state, cas_types::VerificationDispatchState::Pending | cas_types::VerificationDispatchState::Claimed));
+    assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
     assert!(crate::store::open_supervisor_queue_store(&root).unwrap().peek("supervisor-session", 10).unwrap().is_empty());
 }

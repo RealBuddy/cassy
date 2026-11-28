@@ -170,7 +170,9 @@ pub(crate) fn authorize(root: &Path, task: &Task, actor: &Agent) -> Result<(), S
     // shipped children in a task-local context; it is not worker publication.
     if task.task_type == cas_types::TaskType::Epic
         && crate::qa_batch::release_close::parent_authority(root,&task.id).is_some() { return Ok(()); }
-    if let Some(train) = owner_train(root, task)? { crate::factory_session_scope::require_train_owner(root, &train, actor)?; }
+    if owner_train(root, task)?.is_some() && !crate::supervisor_notices::is_live(actor) {
+        return Err(crate::gates::tag("G-113", "Train actions require a live registered supervisor"));
+    }
     Ok(())
 }
 
