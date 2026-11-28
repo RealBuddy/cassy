@@ -2358,14 +2358,8 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             assert_eq!(verdict.agent_id,
                 cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap().verifier_agent_id);
             let closed = core.open_task_store().unwrap().get(&task.id).unwrap();
-            assert_eq!(closed.status == cas_types::TaskStatus::Closed, case == "approved",
+            assert_eq!(closed.status == cas_types::TaskStatus::Closed, status == "approved",
                 "{case}: {:?} notes {}; notices {prompts:?}", closed.status, closed.notes);
-            if case == "foreign-train" {
-                assert_eq!(closed.status, cas_types::TaskStatus::Blocked);
-                let gate = crate::mcp::tools::core::task::lifecycle::merge_close::no_delivery_close_hold(&closed.notes, &dispatch.id);
-                assert!(gate.is_some_and(|gate| gate.contains("G-113")), "{case}: {}", closed.notes);
-                continue;
-            }
             // Approval closes and tells the worker; a held verdict queues its
             // own notice. Either way one row names the dispatch.
             assert_eq!(
