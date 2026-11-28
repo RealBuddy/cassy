@@ -10,7 +10,7 @@ pub enum DeliveryClass {
 pub fn delivery_class(kind: &str) -> DeliveryClass {
     use DeliveryClass::*;
     match kind {
-        "wake" | "operator_commander_msg" | "notice:blocker" | "worker_status:blocked"
+        "wake" | "ask" | "answer" | "blocker" | "operator_commander_msg" | "notice:blocker" | "worker_status:blocked"
         | "lifecycle_relay:task_blocked" | "worker_attention:progress_stalled"
         | "supervisor_unread" | "director_ci_failed" | "notice:train_ci_red"
         | "notice:premerge_verification:rejected" | "notice:premerge_verification:supervisor_call"
@@ -77,8 +77,10 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
         } else { None };
         let payload: serde_json::Value = payload.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
         let context = &payload["context"];
-        boundary = context["task_id"].as_str().zip(context["branch_tip"].as_str())
-            .map(|(task, tip)| (task.into(), tip.into()));
+        if notice == "premerge_candidate_ready" {
+            boundary = context["task_id"].as_str().zip(context["branch_tip"].as_str())
+                .map(|(task, tip)| (task.into(), tip.into()));
+        }
         match notice {
             "premerge_verification" => format!("notice:{notice}:{}", context["delivery_status"].as_str().unwrap_or("decision")),
             "premerge_candidate_ready" => notice.into(),
@@ -198,7 +200,7 @@ mod tests {
             match class { DeliveryClass::Wake => wakes.push(id), _ => state.push(id) }
         }
         for (index, status) in ["rejected", "supervisor_call", "approved", "decision"].iter().enumerate() {
-            let n = notices.notify("supervisor", "supervisor_notice", &serde_json::json!({"kind":"premerge_verification","context":{"delivery_status":status}}).to_string(), NotificationPriority::Normal).unwrap();
+            let n = notices.notify("supervisor", "supervisor_notice", &serde_json::json!({"kind":"premerge_verification","context":{"delivery_status":status,"task_id":"cas-x","branch_tip":"a".repeat(40)}}).to_string(), NotificationPriority::Normal).unwrap();
             let body = format!("<cas-supervisor-notice kind=\"premerge_verification\" notification_id=\"{n}\">\nverdict\n</cas-supervisor-notice>");
             let id = match queue.enqueue_idempotent("director", "supervisor", &body, Some("session"), None, None, &format!("verdict-{index}"), Some(&QueueOrigin::Daemon)).unwrap() {
                 EnqueueIdempotentResult::Created(id) | EnqueueIdempotentResult::AlreadyExists(id) => id,
