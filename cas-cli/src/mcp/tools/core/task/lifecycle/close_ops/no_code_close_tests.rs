@@ -4256,7 +4256,7 @@ async fn pushed_identity_ignores_stale_anchors_and_receipts_at_park() {
 #[tokio::test]
 async fn pushed_identity_g59_refuses_empty_and_unpushed_work() {
     let mut env = TestEnvGuard::temp_home();
-    for mode in ["empty", "unpushed", "local-ahead"] {
+    for mode in ["empty", "unpushed", "local-ahead", "landed-anchor-ahead"] {
         let f = fixture(&mut env, "main");
         let id = "cas-89d85";
         let (checkout, lane) = issue_delivery(&f, id, "main");
@@ -4266,7 +4266,16 @@ async fn pushed_identity_g59_refuses_empty_and_unpushed_work() {
             git(&checkout, &["add", "feature.rs"]);
             git(&checkout, &["commit", "-qm", "feat(cas-89d85): unpushed delivery"]);
         }
-        let response = call(&f.worker, serde_json::json!({"action":"close", "id":id, "reason":"Attempt delivery"})).await;
+        let receipt = (mode == "landed-anchor-ahead").then(|| {
+            let base = git(&checkout, &["rev-parse", "main"]);
+            let mut task = f.task(id);
+            task.deliverables.factory_branch_anchor = Some(base.clone());
+            f.put(&task);
+            base
+        });
+        let response = call(&f.worker, serde_json::json!({
+            "action":"close", "id":id, "reason":"Attempt delivery", "commit_receipt":receipt,
+        })).await;
         assert!(crate::gates::codes_in(&response).contains(&"G-59"), "{mode}: {response}");
         assert_eq!(f.task(id).status, TaskStatus::InProgress);
     }

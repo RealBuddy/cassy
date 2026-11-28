@@ -7769,15 +7769,7 @@ impl CasCore {
             close_target.as_deref().is_some_and(|target|
                 commit_is_merged_into_parent(&close_project_root, receipt, target))
         });
-        let integrated_parked_delivery = task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
-                close_target.as_deref().is_some_and(|target|
-                    commit_is_merged_into_parent(&close_project_root, anchor, target)
-                    || commit_tip_tree_reachable_from(&close_project_root, anchor, target)
-                    || commit_patches_cherry_equivalent_on_parent(&close_project_root, anchor, target))
-            });
         if close_disposition.requires_delivery_gates()
-            && !integrated_receipt
-            && !integrated_parked_delivery
             && task.deliverables.no_delivery_close_intent.is_none()
             && task.task_type != TaskType::Epic
             && task.execution_note.as_deref() != Some("no-code")
@@ -7788,8 +7780,16 @@ impl CasCore {
                 .map(|owner| close_measured_factory_branch(&close_project_root, &task, owner))
                 .or_else(|| task_delivery_branch(&close_project_root, &task))
         {
+            let local_tip = resolve_branch_sha(&close_project_root, &format!("refs/heads/{}", remote_branch_name(&branch)));
+            let source_integrated = local_tip.as_deref().is_some_and(|local| {
+                close_target.as_deref().is_some_and(|target|
+                    commit_is_merged_into_parent(&close_project_root, local, target)
+                        || commit_tip_tree_reachable_from(&close_project_root, local, target)
+                        || commit_patches_cherry_equivalent_on_parent(&close_project_root, local, target))
+            });
             if let Some(tip) = delivery_branch_tip(&close_project_root, &task, &branch) {
-                if let Some(local) = resolve_branch_sha(&close_project_root, &format!("refs/heads/{}", remote_branch_name(&branch)))
+                if !source_integrated
+                    && let Some(local) = local_tip.as_deref()
                     && let Some(pushed) = unpushed_delivery_tip(&close_project_root, &branch, &local, task.delivery_mode)
                 {
                     return Ok(Self::tool_error(crate::gates::tag("G-59", unpushed_delivery_tip_refusal(&branch, &local, Some(&pushed)))));
@@ -7808,8 +7808,8 @@ impl CasCore {
                 }) {
                     req.commit_receipt = Some(tip);
                 }
-            } else if let Some(local) = resolve_branch_sha(&close_project_root, &branch) {
-                return Ok(Self::tool_error(crate::gates::tag("G-59", unpushed_delivery_tip_refusal(&branch, &local, None))));
+            } else if !source_integrated && let Some(local) = local_tip.as_deref() {
+                return Ok(Self::tool_error(crate::gates::tag("G-59", unpushed_delivery_tip_refusal(&branch, local, None))));
             }
         }
 
