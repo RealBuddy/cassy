@@ -75,7 +75,7 @@ class TrainReceipts(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout+result.stderr)
         return json.loads(result.stdout) if result.stdout and args[0] != 'reuse' else None
 
-    def evidence(self, name, failed=False, publication_status='success'):
+    def evidence(self, name, failed=False):
         out = self.root/name
         for slot in range(1, 7):
             log, junit = self.root/'native.log', self.root/'junit.xml'
@@ -96,7 +96,7 @@ class TrainReceipts(unittest.TestCase):
                                '--evidence', str(out), '--jobs-json', json.dumps(jobs),
                                '--main-baseline', self.git('rev-parse', 'origin/main'),
                                '--started-at', '2026-01-01T00:00:00Z', '--gate-status', 'success',
-                               '--publication-status', publication_status], env=self.env, capture_output=True, text=True)
+                               '--publication-status', 'success'], env=self.env, capture_output=True, text=True)
         self.assertEqual(full.returncode, int(failed), full.stdout+full.stderr)
         return json.loads(full.stdout)
 
@@ -121,7 +121,7 @@ class TrainReceipts(unittest.TestCase):
         result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', publication['run']],
             cwd=self.repo, env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
-        receipt = self.evidence('promoted', publication_status='success' if result.returncode == 0 else 'failure')
+        receipt = self.evidence('promoted')
         self.assertEqual(receipt['outcome'], 'PASS')
         self.assertEqual(receipt['branch'], self.env['GITHUB_REF_NAME'])
 
