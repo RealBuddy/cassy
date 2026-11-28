@@ -3086,7 +3086,7 @@ mod tests {
                 .is_none()
         );
         // The parent's next tool boundary recovers overflow without an explicit inbox poll.
-        crate::state_snapshot::reset(temp.path(), &hook);
+        assert!(crate::state_snapshot::reset(temp.path(), &hook).is_none());
         let output = service
             .append_factory_context_for_caller(
                 Ok(CasCore::success("parent result")),

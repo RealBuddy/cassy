@@ -2,6 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use fs2::FileExt;
 use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest, Sha256};
@@ -50,6 +51,106 @@ fn line(label: &str, rows: &[(String, String)], cap: usize) -> String {
     });
     shown.extend(tail);
     format!("{label}: {} · {}", rows.len(), shown.join(" · "))
+}
+
+fn attribute<'a>(body: &'a str, name: &str) -> Option<&'a str> {
+    body.split_once('>')?
+        .0
+        .split_once(&format!(" {name}=\""))?
+        .1
+        .split_once('"')
+        .map(|(value, _)| value)
+}
+
+fn delivery_closed(
+    task: &crate::types::Task,
+    row: &cas_store::QueuedPrompt,
+    branch: &str,
+    head: &str,
+) -> bool {
+    task.is_terminal()
+        && task.branch.as_deref() == Some(branch)
+        && task.deliverables.factory_branch_anchor.as_deref() == Some(head)
+        && task.closed_at.is_some_and(|at| at > row.created_at)
+}
+
+fn run_number(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn ci_resolved(
+    db: &Connection,
+    row: &cas_store::QueuedPrompt,
+    branch: &str,
+    run: u64,
+) -> anyhow::Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM reminders r, json_each(r.fired_event,'$.data.runs') run
+         WHERE r.status='fired' AND r.trigger_event='ci_completed' AND r.fired_at>?1
+           AND json_extract(r.fired_event,'$.event_type')='ci_completed'
+           AND json_extract(r.fired_event,'$.data.outcome')='success'
+           AND json_extract(run.value,'$.head_branch')=?2
+           AND json_extract(run.value,'$.status')='completed'
+           AND json_extract(run.value,'$.conclusion')='success'
+           AND (json_extract(run.value,'$.id')>?3 OR (json_extract(run.value,'$.id')=?3 AND json_extract(run.value,'$.attempt')>1)))",
+        params![row.created_at.to_rfc3339(), branch, run], |r| r.get(0),
+    )?)
+}
+
+fn train_red(
+    root: &Path,
+    db: &Connection,
+    row: &cas_store::QueuedPrompt,
+    tasks: &[crate::types::Task],
+) -> anyhow::Result<Option<String>> {
+    let Some(id) = attribute(&row.prompt, "notification_id").and_then(|id| id.parse::<i64>().ok())
+    else {
+        return Ok(None);
+    };
+    let (key, owner): (String, String) = db.query_row(
+        "SELECT transition_key,supervisor_id FROM supervisor_queue WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let Some(occurrence) = key
+        .strip_prefix("supervisor-notice:train_ci_red:")
+        .and_then(|key| key.strip_suffix(&format!(":{owner}")))
+    else {
+        return Ok(None);
+    };
+    let Some((train, run)) = occurrence.split_once(':') else {
+        return Ok(None);
+    };
+    let Some(task) = tasks.iter().find(|task| task.id == train) else {
+        return Ok(Some(train.to_owned()));
+    };
+    let path = crate::train_ci::directory(root, train)?.join("state.json");
+    let state: serde_json::Value = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(train.to_owned()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let (red_run, red_attempt) = run.rsplit_once(':').unwrap_or((run, "1"));
+    let red_run = red_run.trim_matches('"').parse::<u64>()?;
+    let red_attempt = red_attempt.parse::<u64>()?;
+    let observed = (run_number(&state["run_id"]), state["run_attempt"].as_u64());
+    let branch = task.effective_epic_branch();
+    let same_branch = branch.is_some() && state["branch"].as_str() == branch;
+    let green = same_branch
+        && state["outcome"] == "PASS"
+        && observed
+            .0
+            .zip(observed.1)
+            .is_some_and(|run| run > (red_run, red_attempt));
+    let closed = same_branch
+        && observed == (Some(red_run), Some(red_attempt))
+        && state["head"]
+            .as_str()
+            .zip(branch)
+            .is_some_and(|(head, branch)| delivery_closed(task, row, branch, head));
+    Ok((!green && !closed).then(|| train.to_owned()))
 }
 
 pub(crate) fn state_snapshot(
@@ -162,14 +263,28 @@ pub(crate) fn state_snapshot(
                 ),
                 handle,
             ));
-        } else if let Some(red) = cas_types::parse_ci_red_run_envelope(&row.prompt)
-            && !all_tasks.iter().any(|task| {
-                task.is_terminal() && task.branch.as_deref() == Some(red.branch.as_str())
-            })
+        } else if let Some(red) = cas_types::parse_ci_red_run_envelope(&row.prompt) {
+            let head = attribute(&row.prompt, "head_sha").unwrap_or_default();
+            let run = attribute(&row.prompt, "run_id")
+                .unwrap_or_default()
+                .parse::<u64>()?;
+            let closed = all_tasks.iter().any(|task| {
+                red.task_id.as_deref().is_none_or(|id| id == task.id)
+                    && delivery_closed(task, &row, &red.branch, head)
+            });
+            if !closed && !ci_resolved(&db, &row, &red.branch, run)? {
+                ci.push((format!("{} ({handle})", short(&red.branch, 45)), handle));
+            }
+        } else if row
+            .prompt
+            .starts_with("<cas-supervisor-notice kind=\"train_ci_red\"")
         {
-            ci.push((format!("{} ({handle})", short(&red.branch, 45)), handle));
+            if let Some(train) = train_red(root, &db, &row, &all_tasks)? {
+                ci.push((format!("{} ({handle})", short(&train, 45)), handle));
+            }
         }
     }
+
     let merge: Vec<_> = all_tasks
         .iter()
         .filter(|task| {
@@ -327,13 +442,28 @@ fn receipt_path(root: &Path, session: &str, recipient: &str) -> PathBuf {
     root.join("state-snapshot").join(key)
 }
 
-pub(crate) fn reset(root: &Path, input: &HookInput) {
+fn reset_path(root: &Path, receipt: &Path) -> PathBuf {
+    root.join(format!(
+        "state-snapshot-reset-{}",
+        receipt.file_name().unwrap().to_string_lossy()
+    ))
+}
+
+fn unavailable(error: anyhow::Error) -> String {
+    format!("state: unavailable ({})", short(&error.to_string(), 140))
+}
+
+pub(crate) fn reset(root: &Path, input: &HookInput) -> Option<String> {
     if !enabled(input) {
-        return;
+        return None;
     }
     let recipient = std::env::var("CAS_AGENT_NAME").unwrap_or_default();
     let path = receipt_path(root, &input.session_id, &recipient);
-    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(&path);
+    fs::write(reset_path(root, &path), uuid::Uuid::new_v4().to_string())
+        .context("reset_write")
+        .err()
+        .map(unavailable)
 }
 
 pub(crate) fn enabled(input: &HookInput) -> bool {
@@ -346,28 +476,43 @@ pub(crate) fn surface(root: &Path, input: &HookInput) -> Option<String> {
     if !enabled(input) {
         return None;
     }
-    let recipient = std::env::var("CAS_AGENT_NAME").ok()?;
-    let session = std::env::var("CAS_FACTORY_SESSION").ok()?;
-    let snapshot = state_snapshot(root, &session, &recipient, input).ok()?;
+    surface_result(root, input).unwrap_or_else(|error| Some(unavailable(error)))
+}
+
+fn surface_result(root: &Path, input: &HookInput) -> anyhow::Result<Option<String>> {
+    let recipient = std::env::var("CAS_AGENT_NAME").context("recipient")?;
+    let session = std::env::var("CAS_FACTORY_SESSION").context("session")?;
+    let snapshot = state_snapshot(root, &session, &recipient, input).context("render")?;
     let path = receipt_path(root, &input.session_id, &recipient);
-    fs::create_dir_all(path.parent()?).ok()?;
+    let generation = match fs::read_to_string(reset_path(root, &path)) {
+        Ok(generation) => generation,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).context("reset_read"),
+    };
+    let receipt = format!("{}\n{generation}", snapshot.hash);
+    fs::create_dir_all(path.parent().unwrap()).context("receipt_dir")?;
     let mut file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path)
-        .ok()?;
-    file.try_lock_exclusive().ok()?;
+        .context("receipt_open")?;
+    file.try_lock_exclusive().context("receipt_lock")?;
     let mut previous = String::new();
-    (&mut file).take(128).read_to_string(&mut previous).ok()?;
-    if previous == snapshot.hash {
-        return None;
+    (&mut file)
+        .take(256)
+        .read_to_string(&mut previous)
+        .context("receipt_read")?;
+    if previous == receipt {
+        return Ok(None);
     }
-    file.seek(SeekFrom::Start(0)).ok()?;
-    file.write_all(snapshot.hash.as_bytes()).ok()?;
-    file.set_len(snapshot.hash.len() as u64).ok()?;
-    Some(snapshot.text)
+    file.seek(SeekFrom::Start(0)).context("receipt_seek")?;
+    file.write_all(receipt.as_bytes())
+        .context("receipt_write")?;
+    file.set_len(receipt.len() as u64)
+        .context("receipt_truncate")?;
+    Ok(Some(snapshot.text))
 }
 
 pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
@@ -584,13 +729,15 @@ mod tests {
             .open(receipt_path(&root, &tool.session_id, "snapshot-supervisor"))
             .unwrap();
         old.try_lock_exclusive().unwrap();
-        reset(&root, &tool);
+        assert!(reset(&root, &tool).is_none());
         assert!(surface(&root, &child).is_none());
         assert!(surface(&root, &tool).is_some());
         let mut delivered =
             crate::types::Task::new("cas-snapshot-delivered".into(), "delivered fixture".into());
         delivered.branch = Some("factory/snapshot".into());
+        delivered.deliverables.factory_branch_anchor = Some("abc".into());
         delivered.status = TaskStatus::Closed;
+        delivered.closed_at = Some(chrono::Utc::now());
         tasks.add(&delivered).unwrap();
         let resolved = surface(&root, &tool).unwrap();
         assert!(
@@ -599,6 +746,66 @@ mod tests {
                 .find(|line| line.starts_with("ci:"))
                 .unwrap()
                 .contains(&format!("msg {red}"))
+        );
+    }
+
+    #[test]
+    fn state_snapshot_errors_are_visible_and_failed_unlink_still_resets() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = env(temp.path());
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let hook = input("PostToolUse");
+        assert!(surface(&root, &hook).unwrap().starts_with("<cas-state>"));
+        assert!(surface(&root, &hook).is_none());
+        let path = receipt_path(&root, &hook.session_id, "snapshot-supervisor");
+        let previous = fs::read_to_string(&path).unwrap();
+        let lock = OpenOptions::new().write(true).open(&path).unwrap();
+        lock.try_lock_exclusive().unwrap();
+        let error = crate::hooks::turn_context::fallback_context(&root, &hook).unwrap();
+        assert!(error.contains("state: unavailable (receipt_lock)"));
+        drop(lock);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(reset(&root, &hook).is_none());
+        assert!(
+            surface(&root, &hook)
+                .unwrap()
+                .starts_with("state: unavailable (")
+        );
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, &previous).unwrap();
+        assert!(surface(&root, &hook).unwrap().starts_with("<cas-state>"));
+        assert!(surface(&root, &hook).is_none());
+        let current = fs::read_to_string(&path).unwrap();
+        fs::write(&path, [0xff]).unwrap();
+        assert_eq!(
+            surface(&root, &hook).unwrap(),
+            "state: unavailable (receipt_read)"
+        );
+        fs::write(&path, &current).unwrap();
+        let marker = reset_path(&root, &path);
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        let compact = input("PreCompact");
+        let output =
+            serde_json::to_value(crate::hooks::handle_pre_compact(&compact, Some(&root)).unwrap())
+                .unwrap();
+        assert!(
+            output
+                .to_string()
+                .contains("state: unavailable (reset_write)")
+        );
+        assert_eq!(
+            surface(&root, &hook).unwrap(),
+            "state: unavailable (reset_read)"
+        );
+        fs::remove_dir(&marker).unwrap();
+        assert!(surface(&root, &hook).unwrap().starts_with("<cas-state>"));
+        let db = root.join("cas.db");
+        fs::rename(&db, root.join("cas.db.saved")).unwrap();
+        assert_eq!(
+            surface(&root, &hook).unwrap(),
+            "state: unavailable (render)"
         );
     }
 
