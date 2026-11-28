@@ -1,0 +1,3 @@
+### Fixed — Factory, updates and releases
+
+- **Retired train runtime fixes** — Keep spawn admission receipts through response deadlines; bind Codex tool readiness to its launch while retaining live sibling fronts and the mux spawn API. Repair linked hooks from shared configuration, defer managed writes on protected branches, isolate preflight downloads, classify `find -lname` metadata, quiet already surfaced blocker replays, replicate rollover decisions, allocate standalone IDs after train creation, admit exact parked origin deliveries past stale rows, and limit locale registration proof to affected keys.
