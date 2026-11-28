@@ -2788,10 +2788,7 @@ mod tests {
             &lifecycle_body("task_started", "in_progress"),
             cas_store::QueueOrigin::Daemon,
         );
-        let started_card = compact_routine_supervisor_body(&started).unwrap();
-        assert!(started_card.contains(&started.id.to_string()));
-        assert!(started_card.contains("cas-f9b7"));
-        assert!(started_card.lines().count() <= 4);
+        assert!(compact_routine_supervisor_body(&started).is_none());
         assert!(
             crate::mcp::tools::service::agent_search_system::message::queued_message_provenance(
                 &started

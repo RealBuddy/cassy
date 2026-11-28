@@ -684,13 +684,10 @@ async fn answered_blocker_stays_quiet_across_verifier_reject_and_reblock_cas_4e8
             assert!(report.pending_detail.is_some());
         }
     }
-    // 29da493b3 / 5092b8d5f: routine worker_idle rows bypass daemon delivery
-    // entirely. Prove the digest and its full-read escape instead of expecting
-    // a parking stamp on a row QueueSelect intentionally never selects.
     let digest = queue.surface_for_recipient_within_budget(
         fixture.app.supervisor_name(), None, cas_store::HookDrain::NoticeDigest, 30, 0,
     ).unwrap().rows;
-    assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![idle_id]);
+    assert!(digest.is_empty());
     let explicit = queue.poll_named_for_recipient(fixture.app.supervisor_name(), None, &[idle_id]).unwrap();
     assert_eq!(explicit.len(), 1);
     assert_eq!(explicit[0].prompt, idle_row.prompt);

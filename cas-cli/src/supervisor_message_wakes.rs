@@ -909,8 +909,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             readable.iter().map(|row| row.id).collect::<Vec<_>>(),
-            vec![ack, receipt]
+            vec![ack]
         );
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[receipt]).unwrap();
+        assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![receipt]);
     }
     #[test]
     fn peer_cap_reports_eta_and_releases_linked_answer_cas_0e49() {
@@ -1027,9 +1029,13 @@ mod tests {
                 .iter()
                 .filter(|row| row.source == "supervisor-wake-cap")
                 .count(),
-            1,
-            "one readable notice, no notice storm"
+            0,
+            "state notices stay out of automatic hooks"
         );
+        let notices = queue.peek_all(30).unwrap().into_iter().filter(|row| row.source == "supervisor-wake-cap").collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1);
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[notices[0].id]).unwrap();
+        assert_eq!(named.len(), 1);
 
         // cas-eea8: actionable worker messages must start a turn at arrival,
         // even after six status wakes. Status remains capped; wake=false stays quiet.

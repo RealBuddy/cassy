@@ -2309,12 +2309,14 @@ mod tests {
             HookDrain::Unseen, 10, 10000).unwrap().rows.is_empty());
         let digest = queue.surface_for_recipient_within_budget("merge-worker", Some("sess-merge-notices"),
             HookDrain::NoticeDigest, 10, 0).unwrap().rows;
-        assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![parked, closed]);
-        let parked_notice = digest.iter().find(|row| row.id == parked).unwrap();
+        assert!(digest.is_empty());
+        let named = queue.poll_named_for_recipient("merge-worker", Some("sess-merge-notices"), &[parked, closed]).unwrap();
+        assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![parked, closed]);
+        let parked_notice = named.iter().find(|row| row.id == parked).unwrap();
         // pin: the worker reading this notice must distinguish cached-ref provenance from a live push receipt.
         assert!(parked_notice.prompt.contains("cached origin refs") && !parked_notice.prompt.contains("your pushed tip"),
             "the notice must name the cached publication evidence: {}", parked_notice.prompt);
-        for row in &digest {
+        for row in &named {
             assert!(row.prompt.contains(&task.id) && row.prompt.contains("merge-tip"),
                 "the next turn must retain task and merge evidence");
         }

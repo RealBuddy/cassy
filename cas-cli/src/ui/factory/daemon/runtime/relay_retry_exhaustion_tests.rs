@@ -1,8 +1,7 @@
 //! cas-af23 / GH #1241: exhaustion is a wake failure, not a stale task premise.
 use super::*;
 use crate::prompt_revalidation::{
-    MergeRequestEnvelope, WorkerActionKind, attach_blocker_envelope, attach_merge_request_envelope,
-    attach_worker_action_envelope,
+    MergeRequestEnvelope, attach_blocker_envelope, attach_merge_request_envelope,
 };
 
 fn child(test: &str) -> bool {
@@ -130,9 +129,9 @@ fn af23_case(index: usize) -> (String, &'static str, &'static [&'static str]) {
             "green delivery awaits review",
             &["cas-af23", "delivery-tip", "epic/v46"],
         ),
-        (attach_worker_action_envelope(recovery, WorkerActionKind::Status, "worker", None), "cas-af23 verification timed out", &["cas-af23"]),
+        (attach_blocker_envelope(recovery, "worker", None), "cas-af23 verification timed out", &["cas-af23"]),
         (
-            attach_worker_action_envelope("Supervisor recovery required.", WorkerActionKind::Status, "worker", Some("cas-af23")),
+            attach_blocker_envelope("Supervisor recovery required.", "worker", Some("cas-af23")),
             "verification timed out",
             &["cas-af23"],
         ),
