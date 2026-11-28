@@ -147,7 +147,8 @@ fn candidate_preparation_notice(
             .map_err(|e| e.to_string())?;
         let owner = core.get_agent_id().map_err(|e| e.to_string())?;
         let recipient = crate::supervisor_notices::resolve(&agents, Some(&owner), None);
-        crate::supervisor_notices::enqueue(&core.cas_root, &recipient, kind, &detail, &occurrence)
+        crate::supervisor_notices::enqueue_with_context(&core.cas_root, &recipient, kind, &detail, &occurrence,
+            Some(serde_json::json!({"task_id":task.id, "branch_tip":current.deliverables.factory_branch_anchor})))
             .map_err(|e| e.to_string())
     };
     if let Err(error) = notify() {
@@ -1214,9 +1215,10 @@ impl CasCore {
                 dispatch.task_id, dispatch.id
             ),
             &format!("{}:{status}", dispatch.id),
-            rejection.map(|action| serde_json::json!({
+            Some(serde_json::json!({
                 "task_id": dispatch.task_id, "dispatch_id": dispatch.id,
-                "rejection_action": action,
+                "branch_tip": task.deliverables.factory_branch_anchor,
+                "delivery_status": status.to_string(), "rejection_action": rejection,
             })),
         )
         .map_err(fail)?;

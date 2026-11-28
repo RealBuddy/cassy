@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::shared_db::ImmediateTx;
 use crate::supervisor_queue_store::NotificationPriority;
+mod delivery_classification;
+pub use delivery_classification::{DeliveryClass, delivery_class};
 mod recipient_delivery;
 pub use recipient_delivery::RecipientDelivery;
 mod schema;
@@ -335,12 +337,12 @@ pub const PEER_COPY_KIND: &str = "worker_peer_copy";
 /// Non-rendering metadata (digests and explicit recovery cards) must not
 /// trigger a daemon transport delivery.
 const NOT_NOTICE_DIGEST_SQL: &str = "AND NOT (
-     COALESCE(kind, '') IN ('worker_peer_copy', 'supervisor_digest')
+     COALESCE(kind, '') IN ('state', 'delete', 'worker_peer_copy', 'supervisor_digest')
      OR (COALESCE(origin_kind, '') = 'daemon' AND (COALESCE(kind, '') = 'notice_digest'
      OR (source = 'delivery-watchdog' AND COALESCE(kind, '') = 'recovery_reference'))))";
 
 /// Hook drains exclude digests; recovery cards have their own filter below.
-const NOT_NOTICE_DIGEST_Q_SQL: &str = "AND NOT (COALESCE(q.kind, '') IN ('worker_peer_copy', 'supervisor_digest')
+const NOT_NOTICE_DIGEST_Q_SQL: &str = "AND NOT (COALESCE(q.kind, '') IN ('state', 'delete', 'worker_peer_copy', 'supervisor_digest')
      OR (COALESCE(q.origin_kind, '') = 'daemon' AND COALESCE(q.kind, '') = 'notice_digest'))";
 
 /// cas-286c: explicit-read cards never consume automatic delivery slots.
@@ -5633,7 +5635,7 @@ fn alarm_needs_response_on_conn(conn: &Connection, prompt_id: i64) -> Result<boo
     if matches!(
         kind.as_deref(),
         Some(
-            "receipt" | "informational" | "supervisor_digest" | NOTICE_DIGEST_KIND | PEER_COPY_KIND
+            "state" | "delete" | "receipt" | "informational" | "supervisor_digest" | NOTICE_DIGEST_KIND | PEER_COPY_KIND
         )
     ) || split_quiet_marker(&text).0
     {
@@ -5699,9 +5701,6 @@ fn reported_tip(prompt: &str) -> Option<String> {
     })
 }
 
-/// CAS-authored metadata only: request fields cannot choose this row kind.
-/// Preserve bodies and provenance while routing duplicate/routine events to
-/// the existing per-turn digest instead of another transport or body slot.
 fn supervisor_delivery_kind(
     conn: &Connection,
     source: &str,
@@ -5711,7 +5710,7 @@ fn supervisor_delivery_kind(
     urgent: bool,
     origin: Option<&QueueOrigin>,
 ) -> Result<Option<String>> {
-    const DIGEST: &str = "supervisor_digest";
+    const DIGEST: &str = "state";
     if urgent
         || is_operator_target(target)
         || !matches!(
@@ -5722,47 +5721,24 @@ fn supervisor_delivery_kind(
         return Ok(None);
     }
     let has_agents = agents_table_exists(conn)?;
-    // A passive Cassy notice to a live worker rides its next turn's digest.
-    // Other worker instructions (verdict, conflict, unblock) still transport.
-    if has_agents && matches!(origin, Some(QueueOrigin::Daemon)) && split_quiet_marker(prompt).0
-        && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agents WHERE role='worker' AND factory_session IS ?1
-               AND (name=?2 OR id=?2) AND status IN ('active','idle'))",
-            params![session, target], |row| row.get::<_, bool>(0),
-        )?
-    {
-        return Ok(Some(NOTICE_DIGEST_KIND.into()));
+    let daemon = matches!(origin, Some(QueueOrigin::Daemon));
+    let event = delivery_classification::event(conn, source, prompt, daemon)?;
+    match delivery_class(&event.kind) {
+        DeliveryClass::State => return Ok(Some("state".into())),
+        DeliveryClass::Delete => return Ok(Some("delete".into())),
+        DeliveryClass::Wake => {}
     }
     let supervisor: Option<String> = if has_agents {
         conn.query_row(
             "SELECT id FROM agents WHERE role='supervisor' AND factory_session IS ?1
-               AND (name=?2 OR ?2='supervisor') AND status IN ('active','idle') ORDER BY id LIMIT 1",
+               AND (name=?2 OR id=?2 OR ?2='supervisor') AND status IN ('active','idle') ORDER BY id LIMIT 1",
             params![session, target], |row| row.get(0),
         ).optional()?
     } else {
         (target == "supervisor").then(|| target.to_string())
     };
-    let Some(supervisor) = supervisor else {
-        return Ok(None);
-    };
-    let daemon = matches!(origin, Some(QueueOrigin::Daemon));
-    if split_quiet_marker(prompt).0
-        || (daemon
-            && (source.starts_with("lifecycle:")
-                || (source.starts_with("lifecycle-wake:worker-attention:")
-                    && ["worker_idle", "verification_dispatch_expired"]
-                        .iter()
-                        .any(|kind| {
-                            prompt.starts_with(&format!("<worker-attention kind=\"{kind}\" "))
-                        }))))
-    {
-        return Ok(Some(DIGEST.into()));
-    }
-    // A blocker is independently actionable even if its body mentions a merge.
-    if prompt.contains("<cas-blocker ") {
-        return Ok(None);
-    }
-    let mut boundary = None;
+    let Some(supervisor) = supervisor else { return Ok(None); };
+    let mut boundary = event.boundary;
     if daemon {
         if let Some((_, json)) = prompt.rsplit_once("\n\n<cas-director-ready>")
             && let Some(json) = json.strip_suffix("</cas-director-ready>")
@@ -5863,6 +5839,9 @@ fn supervisor_delivery_kind(
     {
         return Ok(Some(DIGEST.into()));
     }
+    if delivery_classification::automatic_merge_pending(conn, &task, &head)? {
+        return Ok(Some(DIGEST.into()));
+    }
     let episode = format!(
         "merge_ready:{}",
         serde_json::to_string(&(&supervisor, &task, &head))?
@@ -5876,9 +5855,6 @@ fn supervisor_delivery_kind(
     Ok(Some(if exists { DIGEST.into() } else { episode }))
 }
 
-/// Retire pending readiness atomically with Cassy's successful merge record.
-/// Episode metadata is store-authored and binds owner, task and delivery tip;
-/// a new delivery, explicit interrupt or independent blocker keeps its wake.
 pub(crate) fn digest_merged_readiness(conn: &Connection, task_id: &str) -> Result<()> {
     if !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_queue')",
         [], |row| row.get::<_, bool>(0))?
@@ -5886,7 +5862,7 @@ pub(crate) fn digest_merged_readiness(conn: &Connection, task_id: &str) -> Resul
         return Ok(());
     }
     conn.execute(
-        "UPDATE prompt_queue SET kind='supervisor_digest'
+        "UPDATE prompt_queue SET kind='state'
          WHERE processed_at IS NULL AND transport_delivered_at IS NULL AND acked_at IS NULL
            AND urgent=0 AND kind GLOB 'merge_ready:*'
            AND json_extract(CASE WHEN json_valid(substr(kind,13)) THEN substr(kind,13) ELSE '[]' END, '$[1]')=?1
@@ -6827,7 +6803,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                 "SELECT id, prompt, summary, kind FROM prompt_queue
                  WHERE factory_session = ? AND origin_agent_id = ?
                    AND processed_at IS NULL AND transport_delivered_at IS NULL
-                   AND (kind IS NULL OR kind = 'supervisor_digest')
+                   AND (kind IS NULL OR kind IN ('state', 'supervisor_digest'))
                    AND COALESCE(highest_stage, 'enqueued')
                        NOT IN ('confirmed', 'dropped', 'suppressed', 'abandoned')
                  ORDER BY id",
@@ -6850,7 +6826,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             let candidates = pending.into_iter().filter(|(_, old_prompt, _, old_kind)| {
                 // Quiet actions still fold; a digest of an independent merge
                 // episode must retain its own evidence and reservation.
-                (old_kind.is_none() || split_quiet_marker(old_prompt).0)
+                (old_kind.is_none() || old_kind.as_deref() == Some("state") || split_quiet_marker(old_prompt).0)
                     && old_prompt.ends_with("</cas-worker-action>")
                     && ["status", "ready"].iter().any(|kind| {
                         old_prompt.contains(&format!(
@@ -7035,7 +7011,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             tx.execute(
                 "INSERT INTO prompt_queue (source, target, prompt, created_at, factory_session, summary, priority, urgent, origin_agent_id, origin_kind, kind) \
                  VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
-                params![source, supervisor, supervisor_copy, now_text, factory_session, summary, priority, origin_agent_id, origin_kind, PEER_COPY_KIND],
+                params![source, supervisor, supervisor_copy, now_text, factory_session, summary, priority, origin_agent_id, origin_kind, "state"],
             )?;
             let supervisor_copy_id = tx.last_insert_rowid();
             tx.execute(
@@ -7470,7 +7446,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                    COALESCE(q.kind, '') IN ('answer', 'status', 'receipt')
                    OR COALESCE(q.dedupe_key, '') LIKE 'commander-mirror:%'
                ))
-               AND COALESCE(q.kind, '') NOT IN ('receipt', 'informational', 'notice_digest', 'supervisor_digest', 'worker_peer_copy')
+               AND COALESCE(q.kind, '') NOT IN ('state', 'delete', 'receipt', 'informational', 'notice_digest', 'supervisor_digest', 'worker_peer_copy')
                AND q.prompt NOT LIKE '<cas-message-quiet/>%'
                AND q.source NOT LIKE 'lifecycle:%'
                AND q.source NOT LIKE 'lifecycle-wake:%'
@@ -7714,7 +7690,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         // needing no response (receipt, informational, quiet) stay out.
         let worker_rows = if agents_table_exists(&conn)? {
             "OR (q.origin_kind = 'registered_agent'
-                 AND COALESCE(q.kind, '') NOT IN ('receipt', 'informational', 'notice_digest', 'worker_peer_copy')
+                 AND COALESCE(q.kind, '') NOT IN ('state', 'delete', 'receipt', 'informational', 'notice_digest', 'worker_peer_copy')
                  AND instr(q.prompt, '<cas-message-quiet/>') = 0
                  AND EXISTS (SELECT 1 FROM agents w WHERE w.id = q.origin_agent_id
                      AND w.role = 'worker' AND w.factory_session IS q.factory_session))"
@@ -22551,7 +22527,7 @@ mod cas_bf890_notice_digest_tests {
             "routine and copied bodies must not create transports"
         );
         assert_eq!(drain(&store, HookDrain::Unseen), vec![action]);
-        assert_eq!(drain(&store, HookDrain::NoticeDigest), ids);
+        assert!(drain(&store, HookDrain::NoticeDigest).is_empty());
         assert!(
             drain(&store, HookDrain::NoticeDigest).is_empty(),
             "one digest receipt per episode"
@@ -22620,7 +22596,7 @@ mod cas_bf890_notice_digest_tests {
             }
             assert!(selected(&store).is_empty(), "Cassy already merged this delivery; no supervisor wake (merge_first={merge_first})");
             assert!(turn(HookDrain::Unseen).is_empty());
-            assert_eq!(turn(HookDrain::NoticeDigest), vec![id]);
+            assert!(turn(HookDrain::NoticeDigest).is_empty());
             let retained = store.poll_named_for_recipient("lead-sup", Some(SESSION), &[id]).unwrap();
             // pin: digest routing preserves the complete queued READY envelope for explicit reads.
             assert_eq!(retained[0].prompt, body, "full READY evidence remains readable");
@@ -22754,9 +22730,9 @@ mod cas_bf890_notice_digest_tests {
             .id();
         let verdict = store
             .enqueue_idempotent(
-                "verification-verdict:1",
+                "supervisor-notice:1",
                 "supervisor",
-                "verification approved",
+                "<cas-supervisor-notice kind=\"premerge_verification\" notification_id=\"1\">verdict</cas-supervisor-notice>",
                 Some(SESSION),
                 None,
                 None,
@@ -22772,7 +22748,10 @@ mod cas_bf890_notice_digest_tests {
         selected_ids.sort_unstable();
         assert_eq!(selected_ids, vec![first, garbage, fresh, blocker, verdict]);
         let digested = store.surface_for_recipient_within_budget("lead-sup", Some(SESSION), HookDrain::NoticeDigest, 50, 0).unwrap().rows;
-        assert_eq!(digested.iter().map(|row| row.id).collect::<Vec<_>>(), vec![director_id, ready_id, duplicate]);
+        assert!(digested.is_empty());
+        for id in [director_id, ready_id, duplicate] {
+            assert_eq!(kind_of(&store, id).as_deref(), Some("state"));
+        }
         let evidence = store
             .poll_named_for_recipient("lead-sup", Some(SESSION), &[duplicate])
             .unwrap();

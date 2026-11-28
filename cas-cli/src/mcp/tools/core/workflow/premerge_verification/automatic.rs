@@ -862,7 +862,7 @@ pub(super) fn attention(
         .list(None)
         .map_err(|e| e.to_string())?;
     let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-    crate::supervisor_notices::enqueue(
+    crate::supervisor_notices::enqueue_with_context(
         &core.cas_root,
         &recipient,
         "premerge_verification",
@@ -871,6 +871,8 @@ pub(super) fn attention(
             dispatch.task_id, dispatch.id
         ),
         &format!("{}:{detail}", dispatch.id),
+        Some(serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id,
+            "delivery_status":"decision"})),
     )
     .map_err(|e| e.to_string())
 }
