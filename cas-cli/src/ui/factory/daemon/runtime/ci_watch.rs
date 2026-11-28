@@ -3225,8 +3225,11 @@ esac
         let temp = tempfile::TempDir::new().unwrap();
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_ROOT", temp.path());
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let generated = std::process::Command::new("python3").arg(source.join("cas-cli/tests/fixtures/state_snapshot_train.py")).arg(source).arg(temp.path()).output().unwrap();
+        let source = crate::test_paths::workspace_root();
+        for path in ["cas-cli/tests/fixtures/state_snapshot_train.py", "scripts/test-train-ci.py", "scripts/train-ci.py"] {
+            assert!(source.join(path).is_file(), "required fixture missing: {path}");
+        }
+        let generated = std::process::Command::new("python3").arg(source.join("cas-cli/tests/fixtures/state_snapshot_train.py")).arg(&source).arg(temp.path()).output().unwrap();
         assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
         let fixture = |name: &str| -> serde_json::Value { serde_json::from_slice(&std::fs::read(temp.path().join(format!("{name}.json"))).unwrap()).unwrap() };
         let root = crate::store::init_cas_dir(&temp.path().join("producer/repo")).unwrap();
