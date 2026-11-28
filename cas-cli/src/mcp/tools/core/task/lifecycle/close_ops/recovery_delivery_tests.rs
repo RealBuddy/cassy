@@ -1122,7 +1122,7 @@ async fn close_after_target_merge_and_generated_history_checks_final_tip_cas_c7e
         let output = text(f.core.cas_task_close(Parameters(request())).await.unwrap());
         let parked = tasks.get(TASK).unwrap();
         assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{output}");
-        let expected = if generated_only { &tip } else { &merged };
+        let expected = &tip;
         assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(expected.as_str()), "{output}");
         let state = tasks.get_execution_state(TASK).unwrap().unwrap();
         assert_eq!(state["qa_impact"]["head_sha"].as_str(), Some(expected.as_str()));

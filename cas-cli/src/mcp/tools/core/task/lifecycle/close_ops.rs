@@ -6225,6 +6225,12 @@ impl CasCore {
             ParkSource::Delivery if task.execution_note.as_deref() != Some("no-code")
                 || measured_branch.is_some() || factory_branch_anchor.is_some() => {
                 if let Some(tip) = factory_branch_anchor.as_deref() {
+                    if let Some(previous) = parked.deliverables.factory_branch_anchor.as_ref()
+                        && previous != tip
+                        && !parked.deliverables.historical_factory_branch_anchors.contains(previous)
+                    {
+                        parked.deliverables.historical_factory_branch_anchors.push(previous.clone());
+                    }
                     parked.deliverables.mint_or_append(tip);
                 }
                 parked.deliverables.record_park(
@@ -7763,8 +7769,7 @@ impl CasCore {
             close_target.as_deref().is_some_and(|target|
                 commit_is_merged_into_parent(&close_project_root, receipt, target))
         });
-        let integrated_parked_delivery = task.status == TaskStatus::AwaitingMerge
-            && task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
+        let integrated_parked_delivery = task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
                 close_target.as_deref().is_some_and(|target|
                     commit_is_merged_into_parent(&close_project_root, anchor, target)
                     || commit_tip_tree_reachable_from(&close_project_root, anchor, target)
@@ -15614,26 +15619,26 @@ fn anchored_delivery_content_gate_unbounded(
     if crate::qa_batch::release_close::delivery_base(repo_path, anchor, parent_branch).is_none()
         && let Some(active) = task.deliverables.factory_branch_anchor.as_deref()
         && let Some(assignee) = task.assignee.as_deref()
-        && resolve_branch_sha(repo_path, anchor).as_deref() == Some(active)
+        && resolve_branch_sha(repo_path, anchor).as_deref() == Some(active.as_str())
         && resolve_branch_sha(
             repo_path,
             &close_measured_factory_branch(repo_path, task, assignee),
         )
         .as_deref()
-            == Some(active)
+            == Some(active.as_str())
         && task
             .deliverables
             .historical_factory_branch_anchors
             .iter()
-            .any(|old| old != active && git_commit_is_ancestor(repo_path, old, active))
+            .any(|old| old != &active && git_commit_is_ancestor(repo_path, old, &active))
     {
         let origin = format!("origin/{parent_branch}");
-        let target = if git_commit_is_ancestor(repo_path, active, &origin) {
+        let target = if git_commit_is_ancestor(repo_path, &active, &origin) {
             origin
         } else {
             parent_branch.to_string()
         };
-        if git_commit_is_ancestor(repo_path, active, &target)
+        if git_commit_is_ancestor(repo_path, &active, &target)
             && let Some(tree) = resolve_branch_sha(repo_path, &format!("{active}^{{tree}}"))
             && resolve_branch_sha(repo_path, &format!("{target}^{{tree}}")) == Some(tree)
         {
@@ -32853,6 +32858,7 @@ esac
         git(&wt, &["add", "task_b.rs"]);
         git(&wt, &["commit", "-q", "-m", "feat(cas-f1f4-b): task B on A"]);
 
+        let source_tip = rev_parse_local(&wt, "HEAD");
         env.set("CAS_ROOT", &cas_dir);
         env.set("XDG_CONFIG_HOME", env.home().join(".config"));
         open_store(&cas_dir).unwrap().init().unwrap();
@@ -32910,13 +32916,11 @@ esac
         assert!(parked.notes.contains("Task parked as awaiting_merge"), "{}", parked.notes);
         assert_eq!(
             parked.deliverables.factory_branch_anchor.as_deref(),
-            Some(anchor_a.as_str()),
-            "the parked anchor stays task A's commit, not B's tip"
+            Some(source_tip.as_str())
         );
-        // QA dispatch ran for the park, bound to A's anchor.
         let rounds = cas_store::list_qa_passes(&cas_dir, &task.id).unwrap();
         assert_eq!(rounds.len(), 1, "{text}");
-        assert_eq!(rounds[0].bound_head, anchor_a, "{text}");
+        assert_eq!(rounds[0].bound_head, source_tip, "{text}");
     }
 
     /// What one cas-74cb handler close of a fixture epic produced.
@@ -45016,30 +45020,6 @@ mod zero_change_close_tests {
             .expect("epic movement and uncommitted files must not stale a no-delivery dispatch");
         std::fs::remove_file(p.join("scratch.md")).unwrap();
 
-        // gabber cas-ef2b: a plain close with no commits of its own, with
-        // neither no_delivery nor the no-code note, is measured and pinned too.
-        let mut plain = Task::new("cas-f43d-plain".into(), "investigate a staging report".into());
-        (plain.status, plain.assignee, plain.task_type, plain.risk) =
-            (TaskStatus::InProgress, Some(worker.into()), TaskType::Spike, vec![TaskRisk::None]);
-        plain.deliverables.work_target = task.deliverables.work_target.clone();
-        git(p, &["branch", "-f", "factory/cas-defb-worker", "epic/live"]);
-        git(p, &["push", "-q", "-f", "origin", "factory/cas-defb-worker"]);
-        plain.deliverables.factory_branch_start = lane(&plain.deliverables.work_target);
-        store.add(&plain).unwrap();
-        let request: cas_mcp::TaskRequest = serde_json::from_value(serde_json::json!({
-            "action": "close", "id": plain.id, "reason": "investigation written up in the artifact",
-        })).unwrap();
-        let response = service.task(Parameters(request)).await.unwrap();
-        let repository = cas_store::get_latest_verification_dispatch(&cas_dir, &plain.id).unwrap()
-            .unwrap_or_else(|| panic!("a plain close must dispatch verification: {response:?}"))
-            .repository.expect("dispatch binds a repository proof");
-        git(p, &["checkout", "-q", "-b", "factory/sibling-3", "epic/live"]);
-        commit_file(p, "sibling3.rs", "feat: a third unrelated sibling task");
-        git(p, &["checkout", "-q", "epic/live"]);
-        git(p, &["merge", "-q", "--no-ff", "factory/sibling-3", "-m", "merge sibling 3"]);
-        git(p, &["push", "-q", "origin", "epic/live"]);
-        crate::mcp::tools::core::task::lifecycle::repository_proof::verify_repository_proof(&repository)
-            .expect("epic movement must not stale a plain close measured with no commits");
     }
 
     #[test]

@@ -5454,7 +5454,8 @@ impl CasCore {
                             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
                         if current.is_terminal() || current.assignee != task.assignee
                             || current.deliverables.work_target != task.deliverables.work_target
-                            || current.deliverables.factory_branch_anchor.as_deref().is_some_and(|head| head != source)
+                            || crate::mcp::tools::core::task::lifecycle::close_ops::delivery_branch_tip(
+                                &cwd, &current, &worktree.branch).as_deref() != Some(source.as_str())
                         {
                             return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-111", "Delivery changed before PR auto-merge; no auto-merge was enabled")));
                         }
