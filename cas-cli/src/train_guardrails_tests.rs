@@ -245,7 +245,10 @@ fn readiness_emitters_share_one_queue_wake_per_tip_and_child_state_cas_8a6c() {
 
     for minute in [59, 60, 104, 105] { poll(minute); }
     let rows = queue.peek_all(50).unwrap();
-    assert_eq!(notices.peek("sup-id", 50).unwrap().len(), 3);
+    let kinds: Vec<_> = notices.peek("sup-id", 50).unwrap().iter()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.payload).unwrap()["kind"].clone()).collect();
+    assert_eq!(kinds.iter().filter(|kind| *kind == "release_cut_ready").count(), 3, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|kind| *kind == "progress_stalled").count(), 2, "{kinds:?}");
     assert_eq!(rows.iter().filter(|row| row.target == "supervisor").count(), 5, "{rows:?}");
     assert_eq!(rows.iter().filter(|row| row.target == "operator").count(), 1, "{rows:?}");
 }
