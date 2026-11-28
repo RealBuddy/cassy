@@ -9439,27 +9439,46 @@ mod gc_report_render_tests {
     fn summary_bounds_inventory_and_preserves_opt_in_machine_status() {
         let caches = (0..1_000)
             .map(|index| {
-                serde_json::json!({
-                    "path": format!("/tmp/factory/cache-{index}"),
-                    "bytes": index,
-                    "disposition": "selected",
-                    "reason": "stale regenerable cache; review before cleanup",
-                })
+                serde_json::from_value::<crate::factory_target_cache::TargetCacheRecord>(
+                    serde_json::json!({
+                        "path": format!("/tmp/factory/cache-{index}"),
+                        "worktree": "/tmp/factory",
+                        "bytes": index,
+                        "newest_write_unix_secs": null,
+                        "disposition": "selected",
+                        "reason": "stale regenerable cache; review before cleanup",
+                        "interrupted_cleanup": false,
+                    }),
+                )
+                .unwrap()
             })
             .collect::<Vec<_>>();
-        let status = serde_json::json!({
-            "schema_version": 1,
-            "filesystem": {"total_bytes": 10_000, "available_bytes": 5_000},
-            "candidate_bytes": 499_500,
-            "selected_bytes": 499_500,
-            "reclaimed_bytes": 0,
-            "dry_run": true,
-            "remediation": "Review gc_report before cleanup.",
-            "caches": caches,
-            "lane_previews": [],
-        });
+        let machine_json = crate::factory_target_cache::TargetCacheReport {
+            schema_version: 1,
+            filesystem: crate::factory_target_cache::FilesystemCapacity {
+                total_bytes: 10_000,
+                available_bytes: 5_000,
+                used_percent: 50,
+                high_watermark_percent: 85,
+                low_watermark_percent: 70,
+                pressure: false,
+            },
+            filesystem_path: "/tmp/factory".into(),
+            reserved_builders: 0,
+            candidate_bytes: 499_500,
+            inventory_complete: true,
+            selected_bytes: 499_500,
+            reclaimed_bytes: 0,
+            pending_reclaim_bytes: 0,
+            dry_run: true,
+            remediation: "Review gc_report before cleanup.".into(),
+            caches,
+            lane_previews: Vec::new(),
+        }
+        .machine_json();
+        let status: serde_json::Value = serde_json::from_str(&machine_json).unwrap();
         let report = format!(
-            "Factory GC Report\n=================\n\nStale agents: 0\n\nCargo target cache pressure:\n  - /tmp/factory/cache-0 bytes=0\nTARGET_CACHE_STATUS_JSON={status}\n"
+            "Factory GC Report\n=================\n\nStale agents: 0\n\nCargo target cache pressure:\n  - /tmp/factory/cache-0 bytes=0\nTARGET_CACHE_STATUS_JSON={machine_json}\n"
         );
 
         let report = format!("{report}\nPaths \u{00e9}:\n  - /{}\n\nNote: these are not auto-deleted. Inspect, then commit/salvage/discard.\n", "a".repeat(200));
