@@ -88,27 +88,6 @@ pub(super) struct ReviewedDelivery {
     candidate: Option<Candidate>,
 }
 
-/// A recorded correction B on the reusable lane supersedes a preservation
-/// ref A only when that ref cannot carry B and A is retained as its history.
-pub(super) fn tracked_correction_branch(
-    repo: &std::path::Path,
-    task: &Task,
-    assignee: &str,
-) -> Option<String> {
-    let parked = task.deliverables.parked_branch.as_deref()?;
-    let anchor = task.deliverables.factory_branch_anchor.as_deref()?;
-    let preserved = worker_task_branch_ref(repo, assignee, &task.id)?;
-    (parked == format!("factory/{assignee}")
-        && resolve_branch_sha(repo, parked).as_deref() == Some(anchor)
-        && !git_commit_is_ancestor(repo, anchor, &preserved)
-        && task
-            .deliverables
-            .historical_factory_branch_anchors
-            .iter()
-            .any(|old| git_commit_is_ancestor(repo, old, anchor)))
-    .then(|| parked.to_string())
-}
-
 pub(super) fn current(
     root: &std::path::Path,
     task: &Task,

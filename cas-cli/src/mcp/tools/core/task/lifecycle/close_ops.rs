@@ -19,8 +19,6 @@ mod delivery_git;
 mod snapshot_approval;
 mod rule_references;
 mod dead_code;
-mod rebased_delivery;
-pub(crate) use rebased_delivery::same_patch_set as rebased_delivery_has_same_patches;
 pub(crate) use super::qa_dispatch::freshest_target_ref;
 mod epic_verdict_cache;
 mod receipt_scope;
@@ -6367,38 +6365,6 @@ impl CasCore {
     }
 
 
-    /// A relayed review fix may arrive after another task starts or parks.
-    /// The source ref, authored subjects and delivery graph outrank that later
-    /// lease; a shared lane with foreign/unnamed work still uses the old fence.
-    fn recorded_source_review_advance(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo: &std::path::Path,
-        candidate: &str,
-        target: &str,
-    ) -> bool {
-        if task.status != TaskStatus::AwaitingMerge { return false; }
-        let Some(recorded) = task.deliverables.factory_branch_anchor.as_deref() else { return false; };
-        let Some(branch) = task.deliverables.parked_branch.as_deref()
-            .or_else(|| task.deliverables.factory_branch_start.as_ref().map(|start| start.branch.as_str()))
-        else { return false; };
-        let branch = branch.strip_prefix("origin/").unwrap_or(branch);
-        if !is_safe_git_refname(branch) { return false; }
-        let source = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
-            branch.to_string()
-        } else {
-            format!("refs/remotes/origin/{branch}")
-        };
-        resolve_branch_sha(repo, &source).as_deref() == Some(candidate)
-            && no_other_open_anchor_between(task_store, task, repo, recorded, candidate)
-            && own_lane_subjects(repo, task, recorded, candidate).is_ok_and(|subjects| {
-                !subjects.is_empty() && subjects.iter().all(|subject| message_references_task(subject, &task.id))
-            })
-            && parked_anchor_advance_for_task_is_attributable(repo, recorded, candidate, task, None, target)
-    }
-
-
     /// cas-ba4a: the first lease another unclosed task of the same worker
     /// took after this task's own latest lease. Commits from then on belong
     /// to that task, whatever its status (Open, Blocked, InProgress, ...).
@@ -6980,7 +6946,7 @@ impl CasCore {
         result
     }
 
-    // gate-audit[supervisor_override]: bypass G-33,G-35,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-76,G-78,G-79,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
+    // gate-audit[supervisor_override]: bypass G-33,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-76,G-78,G-79,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
     // gate-audit[stranded_branch_override]: bypass G-125 A live supervisor accepts measured stranded children; malformed waiver authority still refuses.
     // gate-audit[skip_verification]: selector Derived waiver outcome; the external supervisor_override acceptor supplies G-68 exactly once.
     // gate-audit[bypass_close_gates]: selector A measured non-delivery disposition selects applicable checks; it does not waive a delivered-code check.
@@ -8792,8 +8758,6 @@ impl CasCore {
                     });
                     let tip_is_pushed = unpushed_refusal.is_none();
                     gate_refusals.extend(unpushed_refusal);
-                    // cas-749f: close must not park a receipt absent from
-                    // the source the supervisor will actually merge.
                     let mut parking = task.clone();
                     let park_anchor = anchor.clone();
                     if let Some(tip) = anchor.as_deref() {
@@ -15570,6 +15534,7 @@ fn anchored_delivery_content_gate(
 }
 
 // gate-audit[accepted_by]: close_task_with_dispositions_inner
+// gate-audit[supervisor_override_reason]: input Delegates recorded review reasons to validated content-proof consumers; Git resolves delivery identity.
 fn anchored_delivery_content_gate_unbounded(
     task: &Task,
     repo_path: &std::path::Path,
@@ -16808,6 +16773,7 @@ fn run_factory_branch_merge_gate_for_delivery(
 
 // gate[G-55 park integrity]: Delivery merged into its target before close (factory-branch merge state)
 // gate-audit[accepted_by]: close_task_with_dispositions_inner
+// gate-audit[supervisor_override_reason]: input Delegates recorded review reasons to validated content-proof consumers; Git resolves delivery identity.
 fn run_factory_branch_merge_gate_inner(
     task: &Task,
     parent_branch: &str,
@@ -19981,6 +19947,7 @@ fn target_reachable_squash_of(
         && source_tree == resolve_branch_sha(repo, &format!("{receipt}^{{tree}}"))
 }
 
+// gate-audit[supervisor_override_reason]: input Delegates recorded review reasons to validated content-proof consumers; Git resolves delivery identity.
 pub(crate) fn validate_task_commit_receipt(
     repo_path: &std::path::Path,
     receipt: &str,
@@ -22897,32 +22864,6 @@ fn own_lane_subjects(
     Ok(subjects)
 }
 
-/// cas-43d2: no `refs/remotes/origin/*` ref contains `commit`. A repository
-/// without an origin remote has nothing to compare, so it answers false.
-/// cas-16e1: the delivery lane's own `origin/<lane>` answers first; only a
-/// commit it lacks pays for the scan of every remote ref.
-fn commit_is_absent_from_origin(repo_path: &std::path::Path, commit: &str, lane: Option<&str>) -> bool {
-    let has_origin = std::process::Command::new("git")
-        .args(["remote", "get-url", "origin"])
-        .current_dir(repo_path)
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !has_origin {
-        return false;
-    }
-    if let Some(lane) = lane {
-        let remote = format!("refs/remotes/origin/{}", lane.strip_prefix("origin/").unwrap_or(lane));
-        if git_ref_exists(repo_path, &remote) && git_commit_is_ancestor(repo_path, commit, &remote) {
-            return false;
-        }
-    }
-    git_stdout_lines(
-            repo_path,
-            &["for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes/origin"],
-        )
-        .is_ok_and(|refs| refs.is_empty())
-}
-
 fn git_stdout_lines(repo_path: &std::path::Path, args: &[&str]) -> Result<Vec<String>, String> {
     use std::process::Command;
 
@@ -25409,75 +25350,6 @@ pub(crate) fn parked_anchor_advance_is_attributable(
                 && foreign_since.is_none_or(|since| {
                     *epoch < since.saturating_sub(COMMIT_RECEIPT_CLOCK_SKEW_SECS)
                 })
-        })
-}
-
-/// No other open task's delivery anchor lies in `base..tip`.
-fn no_other_open_anchor_between(
-    task_store: &dyn cas_store::TaskStore,
-    task: &Task,
-    repo_path: &std::path::Path,
-    base: &str,
-    tip: &str,
-) -> bool {
-    task_store.list(None).is_ok_and(|others| {
-        !others.iter().any(|other| {
-            other.id != task.id
-                && other.status != TaskStatus::Closed
-                && other
-                    .deliverables
-                    .factory_branch_anchor
-                    .as_deref()
-                    .is_some_and(|anchor| {
-                        git_commit_is_ancestor(repo_path, anchor, tip)
-                            && !git_commit_is_ancestor(repo_path, anchor, base)
-                    })
-        })
-    })
-}
-
-/// A parked delivery can import its target without acquiring new task work.
-/// Require the anchor on the first-parent chain and every later commit to be
-/// a merge whose other parents are already reachable on the declared target.
-/// This graph-only check also admits conflict-resolution content in those
-/// merges; the pre-merge review covers that content.
-pub(crate) fn target_sync_only_advance(
-    repo: &std::path::Path,
-    task: &Task,
-    tip: &str,
-    target: &str,
-) -> bool {
-    let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
-        return false;
-    };
-    if [anchor, tip, target].iter().any(|reference| !is_safe_git_refname(reference)) {
-        return false;
-    }
-    let (Some(anchor), Some(tip), Some(target)) = (
-        resolve_branch_sha(repo, anchor), resolve_branch_sha(repo, tip), resolve_branch_sha(repo, target),
-    ) else {
-        return false;
-    };
-    let lane = task.deliverables.parked_branch.clone().or_else(|| {
-        task.assignee.as_deref().map(crate::factory_isolation::expected_worker_branch)
-    });
-    if task.delivery_mode != cas_types::DeliveryMode::LocalMerge
-        && lane.as_deref().and_then(|branch| {
-            resolve_branch_sha(repo, &format!("refs/remotes/origin/{branch}"))
-        }).as_deref() != Some(tip.as_str())
-    {
-        return false;
-    }
-    let Ok(history) = git_stdout_lines(repo, &[
-        "rev-list", "--first-parent", "--parents", &format!("{anchor}..{tip}"), "--",
-    ]) else {
-        return false;
-    };
-    let commits: Vec<_> = history.iter().map(|line| line.split_whitespace().collect::<Vec<_>>()).collect();
-    commits.last().is_some_and(|last| last.get(1) == Some(&anchor.as_str()))
-        && commits.iter().all(|commit| {
-            commit.len() >= 3
-                && commit.iter().skip(2).all(|parent| git_commit_is_ancestor(repo, parent, &target))
         })
 }
 

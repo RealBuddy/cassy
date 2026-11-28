@@ -996,31 +996,6 @@ impl Approval {
         self.candidate.validate(root, task).map_err(|error| crate::gates::tag("G-104", error))
     }
 
-    /// Reconciled delivery can close on its original mapping after other
-    /// deliveries advance the target; it must not push those changes again.
-    pub(crate) fn confirmed_publication(
-        &self,
-        operations: &crate::worktree::GitOperations,
-    ) -> Result<Option<(String, String)>, String> {
-        // One origin read, before reconciliation reads its tracking ref.
-        let target = operations
-            .fetch_merge_target(&self.candidate.target_branch)
-            .map_err(|error| error.to_string())?
-            .unwrap_or(git(
-                &self.candidate.repository,
-                &["rev-parse", &self.candidate.target_branch],
-            )?);
-        if !self.reconcile_promotion()? {
-            return Ok(None);
-        }
-        let record = self.promotion()?.ok_or("published mapping missing")?;
-        git(
-            &self.candidate.repository,
-            &["merge-base", "--is-ancestor", &record.landed_sha, &target],
-        )?;
-        Ok(Some((record.landed_sha, target)))
-    }
-
     pub(crate) fn verify_landing(&self, landed: &str) -> Result<(), String> {
         self.candidate.verify_landing(landed)
     }

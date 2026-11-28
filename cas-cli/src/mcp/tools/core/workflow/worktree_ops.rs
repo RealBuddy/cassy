@@ -5614,6 +5614,7 @@ impl CasCore {
                     crate::worktree::GitError::TargetTipChanged { .. },
                 )) => {
 
+                    // gate[G-106 merge-admission integrity]: Concurrent target update preserved during merge
                     return Ok(Self::tool_error(crate::gates::tag("G-106",
                         "TRANSACTIONAL DELIVERY tip_changed: the target ref moved while the \
                          merge was running.\n\nThe merge was computed in an ephemeral worktree \
