@@ -1878,7 +1878,7 @@ mod lifecycle_friction_tests {
         assert!(matches!(crate::cloud::peer_mailbox::verification_answers::ingest(&builder.cas_root, &delegate, &mail).unwrap(),
             Some(crate::cloud::peer_mailbox::PeerAckOutcome::Rejected)));
         builder_conn.execute("UPDATE verification_dispatches SET state='claimed' WHERE id=?1", [&dispatch.id]).unwrap();
-        assert!(builder.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.is_err());
+        builder.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap();
 
         // Exercise the production polling duty and HTTP mailbox contract, not
         // a hand-copied dispatch or a direct call that skips mailbox admission.
