@@ -4444,3 +4444,53 @@ async fn ops_only_epic_on_root_commit_closes_by_ordinary_path_gh2384() {
     assert_eq!(closed.status, TaskStatus::Closed, "{response}");
     assert!(closed.notes.contains("ver-e2384"), "audit names the verdict: {}", closed.notes);
 }
+
+#[tokio::test]
+async fn pushed_identity_ignores_stale_anchors_and_receipts_at_park() {
+    let mut env = TestEnvGuard::temp_home();
+    for stale in ["missing", "ancestor"] {
+        let f = fixture(&mut env, "main");
+        let id = "cas-89d85";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
+        git(&checkout, &["add", "feature.rs"]);
+        git(&checkout, &["commit", "-qm", "feat(cas-89d85): prior delivery"]);
+        let prior = git(&checkout, &["rev-parse", "HEAD"]);
+        std::fs::write(checkout.join("feature.rs"), "pub fn feature() { println!(\"new\"); }\n").unwrap();
+        git(&checkout, &["commit", "-qam", "Continue delivery after takeover"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let tip = git(&checkout, &["rev-parse", "HEAD"]);
+        let mut task = f.task(id);
+        task.deliverables.factory_branch_anchor = Some(if stale == "missing" { "d".repeat(40) } else { prior });
+        task.deliverables.factory_branch_start.as_mut().unwrap().assignee = "previous-worker".into();
+        f.put(&task);
+        let response = call(&f.worker, serde_json::json!({
+            "action":"close", "id":id, "reason":"Delivery continued on the pushed branch",
+            "commit_receipt":"invalid-old-receipt", "completion_receipt":"{}",
+        })).await;
+        let parked = f.task(id);
+        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{stale}: {response}");
+        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
+        assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(lane.as_str()));
+        assert_eq!(crate::qa_batch::delivery_anchor(f.dir.path(), &parked), Some(tip));
+    }
+}
+
+#[tokio::test]
+async fn pushed_identity_g59_refuses_empty_and_unpushed_work() {
+    let mut env = TestEnvGuard::temp_home();
+    for mode in ["empty", "unpushed", "local-ahead"] {
+        let f = fixture(&mut env, "main");
+        let id = "cas-89d85";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        if mode != "unpushed" { git(&checkout, &["push", "-q", "origin", &lane]); }
+        if mode != "empty" {
+            std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
+            git(&checkout, &["add", "feature.rs"]);
+            git(&checkout, &["commit", "-qm", "feat(cas-89d85): unpushed delivery"]);
+        }
+        let response = call(&f.worker, serde_json::json!({"action":"close", "id":id, "reason":"Attempt delivery"})).await;
+        assert!(crate::gates::codes_in(&response).contains(&"G-59"), "{mode}: {response}");
+        assert_eq!(f.task(id).status, TaskStatus::InProgress);
+    }
+}

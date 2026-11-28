@@ -153,11 +153,10 @@ pub(crate) fn rebind_start(
     previous
 }
 
-// gate[G-152 rebind]: Delivery branch rebinding authority and evidence
 fn refused(reason: impl Into<String>) -> McpError {
     CasCore::error(
         ErrorCode::INVALID_PARAMS,
-        crate::gates::tag("G-152",format!("DELIVERY BRANCH REBIND REFUSED: {}", reason.into())),
+        format!("DELIVERY BRANCH REBIND REFUSED: {}", reason.into()),
     )
 }
 
