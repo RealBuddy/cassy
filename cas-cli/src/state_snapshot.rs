@@ -547,6 +547,9 @@ mod tests {
             assert_eq!(snapshot_part(&fallback), snapshot);
             assert!(surface(&root, &tool).is_none());
         }
+        let compact = input("PreCompact");
+        crate::hooks::handle_pre_compact(&compact, Some(&root)).unwrap();
+        assert_eq!(surface(&root, &tool).unwrap(), snapshot);
         let child: HookInput = serde_json::from_value(serde_json::json!({
             "session_id":"snapshot-session", "agent_role":"supervisor", "agent_id":"child-hex"
         }))
