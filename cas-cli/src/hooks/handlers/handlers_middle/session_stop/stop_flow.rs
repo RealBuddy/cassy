@@ -753,7 +753,6 @@ pub fn handle_stop(input: &HookInput, cas_root: Option<&Path>) -> Result<HookOut
     // Stop hooks don't support hookSpecificOutput.additionalContext in Claude
     // Code's schema — route via systemMessage instead.
     let notices = [
-        supervisor_turn_ends_without_wake_source(cas_root, input),
         supervisor_turn_leaves_messaged_workers_uncovered(cas_root, input),
     ]
     .into_iter()
@@ -765,64 +764,6 @@ pub fn handle_stop(input: &HookInput, cas_root: Option<&Path>) -> Result<HookOut
     } else {
         Ok(HookOutput::with_system_context(notices.join("\n")))
     }
-}
-
-/// cas-7456 (GH #1302 F): a factory supervisor that ends its turn with no
-/// pending reminder has no wake source of its own; overnight that left two
-/// supervisors idle for 11–12 h. Warn (never block: a supervisor with nothing
-/// open may legitimately stop) so it sets one before going quiet.
-// gate[N-100 notice]: No wake source
-fn supervisor_turn_ends_without_wake_source(cas_root: &Path, input: &HookInput) -> Option<String> {
-    let is_supervisor = std::env::var("CAS_AGENT_ROLE").ok().as_deref() == Some("supervisor");
-    let session = std::env::var("CAS_FACTORY_SESSION").unwrap_or_default();
-    if !is_supervisor || session.is_empty() || !factory_session_has_open_work(cas_root, &session) {
-        return None;
-    }
-    let reminders = crate::store::open_reminder_store(cas_root).ok()?;
-    let id = current_agent_id(input);
-    let name = std::env::var("CAS_AGENT_NAME").unwrap_or_default();
-    // cas-b080: only this factory session's reminders can wake this turn's
-    // supervisor. A stale reminder left by an earlier session hid the warning.
-    let this_session = |pending: Vec<cas_store::Reminder>| {
-        pending
-            .iter()
-            .any(|reminder| reminder.session_id.as_deref() == Some(session.as_str()))
-    };
-    let has_wake_source = [id.as_str(), name.as_str()]
-        .into_iter()
-        .filter(|key| !key.is_empty())
-        .any(|key| {
-            reminders.list_pending(key).is_ok_and(this_session)
-                || reminders.list_pending_for_target(key).is_ok_and(this_session)
-        });
-    (!has_wake_source).then(|| {
-        "No wake source: this supervisor turn ended with no pending reminder, so only a relay Cassy delivers can start your next turn. If work is open (idle workers, parked deliveries, a running CI or merge queue), set one now with coordination action=remind (an event such as ci_completed or task_completed, or a time watchdog with cross_session=true)."
-            .to_string()
-    })
-}
-
-/// cas-d9db: the wake-source warning matters only when work is open. A greeting
-/// turn in a factory with no tasks and no workers has nothing to wake for.
-/// Open work is a parked delivery (any `awaiting_merge` task; tasks carry no
-/// factory session) or a live worker registered to this factory session, which
-/// also covers every open or in-progress task assigned to one. A store that
-/// cannot be read counts as open work, so the warning errs towards firing.
-fn factory_session_has_open_work(cas_root: &Path, session: &str) -> bool {
-    let parked = crate::store::open_task_store(cas_root)
-        .ok()
-        .and_then(|tasks| tasks.list(Some(TaskStatus::AwaitingMerge)).ok())
-        .is_none_or(|parked| !parked.is_empty());
-    parked
-        || open_agent_store(cas_root)
-            .ok()
-            .and_then(|agents| agents.list(None).ok())
-            .is_none_or(|agents| {
-                agents.iter().any(|agent| {
-                    agent.role == AgentRole::Worker
-                        && agent.factory_session.as_deref() == Some(session)
-                        && agent.is_alive()
-                })
-            })
 }
 
 /// cas-2961: a supervisor messaged a mid-task worker this turn and stopped

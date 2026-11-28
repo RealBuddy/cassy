@@ -155,7 +155,7 @@ pub(crate) fn record_harness_window(root: &Path, harness_session: &str, window: 
     }
 }
 
-fn harness_window(root: &Path, harness_session: &str) -> Option<u64> {
+pub(crate) fn harness_window(root: &Path, harness_session: &str) -> Option<u64> {
     std::fs::read_to_string(window_path(root, harness_session)).ok()?.trim().parse().ok()
 }
 

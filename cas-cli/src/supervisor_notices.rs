@@ -336,6 +336,17 @@ pub(crate) fn release_action(
     occurrence: &str,
     detail: &str,
 ) -> Result<(), crate::error::CasError> {
+    release_action_with_context(root, train, phase, occurrence, detail, None)
+}
+
+pub(crate) fn release_action_with_context(
+    root: &Path,
+    train: &cas_types::Task,
+    phase: ReleaseNoticePhase,
+    occurrence: &str,
+    detail: &str,
+    context: Option<serde_json::Value>,
+) -> Result<(), crate::error::CasError> {
     let agents = open_agent_store(root)?.list(None)?;
     let owner = train.epic_verification_owner.as_deref();
     if matches!(phase, ReleaseNoticePhase::CutReady | ReleaseNoticePhase::RustRed)
@@ -346,7 +357,7 @@ pub(crate) fn release_action(
         return Ok(());
     }
     let recipient = resolve(&agents, owner, None);
-    enqueue(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id))
+    enqueue_with_context(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id), context)
 }
 
 /// Only CAS-authored rows use this envelope; the daemon checks origin too.

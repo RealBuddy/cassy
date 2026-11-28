@@ -84,6 +84,7 @@ pub(crate) mod train_ci;
 pub(crate) mod train_main_sync;
 pub(crate) mod gh_budget;
 pub(crate) mod supervisor_message_wakes;
+pub(crate) mod state_snapshot;
 pub(crate) mod factory_scratch;
 pub mod factory_review_scratch;
 pub mod factory_target_cache;

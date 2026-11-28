@@ -10978,7 +10978,10 @@ impl SqlitePromptQueueStore {
                         format!(
                             "SELECT q.id, q.source, q.target, q.prompt, q.created_at,
                                 q.processed_at, q.summary, q.priority, q.acked_at,
-                                q.urgent, q.factory_session, q.origin_agent_id, q.origin_kind
+                                q.urgent, q.factory_session, q.origin_agent_id, q.origin_kind,
+                                q.operator_label, q.operator_device_id, q.operator_device_label,
+                                q.operator_scopes, q.operator_verified, q.recipient_device_id,
+                                q.kind, q.attachments
                          FROM prompt_queue q
                          LEFT JOIN prompt_queue_recipient_seen seen
                            ON seen.prompt_id = q.id AND seen.recipient = ?
@@ -11026,7 +11029,10 @@ impl SqlitePromptQueueStore {
                         format!(
                             "SELECT q.id, q.source, q.target, q.prompt, q.created_at,
                                 q.processed_at, q.summary, q.priority, q.acked_at,
-                                q.urgent, q.factory_session, q.origin_agent_id, q.origin_kind
+                                q.urgent, q.factory_session, q.origin_agent_id, q.origin_kind,
+                                q.operator_label, q.operator_device_id, q.operator_device_label,
+                                q.operator_scopes, q.operator_verified, q.recipient_device_id,
+                                q.kind, q.attachments
                          FROM prompt_queue q
                          LEFT JOIN prompt_queue_recipient_seen seen
                            ON seen.prompt_id = q.id AND seen.recipient = ?
