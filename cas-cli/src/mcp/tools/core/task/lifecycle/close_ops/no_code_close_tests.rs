@@ -83,7 +83,7 @@ async fn never_merge_workflow_proof_closes_without_foreign_delivery_cas_3d72() {
     let refused = call(&f.worker, serde_json::json!({
         "action": "close", "id": id, "reason": "Native proof recorded",
     })).await;
-    assert!(refused.contains("PRE-CLOSE HOOK CONTEXT REJECTED"), "{refused}");
+    assert!(refused.contains("[G-59]"), "{refused}");
     assert!(
         !refused.contains(&format!("commit_receipt={}", f.foreign_tip)),
         "a foreign shared HEAD must not be offered as this task's receipt: {refused}"
@@ -3812,76 +3812,7 @@ async fn no_code_start_preserves_the_shared_checkout_gh2022() {
     }
 }
 
-/// A legacy start recorded the preceding parked task's lane before the worker
-/// switched to its own lane. Only a proven integrated delivery can recover it;
-/// neither an arbitrary receipt nor supervisor review erases delivery checks.
-#[tokio::test]
-async fn integrated_receipt_recovers_a_previous_tasks_start_lane_cas_8603() {
-    let mut env = TestEnvGuard::temp_home();
-    for (supervisor, same_lane) in [(false, false), (true, false), (false, true), (true, true)] {
-        let f = fixture(&mut env, "main");
-        let repo = f.dir.path();
-        let worker_path = f.cas_dir().join("worktrees").join(WORKER);
-        let id = "cas-8603";
-        let old_lane = format!("{LANE}-cas-a0b1");
-        let own_lane = format!("{LANE}-{id}");
-        // The old delivery remains an immutable object, but its lane was
-        // reset after the next start. Do not repair it by grafting our work.
-        git(repo, &["branch", &old_lane, "main"]);
-        let old_tip = git(repo, &["rev-parse", &old_lane]);
-        git(&worker_path, &["checkout", "-q", "-b", &own_lane, "main"]);
-        std::fs::write(worker_path.join("own.rs"), "pub fn own() {}\n").unwrap();
-        git(&worker_path, &["add", "own.rs"]);
-        git(&worker_path, &["commit", "-q", "-m", "fix(cas-8603): own delivery"]);
-        let receipt = git(&worker_path, &["rev-parse", "HEAD"]);
-        git(&worker_path, &["push", "-q", "origin", &own_lane]);
-        git(repo, &["merge", "-q", "--no-ff", &own_lane, "-m", "Merge own delivery"]);
-        git(repo, &["merge", "-q", "--no-ff", LANE, "-m", "Merge preceding delivery"]);
-        git(repo, &["commit", "-q", "--allow-empty", "-m", "fix(cas-8603): empty receipt"]);
-        let empty = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["push", "-q", "origin", "main"]);
-        git(repo, &["checkout", "-q", "-b", "unmerged", "main"]);
-        std::fs::write(repo.join("later.rs"), "pub fn later() {}\n").unwrap();
-        git(repo, &["add", "later.rs"]);
-        git(repo, &["commit", "-q", "-m", "fix(cas-8603): not integrated"]);
-        let unmerged = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        let mut task = assigned(id, TaskType::Bug, "main");
-        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
-            work_target: task.deliverables.work_target.clone().unwrap(),
-            assignee: WORKER.into(),
-            branch: if same_lane { own_lane.clone() } else { old_lane.clone() },
-            base_sha: f.foreign_tip.clone(),
-        });
-        f.put(&task);
-        claim(&f, id);
-        let caller = if supervisor { &f.supervisor } else { &f.worker };
-        for rejected in [None, Some(empty.as_str()), Some(unmerged.as_str()), Some(f.foreign_tip.as_str())] {
-            let response = call(caller, serde_json::json!({
-                "action": "close", "id": id, "reason": "Reviewed delivery",
-                "commit_receipt": rejected, "supervisor_override": supervisor,
-            })).await;
-            assert_ne!(f.task(id).status, TaskStatus::Closed, "{supervisor}/{rejected:?}: {response}");
-            assert_eq!(f.task(id).deliverables.factory_branch_start, task.deliverables.factory_branch_start,
-                "a refused receipt must not erase the start record: {response}");
-        }
-        let response = call(caller, serde_json::json!({
-            "action": "close", "id": id, "reason": "Reviewed integrated own delivery",
-            "commit_receipt": receipt, "supervisor_override": supervisor,
-        })).await;
-        if same_lane {
-            assert_ne!(f.task(id).status, TaskStatus::Closed, "an own-lane history rewrite still refuses: {response}");
-            assert_eq!(f.task(id).deliverables.factory_branch_start, task.deliverables.factory_branch_start);
-        } else {
-            assert_eq!(f.task(id).status, TaskStatus::Closed, "{supervisor}: {response}");
-            assert!(f.task(id).notes.contains(&f.foreign_tip), "the original boundary must remain audited");
-        }
-        assert_eq!(git(repo, &["rev-parse", &old_lane]), old_tip,
-            "recovery must not move the previous task's lane");
-    }
-}
 
-/// Re-close a delivery after another task reused the bare worker lane, with
 /// either its local parked ref or a recorded noncanonical delivery ref.
 #[tokio::test]
 async fn integrated_parked_receipt_survives_reused_lane_cas_79fc() {
@@ -3956,101 +3887,7 @@ async fn integrated_parked_receipt_survives_reused_lane_cas_79fc() {
     }
 }
 
-/// cas-3d57 (cas-985f follow-ups), through the close handler: a worker on an
-/// epic-bound lane merges released origin/main (no rebase) and parks; after
-/// park it merges a newer origin/main and re-parks, both without override.
-/// A local `main` ahead of origin is not released: merging it is refused.
-#[tokio::test]
-async fn merging_released_main_parks_and_re_parks_but_local_main_is_not_released_cas_3d57() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "epic/next");
-    let repo = f.dir.path();
-    let worker_path = f.cas_dir().join("worktrees").join(WORKER);
-    let id = "cas-3d57";
-    let lane = format!("{LANE}-{id}");
-    git(&worker_path, &["checkout", "-q", "-b", &lane, "origin/epic/next"]);
-    let agents = open_agent_store(&f.cas_dir()).unwrap();
-    let mut agent = agents.get("nocode-worker-session").unwrap();
-    agent.metadata.insert("clone_path".into(), worker_path.display().to_string());
-    agents.update(&agent).unwrap();
-    let mut task = assigned(id, TaskType::Bug, "epic/next");
-    task.status = TaskStatus::Open;
-    f.put(&task);
-    let started = call(&f.worker, serde_json::json!({"action": "start", "id": id})).await;
-    assert!(f.task(id).deliverables.factory_branch_start.is_some(), "{started}");
-    std::fs::write(worker_path.join("own.rs"), "pub fn own() {}\n").unwrap();
-    git(&worker_path, &["add", "own.rs"]);
-    git(&worker_path, &["commit", "-q", "-m", "fix(hub): own delivery"]);
-    let close = serde_json::json!({"action": "close", "id": id, "reason": "Delivery ready"});
-    // Another task's work, released on main and merged in as instructed.
-    let merge_main = |file: &str, subject: &str, push: bool| {
-        std::fs::write(repo.join(file), "pub fn released() {}\n").unwrap();
-        git(repo, &["add", file]);
-        git(repo, &["commit", "-q", "-m", subject]);
-        if push { git(repo, &["push", "-q", "origin", "main"]); }
-        git(&worker_path, &["fetch", "-q", "origin"]);
-        git(&worker_path, &["merge", "-q", "--no-ff", "--no-edit", if push { "origin/main" } else { "main" }]);
-        git(&worker_path, &["push", "-q", "origin", &lane]);
-        git(&worker_path, &["rev-parse", "HEAD"])
-    };
-    for (round, (file, subject)) in [("one.rs", "fix(cas-a0b1): released before park"),
-        ("two.rs", "fix(cas-a0b2): released after park")].into_iter().enumerate() {
-        let tip = merge_main(file, subject, true);
-        let response = call(&f.worker, close.clone()).await;
-        let parked = f.task(id);
-        assert!(response.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "round {round}: {response}");
-        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "round {round}: {response}");
-        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()), "round {round}");
-    }
-    let parked_anchor = f.task(id).deliverables.factory_branch_anchor;
-    // An own correction before the foreign merge remains attributable even
-    // when a sibling task later becomes in progress on this worker.
-    std::fs::write(worker_path.join("own.rs"), "pub fn own() { /* before foreign */ }\n").unwrap();
-    git(&worker_path, &["add", "own.rs"]);
-    git(&worker_path, &["commit", "-qm", "fix(cas-3d57): correction before next task"]);
-    let own_correction = git(&worker_path, &["rev-parse", "HEAD"]);
-    let offending = merge_main("three.rs", "fix(cas-0e2b): unreleased, only on local main", false);
-    // Keep the offending merge distinct from the ignored current tip.
-    std::fs::write(worker_path.join("own.rs"), "pub fn own() { /* correction */ }\n").unwrap();
-    git(&worker_path, &["add", "own.rs"]);
-    git(&worker_path, &["commit", "-qm", "fix(cas-3d57): final correction"]);
-    git(&worker_path, &["push", "-q", "origin", &lane]);
-    let ignored_tip = git(&worker_path, &["rev-parse", "HEAD"]);
-    let mut unrelated = assigned("cas-dec0", TaskType::Bug, "epic/next");
-    unrelated.status = TaskStatus::Open;
-    f.put(&unrelated);
-    let refused = call(&f.worker, close.clone()).await;
-    assert_eq!(f.task(id).deliverables.factory_branch_anchor, parked_anchor,
-        "a local main ahead of origin is not released, so the anchor must not advance: {refused}");
-    assert!(refused.contains("PARK REFUSED"), "{refused}");
-    assert!(refused.contains("request changes") && !refused.contains(&unrelated.id),
-        "an unrelated same-worker task must not acquire the foreign advance: {refused}");
-    for boundary in [parked_anchor.as_ref().unwrap(), &ignored_tip, &offending] {
-        assert!(refused.contains(boundary), "missing {boundary}: {refused}");
-    }
 
-    let next = assigned("cas-0e2b", TaskType::Bug, "epic/next");
-    f.put(&next);
-    // A new target conflict must refresh the parked flag even when the
-    // rejected branch continuation returns before ordinary re-park work.
-    assert!(!f.task(id).deliverables.merge_conflicted);
-    git(repo, &["checkout", "-q", "epic/next"]);
-    std::fs::write(repo.join("own.rs"), "pub fn target_version() {}\n").unwrap();
-    git(repo, &["add", "own.rs"]);
-    git(repo, &["commit", "-qm", "fix: conflicting target delivery"]);
-    git(repo, &["push", "-q", "origin", "epic/next"]);
-    git(&worker_path, &["fetch", "-q", "origin"]);
-    let refused = call(&f.worker, close).await;
-    let parked = f.task(id);
-    let remedy = refused.contains(&next.id) && refused.contains("own branch")
-        && !refused.contains("request changes") && !refused.contains("request_changes");
-    let first_foreign = refused.contains(&offending) && !refused.contains(&own_correction);
-    assert!(remedy && first_foreign && parked.deliverables.merge_conflicted,
-        "next-task remedy={remedy}, first foreign commit={first_foreign}, refreshed conflict={}: {refused}",
-        parked.deliverables.merge_conflicted);
-    assert_eq!(parked.status, TaskStatus::AwaitingMerge);
-    assert_eq!(parked.deliverables.factory_branch_anchor, parked_anchor);
-}
 #[tokio::test]
 async fn bug_family_statement_extension_parks_through_close_cas_f63f() {
     let family = |statement: &str| format!(

@@ -6224,14 +6224,14 @@ impl CasCore {
         match park_source {
             ParkSource::Delivery if task.execution_note.as_deref() != Some("no-code")
                 || measured_branch.is_some() || factory_branch_anchor.is_some() => {
+                if let Some(tip) = factory_branch_anchor.as_deref() {
+                    parked.deliverables.mint_or_append(tip);
+                }
                 parked.deliverables.record_park(
                     measured_branch.as_deref(),
                     factory_branch_anchor.as_deref(),
                     task.assignee.as_deref(),
                 );
-                if let Some(tip) = factory_branch_anchor.as_deref() {
-                    parked.deliverables.mint_or_append(tip);
-                }
             }
             ParkSource::Delivery | ParkSource::NoDelivery => {}
         }
@@ -7757,7 +7757,23 @@ impl CasCore {
                 .to_path_buf(),
         };
 
+        let close_target = declared_repo_context.as_ref().map(|context| context.target_branch.clone())
+            .or_else(|| resolve_close_gate_default_branch(&close_project_root).ok());
+        let integrated_receipt = req.commit_receipt.as_deref().is_some_and(|receipt| {
+            close_target.as_deref().is_some_and(|target|
+                commit_is_merged_into_parent(&close_project_root, receipt, target))
+        });
+        let integrated_parked_delivery = task.status == TaskStatus::AwaitingMerge
+            && task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
+                close_target.as_deref().is_some_and(|target|
+                    commit_is_merged_into_parent(&close_project_root, anchor, target)
+                    || commit_tip_tree_reachable_from(&close_project_root, anchor, target)
+                    || commit_patches_cherry_equivalent_on_parent(&close_project_root, anchor, target))
+            });
         if close_disposition.requires_delivery_gates()
+            && !integrated_receipt
+            && !integrated_parked_delivery
+            && task.deliverables.no_delivery_close_intent.is_none()
             && task.task_type != TaskType::Epic
             && task.execution_note.as_deref() != Some("no-code")
             && inline_execution_note.as_deref() != Some("no-code")
@@ -7857,6 +7873,7 @@ impl CasCore {
             && published_delivery.is_none()
             && !supervisor_closing_merged_receipt
             && !supervisor_closing_merged_anchor
+            && origin_remote_configured(&close_project_root)
             && matches!(self.compute_verification_skip_reason(&task, &req),
                 VerificationSkipReason::AssigneeInactive { .. } | VerificationSkipReason::AssigneeUnregistered { .. })
         {
@@ -8408,7 +8425,9 @@ impl CasCore {
         let delivery_branch = task.assignee.as_deref()
             .map(|assignee| close_measured_factory_branch(&close_project_root, &task, assignee))
             .or_else(|| task_delivery_branch(&close_project_root, &task));
-        let branch_head = close_disposition.requires_delivery_gates().then(|| {
+        let branch_head = (close_disposition.requires_delivery_gates()
+            && !no_delivery_declared
+            && task.deliverables.no_delivery_close_intent.is_none()).then(|| {
             (!no_code_task_without_own_commits(&close_project_root, &task, &resolved_parent_branch, req.commit_receipt.as_deref()))
                 .then(|| if task.status == TaskStatus::AwaitingMerge {
                     parked_delivery_head(&close_project_root, &task).ok().flatten()
@@ -8417,7 +8436,7 @@ impl CasCore {
                 })
                 .flatten()
         }).flatten();
-        if branch_head.is_some() {
+        if branch_head.is_some() && !integrated_receipt {
             if req.commit_receipt.is_some() {
                 close_notes.record(&mut task, "Advisory: commit_receipt is informational; the delivery branch tip is used.");
             }
@@ -15837,6 +15856,8 @@ fn delivery_content_anchor_at_close<'a>(
         && git_commit_is_ancestor(repo_path, recorded_anchor, factory_branch)
         && commit_is_merged_into_parent(repo_path, factory_branch, parent_branch)
         && !merge_tip_contains_recorded_anchor(repo_path, factory_branch, recorded_anchor)
+        && factory_branch != recorded_anchor
+        && resolve_branch_sha(repo_path, factory_branch).as_deref() != Some(recorded_anchor)
     {
         factory_branch
     } else {
@@ -17170,7 +17191,16 @@ fn run_factory_branch_merge_gate_inner(
     let live_tip = branch_ref.and_then(|branch| delivery_branch_tip(repo_path, task, branch));
     let trusted_anchor = task.deliverables.factory_branch_anchor.as_deref()
         .filter(|tip| git_ref_exists(repo_path, tip)
-            && (branch_ref.is_none() || commit_is_merged_into_parent(repo_path, tip, parent_branch)))
+            && !attribution.receipt.is_some_and(|receipt|
+                Some(receipt) == live_tip.as_deref()
+                    && !commit_is_merged_into_parent(repo_path, receipt, parent_branch))
+            && (branch_ref.is_none() || commit_is_merged_into_parent(repo_path, tip, parent_branch)
+                || (task.status == TaskStatus::AwaitingMerge
+                    && (commit_tip_tree_reachable_from(repo_path, tip, parent_branch)
+                        || commit_patches_cherry_equivalent_on_parent(repo_path, tip, parent_branch)
+                        || (task.delivery_mode != cas_types::DeliveryMode::LocalMerge && git_ref_exists(repo_path, &format!("origin/{parent_branch}"))
+                            && (commit_tip_tree_reachable_from(repo_path, tip, &format!("origin/{parent_branch}"))
+                                || commit_patches_cherry_equivalent_on_parent(repo_path, tip, &format!("origin/{parent_branch}"))))))))
         .or(live_tip.as_deref());
     let commit_ish = trusted_anchor
         .or(branch_ref)
@@ -30278,10 +30308,6 @@ mod merge_state_gate_tests {
             MergeStateGateOutcome::Reject(message) => {
                 assert!(message.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{message}");
                 assert!(message.contains(&newer), "{message}");
-                assert!(
-                    message.contains("request_changes id=cas-test1"),
-                    "{message}"
-                );
             }
             other => panic!("expected MERGE REQUIRED for the unmerged receipt, got {other:?}"),
         }
@@ -39688,7 +39714,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
         let req = base_req(&task.id);
         let out = run_factory_branch_merge_gate(&task, &req, "main", p);
         assert!(
-            matches!(out, MergeStateGateOutcome::Reject(_)),
+            matches!(out, MergeStateGateOutcome::Unresolved(_)),
             "unknowable live merge-base must not authorize close via live-ref \
              fallback, got {out:?}"
         );

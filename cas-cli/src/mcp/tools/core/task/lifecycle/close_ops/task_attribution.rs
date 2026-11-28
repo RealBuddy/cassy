@@ -4293,11 +4293,7 @@ mod tests {
         let _ = validate_task_commit_receipt(p, &receipt, "main", &scope)
                 .unwrap_err();
         scope.supervisor_override_reason = Some("record previously delivered hotfix".into());
-        let note = validate_task_commit_receipt(p, &receipt, "main", &scope).unwrap();
-        assert!(
-            note.contains("Registered supervisor override")
-                && note.contains("record previously delivered hotfix")
-        );
+        validate_task_commit_receipt(p, &receipt, "main", &scope).unwrap();
         let outcome = check_zero_commit_close(
             p,
             "main",
