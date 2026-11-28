@@ -5117,7 +5117,8 @@ impl CasService {
         let (scoped_worker_count, outside_scope_worker_count) =
             worker_status_scope_counts(store.as_ref(), factory_session.as_deref())
                 .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
-        if req.summary.unwrap_or(false) {
+        let compact = req.full != Some(true) && req.detail != Some(true) && req.summary != Some(true);
+        if (compact || req.summary == Some(true)) && req.full != Some(true) {
             let mut summary = render_worker_liveness_summary_scoped(
                 &liveness_rows,
                 factory_session.as_deref(),
@@ -5167,11 +5168,14 @@ impl CasService {
             let shutdown = crate::cloud::shutdown::health(&self.inner.cas_root, chrono::Utc::now());
             let session_ends = crate::supervisor_continuity::status_section(&self.inner.cas_root);
             let mailbox_health = format!("{presence}{shutdown}{mailbox_health}{session_ends}");
-            return Ok(Self::success(if health.is_empty() {
+            let answer = if health.is_empty() {
                 format!("{summary}\n{}", mailbox_health.trim_end())
             } else {
                 format!("{}\n{summary}\n{}", health.trim_end(), mailbox_health.trim_end())
-            }));
+            };
+            return Ok(Self::success(if compact {
+                bounded_tool_summary(&answer, "factory action=worker_status full=true")
+            } else { answer }));
         }
 
         // cas-e477: supervisors of this repo on other machines or sessions,
@@ -8286,14 +8290,11 @@ impl CasService {
         report.push_str(&retained.render());
         // cas-9452: merged-to-epic is not shipped. Same determination epic
         // close refuses on, printed as one token.
-        report.push_str(&format!(
-            "\n{}\n",
-            crate::mcp::tools::core::task::lifecycle::close_ops::epic_shipping(
-                &close_project_root,
-                epic.branch.as_deref(),
-                declared_repo_context.as_ref().map(|context| context.target_branch.as_str()),
-            ).status_token()
-        ));
+        let shipping = crate::mcp::tools::core::task::lifecycle::close_ops::epic_shipping(
+            &close_project_root, epic.branch.as_deref(),
+            declared_repo_context.as_ref().map(|context| context.target_branch.as_str()),
+        ).status_token();
+        report.push_str(&format!("\n{shipping}\n"));
         if let Some(gain) = crate::mcp::tools::core::task::lifecycle::review_loop::epic_loop_gain(&self.inner.cas_root, epic_id) {
             report.push_str(&gain.status_line());
         }
@@ -8341,6 +8342,22 @@ impl CasService {
         })?;
         report.push_str(&crate::mcp::tools::core::rules::render_pending_encode_chores(&project_tasks));
 
+        if req.full != Some(true) && req.limit.is_none() && req.offset.is_none() && req.summary.is_none() {
+            let count = |state| subtasks.iter().filter(|task| task.status == state).count();
+            let unknown = collection.statuses.iter().filter(|row| row.refs_unresolved).count();
+            let unmerged = collection.statuses.iter().filter(|row| row.unmerged_count > 0).count();
+            let content_issues = collection.statuses.iter().filter(|row| !row.dropped_paths.is_empty() || row.content_check_error.is_some()).count();
+            let summary = format!(
+                "Epic {epic_id}: {} children; {} open, {} in progress, {} blocked, {} awaiting merge, {} terminal\nBranch: {parent_branch}\nChecked: {}/{}; partial={}\nUnmerged: {unmerged}; unreadable refs: {unknown}; content issues: {content_issues}\nRetained local work: {}; inventory partial={}\n{}\nNext: inspect full detail before merging or closing.\n",
+                subtasks.len(), count(cas_types::TaskStatus::Open), count(cas_types::TaskStatus::InProgress),
+                count(cas_types::TaskStatus::Blocked), count(cas_types::TaskStatus::AwaitingMerge),
+                subtasks.iter().filter(|task| task.is_terminal()).count(),
+                collection.statuses.len(), collection.total_children, collection.budget_exhausted,
+                retained_tasks.len(), retained.is_partial(),
+                shipping,
+            );
+            return Ok(Self::success(bounded_tool_summary(&summary, &format!("factory action=epic_status id={epic_id} full=true"))));
+        }
         Ok(Self::success(report))
     }
 
@@ -8888,6 +8905,19 @@ fn serve_memory_report(agents: &[cas_types::Agent]) -> String {
     )
 }
 
+pub(super) fn bounded_tool_summary(summary: &str, detail: &str) -> String {
+    let footer = format!("\nFull: {detail}");
+    let budget = 1499usize.saturating_sub(footer.len());
+    let mut end = summary.len().min(budget);
+    if end < summary.len() {
+        end = end.saturating_sub(3);
+        while !summary.is_char_boundary(end) { end -= 1; }
+        format!("{}...{footer}", summary[..end].trim_end())
+    } else {
+        format!("{}{footer}", summary.trim_end())
+    }
+}
+
 const GC_REPORT_PAGE_SIZE: usize = 100;
 const GC_REPORT_PAGE_MAX: usize = 100;
 const GC_REPORT_PAGE_MAX_BYTES: usize = 32 * 1024;
@@ -8970,12 +9000,16 @@ fn render_gc_report_response(full_report: &str, view: GcReportView) -> String {
                 "{}\n",
                 serde_json::json!({
                     "schema_version": 1,
-                    "report_text": summarize_gc_report(full_report, detail, cleanup),
+                    "report_text": render_gc_report_response(full_report, GcReportView::Summary),
                     "full_report": full_report,
                     "machine_status": machine_status,
                 })
             )
         }
+        _ if !cleanup => bounded_tool_summary(
+            &summarize_gc_report(full_report, detail, cleanup),
+            "factory action=gc_report full=true",
+        ),
         _ => summarize_gc_report(full_report, detail, cleanup),
     }
 }
@@ -9380,6 +9414,10 @@ mod gc_report_render_tests {
         assert!(summary.contains("Cargo target cache pressure"));
         assert!(summary.contains("Note: these are not auto-deleted."));
 
+        assert!(summary.len() < 1_500);
+        let many = format!("{report}{}", "\n\nExtra inventory:\n  - /tmp/α🧪\n".repeat(200));
+        assert!(render_gc_report_response(&many, GcReportView::Summary).len() < 1_500);
+        assert_eq!(render_gc_report_response(&many, GcReportView::Full), many);
         assert_eq!(
             render_gc_report_response(&report, GcReportView::Full),
             report

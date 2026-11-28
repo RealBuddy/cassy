@@ -659,7 +659,7 @@ impl CasService {
     /// Shows reminders the agent owns AND reminders targeting this agent.
     pub(super) async fn factory_remind_list(
         &self,
-        _req: FactoryRequest,
+        req: FactoryRequest,
     ) -> Result<CallToolResult, McpError> {
         use crate::store::{open_agent_store, open_reminder_store};
         use cas_store::ReminderTriggerType;
@@ -723,7 +723,11 @@ impl CasService {
             })?;
 
         if reminders.is_empty() && ended.is_empty() {
-            return Ok(Self::success("No pending reminders.".to_string()));
+            return Ok(Self::success(if req.full == Some(true) {
+                "No pending reminders.".to_string()
+            } else {
+                super::factory_ops::bounded_tool_summary("No pending reminders.", "coordination action=remind_list full=true")
+            }));
         }
 
         // Build agent ID → name map plus a session-liveness set. A reminder's
@@ -856,7 +860,15 @@ impl CasService {
             }
         }
 
-        Ok(Self::success(lines.join("\n")))
+        let report = lines.join("\n");
+        Ok(Self::success(if req.full == Some(true) { report } else {
+            let held = reminders.iter().filter(|r| r.status == cas_store::ReminderStatus::Suspended).count();
+            let orphaned = reminders.iter().filter(|r| !r.origin_session_id.as_ref().is_some_and(|session| live_sessions.contains(session))).count();
+            let overdue = reminders.iter().filter(|r| r.status == cas_store::ReminderStatus::Pending && r.trigger_at.is_some_and(|at| at <= chrono::Utc::now())).count();
+            let summary = format!("Reminders: {} pending, {held} held; {overdue} overdue; {orphaned} orphaned; {} expired/cancelled in 24h\n{}",
+                reminders.len() - held, ended.len(), report);
+            super::factory_ops::bounded_tool_summary(&summary, "coordination action=remind_list full=true")
+        }))
     }
 
     /// Cancel a pending reminder

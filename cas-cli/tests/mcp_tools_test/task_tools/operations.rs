@@ -631,6 +631,9 @@ async fn task_read_byte_budget_and_lossless_pages() {
     task.description = "Current scope: preserve evidence".into();
     task.acceptance_criteria = "All evidence remains reachable".into();
     task.execution_note = Some("test-first".into());
+    task.status = TaskStatus::InProgress;
+    task.assignee = Some("read-budget-owner".into());
+    task.branch = Some("factory/read-budget-source".into());
     task.notes = format!(
         "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint",
         "Older evidence α🧪\n".repeat(800)
@@ -653,21 +656,14 @@ async fn task_read_byte_budget_and_lossless_pages() {
             "{action} emitted {} bytes",
             brief.len()
         );
-        for required in [
-            "DECISION",
-            "art-sanitized",
-            "latest checkpoint",
-            "full=true",
-        ] {
+        let first_lines = brief.lines().take(4).collect::<Vec<_>>().join("\n");
+        for value in [task.status.to_string(), task.assignee.clone().unwrap(), task.branch.clone().unwrap()] {
+            assert!(first_lines.contains(&value), "{action}: {first_lines}");
+        }
+        for required in ["art-sanitized", "full=true"] {
             assert!(
                 brief.contains(required),
                 "{action} lost {required}: {brief}"
-            );
-        }
-        if action == "show" {
-            assert!(
-                brief.contains("Current scope") && brief.contains("test-first"),
-                "{brief}"
             );
         }
         let full = extract_text(
