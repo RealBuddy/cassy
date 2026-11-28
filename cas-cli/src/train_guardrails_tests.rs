@@ -193,6 +193,64 @@ fn frozen_train_cut_notice_waits_for_green_at_its_tip_gh_1635() {
 }
 
 #[test]
+fn readiness_emitters_share_one_queue_wake_per_tip_and_child_state_cas_8a6c() {
+    let mut env = TestEnvGuard::temp_home();
+    env.set("CAS_FACTORY_SESSION", "factory-session");
+    let (dir, _origin) = repo_with_origin();
+    let repo = dir.path();
+    let cas_dir = train(repo, &[("cas-a", TaskStatus::Closed), ("cas-b", TaskStatus::Open)]);
+    std::fs::write(cas_dir.join("config.toml"), "[release]\nauto_cut_max_per_day=0\n").unwrap();
+    merge_child(repo, &cas_dir, "cas-a", &[]);
+    let tasks = open_task_store(&cas_dir).unwrap();
+    let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
+    let notices = open_supervisor_queue_store(&cas_dir).unwrap();
+    let now = Utc::now();
+    let poll = |minute| {
+        let epic = tasks.get(EPIC).unwrap();
+        let head = run(repo, &["rev-parse", TRAIN]);
+        let state = serde_json::json!({"outcome": "PASS", "head": head, "run_id": "8a6c"});
+        crate::train_ci::notify(&cas_dir, &epic, None, &state).unwrap();
+        notify_train_cuts(&cas_dir, &BTreeSet::new(), now + chrono::Duration::minutes(minute)).unwrap();
+        crate::ui::factory::daemon::runtime::progress_watchdog::sweep(
+            &cas_dir, "factory-session", now + chrono::Duration::minutes(minute));
+    };
+    for minute in 0..12 {
+        tasks.append_note(EPIC, &format!("poll {minute}")).unwrap();
+        tasks.append_note("cas-a", &format!("poll {minute}")).unwrap();
+        poll(minute);
+        let rows = queue.peek_all(50).unwrap();
+        assert_eq!(rows.len(), 1, "minute {minute}: {rows:?}");
+        assert_eq!(rows[0].target, "supervisor");
+        assert_eq!(rows[0].factory_session.as_deref(), Some("factory-session"));
+        let pending = notices.peek("sup-id", 50).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&pending[0].payload).unwrap()["kind"], "release_cut_ready");
+    }
+
+    run(repo, &["commit", "-qm", "new train tip", "--allow-empty"]);
+    notify_train_cuts(&cas_dir, &BTreeSet::new(), now + chrono::Duration::minutes(12)).unwrap();
+    assert_eq!(queue.peek_all(50).unwrap().len(), 2);
+    poll(12);
+    poll(13);
+    assert_eq!(queue.peek_all(50).unwrap().len(), 2);
+    let mut child = tasks.get("cas-b").unwrap();
+    child.status = TaskStatus::Cancelled;
+    tasks.update(&child).unwrap();
+    crate::ui::factory::daemon::runtime::progress_watchdog::sweep(
+        &cas_dir, "factory-session", now + chrono::Duration::minutes(14));
+    assert_eq!(queue.peek_all(50).unwrap().len(), 3);
+    poll(14);
+    poll(15);
+    assert_eq!(queue.peek_all(50).unwrap().len(), 3);
+
+    for minute in [59, 60, 104, 105] { poll(minute); }
+    let rows = queue.peek_all(50).unwrap();
+    assert_eq!(notices.peek("sup-id", 50).unwrap().len(), 3);
+    assert_eq!(rows.iter().filter(|row| row.target == "supervisor").count(), 5, "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row.target == "operator").count(), 1, "{rows:?}");
+}
+
+#[test]
 fn cut_notice_is_sent_once_per_state_and_names_the_project_release_command_cas_d9d3c() {
     let _env = TestEnvGuard::temp_home();
     let (dir, _origin) = repo_with_origin();
