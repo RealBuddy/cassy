@@ -520,6 +520,10 @@ fn test_coordination_maps_target_cache_dry_run_to_factory_request() {
     let factory = req.to_factory_request();
     assert_eq!(factory.json, Some(true));
     assert_eq!(factory.full, Some(true));
+    for action in ["worker_status", "epic_status", "remind_list"] {
+        let req: CoordinationRequest = serde_json::from_value(serde_json::json!({"action": action, "full": true})).unwrap();
+        assert_eq!(req.to_factory_request().full, Some(true));
+    }
     let req: CoordinationRequest = serde_json::from_str(
         r#"{"action":"worker_status","detail":"true"}"#,
     ).unwrap();

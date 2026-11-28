@@ -50,6 +50,7 @@
         "attachment",
         "blocker",
         "cross_session",
+        "full",
         "id",
         "in_reply_to",
         "kind",
