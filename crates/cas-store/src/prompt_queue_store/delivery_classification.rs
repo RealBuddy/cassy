@@ -10,14 +10,14 @@ pub enum DeliveryClass {
 pub fn delivery_class(kind: &str) -> DeliveryClass {
     use DeliveryClass::*;
     match kind {
-        "wake" | "ask" | "answer" | "blocker" | "operator_commander_msg" | "notice:blocker" | "worker_status:blocked"
+        "wake" | "ask" | "answer" | "blocker" | "secret" | "operator_commander_msg" | "notice:blocker" | "worker_status:blocked"
         | "lifecycle_relay:task_blocked" | "worker_attention:progress_stalled"
         | "supervisor_unread" | "director_ci_failed" | "notice:train_ci_red"
         | "notice:premerge_verification:rejected" | "notice:premerge_verification:supervisor_call"
         | "notice:premerge_verification:decision" | "notice:premerge_candidate_failed"
         | "premerge_candidate_ready" | "director_ready_to_merge" | "task_awaiting_merge"
         | "release_cut_ready" | "train_ready" | "capacity_wait:decision"
-        | "reminder_fired:time" | "peer_message:ask" | "peer_message:answer"
+        | "reminder_fired:time" | "peer_message:ask" | "peer_message:answer" | "peer_message:blocker" | "peer_message:secret"
         | "agent_msg:ask" | "agent_msg:answer" | "notice:factory_binary_skew"
         | "task_assignment" | "lifecycle:reopened" | "worker_stall_nudge"
         | "supervisor_mail" | "train_main_sync:rebase" => Wake,
@@ -167,7 +167,8 @@ mod tests {
         let event = reminders.create("supervisor", Some("supervisor"), "completion", crate::ReminderTriggerType::Event,
             None, Some("task_completed"), None, 3600, None).unwrap();
         let at = Utc::now().to_rfc3339();
-        let cases = vec![
+        let mut cases = vec![
+            ("worker", "a question without a kind".into(), None, DeliveryClass::Wake),
             ("worker", "question <cas-message-kind kind=\"ask\"/>".into(), None, DeliveryClass::Wake),
             ("worker", "answer <cas-message-kind kind=\"answer\"/>".into(), None, DeliveryClass::Wake),
             ("director", "<cas-blocker worker=\"w\">blocked</cas-blocker>".into(), None, DeliveryClass::Wake),
@@ -184,6 +185,19 @@ mod tests {
             ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({}))), DeliveryClass::State),
             ("director", "sync".into(), Some(("train_main_sync", serde_json::json!({"rebase_required":true}))), DeliveryClass::Wake),
         ];
+        for (kind, class) in [
+            ("ask", DeliveryClass::Wake),
+            ("answer", DeliveryClass::Wake),
+            ("blocker", DeliveryClass::Wake),
+            ("secret", DeliveryClass::Wake),
+            ("status", DeliveryClass::State),
+            ("receipt", DeliveryClass::State),
+            ("quiet", DeliveryClass::State),
+        ] {
+            cases.push(("peer:remote@box", format!(
+                "<cas-peer-message v=\"1\" id=\"pm-{kind}\" from=\"remote\" from_agent=\"remote-sup\" machine=\"box\" session=\"remote-session\" repo=\"github.com/acme/widgets\" kind=\"{kind}\"/>\nPlease coordinate."
+            ), None, class));
+        }
         let mut wakes = Vec::new();
         let mut state = Vec::new();
         for (index, (source, mut body, notice, class)) in cases.into_iter().enumerate() {
@@ -207,9 +221,22 @@ mod tests {
             };
             if *status == "approved" { state.push(id); } else { wakes.push(id); }
         }
-        let operator = queue.enqueue_urgent_with_outcome("commander", "supervisor", "operator instruction", Some("session"), None, None, false,
-            Some(&QueueOrigin::PairedDevice { device_id:"paired".into() })).unwrap().id();
+        let operator = queue.enqueue_operator_message("commander", "supervisor", "operator instruction", Some("session"), None, None, false,
+            None, &OperatorStamp { operator:"Operator".into(), device_id:"paired".into(), device_label:"phone".into(),
+                scopes:vec!["message:send".into()], verified:true }).unwrap().id();
         wakes.push(operator);
+        let mut operator_actions = Vec::new();
+        for kind in ["ask", "blocker", "secret"] {
+            let body = serde_json::json!({"schema_version":2,"reply_to":null,"message":"Please respond", "summary":"DEPLOY_KEY",
+                "device_id":"*","kind":kind,"attachments":[]}).to_string();
+            let id = queue.enqueue_urgent_with_outcome("supervisor", "operator", &body, Some("session"), None, None, false,
+                Some(&QueueOrigin::RegisteredAgent { agent_id:"supervisor".into() })).unwrap().id();
+            queue.stamp_operator_reply(id, kind, &[]).unwrap();
+            operator_actions.push(id);
+        }
+        let replies = queue.peek_operator_replies("session", 100).unwrap();
+        assert_eq!(replies.iter().map(|row| row.id).collect::<Vec<_>>(), operator_actions);
+        assert!(replies.iter().all(|row| delivery_class(row.kind.as_deref().unwrap()) == DeliveryClass::Wake));
         assert_eq!(queue.peek_for_targets(&["supervisor"], Some("session"), 100).unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), wakes);
         assert_eq!(queue.count_unseen_for_recipient("supervisor", Some("session")).unwrap(), wakes.len());
         let rows = queue.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::Unseen, 100, 100_000).unwrap().rows;

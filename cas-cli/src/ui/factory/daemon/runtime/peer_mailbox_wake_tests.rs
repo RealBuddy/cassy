@@ -357,7 +357,9 @@ async fn peer_ask_real_queue_wakes_cas_1f25() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn peer_blocker_real_queue_wakes_cas_1f25() {
-    action_wakes("blocker").await;
+    for kind in ["blocker", "secret"] {
+        action_wakes(kind).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
