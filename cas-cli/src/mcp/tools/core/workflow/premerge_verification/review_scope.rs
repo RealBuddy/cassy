@@ -11,7 +11,7 @@ struct Scope {
 }
 
 fn path(root: &Path, dispatch: &str) -> PathBuf {
-    root.join("verification-runs").join(dispatch).join("scope.json")
+    root.join("verification-scopes").join(format!("{dispatch}.json"))
 }
 
 fn capture(core: &CasCore, task: &Task, parent: Option<&Task>, dispatch: &VerificationDispatch) -> Result<Option<Scope>, String> {

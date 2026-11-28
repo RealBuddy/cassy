@@ -1001,12 +1001,15 @@ mod tests {
             let mut rejected = Verification::new("ver-8e19".into(), task.id.clone());
             rejected.status = VerificationStatus::Rejected;
             rejected.dispatch_id = Some(dispatch.id.clone());
+            rejected.provenance = VerificationProvenance::SupervisorDirect;
+            rejected.agent_id = Some(owner.id.clone());
+            rejected.issuer_agent_id = Some(owner.id.clone());
             rejected.issues.push(cas_types::VerificationIssue::new("src/review/policy.rs".into(), "correctness".into(), "Wrong result".into()));
             core.open_verification_store().unwrap().add(&rejected).unwrap();
             cas_store::request_changes_for_parked_delivery(&core.cas_root, &task.id, &owner.id, "Repair result").unwrap();
             task = tasks.get(&task.id).unwrap();
             if change == "merged_repair" { task.deliverables.factory_branch_start.as_mut().unwrap().base_sha = head.clone(); }
-            if change == "legacy" { std::fs::remove_file(core.cas_root.join("verification-runs").join(&dispatch.id).join("scope.json")).unwrap(); }
+            if change == "legacy" { std::fs::remove_file(core.cas_root.join("verification-scopes").join(format!("{}.json", dispatch.id))).unwrap(); }
             let next = match change {
                 "new_module" => commit("src/consumer.rs", "fn caller() { crate::review::apply(); }\nfn unrelated() {}\n"),
                 "same_module" => commit("src/review/extra.rs", "pub fn extra() {}\n"),
