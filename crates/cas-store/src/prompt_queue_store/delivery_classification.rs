@@ -281,15 +281,22 @@ mod tests {
         defaults.push(("lifecycle-wake:worker-attention:2", "<worker-attention kind=\"worker_stalled\" worker=\"w\" task_id=\"cas-x\" notification_id=\"2\">Escalated stall.</worker-attention>".into(), "worker_stalled:decision"));
         defaults.push(("lifecycle-wake:worker-attention:3", "<worker-attention kind=\"worker_delivery_stalled\" worker=\"w\" task_id=\"cas-x\" notification_id=\"3\">Reconcile the merged PR approval.</worker-attention>".into(), "worker_delivery_stalled"));
         defaults.push(("merge-queue-ejection", "Start the returned task now.".into(), "merge-queue-ejection"));
-        for kind in ["verification_close_recovery", "post_merge_close_recovery", "release_post_publish", "release_post_publish_failed", "train_drop", "epic_orphaned", "integration_conflict", "epic_ready", "reminder_expiring"] {
+        for (kind, expected) in [
+            ("verification_close_recovery", "notice:verification_close_recovery"),
+            ("post_merge_close_recovery", "notice:post_merge_close_recovery"),
+            ("release_post_publish", "notice:release_post_publish"),
+            ("release_post_publish_failed", "notice:release_post_publish_failed"),
+            ("train_drop", "notice:train_drop"), ("epic_orphaned", "notice:epic_orphaned"),
+            ("integration_conflict", "notice:integration_conflict"), ("epic_ready", "notice:epic_ready"),
+            ("reminder_expiring", "notice:reminder_expiring"),
+        ] {
             defaults.push(("supervisor-notice:1", format!(
                 "<cas-supervisor-notice kind=\"{kind}\" notification_id=\"999999\">\nRecovery is required.\n</cas-supervisor-notice>"
-            ), kind));
+            ), expected));
         }
         let mut default_facts = std::collections::HashMap::new();
         for (source, body, kind) in defaults {
-            let kind = if source == "supervisor-notice:1" { format!("notice:{kind}") } else { kind.to_string() };
-            default_facts.insert((source, body.clone()), kind);
+            default_facts.insert((source, body.clone()), kind.to_string());
             cases.push((source, body, None, DeliveryClass::Wake));
         }
         for event_kind in ["task_blocked", "ci_red"] {
