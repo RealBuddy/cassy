@@ -1017,8 +1017,16 @@ mod tests {
             };
             if change == "criteria" { task.acceptance_criteria.push_str(" and changed behavior"); }
             if change == "parent_criteria" { parent.acceptance_criteria.push_str(" and new obligation"); tasks.update(&parent).unwrap(); }
-            dispatch.id = "vd-8e19-next".into();
-            dispatch.repository.as_mut().unwrap().head_commit = next.clone();
+            task.deliverables.factory_branch_anchor = Some(next.clone());
+            tasks.update(&task).unwrap();
+            let mut proof = dispatch.repository.clone().unwrap();
+            proof.head_commit = next.clone();
+            proof.anchor_commits = vec![next.clone()];
+            dispatch = cas_store::create_verification_dispatch_bound(
+                &core.cas_root, &task.id, &owner.id, &owner.id,
+                &cas_types::VerificationProofBoundary::task_at(proof),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false,
+            ).unwrap();
             let input = context(&task, &dispatch);
             if matches!(change, "repair" | "merged_repair" | "same_module") {
                 assert_eq!(input["review"]["mode"], "delta", "{change}");
