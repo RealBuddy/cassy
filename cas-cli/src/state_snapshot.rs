@@ -462,7 +462,27 @@ mod tests {
             .unwrap();
         let red = queue.enqueue_with_session("lifecycle-wake:ci-red-run:factory/snapshot:head", "supervisor",
             "<ci-red-run branch=\"factory/snapshot\" head_sha=\"abc\" run_id=\"42\">fixture</ci-red-run>", "snapshot-factory").unwrap();
-        let prompt = input("UserPromptSubmit");
+        let reminder = crate::store::open_reminder_store(&root)
+            .unwrap()
+            .create_with_scope(
+                "snapshot-supervisor",
+                None,
+                "watch merge",
+                cas_store::ReminderTriggerType::Event,
+                None,
+                Some("task_completed"),
+                Some(&serde_json::json!({"task_id":held.id})),
+                0,
+                Some("snapshot-factory"),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        let transcript = temp.path().join("snapshot.jsonl");
+        fs::write(&transcript, "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":100000,\"cache_read_input_tokens\":125000}}}\n").unwrap();
+        let mut prompt = input("UserPromptSubmit");
+        prompt.transcript_path = Some(transcript.display().to_string());
         let first = surface_factory_inbox(Some(&root), &prompt).unwrap();
         let snapshot = snapshot_part(&first);
         assert!(snapshot.chars().count() <= 1000);
@@ -491,7 +511,25 @@ mod tests {
         );
         let again = surface_factory_inbox(Some(&root), &prompt);
         assert!(!again.as_deref().unwrap_or("").contains("<cas-state>"));
-        let tool = input("PostToolUse");
+        assert!(
+            snapshot
+                .lines()
+                .find(|line| line.starts_with("next:"))
+                .unwrap()
+                .contains(&format!("reminder {}", reminder.id))
+        );
+        assert_eq!(
+            snapshot
+                .lines()
+                .find(|line| line.starts_with("context:"))
+                .unwrap()
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>(),
+            ["225", "300"]
+        );
+        let mut tool = input("PostToolUse");
+        tool.transcript_path = Some(transcript.display().to_string());
         assert!(
             !crate::hooks::turn_context::fallback_context(&root, &tool)
                 .as_deref()
@@ -622,6 +660,12 @@ mod tests {
                     .unwrap()
                     .contains(&payload)
             );
+            let reply = queue
+                .enqueue_with_session("supervisor", "worker", "resolved", "snapshot-factory")
+                .unwrap();
+            queue
+                .acknowledge_for_recipients(id, &["supervisor".into()], Some(reply))
+                .unwrap();
         }
         let peer = crate::cloud::peer_mailbox::PeerEnvelope {
             id: "cloud-ask-snapshot".into(),
@@ -649,15 +693,12 @@ mod tests {
                 .text
                 .contains(&format!("msg {id},"))
         );
-        db.execute_batch(
-            "CREATE TABLE peer_message_outbox(sender_name TEXT,state TEXT,payload TEXT)",
-        )
-        .unwrap();
         let payload =
             serde_json::json!({"in_reply_to":peer.id, "recipient_agent_id":peer.sender_agent_id})
                 .to_string();
         db.execute(
-            "INSERT INTO peer_message_outbox VALUES('snapshot-supervisor','pending',?1)",
+            "INSERT INTO peer_message_outbox(sender_agent_id,sender_name,recipient,payload,created_at,next_attempt_at)
+             VALUES('snapshot-supervisor-id','snapshot-supervisor','remote-peer',?1,0,0)",
             [&payload],
         )
         .unwrap();
