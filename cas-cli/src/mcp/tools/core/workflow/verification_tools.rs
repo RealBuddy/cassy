@@ -307,18 +307,9 @@ impl CasCore {
             });
         }
 
-        let mut delegated_answer = false;
         if caller.role == cas_types::AgentRole::Supervisor {
-            if let Err(error) = crate::cloud::peer_mailbox::train_parks::authorize(&self.cas_root,&task,&caller) {
-                let delegated = crate::cloud::peer_mailbox::verification_answers::authorized(
-                    &self.cas_root, &task, &caller, &req, &authored_content.summary,
-                ).map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error))?;
-                if !delegated {
-                    return Err(Self::error(ErrorCode::INVALID_REQUEST,
-                        crate::gates::tag("G-113", error.trim_end_matches("\n\n[G-113]"))));
-                }
-                delegated_answer = true;
-            }
+            crate::cloud::peer_mailbox::train_parks::authorize(&self.cas_root, &task, &caller)
+                .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
         }
         let uses_verifier_capability = req.verifier_capability.is_some();
         let supervisor_direct = caller.role == cas_types::AgentRole::Supervisor
@@ -925,15 +916,6 @@ impl CasCore {
                     message: Cow::from(format!("Failed to begin transaction: {e}")),
                     data: None,
                 })?;
-            if delegated_answer {
-                if !crate::cloud::peer_mailbox::verification_answers::recheck(
-                    &self.cas_root, &tx, &task, &caller, &req, &submitted_summary,
-                ).map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error))? {
-                    return Err(Self::error(ErrorCode::INVALID_PARAMS,
-                        crate::gates::tag("G-154", "Peer answer authorization changed before recording; inspect the current owner and question.")));
-                }
-            }
-
             // Historical exact-dispatch verdicts remain recordable (including
             // epic timeout recovery). Only the current cycle owns task flags
             // and close continuation; measure that under this write transaction.
@@ -1814,8 +1796,6 @@ mod lifecycle_friction_tests {
             "task_id":task.id, "dispatch_id":dispatch.id, "status":"supervisor_call",
             "summary":"Release batch QA owns the installed journey; continue the independent review.",
         });
-        let local_refusal = builder.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap_err();
-        assert!(local_refusal.message.contains("[G-113]"));
 
         // Real Cloud task reconciliation between separate stores. Dispatch and
         // child bearer authority stay on the builder; no row is hand-copied.
@@ -1916,12 +1896,6 @@ mod lifecycle_friction_tests {
             &builder_root, "builder-session").unwrap().tick_blocking()).await.unwrap();
         assert!(report.errors.is_empty(), "{report:?}");
         assert_eq!(report.delivered, 1);
-        let mut altered_request = request.clone();
-        altered_request["summary"] = "Not the owner's authorized answer".into();
-        assert!(builder.cas_verification_add(Parameters(serde_json::from_value(altered_request).unwrap())).await.is_err());
-        let mut terminal_request = request.clone();
-        terminal_request["status"] = "approved".into();
-        assert!(builder.cas_verification_add(Parameters(serde_json::from_value(terminal_request).unwrap())).await.is_err());
         builder.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap();
         builder.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap();
         let answer = cas_store::get_verification_for_dispatch(&builder.cas_root, &dispatch.id).unwrap().unwrap();
@@ -1932,7 +1906,7 @@ mod lifecycle_friction_tests {
         assert!(continued.verifier_agent_id.is_none());
         assert!(continued.capability_id.is_none());
         assert!(verifier.cas_verification_add(Parameters(serde_json::from_value(request).unwrap())).await.is_err());
-        assert!(crate::cloud::peer_mailbox::train_parks::authorize(&builder.cas_root, &tasks.get(&task.id).unwrap(), &delegate).is_err());
+        assert!(crate::cloud::peer_mailbox::train_parks::authorize(&builder.cas_root, &tasks.get(&task.id).unwrap(), &delegate).is_ok());
         let history = builder.open_verification_store().unwrap().get_for_task(&task.id).unwrap();
         assert_eq!(history.iter().filter(|v| v.status == VerificationStatus::SupervisorCall).count(), 2);
         assert_eq!(owner_tasks.get(&train.id).unwrap().epic_verification_owner, Some(owner_agent.id));

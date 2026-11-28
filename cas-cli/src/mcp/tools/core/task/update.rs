@@ -2422,32 +2422,25 @@ impl CasCore {
                     )),
                     data: None,
                 })?;
-                let target = match find_agent_for_epic_owner(&agents, &new_owner) {
-                    Some(a) => a,
-                    None => {
-                        return Err(McpError {
-                            code: ErrorCode::INVALID_PARAMS,
-                            message: Cow::from(format!(
-                                "epic_verification_owner transfer refused: target \
-                                 '{new_owner}' is not a registered agent identity \
-                                 (fail closed, cas-cc74)."
-                            )),
-                            data: None,
-                        });
-                    }
-                };
-                if let Err(msg) =
+                let canonical_owner = if let Some(target) = find_agent_for_epic_owner(&agents, &new_owner) {
                     validate_epic_owner_target_agent(target, EPIC_OWNER_TARGET_STALE_SECS)
-                {
-                    return Err(McpError {
-                        code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(msg),
-                        data: None,
-                    });
-                }
-
-                // Prefer agent id (stable) — matches factory create preference.
-                let canonical_owner = target.id.clone();
+                        .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+                    target.id.clone()
+                } else {
+                    use crate::cloud::peers::{PeerDiscovery, discover_peers};
+                    let discovery = discover_peers(&self.cas_root, caller_id.as_deref())
+                        .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
+                    let peer = match &discovery {
+                        PeerDiscovery::Found { peers, .. } =>
+                            crate::cloud::peer_mailbox::resolve_peer_target(peers, &new_owner)
+                                .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?,
+                        _ => None,
+                    }.filter(|peer| peer.live && peer.own == Some(true))
+                        .ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, format!(
+                            "epic_verification_owner transfer refused: target '{new_owner}' is not a live registered local supervisor or authenticated same-account supervisor of this project."
+                        )))?;
+                    peer.agent_id.clone()
+                };
                 let by_caller = caller_id
                     .as_deref()
                     .or(caller_name.as_deref())
