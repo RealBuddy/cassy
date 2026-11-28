@@ -319,6 +319,9 @@ fn receipt_path(root: &Path, session: &str, recipient: &str) -> PathBuf {
 }
 
 pub(crate) fn reset(root: &Path, input: &HookInput) {
+    if !enabled(input) {
+        return;
+    }
     let recipient = std::env::var("CAS_AGENT_NAME").unwrap_or_default();
     let path = receipt_path(root, &input.session_id, &recipient);
     let _ = fs::remove_file(path);
@@ -658,11 +661,8 @@ mod tests {
                 params![kind, id],
             )
             .unwrap();
-            assert!(
-                surface_factory_inbox(Some(&root), &prompt)
-                    .unwrap()
-                    .contains(&payload)
-            );
+            let shown = surface_factory_inbox(Some(&root), &prompt).unwrap();
+            assert!(shown.contains(&payload), "{kind}: {shown}");
             let reply = queue
                 .enqueue_with_session("supervisor", "worker", "resolved", "snapshot-factory")
                 .unwrap();

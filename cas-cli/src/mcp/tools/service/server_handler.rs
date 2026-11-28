@@ -3098,7 +3098,7 @@ mod tests {
         assert_eq!(output.content.len(), 2);
         assert!(result_text(&output).contains(&format!("(msg {second})")));
         assert!(!result_text(&output).contains(&second_body));
-        assert!(result_text(&output).contains(&snapshot));
+        assert!(output.content.iter().filter_map(|block| block.as_text()).any(|text| text.text.contains(&snapshot)));
         assert_eq!(
             queue
                 .recipient_receipt(second, "parent-supervisor")
