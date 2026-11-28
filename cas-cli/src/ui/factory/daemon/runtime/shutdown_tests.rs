@@ -688,6 +688,9 @@ async fn retirement_waits_for_close_outcome_and_attempts_shutdown_once_cas_bb34(
         let agents = open_agent_store(&root).unwrap();
         let mut worker = agents.get(&format!("agent-{name}")).unwrap();
         worker.factory_session = Some(SESSION.into());
+        if fail {
+            worker.metadata.insert("worker_retired_task".into(), "cas-retiring".into());
+        }
         agents.update(&worker).unwrap();
         let pane = idle_worker_pane(name, cas_mux::SupervisorCli::Codex);
         let pid = pane.process_group_id().unwrap();
@@ -722,7 +725,12 @@ async fn retirement_waits_for_close_outcome_and_attempts_shutdown_once_cas_bb34(
         assert_eq!(requests[0].action, cas_store::SpawnAction::Shutdown);
         assert_eq!(requests[0].worker_names, vec![name.to_string()]);
         let request_id = requests[0].id;
-        daemon.enqueue_spawn_requests().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while daemon.pending_spawns.is_empty() {
+            daemon.enqueue_spawn_requests().unwrap();
+            assert!(Instant::now() < deadline, "retirement request was not dequeued");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         crate::worker_lifecycle::reconcile(&root, SESSION).unwrap();
         assert!(queue.peek(10).unwrap().is_empty());
 
