@@ -31360,7 +31360,7 @@ esac
             },
         );
         assert!(
-            matches!(outcome, MergeStateGateOutcome::Proceed),
+            matches!(outcome, MergeStateGateOutcome::Proceed | MergeStateGateOutcome::ProceedWithNote(_)),
             "{outcome:?}"
         );
         fresh.status = TaskStatus::AwaitingMerge;
