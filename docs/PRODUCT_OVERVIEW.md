@@ -1064,6 +1064,62 @@ Task close shares one delivery-proof budget across merge-state and content check
 
 **Honest runner verdicts.** `worker-check` admits a run only when both the process and its report pass. A nonzero exit beside a passing report is refused with the exit status, not as an assertion failure. A selected test that the run reports skipped is refused as not run. An `it.each` table written with `as const` or `satisfies` names its rows. A table whose rows cannot be named runs its whole spec five times with no name filter, and every iteration must report the same rows. A Playwright setup project that a related run depends on passes without counting toward the proof.
 
+Park records missing local proof and delivery upkeep as warnings. Green lane CI on the delivered tip and named passing tests provide test proof; tests run once without red-first receipts. Risk notes are optional. Repeated verifier rejections advise an independent flow review without blocking repairs on a published table; request_changes accepts missing class selectors. Delivery close does not wait for a batch QA receipt. Fixture and integration receipts suffice for review; unrun rows need no supervisor decision. Independent review owns screenshots, and lane CI runs selected journeys. Release budget misses remain measurements rather than automatically filed tasks.
+
+Cassy no longer creates memory entries from Stop-buffer summaries or copies of incoming prompts. Prompt attribution and tool tracing retain their own history. Upgrade migration m303 removes legacy entries tagged `synthesized` or `user-prompt` and their queued sync copies.
+
+- **Nothing owns main** - an open, cut or frozen release train no longer refuses `worktree_merge` into main or any other branch; only a merge into a cut or frozen train's own lane is refused, and a `release-repair` task still merges while the train is red. A freeze is read only by that merge gate: worker spawns, task starts, CI retries and the supervisor's automatic context clear ignore it. The freeze label still syncs with the train's task row, so a peer machine refuses merges into that lane and nothing else. This replaces the earlier statements that an open train refuses direct main/trunk targets and that a freeze refuses staffing and CI retries.
+
+### Recorded factory windows
+
+`cas scorecard --since <RFC3339> --until <RFC3339>` (also `cas ledger report`)
+reads recorded local facts for `[since, until)`. Both bounds are required and
+cannot be combined with `--release`. Explicit windows make no Cloud or GitHub
+requests, including when `--offline` is omitted. Use `--json` for automation.
+
+The factory section reports distinct recorded refusal calls per observed merge,
+distinct calls by recorded actor (including `unknown`), counts by code,
+supervisor wake injection/start median and nearest-rank p90 per
+harness, proven agent filings, unattributed filings and unique closed issues in
+reconcile receipts updated during the window. Historical refusal facts without
+a call id count individually and are identified. Missing actor, harness and wake
+start evidence stays visible. Receipt update time is an observation, so the true
+issue-close-time count remains unknown. Empty and missing sources are distinct;
+zero merges leaves the refusal ratio unknown. These are retained local records,
+not an assertion of complete fleet coverage.
+
+Native turn identity survives re-registration. The native scanner persists wake
+starts as soon as it sees the authenticated input; it no longer depends on a
+diagnostic report to supply that timestamp. New MCP refusal facts include the
+authenticated caller, role, harness, tool and action, including uncoded errors.
+New issue filings through Cassy retain the caller; historical backfills remain
+unattributed.
+
+Factory workers own one task. Parking, closing or cancelling that task retires the session; supervisors spawn a fresh worker for further work. Existing task queue replacement requests refuse reuse. Claude and Codex workers reaching 200,000 latest-call input tokens checkpoint to their task's artifact directory and restart through the existing recycle lifecycle, preserving the worktree and task binding. Recycling waits for a saved handoff and clean checkout; native token accounting includes cached input and does not use lifetime totals or guessed model windows.
+
+### Codex supervisor delivery and continuity
+
+Codex supervisors receive queued messages at turn start within the existing
+10-row / 5,000-character budget. Overflow remains pending for the next turn;
+new messages also arrive after Cassy MCP calls. Idle wake decisions read the
+supervisor's own account and rollout, including recipient ownership for an
+unbound native session, and preserve the in-flight tool veto.
+
+At an idle boundary, context pressure saves lane facts and gives the supervisor
+one turn to add judgement before restarting its pane. Workers and the factory
+continue running; the replacement receives the saved handoff. The threshold is
+the lower of 80% of the reported window and the configured input cap, which
+defaults to 300,000 tokens; zero disables this automatic reset.
+
+Factory worker and automatic verifier launches omit optional context they do not
+need for their assignment. Codex disables plugin, app and native memory context;
+automatic Codex verifiers also omit the native skill catalog. Claude skips its
+local auto-memory index and imported Exa skill documents. Existing worker skill
+selection and Cassy's on-demand skill tools remain available. The settings apply
+to launches only, preserving shared account files and supervisor configuration.
+
+`system action=report_cas_bug` records every report in the local `bug-reports.jsonl` ledger beside the Cassy store (dedup key, gate codes, actor, task, time). The operator's report files on GitHub at once; an agent's report files, or adds evidence and a +1 to the matching open issue, only once the same refusal key has five ledger rows inside seven days.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.

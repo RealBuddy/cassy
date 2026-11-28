@@ -1921,22 +1921,8 @@ impl CasCore {
             .unwrap_or_default();
 
         let mut task_notes = req.notes.unwrap_or_default();
-        if supervisor_override
-            && req
-                .risk
-                .as_deref()
-                .is_none_or(|risk| risk.trim().is_empty())
-        {
-            let reason = req.reason.as_deref().unwrap_or_default().trim();
-            let audit = format!(
-                "[{}] DECISION: supervisor_override=true accepted missing task risk declaration. Reason: {}",
-                chrono::Utc::now().to_rfc3339(),
-                reason
-            );
-            if !task_notes.is_empty() {
-                task_notes.push('\n');
-            }
-            task_notes.push_str(&audit);
+        if risk.is_empty() || (risk.contains(&cas_types::TaskRisk::BlastRadius) && proof_targets.is_empty()) {
+            task_notes.push_str(&crate::gates::tag("G-129", "Risk note is optional and advisory; add risks or proof targets when useful."));
         }
         if let Some(note) = inherited_default_note {
             if !task_notes.is_empty() {
@@ -2781,6 +2767,10 @@ impl CasCore {
         } else {
             None
         };
+        if let Some(worker) = worker.as_ref() {
+            crate::worker_lifecycle::ensure_assignment(task_store.as_ref(), worker, &req.id)
+                .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+        }
         let _queue_lock = if queued_start {
             let worker = worker.as_ref().ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS,
                 crate::gates::tag("G-09", "Queued start requires its registered worker")))?;
@@ -3682,8 +3672,6 @@ impl CasCore {
             }
         }
 
-        #[cfg(test)]
-        close_ops::lifecycle_race_hook::fire_before_start_lease(&req.id);
         let local_claim =
             agent_store.try_claim(&req.id, &agent_id, lease_duration, Some("Task started"));
         let won = match &local_claim {
@@ -4013,6 +4001,8 @@ impl CasCore {
             }
         };
         if is_worker {
+            crate::worker_lifecycle::bind_task(&self.cas_root, &agent_id, &req.id)
+                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
             blocker_warning.push_str(&epic_lane::assignment_branch_note(&self.cas_root, task_store.as_ref(), &task));
         }
         // cas-2e1b: lane CI binds its impact selection to this newly recorded
@@ -5015,25 +5005,21 @@ mod related_recall_response_tests {
     }
 
     #[tokio::test]
-    async fn create_path_rejects_missing_risk_for_code_tasks_before_persisting() {
+    async fn create_path_defaults_missing_risk_and_blast_radius_targets() {
+        let _env = TestEnvGuard::temp_home();
         let temp = TempDir::new().expect("temporary project");
         let core = CasCore::with_daemon(temp.path().to_path_buf(), None, None);
-        let mut request = plain_task_request("Risk is required");
-        request.risk = None;
-
-        let error = core
-            .cas_task_create(Parameters(request))
-            .await
-            .expect_err("code-task create without risk must be refused");
-
-        assert!(
-            core.open_task_store()
-                .expect("task store")
-                .list(None)
-                .expect("list tasks")
-                .is_empty(),
-            "rejected create must not persist a task row"
-        );
+        for risk in [None, Some("blast-radius")] {
+            let mut request = plain_task_request(if risk.is_none() { "Repair gear rotation" } else { "Index document storage" });
+            request.risk = risk.map(str::to_owned);
+            core.cas_task_create(Parameters(request)).await.unwrap();
+        }
+        let tasks = core.open_task_store().unwrap().list(None).unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks.iter().all(|task| task.proof_targets.is_empty()));
+        assert!(tasks.iter().any(|task| task.risk.is_empty()));
+        assert!(tasks.iter().any(|task| task.risk == [cas_types::TaskRisk::BlastRadius]));
+        assert!(tasks.iter().all(|task| crate::gates::codes_in(&task.notes).contains(&"G-129")));
     }
 
     /// cas-1896: one integration per release. A standalone task joins the
@@ -5349,18 +5335,22 @@ mod related_recall_response_tests {
         let mut dependent = plain_task_request("Dependent dashboard calibration");
         dependent.assignee = Some(worker.name.clone());
         dependent.blocked_by = Some(task.id.clone());
-        // Ordinary blocks permit parallel preparation in the current ready policy.
-        core.cas_task_create(Parameters(dependent)).await.unwrap();
-        assert_eq!(queue.peek_for_targets(&[&worker.name], Some("assignment-session"), 10).unwrap().len(), 2);
+        let count = core.open_task_store().unwrap().list(None).unwrap().len();
+        core.cas_task_create(Parameters(dependent)).await.unwrap_err();
+        assert_eq!(core.open_task_store().unwrap().list(None).unwrap().len(), count);
+        assert_eq!(queue.peek_for_targets(&[&worker.name], Some("assignment-session"), 10).unwrap().len(), 1);
         let mut config = crate::config::Config::load(&core.cas_root).unwrap();
         let mut orchestration = config.orchestration();
         orchestration.auto_prompt.on_task_assigned = false;
         config.orchestration = Some(orchestration.clone());
         config.save(&core.cas_root).unwrap();
+        let mut disabled_worker = cas_types::Agent::new_with_role("disabled-worker-id".into(), "disabled-worker".into(), cas_types::AgentRole::Worker);
+        disabled_worker.factory_session = worker.factory_session.clone();
+        core.open_agent_store().unwrap().register(&disabled_worker).unwrap();
         let mut disabled = plain_task_request("Disabled dispatch nutrition study");
-        disabled.assignee = Some(worker.id.clone());
+        disabled.assignee = Some(disabled_worker.id.clone());
         core.cas_task_create(Parameters(disabled)).await.unwrap();
-        assert_eq!(queue.peek_for_targets(&[&worker.name], Some("assignment-session"), 10).unwrap().len(), 2);
+        assert!(queue.peek_for_targets(&[&disabled_worker.name], Some("assignment-session"), 10).unwrap().is_empty());
         orchestration.auto_prompt.on_task_assigned = true;
         config.orchestration = Some(orchestration);
         config.save(&core.cas_root).unwrap();
@@ -5377,7 +5367,7 @@ mod related_recall_response_tests {
         retired.assignee = Some(worker.id.clone());
         core.cas_task_create(Parameters(retired)).await.unwrap();
         core.cas_task_create(Parameters(plain_task_request("Unassigned storage cleanup"))).await.unwrap();
-        assert_eq!(queue.peek_for_targets(&[&worker.name], Some("assignment-session"), 10).unwrap().len(), 2);
+        assert_eq!(queue.peek_for_targets(&[&worker.name], Some("assignment-session"), 10).unwrap().len(), 1);
 
     }
 
