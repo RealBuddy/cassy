@@ -177,12 +177,13 @@ fn file_sync_task(
     tasks.add_dependency(&Dependency::new(id.clone(), train.id.clone(), DependencyType::ParentChild))?;
     let agents = crate::store::open_agent_store(cas_dir)?.list(None)?;
     let recipient = supervisor_notices::resolve(&agents, train.epic_verification_owner.as_deref(), None);
-    supervisor_notices::enqueue(
+    supervisor_notices::enqueue_with_context(
         cas_dir,
         &recipient,
         NOTICE,
         &format!("{lane} cannot take {integration} ({main_sha}): conflicts in {}. Sync task {id} is filed under {}; staff it before the next cut.", files.join(", "), train.id),
         &format!("{}:{main_sha}", train.id),
+        Some(serde_json::json!({"rebase_required":true})),
     )?;
     Ok(())
 }

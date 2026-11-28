@@ -5563,6 +5563,7 @@ impl SqlitePromptQueueStore {
                {UNCLAIMED_RECIPIENT_RECEIPT_SQL}
                {UNSURFACED_UNLESS_EXPLICIT_ACK_SQL}
                {NOT_RECOVERY_REFERENCE_Q_SQL}
+               AND COALESCE(q.kind, '') NOT IN ('state', 'delete')
                {deliverable_sql}
                AND (q.target = ? OR q.target = 'all_workers')
                {audience_sql}
@@ -22612,7 +22613,7 @@ mod cas_bf890_notice_digest_tests {
 
     #[test]
     fn supervisor_noise_merge_episode_has_one_wake() {
-        use crate::{SqliteTaskStore, TaskStore};
+        use crate::{SqliteTaskStore, TaskStore, SqliteVerificationStore, VerificationStore, SqliteSupervisorQueueStore, SupervisorQueueStore};
         let (temp, store) = store();
         register(&store, "lead-sup", "supervisor", "active", SESSION);
         register(&store, "w", "worker", "active", SESSION);
@@ -22632,6 +22633,24 @@ mod cas_bf890_notice_digest_tests {
             task.id,
             "a".repeat(40)
         );
+        let verifications = SqliteVerificationStore::open(temp.path()).unwrap();
+        verifications.init().unwrap();
+        register(&store, "verifier", "sub_agent", "active", SESSION);
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute("UPDATE agents SET metadata=?1 WHERE name='verifier'",
+                [serde_json::json!({"automatic_premerge_dispatch":"auto-review"}).to_string()]).unwrap();
+            conn.execute("INSERT INTO verification_dispatches (id,task_id,requester_agent_id,owner_agent_id,verifier_agent_id,state,requested_at,deadline_at,repository_proof)
+                VALUES ('auto-review',?1,'w','lead-sup',?2,'claimed',?3,?4,?5)",
+                params![task.id, format!("id-verifier-{SESSION}"), at,
+                    (Utc::now()+chrono::Duration::minutes(10)).to_rfc3339(),
+                    serde_json::json!({"anchor_commits":["a".repeat(40)]}).to_string()]).unwrap();
+        }
+        let automatic = store.enqueue_urgent_with_outcome("lifecycle-wake:auto", "supervisor", &lifecycle,
+            Some(SESSION), None, None, false, Some(&QueueOrigin::Daemon)).unwrap().id();
+        assert_eq!(kind_of(&store, automatic).as_deref(), Some("state"));
+        assert!(selected(&store).is_empty());
+        store.conn.lock().unwrap().execute("UPDATE verification_dispatches SET state='resolved' WHERE id='auto-review'", []).unwrap();
         let first = store
             .enqueue_idempotent(
                 "lifecycle-wake:1",
@@ -22653,6 +22672,14 @@ mod cas_bf890_notice_digest_tests {
             task.id, "a".repeat(40),
         );
         let director_id = store.enqueue_urgent_with_outcome("director", "lead-sup", &director_body,
+            Some(SESSION), None, None, false, Some(&QueueOrigin::Daemon)).unwrap().id();
+        let notices = SqliteSupervisorQueueStore::open(temp.path()).unwrap();
+        notices.init().unwrap();
+        let notice = notices.notify("lead-sup", "supervisor_notice",
+            &serde_json::json!({"kind":"premerge_candidate_ready","context":{"task_id":task.id,"branch_tip":"a".repeat(40)}}).to_string(),
+            NotificationPriority::Normal).unwrap();
+        let candidate = store.enqueue_urgent_with_outcome("director", "supervisor",
+            &format!("<cas-supervisor-notice kind=\"premerge_candidate_ready\" notification_id=\"{notice}\">\ncandidate\n</cas-supervisor-notice>"),
             Some(SESSION), None, None, false, Some(&QueueOrigin::Daemon)).unwrap().id();
         let ready = format!(
             "READY TO MERGE\ntip: {}\n\n<cas-worker-action kind=\"ready\" worker=\"w\" task_id=\"{}\"></cas-worker-action>",
@@ -22749,7 +22776,7 @@ mod cas_bf890_notice_digest_tests {
         assert_eq!(selected_ids, vec![first, garbage, fresh, blocker, verdict]);
         let digested = store.surface_for_recipient_within_budget("lead-sup", Some(SESSION), HookDrain::NoticeDigest, 50, 0).unwrap().rows;
         assert!(digested.is_empty());
-        for id in [director_id, ready_id, duplicate] {
+        for id in [director_id, candidate, ready_id, duplicate] {
             assert_eq!(kind_of(&store, id).as_deref(), Some("state"));
         }
         let evidence = store

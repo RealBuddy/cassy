@@ -1218,7 +1218,7 @@ impl CasCore {
             Some(serde_json::json!({
                 "task_id": dispatch.task_id, "dispatch_id": dispatch.id,
                 "branch_tip": task.deliverables.factory_branch_anchor,
-                "delivery_status": status.to_string(), "rejection_action": rejection,
+                "delivery_status": if status == VerificationStatus::Approved { "decision".into() } else { status.to_string() }, "rejection_action": rejection,
             })),
         )
         .map_err(fail)?;

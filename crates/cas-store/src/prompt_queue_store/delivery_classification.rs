@@ -176,6 +176,10 @@ mod tests {
             ("worker", "status: in_progress\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::State),
             ("worker", "status: blocked\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::Wake),
             ("context_reset_notice", "reset".into(), None, DeliveryClass::Delete),
+            ("director", "restart".into(), Some(("factory_binary_skew", serde_json::json!({}))), DeliveryClass::Wake),
+            ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({"decision_required":true}))), DeliveryClass::Wake),
+            ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({}))), DeliveryClass::State),
+            ("director", "sync".into(), Some(("train_main_sync", serde_json::json!({"rebase_required":true}))), DeliveryClass::Wake),
         ];
         let mut wakes = Vec::new();
         let mut state = Vec::new();
@@ -204,6 +208,7 @@ mod tests {
             Some(&QueueOrigin::PairedDevice { device_id:"paired".into() })).unwrap().id();
         wakes.push(operator);
         assert_eq!(queue.peek_for_targets(&["supervisor"], Some("session"), 100).unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), wakes);
+        assert_eq!(queue.count_unseen_for_recipient("supervisor", Some("session")).unwrap(), wakes.len());
         let rows = queue.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::Unseen, 100, 100_000).unwrap().rows;
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), wakes);
         assert!(queue.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::NoticeDigest, 100, 100_000).unwrap().rows.is_empty());
