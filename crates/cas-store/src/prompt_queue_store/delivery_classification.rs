@@ -24,7 +24,7 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "reminder_fired:time" | "peer_message:ask" | "peer_message:answer" | "peer_message:blocker" | "peer_message:secret"
         | "agent_msg:ask" | "agent_msg:answer" | "notice:factory_binary_skew"
         | "task_assignment" | "lifecycle:reopened" | "worker_stall_nudge"
-        | "supervisor_mail" | "train_main_sync:rebase" => Wake,
+        | "supervisor_mail" | "train_main_sync:rebase" | "delivery_stalled_operator" => Wake,
         "auto_clear_skipped_digest" | "lifecycle:closed" | "context_reset_notice" | "delete" => Delete,
         "merge_outcome" | "task_started" | "task_ready" | "task_closed" | "train_merge"
         | "director_liveness" | "worker_status:in_progress" | "worker_status:partial"
@@ -379,7 +379,7 @@ mod tests {
             let folded = queue.enqueue_worker_action_with_outcome("worker", "supervisor", &format!("{body}\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>"),
                 "w", "session", None, None, false, &origin).unwrap().id();
             let rows = queue.peek_for_targets(&["supervisor"], Some("session"), 100).unwrap();
-            assert!(rows.iter().any(|row| row.id == folded));
+            assert!(rows.iter().any(|row| row.id == folded), "folded={folded}, stored={:?}, pending={rows:?}", queue.queued_prompt(folded).unwrap());
             assert!(!rows.iter().any(|row| row.id == ready));
         }
     }

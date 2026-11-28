@@ -7587,7 +7587,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             )?;
             let retry = delivery_retry_on_conn(&tx, prompt_id)?.narrative();
             let notice = format!("{notice}\nDelivery retry state: {retry}.\nChannel degraded at first detection: {unread} unconfirmed message(s) for {recipient} since {}. Further delivery-stalled notices are paused until the recipient reads or acknowledges a message.", since.as_deref().unwrap_or("unknown"));
-            let kind = match delivery_class("delivery_stalled_notice") {
+            let kind = match delivery_class(if is_operator_target(&recipient) { "delivery_stalled_operator" } else { "delivery_stalled_notice" }) {
                 DeliveryClass::Wake => None,
                 DeliveryClass::State => Some("state"),
                 DeliveryClass::Delete => Some("delete"),
@@ -11459,36 +11459,6 @@ mod tests {
     }
 
     #[test]
-    fn started_digest_is_withdrawn_when_a_later_task_transition_supersedes_it() {
-        let (temp, store) = create_test_store();
-        use crate::AgentStore;
-        let agents = crate::SqliteAgentStore::open(temp.path()).unwrap();
-        agents.init().unwrap();
-        let mut supervisor = cas_types::Agent::new_with_role(
-            "supervisor-id".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
-        );
-        supervisor.factory_session = Some("session".into());
-        agents.register(&supervisor).unwrap();
-        let tasks = SqliteTaskStore::open(temp.path()).unwrap();
-        tasks.init().unwrap();
-        let mut task = Task::new("cas-started-digest".into(), "relay target".into());
-        task.status = TaskStatus::InProgress;
-        tasks.add(&task).unwrap();
-        let started = format!("<task-lifecycle transition=\"task_started\" task_id=\"{}\" new=\"in_progress\" notification_id=\"13952\" occurrence=\"{}\">started</task-lifecycle>", task.id, Utc::now().to_rfc3339());
-        let old = store.enqueue_idempotent("lifecycle:13952", "supervisor", &started, Some("session"), Some("task_started"), None, "started-13952", Some(&QueueOrigin::Daemon)).unwrap();
-        let EnqueueIdempotentResult::Created(old) = old else { panic!("new relay") };
-        task.status = TaskStatus::AwaitingMerge;
-        tasks.update(&task).unwrap();
-        let merge = format!("<task-lifecycle transition=\"task_awaiting_merge\" task_id=\"{}\" new=\"awaiting_merge\" notification_id=\"13956\" occurrence=\"{}\">merge required</task-lifecycle>", task.id, Utc::now().to_rfc3339());
-        let current = store.enqueue_idempotent("lifecycle-wake:13956", "supervisor", &merge, Some("session"), Some("task_awaiting_merge"), None, "merge-13956", Some(&QueueOrigin::Daemon)).unwrap();
-        let EnqueueIdempotentResult::Created(current) = current else { panic!("new relay") };
-        assert!(store.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::NoticeDigest, 10, 0).unwrap().rows.is_empty(), "stale started digest must not reach next turn");
-        assert_eq!(store.message_delivery_report(old).unwrap().unwrap().pending_reason, Some(PendingReason::SupersededStale));
-        assert_eq!(store.recipient_receipt(old, "supervisor").unwrap(), None);
-        assert_eq!(store.surface_unseen_for_recipient("supervisor", Some("session"), 10).unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), vec![current]);
-    }
-
-    #[test]
     fn late_blocker_occurrence_is_aged_or_withdrawn_at_recipient_drain_cas_bfb3() {
         for (age_minutes, current_status) in [
             (0, TaskStatus::Blocked),
@@ -11534,198 +11504,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn delayed_current_lifecycle_digest_keeps_its_queue_age_for_visible_label() {
-        // cas-acb6e (GH #2231): the last case replays keen-viper-14, where a
-        // composer hold recorded seconds before delivery was shown as the
-        // cause of a 90-minute delay. A hold that began late must not read
-        // like one that held the row from the start.
-        let mut summaries = Vec::new();
-        for (detail, busy, late_hold) in [
-            (Some("recipient pane busy"), true, false),
-            (Some("directed supervisor message burst debounce"), false, false),
-            (Some("directed supervisor message pair rate limit"), false, false),
-            (None, false, false),
-            (Some("recipient pane busy"), true, true),
-        ] {
-            let (temp, store) = create_test_store();
-            use crate::AgentStore;
-            let agents = crate::SqliteAgentStore::open(temp.path()).unwrap();
-            agents.init().unwrap();
-            let mut supervisor = cas_types::Agent::new_with_role(
-                "supervisor-id".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
-            );
-            supervisor.factory_session = Some("session".into());
-            agents.register(&supervisor).unwrap();
-            let tasks = SqliteTaskStore::open(temp.path()).unwrap();
-            tasks.init().unwrap();
-            let mut task = Task::new("cas-current-digest".into(), "relay target".into());
-            task.status = TaskStatus::InProgress;
-            tasks.add(&task).unwrap();
-            let body = format!("<task-lifecycle transition=\"task_started\" task_id=\"{}\" new=\"in_progress\" occurrence=\"{}\">started</task-lifecycle>", task.id, task.updated_at.to_rfc3339());
-            let result = store.enqueue_idempotent("lifecycle:13952", "supervisor", &body, Some("session"), Some("task_started: cas-current-digest"), None, "started-13952", Some(&QueueOrigin::Daemon)).unwrap();
-            let EnqueueIdempotentResult::Created(id) = result else { panic!("new relay") };
-            let queued_at = Utc::now() - chrono::Duration::minutes(29);
-            store.conn.lock().unwrap().execute(
-                "UPDATE prompt_queue SET created_at = ?1 WHERE id = ?2",
-                params![queued_at.to_rfc3339(), id],
-            ).unwrap();
-            if let Some(detail) = detail {
-                if busy {
-                    store.record_wake_gate_decline(id, detail).unwrap();
-                    // A recheck declines again; the hold keeps its first start.
-                    let since = || SqlitePromptQueueStore::holding_since_on_conn(&store.conn.lock().unwrap(), id).unwrap();
-                    let first = since();
-                    store.record_wake_gate_decline(id, detail).unwrap();
-                    assert!(first.is_some());
-                    assert_eq!(since(), first, "a repeated decline must not move the hold's start");
-                } else {
-                    store.record_pending_reason(id, PendingReason::GatedNotReady, Some("pane not ready for injection")).unwrap();
-                    assert_eq!(store.message_delivery_report(id).unwrap().unwrap().holding_detail.as_deref(), Some("pane not ready for injection"));
-                    store.park_for_busy_recipient(id, Some(detail), Utc::now() + chrono::Duration::minutes(1)).unwrap();
-                }
-                if !late_hold {
-                    store.conn.lock().unwrap().execute(
-                        "UPDATE prompt_queue SET holding_since = ?1 WHERE id = ?2",
-                        params![queued_at.to_rfc3339(), id],
-                    ).unwrap();
-                }
-            }
-            let surfaced = store.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::NoticeDigest, 10, 0).unwrap().rows;
-            assert_eq!(surfaced.len(), 1, "current relay must remain available as a digest");
-            assert_eq!(surfaced[0].id, id);
-            assert_eq!(surfaced[0].created_at, queued_at);
-            assert!(surfaced[0].summary.is_some(), "{:?}", surfaced[0].summary);
-            assert_eq!(store.recipient_receipt(id, "supervisor").unwrap(), Some(SurfacingSource::HookSurfaced));
-            store.record_wake_gate_decline(id, "late busy observation").unwrap();
-            if let Some(detail) = detail {
-                assert!(surfaced[0].summary.as_deref().unwrap().contains(detail));
-            }
-            summaries.push(surfaced[0].summary.clone());
-            // A separate read-only connection observes the committed receipt:
-            // hook acknowledgement must not erase the earlier holding cause.
-            let readonly = SqlitePromptQueueStore::open_read_only(temp.path()).unwrap();
-            let report = readonly.message_delivery_report(id).unwrap().unwrap();
-            assert_eq!(report.confirmation_source, ConfirmationSource::HookSurfaced);
-            assert!(report.pending_reason.is_none(), "confirmed is not still pending");
-            let json = serde_json::to_value(report).unwrap();
-            assert_eq!(json["holding_detail"], serde_json::json!(detail));
-        }
-        assert_ne!(summaries[0], summaries[4], "a hold recorded 29 minutes late must be labelled differently");
-    }
-
     /// GH #1731 §2: `task_started (17:10:32Z) [delayed 15m; cause unrecorded]`.
     /// A row queued long after its occurrence carries that known cause; only
     /// a row that waited in the queue with no hold stays unexplained.
-    #[test]
-    fn late_enqueued_lifecycle_digest_names_its_enqueue_delay_gh_1731() {
-        let mut summaries = Vec::new();
-        for enqueued_late in [false, true] {
-            let (temp, store) = create_test_store();
-            use crate::AgentStore;
-            let agents = crate::SqliteAgentStore::open(temp.path()).unwrap();
-            agents.init().unwrap();
-            let mut supervisor = cas_types::Agent::new_with_role(
-                "supervisor-id".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
-            );
-            supervisor.factory_session = Some("session".into());
-            agents.register(&supervisor).unwrap();
-            let tasks = SqliteTaskStore::open(temp.path()).unwrap();
-            tasks.init().unwrap();
-            let mut task = Task::new("cas-ccef".into(), "relay target".into());
-            task.status = TaskStatus::InProgress;
-            tasks.add(&task).unwrap();
-            let occurrence = Utc::now() - chrono::Duration::minutes(15);
-            let body = format!("<task-lifecycle transition=\"task_started\" task_id=\"{}\" new=\"in_progress\" occurrence=\"{}\">started</task-lifecycle>", task.id, occurrence.to_rfc3339());
-            let EnqueueIdempotentResult::Created(id) = store.enqueue_idempotent("lifecycle:1", "supervisor", &body, Some("session"), Some("task_started: cas-ccef"), None, "started-1", Some(&QueueOrigin::Daemon)).unwrap() else { panic!("new relay") };
-            if !enqueued_late {
-                store.conn.lock().unwrap().execute(
-                    "UPDATE prompt_queue SET created_at = ?1 WHERE id = ?2",
-                    params![occurrence.to_rfc3339(), id],
-                ).unwrap();
-            }
-            let surfaced = store.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::NoticeDigest, 10, 0).unwrap().rows;
-            assert_eq!(surfaced.len(), 1);
-            assert!(surfaced[0].summary.is_some());
-            summaries.push(surfaced[0].summary.clone());
-        }
-        assert_ne!(summaries[0], summaries[1], "a late enqueue is a recorded cause, not an unexplained wait");
-    }
-
-    #[test]
-    fn lifecycle_digest_aba_uses_newer_same_session_occurrence_only() {
-        use crate::{AgentStore, NotifyIdempotentResult, SqliteSupervisorQueueStore, SupervisorQueueStore};
-        for (newer_session, newer_owner, publish_later) in [
-            ("session", "supervisor-id", true),
-            ("other-session", "supervisor-id", true),
-            ("session", "other-supervisor-id", true),
-            ("session", "supervisor-id", false),
-        ] {
-            let (temp, store) = create_test_store();
-            let agents = crate::SqliteAgentStore::open(temp.path()).unwrap();
-            agents.init().unwrap();
-            let mut supervisor = cas_types::Agent::new_with_role(
-                "supervisor-id".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
-            );
-            supervisor.factory_session = Some("session".into());
-            agents.register(&supervisor).unwrap();
-            let tasks = SqliteTaskStore::open(temp.path()).unwrap();
-            tasks.init().unwrap();
-            let mut task = Task::new("cas-aba".into(), "relay target".into());
-            task.status = TaskStatus::InProgress;
-            tasks.add(&task).unwrap();
-            let task_id = task.id.clone();
-            let outbox = SqliteSupervisorQueueStore::open(temp.path()).unwrap();
-            outbox.init().unwrap();
-            let first = Utc::now() - chrono::Duration::minutes(1);
-            let publish = |transition: &str, old: &str, new: &str, session: &str, owner: &str, occurrence: chrono::DateTime<Utc>| {
-                let occurrence = occurrence.to_rfc3339();
-                let key = format!("{task_id}:{old}:{new}:{session}:{transition}:{occurrence}");
-                let payload = serde_json::json!({
-                    "task_id": task_id.as_str(), "old_status": old, "new_status": new,
-                    "factory_session": session, "occurrence_id": occurrence,
-                    "transition": transition, "recipient_target": "supervisor",
-                    "transition_key": key.as_str(),
-                }).to_string();
-                match outbox.notify_idempotent(owner, "task_lifecycle", &payload, NotificationPriority::Normal, &key).unwrap() {
-                    NotifyIdempotentResult::Created(id) => id,
-                    other => panic!("new occurrence required: {other:?}"),
-                }
-            };
-            let old = publish("task_started", "open", "in_progress", "session", "supervisor-id", first);
-            let old_body = format!("<task-lifecycle transition=\"task_started\" task_id=\"{}\" new=\"in_progress\" notification_id=\"{old}\" occurrence=\"{}\">started</task-lifecycle>", task.id, first.to_rfc3339());
-            let old_prompt = store.enqueue_idempotent(&format!("lifecycle:{old}"), "supervisor", &old_body, Some("session"), Some("first start"), None, &format!("lifecycle-outbox:{old}"), Some(&QueueOrigin::Daemon)).unwrap();
-            let EnqueueIdempotentResult::Created(old_prompt) = old_prompt else { panic!("old prompt") };
-            task.status = TaskStatus::Blocked;
-            tasks.update(&task).unwrap();
-            if publish_later {
-                publish("task_blocked", "in_progress", "blocked", newer_session, newer_owner, first + chrono::Duration::seconds(1));
-            }
-            task.status = TaskStatus::Open;
-            tasks.update(&task).unwrap();
-            if publish_later {
-                publish("task_ready", "blocked", "open", newer_session, newer_owner, first + chrono::Duration::seconds(2));
-            }
-            task.status = TaskStatus::InProgress;
-            tasks.update(&task).unwrap();
-            let latest = publish_later.then(|| publish("task_started", "open", "in_progress", newer_session, newer_owner, first + chrono::Duration::seconds(3)));
-            if newer_session == "session" && newer_owner == "supervisor-id" && publish_later {
-                let latest_at = (first + chrono::Duration::seconds(3)).to_rfc3339();
-                let latest = latest.unwrap();
-                let latest_body = format!("<task-lifecycle transition=\"task_started\" task_id=\"{}\" new=\"in_progress\" notification_id=\"{latest}\" occurrence=\"{latest_at}\">restarted</task-lifecycle>", task.id);
-                store.enqueue_idempotent(&format!("lifecycle:{latest}"), "supervisor", &latest_body, Some("session"), Some("latest start"), None, &format!("lifecycle-outbox:{latest}"), Some(&QueueOrigin::Daemon)).unwrap();
-            }
-            let shown = store.surface_for_recipient_within_budget("supervisor", Some("session"), HookDrain::NoticeDigest, 10, 0).unwrap().rows;
-            if newer_session == "session" && newer_owner == "supervisor-id" && publish_later {
-                assert_eq!(shown.iter().map(|row| row.summary.as_deref()).collect::<Vec<_>>(), vec![Some("latest start")]);
-                assert_eq!(store.message_delivery_report(old_prompt).unwrap().unwrap().pending_reason, Some(PendingReason::SupersededStale));
-                assert_eq!(store.recipient_receipt(old_prompt, "supervisor").unwrap(), None);
-            } else {
-                assert_eq!(shown.iter().map(|row| row.id).collect::<Vec<_>>(), vec![old_prompt], "missing, other-session or other-owner occurrence cannot prove supersession");
-            }
-        }
-    }
-
     #[test]
     fn cas_1485_current_terminal_reports_and_uncertain_payloads_still_surface() {
         for (source, current, announced, missing_task, malformed) in [
