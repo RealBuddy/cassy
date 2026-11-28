@@ -133,8 +133,8 @@ class TrainReceipts(unittest.TestCase):
             shutil.copyfile(SCRIPT.with_name(name), scripts/name)
         receipts = self.repo/'target/queue-flake-receipts/queue-flakes-commander-1'
         receipts.mkdir(parents=True)
-        test = {'runner': 'playwright', 'project': 'chromium', 'file': 'journeys/commander.spec.ts',
-            'titles': ['Commander', 'opens'], 'passed': True, 'output': ''}
+        test = {'runner': 'playwright', 'project': 'journeys', 'file': 'journeys/commander-journal.journey.ts',
+            'titles': ['Commander', 'opens'], 'passed': True, 'output': '[]'}
         (receipts/'receipt.json').write_text(json.dumps({'schema': 1, 'head': self.env['GITHUB_SHA'],
             'tree': self.git('rev-parse', 'HEAD^{tree}'), 'run_id': self.env['GITHUB_RUN_ID'],
             'runner': 'playwright', 'shard': '1/6', 'outcome': 'PASS', 'initial_status': 0,
