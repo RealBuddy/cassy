@@ -640,23 +640,21 @@ async fn no_code_chore_close_ignores_unrelated_scoped_rust_diff_cas_2d27() {
 }
 
 #[tokio::test]
-async fn no_code_chore_with_own_rust_commit_keeps_scoped_proof_gate_cas_2d27() {
+async fn no_code_chore_with_own_rust_commit_warns_and_counts_scoped_proof_cas_2d27() {
     let mut test_env = TestEnvGuard::temp_home();
-    let (temp, refused) =
+    let (temp, closed) =
         no_code_scoped_close_fixture(&mut test_env, true, Some("petra-stella-cloud#82")).await;
-    assert!(
-        refused.contains("scoped proof receipt has base None"),
-        "{refused}"
-    );
-    assert!(refused.contains("--test ops_regression"), "{refused}");
-    assert_eq!(
-        open_task_store(&temp.path().join(".cas"))
-            .unwrap()
-            .get("cas-5c7a")
-            .unwrap()
-            .status,
-        TaskStatus::InProgress
-    );
+    let cas_dir = temp.path().join(".cas");
+    let stored = open_task_store(&cas_dir).unwrap().get("cas-5c7a").unwrap();
+    assert_eq!(stored.status, TaskStatus::Closed, "{closed}");
+    assert_eq!(stored.notes.matches("[G-79]").count(), 1, "{}", stored.notes);
+    let events = open_event_store(&cas_dir)
+        .unwrap()
+        .list_by_type(EventType::GateRefused, 100)
+        .unwrap();
+    let facts: Vec<_> = events.iter().filter(|event| event.entity_id == "G-79").collect();
+    assert_eq!(facts.len(), 1, "{events:?}");
+    assert_eq!(facts[0].metadata.as_ref().unwrap()["task_id"], stored.id);
 }
 
 #[tokio::test]
