@@ -5216,6 +5216,58 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
         Some(git_stdout(&worker, &["rev-parse", "HEAD"])));
 }
 
+/// GH #2592: a delivery merged with cleanup removes its worker's checkout and
+/// branch. The worker's registration still names that path, so the successor's
+/// `task start` must provision a fresh checkout cut from the target.
+#[tokio::test]
+async fn gh_2592_successor_start_recreates_checkout_removed_after_merge() {
+    let mut env = test_env();
+    let repo = GitRepo::new();
+    let remote = TempDir::new_in(cas::test_paths::runtime_fixture_parent()).unwrap();
+    run_git(&["init", "--bare", remote.path().to_str().unwrap()], &repo.root);
+    run_git(&["remote", "add", "origin", remote.path().to_str().unwrap()], &repo.root);
+    run_git(&["branch", "epic/next"], &repo.root);
+    run_git(&["push", "origin", "main", "epic/next"], &repo.root);
+    let root = init_cas_dir(&repo.root, &mut env).unwrap();
+    std::fs::write(root.join("config.toml"),
+        "[verification]\nenabled = false\n[project]\ncanonical_id = \"gh2592-fixture\"\n").unwrap();
+    cas::store::known_repos::register_repo_strict(&repo.root).unwrap();
+    register_delivery_agent(&root, "alice-session", "alice", AgentRole::Worker, "gh2592-session");
+
+    // The prior delivery's checkout and branch, then its post-merge cleanup.
+    let worker = root.join("worktrees/alice");
+    repo.add_worktree(&worker, "factory/alice-cas-2591");
+    run_git(&["worktree", "remove", "--force", worker.to_str().unwrap()], &repo.root);
+    run_git(&["branch", "-D", "factory/alice-cas-2591"], &repo.root);
+    assert!(!worker.exists(), "fixture: cleanup removed the worker checkout");
+    let agents = open_agent_store(&root).unwrap();
+    let mut alice = agents.get("alice-session").unwrap();
+    alice.metadata.insert("clone_path".into(), worker.to_string_lossy().into_owned());
+    agents.update(&alice).unwrap();
+
+    let mut successor = Task::new("cas-2592".into(), "Successor delivery".into());
+    successor.depth = TaskDepth::Light;
+    successor.assignee = Some("alice".into());
+    successor.deliverables.work_target = Some(WorkTarget {
+        repo_selector: "project:gh2592-fixture".into(), target_branch: "epic/next".into(),
+    });
+    let tasks = open_task_store(&root).unwrap();
+    tasks.add(&successor).unwrap();
+    env.set_current_dir(&repo.root);
+
+    let started = delivery_service(&root, "alice-session")
+        .task(Parameters(task_req(serde_json::json!({"action": "start", "id": successor.id}))))
+        .await
+        .unwrap_or_else(|error| panic!("successor start must provision its checkout: {}", error.message));
+    assert!(!started.is_error.unwrap_or(false), "{}", get_text(&started));
+    assert_eq!(tasks.get(&successor.id).unwrap().status, TaskStatus::InProgress);
+    assert_eq!(git_stdout(&worker, &["rev-parse", "--abbrev-ref", "HEAD"]), "factory/alice-cas-2592");
+    assert_eq!(git_stdout(&worker, &["rev-parse", "HEAD"]),
+        git_stdout(&repo.root, &["rev-parse", "origin/epic/next"]));
+    assert!(git_stdout(&repo.root, &["worktree", "list", "--porcelain"])
+        .contains(worker.to_str().unwrap()), "the fresh checkout is a registered linked worktree");
+}
+
 #[tokio::test]
 async fn cas_cfd1_dirty_source_refuses_unpushed_mismatched_or_destructive_merge() {
     let mut env = test_env();
