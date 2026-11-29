@@ -313,6 +313,8 @@ impl CiWake {
             "runs": self.runs.iter().map(|run| serde_json::json!({
                 "id": run.id, "attempt": run.run_attempt,
                 "name": run.name, "conclusion": run.conclusion, "url": run.html_url,
+                "head_branch": run.head_branch, "head_sha": run.head_sha,
+                "status": run.status, "event": run.event,
             })).collect::<Vec<_>>(),
         })
     }
@@ -3218,26 +3220,117 @@ esac
     }
 
     #[test]
-    fn repeated_failure_enqueues_exactly_one_lifecycle_wake_relay() {
+    fn state_snapshot_ci_lifetime_uses_producer_runs_and_matching_deliveries() {
+        use cas_types::{Agent, AgentRole, Task, TaskStatus, TaskType};
         let temp = tempfile::TempDir::new().unwrap();
-        let queue = SqlitePromptQueueStore::open(temp.path()).unwrap();
-        queue.init().unwrap();
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_ROOT", temp.path());
+        let source = crate::test_paths::workspace_root();
+        for path in ["cas-cli/tests/fixtures/state_snapshot_train.py", "scripts/test-train-ci.py", "scripts/train-ci.py"] {
+            assert!(source.join(path).is_file(), "required fixture missing: {path}");
+        }
+        let generated = std::process::Command::new("python3").arg(source.join("cas-cli/tests/fixtures/state_snapshot_train.py")).arg(&source).arg(temp.path()).output().unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        let fixture = |name: &str| -> serde_json::Value { serde_json::from_slice(&std::fs::read(temp.path().join(format!("{name}.json"))).unwrap()).unwrap() };
+        let root = crate::store::init_cas_dir(&temp.path().join("producer/repo")).unwrap();
+        std::fs::write(root.join("config.toml"), format!("[factory]\nartifacts_root=\"{}\"\n", temp.path().join("artifacts").display())).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        let hook: crate::hooks::HookInput = serde_json::from_value(serde_json::json!({
+            "session_id":"snapshot-session", "hook_event_name":"UserPromptSubmit", "agent_role":"supervisor"
+        })).unwrap();
+        let ci = || {
+            crate::state_snapshot::state_snapshot(&root, "factory-session", "supervisor", &hook).unwrap()
+                .text.lines().find(|line| line.starts_with("ci:")).unwrap().to_owned()
+        };
         let failure = CiFailure {
-            branch: "main".to_string(),
-            head_sha: "abc123".to_string(),
-            run_id: 1,
-            run_url: "https://github.test/runs/1".to_string(),
+            branch: "factory/snapshot".to_string(),
+            head_sha: FIXTURE_SHA.to_string(),
+            run_id: 42,
+            run_url: "https://github.test/runs/42".to_string(),
             failing_job: "Fast Validation".to_string(),
             failing_test: None,
             suppressed_red_runs: Vec::new(),
             merged_into: None,
         };
-        assert!(emit_failure(&queue, "factory-session", &failure).unwrap());
-        assert!(!emit_failure(&queue, "factory-session", &failure).unwrap());
+        assert!(emit_failure(queue.as_ref(), "factory-session", &failure).unwrap());
+        assert!(!emit_failure(queue.as_ref(), "factory-session", &failure).unwrap());
         let rows = queue.peek_all(10).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].source, "lifecycle-wake:ci-red-run:main:abc123");
-        assert!(rows[0].prompt.contains("Failing job: Fast Validation"));
+        let handle = format!("msg {}", rows[0].id);
+        let mut unrelated = Task::new("cas-unrelated".into(), "unrelated closed task".into());
+        unrelated.branch = Some(failure.branch.clone());
+        unrelated.status = TaskStatus::Closed;
+        unrelated.closed_at = Some(chrono::Utc::now());
+        unrelated.deliverables.factory_branch_anchor = Some("other-tip".into());
+        tasks.add(&unrelated).unwrap();
+        let reply = queue.enqueue_with_session("supervisor", "worker", "investigating", "factory-session").unwrap();
+        queue.acknowledge_for_recipients(rows[0].id, &["supervisor".into()], Some(reply)).unwrap();
+        assert!(ci().contains(&handle));
+        for (branch, run, attempt, name, event, conclusion, resolved) in [
+            ("other-branch", 43, 1, "CI", "push", "success", false),
+            (failure.branch.as_str(), 44, 1, "Docs", "push", "success", false),
+            (failure.branch.as_str(), 45, 1, "CI", "schedule", "success", false),
+            (failure.branch.as_str(), 41, 1, "CI", "push", "success", false),
+            (failure.branch.as_str(), 42, 1, "CI", "push", "failure", false),
+            (failure.branch.as_str(), 42, 2, "CI", "push", "success", true),
+        ] {
+            let filter = serde_json::json!({"sha": FIXTURE_SHA});
+            let id = reminders.create_with_scope("supervisor", None, "CI done", cas_store::ReminderTriggerType::Event,
+                None, Some("ci_completed"), Some(&filter), 0, Some("factory-session"), None, false, None).unwrap();
+            let wake = CiWake {
+                reminder: reminders.list_all_pending().unwrap().into_iter().find(|r| r.id == id).unwrap(),
+                condition: parse_ci_completed(&filter).unwrap(),
+                runs: vec![serde_json::from_value(serde_json::json!({"id":run,"run_attempt":attempt,
+                    "name":name, "head_branch":branch, "head_sha":FIXTURE_SHA,
+                    "html_url":format!("https://github.test/runs/{run}"), "status":"completed", "conclusion":conclusion, "event":event})).unwrap()],
+            };
+            reminders.mark_fired(id, Some(&serde_json::json!({"event_type":"ci_completed", "data":wake.to_json()}))).unwrap();
+            assert_eq!(!ci().contains(&handle), resolved, "{branch} {run}:{attempt}");
+        }
+        let next = CiFailure { head_sha: "b".repeat(40), run_id: 50, ..failure };
+        emit_failure(queue.as_ref(), "factory-session", &next).unwrap();
+        unrelated.deliverables.factory_branch_anchor = Some(next.head_sha.clone());
+        unrelated.closed_at = Some(chrono::Utc::now() - chrono::Duration::hours(1));
+        tasks.update(&unrelated).unwrap();
+        assert!(ci().contains(&next.branch));
+        unrelated.closed_at = Some(chrono::Utc::now());
+        tasks.update(&unrelated).unwrap();
+        assert!(!ci().contains(&next.branch));
+
+        let mut owner = Agent::new_with_role("snapshot-owner".into(), "supervisor".into(), AgentRole::Supervisor);
+        owner.factory_session = Some("factory-session".into());
+        crate::store::open_agent_store(&root).unwrap().register(&owner).unwrap();
+        let mut train = Task::new("cas-snapshot-train".into(), "snapshot train".into());
+        train.task_type = TaskType::Epic;
+        train.labels.push("release-train".into());
+        train.branch = Some("epic/release-train-fixture".into());
+        train.epic_verification_owner = Some(owner.id.clone());
+        tasks.add(&train).unwrap();
+        let state = fixture("red");
+        let dir = crate::train_ci::directory(&root, &train.id).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let persist = |state: &serde_json::Value| {
+            let original = std::path::Path::new(state["receipt"].as_str().unwrap());
+            let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(original).unwrap()).unwrap();
+            let run_dir = dir.join(format!("{}-{}", receipt["run_id"].as_str().unwrap(), receipt["run_attempt"].as_u64().unwrap()));
+            std::fs::create_dir_all(&run_dir).unwrap();
+            std::fs::copy(original, run_dir.join("receipt.json")).unwrap();
+            std::fs::write(dir.join("state.json"), serde_json::to_vec(state).unwrap()).unwrap();
+        };
+        persist(&state);
+        crate::train_ci::notify(&root, &train, None, &state).unwrap();
+        assert!(ci().contains(&train.id));
+        let train_row = queue.peek_all(20).unwrap().into_iter().find(|row| row.prompt.starts_with("<cas-supervisor-notice kind=\"train_ci_red\"")).unwrap();
+        queue.acknowledge_for_recipients(train_row.id, &["supervisor".into()], Some(reply)).unwrap();
+        for (name, resolved) in [("older-green", false), ("red", false), ("green", true), ("pending", true), ("later-red", true)] {
+            let state = fixture(name);
+            persist(&state);
+            assert_eq!(!ci().contains(&train.id), resolved, "{name}");
+        }
+        crate::train_ci::notify(&root, &train, Some(&fixture("green")), &fixture("later-red")).unwrap();
+        assert!(ci().contains(&train.id));
     }
 
     /// cas-6c13: a red run on a lane already merged into an integration

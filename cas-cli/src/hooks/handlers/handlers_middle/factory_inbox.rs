@@ -321,14 +321,13 @@ fn factory_session() -> Option<String> {
 /// cas-1f0c: the rendered bodies fit [`cas_store::HOOK_SURFACE_BUDGET_CHARS`];
 /// a row that does not fit stays unread and the block says so.
 pub fn surface_factory_inbox(cas_root: Option<&Path>, input: &HookInput) -> Option<String> {
-    let mut budget = cas_store::HOOK_SURFACE_BUDGET_CHARS;
-    surface_factory_inbox_with_transport_delivery(
-        cas_root,
-        input,
-        Surfacing::TurnStart,
-        &mut budget,
-    )
-    .and_then(|outcome| outcome.text)
+    let snapshot = cas_root.and_then(|root| crate::state_snapshot::surface(root, input));
+    let mut budget = hook_body_budget(snapshot.as_ref().map_or(0, |text| text.chars().count()));
+    let mail = surface_factory_inbox_with_transport_delivery(
+        cas_root, input, Surfacing::TurnStart, &mut budget,
+    ).and_then(|outcome| outcome.text);
+    let parts: Vec<_> = mail.into_iter().chain(snapshot).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// The turn a tool-boundary surfacing runs inside, read from the transcript.
@@ -789,7 +788,7 @@ fn surface_factory_inbox_with_transport_delivery(
         block_notes.extend(operator_sent_first_note(&earlier));
     }
     Some(SurfacingOutcome {
-        text: render_block(&block_notes, &rows, &lanes, digest_row(&digest), header),
+        text: render_block(&block_notes, &rows, &lanes, digest_row(&digest), header, crate::state_snapshot::enabled(input)),
         complete,
     })
 }
@@ -805,6 +804,7 @@ fn render_block(
     lanes: &[InboxLane],
     digest: Option<String>,
     header: &str,
+    compact: bool,
 ) -> Option<String> {
     if notes.is_empty() && rows.is_empty() && digest.is_none() {
         return None;
@@ -815,7 +815,7 @@ fn render_block(
         out.push('\n');
     }
     if !rows.is_empty() {
-        let rendered = render_rows_with_header(rows, lanes, header);
+        let rendered = render_rows(rows, lanes, header, compact);
         out.push_str(
             rendered
                 .strip_prefix("[incoming messages]\n")
@@ -1143,14 +1143,18 @@ pub(crate) fn wake_named_ids(prompt: &str) -> Vec<i64> {
 /// to acknowledge or reply is to name that id back.
 #[cfg(test)]
 pub(crate) fn render_surfaced(rows: &[QueuedPrompt]) -> String {
-    render_rows_with_header(rows, &[], TURN_START_HEADER)
+    render_rows(rows, &[], TURN_START_HEADER, false)
 }
 
-/// `lanes[i]` labels `rows[i]`; a missing lane renders as ordinary.
-fn render_rows_with_header(rows: &[QueuedPrompt], lanes: &[InboxLane], header: &str) -> String {
+fn render_rows(rows: &[QueuedPrompt], lanes: &[InboxLane], header: &str, compact: bool) -> String {
     let mut out = format!("[incoming messages]\n{header}\n");
     for (index, row) in rows.iter().enumerate() {
         let label = lanes.get(index).copied().unwrap_or(InboxLane::Ordinary).label();
+        if compact && let Some(wake) = crate::state_snapshot::wake(row) {
+            out.push_str(&wake);
+            out.push('\n');
+            continue;
+        }
         let reply_hint = crate::mcp::tools::service::agent_search_system::message::commander_reply_framing(row)
             .unwrap_or_default();
         out.push_str(&format!(

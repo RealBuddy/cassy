@@ -1,0 +1,3 @@
+### Fixed — Release preparation
+
+- **Release prep names the candidate route** — Was: the release skill asked a worker for a Cassy binary "built from that source", so the worker ran `cargo build -p cas --bin cas` and the worker build guard refused it. Now: the skill sends a worker to `factory action=candidate_request` at the train tip's full SHA and has it run `cas update --sync` from the daemon's candidate, while a supervisor hands over `cas qa candidate build` output when the daemon cannot build. A refused `cargo build`, `install` or `run` names the same route; other worker builds keep their admission policy.

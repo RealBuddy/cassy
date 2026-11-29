@@ -181,10 +181,15 @@ class QueueRecovery(unittest.TestCase):
         scope = runpy.run_path(str(SCRIPT))
         for today,deadline in [('2026-11-12','2026-11-13'),('2026-11-13','2026-11-16'),('2026-11-14','2026-11-16')]:
             self.assertEqual(scope['next_working_day'](date.fromisoformat(today)),deadline)
-        for engine in ('rust','playwright'):
-            with self.subTest(engine=engine):
+        for engine,event,ref,full_set in (
+                ('rust','merge_group','refs/heads/gh-readonly-queue/main/pr-1','false'),
+                ('playwright','merge_group','refs/heads/gh-readonly-queue/main/pr-1','false'),
+                ('playwright','workflow_dispatch','refs/heads/epic/release-train-fixture','false'),
+                ('playwright','workflow_dispatch','refs/heads/epic/promoted-fixture','true')):
+            with self.subTest(engine=engine,event=event,ref=ref):
+                self.env.update(GITHUB_EVENT_NAME=event,GITHUB_REF=ref,FULL_SET=full_set)
                 (self.repo/'attempts.jsonl').unlink(missing_ok=True)
-                self.assertEqual(self.run_queue(engine).returncode,1)
+                self.assertEqual(self.run_queue(engine,test=event+ref,event=event).returncode,1)
                 self.lose_create_response = True
                 first = self.workflow_reconcile()
                 self.assertEqual(first.returncode,0,first.stdout+first.stderr)
@@ -200,7 +205,7 @@ class QueueRecovery(unittest.TestCase):
                 self.assertEqual(again.returncode,0,again.stdout+again.stderr)
                 self.env['GITHUB_RUN_ID'] = str(int(self.env['GITHUB_RUN_ID'])+1)
                 (self.repo/'attempts.jsonl').unlink()
-                self.assertEqual(self.run_queue(engine).returncode,1)
+                self.assertEqual(self.run_queue(engine,test=event+ref,event=event).returncode,1)
                 second = self.reconcile()
                 self.assertEqual(second.returncode,0,second.stdout+second.stderr)
                 self.assertEqual(len(self.issues),count)
@@ -214,6 +219,13 @@ class QueueRecovery(unittest.TestCase):
         self.assertEqual(self.run_queue('rust').returncode,1)
         path = self.repo/'receipts/receipt.json'
         receipt = json.loads(path.read_text())
+        for event,full_set in (('workflow_dispatch','false'),('push','true')):
+            with self.subTest(event=event,full_set=full_set):
+                result = subprocess.run([sys.executable,str(SCRIPT),'reconcile','--issues-repo','fixture/repo',
+                    '--receipts',str(self.repo/'receipts')], env={**self.env,'GITHUB_EVENT_NAME':event,
+                    'GITHUB_REF':'refs/heads/epic/promoted-fixture','FULL_SET':full_set}, capture_output=True,text=True)
+                self.assertNotEqual(result.returncode,0,result.stdout)
+                self.assertEqual(self.issues,[])
         for problem in ('wrong run','foreign lock','missing receipt'):
             with self.subTest(problem=problem):
                 if problem == 'wrong run': path.write_text(json.dumps({**receipt,'run_id':'999'}))

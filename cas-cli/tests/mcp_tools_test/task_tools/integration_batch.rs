@@ -149,7 +149,7 @@ async fn cas_4b26f_matching_batch_squash_auto_closes() {
             service
                 .factory(Parameters(
                     serde_json::from_value(
-                        serde_json::json!({"action":"epic_status", "id":"cas-be01"}),
+                        serde_json::json!({"action":"epic_status", "id":"cas-be01", "full":true}),
                     )
                     .unwrap(),
                 ))
@@ -187,7 +187,7 @@ async fn cas_4b26f_matching_batch_squash_auto_closes() {
             service
                 .factory(Parameters(
                     serde_json::from_value(
-                        serde_json::json!({"action":"epic_status", "id":"cas-be01"}),
+                        serde_json::json!({"action":"epic_status", "id":"cas-be01", "full":true}),
                     )
                     .unwrap(),
                 ))

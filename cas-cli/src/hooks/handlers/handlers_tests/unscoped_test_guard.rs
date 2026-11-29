@@ -174,6 +174,28 @@ fn worker_rust_builds_are_denied_naming_the_assembly_rule() {
     }
 }
 
+/// GH #2597: a worker that needs a binary is refused Cargo and told the one
+/// admitted route (the `candidate_request` action); test and lint runs are not.
+#[test]
+fn binary_producing_cargo_refusal_names_the_candidate_route_gh_2597() {
+    for command in [
+        "cargo build -p cas --bin cas",
+        "cargo build --release -p cas --bin cas > build.log 2>&1 &",
+        "cargo install --path cas-cli",
+        "cargo run -p cas -- update --sync",
+        "timeout 600 cargo build -p cas --bin cas",
+    ] {
+        let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
+        let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
+        assert!(reason.contains("H-03") && reason.contains("candidate_request"), "{command}: {reason}");
+    }
+    for command in ["cargo test -p cas", "cargo clippy -p cas", "cargo nextest run -p cas -E 'all()'"] {
+        let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
+        let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
+        assert!(reason.contains("H-03") && !reason.contains("candidate_request"), "{command}: {reason}");
+    }
+}
+
 #[test]
 fn literal_worker_check_is_rewritten_to_the_capped_runner_for_both_harnesses() {
     use crate::test_support::TestEnvGuard;

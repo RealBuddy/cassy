@@ -300,9 +300,16 @@ pub(super) fn worker_close_guard(service: &CasService) -> Result<Option<std::syn
 /// cannot discard publication that has not reached its durable outcome yet.
 pub(crate) fn shutdown_guards<'a>(root: &Path, workers: impl IntoIterator<Item = &'a str>) -> Result<Vec<File>, String> {
     workers.into_iter().map(|id| {
-        let lock = worker_lock(root, id)?;
-        fs2::FileExt::try_lock_exclusive(&lock).map_err(|e| format!(
-            "Worker {id} still owns a close or its outcome writer. Wait for CLOSE_OUTCOME, then retry shutdown. code=worker_close_pending: {e}"))?;
-        Ok(lock)
+        try_shutdown_guard(root, id)?.ok_or_else(|| format!(
+            "Worker {id} still owns a close or its outcome writer. Wait for CLOSE_OUTCOME, then retry shutdown. code=worker_close_pending"))
     }).collect()
+}
+
+pub(crate) fn try_shutdown_guard(root: &Path, id: &str) -> Result<Option<File>, String> {
+    let lock = worker_lock(root, id)?;
+    match fs2::FileExt::try_lock_exclusive(&lock) {
+        Ok(()) => Ok(Some(lock)),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
