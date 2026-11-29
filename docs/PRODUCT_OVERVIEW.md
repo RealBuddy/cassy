@@ -1148,6 +1148,8 @@ Claude supervisors receive one bounded `<cas-state>` block through UserPromptSub
 
 CI reds stay listed until a recorded later green on their branch or train, or closure of the delivery at its alerted tip. Snapshot and receipt failures show a bounded `state: unavailable` diagnostic; a separate reset generation forces refresh even when the previous receipt cannot be deleted.
 
+Factory delivery identity comes from the task's pushed branch tip. Stored anchors retain history, and legacy completion receipts are informational. A takeover worker can push the continued delivery and park it without a supervisor rebind. G-59 rejects empty deliveries and local changes absent from the pushed branch. Independent review and protection of unsaved local work continue to apply.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.

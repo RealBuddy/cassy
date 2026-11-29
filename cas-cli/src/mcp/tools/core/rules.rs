@@ -1451,8 +1451,11 @@ mod tests {
         rule.helpful_count = 1;
         let mut legacy = rule.clone();
         legacy.id = "rule-held".into();
-        // A legacy source must exist before projection receipts start.
         raw.add(&legacy).unwrap();
+        // Only an explicit prior hold is held; a missing file alone re-projects (cas-4248).
+        let receipt = crate::store::SyncingRuleStore::receipt_path(temp.path(), &legacy.id);
+        std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+        std::fs::write(receipt, serde_json::to_vec(&("held", "")).unwrap()).unwrap();
         let core = CasCore::with_daemon(root, None, None);
         core.open_rule_store().unwrap().add(&rule).unwrap();
         std::fs::write(temp.path().join(".claude/rules/team.md"), "Repository instruction").unwrap();

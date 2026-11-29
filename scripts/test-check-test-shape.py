@@ -417,6 +417,19 @@ def test_workflow_command():
                 hits = self.hits('#[test] fn preserve_payload() {\n' + assertion + '\n}')
                 self.assertEqual(bool(hits), expected_pin, hits)
 
+    def test_fixture_protocol_interpolation_leaves_prose_pins_in_scope(self):
+        fixture = '''#[test] fn classify_fixture() {
+    let kind = if source == "supervisor-notice:1" { format!("notice:{kind}") } else { kind.to_string() };
+}'''
+        cases = [
+            (fixture, False),
+            ('#[test] fn wording() { assert_eq!(source, "Always merge staging first"); }', True),
+            ('#[test] fn wording() { assert!(source.contains(&format!("Always merge {branch} first"))); }', True),
+        ]
+        for code, rejected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(bool(self.hits(code)), rejected)
+
     def test_git_inputs_and_expect_diagnostics_cas_26f3(self):
         # GH #2102: source selects the mock scenario, not source text.
         mock = '''#[tokio::test] async fn mock_auth_response() {

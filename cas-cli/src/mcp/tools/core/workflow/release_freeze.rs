@@ -5,11 +5,13 @@
 //! other branch, staffing, worker spawns and CI retries never read it. A
 //! `release-repair` task is the one exception, and only while the train is
 //! red: a recorded train-suite red, a cut refusal recorded by `release.sh`
-//! (GH #2027), or a failed GitHub train run at the frozen tip. The freeze ends
-//! when a published release covers its tip, when the operator lifts it in
-//! Commander, or when the train's live supervisor lifts it with an audited
-//! reason (cas-444b). A freeze the operator applied in Commander stays the
-//! operator's unless `release.supervisor_lifts_operator_freeze` grants it.
+//! (GH #2027), or a failed GitHub train run at the frozen tip. A repair that
+//! delivers the release commit `release.sh` prepared on the frozen tip needs no
+//! red (`prepared_releases`). The freeze ends when a published release covers
+//! its tip, when the operator lifts it in Commander, or when the train's live
+//! supervisor lifts it with an audited reason (cas-444b). A freeze the operator
+//! applied in Commander stays the operator's unless
+//! `release.supervisor_lifts_operator_freeze` grants it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,6 +67,27 @@ fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
         .output()
         .is_ok_and(|output| output.status.success())
+}
+
+fn git_line(repo: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git").arg("-C").arg(repo).args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The one commit a frozen train takes besides a repair of its red (GH #2027):
+/// each release `release.sh` prepared and `release track` recorded that is a
+/// single-parent child of the frozen tip, so it adds only the version,
+/// changelog and draft files. The H-40 push guard admits exactly these SHAs;
+/// the G-100 merge gate admits a delivery with one of their trees.
+pub(crate) fn prepared_releases(root: &Path, repo: &Path, train: &Task, freeze: &Freeze) -> Vec<String> {
+    let Some(tip) = git_line(repo, &["rev-parse", &format!("{}^{{commit}}", freeze.tip)]) else { return Vec::new() };
+    crate::cli::release_automation::tracked_release_commits(root, &train.id).into_iter()
+        .filter_map(|release| git_line(repo, &["rev-list", "--parents", "-n1", &release]))
+        .filter_map(|parents| match parents.split_whitespace().collect::<Vec<_>>()[..] {
+            [release, parent] if parent == tip => Some(release.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn repo_of(root: &Path, train: &Task) -> Option<PathBuf> {
@@ -189,7 +212,26 @@ pub(crate) fn check_merge(root: &Path, target: &str, task_id: Option<&str>) -> R
         let subject = task_id.map_or("this merge names no task".to_string(), |id| format!("{id} stays parked"));
         return Err(crate::gates::tag("G-100", refusal(&train, &freeze, &subject)));
     };
-    let Some(red) = red_evidence(root, &train, &freeze) else {
+    // The recorded parked anchor is the delivery when one exists; only
+    // unparked work falls back to its start branch.
+    let prepared = repo_of(root, &train).is_some_and(|repo| {
+        let d = &task.deliverables;
+        let delivery = if d.factory_branch_anchor.is_some() || !d.historical_factory_branch_anchors.is_empty() {
+            crate::qa_batch::delivery_anchor(&repo, &task)
+        } else {
+            d.factory_branch_start.as_ref()
+                .and_then(|start| crate::mcp::tools::core::task::release_train::branch_tip(&repo, &start.branch))
+        };
+        let tree = |rev: &str| git_line(&repo, &["rev-parse", &format!("{rev}^{{tree}}")]);
+        delivery.and_then(|delivery| tree(&delivery)).is_some_and(|delivered| {
+            prepared_releases(root, &repo, &train, &freeze).iter().any(|release| tree(release).as_deref() == Some(delivered.as_str()))
+        })
+    });
+    let red = if prepared {
+        "the prepared release commit".to_string()
+    } else if let Some(red) = red_evidence(root, &train, &freeze) {
+        red
+    } else {
         return Err(crate::gates::tag("G-100", refusal(
             &train,
             &freeze,
@@ -797,6 +839,143 @@ mod tests {
         published.occurred_at = Utc::now();
         cas_store::record_quality_event(&root, &published).unwrap();
         check_merge(&root, lane, Some("cas-feat")).unwrap();
+    }
+
+    /// What `release.sh` leaves on a green frozen train: a release commit on
+    /// the frozen tip, recorded in the project's receipt directory by `release track`.
+    #[cfg(unix)]
+    fn prepare_release(repo: &Path, root: &Path, lane: &str) -> String {
+        git(repo, &["checkout", "-qB", "prep", lane]);
+        std::fs::write(repo.join("version.txt"), "9.9.9\n").unwrap();
+        std::fs::write(repo.join("draft.md"), "release notes\n").unwrap();
+        git(repo, &["add", "version.txt", "draft.md"]);
+        git(repo, &["commit", "-qm", "release: v9.9.9"]);
+        let release = git(repo, &["rev-parse", "HEAD"]);
+        git(repo, &["checkout", "-q", "main"]);
+        std::fs::create_dir_all(root.join("releases")).unwrap();
+        std::fs::write(root.join("releases/v9.9.9.json"), serde_json::json!({
+            "train_id": "cas-tr", "owner": "supervisor", "repository": "fixture/repo",
+            "branch": lane, "integration": "main", "release_commit": release,
+        }).to_string()).unwrap();
+        release
+    }
+
+    /// cas-d972 / GH #2027: a cut-marked, green frozen train
+    /// refused the cut worker's release-repair delivery of the commit
+    /// `release.sh` prepared, with no red to name. Only that commit's tree is
+    /// admitted; a parked anchor with any other tree, or a non-repair task,
+    /// stays refused.
+    #[cfg(unix)]
+    #[test]
+    fn prepared_release_commit_merges_into_the_green_frozen_train_cas_d972() {
+        use crate::mcp::tools::core::task::release_train::{RELEASE_TRAIN_CUT_LABEL, check_cut_merge};
+        let mut env = TestEnvGuard::temp_home();
+        let (temp, root) = fixture();
+        let repo = temp.path();
+        let lane = "epic/release-train-vnext-cas-tr";
+        let gh = repo.join("gh-fixture");
+        crate::test_paths::warm_stub(&gh, "#!/bin/sh\nexit 1\n");
+        env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
+        freeze(&root, "cas-tr", "supervisor calm-koala", Some("9.9.9")).unwrap();
+        let store = crate::store::open_task_store(&root).unwrap();
+        let mut train = store.get("cas-tr").unwrap();
+        train.labels.push(RELEASE_TRAIN_CUT_LABEL.into());
+        store.update(&train).unwrap();
+        let tip = git(repo, &["rev-parse", lane]);
+        let release = prepare_release(repo, &root, lane);
+        // The worker's branch reaches the release tree by merging the commit.
+        git(repo, &["checkout", "-qb", "factory/fixer", &tip]);
+        std::fs::write(repo.join("draft.md"), "release notes\n").unwrap();
+        git(repo, &["add", "draft.md"]);
+        git(repo, &["commit", "-qm", "draft"]);
+        git(repo, &["merge", "-q", "--no-edit", &release]);
+        git(repo, &["checkout", "-qb", "factory/extra"]);
+        std::fs::write(repo.join("extra.txt"), "not part of the release\n").unwrap();
+        git(repo, &["add", "extra.txt"]);
+        git(repo, &["commit", "-qm", "extra"]);
+        git(repo, &["checkout", "-q", "main"]);
+        let extra = git(repo, &["rev-parse", "factory/extra"]);
+        let deliver = |id: &str, anchor: Option<&str>| {
+            let mut task = store.get(id).unwrap();
+            task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                work_target: WorkTarget { repo_selector: "project:freeze-test".into(), target_branch: lane.into() },
+                assignee: "w".into(), branch: "factory/fixer".into(), base_sha: tip.clone(),
+            });
+            task.deliverables.factory_branch_anchor = anchor.map(Into::into);
+            store.update(&task).unwrap();
+            check_cut_merge(&root, lane, Some(id))
+        };
+        deliver("cas-fix", None).expect("the prepared release tree on a repair");
+        // A parked anchor is the delivery, whatever its start branch holds.
+        for (id, anchor) in [("cas-fix", Some(extra.as_str())), ("cas-feat", None)] {
+            let refused = deliver(id, anchor).expect_err("anything else stays refused");
+            assert_eq!(crate::gates::codes_in(&refused), vec!["G-100"], "{id} {anchor:?}: {refused}");
+        }
+    }
+
+    /// cas-d972 / GH #2027: the same cut pushed `HEAD:refs/heads/<lane>` from
+    /// the lane's checkout and the worker push guard refused the foreign head
+    /// (H-40). Through git, the installed hook and the compiled CLI handler,
+    /// the prepared release passes and any other commit, even one with its
+    /// tree, is refused.
+    #[cfg(unix)]
+    #[test]
+    fn release_cut_push_to_a_frozen_lane_passes_the_worker_push_guard_cas_d972() {
+        use clap::Parser;
+        if std::env::var_os("CAS_TEST_RELEASE_CUT_HOOK_CHILD").is_some() {
+            let cli = crate::cli::Cli::try_parse_from(["cas", "hook", "WorkerReleaseCutPush"]).unwrap();
+            let Some(crate::cli::Commands::Hook(args)) = &cli.command else { unreachable!() };
+            let result = crate::cli::hook::execute(args, &cli);
+            if let Err(error) = &result { eprintln!("{error:#}"); }
+            std::process::exit(if result.is_ok() { 0 } else { 1 });
+        }
+        let mut env = TestEnvGuard::temp_home();
+        let (temp, root) = fixture();
+        let repo = temp.path();
+        let lane = "epic/release-train-vnext-cas-tr";
+        let gh = repo.join("gh-fixture");
+        crate::test_paths::warm_stub(&gh, "#!/bin/sh\nexit 1\n");
+        env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
+        freeze(&root, "cas-tr", "supervisor calm-koala", Some("9.9.9")).unwrap();
+        let tip = git(repo, &["rev-parse", lane]);
+        let remote = TempDir::new().unwrap();
+        git(remote.path(), &["init", "-q", "--bare"]);
+        git(repo, &["remote", "add", "origin", remote.path().to_str().unwrap()]);
+        git(repo, &["push", "-q", "origin", lane]);
+        let release = prepare_release(repo, &root, lane);
+        git(repo, &["checkout", "-qb", "side", &tip]);
+        std::fs::write(repo.join("other.txt"), "not a release\n").unwrap();
+        git(repo, &["add", "other.txt"]);
+        git(repo, &["commit", "-qm", "other"]);
+        git(repo, &["checkout", "-q", "main"]);
+        // The cut worker's checkout of the lane, with the release committed on it.
+        let scratch = TempDir::new().unwrap();
+        let checkout = scratch.path().join("lane");
+        git(repo, &["worktree", "add", "-q", checkout.to_str().unwrap(), lane]);
+        crate::ui::factory::daemon::runtime::teams::TeamsManager::install_worker_pre_commit_hook(&checkout).unwrap();
+        git(&checkout, &["merge", "-q", "--ff-only", &release]);
+        let bin = scratch.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let exe = std::env::current_exe().unwrap().to_string_lossy().replace('\'', "'\"'\"'");
+        crate::test_paths::warm_stub(&bin.join("cas"), &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = \"hook WorkerReleaseCutPush\" ]; then\nCAS_TEST_RELEASE_CUT_HOOK_CHILD=1 exec '{exe}' --exact mcp::tools::core::workflow::release_freeze::tests::release_cut_push_to_a_frozen_lane_passes_the_worker_push_guard_cas_d972 --nocapture\nfi\nexit 0\n"
+        ));
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+        let push = |commit: &str| Command::new("git")
+            .args(["push", "-q", "origin", &format!("{commit}:refs/heads/{lane}")])
+            .env("CAS_AGENT_NAME", "w").env("CAS_ROOT", &root).env("PATH", &path)
+            .env_remove("CAS_SESSION_ID").env_remove("CAS_FACTORY_SESSION")
+            .current_dir(&checkout).output().unwrap();
+        let remote_lane = || git(remote.path(), &["rev-parse", &format!("refs/heads/{lane}")]);
+        // A commit with the release's tree is still not the release.
+        let copy = git(&checkout, &["commit-tree", &format!("{release}^{{tree}}"), "-p", &release, "-m", "copy"]);
+        for other in ["side", copy.as_str()] {
+            assert!(!push(other).status.success(), "{other} is not the prepared release");
+            assert_eq!(remote_lane(), tip);
+        }
+        let pushed = push("HEAD");
+        assert!(pushed.status.success(), "{}", String::from_utf8_lossy(&pushed.stderr));
+        assert_eq!(remote_lane(), release);
     }
 
     /// GH #1919: G-100 says to retarget parked work to the next train. That
