@@ -6491,7 +6491,11 @@ fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvoc
                         }
                     }
                 }
-                "eval" => collect_shell_invocations(&args.join(" "), depth + 1, found),
+                "eval" => {
+                    // `eval --` ends options; the payload is what follows.
+                    let payload = if args.first().is_some_and(|arg| arg == "--") { &args[1..] } else { args };
+                    collect_shell_invocations(&payload.join(" "), depth + 1, found);
+                }
                 _ => {}
             }
             found.commands.push((name.to_string(), args.to_vec()));

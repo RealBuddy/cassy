@@ -155,6 +155,7 @@ fn worker_rust_builds_are_denied_naming_the_assembly_rule() {
         "echo \"$(echo \"$(cargo build)\")\"",
         "eval \"cargo build\"",
         "eval cargo build",
+        "eval -- \"cargo build\"",
         "cat <<EOF\n$(cargo build)\nEOF",
     ] {
         let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
