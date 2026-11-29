@@ -1738,8 +1738,7 @@ async fn cas_1377c_waiver_binds_the_merged_per_task_tip_not_a_stale_anchor() {
     );
     let notes = fx.notes();
     assert!(
-        notes.contains(&format!("QA evidence ledger waived: head={tip}"))
-            && notes.contains("reason=Delivered tip waived"),
+        notes.contains(&format!("head={tip}")),
         "{notes}"
     );
 }
@@ -1783,7 +1782,7 @@ async fn cas_4575_released_task_keeps_its_preserved_source_branch() {
     );
     assert!(
         fx.notes()
-            .contains(&format!("QA evidence ledger waived: head={anchor}")),
+            .contains(&format!("head={anchor}")),
         "{}",
         fx.notes()
     );

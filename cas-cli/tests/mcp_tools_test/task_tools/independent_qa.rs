@@ -2677,7 +2677,7 @@ async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
             "https://github.com/acme/gabber.git",
         ],
     );
-    let remote = temp.path().join(".git/status-origin.git");
+    let remote = temp.path().join(".git/acme/gabber.git");
     std::fs::create_dir_all(&remote).unwrap();
     git(&remote, &["init", "-q", "--bare"]);
     git(&repo, &["config", &format!("url.{}.insteadOf", remote.display()), "https://github.com/acme/gabber.git"]);
