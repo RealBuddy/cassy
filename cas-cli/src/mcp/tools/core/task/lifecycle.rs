@@ -4,6 +4,20 @@ use crate::mcp::tools::core::workflow::verification_tools::VERIFICATION_REJECTED
 use crate::worktree::GitOperations;
 use thiserror::Error;
 
+fn validate_parent_blockers(epic: Option<&str>, blocked_by: &[String]) -> Result<(), McpError> {
+    if let Some(epic) = epic.filter(|epic| blocked_by.iter().any(|id| id == epic)) {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(format!(
+                "Task cannot be both a child of and blocked by the same task ({epic}). \
+                Use `blocked_by` for peer tasks only."
+            )),
+            data: None,
+        });
+    }
+    Ok(())
+}
+
 /// Typed failures from lifecycle gates. The MCP boundary renders these with
 /// `Display`; lifecycle callers retain the failure kind instead of deriving it
 /// from response text.
@@ -1715,8 +1729,6 @@ impl CasCore {
                 task_store.as_ref(),
                 &req.title,
                 req.description.as_deref().unwrap_or_default(),
-                // Train children are unrelated fixes, so a duplicate among
-                // them still blocks as it did before they shared an epic.
                 epic_id.as_deref(),
                 task_type == TaskType::Epic,
             )
@@ -1766,22 +1778,7 @@ impl CasCore {
             if epic_overlap||duplicate{policy_override_tags=crate::gates::override_tag("G-148",policy_override_tags);}
         }
 
-        // Reject the case where the epic and a blocker are the same task (cas-6009).
-        // A task cannot be blocked by its own parent epic — the ParentChild dep and
-        // a Blocks dep would share the same (from_id, to_id) pair, and `dep_remove`
-        // used to delete both silently when given just an ID with no dep_type.
-        if let Some(ref epic) = epic_id {
-            if blocked_by_ids.contains(epic) {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Task cannot be both a child of and blocked by the same task ({epic}). \
-                        Use `blocked_by` for peer tasks only."
-                    )),
-                    data: None,
-                });
-            }
-        }
+        validate_parent_blockers(epic_id.as_deref(), &blocked_by_ids)?;
 
         let execution_note =
             crate::mcp::tools::types::validate_execution_note(req.execution_note.as_deref())

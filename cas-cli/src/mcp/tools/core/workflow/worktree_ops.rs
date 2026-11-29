@@ -5235,6 +5235,7 @@ impl CasCore {
                 let mut error = worktree_merge_mcp_error(
                     error, &worktree.branch, &worktree.parent_branch,
                 );
+                // gate[G-103 merge-admission integrity]: Queued delivery conflict preflight
                 error.message = Cow::Owned(crate::gates::tag("G-103", format!("{}{recovery}", error.message)));
                 return Err(error);
             }

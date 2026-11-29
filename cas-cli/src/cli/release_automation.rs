@@ -205,6 +205,7 @@ fn cut_scope(root: &Path, repo: &Path, commit: &str, version: &str, train: Optio
     Ok(scope)
 }
 
+// gate[G-121 release-verdict]: Exact-commit release input audit
 fn read_cut_inputs(path: &Path, repo: &Path, commit: &str) -> Result<ReleaseInputs> {
     let audit: ReleaseInputs = serde_json::from_slice(&fs::read(path)?)?;
     ensure!(!audit.checked_sha.is_empty(), crate::gates::tag("G-121", "release input audit has no checked_sha"));
