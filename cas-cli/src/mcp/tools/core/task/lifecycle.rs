@@ -266,6 +266,47 @@ fn worker_start_target_base(git: &GitOperations, target: &str) -> Result<String,
     Ok(base)
 }
 
+/// GH #2592: cleanup after a merged delivery removes the worker's checkout,
+/// but its registration still names that path, so the successor's start could
+/// not inspect it. Recreate a wholly absent checkout at the worker's own
+/// registered path, detached at the published target base: the start then
+/// prepares the task branch from it like any clean detached checkout. A path
+/// that exists in any form and every surviving branch are left untouched.
+fn restore_removed_worker_checkout(
+    worker: &cas_types::Agent,
+    checkout: &std::path::Path,
+    repo_root: &std::path::Path,
+    target: &str,
+) -> Result<(), String> {
+    let absent = matches!(std::fs::symlink_metadata(checkout),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    if !absent || checkout.file_name().and_then(|name| name.to_str()) != Some(worker.name.as_str()) {
+        return Ok(());
+    }
+    let git = GitOperations::new(repo_root.to_path_buf());
+    let base = worker_start_target_base(&git, target)
+        .map_err(|error| format!("Cannot recreate worker checkout {}: {error}", checkout.display()))?;
+    // `--force` also replaces a registration whose directory was deleted by hand.
+    let added = std::process::Command::new("git")
+        .args(["worktree", "add", "--detach", "--force"])
+        .arg(checkout)
+        .arg(&base)
+        .current_dir(repo_root)
+        .output()
+        .map_err(|error| format!("Cannot recreate worker checkout {}: {error}", checkout.display()))?;
+    if !added.status.success() {
+        return Err(format!(
+            "Cannot recreate worker checkout {}: {}",
+            checkout.display(),
+            String::from_utf8_lossy(&added.stderr).trim()
+        ));
+    }
+    let _ = git.init_submodules(checkout);
+    let _ = git.mark_config_skip_worktree(checkout);
+    crate::worktree::provision_worker_project_config(repo_root, checkout, &worker.name);
+    Ok(())
+}
+
 fn checkout_task_beside_parked_delivery(
     checkout: &std::path::Path,
     worker: &str,
@@ -3042,6 +3083,8 @@ impl CasCore {
                         crate::worker_task_queue::admit_checkout_switch(&self.cas_root, &worker, &admit_task)
                             .map_err(|error| error.message.into_owned())
                     };
+                    restore_removed_worker_checkout(&worker, worker_checkout, target_repo_root, target_branch)
+                        .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
                     let (worker_repo_root, _) = super::repo_context::git_layout(worker_checkout)
                         .map_err(|error| {
                             Self::error(
