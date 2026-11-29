@@ -4111,6 +4111,8 @@ impl CasCore {
                     } else { anchor.to_string() },
                 }));
             }
+            return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-59",
+                format!("Delivery branch {branch} is absent locally and on origin; no merge was attempted."))));
         }
         let mut branches = merge_source_refs(repo, &["for-each-ref", "--format=%(refname)", "refs/heads/factory/"])?;
         if !local_merge && git.has_origin_remote() {

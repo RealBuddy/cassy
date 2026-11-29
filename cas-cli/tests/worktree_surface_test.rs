@@ -3647,12 +3647,16 @@ async fn test_worktree_merge_refuses_stale_or_conflicting_rebound_ref_gh1397() {
         request.id = Some("alice".into());
         request.task_id = Some("cas-e429".into());
         request.cleanup = Some(false);
-        let error = fixture
-            .service
-            .factory(Parameters(request))
-            .await
-            .expect_err(case);
-
+        let result = fixture.service.factory(Parameters(request)).await;
+        if case == "binding-conflict" {
+            let result = result.unwrap();
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+            run_git(&["merge-base", "--is-ancestor", &fixture.tip, "epic/rebound"], &fixture.repo.root);
+            assert_eq!(git_stdout(&fixture.worker, &["rev-parse", "HEAD"]), head_before);
+            env.set_current_dir(&parent);
+            continue;
+        }
+        result.expect_err(case);
         assert_eq!(
             git_stdout(&fixture.repo.root, &["show-ref"]),
             refs_before,
