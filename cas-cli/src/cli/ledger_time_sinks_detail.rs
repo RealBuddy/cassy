@@ -1,0 +1,1295 @@
+//! Scorecard slice 3: the seven time-sink items that need more than the slice 1-2 rows.
+//! Every item reads rows other producers already keep. What no producer records is reported
+//! as an explicit count or reason; it is never folded into a zero.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use cas_store::{CheckOutcome, CheckStage, QualityEvent, QualityPayload};
+use cas_types::{Agent, AgentRole};
+use chrono::NaiveDateTime;
+use rusqlite::Connection;
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{
+    Distribution, Lease, Measure, Published, Span, Time, Waterfall, clipped, leases, measured,
+    minutes, parse_time, release_members, sensors, task_states, turn_span,
+};
+
+#[derive(Serialize)]
+pub(super) struct Detail {
+    phase_boundaries: Measure<Boundaries>,
+    worker_states: Measure<WorkerStates>,
+    reminders: Measure<Reminders>,
+    ci_load: Measure<CiLoad>,
+    review_deliveries: Measure<ReviewDeliveries>,
+    peer_action: Measure<PeerAction>,
+    model_cost: Measure<ModelCost>,
+}
+
+pub(super) fn build(
+    root: &Path,
+    db: &Connection,
+    events: &[QualityEvent],
+    window: Span,
+    agents: &[Agent],
+    waterfall: &Measure<Waterfall>,
+) -> Detail {
+    Detail {
+        phase_boundaries: measured(boundaries(db, events, window, agents)),
+        worker_states: measured(worker_states(root, db, events, window, agents)),
+        reminders: measured(reminders(db, events, window, agents)),
+        ci_load: measured(ci_load(root, window)),
+        review_deliveries: measured(review_deliveries(db, events, window)),
+        peer_action: measured(peer_action(db, events, window)),
+        model_cost: measured(model_cost(db, events, window, waterfall)),
+    }
+}
+
+fn time(value: &str) -> Option<Time> {
+    parse_time(value).or_else(|| {
+        NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
+            .ok()
+            .map(|at| at.and_utc())
+    })
+}
+fn within(at: Time, (since, until): Span) -> bool {
+    since <= at && at < until
+}
+fn covers(spans: &[Span], a: Time, b: Time) -> bool {
+    spans.iter().any(|span| span.0 <= a && b <= span.1)
+}
+fn earliest(map: &mut BTreeMap<String, Time>, key: String, at: Time) {
+    map.entry(key)
+        .and_modify(|old| *old = (*old).min(at))
+        .or_insert(at);
+}
+fn role(agents: &[Agent], id: Option<&String>) -> &'static str {
+    match agents.iter().find(|a| Some(&a.id) == id).map(|a| a.role) {
+        Some(AgentRole::Worker) => "worker",
+        Some(AgentRole::Supervisor) => "supervisor",
+        Some(_) => "other",
+        None => "unknown",
+    }
+}
+/// Every row of one observation kind, whatever its time.
+fn recorded(db: &Connection, kind: &str) -> Result<Vec<(String, Time, Value)>> {
+    let mut stmt = db.prepare(
+        "SELECT observation_key,occurred_at,payload FROM efficiency_observations WHERE kind=?1",
+    )?;
+    let rows = stmt.query_map([kind], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (key, at, payload) = row?;
+        Ok((
+            key,
+            time(&at).context("invalid observation timestamp")?,
+            serde_json::from_str(&payload)?,
+        ))
+    })
+    .collect()
+}
+
+// 1. Phase waterfall by boundary -------------------------------------------------------
+
+const BOUNDARIES: [&str; 11] = [
+    "created",
+    "assigned",
+    "first_turn",
+    "first_commit",
+    "park",
+    "review_start",
+    "review_verdict",
+    "queue_enter",
+    "main",
+    "tag",
+    "issue_closed",
+];
+
+#[derive(Serialize, Default)]
+struct PhaseStats {
+    /// Phases whose end boundary fell in the window.
+    completed_minutes: Distribution,
+    /// Start known, end unrecorded, a later boundary recorded in the window.
+    missing_boundary: usize,
+    /// Start known, nothing later recorded, and the task closed in the window.
+    ended_here: usize,
+    /// Start known, nothing later recorded, task still open: minutes to window end.
+    censored: usize,
+    censored_minutes: f64,
+    /// End recorded before start; excluded from the distribution.
+    order_violations: usize,
+}
+#[derive(Serialize)]
+struct Boundaries {
+    tasks: usize,
+    tasks_with_boundary: BTreeMap<&'static str, usize>,
+    phases: BTreeMap<String, PhaseStats>,
+    unavailable_sources: BTreeMap<&'static str, String>,
+    coverage: &'static str,
+}
+
+fn boundaries(
+    db: &Connection,
+    events: &[QualityEvent],
+    window: Span,
+    agents: &[Agent],
+) -> Result<Boundaries> {
+    let mut tasks = BTreeMap::<String, [Option<Time>; 11]>::new();
+    let mut closed = BTreeMap::<String, Time>::new();
+    let mut stmt = db.prepare("SELECT id,created_at,closed_at FROM tasks")?;
+    for row in stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })? {
+        let (id, created, done) = row?;
+        let created = time(&created).context("invalid task creation")?;
+        if created >= window.1 {
+            continue;
+        }
+        tasks.entry(id.clone()).or_default()[0] = Some(created);
+        if let Some(at) = done.as_deref().and_then(time) {
+            closed.insert(id, at);
+        }
+    }
+    let mut unavailable = BTreeMap::new();
+    let mut fill = |index: usize, found: Result<BTreeMap<String, Time>>| match found {
+        Ok(found) => {
+            for (task, at) in found {
+                if let Some(slots) = tasks.get_mut(&task) {
+                    slots[index] = Some(at);
+                }
+            }
+        }
+        Err(error) => {
+            unavailable.insert(BOUNDARIES[index], error.to_string());
+        }
+    };
+    fill(
+        1,
+        (|| {
+            let mut stmt = db.prepare(
+                "SELECT summary,created_at FROM prompt_queue WHERE summary LIKE 'Assigned task: %'",
+            )?;
+            let mut out = BTreeMap::new();
+            for row in stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (summary, at) = row?;
+                if let (Some(task), Some(at)) =
+                    (summary.strip_prefix("Assigned task: "), time(&at))
+                {
+                    earliest(&mut out, task.trim().into(), at);
+                }
+            }
+            Ok(out)
+        })(),
+    );
+    let workers: BTreeSet<_> = agents
+        .iter()
+        .filter(|a| a.role == AgentRole::Worker)
+        .map(|a| &a.id)
+        .collect();
+    let mut first_turn = BTreeMap::new();
+    for event in events {
+        if let (QualityPayload::Turn { .. }, Some(task), Some(actor)) =
+            (&event.payload, &event.task_id, &event.actor)
+            && workers.contains(actor)
+        {
+            earliest(
+                &mut first_turn,
+                task.clone(),
+                turn_span(event).map_or(event.occurred_at, |span| span.0),
+            );
+        }
+    }
+    fill(2, Ok(first_turn));
+    fill(
+        3,
+        (|| {
+            let (held, _) = leases(db, window.1)?;
+            let mut commits = BTreeMap::<String, Vec<Time>>::new();
+            let mut stmt = db.prepare("SELECT agent_id,committed_at FROM commit_links")?;
+            for row in stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (agent, at) = row?;
+                if let Some(at) = time(&at) {
+                    commits.entry(agent).or_default().push(at);
+                }
+            }
+            let mut out = BTreeMap::new();
+            for Lease { task, agent, span } in held {
+                if let Some(at) = commits
+                    .get(&agent)
+                    .into_iter()
+                    .flatten()
+                    .filter(|at| span.0 <= **at && **at <= span.1)
+                    .min()
+                {
+                    earliest(&mut out, task, *at);
+                }
+            }
+            Ok(out)
+        })(),
+    );
+    let parks: Result<BTreeMap<String, Time>> = sensors::parks(db)
+        .map(|rows| rows.into_iter().map(|p| (p.task_id, p.parked_at)).collect());
+    let parked = parks.as_ref().ok().cloned().unwrap_or_default();
+    fill(4, parks);
+    // A verifier or QA run recorded after the park is the delivery's review; the verdict that
+    // admits it is the last pass.
+    let mut runs = BTreeMap::<&String, Vec<(Time, Time, bool)>>::new();
+    for event in events {
+        if let (
+            QualityPayload::CheckRun {
+                stage: CheckStage::Verifier | CheckStage::Qa,
+                outcome,
+                minutes,
+                ..
+            },
+            Some(task),
+        ) = (&event.payload, &event.task_id)
+        {
+            let start = minutes.filter(|n| n.is_finite() && *n >= 0.0).map_or(
+                event.occurred_at,
+                |n| event.occurred_at - chrono::Duration::milliseconds((n * 60_000.0) as i64),
+            );
+            runs.entry(task).or_default().push((
+                start,
+                event.occurred_at,
+                *outcome == CheckOutcome::Pass,
+            ));
+        }
+    }
+    let (mut review_start, mut review_verdict) = (BTreeMap::new(), BTreeMap::new());
+    for (task, rows) in runs {
+        for (start, verdict, pass) in rows
+            .into_iter()
+            .filter(|(_, verdict, _)| parked.get(task).is_none_or(|park| verdict >= park))
+        {
+            earliest(&mut review_start, task.clone(), start);
+            if pass {
+                review_verdict
+                    .entry(task.clone())
+                    .and_modify(|old: &mut Time| *old = (*old).max(verdict))
+                    .or_insert(verdict);
+            }
+        }
+    }
+    fill(5, Ok(review_start));
+    fill(6, Ok(review_verdict));
+    fill(
+        7,
+        recorded(db, "merge_queue_entered").map(|rows| {
+            let mut out = BTreeMap::new();
+            for (task, at, _) in rows {
+                earliest(&mut out, task, at);
+            }
+            out
+        }),
+    );
+    let released = release_members(db, events);
+    let published: BTreeMap<String, Published> = released
+        .as_ref()
+        .map(|(members, _)| members.clone())
+        .unwrap_or_default();
+    let reason = |basis: &str| match &released {
+        Err(error) => Err(anyhow::anyhow!(error.to_string())),
+        Ok((_, false)) => Err(anyhow::anyhow!("{basis}: release membership not retained")),
+        Ok(_) => Ok(()),
+    };
+    fill(
+        8,
+        reason("main").map(|()| {
+            published
+                .iter()
+                .filter_map(|(task, p)| Some((task.clone(), p.main?)))
+                .collect()
+        }),
+    );
+    fill(
+        9,
+        reason("tag").map(|()| {
+            published
+                .iter()
+                .map(|(task, p)| (task.clone(), p.published))
+                .collect()
+        }),
+    );
+    let closures = recorded(db, "issue_closed");
+    fill(
+        10,
+        reason("issue_closed").and_then(|()| {
+            let mut by_issue = BTreeMap::new();
+            for (_, at, payload) in closures? {
+                if let Some(issue) = payload["issue"].as_str() {
+                    earliest(&mut by_issue, issue.to_lowercase(), at);
+                }
+            }
+            let mut out = BTreeMap::new();
+            for (task, p) in &published {
+                for at in p.issues.iter().filter_map(|issue| by_issue.get(issue)) {
+                    earliest(&mut out, task.clone(), *at);
+                }
+            }
+            Ok(out)
+        }),
+    );
+    let mut out = Boundaries {
+        tasks: 0,
+        tasks_with_boundary: BTreeMap::new(),
+        phases: BTreeMap::new(),
+        unavailable_sources: unavailable,
+        coverage: "Phase = adjacent recorded boundaries; first_turn is the start of a worker turn, review boundaries are verifier/QA runs recorded after the park, queue_enter is the first merge-queue entry (recorded since this producer shipped), main/tag/issue_closed come from release membership. Samples count when their end falls in the window.",
+    };
+    let mut samples = BTreeMap::<String, Vec<f64>>::new();
+    for (task, at) in &tasks {
+        let done = closed.get(task).copied();
+        if done.is_some()
+            && at
+                .iter()
+                .flatten()
+                .copied()
+                .chain(done)
+                .max()
+                .is_none_or(|last| last < window.0)
+        {
+            continue;
+        }
+        out.tasks += 1;
+        for (i, _) in at.iter().enumerate().filter(|(_, at)| at.is_some()) {
+            *out.tasks_with_boundary.entry(BOUNDARIES[i]).or_default() += 1;
+        }
+        for i in 0..BOUNDARIES.len() - 1 {
+            let Some(from) = at[i] else { continue };
+            let name = format!("{}_to_{}", BOUNDARIES[i], BOUNDARIES[i + 1]);
+            let stats = out.phases.entry(name.clone()).or_default();
+            match (at[i + 1], at[i + 2..].iter().flatten().next()) {
+                (Some(to), _) if to < from => {
+                    stats.order_violations += usize::from(within(to, window));
+                }
+                (Some(to), _) => {
+                    if within(to, window) {
+                        samples.entry(name).or_default().push(minutes((from, to)));
+                    }
+                }
+                (None, Some(later)) => stats.missing_boundary += usize::from(within(*later, window)),
+                (None, None) => match done {
+                    Some(end) if end < window.1 => stats.ended_here += usize::from(end >= window.0),
+                    _ => {
+                        if let Some(span) = clipped((from, window.1), window) {
+                            stats.censored += 1;
+                            stats.censored_minutes += minutes(span);
+                        }
+                    }
+                },
+            }
+        }
+    }
+    for (name, values) in samples {
+        out.phases.entry(name).or_default().completed_minutes = Distribution::from(values);
+    }
+    Ok(out)
+}
+
+// 2. Cause-level worker states -----------------------------------------------------------
+
+#[derive(Serialize, Default)]
+struct StateMinutes {
+    observed_alive: f64,
+    compiling: f64,
+    /// In a completed turn and not compiling. Turn rows keep one duration, so thinking and
+    /// tool-running time are not separable.
+    thinking_or_tool_unsplit: f64,
+    waiting_on_ci: f64,
+    waiting_on_review: f64,
+    waiting_on_supervisor: f64,
+    /// Leased, out of turn, and no recorded cause.
+    leased_unattributed: f64,
+    idle_with_ready_work: f64,
+    idle_nothing_ready: f64,
+}
+impl StateMinutes {
+    fn add(&mut self, other: &Self) {
+        self.observed_alive += other.observed_alive;
+        self.compiling += other.compiling;
+        self.thinking_or_tool_unsplit += other.thinking_or_tool_unsplit;
+        self.waiting_on_ci += other.waiting_on_ci;
+        self.waiting_on_review += other.waiting_on_review;
+        self.waiting_on_supervisor += other.waiting_on_supervisor;
+        self.leased_unattributed += other.leased_unattributed;
+        self.idle_with_ready_work += other.idle_with_ready_work;
+        self.idle_nothing_ready += other.idle_nothing_ready;
+    }
+}
+#[derive(Serialize)]
+struct WorkerStates {
+    by_worker: BTreeMap<String, StateMinutes>,
+    fleet: StateMinutes,
+    checks_without_duration: usize,
+    coverage: &'static str,
+}
+
+/// Spans in which some startable task sat unclaimed: created (or its last `requires-start`
+/// prerequisite closed) until first claim, first start or close. Epics and gates are not worker work.
+fn ready_spans(db: &Connection, until: Time) -> Result<Vec<Span>> {
+    let mut closed = BTreeMap::<String, Time>::new();
+    let mut startable = vec![];
+    let mut stmt = db.prepare("SELECT id,created_at,closed_at,task_type FROM tasks")?;
+    for row in stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })? {
+        let (id, created, done, kind) = row?;
+        if let Some(at) = done.as_deref().and_then(time) {
+            closed.insert(id.clone(), at);
+        }
+        if !matches!(kind.as_str(), "epic" | "gate") {
+            startable.push((id, time(&created).context("invalid task creation")?));
+        }
+    }
+    let mut gates = BTreeMap::<String, Vec<String>>::new();
+    let mut stmt = db.prepare("SELECT from_id,to_id FROM dependencies WHERE dep_type='requires-start'")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (task, prerequisite) = row?;
+        gates.entry(task).or_default().push(prerequisite);
+    }
+    let mut taken = BTreeMap::<String, Time>::new();
+    let mut stmt = db.prepare("SELECT task_id,timestamp FROM task_lease_history WHERE event_type='claimed'")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (task, at) = row?;
+        earliest(&mut taken, task, time(&at).context("invalid lease timestamp")?);
+    }
+    let mut stmt = db.prepare("SELECT entity_id,created_at FROM events WHERE event_type='task_started'")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (task, at) = row?;
+        earliest(&mut taken, task, time(&at).context("invalid task start")?);
+    }
+    let mut spans: Vec<Span> = vec![];
+    for (id, created) in startable {
+        let mut from = created;
+        let mut gated = false;
+        for prerequisite in gates.get(&id).into_iter().flatten() {
+            match closed.get(prerequisite) {
+                Some(at) => from = from.max(*at),
+                None => gated = true,
+            }
+        }
+        let to = [taken.get(&id), closed.get(&id)]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(until, |at| (*at).min(until));
+        if !gated && from < to {
+            spans.push((from, to));
+        }
+    }
+    spans.sort();
+    let mut merged: Vec<Span> = vec![];
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.0 <= last.1 => last.1 = last.1.max(span.1),
+            _ => merged.push(span),
+        }
+    }
+    Ok(merged)
+}
+
+fn worker_states(
+    root: &Path,
+    db: &Connection,
+    events: &[QualityEvent],
+    window: Span,
+    agents: &[Agent],
+) -> Result<WorkerStates> {
+    let (held_all, _) = leases(db, window.1)?;
+    let states = task_states(db)?;
+    let parked: BTreeMap<String, Time> = sensors::parks(db)?
+        .into_iter()
+        .map(|p| (p.task_id, p.parked_at))
+        .collect();
+    let ready = ready_spans(db, window.1)?;
+    let runs = crate::factory_worker_runs::spans(root)?;
+    let (mut ci, mut review) = (BTreeMap::<&String, Vec<Span>>::new(), BTreeMap::<&String, Vec<Span>>::new());
+    let mut checks_without_duration = 0;
+    for event in events {
+        let (
+            QualityPayload::CheckRun {
+                stage, minutes, ..
+            },
+            Some(task),
+        ) = (&event.payload, &event.task_id)
+        else {
+            continue;
+        };
+        let into = match stage {
+            CheckStage::Lane => &mut ci,
+            CheckStage::Verifier | CheckStage::Qa => &mut review,
+            _ => continue,
+        };
+        match minutes.filter(|n| n.is_finite() && *n >= 0.0) {
+            Some(n) => into.entry(task).or_default().push((
+                event.occurred_at - chrono::Duration::milliseconds((n * 60_000.0) as i64),
+                event.occurred_at,
+            )),
+            None => checks_without_duration += 1,
+        }
+    }
+    let mut out = WorkerStates {
+        by_worker: BTreeMap::new(),
+        fleet: StateMinutes::default(),
+        checks_without_duration,
+        coverage: "Partition of alive minutes, first match wins: compiling (retained capped-run spans, which start at queue admission), completed turn, blocked (waiting on review when parked, else on the supervisor), recorded review or lane CI span, leased with no cause, idle. Ready work is rebuilt from creation, requires-start closure, first claim or start and close; a reopened task is not re-added. Turn rows keep one duration, so thinking and tool time stay unsplit.",
+    };
+    for agent in agents.iter().filter(|a| a.role == AgentRole::Worker) {
+        let Some(alive) = clipped((agent.registered_at, agent.last_heartbeat), window) else {
+            continue;
+        };
+        let held: Vec<&Lease> = held_all.iter().filter(|l| l.agent == agent.id).collect();
+        let turns: Vec<Span> = events
+            .iter()
+            .filter(|e| e.actor.as_ref() == Some(&agent.id))
+            .filter_map(|e| turn_span(e).and_then(|span| clipped(span, alive)))
+            .collect();
+        let compiling: Vec<Span> = runs
+            .iter()
+            .filter(|(id, name, _, _)| *id == agent.id || *name == agent.name)
+            .filter_map(|(_, _, start, end)| clipped((*start, end.unwrap_or(window.1)), alive))
+            .collect();
+        let mut cuts = BTreeSet::from([alive.0, alive.1]);
+        let mut cut = |span: Span| {
+            if let Some((a, b)) = clipped(span, alive) {
+                cuts.extend([a, b]);
+            }
+        };
+        for span in turns.iter().chain(&compiling).chain(&ready) {
+            cut(*span);
+        }
+        for lease in &held {
+            cut(lease.span);
+            for span in ci.get(&lease.task).into_iter().chain(review.get(&lease.task)).flatten() {
+                cut(*span);
+            }
+            for (at, _) in states.get(&lease.task).into_iter().flatten() {
+                cut((*at, *at + chrono::Duration::milliseconds(1)));
+            }
+            if let Some(at) = parked.get(&lease.task) {
+                cut((*at, *at + chrono::Duration::milliseconds(1)));
+            }
+        }
+        let cuts: Vec<_> = cuts.into_iter().collect();
+        let mut row = StateMinutes {
+            observed_alive: minutes(alive),
+            ..Default::default()
+        };
+        for pair in cuts.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let n = minutes((a, b));
+            let current: Vec<_> = held
+                .iter()
+                .filter(|l| l.span.0 <= a && b <= l.span.1)
+                .map(|l| &l.task)
+                .collect();
+            let blocked = current.iter().any(|task| {
+                states
+                    .get(*task)
+                    .and_then(|s| s.iter().rev().find(|(at, _)| *at <= a))
+                    .is_some_and(|(_, blocked)| *blocked)
+            });
+            let waiting_on = |spans: &BTreeMap<&String, Vec<Span>>| {
+                current
+                    .iter()
+                    .any(|task| spans.get(*task).is_some_and(|s| covers(s, a, b)))
+            };
+            if covers(&compiling, a, b) {
+                row.compiling += n;
+            } else if covers(&turns, a, b) {
+                row.thinking_or_tool_unsplit += n;
+            } else if blocked && current.iter().any(|t| parked.get(*t).is_some_and(|p| *p <= a)) {
+                row.waiting_on_review += n;
+            } else if blocked {
+                row.waiting_on_supervisor += n;
+            } else if waiting_on(&review) {
+                row.waiting_on_review += n;
+            } else if waiting_on(&ci) {
+                row.waiting_on_ci += n;
+            } else if !current.is_empty() {
+                row.leased_unattributed += n;
+            } else if covers(&ready, a, b) {
+                row.idle_with_ready_work += n;
+            } else {
+                row.idle_nothing_ready += n;
+            }
+        }
+        out.fleet.add(&row);
+        out.by_worker.insert(agent.id.clone(), row);
+    }
+    Ok(out)
+}
+
+// 3. Reminders fired vs acted -------------------------------------------------------------
+
+#[derive(Serialize, Default)]
+struct RoleReminders {
+    fired: usize,
+    woke_turn: usize,
+    acted: usize,
+    no_op: usize,
+    /// Fired, but no reminder-woken turn by the recipient followed.
+    no_turn: usize,
+}
+#[derive(Serialize)]
+struct Reminders {
+    by_recipient_role: BTreeMap<&'static str, RoleReminders>,
+    fired_to_turn_minutes: Distribution,
+    /// Reminder-woken turns with no fired row left to explain them.
+    turns_without_fired_row: usize,
+    coverage: &'static str,
+}
+
+fn reminders(
+    db: &Connection,
+    events: &[QualityEvent],
+    window: Span,
+    agents: &[Agent],
+) -> Result<Reminders> {
+    let mut stmt = db.prepare("SELECT COALESCE(NULLIF(target_id,''),supervisor_id),fired_at FROM reminders WHERE fired_at IS NOT NULL ORDER BY fired_at,id")?;
+    let mut fired = BTreeMap::<String, Vec<Time>>::new();
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (recipient, at) = row?;
+        let at = time(&at).context("invalid reminder timestamp")?;
+        if within(at, window) {
+            fired.entry(recipient).or_default().push(at);
+        }
+    }
+    let mut woken = BTreeMap::<&String, Vec<(Time, bool)>>::new();
+    for event in events.iter().filter(|e| within(e.occurred_at, window)) {
+        if let (
+            QualityPayload::Turn {
+                notice_kind: Some(kind),
+                no_op,
+                ..
+            },
+            Some(actor),
+        ) = (&event.payload, &event.actor)
+            && kind == "reminder_fired"
+        {
+            woken.entry(actor).or_default().push((event.occurred_at, *no_op));
+        }
+    }
+    let mut out = Reminders {
+        by_recipient_role: BTreeMap::new(),
+        fired_to_turn_minutes: Distribution::default(),
+        turns_without_fired_row: 0,
+        coverage: "A fired reminder matches the recipient's first unmatched reminder-woken turn ending at or after it; acted = that turn was not a no-op. Reminders carry no delivery receipt.",
+    };
+    let mut latency = vec![];
+    for (recipient, times) in &fired {
+        let row = out
+            .by_recipient_role
+            .entry(role(agents, Some(recipient)))
+            .or_default();
+        let mut turns = woken.remove(recipient).unwrap_or_default();
+        turns.sort_by_key(|(at, _)| *at);
+        let mut used = vec![false; turns.len()];
+        for at in times {
+            row.fired += 1;
+            match (0..turns.len()).find(|i| !used[*i] && turns[*i].0 >= *at) {
+                Some(i) => {
+                    used[i] = true;
+                    row.woke_turn += 1;
+                    row.acted += usize::from(!turns[i].1);
+                    row.no_op += usize::from(turns[i].1);
+                    latency.push(minutes((*at, turns[i].0)));
+                }
+                None => row.no_turn += 1,
+            }
+        }
+        out.turns_without_fired_row += used.iter().filter(|used| !**used).count();
+    }
+    out.turns_without_fired_row += woken.values().map(Vec::len).sum::<usize>();
+    out.fired_to_turn_minutes = Distribution::from(latency);
+    Ok(out)
+}
+
+// 4. CI reruns and runner-pool saturation --------------------------------------------------
+
+#[derive(Serialize)]
+struct CiLoad {
+    jobs: usize,
+    rerun_jobs: usize,
+    rerun_run_minutes: f64,
+    /// Jobs captured without a name or head commit, which cannot be matched to a rerun.
+    missing_identity: usize,
+    jobs_without_queue_or_run_span: usize,
+    peak_running: usize,
+    peak_queued: usize,
+    minutes_with_queue: f64,
+    /// Minutes with a queue while running jobs equalled the observed peak.
+    minutes_queued_at_peak_running: f64,
+    pool_size_recorded: bool,
+    coverage: &'static str,
+}
+
+fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
+    let capture = sensors::recorded_ci(root, window.0, window.1)?;
+    let jobs: Vec<_> = capture
+        .jobs
+        .iter()
+        .filter(|job| job.run_created_at.is_some_and(|at| within(at, window)))
+        .collect();
+    let run_minutes = |job: &sensors::JobTiming| {
+        job.started_at
+            .zip(job.completed_at)
+            .filter(|(a, b)| b >= a)
+            .map(minutes)
+    };
+    let mut groups = BTreeMap::<(&str, &str), Vec<&sensors::JobTiming>>::new();
+    let mut missing_identity = 0;
+    for job in jobs.iter().copied() {
+        match (job.head_sha.as_deref(), job.name.as_deref()) {
+            (Some(sha), Some(name)) => groups.entry((sha, name)).or_default().push(job),
+            _ => missing_identity += 1,
+        }
+    }
+    let (mut rerun_jobs, mut rerun_run_minutes) = (0, 0.0);
+    for group in groups.values_mut() {
+        group.sort_by_key(|job| (job.run_attempt.unwrap_or(1), job.created_at, job.job_id));
+        for job in group.iter().skip(1) {
+            rerun_jobs += 1;
+            rerun_run_minutes += run_minutes(job).unwrap_or(0.0);
+        }
+    }
+    let mut edges: Vec<(Time, i64, i64)> = vec![];
+    let mut missing_span = 0;
+    for job in &jobs {
+        let mut spans = 0;
+        if let Some(span) = job
+            .created_at
+            .zip(job.started_at)
+            .filter(|(a, b)| b >= a)
+            .and_then(|span| clipped(span, window))
+        {
+            edges.extend([(span.0, 1, 0), (span.1, -1, 0)]);
+            spans += 1;
+        }
+        if let Some(span) = job
+            .started_at
+            .zip(job.completed_at)
+            .filter(|(a, b)| b >= a)
+            .and_then(|span| clipped(span, window))
+        {
+            edges.extend([(span.0, 0, 1), (span.1, 0, -1)]);
+            spans += 1;
+        }
+        missing_span += usize::from(spans < 2);
+    }
+    edges.sort();
+    let (mut queued, mut running) = (0_i64, 0_i64);
+    let mut segments = vec![];
+    for (i, (at, dq, dr)) in edges.iter().enumerate() {
+        queued += dq;
+        running += dr;
+        if let Some(next) = edges.get(i + 1)
+            && next.0 > *at
+        {
+            segments.push((minutes((*at, next.0)), queued, running));
+        }
+    }
+    let peak_running = segments.iter().map(|s| s.2).max().unwrap_or(0);
+    Ok(CiLoad {
+        jobs: jobs.len(),
+        rerun_jobs,
+        rerun_run_minutes,
+        missing_identity,
+        jobs_without_queue_or_run_span: missing_span,
+        peak_running: peak_running as usize,
+        peak_queued: segments.iter().map(|s| s.1).max().unwrap_or(0) as usize,
+        minutes_with_queue: segments.iter().filter(|s| s.1 > 0).map(|s| s.0).sum(),
+        minutes_queued_at_peak_running: segments
+            .iter()
+            .filter(|s| s.1 > 0 && s.2 == peak_running)
+            .map(|s| s.0)
+            .sum(),
+        pool_size_recorded: false,
+        coverage: "From retained job timestamps. A rerun is a later attempt of the same job name on the same commit. The runner-pool size is not recorded, so saturation is inferred from the observed peak of concurrently running jobs.",
+    })
+}
+
+// 5. Per-delivery review ---------------------------------------------------------------------
+
+#[derive(Serialize, Default)]
+struct Findings {
+    total: usize,
+    by_reach: BTreeMap<String, usize>,
+    /// Currently labelled reach:theoretical; label history is not retained.
+    judged_theoretical: usize,
+    by_delivery_task: BTreeMap<String, usize>,
+    unattributed: usize,
+}
+#[derive(Serialize)]
+struct ReviewDeliveries {
+    deliveries: usize,
+    rounds_per_delivery: Distribution,
+    minutes_per_round: Distribution,
+    missing_duration: usize,
+    rounds_without_cycle: usize,
+    outcomes: BTreeMap<String, usize>,
+    provenance: BTreeMap<String, usize>,
+    findings: Findings,
+    coverage: &'static str,
+}
+
+fn review_deliveries(db: &Connection, events: &[QualityEvent], window: Span) -> Result<ReviewDeliveries> {
+    let mut deliveries = BTreeMap::<(String, String), usize>::new();
+    let mut out = ReviewDeliveries {
+        deliveries: 0,
+        rounds_per_delivery: Distribution::default(),
+        minutes_per_round: Distribution::default(),
+        missing_duration: 0,
+        rounds_without_cycle: 0,
+        outcomes: BTreeMap::new(),
+        provenance: BTreeMap::new(),
+        findings: Findings::default(),
+        coverage: "A delivery is one task and review cycle; rounds without a cycle id group by task. Findings are follow-up tasks created in the window from a review, attributed through their recorded origin; theoretical is the label at read time.",
+    };
+    let mut rounds = vec![];
+    for event in events.iter().filter(|e| within(e.occurred_at, window)) {
+        let QualityPayload::CheckRun {
+            stage: CheckStage::Verifier | CheckStage::Qa,
+            outcome,
+            minutes,
+            review,
+            ..
+        } = &event.payload
+        else {
+            continue;
+        };
+        let cycle = review.as_ref().and_then(|r| r.cycle_id.clone());
+        out.rounds_without_cycle += usize::from(cycle.is_none());
+        *deliveries
+            .entry((
+                event.task_id.clone().unwrap_or_else(|| "unknown".into()),
+                cycle.unwrap_or_else(|| "unknown".into()),
+            ))
+            .or_default() += 1;
+        *out.outcomes.entry(format!("{outcome:?}").to_lowercase()).or_default() += 1;
+        *out.provenance
+            .entry(review.as_ref().map_or("unknown", |r| r.provenance.as_str()).into())
+            .or_default() += 1;
+        match minutes {
+            Some(n) => rounds.push(*n),
+            None => out.missing_duration += 1,
+        }
+    }
+    out.deliveries = deliveries.len();
+    out.rounds_per_delivery = Distribution::from(deliveries.values().map(|n| *n as f64).collect());
+    out.minutes_per_round = Distribution::from(rounds);
+    let mut stmt = db.prepare("SELECT labels,notes,created_at FROM tasks WHERE labels LIKE '%from-finding%'")?;
+    let mut verification = db.prepare("SELECT task_id FROM verifications WHERE id=?1")?;
+    for row in stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })? {
+        let (labels, notes, created) = row?;
+        if !time(&created).is_some_and(|at| within(at, window)) {
+            continue;
+        }
+        let labels: Vec<String> = serde_json::from_str(&labels).unwrap_or_default();
+        if !labels.iter().any(|l| l == "from-finding") {
+            continue;
+        }
+        let findings = &mut out.findings;
+        findings.total += 1;
+        let reach = labels
+            .iter()
+            .find_map(|l| l.strip_prefix("reach:"))
+            .unwrap_or("unlabelled");
+        *findings.by_reach.entry(reach.into()).or_default() += 1;
+        findings.judged_theoretical += usize::from(reach == "theoretical");
+        let origin = notes
+            .lines()
+            .find_map(|line| line.strip_prefix("Finding origin: "))
+            .map(str::trim);
+        let delivery = match origin.and_then(|o| o.split_once(':')) {
+            Some(("qa", task)) => Some(task.to_string()),
+            Some(("verification", id)) => verification
+                .query_row([id], |r| r.get::<_, String>(0))
+                .ok(),
+            _ => None,
+        };
+        match delivery {
+            Some(task) => *findings.by_delivery_task.entry(task).or_default() += 1,
+            None => findings.unattributed += 1,
+        }
+    }
+    Ok(out)
+}
+
+// 6. Peer message to action, and idle peer capacity while this machine was capped ------------
+
+#[derive(Serialize, Default)]
+struct PeerCapacity {
+    samples: usize,
+    /// Samples where at least one other machine advertised a free worker slot.
+    samples_with_free_peer_slots: usize,
+    /// Peer observations without a fresh capacity sample.
+    peer_observations_without_sample: usize,
+    free_slot_samples_by_machine: BTreeMap<String, usize>,
+    coverage: &'static str,
+}
+#[derive(Serialize)]
+struct PeerAction {
+    admitted: usize,
+    acted: usize,
+    no_op_only: usize,
+    no_turn: usize,
+    admitted_to_action_minutes: Distribution,
+    capped_capacity: PeerCapacity,
+}
+
+fn peer_action(db: &Connection, events: &[QualityEvent], window: Span) -> Result<PeerAction> {
+    let mut turns = BTreeMap::<&String, Vec<(Time, bool)>>::new();
+    for event in events {
+        if let (QualityPayload::Turn { no_op, .. }, Some(actor)) = (&event.payload, &event.actor) {
+            turns.entry(actor).or_default().push((event.occurred_at, *no_op));
+        }
+    }
+    let mut out = PeerAction {
+        admitted: 0,
+        acted: 0,
+        no_op_only: 0,
+        no_turn: 0,
+        admitted_to_action_minutes: Distribution::default(),
+        capped_capacity: PeerCapacity {
+            coverage: "Sampled only when a supervisor attempted a build route with this machine at capacity and automatic routing on; zero samples means unobserved, not idle. Free slots are a peer's advertised slots, not proven idle time.",
+            ..Default::default()
+        },
+    };
+    let mut latency = vec![];
+    for (_, admitted, payload) in recorded(db, "peer_admitted")?
+        .into_iter()
+        .filter(|(_, at, _)| within(*at, window))
+    {
+        out.admitted += 1;
+        let after: Vec<_> = payload["recipient"]
+            .as_str()
+            .and_then(|recipient| turns.get(&recipient.to_string()))
+            .into_iter()
+            .flatten()
+            .filter(|(at, _)| *at >= admitted)
+            .collect();
+        match after.iter().filter(|(_, no_op)| !no_op).map(|(at, _)| *at).min() {
+            Some(at) => {
+                out.acted += 1;
+                latency.push(minutes((admitted, at)));
+            }
+            None if after.is_empty() => out.no_turn += 1,
+            None => out.no_op_only += 1,
+        }
+    }
+    out.admitted_to_action_minutes = Distribution::from(latency);
+    let capacity = &mut out.capped_capacity;
+    for (_, _, payload) in recorded(db, "capped_capacity")?
+        .into_iter()
+        .filter(|(_, at, _)| within(*at, window))
+    {
+        capacity.samples += 1;
+        let mut free = false;
+        for peer in payload["peers"].as_array().into_iter().flatten() {
+            match peer["free_slots"].as_u64() {
+                None => capacity.peer_observations_without_sample += 1,
+                Some(n) if n > 0 => {
+                    free = true;
+                    *capacity
+                        .free_slot_samples_by_machine
+                        .entry(peer["machine"].as_str().unwrap_or("unknown").into())
+                        .or_default() += 1;
+                }
+                Some(_) => {}
+            }
+        }
+        capacity.samples_with_free_peer_slots += usize::from(free);
+    }
+    Ok(out)
+}
+
+// 7. Tokens and model-minutes by harness and model -------------------------------------------
+
+#[derive(Serialize, Default)]
+struct Spend {
+    turns: usize,
+    minutes: f64,
+    input: u64,
+    output: u64,
+    cached_input: u64,
+    missing_minutes: usize,
+    missing_tokens: usize,
+}
+impl Spend {
+    fn add(&mut self, event: &QualityEvent) {
+        if let QualityPayload::Turn {
+            input_tokens,
+            output_tokens,
+            minutes,
+            spend,
+            ..
+        } = &event.payload
+        {
+            self.turns += 1;
+            self.input += input_tokens.unwrap_or(0);
+            self.output += output_tokens.unwrap_or(0);
+            self.cached_input += spend.as_ref().and_then(|s| s.cached_input_tokens).unwrap_or(0);
+            self.missing_tokens += usize::from(input_tokens.is_none() || output_tokens.is_none());
+            match minutes.filter(|n| n.is_finite() && *n >= 0.0) {
+                Some(n) => self.minutes += n,
+                None => self.missing_minutes += 1,
+            }
+        }
+    }
+}
+#[derive(Serialize)]
+struct ModelCost {
+    by_model: BTreeMap<String, Spend>,
+    /// Phase (as in the phase waterfall) then model; turns outside every phase are `unattributed`.
+    by_phase: BTreeMap<String, BTreeMap<String, Spend>>,
+    shipped_fix_tasks: usize,
+    shipped_fixes_by_model: BTreeMap<String, Spend>,
+    turns_without_model_identity: usize,
+    coverage: &'static str,
+}
+
+fn model_cost(
+    db: &Connection,
+    events: &[QualityEvent],
+    window: Span,
+    waterfall: &Measure<Waterfall>,
+) -> Result<ModelCost> {
+    let (fixed, _) = super::fixed_tasks(db, events, window)?;
+    let mut phases = BTreeMap::<&String, Vec<&super::Phase>>::new();
+    if let Measure::Known(w) = waterfall {
+        for phase in &w.tasks {
+            phases.entry(&phase.task_id).or_default().push(phase);
+        }
+    }
+    let mut out = ModelCost {
+        by_model: BTreeMap::new(),
+        by_phase: BTreeMap::new(),
+        shipped_fix_tasks: fixed.len(),
+        shipped_fixes_by_model: BTreeMap::new(),
+        turns_without_model_identity: 0,
+        coverage: "Model-minutes are completed-turn minutes; a turn is attributed to the phase that fully contains it, and shipped fixes count every retained turn of a bug that reached main or a release in the window. Costs are lower bounds when turns lack task attribution.",
+    };
+    for event in events {
+        let QualityPayload::Turn { spend, .. } = &event.payload else {
+            continue;
+        };
+        let part = |value: Option<&String>| value.map_or("unknown", String::as_str).to_string();
+        let key = format!(
+            "{}/{}",
+            part(spend.as_ref().and_then(|s| s.harness.as_ref())),
+            part(spend.as_ref().and_then(|s| s.model.as_ref()))
+        );
+        let identified = spend.as_ref().is_some_and(|s| s.harness.is_some() && s.model.is_some());
+        if within(event.occurred_at, window) {
+            out.turns_without_model_identity += usize::from(!identified);
+            out.by_model.entry(key.clone()).or_default().add(event);
+            let phase = event
+                .task_id
+                .as_ref()
+                .and_then(|task| phases.get(task))
+                .and_then(|list| {
+                    let span = turn_span(event)?;
+                    list.iter()
+                        .find(|p| p.started_at <= span.0 && span.1 <= p.ended_at)
+                })
+                .map_or("unattributed", |p| p.phase);
+            out.by_phase
+                .entry(phase.into())
+                .or_default()
+                .entry(key.clone())
+                .or_default()
+                .add(event);
+        }
+        if event.task_id.as_ref().is_some_and(|task| fixed.contains(task)) {
+            out.shipped_fixes_by_model.entry(key).or_default().add(event);
+        }
+    }
+    Ok(out)
+}
+
+// Rendering ---------------------------------------------------------------------------------
+
+pub(super) fn render(out: &mut String, detail: &Detail) {
+    let number = |n: Option<f64>| n.map_or_else(|| "unknown".into(), |n| format!("{n:.2}"));
+    let dist = |d: &Distribution| {
+        format!(
+            "n={} median/p90 {}/{}, total {:.2}",
+            d.samples,
+            number(d.median),
+            number(d.p90),
+            d.total
+        )
+    };
+    let _ = writeln!(
+        out,
+        "  Phase boundaries (minutes, by end in window): {}",
+        detail.phase_boundaries.render(|b| format!(
+            "{} tasks; {}; unavailable sources {:?}",
+            b.tasks,
+            b.phases
+                .iter()
+                .map(|(name, p)| format!(
+                    "{name} {} (missing boundary {}, ended {}, censored {} for {:.2} min, out of order {})",
+                    dist(&p.completed_minutes),
+                    p.missing_boundary,
+                    p.ended_here,
+                    p.censored,
+                    p.censored_minutes,
+                    p.order_violations
+                ))
+                .collect::<Vec<_>>()
+                .join("; "),
+            b.unavailable_sources
+        ))
+    );
+    let state = |s: &StateMinutes| {
+        format!(
+            "alive {:.2}; compiling {:.2}; turn (thinking/tool unsplit) {:.2}; CI {:.2}; review {:.2}; supervisor {:.2}; leased, no cause {:.2}; idle with ready work {:.2}; idle, nothing ready {:.2}",
+            s.observed_alive,
+            s.compiling,
+            s.thinking_or_tool_unsplit,
+            s.waiting_on_ci,
+            s.waiting_on_review,
+            s.waiting_on_supervisor,
+            s.leased_unattributed,
+            s.idle_with_ready_work,
+            s.idle_nothing_ready
+        )
+    };
+    let _ = writeln!(
+        out,
+        "  Worker states (minutes): {}",
+        detail.worker_states.render(|w| format!(
+            "fleet {}; {} checks without duration. {}",
+            state(&w.fleet),
+            w.checks_without_duration,
+            w.coverage
+        ))
+    );
+    let _ = writeln!(
+        out,
+        "  Reminders: {}",
+        detail.reminders.render(|r| format!(
+            "{:?}; fired to turn {}; {} woken turns without a fired row. {}",
+            r.by_recipient_role
+                .iter()
+                .map(|(role, c)| format!(
+                    "{role}: {} fired, {} woke a turn, {} acted, {} no-op, {} no turn",
+                    c.fired, c.woke_turn, c.acted, c.no_op, c.no_turn
+                ))
+                .collect::<Vec<_>>(),
+            dist(&r.fired_to_turn_minutes),
+            r.turns_without_fired_row,
+            r.coverage
+        ))
+    );
+    let _ = writeln!(
+        out,
+        "  CI reruns and saturation: {}",
+        detail.ci_load.render(|c| format!(
+            "{} jobs; {} reruns costing {:.2} run minutes; {} without identity; {} without full spans; peak running {}, peak queued {}; {:.2} min with a queue, {:.2} of them at peak running; pool size recorded: {}",
+            c.jobs,
+            c.rerun_jobs,
+            c.rerun_run_minutes,
+            c.missing_identity,
+            c.jobs_without_queue_or_run_span,
+            c.peak_running,
+            c.peak_queued,
+            c.minutes_with_queue,
+            c.minutes_queued_at_peak_running,
+            c.pool_size_recorded
+        ))
+    );
+    let _ = writeln!(
+        out,
+        "  Review per delivery: {}",
+        detail.review_deliveries.render(|r| format!(
+            "{} deliveries; rounds {}; minutes per round {}; {} missing durations; {} rounds without a cycle; outcomes {:?}; provenance {:?}; {} findings (reach {:?}, {} judged theoretical, {} unattributed, by delivery {:?})",
+            r.deliveries,
+            dist(&r.rounds_per_delivery),
+            dist(&r.minutes_per_round),
+            r.missing_duration,
+            r.rounds_without_cycle,
+            r.outcomes,
+            r.provenance,
+            r.findings.total,
+            r.findings.by_reach,
+            r.findings.judged_theoretical,
+            r.findings.unattributed,
+            r.findings.by_delivery_task
+        ))
+    );
+    let _ = writeln!(
+        out,
+        "  Peer message to action: {}",
+        detail.peer_action.render(|p| format!(
+            "{} admitted; {} acted, {} no-op only, {} no turn; latency {}; while capped: {} samples, {} with free peer slots {:?}, {} peers unsampled. {}",
+            p.admitted,
+            p.acted,
+            p.no_op_only,
+            p.no_turn,
+            dist(&p.admitted_to_action_minutes),
+            p.capped_capacity.samples,
+            p.capped_capacity.samples_with_free_peer_slots,
+            p.capped_capacity.free_slot_samples_by_machine,
+            p.capped_capacity.peer_observations_without_sample,
+            p.capped_capacity.coverage
+        ))
+    );
+    let spend = |m: &BTreeMap<String, Spend>| {
+        m.iter()
+            .map(|(model, s)| {
+                format!(
+                    "{model} {:.2} min, {}/{} input/output, {} turns ({} missing minutes, {} missing tokens)",
+                    s.minutes, s.input, s.output, s.turns, s.missing_minutes, s.missing_tokens
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let _ = writeln!(
+        out,
+        "  Model cost: {}",
+        detail.model_cost.render(|m| format!(
+            "by model {}; by phase {}; {} shipped fixes: {}; {} turns without model identity",
+            spend(&m.by_model),
+            m.by_phase
+                .iter()
+                .map(|(phase, models)| format!("{phase} [{}]", spend(models)))
+                .collect::<Vec<_>>()
+                .join("; "),
+            m.shipped_fix_tasks,
+            spend(&m.shipped_fixes_by_model),
+            m.turns_without_model_identity
+        ))
+    );
+}

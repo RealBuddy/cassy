@@ -57,6 +57,11 @@ pub(super) struct JobTiming {
     pub job_id: u64,
     pub run_id: u64,
     pub head_sha: Option<String>,
+    /// Job name and run attempt identify reruns; captures from before they were recorded lack both.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub run_attempt: Option<u64>,
     #[serde(default)]
     pub run_created_at: Option<DateTime<Utc>>,
     pub created_at: Option<DateTime<Utc>>,
@@ -488,6 +493,8 @@ fn runners(
             out.jobs_examined += 1;
             out.timings.as_mut().unwrap().push(JobTiming {
                 job_id, run_id: id, run_created_at: Some(created), head_sha: job["head_sha"].as_str().or_else(|| run["head_sha"].as_str()).map(str::to_owned),
+                name: job["name"].as_str().map(str::to_owned),
+                run_attempt: job["run_attempt"].as_u64().or_else(|| run["run_attempt"].as_u64()),
                 created_at: job["created_at"].as_str().and_then(time),
                 started_at: job["started_at"].as_str().and_then(time),
                 completed_at: job["completed_at"].as_str().and_then(time),

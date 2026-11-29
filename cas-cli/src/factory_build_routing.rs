@@ -488,6 +488,20 @@ fn prepare(
     let recent =
         crate::cloud::peer_mailbox::build_route_recent_peers(root, now.timestamp() - FRESH_SECS)?;
     let local_machine = machine_id(sender);
+    crate::efficiency_facts::capped_capacity(root, &task.id, now, serde_json::json!({
+        "local": local_machine,
+        "peers": peers.iter()
+            .filter(|peer| peer.machine_id.as_deref().is_some_and(|id| id != local_machine))
+            .map(|peer| {
+                let capacity = fresh_capacity(peer, now);
+                serde_json::json!({
+                    "machine": peer.machine,
+                    "free_slots": capacity.as_ref().map(|c| c.free_slots),
+                    "live_workers": capacity.as_ref().and_then(|c| c.live_workers),
+                    "max_workers": capacity.as_ref().and_then(|c| c.max_workers),
+                })
+            }).collect::<Vec<_>>(),
+    }));
     let mut candidates = peers
         .into_iter()
         .filter_map(|peer| {

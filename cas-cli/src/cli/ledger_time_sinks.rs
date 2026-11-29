@@ -12,6 +12,9 @@ use serde_json::Value;
 
 use super::{Measure, median, parse_time, sensors, unknown};
 
+#[path = "ledger_time_sinks_detail.rs"]
+mod detail;
+
 type Time = DateTime<Utc>;
 type Span = (Time, Time);
 
@@ -167,6 +170,8 @@ pub(super) struct TimeSinks {
     tokens_per_shipped_fix: Measure<Shipped>,
     top_five: Vec<Sink>,
     ranking_scope: &'static str,
+    #[serde(flatten)]
+    detail: detail::Detail,
 }
 
 fn measured<T>(result: Result<T>) -> Measure<T> {
@@ -296,8 +301,10 @@ pub(super) fn build(root: &Path, db: &Connection, since: Time, until: Time) -> R
         minutes: Distribution::from(review_times),
         missing_duration,
     };
+    let phase_waterfall = measured(waterfall(db, &events, (since, until)));
+    let detail = detail::build(root, db, &events, (since, until), &agents, &phase_waterfall);
     let mut out = TimeSinks {
-        phase_waterfall: measured(waterfall(db, &events, (since, until))),
+        phase_waterfall,
         worker_minutes: measured(workers(root, db, &events, (since, until))),
         refusal_recovery_by_code: measured(recoveries(db, &events, (since, until))),
         supervisor: Measure::Known(supervisor),
@@ -307,6 +314,7 @@ pub(super) fn build(root: &Path, db: &Connection, since: Time, until: Time) -> R
         tokens_per_shipped_fix: measured(shipped(db, &events, (since, until))),
         top_five: vec![],
         ranking_scope: "Recorded wall/agent/job minutes; categories overlap and are not additive. Missing sensors are excluded.",
+        detail,
     };
     let mut add = |category: String, minutes: f64, basis| {
         if minutes > 0.0 {
@@ -584,10 +592,16 @@ fn recoveries(
         .collect())
 }
 
-fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) -> Result<Workers> {
-    let agents = cas_store::SqliteAgentStore::open(root)?.list(None)?;
+struct Lease {
+    task: String,
+    agent: String,
+    span: Span,
+}
+
+/// Lease intervals through `until`; a lease still open there is censored at `until`.
+fn leases(db: &Connection, until: Time) -> Result<(Vec<Lease>, usize)> {
     let mut stmt = db.prepare("SELECT task_id,agent_id,event_type,timestamp FROM task_lease_history ORDER BY timestamp,id")?;
-    let mut leases = BTreeMap::<String, Vec<(String, Span)>>::new();
+    let mut held = vec![];
     let mut active = BTreeMap::<String, (String, Time)>::new();
     for row in stmt.query_map([], |r| {
         Ok((
@@ -599,29 +613,31 @@ fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) 
     })? {
         let (task, agent, kind, at) = row?;
         let at = parse_time(&at).context("invalid lease timestamp")?;
-        if at >= window.1 {
-            continue;
-        }
-        if kind == "renewed" {
+        if at >= until || kind == "renewed" {
             continue;
         }
         if let Some((owner, start)) = active.remove(&task) {
-            leases
-                .entry(owner)
-                .or_default()
-                .push((task.clone(), (start, at)));
+            held.push(Lease {
+                task: task.clone(),
+                agent: owner,
+                span: (start, at),
+            });
         }
         if kind == "claimed" || kind == "transferred" {
             active.insert(task, (agent, at));
         }
     }
     let open = active.len();
-    for (task, (agent, start)) in active {
-        leases
-            .entry(agent)
-            .or_default()
-            .push((task, (start, window.1)));
-    }
+    held.extend(active.into_iter().map(|(task, (agent, start))| Lease {
+        task,
+        agent,
+        span: (start, until),
+    }));
+    Ok((held, open))
+}
+
+/// Per task, retained start/block events in order; `true` marks a block.
+fn task_states(db: &Connection) -> Result<BTreeMap<String, Vec<(Time, bool)>>> {
     let mut stmt = db.prepare("SELECT entity_id,event_type,created_at FROM events WHERE event_type IN ('task_started','task_blocked','task_completed','task_created') ORDER BY created_at,id")?;
     let mut states = BTreeMap::<String, Vec<(Time, bool)>>::new();
     for row in stmt.query_map([], |r| {
@@ -637,6 +653,20 @@ fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) 
             kind == "task_blocked",
         ));
     }
+    Ok(states)
+}
+
+fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) -> Result<Workers> {
+    let agents = cas_store::SqliteAgentStore::open(root)?.list(None)?;
+    let (held_all, open) = leases(db, window.1)?;
+    let mut leases = BTreeMap::<String, Vec<(String, Span)>>::new();
+    for lease in held_all {
+        leases
+            .entry(lease.agent)
+            .or_default()
+            .push((lease.task, lease.span));
+    }
+    let states = task_states(db)?;
     let mut out = Workers {
         by_worker: BTreeMap::new(),
         fleet: WorkerMinutes::default(),
@@ -716,9 +746,11 @@ fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) 
     Ok(out)
 }
 
+#[derive(Clone)]
 struct Published {
     main: Option<Time>,
     published: Time,
+    issues: BTreeSet<String>,
 }
 
 fn release_members(
@@ -759,19 +791,29 @@ fn release_members(
             .iter()
             .filter(|id| !receipt.scope.no_code_members.contains_key(*id))
         {
+            let issues: BTreeSet<String> = receipt
+                .issue_outcomes
+                .iter()
+                .filter(|o| {
+                    o.action == crate::issue_reconcile::IssueAction::Closed
+                        && o.task_ids.contains(task)
+                })
+                .map(|o| o.issue.to_lowercase())
+                .collect();
             let p = Published {
                 main,
                 published: event.occurred_at,
+                issues,
             };
             members
                 .entry(task.clone())
                 .and_modify(|old: &mut Published| {
+                    let issues: BTreeSet<_> = old.issues.union(&p.issues).cloned().collect();
                     if p.published < old.published {
-                        *old = Published {
-                            main: p.main,
-                            published: p.published,
-                        };
+                        old.main = p.main;
+                        old.published = p.published;
                     }
+                    old.issues = issues;
                 })
                 .or_insert(p);
         }
@@ -927,7 +969,13 @@ fn waterfall(db: &Connection, events: &[QualityEvent], window: Span) -> Result<W
     Ok(out)
 }
 
-fn shipped(db: &Connection, events: &[QualityEvent], window: Span) -> Result<Shipped> {
+/// Bugs with an observed main/master merge or published release membership in the window,
+/// and whether release membership was retained at all.
+fn fixed_tasks(
+    db: &Connection,
+    events: &[QualityEvent],
+    window: Span,
+) -> Result<(BTreeSet<String>, bool)> {
     let mut fixed = BTreeSet::new();
     let mut stmt = db.prepare("SELECT DISTINCT t.id FROM tasks t JOIN observed_delivery_merges m ON m.task_id=t.id
         WHERE t.task_type='bug' AND m.target_branch IN ('main','master') AND julianday(m.created_at)>=julianday(?1) AND julianday(m.created_at)<julianday(?2)")?;
@@ -949,6 +997,11 @@ fn shipped(db: &Connection, events: &[QualityEvent], window: Span) -> Result<Shi
             }
         }
     }
+    Ok((fixed, release_membership_known))
+}
+
+fn shipped(db: &Connection, events: &[QualityEvent], window: Span) -> Result<Shipped> {
+    let (fixed, release_membership_known) = fixed_tasks(db, events, window)?;
     let mut tokens = Tokens::default();
     let mut with_turns = BTreeSet::new();
     for event in events
@@ -1090,6 +1143,7 @@ pub(super) fn render(out: &mut String, value: &Measure<TimeSinks>) {
             t.coverage
         ))
     );
+    detail::render(out, &s.detail);
     let _ = writeln!(
         out,
         "  Top five recorded time sinks (minutes): {}. {}",

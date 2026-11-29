@@ -106,6 +106,17 @@ fn entries(root: &Path) -> Result<Vec<Run>> {
     Ok(runs)
 }
 
+/// Retained run spans as (worker id, worker name, started, finished). `started` includes any
+/// build-admission wait; an unfinished run has no end.
+pub(crate) fn spans(
+    root: &Path,
+) -> Result<Vec<(String, String, DateTime<Utc>, Option<DateTime<Utc>>)>> {
+    Ok(entries(root)?
+        .into_iter()
+        .map(|run| (run.worker_id, run.worker, run.started_at, run.finished_at))
+        .collect())
+}
+
 /// Only a distinct live worker owning this checkout can receive a result.
 /// Standalone capped commands keep their existing log-only behaviour.
 pub(crate) fn register(

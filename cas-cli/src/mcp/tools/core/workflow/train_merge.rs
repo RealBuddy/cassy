@@ -432,6 +432,10 @@ impl CasCore {
         let target_lock = target_lock::try_lock_delivery_target(&self.cas_root, &common, &target)?
             .context(crate::gates::tag("G-113", "target merge already in progress; retry train_merge after it finishes"))?;
         save(&path, &mut queue)?;
+        let entered = chrono::Utc::now();
+        for entry in &queue.entries {
+            crate::efficiency_facts::merge_queue_entered(&self.cas_root, &entry.task, entered);
+        }
         // GH #2169: every queued delivery's review starts now, outside the publication lock.
         drop(target_lock);
         start_queued_reviews(self, &queue, &*tasks, 0, || true);
