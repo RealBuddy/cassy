@@ -4985,14 +4985,14 @@ mod related_recall_response_tests {
         for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base"], vec!["remote", "add", "origin", "https://github.com/example/target-test.git"]] {
             assert!(std::process::Command::new("git").current_dir(repo).args(args).status().unwrap().success());
         }
-        std::fs::create_dir_all(repo.join(".cas")).unwrap();
-        std::fs::write(repo.join(".cas/config.toml"), "[factory]\nrelease_train = true\n").unwrap();
-        let core = CasCore::with_daemon(repo.to_path_buf(), None, None);
-        core.cas_task_create(Parameters(plain_task_request("Repair gear bearings"))).await.unwrap();
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[factory]\nrelease_train = true\n").unwrap();
+        let core = CasCore::with_daemon(root, None, None);
+        let response = core.cas_task_create(Parameters(plain_task_request("Repair gear bearings"))).await.unwrap();
         let store = core.open_task_store().unwrap();
         let tasks = store.list(None).unwrap();
         assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].deliverables.work_target.as_ref().unwrap().target_branch, "main");
+        assert_eq!(tasks[0].deliverables.work_target.as_ref().map(|target| target.target_branch.as_str()), Some("main"), "{response:?}");
         assert!(store.get_parent_epic(&tasks[0].id).unwrap().is_none());
         assert!(tasks.iter().all(|task| task.task_type != TaskType::Epic));
     }
