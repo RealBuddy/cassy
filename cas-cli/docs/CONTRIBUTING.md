@@ -875,7 +875,13 @@ OS sandbox (cas-3751a):
 - **`shadow`:** the worker settings carry a generated `sandbox` block, which
   `cas-mux` completes at launch with the checkout's exact git paths. While the
   sandbox enforces, the stage-A text guards record would-deny facts for Bash
-  instead of refusing it (`cas gates report`, column `shadowed`).
+  instead of refusing it (`cas gates report`, column `shadowed`). Only the
+  write-containment guards are shadowed (H-22, H-28, H-29, and H-33 for the
+  secret names the profile denies), because the profile is a write and network
+  allowlist and its corpus proves write escapes. H-11, H-12, H-14 and H-16 keep
+  denying at the hook in every mode: no profile rule covers a role-environment
+  change, an operator-only `cas` action, the checkout's own `.cas/config.*`, or
+  a pattern kill of another worker's process (cas-cd6b).
 - **Grants (cas-f157):** besides the checkout, git paths, the capped runner's
   `CAS_ROOT` directories and the operator's effective write roots, the profile
   grants only the worker's current tasks' artifact directories
@@ -2516,6 +2522,15 @@ diagnostic ref ending in `-diag` may be deleted while checked out on that ref
 only when no task, completion receipt, recorded merge or QA review binds it.
 Merge the target into parked/reviewed branches. Normal fast-forward pushes retain
 the existing ancestry, ownership, fast-row and local-gate checks.
+
+The one foreign-head exception is the release cut (GH #2027): `release.sh` pushes
+from the frozen train lane itself. The hook delegates that push to the
+`WorkerReleaseCutPush` handler, which admits only a fast-forward to the exact
+release commit `release track` recorded as the single-parent child of the frozen
+tip. The G-100 gate admits a `release-repair` task whose delivery (its parked
+anchor, else its start branch) has that commit's tree, without a recorded red.
+`release track` saves its receipt before the cut markers, so rollover keeps that
+repair on the frozen train.
 
 At park, `receipt_scope::park_refusal` reads passing capped test receipts.
 Missing local proof, including per-crate receipts, warns and never refuses.

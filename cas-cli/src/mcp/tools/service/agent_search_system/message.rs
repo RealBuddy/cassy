@@ -2552,12 +2552,9 @@ impl CasService {
                             )
                         })
                         .and_then(|live_tip| {
-                            let store = open_task_store_local(&self.inner.cas_root).ok()?;
                             self.inner.eligible_awaiting_merge_advance(
-                                store.as_ref(),
                                 &task,
                                 &repo.repo_root,
-                                &repo.target_branch,
                                 Some(&live_tip),
                             )
                         })

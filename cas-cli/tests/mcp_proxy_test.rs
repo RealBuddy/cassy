@@ -1078,24 +1078,9 @@ exec env \
                     "id".to_string(),
                     serde_json::Value::String(task_id.to_string()),
                 ),
-                (
-                    "completion_receipt".to_string(),
-                    serde_json::Value::String(
-                        serde_json::json!({
-                            "task_id": "cas-wrong",
-                            "worker_agent_id": "worker-test",
-                            "proof_reference": "proof:test",
-                            "scope_summary": "test",
-                            "repo_selector": "project:test",
-                            "source_branch": "factory/test",
-                            "commit_sha": "0000000000000000000000000000000000000000",
-                            "merge_base_sha": "0000000000000000000000000000000000000000",
-                            "target_branch": "main",
-                            "target_sha": "0000000000000000000000000000000000000000"
-                        })
-                        .to_string(),
-                    ),
-                ),
+                // no_delivery without a reason is a tool-level refusal that
+                // does not need a registered caller (this upstream has none).
+                ("no_delivery".to_string(), serde_json::Value::Bool(true)),
             ])),
         )
         .await

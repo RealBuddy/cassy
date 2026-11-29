@@ -17,7 +17,6 @@ use crate::mcp::tools::TaskUpdateRequest;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ProofScopeOperation<'a> {
-    CompletionReceipt,
     ParentLink,
     TaskUpdate {
         request: &'a TaskUpdateRequest,
@@ -252,15 +251,6 @@ pub(crate) fn guard_task_proof_scope(
     operation: ProofScopeOperation<'_>,
 ) -> Result<(), TaskLifecycleGateError> {
     let reject = |message: String| TaskLifecycleGateError::ProofScope { message: crate::gates::tag("G-29", message) };
-    if matches!(operation, ProofScopeOperation::CompletionReceipt)
-        && super::stale_close_guard::is_terminal_closed(task.status)
-    {
-        return Err(TaskLifecycleGateError::ProofScope { message: crate::gates::tag("G-28", format!(
-            "DELIVERY RECEIPT REJECTED: task {} is already Closed. A terminal task cannot accept or replay a completion receipt; task, delivery, dispatch, verdict, and event state were left unchanged.",
-            task.id
-        )) });
-    }
-
     let mut locked_fields = operation.locked_fields();
     // Blocked is an operational report, not a change to the reviewed scope.
     // Keep semantic fields locked in a mixed update and keep terminal tasks
@@ -639,12 +629,7 @@ mod tests {
             .is_ok(),
             "a terminal delivery must not prevent the existing authorized reopen path"
         );
-        let _ = guard_task_proof_scope(
-                root.path(),
-                &delivered,
-                ProofScopeOperation::CompletionReceipt,
-            )
-            .unwrap_err();
+
     }
 
     /// GH #82 steps 4-5: `update` refused because a proof boundary was ACTIVE

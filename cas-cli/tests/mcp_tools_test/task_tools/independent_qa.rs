@@ -2660,12 +2660,12 @@ async fn independent_qa_status_falls_back_to_explicit_origin_cas_28c8() {
 
 async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
     let mut test_env = TestEnvGuard::temp_home();
-    let (temp, core, repo, task_id) = fixture(&mut test_env);
+    let (temp, core, repo, task_id) = fixture_with_project(&mut test_env, Some("qa-status-project"));
     let cas_dir = repo.join(".cas");
     let _keep = &temp;
     let config = cas_dir.join("config.toml");
     let body = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{body}github_status = true\n")).unwrap();
+    std::fs::write(&config, body.replace("[qa]", "[qa]\ngithub_status = true")).unwrap();
     let head = git(&repo, &["rev-parse", "factory/test-agent"]);
     // cas-0169: the project's own GitHub repository; rounds are scoped to it.
     git(
@@ -2677,6 +2677,11 @@ async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
             "https://github.com/acme/gabber.git",
         ],
     );
+    let remote = temp.path().join(".git/acme/gabber.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&repo, &["config", &format!("url.{}.insteadOf", remote.display()), "https://github.com/acme/gabber.git"]);
+    git(&repo, &["push", "-q", "origin", "main", "factory/test-agent"]);
     git(
         &repo,
         &["remote", "add", "upstream", "https://github.com/upstream/wrong.git"],
@@ -2828,6 +2833,7 @@ async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
     // A commit pushed after the waiver is not covered.
     let drift = commit_file(&repo, "web/composer.css", "/* drift */\n", "unreviewed drift");
     assert_ne!(drift, head);
+    git(&repo, &["push", "-q", "origin", "factory/test-agent"]);
     assert!(
         cas::qa_pass::github_merge_refusal(&cas_dir, &repo, "gh pr merge 3000").is_some(),
         "the recorded PR's new head has no verdict"
