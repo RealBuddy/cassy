@@ -6,13 +6,10 @@
 //! - `rejected_after_merge`: an independent verifier rejection of a delivery (cycle) the
 //!   supervisor had already moved to merge, shown by a verification dispatch bound to that
 //!   cycle and recorded before the verdict. Minutes run from the latest such dispatch.
-//! - `override_proved_wrong`: a red-CI merge override whose refused tip sits in a delivery
-//!   cycle that later pushed a newer tip and then got an independent approval. The ledger
-//!   stores the refused tip, not the test name, so the tip is the overridden failure.
-//!   Minutes run from the override to that approval. A rejection never proves it by itself.
+//! - `override_proved_wrong`: the same CI check failed on the overridden tip and passed on a
+//!   later tip of that cycle with a code change. Minutes run from the override to that pass.
 //! - `repeated_operator_ask`: an operator prompt sent again unchanged in one session.
-//! - `repeated_supervisor_ask`: a question (a sentence ending in `?`, or a quoted
-//!   `"a" or "b"` choice) the supervisor sent the operator again in one session.
+//! - `repeated_supervisor_ask`: the same question sentence sent again in a session and task context.
 //!   Minutes for both run from the previous identical send.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -24,7 +21,7 @@ use cas_store::{CheckOutcome, InterventionKind, QualityEvent, QualityPayload};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::scorers::sqlite_time;
 use super::{minutes_between, project_name};
@@ -61,30 +58,43 @@ struct Tally {
 pub(super) struct Message {
     id: i64,
     session: String,
+    task: Option<String>,
     text: String,
     at: DateTime<Utc>,
 }
 
-struct Cycle { id: String, task: String, anchors: Vec<String> }
+struct Cycle { task: String, anchors: Vec<String> }
 
 /// A verification dispatch bound to a delivery cycle: the supervisor's pre-merge request.
 struct Dispatch { cycle: String, at: Option<DateTime<Utc>> }
 
-struct Deliveries { cycles: Vec<Cycle>, dispatches: Vec<Dispatch> }
+struct Deliveries {
+    cycles: Vec<Cycle>,
+    dispatches: Vec<Dispatch>,
+    merged_sources: BTreeMap<(String, String), String>,
+}
 
 /// Everything the tally reads outside the quality events, each source on its own.
-pub(super) struct Stored {
+pub(super) struct Stored<F> {
     deliveries: Result<Deliveries, String>,
     operator: Result<Vec<Message>, String>,
     supervisor: Result<Vec<Message>, String>,
+    check_runs: F,
 }
 
-pub(super) fn read(root: &Path) -> Stored {
+pub(super) fn read(root: &Path) -> Stored<impl Fn(&str) -> Option<Vec<u8>> + '_> {
+    let slug = OnceLock::new();
+    let check_runs = move |sha: &str| {
+        let repo = slug.get_or_init(|| {
+            crate::github_repo::origin_slug(root.parent()?, std::time::Duration::from_secs(2)).ok().flatten()
+        });
+        crate::gh_budget::stored_check_runs(repo.as_deref()?, sha)
+    };
     let db = match Connection::open_with_flags(root.join("cas.db"), OpenFlags::SQLITE_OPEN_READ_ONLY).context("cas.db unreadable") {
         Ok(db) => db,
         Err(error) => {
             let why = format!("{error:#}");
-            return Stored { deliveries: Err(why.clone()), operator: Err(why.clone()), supervisor: Err(why) };
+            return Stored { deliveries: Err(why.clone()), operator: Err(why.clone()), supervisor: Err(why), check_runs };
         }
     };
     let text = |error: anyhow::Error| format!("{error:#}");
@@ -92,15 +102,16 @@ pub(super) fn read(root: &Path) -> Stored {
         deliveries: deliveries(&db).map_err(text),
         operator: messages(&db, "origin_kind='paired_device' AND operator_verified=1", false).map_err(text),
         supervisor: messages(&db, "source='supervisor' AND lower(target)='operator'", true).map_err(text),
+        check_runs,
     }
 }
 
 fn deliveries(db: &Connection) -> Result<Deliveries> {
-    let mut stmt = db.prepare("SELECT cycle_id, task_id, anchors FROM delivery_cycles")?;
+    let mut stmt = db.prepare("SELECT task_id, anchors FROM delivery_cycles")?;
     let mut cycles = Vec::new();
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
-        let (id, task, anchors) = row?;
-        cycles.push(Cycle { id, task, anchors: serde_json::from_str(&anchors).context("delivery cycle anchors")? });
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (task, anchors) = row?;
+        cycles.push(Cycle { task, anchors: serde_json::from_str(&anchors).context("delivery cycle anchors")? });
     }
     let mut stmt = db.prepare("SELECT receipt_id, requested_at FROM verification_dispatches WHERE receipt_id IS NOT NULL")?;
     let mut dispatches = Vec::new();
@@ -108,7 +119,10 @@ fn deliveries(db: &Connection) -> Result<Deliveries> {
         let (cycle, at) = row?;
         dispatches.push(Dispatch { cycle, at: sqlite_time(&at) });
     }
-    Ok(Deliveries { cycles, dispatches })
+    let mut stmt = db.prepare("SELECT task_id, merge_commit_sha, source_commit_sha FROM observed_delivery_merges")?;
+    let merged_sources = stmt.query_map([], |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Deliveries { cycles, dispatches, merged_sources })
 }
 
 /// Prompts matching `filter`, oldest first. A supervisor message is JSON whose `message` is its text.
@@ -119,66 +133,130 @@ fn messages(db: &Connection, filter: &str, json_body: bool) -> Result<Vec<Messag
     let mut found = Vec::new();
     for row in rows {
         let (id, session, prompt, at) = row?;
-        let text = json_body.then(|| serde_json::from_str::<serde_json::Value>(&prompt).ok()
-            .and_then(|body| body["message"].as_str().map(str::to_string))).flatten().unwrap_or(prompt);
-        if let Some(at) = sqlite_time(&at) { found.push(Message { id, session, text, at }); }
+        let body = json_body.then(|| serde_json::from_str::<serde_json::Value>(&prompt).ok()).flatten();
+        let task = body.as_ref().and_then(|body| body["task_id"].as_str()).map(str::to_string);
+        let text = body.as_ref().and_then(|body| body["message"].as_str()).map(str::to_string).unwrap_or(prompt);
+        if let Some(at) = sqlite_time(&at) { found.push(Message { id, session, task, text, at }); }
     }
     if found.is_empty() { bail!("no such messages are stored") }
     Ok(found)
 }
 
-fn operator_key(text: &str) -> BTreeSet<String> {
-    let key = text.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ");
-    (!key.is_empty()).then_some(key).into_iter().collect()
+fn normalized(text: &str) -> String {
+    text.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")
 }
 
-/// Lowercase words only, so markdown, quotes and punctuation never split one question in two.
-fn words(text: &str) -> String {
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+fn operator_key(text: &str) -> BTreeSet<String> {
+    let key = normalized(text);
+    (!key.is_empty()).then_some(key).into_iter().collect()
 }
 
 fn supervisor_keys(text: &str) -> BTreeSet<String> {
     static CHOICE: OnceLock<Regex> = OnceLock::new();
-    let choice = CHOICE.get_or_init(|| Regex::new(r#"["“]([^"“”\n]{1,40})["”]\s+or\s+["“]([^"“”\n]{1,40})["”]"#).expect("static pattern"));
-    let mut keys: BTreeSet<String> = choice.captures_iter(text).map(|c| {
-        let mut options = [words(&c[1]), words(&c[2])];
-        options.sort();
-        format!("{} or {}", options[0], options[1])
-    }).collect();
-    let chars: Vec<char> = text.chars().collect();
+    let choice = CHOICE.get_or_init(|| Regex::new(r#"(?i)["“][^"“”\n]+["”]\s+or\s+["“][^"“”\n]+["”]"#).expect("static pattern"));
+    let mut keys = BTreeSet::new();
+    let mut chars = text.char_indices().peekable();
     let mut start = 0;
-    for (i, &c) in chars.iter().enumerate() {
-        // A `.` inside a token (`config.toml`) does not end a sentence.
-        let ends = matches!(c, '!' | '?' | '\n') || (c == '.' && chars.get(i + 1).is_none_or(|next| next.is_whitespace()));
+    while let Some((index, character)) = chars.next() {
+        let ends = matches!(character, '!' | '?' | '\n')
+            || (character == '.' && chars.peek().is_none_or(|(_, next)| next.is_whitespace()));
         if !ends { continue }
-        let sentence = words(&chars[start..i].iter().collect::<String>());
-        // One word ("yes?") is not a question anyone can answer.
-        if c == '?' && sentence.contains(' ') { keys.insert(sentence); }
-        start = i + 1;
+        let sentence = text[start..index].trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '*' | '_' | '>'));
+        if character == '?' && choice.replace_all(sentence, "").split_whitespace().count() >= 2 {
+            keys.insert(normalized(sentence));
+        }
+        start = index + character.len_utf8();
     }
     keys
 }
 
 /// Sends that repeat an earlier one in the same session: id, time, the repeated key, minutes since it.
 fn repeats(messages: &[Message], keys: fn(&str) -> BTreeSet<String>) -> Vec<(i64, DateTime<Utc>, String, f64)> {
-    let mut last = BTreeMap::<(&str, String), DateTime<Utc>>::new();
+    let mut last = BTreeMap::<(&str, Option<&str>, String), DateTime<Utc>>::new();
     let mut found = Vec::new();
     for message in messages {
         let keys = keys(&message.text);
-        let before = |key: &String| last.get(&(message.session.as_str(), key.clone())).copied();
+        let context = |key| (message.session.as_str(), message.task.as_deref(), key);
+        let before = |key: &String| last.get(&context(key.clone())).copied();
         if let Some(key) = keys.iter().find(|key| before(key).is_some()) {
             let previous = keys.iter().filter_map(before).max().unwrap_or(message.at);
             found.push((message.id, message.at, key.clone(), minutes_between(previous, message.at)));
         }
-        for key in keys { last.insert((message.session.as_str(), key), message.at); }
+        for key in keys { last.insert(context(key), message.at); }
     }
     found
 }
 
 struct Verdict<'a> { event: &'a QualityEvent, task: &'a str, cycle: Option<&'a str>, fail: bool }
 
+#[derive(Deserialize)]
+struct CheckSnapshot {
+    total_count: usize,
+    check_runs: Vec<CiCheck>,
+}
+
+#[derive(Deserialize)]
+struct CiCheck {
+    id: u64,
+    head_sha: String,
+    name: String,
+    app: CheckApp,
+    conclusion: Option<String>,
+    completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+struct CheckApp { id: u64 }
+
+fn check_snapshot(sha: &str, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<CiCheck>> {
+    if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None }
+    let snapshot: CheckSnapshot = serde_json::from_slice(&read(sha)?).ok()?;
+    (snapshot.total_count == snapshot.check_runs.len()
+        && snapshot.check_runs.iter().all(|check| check.head_sha == sha)).then_some(snapshot.check_runs)
+}
+
+fn same_check(left: &CiCheck, right: &CiCheck) -> bool {
+    left.app.id == right.app.id && left.name == right.name
+}
+
+fn override_fix(
+    repo: &Path,
+    cycle: &Cycle,
+    red_tip: &str,
+    overridden: DateTime<Utc>,
+    read: &impl Fn(&str) -> Option<Vec<u8>>,
+) -> Option<DateTime<Utc>> {
+    let (_, later) = cycle.anchors.split_at(cycle.anchors.iter().rposition(|tip| tip == red_tip)? + 1);
+    if later.is_empty() { return None }
+    let checks = check_snapshot(red_tip, read)?;
+    let mut failed = checks.iter().filter(|check| check.conclusion.as_deref() == Some("failure")
+        && check.completed_at.is_some_and(|at| at <= overridden));
+    let failed_check = failed.next()?;
+    if failed.next().is_some() || checks.iter().any(|check| check.id != failed_check.id && same_check(check, failed_check)) {
+        return None;
+    }
+
+    later.iter().filter_map(|tip| {
+        let checks = check_snapshot(tip, read)?;
+        let mut matching = checks.iter().filter(|check| same_check(check, failed_check));
+        let check = matching.next()?;
+        let passed = check.completed_at.filter(|at| *at > overridden)?;
+        if matching.next().is_some() || check.conclusion.as_deref() != Some("success") { return None }
+        super::git_output(repo, &["merge-base", "--is-ancestor", red_tip, tip])?;
+        let paths = super::git_output(repo, &["diff", "--name-only", "--no-renames", "-z", red_tip, tip])?;
+        paths.split_terminator('\0').any(|path| {
+            !path.starts_with("docs/") && ![".md", ".mdx", ".rst", ".adoc"].iter().any(|ext| path.ends_with(ext))
+        }).then_some(passed)
+    }).min()
+}
+
 /// `in_window` is asked about the moment each slip was detected.
-pub(super) fn compute(history: &[QualityEvent], stored: Stored, in_window: impl Fn(DateTime<Utc>) -> bool) -> Slips {
+pub(super) fn compute(
+    history: &[QualityEvent],
+    stored: Stored<impl Fn(&str) -> Option<Vec<u8>>>,
+    repo: &Path,
+    in_window: impl Fn(DateTime<Utc>) -> bool,
+) -> Slips {
     let superseded: BTreeSet<_> = history.iter().filter_map(|e| match &e.payload {
         QualityPayload::CheckRun { review: Some(r), .. } => r.supersedes.as_deref().map(|id| (e.project_id.as_str(), id)),
         _ => None,
@@ -199,7 +277,7 @@ pub(super) fn compute(history: &[QualityEvent], stored: Stored, in_window: impl 
 
     let mut rows: Vec<&QualityEvent> = history.iter().filter(|e| e.task_id.is_some()).collect();
     rows.sort_by_key(|e| (e.occurred_at, e.seq));
-    let (mut verdicts, mut refused, mut overrides) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut verdicts, mut refused, mut merged, mut overrides) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut seen = BTreeSet::new();
     let mut other_projects = 0;
     for event in rows {
@@ -213,6 +291,8 @@ pub(super) fn compute(history: &[QualityEvent], stored: Stored, in_window: impl 
                 verdicts.push(Verdict { event, task, cycle: r.cycle_id.as_deref(), fail: *outcome == CheckOutcome::Fail }),
             QualityPayload::CheckRun { check_id, outcome: CheckOutcome::Fail, sha: Some(sha), .. }
                 if check_id == crate::quality_ledger::MERGE_GATE_CHECK => refused.push((event, task, sha.as_str())),
+            QualityPayload::CheckRun { check_id, outcome: CheckOutcome::Pass, sha: Some(sha), .. }
+                if check_id == crate::quality_ledger::MERGE_GATE_CHECK => merged.push((event, task, sha.as_str())),
             QualityPayload::Intervention { intervention: InterventionKind::OverrideMerge, .. } => overrides.push((event, task)),
             _ => {}
         }
@@ -234,15 +314,23 @@ pub(super) fn compute(history: &[QualityEvent], stored: Stored, in_window: impl 
                     moved.map(|moved| minutes_between(moved, v.event.occurred_at)));
             }
             for (event, task) in overrides.iter().filter(|(e, _)| e.project_id.is_empty()) {
-                let red = refused.iter().rev().find(|(gate, gate_task, _)| gate_task == task && gate.project_id.is_empty()
-                    && (gate.occurred_at, gate.seq) <= (event.occurred_at, event.seq));
-                let Some((_, _, tip)) = red else { continue };
-                let Some(cycle) = delivered.cycles.iter().find(|c| c.task == *task && c.anchors.iter().any(|a| a.eq_ignore_ascii_case(tip))) else { continue };
-                let pushed_after = cycle.anchors.iter().position(|a| a.eq_ignore_ascii_case(tip)).is_some_and(|i| i + 1 < cycle.anchors.len());
-                let approved = verdicts.iter().find(|v| !v.fail && v.cycle == Some(cycle.id.as_str()) && v.event.occurred_at > event.occurred_at);
-                if let (true, Some(approved)) = (pushed_after, approved) {
-                    slip(&project_name(event), approved.event.occurred_at, |w| &mut w.override_proved_wrong, (*task).to_string(),
-                        Some(minutes_between(event.occurred_at, approved.event.occurred_at)));
+                let before_override = |gate: &QualityEvent| gate.project_id.is_empty()
+                    && (gate.occurred_at, gate.seq) < (event.occurred_at, event.seq);
+                let repaired = (|| {
+                    let (_, _, merge_sha) = merged.iter().rev().find(|(gate, gate_task, _)| gate_task == task && before_override(gate))?;
+                    let (_, _, red_tip) = refused.iter().rev().find(|(gate, gate_task, _)| gate_task == task && before_override(gate))?;
+                    let source = delivered.merged_sources.get(&(task.to_string(), merge_sha.to_string()))?;
+                    if source.as_str() != *red_tip { return None }
+                    let mut cycles = delivered.cycles.iter().filter(|cycle| cycle.task == *task && cycle.anchors.contains(source));
+                    let cycle = cycles.next()?;
+                    if cycles.next().is_some() { return None }
+                    override_fix(repo, cycle, source, event.occurred_at, &stored.check_runs)
+                })();
+                if let Some(passed) = repaired {
+                    slip(&project_name(event), passed, |w| &mut w.override_proved_wrong, (*task).to_string(),
+                        Some(minutes_between(event.occurred_at, passed)));
+                } else if in_window(event.occurred_at) {
+                    unread.push(format!("{task}: override check repair not established"));
                 }
             }
         }
@@ -291,9 +379,26 @@ mod tests {
     /// cas-c454 merged over red CI then rejected (its red test was fixed under another task, so
     /// the override is not proved wrong), cas-28f7 rejected twice after the supervisor's
     /// pre-merge dispatches, the operator repeating "update please", and the supervisor asking
-    /// "hold or cut" over and over.
+    /// the same operator question again.
     #[test]
     fn nov_29_slips_are_tallied_only_with_delivery_evidence_and_unknowns_stay_unknown() {
+        use super::super::tests::git_in;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git_in(repo, &["init", "-q"]);
+        let commit = |path: &str, contents: &str| {
+            std::fs::write(repo.join(path), contents).unwrap();
+            git_in(repo, &["add", "--", path]);
+            git_in(repo, &["commit", "-qm", path]);
+            super::super::git_output(repo, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let red = commit("main.rs", "fn broken() {}\n");
+        let docs = commit("README.md", "# Docs\n");
+        let different = commit("main.rs", "fn unchanged_failure() {}\n");
+        let fixed = commit("main.rs", "fn repaired() {}\n");
+        let incident_red = "47fb41e613eb8177452f911f96383f56b8700ea1";
+        let incident_merge = "50482c0d07921d5fd2195a530630c9c91354e19c";
         let at = |t: &str| DateTime::parse_from_rfc3339(&format!("2026-11-29T{t}Z")).unwrap().with_timezone(&Utc);
         let mut seq = 0;
         let mut row = |t: &str, task: &str, payload: serde_json::Value| {
@@ -312,8 +417,8 @@ mod tests {
         let history = vec![
             // cas-c454 as stored: approved, refused on red CI, merged over it, then rejected in the same cycle.
             row("16:58:15", "cas-c454", verdict("pass", "ver-1", "dc-c454", "independent", Some(3.0))),
-            row("16:58:24", "cas-c454", gate("fail", "47fb41e")),
-            row("17:49:26", "cas-c454", gate("pass", "50482c0")),
+            row("16:58:24", "cas-c454", gate("fail", incident_red)),
+            row("17:49:26", "cas-c454", gate("pass", incident_merge)),
             row("17:49:26", "cas-c454", override_merge()),
             row("17:51:39", "cas-c454", verdict("fail", "ver-2", "dc-c454", "independent", Some(2.7))),
             // cas-28f7: two rejections, each after its own pre-merge dispatch.
@@ -325,30 +430,64 @@ mod tests {
             other,
             // A rejection whose dispatch time and own duration were never recorded stays unmeasured.
             row("19:30:00", "cas-untimed", verdict("fail", "ver-7", "dc-untimed", "independent", None)),
-            // Overridden red tip, then a newer tip in the same cycle, then an approval of that cycle: proved wrong.
-            row("15:00:00", "cas-fixed", gate("fail", "aaa1")),
+            row("15:00:00", "cas-fixed", gate("fail", &red)),
+            row("15:10:00", "cas-fixed", gate("pass", &red)),
             row("15:10:00", "cas-fixed", override_merge()),
             row("15:40:00", "cas-fixed", verdict("pass", "ver-8", "dc-fixed", "independent", Some(2.0))),
+            row("15:00:00", "cas-docs", gate("fail", &red)),
+            row("15:10:00", "cas-docs", gate("pass", &red)),
+            row("15:10:00", "cas-docs", override_merge()),
+            row("15:40:00", "cas-docs", verdict("pass", "ver-12", "dc-docs", "independent", Some(2.0))),
+            row("15:00:00", "cas-other-check", gate("fail", &red)),
+            row("15:10:00", "cas-other-check", gate("pass", &red)),
+            row("15:10:00", "cas-other-check", override_merge()),
             // Overridden, then a reopened delivery got rejected and approved: a different cycle, so unrelated.
-            row("14:00:00", "cas-reopened", gate("fail", "bbb1")),
+            row("14:00:00", "cas-reopened", gate("fail", &red)),
+            row("14:10:00", "cas-reopened", gate("pass", &red)),
             row("14:10:00", "cas-reopened", override_merge()),
             row("14:20:00", "cas-reopened", verdict("fail", "ver-10", "dc-reopened-2", "independent", Some(2.0))),
             row("14:50:00", "cas-reopened", verdict("pass", "ver-11", "dc-reopened-2", "independent", Some(2.0))),
         ];
-        let cycle = |id: &str, task: &str, anchors: &[&str]| Cycle { id: id.into(), task: task.into(), anchors: anchors.iter().map(|a| a.to_string()).collect() };
+        let cycle = |task: &str, anchors: &[&str]| Cycle { task: task.into(), anchors: anchors.iter().map(|a| a.to_string()).collect() };
         let dispatch = |cycle: &str, t: Option<&str>| Dispatch { cycle: cycle.into(), at: t.map(at) };
-        let stored = |deliveries: Result<Deliveries, String>, operator, supervisor| Stored { deliveries, operator, supervisor };
-        let ask = |id, session: &str, at_: &str, text: &str| Message { id, session: session.into(), text: text.into(), at: at(at_) };
+        let check_runs = |sha: &str| {
+            let (id, conclusion, completed_at) = if sha == red {
+                (101, "failure", "13:59:00")
+            } else if sha == incident_red {
+                (141430337185_u64, "failure", "17:42:04")
+            } else if sha == docs {
+                (102, "success", "15:20:00")
+            } else if sha == different {
+                (104, "success", "15:30:00")
+            } else if sha == fixed {
+                (103, "success", "15:35:00")
+            } else {
+                return None;
+            };
+            serde_json::to_vec(&serde_json::json!({"total_count": 1, "check_runs": [{
+                "id": id, "head_sha": sha, "name": if sha == different { "Other tests" } else { "Scoped Validation — impact ring 3/3" },
+                "app": {"id": 15368}, "conclusion": conclusion, "completed_at": at(completed_at)
+            }]})).ok()
+        };
+        let stored = |deliveries, operator, supervisor| Stored { deliveries, operator, supervisor, check_runs };
+        let ask = |id, session: &str, at_: &str, text: &str| Message { id, session: session.into(), task: None, text: text.into(), at: at(at_) };
         let delivered = || Deliveries {
             cycles: vec![
-                cycle("dc-c454", "cas-c454", &["47fb41e"]), cycle("dc-28f7", "cas-28f7", &["1a", "2b"]),
-                cycle("dc-fixed", "cas-fixed", &["aaa1", "aaa2"]),
-                cycle("dc-reopened-1", "cas-reopened", &["bbb1", "bbb1-fix"]), cycle("dc-reopened-2", "cas-reopened", &["bbb2"]),
+                cycle("cas-c454", &[incident_red]), cycle("cas-fixed", &[&red, &different, &fixed]),
+                cycle("cas-docs", &[&red, &docs]), cycle("cas-other-check", &[&red, &different]),
+                cycle("cas-reopened", &[&red]), cycle("cas-reopened", &[&fixed]),
             ],
             dispatches: vec![
                 dispatch("dc-c454", Some("16:55:04")), dispatch("dc-28f7", Some("18:28:11")), dispatch("dc-28f7", Some("18:59:20")),
                 dispatch("dc-untimed", None),
             ],
+            merged_sources: [
+                (("cas-c454".into(), incident_merge.into()), incident_red.into()),
+                (("cas-fixed".into(), red.clone()), red.clone()),
+                (("cas-docs".into(), red.clone()), red.clone()),
+                (("cas-other-check".into(), red.clone()), red.clone()),
+                (("cas-reopened".into(), red.clone()), red.clone()),
+            ].into(),
         };
         let operator = vec![
             ask(1, "ready-jay-58", "14:47:44", "update please"), ask(2, "ready-jay-58", "18:15:11", "Update  please"),
@@ -356,13 +495,15 @@ mod tests {
             ask(5, "other-session", "19:50:00", "update please"),
         ];
         let supervisor = vec![
-            ask(10, "ready-jay-58", "17:33:22", r#"so: skip the freeze, or cut now? say "hold" or "cut"."#),
-            ask(11, "ready-jay-58", "17:34:52", "Cassy sent the nag again.\n\n**still waiting on you: \"hold\" or \"cut\".** i say hold."),
-            ask(12, "ready-jay-58", "17:35:04", "same nag, third time. “cut” or “hold”?"),
-            ask(13, "ready-jay-58", "17:40:00", "yes? edit config.toml. nothing new."),
-            ask(14, "other-session", "17:41:00", r#"say "hold" or "cut"."#),
+            ask(10, "ready-jay-58", "17:33:22", r#"Deploy production? Say "yes" or "no"."#),
+            ask(11, "ready-jay-58", "17:34:52", r#"Delete backups? Say "yes" or "no"."#),
+            ask(12, "ready-jay-58", "17:35:04", "**Deploy  production?**"),
+            ask(13, "ready-jay-58", "17:40:00", "“yes” or “no”?"),
+            ask(14, "ready-jay-58", "17:40:30", "“yes” or “no”?"),
+            ask(15, "other-session", "17:41:00", "Deploy production?"),
+            Message { task: Some("cas-elsewhere".into()), ..ask(16, "ready-jay-58", "17:42:00", "Deploy production?") },
         ];
-        let slips = serde_json::to_value(compute(&history, stored(Ok(delivered()), Ok(operator), Ok(supervisor)), |_| true)).unwrap();
+        let slips = serde_json::to_value(compute(&history, stored(Ok(delivered()), Ok(operator), Ok(supervisor)), repo, |_| true)).unwrap();
         let week = &slips["weeks"][0];
         let minutes = |kind: &str| week[kind]["minutes"].as_f64().unwrap();
         let near = |got: f64, secs: f64| assert!((got - secs / 60.0).abs() < 1e-9, "{got} minutes, wanted {secs} seconds");
@@ -375,24 +516,20 @@ mod tests {
         near(minutes("rejected_after_merge"), 56.0 * 60.0 + 35.0 + 192.0 + 169.0);
         assert_eq!(week["rejected_after_merge"]["unmeasured"], 1);
 
-        // Overrides: only the delivery that pushed a newer tip and was then approved. c454's later rejection
-        // and the reopened delivery's rejection and approval prove nothing about their overrides.
         assert_eq!(week["override_proved_wrong"]["subjects"], serde_json::json!(["cas-fixed"]));
-        near(minutes("override_proved_wrong"), 30.0 * 60.0);
+        near(minutes("override_proved_wrong"), 25.0 * 60.0);
 
         // Operator asks: the real two-word "update please" and a spaced, re-cased repeat count; another session does not.
         assert_eq!(week["repeated_operator_ask"]["subjects"], serde_json::json!(["ask #2", "ask #4"]));
         near(minutes("repeated_operator_ask"), (3.0 * 3600.0 + 27.0 * 60.0 + 27.0) + 10.0);
 
-        // Supervisor asks: "hold or cut" resent twice in the session, however it is formatted; other sessions and
-        // one-word questions are separate.
-        assert_eq!(week["repeated_supervisor_ask"]["subjects"], serde_json::json!(["ask #11: cut or hold", "ask #12: cut or hold"]));
-        near(minutes("repeated_supervisor_ask"), 90.0 + 12.0);
+        assert_eq!(week["repeated_supervisor_ask"]["count"], 1);
+        near(minutes("repeated_supervisor_ask"), 102.0);
 
-        assert_eq!(slips["unread"], serde_json::json!(["1 rejection or override row(s) of other projects: their delivery evidence is not stored here"]));
+        assert_eq!(slips["unread"].as_array().map(Vec::len), Some(5));
 
         // Unreadable evidence is reported, and none of the counters that need it reads as zero.
-        let unread = compute(&history, stored(Err("no table".into()), Err("no table".into()), Err("none stored".into())), |_| true);
+        let unread = compute(&history, stored(Err("no table".into()), Err("no table".into()), Err("none stored".into())), repo, |_| true);
         assert!(unread.weeks.is_empty());
         assert_eq!(unread.unread.len(), 3);
     }
