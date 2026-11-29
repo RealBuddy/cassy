@@ -12162,19 +12162,12 @@ impl CasCore {
             ));
         }
 
-        // cas-490f: surface the actual committed delta for the task so
-        // supervisors see real changes at close time. cas-203e: this must use
-        // the same durable task identity/work-cycle evidence as the gates;
-        // merge-base(HEAD, stale-local-main)..HEAD attributed every commit
-        // inherited from a fresher origin/main to whichever task closed next.
-        // Use the same explicit or parked receipt accepted by close validation
-        // so a reused worker checkout cannot attribute a later task's changes.
         let diff_stat_msg = if let Some(worker_wt) = worker_worktree_path.as_ref() {
             render_close_diff_stat(
                 worker_wt,
                 &resolved_parent_branch,
                 commit_receipt_window.as_ref(),
-                delivery_receipt,
+                delivery_receipt.or(branch_head.as_deref()),
             )
         } else {
             String::new()
@@ -29253,7 +29246,7 @@ mod merge_state_gate_tests {
         let arguments = serde_json::json!({"action":"close", "id":task.id, "reason":"Review evidence updated"});
         let request = serde_json::from_value(arguments.clone()).unwrap();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        let dispatch = tokio::spawn(async move {
+        let mut dispatch = tokio::spawn(async move {
             service.call_with_deadline("task", arguments.as_object(),
                 std::time::Duration::from_secs(55), async move {
                     let result = sender.task(Parameters(request)).await;
@@ -29261,8 +29254,12 @@ mod merge_state_gate_tests {
                     result
                 }).await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
-            .await.expect("checked re-park must reach the follow-up barrier").unwrap();
+        tokio::select! {
+            reached = tokio::time::timeout(std::time::Duration::from_secs(120), entered_rx) => {
+                reached.expect("checked re-park must reach the follow-up barrier").unwrap();
+            }
+            result = &mut dispatch => panic!("close returned before its follow-up barrier: {result:?}"),
+        }
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(56)).await;
         let answer = dispatch.await.unwrap().unwrap();

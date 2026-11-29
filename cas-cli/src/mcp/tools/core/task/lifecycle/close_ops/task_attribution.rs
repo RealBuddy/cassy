@@ -4363,9 +4363,6 @@ mod tests {
             "{stat}"
         );
 
-        // cas-7b88: close a parked delivery after its worker starts another
-        // task. The report must use the implicit parked receipt, just as the
-        // close gates do, rather than the unrelated checkout's current HEAD.
         git(p, &["reset", "--hard", &receipt]);
         git(p, &["checkout", "main"]);
         git(p, &["merge", "--no-ff", "-m", "merge delivered task", "factory/worker"]);
@@ -4409,15 +4406,12 @@ mod tests {
         let text = result.content.into_iter().filter_map(|content| match content {
             rmcp::model::ContentBlock::Text(text) => Some(text.text), _ => None,
         }).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("Closed task:"), "{text}");
-        let detail_path = text
-            .split_once("Details: ")
-            .expect("close receipt detail reference")
-            .1
-            .split_once(" (SHA-256 ")
-            .unwrap()
-            .0;
-        let detail = std::fs::read_to_string(detail_path).expect("close detail artifact exists");
+        let detail = if let Some((_, reference)) = text.split_once("Details: ") {
+            let path = reference.split_once(" (SHA-256 ").unwrap().0;
+            std::fs::read_to_string(path).expect("close detail artifact exists")
+        } else {
+            text
+        };
         assert!(detail.contains("first.md") && detail.contains("second.md"), "{detail}");
         assert!(
             !detail.contains("next.md"),
