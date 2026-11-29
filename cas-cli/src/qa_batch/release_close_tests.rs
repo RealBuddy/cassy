@@ -1109,7 +1109,7 @@ fn approval_carried_on_task_admits_cut_on_another_machine_cas_c8ae() {
     }
 }
 
-/// cas-ed55: v4.63.0 held cas-3aeb as REVIEW_MISSING. A risk-only
+/// cas-ed55: a release cut held cas-3aeb as REVIEW_MISSING. A risk-only
 /// proof_scope_fix on its merged delivery invalidated the cycle-bound
 /// approval, then a recovery reopen moved the same anchor into cycle 2.
 #[test]
