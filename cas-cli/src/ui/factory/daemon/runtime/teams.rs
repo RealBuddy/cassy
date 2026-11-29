@@ -2019,11 +2019,17 @@ if [ -z \"$CAS_AGENT_NAME\" ]; then
   echo \"Cassy PUSH GUARD: CAS_AGENT_NAME is missing; cannot prove which factory branch this worker owns. [H-40]\" >&2
   exit 1
 fi
-if [ \"$branch\" != \"$expected\" ] && ! own_task_branch \"$branch\"; then
+refuse_foreign_head() {
   record_push_rejection \"<head:$branch>\"
   echo \"Cassy PUSH GUARD: worker '$CAS_AGENT_NAME' cannot push from '$branch' — this is not your branch.\" >&2
   echo \"Expected the exact worker branch '$expected' or your per-task branch '$expected-<task-id>'. Refusing to graft the current HEAD onto another branch. [H-40]\" >&2
   exit 1
+}
+# GH #2027: the release cut runs on the frozen train lane, a foreign head. The
+# CLI admits only a fast-forward to the release commit prepared on its frozen tip.
+foreign=0
+if [ \"$branch\" != \"$expected\" ] && ! own_task_branch \"$branch\"; then
+  foreign=1
 fi
 # Per-task work pushes only to its own name. On the reusable lane, also
 # permit publishing an explicitly named preservation ref to that same name;
@@ -2031,6 +2037,14 @@ fi
 refs=\"\"
 zero_sha=0000000000000000000000000000000000000000
 while read local_ref local_sha remote_ref remote_sha; do
+  if [ \"$foreign\" = 1 ]; then
+    CAS_PUSH_GUARD_BRANCH=\"$branch\" CAS_PUSH_GUARD_REMOTE_REF=\"$remote_ref\" \\
+      CAS_PUSH_GUARD_LOCAL_SHA=\"$local_sha\" CAS_PUSH_GUARD_REMOTE_SHA=\"$remote_sha\" \\
+      cas hook WorkerReleaseCutPush || refuse_foreign_head
+    refs=\"$refs$local_ref $local_sha $remote_ref $remote_sha
+\"
+    continue
+  fi
   if [ \"$remote_ref\" != \"refs/heads/$branch\" ] && ! {
     [ \"$branch\" = \"$expected\" ] &&
     [ \"$local_ref\" = \"$remote_ref\" ] &&
@@ -2062,6 +2076,7 @@ while read local_ref local_sha remote_ref remote_sha; do
   refs=\"$refs$local_ref $local_sha $remote_ref $remote_sha
 \"
 done
+[ \"$foreign\" = 1 ] && [ -z \"$refs\" ] && refuse_foreign_head
 # cas-eac2 (operator D2): the repository's no-build fast rows run here, once,
 # and lane CI no longer repeats them for factory pushes. The gate reuses a
 # same-tip PASS receipt or runs the rows, and a missing tool fails the push.

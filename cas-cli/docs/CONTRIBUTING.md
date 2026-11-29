@@ -2517,6 +2517,15 @@ only when no task, completion receipt, recorded merge or QA review binds it.
 Merge the target into parked/reviewed branches. Normal fast-forward pushes retain
 the existing ancestry, ownership, fast-row and local-gate checks.
 
+The one foreign-head exception is the release cut (GH #2027): `release.sh` pushes
+from the frozen train lane itself. The hook delegates that push to the
+`WorkerReleaseCutPush` handler, which admits only a fast-forward to the exact
+release commit `release track` recorded as the single-parent child of the frozen
+tip. The G-100 gate admits a `release-repair` task whose delivery (its parked
+anchor, else its start branch) has that commit's tree, without a recorded red.
+`release track` saves its receipt before the cut markers, so rollover keeps that
+repair on the frozen train.
+
 At park, `receipt_scope::park_refusal` reads passing capped test receipts.
 Missing local proof, including per-crate receipts, warns and never refuses.
 Green lane CI on the exact tip plus named tests is the proof.

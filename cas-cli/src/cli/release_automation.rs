@@ -552,14 +552,16 @@ fn track_on_train(
     rebuilt.allow_cut()?;
     crate::release_reconcile::record_preview(root, repo, scope, serde_json::to_value(&rebuilt)?)
         .map_err(anyhow::Error::msg)?;
+    // Review gaps belong to the cut receipt even when reminders are unavailable.
+    // Saved before the cut markers so rollover sees the prepared release and
+    // keeps the repair delivering it on the frozen train (cas-d972).
+    save(&path, &expected)?;
     // This is the cut boundary, before push/enqueue and independent of
     // reminder availability. New tasks must not join the frozen lane.
     let tasks = open_task_store(root)?;
     crate::mcp::tools::core::task::release_train::mark_cut_trains(
         root, repo, tasks.as_ref(), &train.id, &args.commit, &expected.integration, &scope.included_task_ids,
     ).map_err(anyhow::Error::msg).context("could not persist release train cut markers")?;
-    // Review gaps belong to the cut receipt even when reminders are unavailable.
-    save(&path, &expected)?;
     let tracking = (|| -> Result<()> {
         let agents = open_agent_store(root)?.list(None)?;
         let recipient =
@@ -942,6 +944,17 @@ pub(super) fn release_roots(current_root: Option<&Path>) -> Result<std::collecti
         }
     }
     Ok(roots)
+}
+
+/// The release commits `release track` recorded for `train_id`, one per cut version.
+pub(crate) fn tracked_release_commits(root: &Path, train_id: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root.join("releases")) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|entry| serde_json::from_slice::<ReleaseContext>(&fs::read(entry.path()).ok()?).ok())
+        .filter(|context| context.train_id == train_id)
+        .filter_map(|context| context.release_commit)
+        .collect()
 }
 
 /// The tracked cut receipt of `version` for `repo`, if this project cut it.
@@ -1986,6 +1999,41 @@ pub(super) mod tests {
         assert_eq!(recorded.train_id, train.id);
         assert_eq!(queue.peek_all(100).unwrap().len(), notices.len());
     }
+    /// cas-d972: `release track` cut a green frozen train while the cut
+    /// worker's release-repair delivered the prepared release. Rollover ran
+    /// before the receipt was saved and moved that repair to the successor.
+    #[test]
+    fn tracking_keeps_the_repair_delivering_the_prepared_release_cas_d972() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, mut train, _, mut args) = fixture();
+        let repo = temp.path();
+        let lane = train.branch.clone().unwrap();
+        let store = open_task_store(&root).unwrap();
+        // The freeze gate resolves the train's repository by project identity.
+        let target = WorkTarget { repo_selector: "project:release-fixture".into(), target_branch: lane.clone() };
+        train.deliverables.work_target.as_mut().unwrap().repo_selector = target.repo_selector.clone();
+        train.labels.push(format!("release-train-frozen:{}:{}", chrono::Utc::now().timestamp(), args.commit));
+        store.update(&train).unwrap();
+        fs::write(repo.join("VERSION"), "9.99.2\n").unwrap();
+        git(repo, &["add", "VERSION"]).unwrap();
+        git(repo, &["commit", "-qm", "release: v9.99.2"]).unwrap();
+        args.commit = git(repo, &["rev-parse", "HEAD"]).unwrap();
+        git(repo, &["branch", "factory/cutter", &args.commit]).unwrap();
+        let mut repair = Task::new("cas-a0r1".into(), "Cut v9.99.2".into());
+        repair.status = TaskStatus::InProgress;
+        repair.labels.push(crate::mcp::tools::core::workflow::release_freeze::REPAIR_LABEL.into());
+        repair.deliverables.work_target = Some(target.clone());
+        repair.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: target, assignee: "cutter".into(), branch: "factory/cutter".into(), base_sha: args.first_child.clone(),
+        });
+        store.create_atomic(&repair, &[], Some(&train.id), None).unwrap();
+        let _cwd = env.enter_dir(repo);
+        track(&args, &root).unwrap();
+        assert!(crate::mcp::tools::core::task::release_train::is_cut_train(&store.get(&train.id).unwrap()));
+        assert_eq!(store.get_parent_epic(&repair.id).unwrap().unwrap().id, train.id);
+        assert_eq!(store.get(&repair.id).unwrap().deliverables.work_target.unwrap().target_branch, lane);
+    }
+
     #[test]
     fn release_tracking_owner_fallback_never_blocks() {
         for (recorded_owner, peer_available, reminder_error) in [(false, true, false), (false, false, false), (true, false, false), (true, true, true)] {
