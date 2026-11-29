@@ -1,3 +1,5 @@
 ## Core Concepts
 
 Factory delivery classifies queue events as Wake, State or Delete through the public `cas_store::delivery_class` API. Unknown event kinds default to Wake. Each fallback records its source and original kind in the row's attribution JSON for counting, preserving the kind read by delivery consumers. Explicit State rows remain available by inbox handle without a transport or digest. Questions, answers, blockers, CI failures, operator messages, actionable reminders and folded actions retain delivery. Merge readiness producers share a task/tip boundary; an active automatic review does not reserve its eventual decision wake. Automatic context clears no longer send below-threshold skipped prompts, and retain the existing wake ledger. Owned verification waits stay readable as State receipts; the dispatch handoff, expiry and close-recovery alerts own the next actionable wake.
+
+Supervisor succession handoffs remain actionable and reach the successor at startup, preserving owned epics, worker leases and pending asks.

@@ -24,14 +24,14 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "reminder_fired:time" | "peer_message:ask" | "peer_message:answer" | "peer_message:blocker" | "peer_message:secret"
         | "agent_msg:ask" | "agent_msg:answer" | "notice:factory_binary_skew"
         | "task_assignment" | "lifecycle:reopened" | "worker_stall_nudge"
-        | "supervisor_mail" | "train_main_sync:rebase" | "delivery_stalled_operator" => Wake,
+        | "supervisor_mail" | "supervisor-handoff" | "train_main_sync:rebase" | "delivery_stalled_operator" => Wake,
         "auto_clear_skipped_digest" | "lifecycle:closed" | "context_reset_notice" | "delete" => Delete,
         "merge_outcome" | "task_started" | "task_ready" | "task_closed" | "train_merge"
         | "director_liveness" | "worker_status:in_progress" | "worker_status:partial"
         | "worker_idle" | "worker_stalled" | "ack_receipt" | "batch_receipt_offer"
         | "release_closeout" | "progress_close_refused" | "supervisor_digest:quiet"
         | "delivery_stalled_notice" | "batch_close_hold" | "repeat-review-train-detached"
-        | "auto_clear_done" | "supervisor-handoff" | "supervisor_boot_prompt"
+        | "auto_clear_done" | "supervisor_boot_prompt"
         | "release_train_cut" | "train_main_sync" | "worker_boot_prompt"
         | "notice:premerge_verification:approved" | "capacity_wait"
         | "reminder_fired:event" | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
