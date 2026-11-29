@@ -1411,12 +1411,14 @@ async fn red_ci_worktree_merge_accepts_supervisor_override_end_to_end_cas_4150()
         overrides[0].local_note.as_deref().is_some_and(|note| note.contains("flaky runner")),
         "{overrides:?}"
     );
-    assert!(
-        matches!(
-            delivery_state(&fixture),
-            TaskStatus::Closed
-        ),
-        "an accepted override must merge the delivery:\n{merged}"
+    run_git(
+        &["merge-base", "--is-ancestor", &fixture.receipt.commit_sha, "main"],
+        &fixture.repo.root,
+    );
+    assert_eq!(
+        git_stdout(&fixture.repo.root, &["rev-parse", "main"]),
+        git_stdout(&fixture.repo.root, &["rev-parse", "origin/main"]),
+        "an accepted override must publish the merged delivery:\n{merged}"
     );
     let notes = open_task_store(&fixture.cas_root)
         .expect("task store")
@@ -1529,12 +1531,14 @@ async fn docs_only_code_ci_supervisor_override_is_logged_cas_a9bd() {
         merged.contains("unconfirmed code CI was explicitly overridden by a registered supervisor"),
         "{merged}"
     );
-    assert!(
-        matches!(
-            delivery_state(&fixture),
-            TaskStatus::Closed
-        ),
-        "an accepted override must merge the delivery:\n{merged}"
+    run_git(
+        &["merge-base", "--is-ancestor", &fixture.receipt.commit_sha, "main"],
+        &fixture.repo.root,
+    );
+    assert_eq!(
+        git_stdout(&fixture.repo.root, &["rev-parse", "main"]),
+        git_stdout(&fixture.repo.root, &["rev-parse", "origin/main"]),
+        "an accepted override must publish the merged delivery:\n{merged}"
     );
     let notes = open_task_store(&fixture.cas_root)
         .expect("task store")

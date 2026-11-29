@@ -7287,10 +7287,6 @@ impl CasCore {
             Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-27", message))),
         };
 
-        if completion_receipt.is_some() {
-            close_notes.record(&mut task, "Advisory: completion_receipt is informational; delivery is resolved from the pushed branch.");
-        }
-
         // cas-6d0b / cas-b269: short-circuit already-Closed before
         // merge/review/verification gates. Do not re-success, overwrite
         // closed_at, or demand CODE_REVIEW_REQUIRED.
@@ -7780,17 +7776,23 @@ impl CasCore {
                 .map(|owner| close_measured_factory_branch(&close_project_root, &task, owner))
                 .or_else(|| task_delivery_branch(&close_project_root, &task))
         {
-            if let Some(target) = close_target.as_deref() {
-                let _ = fetch_parent_branch_best_effort(&close_project_root, target);
-            }
             let local_tip = resolve_branch_sha(&close_project_root, &format!("refs/heads/{}", remote_branch_name(&branch)));
-            let source_integrated = local_tip.as_deref().is_some_and(|local| {
+            let is_integrated = || local_tip.as_deref().is_some_and(|local| {
                 close_target.as_deref().is_some_and(|target|
                     commit_is_merged_into_parent(&close_project_root, local, target)
                         || commit_tip_tree_reachable_from(&close_project_root, local, target)
                         || commit_patches_cherry_equivalent_on_parent(&close_project_root, local, target))
             });
-            if let Some(tip) = delivery_branch_tip(&close_project_root, &task, &branch) {
+            let tip = delivery_branch_tip(&close_project_root, &task, &branch);
+            if !is_integrated()
+                && (tip.is_none() || local_tip.as_deref().is_some_and(|local|
+                    unpushed_delivery_tip(&close_project_root, &branch, local, task.delivery_mode).is_some()))
+                && let Some(target) = close_target.as_deref()
+            {
+                fetch_parent_branch_best_effort(&close_project_root, target);
+            }
+            let source_integrated = is_integrated();
+            if let Some(tip) = tip {
                 if !source_integrated
                     && let Some(local) = local_tip.as_deref()
                     && let Some(pushed) = unpushed_delivery_tip(&close_project_root, &branch, &local, task.delivery_mode)
@@ -21062,6 +21064,14 @@ fn resolve_merge_evidence(
     // cas-127f: merge-satisfied — parked tip is now on the parent.
     if let Some(anchor) = factory_branch_anchor {
         if delivery_is_proven_on_parent(worker_worktree_path, anchor, parent_branch, Some(task_id)) {
+            return Some(ZeroCommitCloseOutcome::Proceed);
+        }
+        if commit_is_merged_into_parent(worker_worktree_path, anchor, parent_branch)
+            && let Some(window) = commit_receipt_window
+            && matches!(task_attribution::merge_tip_content_presence(
+                worker_worktree_path, parent_branch, anchor, Some(window), &window.identity, None,
+            ), Some(DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. }))
+        {
             return Some(ZeroCommitCloseOutcome::Proceed);
         }
     }

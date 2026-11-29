@@ -4111,8 +4111,6 @@ impl CasCore {
                     } else { anchor.to_string() },
                 }));
             }
-            return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-59",
-                format!("Delivery branch {branch} is absent locally and on origin; no merge was attempted."))));
         }
         let mut branches = merge_source_refs(repo, &["for-each-ref", "--format=%(refname)", "refs/heads/factory/"])?;
         if !local_merge && git.has_origin_remote() {
@@ -4124,6 +4122,13 @@ impl CasCore {
         branches.sort();
         branches.dedup();
         let bare = format!("factory/{assignee}");
+        if recorded.is_some() {
+            branches.retain(|branch| branch != &bare);
+            if branches.is_empty() {
+                return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-59",
+                    format!("Delivery branch {} is absent locally and on origin; no task branch was found. No merge was attempted.", recorded.unwrap()))));
+            }
+        }
         if branches.iter().any(|branch| branch != &bare) {
             branches.retain(|branch| branch != &bare);
         }

@@ -545,6 +545,9 @@ fn seed_direct_close_delivery(
 
 async fn exercise_direct_close_delivery_state(state: WorkerDeliveryState, expect_close: bool) {
     let project = GitRepo::new();
+    std::fs::write(project.root.join("delivered.txt"), "delivered content\n").unwrap();
+    run_git(&["add", "delivered.txt"], &project.root);
+    run_git(&["commit", "-m", "direct close delivery"], &project.root);
     run_git(&["branch", "factory/delivery-worker"], &project.root);
     let commit_sha = git_stdout(&project.root, &["rev-parse", "main"]);
     let mut env = test_env();
@@ -1899,10 +1902,8 @@ async fn normal_close_uses_preserved_task_branch_not_newer_same_worker_or_unrela
     repo_b.add_worktree(&unrelated_path, "factory/worker-pulse");
     std::fs::write(unrelated_path.join("dirty.ts"), "transient type error").unwrap();
 
-    let remote = TempDir::new().unwrap();
-    run_git(&["init", "--bare", remote.path().to_str().unwrap()], &repo_b.root);
-    run_git(&["config", &format!("url.{}.insteadOf", remote.path().display()), "git@github.com:org/work-b.git"], &repo_b.root);
-    run_git(&["push", "origin", "main", "factory/frontend-normal-close"], &repo_b.root);
+    run_git(&["update-ref", "refs/remotes/origin/main", "main"], &repo_b.root);
+    run_git(&["update-ref", "refs/remotes/origin/factory/frontend-normal-close", &task_a_tip], &repo_b.root);
     let task_store = open_task_store(&cas_root_a).expect("task store");
     let mut task = Task::new("normal-close".to_string(), "Task A".to_string());
     task.status = cas::types::TaskStatus::AwaitingMerge;
