@@ -63,8 +63,6 @@ pub(crate) fn bind_task(root: &Path, worker_id: &str, task_id: &str) -> crate::R
 pub(crate) fn retire_after_delivery(root: &Path, task_id: &str) -> crate::Result<()> {
     let tasks = crate::store::open_task_store(root)?;
     let task = tasks.get(task_id)?;
-    // A parked worker stays live until merge, close or cancel so a rejection
-    // returns to the same context.
     if !task.is_terminal() {
         return Ok(());
     }
@@ -438,8 +436,6 @@ mod tests {
                     .unwrap();
                 assert_eq!(requests.len(), usize::from(status == TaskStatus::Closed));
                 if status == TaskStatus::AwaitingMerge {
-                    // A rejection reopens the parked task; the same live worker
-                    // is told and restarts it without a transfer.
                     task.status = TaskStatus::Open;
                     tasks.update(&task).unwrap();
                     let prompt = crate::mcp::tools::core::task::lifecycle::supervisor_push::queue_request_changes_notice(
@@ -456,7 +452,6 @@ mod tests {
                     let start = || worker_core.cas_task_start(Parameters(crate::mcp::tools::IdRequest {
                         id: task.id.clone(),
                     }));
-                    // A first start may first hand the worker its queued findings.
                     let _ = start().await;
                     start().await.unwrap();
                     assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
