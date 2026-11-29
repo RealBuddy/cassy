@@ -149,7 +149,7 @@ async fn cas_7806_stall_assignment_respects_peer_splits_and_live_claims() {
             &Default::default(), &HashSet::new(), now).unwrap();
         let event = DirectorEvent::SupervisorStalled {
             next_step: detected, occurrence: now.to_rfc3339(), actionable_idle_secs: 600,
-            operator_page_episode: None,
+            operator_page_episode: None, daemon_staff: false,
         };
         let mut later = cas_store::open_epic_splits(&cas).unwrap().remove(0);
         later.id = "split-after-detection".into();

@@ -2142,6 +2142,7 @@ impl FactoryApp {
             occurrence: now.to_rfc3339(),
             actionable_idle_secs: observation.actionable_idle_secs,
             operator_page_episode: observation.operator_page_episode,
+            daemon_staff: observation.daemon_staff,
         })
     }
 
@@ -2232,7 +2233,7 @@ impl FactoryApp {
                     .into_iter()
                     .filter(|worker| !assignment.worker_waiting_on_other(worker))
                     .collect::<Vec<_>>();
-                (!idle_workers.is_empty()).then_some(super::director::SupervisorActionableState::AssignReadyWork {
+                Some(super::director::SupervisorActionableState::AssignReadyWork {
                     task_ids,
                     idle_workers,
                 })

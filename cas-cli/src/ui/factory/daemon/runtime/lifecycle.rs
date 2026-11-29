@@ -318,6 +318,79 @@ pub(super) fn escalate_expired_verification_dispatches(
         .count()
 }
 
+/// Worker slots a new spawn may take now: the same machine/project limit and
+/// host-pressure guard `spawn_workers` admits against. Unknown is full.
+fn free_worker_slots(cas_dir: &std::path::Path) -> usize {
+    let config = crate::config::Config::load(cas_dir).unwrap_or_default();
+    if !crate::factory_build_guard::inspect_capacity(cas_dir, &config.factory())
+        .violations()
+        .is_empty()
+    {
+        return 0;
+    }
+    crate::factory_build_routing::live_workers(cas_dir)
+        .map(|workers| workers.remaining(&config))
+        .unwrap_or(0)
+}
+
+/// cas-f65c: the supervisor left repeated ready-work wakes unanswered, so the
+/// daemon queues one fresh worker per top ready task itself, within `slots`.
+/// Each task is re-read: only open, unassigned, start-eligible work is
+/// staffed, highest priority first. Returns the staffed task ids.
+pub(super) fn staff_ready_work(
+    cas_dir: &std::path::Path,
+    task_ids: &[String],
+    slots: usize,
+) -> Vec<String> {
+    let session = std::env::var("CAS_FACTORY_SESSION").ok();
+    let (Ok(tasks), Ok(queue)) = (
+        cas_store::SqliteTaskStore::open(cas_dir),
+        crate::store::open_spawn_queue_store(cas_dir),
+    ) else {
+        return Vec::new();
+    };
+    // A spawn still in the queue may already carry one of these tasks.
+    let pending = queue.pending_count().unwrap_or(usize::MAX);
+    let slots = slots.saturating_sub(pending);
+    if slots == 0 {
+        return Vec::new();
+    }
+    let Ok((heads, _, start_gated)) = tasks.list_heads_with_parent_deps_and_start_gates() else {
+        return Vec::new();
+    };
+    let mut ready = heads
+        .into_iter()
+        .filter(|task| {
+            task_ids.contains(&task.id)
+                && task.status == cas_types::TaskStatus::Open
+                && task.assignee.is_none()
+                && task.task_type != cas_types::TaskType::Gate
+                && !start_gated.contains(&task.id)
+        })
+        .collect::<Vec<_>>();
+    ready.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.id.cmp(&right.id)));
+    let mut staffed = Vec::new();
+    for task in ready.into_iter().take(slots) {
+        match queue.enqueue_spawn(1, &[], true, None, session.as_deref(), Some(&task.id)) {
+            Ok(request_id) => {
+                let request_id = request_id.to_string();
+                let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
+                    cas_dir,
+                    "workers_spawn_queued",
+                    &[("request_id", &request_id), ("count", "1"), ("task_id", &task.id),
+                        ("isolate", "true"), ("origin", "daemon_unanswered_stall")],
+                );
+                staffed.push(task.id);
+            }
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, %error, "daemon staffing spawn enqueue failed");
+                break;
+            }
+        }
+    }
+    staffed
+}
+
 fn enqueue_worker_attention_relay_for_episode(
     cas_dir: &std::path::Path,
     event: &crate::ui::factory::director::DirectorEvent,
@@ -328,11 +401,26 @@ fn enqueue_worker_attention_relay_for_episode(
         occurrence,
         actionable_idle_secs,
         operator_page_episode,
+        daemon_staff,
     } = event
     {
         if cas_store::project_hold::is_held(cas_dir) {
             return WorkerAttentionRelayOutcome::NotApplicable;
         }
+        // cas-f65c: ready work with no idle worker needs a spawn, which only
+        // free worker capacity can satisfy. A full machine is not a stall.
+        let spawn_work = match next_step {
+            crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
+                task_ids, idle_workers,
+            } if *daemon_staff || idle_workers.is_empty() => {
+                let slots = free_worker_slots(cas_dir);
+                if slots == 0 && idle_workers.is_empty() {
+                    return WorkerAttentionRelayOutcome::NotApplicable;
+                }
+                Some((task_ids, slots))
+            }
+            _ => None,
+        };
         if let Some(episode) = operator_page_episode {
             page_operator_for_idle_supervisor(cas_dir, next_step, *episode);
         }
@@ -397,7 +485,7 @@ fn enqueue_worker_attention_relay_for_episode(
             actionable_idle_secs / 60,
             next_step.next_step_text()
         );
-        return enqueue_worker_attention_relay_detail(
+        let outcome = enqueue_worker_attention_relay_detail(
             cas_dir,
             "supervisor_stalled",
             "supervisor",
@@ -406,6 +494,10 @@ fn enqueue_worker_attention_relay_for_episode(
             &detail,
             occurrence,
         );
+        if *daemon_staff && let Some((task_ids, slots)) = spawn_work {
+            staff_ready_work(cas_dir, task_ids, slots);
+        }
+        return outcome;
     }
     let (kind, worker, task_id, elapsed_secs) = match event {
         crate::ui::factory::director::DirectorEvent::WorkerIdle {
@@ -2219,6 +2311,60 @@ pub(super) mod worker_attention_tests {
         );
     }
 
+    /// cas-f65c: after unanswered ready-work wakes the daemon staffs the work
+    /// itself: one fresh worker per task, highest priority first, only work
+    /// `task start` would accept, never past the free slots or a queued spawn.
+    #[test]
+    fn unanswered_stall_staffs_top_ready_tasks_one_worker_each_within_slots_cas_f65c() {
+        use cas_store::{SpawnQueueStore, TaskStore};
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "overnight")]);
+        let temp = tempfile::TempDir::new().unwrap();
+        let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+        let tasks = cas_store::SqliteTaskStore::open(&cas_dir).unwrap();
+        tasks.init().unwrap();
+        for (id, priority, assignee, status) in [
+            ("cas-low", 3, None, cas_types::TaskStatus::Open),
+            ("cas-high", 0, None, cas_types::TaskStatus::Open),
+            ("cas-mid", 1, None, cas_types::TaskStatus::Open),
+            ("cas-taken", 0, Some("gold-fox"), cas_types::TaskStatus::Open),
+            ("cas-gated", 0, None, cas_types::TaskStatus::Open),
+            ("cas-prereq", 4, None, cas_types::TaskStatus::InProgress),
+            ("cas-done", 0, None, cas_types::TaskStatus::Closed),
+        ] {
+            let mut task = cas_types::Task::new(id.into(), id.into());
+            task.priority = cas_types::Priority(priority);
+            task.assignee = assignee.map(str::to_string);
+            task.status = status;
+            tasks.add(&task).unwrap();
+        }
+        tasks.add_dependency(&cas_types::Dependency::new(
+            "cas-gated".into(), "cas-prereq".into(), cas_types::DependencyType::RequiresStart,
+        )).unwrap();
+        let named: Vec<String> = ["cas-done", "cas-gated", "cas-high", "cas-low", "cas-mid", "cas-taken"]
+            .map(String::from).to_vec();
+
+        assert_eq!(staff_ready_work(&cas_dir, &named, 0), Vec::<String>::new());
+        assert_eq!(staff_ready_work(&cas_dir, &named, 2), vec!["cas-high", "cas-mid"]);
+        let queue = crate::store::open_spawn_queue_store(&cas_dir).unwrap();
+        let queued = queue.peek(10).unwrap();
+        assert_eq!(
+            queued.iter().map(|row| (row.count, row.task_id.as_deref(), row.factory_session.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![(Some(1), Some("cas-high"), Some("overnight")), (Some(1), Some("cas-mid"), Some("overnight"))],
+        );
+        // Queued spawns hold their slots until they are consumed.
+        assert_eq!(staff_ready_work(&cas_dir, &named, 2), Vec::<String>::new());
+        for row in queued {
+            queue.mark_processed(row.id).unwrap();
+        }
+        for id in ["cas-high", "cas-mid"] {
+            let mut task = tasks.get(id).unwrap();
+            task.assignee = Some(format!("worker-{id}"));
+            tasks.update(&task).unwrap();
+        }
+        assert_eq!(staff_ready_work(&cas_dir, &named, 5), vec!["cas-low"]);
+    }
+
     /// cas-207e: ready work waiting on an actionable-idle supervisor wakes it
     /// as a blocker (Daemon-stamped cas-blocker envelope), not as routine.
     #[test]
@@ -2239,6 +2385,7 @@ pub(super) mod worker_attention_tests {
                     task_ids: vec!["cas-ready".into()], idle_workers: vec!["calm-owl".into()],
                 }, occurrence: "held-episode".into(), actionable_idle_secs: 600,
                 operator_page_episode: Some(chrono::Utc::now()),
+                daemon_staff: false,
             });
         assert!(matches!(held, WorkerAttentionRelayOutcome::NotApplicable));
         assert!(crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap().is_empty());
@@ -2254,6 +2401,7 @@ pub(super) mod worker_attention_tests {
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
+                daemon_staff: false,
             },
         );
         assert!(matches!(
@@ -2506,6 +2654,7 @@ pub(super) mod worker_attention_tests {
                 occurrence: occurrence.into(),
                 actionable_idle_secs: 7200,
                 operator_page_episode: Some(episode),
+                daemon_staff: false,
             };
             enqueue_worker_attention_relay(&cas_dir, &event);
         }
@@ -3236,6 +3385,7 @@ pub(super) mod worker_attention_tests {
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
+                daemon_staff: false,
             };
             if harness == "codex" {
                 // Replay a durable-only notification after the registered
@@ -3419,6 +3569,7 @@ pub(super) mod worker_attention_tests {
                 occurrence: "2026-09-11T02:40:00Z".to_string(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
+                daemon_staff: false,
             },
         );
         let replay = enqueue_worker_attention_relay(
@@ -3428,6 +3579,7 @@ pub(super) mod worker_attention_tests {
                 occurrence: "2026-09-11T02:50:00Z".to_string(),
                 actionable_idle_secs: 1200,
                 operator_page_episode: None,
+                daemon_staff: false,
             },
         );
         assert!(matches!(
@@ -3470,6 +3622,7 @@ pub(super) mod worker_attention_tests {
         let event = |state, occurrence: &str| DirectorEvent::SupervisorStalled {
             next_step: state, occurrence: occurrence.into(), actionable_idle_secs: 600,
             operator_page_episode: None,
+            daemon_staff: false,
         };
         assert!(matches!(enqueue_worker_attention_relay(&cas_dir, &event(
             SupervisorActionableState::MergeCloseBlocked { tasks: vec![delivery.clone()] }, "first")),

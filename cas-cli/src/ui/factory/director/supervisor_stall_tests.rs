@@ -315,6 +315,41 @@ fn identical_assignment_nudge_has_a_session_cooldown_cas_c73a() {
     assert!(tracker.observe(action, active, false, start + Duration::minutes(31), 600).wake.is_some());
 }
 
+/// cas-f65c: overnight Nov 29 the focus was a frozen train waiting on the
+/// operator, no worker was live, and ready children of another open epic
+/// waited four hours without one wake. Ready work with no worker wakes on a
+/// bounded cadence; from the third unanswered wake the daemon staffs it, and
+/// supervisor activity hands staffing back.
+#[test]
+fn ready_work_with_no_worker_rewakes_and_hands_staffing_to_the_daemon_cas_f65c() {
+    let start = Utc.with_ymd_and_hms(2026, 11, 29, 8, 43, 0).unwrap();
+    let mut snapshot = data();
+    snapshot.epic_tasks.push(epic("cas-next-train"));
+    snapshot.ready_tasks.push(task("cas-legacy", TaskStatus::Open, None, None));
+    snapshot.ready_tasks.push(task("cas-next", TaskStatus::Open, None, Some("cas-next-train")));
+    let action = supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), start, 600, |_| None);
+    assert_eq!(action, Some(SupervisorActionableState::AssignReadyWork {
+        task_ids: vec!["cas-next".into()], idle_workers: Vec::new(),
+    }));
+
+    let mut tracker = SupervisorStallTracker::default();
+    let mut sample = |tracker: &mut SupervisorStallTracker, last_call: i64, minutes: std::ops::RangeInclusive<i64>| {
+        minutes.filter_map(|minute| {
+            let observed = tracker.observe(action.clone(), Some(start + Duration::minutes(last_call)), false,
+                start + Duration::minutes(minute), 600);
+            observed.wake.map(|_| (minute, observed.daemon_staff))
+        }).collect::<Vec<_>>()
+    };
+    let night = sample(&mut tracker, 0, 0..=257);
+    assert!(night.len() >= 8, "{night:?}");
+    assert!(night[0].0 <= 10 && night.windows(2).all(|pair| pair[1].0 - pair[0].0 <= 30), "{night:?}");
+    assert_eq!(night.iter().map(|(_, staff)| *staff).collect::<Vec<_>>()[..3], [false, false, true]);
+    assert!(night[2..].iter().all(|(_, staff)| *staff));
+
+    let answered = sample(&mut tracker, 258, 258..=300);
+    assert!(!answered.is_empty() && answered.iter().all(|(_, staff)| !staff), "{answered:?}");
+}
+
 /// cas-7456 (GH #1302 D): two supervisors left their idle page unanswered for
 /// 11–12 h overnight. From two hours of silence with work waiting, every
 /// wake asks to page the operator for that silence episode. cas-b080: the
