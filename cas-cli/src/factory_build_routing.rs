@@ -152,7 +152,6 @@ pub(crate) fn live_workers(root: &Path) -> Result<LiveWorkers, String> {
     Ok(live)
 }
 
-/// The requester's worker recipe. The receiver spawns exactly this or refuses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Recipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,12 +324,10 @@ pub(crate) fn routed_from(task: &cas_types::Task) -> Option<String> {
     }).map(|plan| plan.source_machine_id)
 }
 
-/// A spawn request that conflicts with the recipe the requester routed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RecipeMismatch {
     pub task_id: String,
     pub field: &'static str,
-    /// The `workers[]` slot whose override conflicts; `None` for the batch fields.
     pub slot: Option<usize>,
     pub routed: String,
     pub requested: String,
@@ -353,9 +350,6 @@ impl std::fmt::Display for RecipeMismatch {
     }
 }
 
-/// Receiver side: a task routed here from another machine carries the
-/// requester's recipe. Fill what the spawn request omits; refuse what differs,
-/// in the batch fields or in any per-slot `workers[]` override.
 pub(crate) fn apply_route_recipe(
     task: &cas_types::Task,
     request: &mut Recipe,
@@ -758,7 +752,6 @@ mod tests {
         }
     }
 
-    /// The receiver spawns the routed recipe exactly, or refuses; a local task is untouched.
     #[test]
     fn routed_recipe_is_applied_or_refused_never_substituted_gh_2419() {
         let routed = |source: &str| {
@@ -1255,7 +1248,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn cas_d1fe_only_spawn_routes_and_idle_assignments_stay_local() {
+    async fn cas_d1fe_only_spawn_routes_and_receiver_preserves_spawn_recipe_gh_2419() {
         use crate::mcp::tools::{TaskCreateRequest, TaskUpdateRequest};
         use crate::mcp::{CasCore, CasService};
         use cas_mcp::FactoryRequest;
@@ -1330,6 +1323,7 @@ mod tests {
         let mut sender = cas_types::Agent::new("local-sup".into(), "local-sup".into());
         sender.role = cas_types::AgentRole::Supervisor;
         sender.factory_session = Some("local-factory".into());
+        sender.machine_id = Some("sender-machine".into());
         let mut worker = cas_types::Agent::new("idle-worker".into(), "idle".into());
         worker.role = cas_types::AgentRole::Worker;
         worker.status = cas_types::AgentStatus::Idle;
@@ -1380,7 +1374,8 @@ mod tests {
                         requester_from_env: true,
                     };
                     let req: FactoryRequest = serde_json::from_value(
-                        serde_json::json!({"action":"spawn_workers", "task_id":id}),
+                        serde_json::json!({"action":"spawn_workers", "task_id":id,
+                            "cli":"claude", "model":"claude-sonnet-5-5", "effort":"high"}),
                     )
                     .unwrap();
                     service.factory_spawn_workers_in(&ctx, req).await.unwrap()
@@ -1416,6 +1411,55 @@ mod tests {
                 "{action}"
             );
             assert_eq!(routed.notes.contains("build-route:"), action == "spawn");
+            if action == "spawn" {
+                use std::os::unix::fs::PermissionsExt;
+                let plan = routed.notes.lines().find_map(|line| {
+                    serde_json::from_str::<RoutePlan>(line.strip_prefix(ROUTE_MARKER)?).ok()
+                }).unwrap();
+                assert_eq!(plan.recipe, sonnet_high());
+                let bin = env.home().join("bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                let claude = bin.join("claude");
+                std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n").unwrap();
+                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let paths = std::env::join_paths(std::iter::once(bin.clone()).chain(
+                    std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+                env.set("PATH", paths);
+                env.set("CAS_FACTORY_BUILD_GUARD", "off");
+                let receiver_repo = env.home().join("receiver");
+                std::fs::create_dir_all(&receiver_repo).unwrap();
+                let receiver_root = crate::store::init_cas_dir(&receiver_repo).unwrap();
+                let mut config = crate::config::Config::load(&receiver_root).unwrap();
+                config.set("factory.worker_model", "claude-opus-4-8").unwrap();
+                config.save(&receiver_root).unwrap();
+                crate::store::open_task_store(&receiver_root).unwrap().add(&routed).unwrap();
+                let receiver = CasCore::with_daemon(receiver_root.clone(), None, None);
+                #[cfg(feature = "mcp-proxy")]
+                let service = CasService::new(receiver, None);
+                #[cfg(not(feature = "mcp-proxy"))]
+                let service = CasService::new(receiver);
+                let ctx = crate::ops::fleet::FleetContext::operator("receiver-factory");
+                let queue = crate::store::open_spawn_queue_store(&receiver_root).unwrap();
+                for overrides in [serde_json::json!({"model":"claude-opus-4-8"}),
+                    serde_json::json!({"workers":r#"[{"effort":"low"}]"#})] {
+                    let mut request = serde_json::json!({"action":"spawn_workers", "task_id":id});
+                    request.as_object_mut().unwrap().extend(overrides.as_object().unwrap().clone());
+                    let error = service.factory_spawn_workers_in(&ctx,
+                        serde_json::from_value(request).unwrap()).await.unwrap_err();
+                    assert_eq!(error.data.unwrap()["code"], RecipeMismatch::CODE);
+                    assert_eq!(queue.pending_count().unwrap(), 0);
+                }
+                service.factory_spawn_workers_in(&ctx, serde_json::from_value(
+                    serde_json::json!({"action":"spawn_workers", "task_id":id})).unwrap()).await.unwrap();
+                let rows = queue.peek(10).unwrap();
+                assert_eq!(rows.len(), 1);
+                let spec: cas_mux::WorkerSpec = serde_json::from_str(
+                    rows[0].worker_spec.as_deref().unwrap()).unwrap();
+                assert_eq!(spec.cli, cas_mux::SupervisorCli::Claude);
+                assert_eq!(spec.model.as_deref(), Some("claude-sonnet-5-5"));
+                assert_eq!(spec.effort, Some(cas_mux::Effort::High));
+                assert_eq!(rows[0].task_id.as_deref(), Some(id.as_str()));
+            }
             tasks.delete(&routed.id).unwrap();
         }
         assert_eq!(
