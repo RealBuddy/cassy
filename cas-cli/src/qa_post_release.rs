@@ -231,7 +231,6 @@ mod tests {
         crate::store::open_agent_store(&cas).unwrap().register(&unrelated).unwrap();
         let worker = cas_types::Agent::new_with_role("delivery-worker".into(), "delivery-worker".into(), cas_types::AgentRole::Worker);
         crate::store::open_agent_store(&cas).unwrap().register(&worker).unwrap();
-        git(&["branch", "factory/delivery-worker", &live]);
         let tasks = crate::store::open_task_store(&cas).unwrap();
         let mut epic = Task::new("cas-offer-epic".into(), "Offer owner".into());
         epic.task_type = TaskType::Epic;
@@ -244,9 +243,11 @@ mod tests {
             task.assignee = Some(worker.id.clone());
             task.risk = vec![cas_types::TaskRisk::None];
             task.deliverables.factory_branch_anchor = Some(head.clone());
+            let branch = format!("factory/delivery-worker-{id}");
+            if id != "cas-unavailable" { git(&["branch", &branch, head]); }
             task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
                 work_target: cas_types::WorkTarget { repo_selector: "project:batch-offer-fixture".into(), target_branch: "main".into() },
-                assignee: worker.id.clone(), branch: "factory/delivery-worker".into(), base_sha: base.clone(),
+                assignee: worker.id.clone(), branch, base_sha: base.clone(),
             });
             tasks.add(&task).unwrap();
             tasks.add_dependency(&cas_types::Dependency::new(id.into(), epic.id.clone(), cas_types::DependencyType::ParentChild)).unwrap();

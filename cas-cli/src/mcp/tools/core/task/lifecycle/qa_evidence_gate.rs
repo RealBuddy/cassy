@@ -27,22 +27,10 @@ use crate::qa_pass::{
 
 use super::close_ops::resolve_branch_sha;
 
-/// The delivered commit this close answers for.
-///
-/// An explicit `commit_receipt` wins: the close names the commit it delivers,
-/// and the worker's branch may already hold later, unrelated work. Judging the
-/// live tip instead refused a Rust-only close as "user-facing hub-web" because
-/// the branch had moved on to another task's hub-web commit (cas-e4d2).
-///
-/// Without a receipt, for a factory worker: the `factory/<assignee>` tip while
-/// it still carries unmerged work; once that tip is contained in the target,
-/// the anchor the park recorded (the tip may since have moved on to the
-/// worker's next task). A deleted lane still uses its durable anchor before
-/// falling back to the repository HEAD.
 pub(crate) fn delivered_head(
     task: &Task,
     repo: &Path,
-    target_branch: &str,
+    _target_branch: &str,
     commit_receipt: Option<&str>,
 ) -> Option<String> {
     let rev = |spec: &str| resolve_branch_sha(repo, &format!("{spec}^{{commit}}"));
@@ -53,32 +41,15 @@ pub(crate) fn delivered_head(
     {
         return Some(receipt);
     }
-    // The durable branch remains the delivery after a lease release clears
-    // the assignee; the closing checkout's HEAD may be the target itself.
     let branch = task
         .assignee
         .as_deref()
         .map(|assignee| super::close_ops::close_measured_factory_branch(repo, task, assignee))
         .or_else(|| super::close_ops::task_delivery_branch(repo, task));
-    if let Some(tip) = branch
-        .as_deref()
-        .and_then(|branch| resolve_branch_sha(repo, branch))
+    if let Some(tip) = branch.as_deref()
+        .and_then(|branch| super::close_ops::delivery_branch_tip(repo, task, branch))
     {
-        let merged = !target_branch.is_empty()
-            && Command::new("git")
-                .args(["merge-base", "--is-ancestor", &tip, target_branch])
-                .current_dir(repo)
-                .status()
-                .is_ok_and(|status| status.success());
-        if !merged {
-            return Some(tip);
-        }
-        return task
-            .deliverables
-            .factory_branch_anchor
-            .as_deref()
-            .and_then(rev)
-            .or(Some(tip));
+        return Some(tip);
     }
     task.deliverables
         .factory_branch_anchor
