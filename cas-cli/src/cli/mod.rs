@@ -93,6 +93,7 @@ mod sync;
 mod update;
 pub mod update_transaction;
 mod violet_cmd;
+mod wait;
 pub(crate) use violet_cmd::hub as violet_hub;
 pub(crate) use violet_cmd::channels::session_start_summary as session_start_channels;
 
@@ -476,6 +477,9 @@ pub enum Commands {
     /// Capture and replay memory-retrieval baselines
     #[command(name = "retrieval-parity", subcommand, hide = true)]
     RetrievalParity(retrieval_parity::RetrievalParityCommands),
+
+    /// Wait until a process exits or a log line appears (never matches itself)
+    Wait(wait::WaitArgs),
 }
 
 #[derive(Subcommand)]
@@ -577,7 +581,8 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Worktree(_)
         | Commands::SweepAll(_)
         | Commands::Sync(_)
-        | Commands::RetrievalParity(_) => AuthRequirement::NotRequired,
+        | Commands::RetrievalParity(_)
+        | Commands::Wait(_) => AuthRequirement::NotRequired,
 
         Commands::Serve(_) => AuthRequirement::NotRequired,
 
@@ -935,6 +940,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Worktree(_) => "worktree".to_string(),
         Commands::SweepAll(_) => "sweep-all".to_string(),
         Commands::RetrievalParity(_) => "retrieval-parity".to_string(),
+        Commands::Wait(_) => "wait".to_string(),
     }
 }
 
@@ -1116,6 +1122,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Worktree(cmd) => worktree::execute(cmd),
         Commands::SweepAll(args) => sweep::execute_sweep_all(args),
         Commands::RetrievalParity(cmd) => retrieval_parity::execute(cmd, cas_root),
+        Commands::Wait(args) => wait::execute(args),
     }
 }
 
