@@ -2032,7 +2032,7 @@ fn worker_command_rust_build_at_depth(command: &str, cwd: &Path, depth: usize) -
     // payloads (cas-cfd6, cas-cd6b). A payload nested too deep to read could
     // be a build, so it is refused as one.
     let scan = scan_shell_invocations(command);
-    if scan.depth_exhausted {
+    if !scan.unread.is_empty() {
         return Some(NESTED_TOO_DEEP.to_string());
     }
     for words in scan.statements {
@@ -6438,18 +6438,18 @@ pub(super) fn shell_invocations(command: &str) -> Vec<(String, Vec<String>)> {
 /// raw words, including assignment prefixes, in the line itself and in every
 /// nested text the scan opens: substitution bodies (quoted or not, backticks,
 /// expanding heredocs), `sh -c` and `eval` payloads, and `env -S` strings.
-/// `depth_exhausted` marks a payload nested past the recursion bound, which
-/// the scan did not read; guards judging executed commands refuse it.
+/// `unread` holds payloads nested past the recursion bound, which the scan
+/// did not read; guards judging executed commands refuse them.
 #[derive(Default)]
 struct ShellInvocationScan {
     commands: Vec<(String, Vec<String>)>,
     statements: Vec<Vec<String>>,
     unresolved_heredoc: bool,
     unresolved_ansi_c: bool,
-    depth_exhausted: bool,
+    unread: Vec<String>,
 }
 
-/// What a guard names when [`ShellInvocationScan::depth_exhausted`] is set.
+/// What a guard names when [`ShellInvocationScan::unread`] is not empty.
 const NESTED_TOO_DEEP: &str = "a shell payload nested too deeply to inspect";
 
 fn scan_shell_invocations(command: &str) -> ShellInvocationScan {
@@ -6460,7 +6460,7 @@ fn scan_shell_invocations(command: &str) -> ShellInvocationScan {
 
 fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvocationScan) {
     if depth > 3 {
-        found.depth_exhausted = true;
+        found.unread.push(command.to_string());
         return;
     }
     let substitutions = shell_substitutions(command);
@@ -7597,7 +7597,14 @@ fn role_env_tampering_denial(command: &str) -> Option<String> {
             .map(|(name, _)| name.to_string())
     };
     let scan = scan_shell_invocations(command);
-    if scan.depth_exhausted {
+    // An unread payload is refused when it names a role variable or `env`,
+    // the forms that could change the role; other unread payloads are left
+    // to the guard they could trip (a nested build is H-03's).
+    let touches_role = |payload: &String| {
+        ROLE_ENV_NAMES.iter().any(|name| payload.contains(name))
+            || payload.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word == "env")
+    };
+    if scan.unread.iter().any(touches_role) {
         return Some(role_env_denial(&format!("this command runs {NESTED_TOO_DEEP}")));
     }
     for words in scan.statements {
