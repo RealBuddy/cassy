@@ -3513,8 +3513,8 @@ async fn held_close_recovery_reaches_only_the_trains_owner_gh2485() {
     let review = Parameters(serde_json::from_value(serde_json::json!({
         "task_id": TASK, "dispatch_id": null, "status": "approved", "summary": "Reviewed the integrated delivery"
     })).unwrap());
-    supervisor.cas_verification_add(review).await.unwrap();
     merge_into(repo, "develop", BRANCH, "Merge pull request #44 from factory/recovered-worker");
+    supervisor.cas_verification_add(review).await.unwrap();
     crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
 
     let notices = crate::store::open_supervisor_queue_store(&root).unwrap();
