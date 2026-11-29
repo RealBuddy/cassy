@@ -348,6 +348,15 @@ impl CasCore {
         refresh_review_target(&repo, &target).map_err(fail)?;
         let candidate =
             self.build_verification_candidate(&reviewed, &repo, &source, &target, digest, None)?;
+        let current = tasks.get(task_id).map_err(fail)?;
+        if current.status != task.status
+            || current.assignee != task.assignee
+            || current.deliverables.delivery_cycle != task.deliverables.delivery_cycle
+        {
+            return Err(fail("worker_self_review_assignment_changed"));
+        }
+        let mut reviewed = current.clone();
+        reviewed.deliverables.parked_close_reason = Some(reason.into());
         candidate
             .validate(&self.cas_root, &reviewed)
             .map_err(fail)?;
@@ -359,7 +368,7 @@ impl CasCore {
             )
             .map(|owner| owner.agent_id)
             .unwrap_or(actor.id.clone());
-        tasks.update_if_current(&reviewed, &task).map_err(fail)?;
+        tasks.update_if_current(&reviewed, &current).map_err(fail)?;
         let conn = rusqlite::Connection::open(self.cas_root.join("cas.db")).map_err(fail)?;
         cas_store::shared_db::install_busy_handler(&conn).map_err(fail)?;
         let tx = cas_store::shared_db::begin_immediate_with_retry(&conn).map_err(fail)?;
