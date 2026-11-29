@@ -185,7 +185,7 @@ fn narrow_split_tool(tool_name: &str, schema: &mut JsonObject) {
     {
         reason.insert(
             "description".to_string(),
-            Value::String("loop_cancel reason; worktree_merge audit reason with supervisor_override=true. train_freeze: \"release-freeze: <reason>\"; with decision=lift, the nonempty audited lift reason. No CI holds; see CONTRIBUTING.".to_string()),
+            Value::String("loop_cancel reason; worktree_merge audit reason with supervisor_override=true.".to_string()),
         );
     }
     if tool_name == "factory"
@@ -193,7 +193,7 @@ fn narrow_split_tool(tool_name: &str, schema: &mut JsonObject) {
     {
         decision.insert(
             "description".to_string(),
-            Value::String("train_freeze: promote validates and promotes an open epic, then freezes it; lift lets the train's live supervisor lift its freeze with a reason, audited and sent to the operator. epic_split id=<split>: accept, reject, cancel or status.".to_string()),
+            Value::String("epic_split id=<split>: accept, reject, cancel or status.".to_string()),
         );
     }
     if let Some(Value::Object(action)) = properties.get_mut("action") {

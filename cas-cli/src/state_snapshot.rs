@@ -74,9 +74,7 @@ fn delivery_closed(
         && task.closed_at.is_some_and(|at| at > row.created_at)
 }
 
-fn run_number(value: &serde_json::Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
-}
+
 
 fn ci_resolved(
     db: &Connection,
@@ -99,109 +97,6 @@ fn ci_resolved(
     )?)
 }
 
-fn train_red(
-    root: &Path,
-    db: &Connection,
-    row: &cas_store::QueuedPrompt,
-    tasks: &[crate::types::Task],
-) -> anyhow::Result<Option<String>> {
-    let Some(id) = attribute(&row.prompt, "notification_id").and_then(|id| id.parse::<i64>().ok())
-    else {
-        return Ok(None);
-    };
-    let (key, owner, payload): (String, String, String) = db.query_row(
-        "SELECT transition_key,supervisor_id,payload FROM supervisor_queue WHERE id=?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let Some(occurrence) = key
-        .strip_prefix("supervisor-notice:train_ci_red:")
-        .and_then(|key| key.strip_suffix(&format!(":{owner}")))
-    else {
-        return Ok(None);
-    };
-    let Some((train, run)) = occurrence.split_once(':') else {
-        return Ok(None);
-    };
-    let Some(task) = tasks.iter().find(|task| task.id == train) else {
-        return Ok(Some(train.to_owned()));
-    };
-    let path = crate::train_ci::directory(root, train)?.join("state.json");
-    let state: serde_json::Value = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Some(train.to_owned()));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let (red_run, red_attempt) = run.rsplit_once(':').unwrap_or((run, "1"));
-    let red_run = red_run.trim_matches('"').parse::<u64>()?;
-    let red_attempt = red_attempt.parse::<u64>()?;
-    let observed = (run_number(&state["run_id"]), state["run_attempt"].as_u64());
-    let branch = task.effective_epic_branch();
-    let same_branch = branch.is_some() && state["branch"].as_str() == branch;
-    let payload: serde_json::Value = serde_json::from_str(&payload)?;
-    let context = &payload["context"];
-    let red_receipt = crate::train_ci::directory(root, train)?
-        .join(format!("{red_run}-{red_attempt}/receipt.json"));
-    let historical: Option<serde_json::Value> = match fs::read(red_receipt) {
-        Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let red_head = context["head"]
-        .as_str()
-        .filter(|_| context["branch"].as_str() == branch)
-        .or_else(|| {
-            historical.as_ref().and_then(|receipt| {
-                receipt["head"]
-                    .as_str()
-                    .filter(|_| receipt["branch"].as_str() == branch)
-            })
-        })
-        .or_else(|| {
-            (observed == (Some(red_run), Some(red_attempt)))
-                .then(|| state["red_head"].as_str())
-                .flatten()
-        });
-    let mut green = false;
-    if same_branch && let Some(red_head) = red_head {
-        let repo = crate::train_guardrails::train_repo_root(root, task)?;
-        for entry in fs::read_dir(crate::train_ci::directory(root, train)?)? {
-            let path = entry?.path().join("receipt.json");
-            let receipt: serde_json::Value = match fs::read(path) {
-                Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let run = run_number(&receipt["run_id"]).zip(receipt["run_attempt"].as_u64());
-            if receipt["outcome"] == "PASS"
-                && receipt["branch"].as_str() == branch
-                && run.is_some_and(|run| run > (red_run, red_attempt))
-                && receipt["head"].as_str().is_some_and(|head| {
-                    crate::git_evidence::git_commit_is_ancestor(&repo, red_head, head)
-                })
-            {
-                green = true;
-                break;
-            }
-        }
-    }
-    let closed = same_branch
-        && observed == (Some(red_run), Some(red_attempt))
-        && state["head"]
-            .as_str()
-            .zip(branch)
-            .is_some_and(|(head, branch)| delivery_closed(task, row, branch, head));
-    Ok((!green && !closed).then(|| train.to_owned()))
-}
 
 pub(crate) fn state_snapshot(
     root: &Path,
@@ -325,13 +220,6 @@ pub(crate) fn state_snapshot(
             if !closed && !ci_resolved(&db, &row, &red.branch, run)? {
                 ci.push((format!("{} ({handle})", short(&red.branch, 45)), handle));
             }
-        } else if row
-            .prompt
-            .starts_with("<cas-supervisor-notice kind=\"train_ci_red\"")
-        {
-            if let Some(train) = train_red(root, &db, &row, &all_tasks)? {
-                ci.push((format!("{} ({handle})", short(&train, 45)), handle));
-            }
         }
     }
 
@@ -398,27 +286,7 @@ pub(crate) fn state_snapshot(
             idle += 1;
         }
     }
-    let trains: Vec<_> = all_tasks
-        .iter()
-        .filter(|task| {
-            !task.is_terminal()
-                && crate::mcp::tools::core::task::release_train::is_release_train(task)
-        })
-        .collect();
-    let train: Vec<_> = trains
-        .iter()
-        .map(|task| {
-            let state =
-                if crate::mcp::tools::core::workflow::release_freeze::freeze_of(task).is_some() {
-                    "frozen"
-                } else if crate::mcp::tools::core::task::release_train::is_cut_train(task) {
-                    "cut"
-                } else {
-                    "open"
-                };
-            (format!("{} {state}", task.id), task.id.clone())
-        })
-        .collect();
+    let train: Vec<(String, String)> = Vec::new();
     let reminders = crate::store::open_reminder_store(root)?.list_all_pending()?;
     let mut reminders: Vec<_> = reminders
         .into_iter()
@@ -720,7 +588,7 @@ mod tests {
         let snapshot = snapshot_part(&first);
         assert!(snapshot.chars().count() <= 1000);
         assert!(snapshot.contains(&held.id));
-        assert!(snapshot.contains(&train.id));
+        assert!(!snapshot.contains(&train.id));
         assert!(
             snapshot
                 .lines()

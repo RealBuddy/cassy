@@ -1,0 +1,3 @@
+### Fixed — Factory
+
+- **A worker's next task starts after its merged delivery's checkout was cleaned up** — Was: once a merged delivery's cleanup removed the worker's checkout, starting its next task failed with "Cannot inspect worker checkout before task start: fatal: cannot change to '<checkout>': No such file or directory", and the task could not be accepted. Now: starting the task recreates the missing checkout at the worker's own registered path from the task's target, then cuts the task branch as usual. A checkout that still exists, with any uncommitted work or another branch, is left as it is.

@@ -820,7 +820,6 @@ fn published_train_closes_members_independently_cas_734b() {
     let shown = serde_json::to_value(&cut_preview).unwrap();
     assert_eq!(shown["would_close"], 0);
     assert!(cut.included_task_ids.iter().all(|id| shown["members_by_id"][id] == "already_closed"), "{shown}");
-    cut_preview.allow_cut().unwrap();
     // A batch ledger cannot replace the missing code delivery approvals.
     let mut later = receipt;
     later.id = "qab-later".into();

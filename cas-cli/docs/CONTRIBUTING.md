@@ -479,7 +479,7 @@ If the wake ledger exceeds the cap while the latest call is below the context
 threshold, the supervisor inbox gets one quiet line with both measurements.
 It acts only at an idle
 boundary: the turn has ended, no newer turn is running, no delivery-target
-lock is held, no release train is frozen, no `release-repair` task is open, and
+lock is held, no `release-repair` task is open, and
 no operator ask or operator message is waiting. Otherwise it defers to a later
 turn end. It saves a role-supervisor handoff memory from the session-end lane
 snapshot (with a JSON receipt under `supervisor-handoffs/`). The auto-clear
@@ -1642,7 +1642,7 @@ availability failures remain unacknowledged for retry.
 
 An existing dispatch or verdict keeps its authority, and the `force-verifier` label keeps a verifier on Tier 0.
 
-The release verdict is computed from each code delivery's existing approved merge verdict, local or peer, and the green full-set receipt for the frozen train tip. The cut names members missing an approval and stops before push or enqueue. There is no separate release review, published review ledger or recorder identity for code deliveries. Batch QA remains separate evidence; its ledger cannot approve code. The merge queue remains the final gate to `main`. Deliberate depth=light, rapid-response sampling and Tier 0 exemptions use green lane CI plus the green frozen-train run. Pending or rejected reviews retain their authority. Missing lane CI is named separately from a missing required review.
+Delivery approvals and lane CI remain required before merge; the merge queue proves the landing tree on `main`. Release preparation uses green main. Batch QA remains separate evidence; its ledger cannot approve code.
 
 Verifier improvements stay in the verdict; verifiers never file or request tasks. A supervisor staffs a follow-up for a reproduced defect affecting someone today, carrying `repro` and `affected` plus severity, reach and journey. Code-read findings remain theoretical P4 backlog, except theoretical money/data loss on a declared main journey is P2. Visible main-journey failures rank ahead of those hypotheses. `cas qa polish --epic <id>` lists an epic's warning findings by file at release prep, for one polish task per release or none. After a release's scope freeze, findings go to the next board unless they lose data, hide state or hurt someone today.
 
@@ -2906,14 +2906,10 @@ their existing interfaces.
 values. Omit `labels` to preserve them, or pass an empty value to clear them.
 Finding provenance is retained; nonempty corrections preserve omitted triage
 axes, while an empty correction resets findings to broken/theoretical. This
-same handler serves MCP and CLI task updates, including removal of a release
-train's `release-train-cut` label.
+same handler serves MCP and CLI task updates.
 
-An open release train does not own main: `worktree_merge` into main or any
-other branch is never refused because a train is open, cut or frozen. Only a
-merge into a cut or frozen train's own lane is refused. Ship a one-item hotfix
-train with `scripts/release.sh --hotfix` from its lane, through the existing
-release PR, merge queue and publication workflow.
+New standalone deliveries target main. `scripts/release.sh --hotfix` prepares a
+patch version PR from green main through the merge queue and publication workflow.
 
 Commander **Reload Cassy** (`/mcp`) is a Claude-only native reconnect of the
 managed `cas` MCP server. It preserves the conversation and confirms a new
@@ -2941,22 +2937,6 @@ Merge-queue proof reuse accepts successful completed `merge_group` runs from
 `merge_group_run=<id>` followed by ordinary separator punctuation, including a
 colon. Repository identities, queue branch, exact tree receipt and landed
 containment remain mandatory.
-
-Release cuts accept the nearest green train ancestor when all intervening commits
-change only the release assets recognized by `scripts/train-ci.py`. This includes
-CODEMAP, changelog, notes, release reports and per-task doc fragments. Source
-changes, even if reverted later, require fresh proof. The receipt still needs
-matching run identity, complete logs, successful full-set jobs and the current
-main baseline. Normal train observation continues to report the exact tip.
-A pending `.claude/CODEMAP.md` edit can ride the release commit without a
-separate train commit. The release verdict uses existing member approvals and
-the green frozen-train receipt, with no separate batch release review. Missing
-required member approvals or exempt-lane CI still refuse the cut by task ID.
-The zero-would-close check counts only the release's `included_task_ids` (every
-member when that list is empty): it refuses when none of them would close and
-one is held or ineligible. Held members outside that list print as `legacy
-holds outside this release (nonblocking)` and never refuse the cut
-(`scripts/release.sh` `preview_cut`, `release_automation.rs` `allow_cut`).
 
 Tool and CLI status text follows [Status words and their evidence](../../docs/status-words.md).
 Name cached or recorded state as such; a successful mutation does not establish
@@ -3505,67 +3485,24 @@ lookup, worktree, build and test times, with a twenty-minute total replay budget
 inside the unchanged forty-five-minute job. Interrupted or failed preparation
 leaves explicit unresolved identities and keeps the lane red. Lane receipts are
 published as `lane-impact-*`, outside the selector's failure history.
-Merges into a release train start no train suite; lane CI already proved each
-delivery. The daemon's train CI scan
-dispatches `full-validation.yml` once per frozen train tip; a frozen train
-accepts no merge that could supersede that run, and a repair merged onto it is
-a new tip with its own run. If the dispatched run is still queued with zero
-jobs ninety seconds after creation, the scan dispatches one replacement at the
-same head and records the abandoned run without cancelling it
-(`train_ci.rs` `dispatch_frozen`). That dispatched run and
-merge-group events call the same reusable `ci.yml` through
-`full-validation.yml`: preflight, every script/CI-tier test, Commander web,
-cumulative changed-web journeys, doctests and the exhaustive Rust archive/shards.
-The archive feeds six disjoint `count:N/6` shards. Classification, runner routing
-and tree reuse share one classifier job. The hosted Full-set gate collects Rust
-reports, publishes repairs and checks every direct producer, including the
-default-feature queue check. Its receipt records gate and repair-publication
-step outcomes. The required `Fast Validation` context is the outer job in
-`full-validation.yml`, which passes only when that graph succeeds.
-Both preserve the first failure, publish P0 repair issues and run without retries
-or test exclusions. The schema-2 `train-full-gate` artifact
-binds every required job to the source tree and main baseline; train cuts refuse
-legacy or partial receipts. The queue can reuse this complete proof after only
-release-plumbing changes with main unchanged, then runs compile/source-built
-smoke and asset drift checks. Otherwise the queue runs the full graph. Explicit
-non-train hotfixes retain their emergency cut path, disclose the absent receipt
-and always receive full queue validation. Train and queue wall clocks enter the
-friction ledger once per immutable run attempt. CI retains complete native logs;
-the daemon still holds a red train and wakes its supervisor once.
+The merge queue calls `full-validation.yml` and its reusable `ci.yml` graph:
+preflight, script/CI tiers, Commander web, changed-web journeys, doctests and the
+Rust archive with six disjoint shards. Every selected producer, the default-feature
+queue check and repair-publication step must pass. The outer `Fast Validation`
+context passes only when the graph succeeds. Complete native logs and repair
+issues preserve the first failure without retries or test exclusions.
 
-Each full-set test/build job also publishes a schema-2 job receipt through
-`.github/actions/full-gate-job`. Its key binds the job's input content, stable
-job/matrix identity, workflow/actions, effective selection, main baseline and
-runner inputs. Commander web/journeys can reuse successful proof across Rust-only
-repairs that do not touch web dependencies; web inputs include the hub asset list,
-preview CSP and Rust crypto fixtures. The Rust archive, shards and doctests can reuse across unrelated web
-source repairs. Rust inputs retain scripts, docs, embedded dist, public assets,
-web fixtures and journey instrumentation. Script tiers and preflight retain
-whole-tree keys because their tests read source across subsystems. Unknown paths
-invalidate every scope, and unknown jobs retain whole-tree keys. Web keys also
-bind the CLI version embedded in their build. Full-set coverage stays exhaustive.
-Content-based keys apply only to full-set dispatches on release-train branches;
-merge-group and other job receipts retain exact-tree keys.
-A requeue can reuse a successful producer job from a failed overall run; it
-validates the completed producer workflow and that particular job through GitHub.
-Failed jobs, changed inputs, missing proof and lookup errors execute normally.
-The Rust archive must still exist before its builder can skip; remaining shards
-download from the original producer run. Reused receipts bind the current evaluated
-tree while retaining their original producer and source tree. Reused native train
-reports feed the existing full-suite collector. Cached flake observations retain their original
-run identity, so reuse cannot count as another independent failure. The final
-full-set receipt still requires every selected job and durable flake publication;
-a per-job receipt alone never authorizes a release.
-Park reads, and never
-runs, a capped test PASS in every workspace crate whose sources or tests
-changed. A receipt in another crate does not count, and a missing test receipt
-is refused with its fix. Pull requests keep the targeted `ci-test-impact.py`
-fallback. The merge queue is the final-tree integration gate
-and the only gate to `main`; its required checks either run on the exact merged tree or reuse the complete
-source-tree receipt after the strictly checked release-plumbing delta. Commander journeys run there only when `hub-web/`
-product inputs change. Do not add lane-merge compile checks, park re-runs or a
-separate assembly journey run. If more than two merge-queue ejections per epic
-follow from this, unset `CAS_LANE_SLIM`: that one setting is the D1 rollback.
+Each job publishes an exact-tree receipt through `.github/actions/full-gate-job`
+and `scripts/full-gate-receipts.py`. Requeues may reuse only a completed producer
+workflow's successful job with the same tree, job identity, effective selection,
+workflow/actions and runner inputs. Missing, failed, expired or mismatched proof
+executes normally. Archive consumers require the original producer artifact.
+The full-set collector still requires every selected job and repair publication;
+a per-job receipt alone never authorizes release publication.
+
+Workers run capped compile checks and named tests; missing local receipts warn at
+park. The full suite runs once on the landing tree in the merge queue. Ordinary
+lane CI and pre-merge verification remain delivery gates.
 
 Factory pushes start in `.github/workflows/lane.yml` (cas-32e9), also named
 `CI`. With `CAS_LANE_SLIM=true` it runs only Classify CI diff, the two Scoped
@@ -5379,141 +5316,21 @@ pinned memories; explicit retrieval by ID still preserves the historical words.
 A leading word such as `SUPERSEDED` in prose never retires a memory or a
 handoff. A deadline alone remains sufficient for ordinary time-limited memories.
 
-## Release freeze
+## Release preparation from main
 
-`factory action=train_freeze id=<train> reason="release-freeze: <reason>"`
-needs a live registered supervisor and a nonempty reason after that explicit
-confirmation prefix. Without it the call refuses before freezing. This is a
-release freeze, not a temporary CI hold: a published release covering its tip,
-the operator's Commander lift or the train supervisor's audited lift ends it.
-For an open epic that is not yet a release train, the refusal returns the exact
-`factory action=train_freeze id=<epic> decision="promote"
-reason="release-freeze: <reason>"` retry payload. This single call validates
-that the lane exists and has not diverged from another open train, then writes
-`release-train`, the repository's integration work target, and the freeze in one
-update. Divergence refuses with the epic ids before changing the task. Promotion
-preserves the epic lane and repository selector. This promotion mode is MCP-only;
-there is no separate CLI train-freeze command.
-Commander's `freeze_train` operation does the same for the operator. Both
-`freeze_train` and `lift_train_freeze` require only a verified pairing's baseline
-`machine:read` scope, without worker-management permissions. Preview pairings
-cannot mutate a train. The freeze is a `release-train-frozen:<unix>:<tip>`
-label on the train epic. One gate in `workflow/release_freeze.rs` refuses
-`worktree_merge` into the frozen lane (through `check_cut_merge`, before and
-under the target lock) and nothing else: merges into other branches, staffing
-(`ensure_staffing_allowed` reads only the epic design-review pause), spawns, task
-starts and CI retries never read the freeze. A
-`release-repair` task is admitted only while the train is red, and each
-admission is noted on the train. A repair's merge admission into the frozen
-train needs `Scoped Validation (fast)` and `Scoped Validation (factory/PR)`
-green at its exact SHA; unfinished `Scoped Validation — impact` jobs do not
-hold it, because the new frozen tip's full-set run supplies Rust proof. A
-completed impact failure still refuses, and missing freeze or check evidence
-falls back to ordinary lane admission. After publishing the merge, Cassy
-cancels that lane run only when its remaining unfinished jobs are all impact
-jobs; a failed cancel does not undo the merge
-(`worktree_ops/frozen_train_ci.rs`). A cut train also admits its own nonterminal
-`release-repair` child while its freeze is active and its red is recorded; this leaves
-both cut and freeze markers intact, and ordinary work, another train's repair and
-repairs without red evidence remain refused. Task create retargets new work aimed at a
-frozen train to the next train. The freeze ends when a published release covers its tip (the
-`Release` ledger event that `release-published-receipt.sh` records, whose version tag
-contains the frozen tip), through the operator's Commander
-`lift_train_freeze` operation, or through the supervisor lift (cas-444b):
-`factory action=train_freeze id=<train> decision=lift reason="<why>"`. The
-caller must be a live registered supervisor, the reason is required
-(`TRAIN_LIFT_REASON_REQUIRED`), and a live supervisor of another factory session
-than the train owner's is refused (`TRAIN_LIFT_NOT_TRAIN_SUPERVISOR`). Freezes
-from auto-cut or a supervisor carry a `release-train-freeze-supervisor-liftable`
-label. A freeze without it is the operator's: a Commander freeze, a freeze from
-before the label existed, or a Cassy freeze the operator froze again (the repeat
-removes the label). A supervisor lift of one is refused
-(`TRAIN_LIFT_OPERATOR_FREEZE`) unless the operator set the operator-only
-`release.supervisor_lifts_operator_freeze`. Both lifts append a
-`RELEASE FREEZE LIFTED: <json>` decision to the train (actor, time, reason, lane
-tip, frozen tip); the supervisor lift also queues a `release_freeze_lifted`
-operator notice. Auto-cut reads that decision and never re-freezes the lifted
-tip (cas-b523); the next merge moves the tip and re-arms it. Lift when a Cassy
-gate blocks the cut on a green frozen tip, or when the operator asked for new
-work in the release; never as a temporary CI hold.
+Deliveries target main by default. Release-train creation, freezes, successors,
+auto-cut and train merge queues are retired. After landing this change, a live
+registered supervisor runs `cas release retire-trains`: it migrates open legacy
+train children to main once with decision notes and removes parent edges, then
+marks open train epics superseded. Existing release history remains readable.
+Legacy `factory.release_train=true` is ignored; setting it true is refused.
 
-### Temporary CI merge hold follow-up
-
-A supervisor-reversible, peer-synced merge hold tied to a CI run is a separate
-follow-up, not an existing `train_freeze` mode. That route should let the owner
-clear the hold and end it when the named CI run completes, without freezing
-staffing or CI retries. Until available, leave the train unfrozen, record the
-CI wait on the train, and coordinate peer supervisors to defer `train_merge`
-and `worktree_merge`; resume those calls after the run. This manual wait does
-not enforce a shared hold across machines.
-
-Auto-cut (`workflow/release_auto_cut.rs`) runs inside the daemon's cut-notice
-poll (`train_guardrails::notify_train_cuts`). For an uncut train it may freeze
-when the tip holds `changelog.d/` fragments, its declared must-land scope has
-landed, no merge-queue run is in flight, the operator has not paused it
-(Commander's `set_auto_cut_paused` operation, a `release-auto-cut-paused`
-label), `epic_verification_owner` identifies a supervisor registered on this
-machine and the cadence
-allows it: fewer than `release.auto_cut_max_per_day` (default 4) other trains
-frozen in 24 hours, the last at least `release.auto_cut_min_interval_hours`
-(default 2) ago. A zero daily cap turns auto-cut off. Only the verification
-owner's machine applies its project config; a peer daemon cannot substitute
-its own enabled defaults, and an unknown owner or machine declines with
-G-122, naming the owner as this machine resolves it (name, id and registered
-machine). A live successor on the owner's machine can recover the cut. A live
-supervisor's `train_freeze` takes over release ownership
-(`epic_verification_owner`) from a departed, stale or other-machine owner, so
-after a cross-machine handoff the receiving supervisor's freeze makes its
-machine the train's (GH #1826); a live owner of another factory session on
-this machine keeps the train. Every freeze note, including an operator
-takeover, records `machine=<label>`. The cut notice counts each task's newest
-merge into the train once while it is still that task's delivery, so merged
-deliveries awaiting their verdict or batch QA count and a dropped, reopened one
-does not.
-It freezes the train, then waits for the supervisor's
-`release-notes.md` in the train's artifact directory, waking the supervisor
-once per tip with a deadline. With the draft present it runs the
-repository's `scripts/release.sh --notes <draft>` once per tip in a dedicated
-lane worktree and logs to `auto-cut.log` beside it; a nonzero exit wakes the
-supervisor once. `release.sh` arms landing and publication reminders, and the
-post-publish notice has the supervisor post the approved notes. Cassy never
-writes or posts notes. Declined trains get the ordinary ready-to-cut notice,
-which names the reason.
-
-Record a required delivery with
-`task action=dep_add id=<train> to_id=<delivery> dep_type=blocks`.
-Auto-cut names unresolved blocking tasks and waits before freezing. Ordinary
-closure after merge or cancellation clears a blocker; moving a delivery to
-another target also removes it from this train's cut scope. Other dependency
-types and optional children do not hold the cut. Without Blocks dependencies,
-the existing fragment, queue and cadence rules apply. Free-text decision notes
-do not define machine scope; record the required IDs as dependencies. An
-explicit release cut remains available to the operator.
-
-## Ordered train merge queue
-
-A registered supervisor can submit `factory action=train_merge id=<epic>` to
-merge that train's parked deliveries in updated-time order, or add
-`task_ids=["cas-first","cas-second"]` for an explicit order. The CLI parity is
-`cas factory train merge <epic> [task ...]`. Only exact parked anchors from the
-same train and factory session are admitted. A known red train suite holds the
-queue, including a repair tip still pending. A registered supervisor can accept
-that observed run with `supervisor_override=true reason="<decision>"` (CLI:
-`--supervisor-override --reason "<decision>"`); Cassy records the decision on the
-train. The override never waives a later red or a delivery's own merge gates.
-
-Appending to an active queue returns its committed revision and delivery
-positions before origin reads, candidate preparation or verifier handoffs. The
-existing factory daemon starts the appended reviews on its next pass.
-The action records the queue and returns immediately. The existing factory
-daemon's CI scan resumes it through `worktree_merge`, reusing the current
-candidate approval or requesting review when context changes. Pending reviews
-and CI retain the current position. A content conflict reopens only its own task
-with the conflicting files and keeps its assignee; later deliveries continue.
-Single merges into the target are held throughout the queue, including between
-verdicts. Other targets remain independent. Repeat the action without `task_ids`
-to inspect an active queue; a successor may adopt a dead owner's queue. Queue
-state and results live in `.cas/train-merges/`. No CI stage is added.
+`scripts/release.sh --notes <draft>` requires green CI at the fetched main SHA,
+creates a version branch from main and opens its version-bump PR through the
+same merge queue. `--hotfix` selects the next patch. Retry on the prepared
+`release/v*` branch after enqueue failure. The release workflow tags and publishes
+the landed main commit using the queue's exact-tree prebuild archives. See the
+builtin `cas-cut-release` skill for publication and installation receipts.
 
 ## Operator project holds
 

@@ -46,9 +46,9 @@ runs:
         case "$PHASE" in
           restore)
             if [[ -n "$REQUIRES_ARTIFACT" ]]; then args+=(--requires-artifact "$REQUIRES_ARTIFACT"); fi
-            python3 scripts/train-ci.py job-check "${args[@]}"
+            python3 scripts/full-gate-receipts.py job-check "${args[@]}"
             ;;
-          save) python3 scripts/train-ci.py job-save "${args[@]}" --status "$STATUS" ;;
+          save) python3 scripts/full-gate-receipts.py job-save "${args[@]}" --status "$STATUS" ;;
           *) echo "Invalid receipt phase: $PHASE" >&2; exit 1 ;;
         esac
     - uses: actions/upload-artifact@v6
