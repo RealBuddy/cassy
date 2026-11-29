@@ -180,6 +180,7 @@ fn cas_bfa1_focus_publishes_missing_epic_and_advances_stale_local() {
 
             // GH #2174: a peer can pin the same train locally, but must not
             // register a renewable Cloud focus claim against its live owner.
+            let runtime = tokio::runtime::Runtime::new().unwrap();
             let server = runtime.block_on(wiremock::MockServer::start());
             let lock = cas_types::TaskLease::new("train-lock".into(), owner.id.clone(), 600);
             let mut lock_record = serde_json::to_value(&lock).unwrap();
