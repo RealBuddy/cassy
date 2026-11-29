@@ -39,7 +39,8 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "notice:repeat-review-train-detached" | "notice:send_outcome" | "notice:registration_outcome"
         | "notice:reminder_cancelled" | "notice:batch_close_hold" | "notice:batch_receipt_offer" | "supervisor-wake-cap"
         | "state" | "notice_digest" | "supervisor_digest" | "worker_peer_copy" => State,
-        _ if kind.starts_with("merge_ready:") || kind.starts_with("cut_ready:") => Wake,
+        _ if kind.starts_with("merge_ready:") || kind.starts_with("cut_ready:")
+            || kind.starts_with("reminder_fired:event:") => Wake,
         _ => return None,
     })
 }
