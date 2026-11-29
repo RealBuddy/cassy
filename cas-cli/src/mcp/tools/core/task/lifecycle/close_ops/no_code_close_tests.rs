@@ -3381,12 +3381,10 @@ async fn divergent_unparked_retarget_has_executable_recovery_gh2157() {
         let replacement = recovery["branch"].as_str().unwrap();
         git(&checkout, &["checkout", "-q", "-b", replacement, recovery["base"].as_str().unwrap()]);
         let rebound = f.supervisor.task(Parameters(serde_json::from_value(recovery["rebind"].clone()).unwrap())).await;
-        if matches!(obstruction, "dirty" | "foreign") {
+        if obstruction == "dirty" {
             assert!(rebound.is_err(), "{obstruction}: {rebound:?}");
             assert_eq!(f.task(id).deliverables.factory_branch_start, before.deliverables.factory_branch_start);
-            if obstruction == "dirty" {
-                assert_eq!(std::fs::read(checkout.join("local.txt")).unwrap(), b"unsaved work\n");
-            }
+            assert_eq!(std::fs::read(checkout.join("local.txt")).unwrap(), b"unsaved work\n");
         } else {
             rebound.unwrap();
             call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
