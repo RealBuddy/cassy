@@ -165,12 +165,16 @@ fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool)> {
             Some(after) => (true, after),
             None => (false, after),
         };
-        let word: String = after
+        let raw: String = after
             .trim_start()
             .chars()
             .take_while(|ch| {
                 !ch.is_whitespace() && !matches!(ch, ';' | '|' | '&' | '<' | '>' | ')')
             })
+            .collect();
+        let quoted = raw.contains(['\'', '"', '\\']);
+        let word: String = raw
+            .chars()
             .filter(|ch| !matches!(ch, '\'' | '"' | '\\'))
             .collect();
         if word.is_empty() {
@@ -184,7 +188,12 @@ fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool)> {
             .find(|token| !token.contains('='))
             .map(|token| token.rsplit('/').next().unwrap_or(token))
             .unwrap_or_default();
-        opened.push((word, strip_tabs, HEREDOC_DATA_CONSUMERS.contains(&program)));
+        // `apply_patch` reads its patch from stdin, but an unquoted delimiter
+        // lets the shell run `$(...)` in the body first; only a quoted or
+        // escaped delimiter makes the body inert.
+        let data =
+            HEREDOC_DATA_CONSUMERS.contains(&program) && (quoted || program != "apply_patch");
+        opened.push((word, strip_tabs, data));
     }
     opened
 }
@@ -1132,6 +1141,10 @@ mod tests {
         // The patch text `apply_patch` reads is inert, added, removed or context.
         let patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: gate.rs\n \"gh pr merge 2546 --squash\",\n-    [\"mergePullRequest\", \"enablePullRequestAutoMerge\"]\n+    run(\"gh pr merge 77 --squash\");\n*** End Patch\nPATCH";
         assert!(github_merges_in(patch).is_empty(), "{patch}");
+        for quoted in ["\"PATCH\"", "\\PATCH"] {
+            let patch = patch.replace("'PATCH'", quoted);
+            assert!(github_merges_in(&patch).is_empty(), "{patch}");
+        }
 
         // A merge after the body, a shell-fed body, an interpreter's body
         // (code, not data), an unknown consumer, and an unterminated body are
@@ -1155,6 +1168,16 @@ mod tests {
         }
         assert_eq!(
             only(&format!("{patch}\ngh pr merge 8")).selector,
+            MergeSelector::Number(8)
+        );
+        // An unquoted delimiter lets the shell run `$(...)` in the body first.
+        let expanded = patch.replace("'PATCH'", "PATCH");
+        assert_eq!(
+            only(&expanded.replace(
+                "run(\"gh pr merge 77 --squash\");",
+                "$( gh pr merge 8 --squash )"
+            ))
+            .selector,
             MergeSelector::Number(8)
         );
         // A here-string opens no body.
