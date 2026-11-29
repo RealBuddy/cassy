@@ -4253,6 +4253,43 @@ async fn pushed_identity_ignores_stale_anchors_and_receipts_at_park() {
 }
 
 #[tokio::test]
+async fn pushed_identity_current_anchor_does_not_preserve_landed_receipt() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let id = "cas-89d85";
+    let (checkout, lane) = issue_delivery(&f, id, "main");
+    std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
+    git(&checkout, &["add", "feature.rs"]);
+    git(&checkout, &["commit", "-qm", "feat(cas-89d85): delivery A"]);
+    let landed = git(&checkout, &["rev-parse", "HEAD"]);
+    git(f.dir.path(), &["merge", "--no-ff", &lane, "-m", "land delivery A"]);
+    git(f.dir.path(), &["push", "-q", "origin", "main"]);
+    std::fs::write(checkout.join("feature.rs"), "pub fn feature() { println!(\"new\"); }\n").unwrap();
+    git(&checkout, &["commit", "-qam", "fix(cas-89d85): delivery B"]);
+    git(&checkout, &["push", "-q", "origin", &lane]);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    let mut task = f.task(id);
+    task.deliverables.factory_branch_anchor = Some(head.clone());
+    f.put(&task);
+    crate::factory_worker_check::record_passing_test_with_log_for_tests(
+        &f.cas_dir(), &checkout, &head, "cas", "test(delivery_b)",
+    );
+
+    let response = call(&f.worker, serde_json::json!({
+        "action":"close", "id":id, "reason":"Continue with delivery B", "commit_receipt":landed,
+    })).await;
+
+    let parked = f.task(id);
+    assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{response}");
+    assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(head.as_str()));
+    assert_eq!(crate::qa_batch::delivery_anchor(f.dir.path(), &parked), Some(head.clone()));
+    let state = open_task_store(&f.cas_dir()).unwrap().get_execution_state(id).unwrap().unwrap();
+    assert_eq!(state["qa_impact"]["head_sha"], head);
+    assert!(parked.deliverables.test_receipts.iter().any(|receipt| receipt.head == head));
+    assert!(!commit_is_merged_into_parent(f.dir.path(), &head, "main"));
+}
+
+#[tokio::test]
 async fn pushed_identity_g59_refuses_empty_and_unpushed_work() {
     let mut env = TestEnvGuard::temp_home();
     for mode in ["empty", "unpushed", "local-ahead", "landed-anchor-ahead"] {
