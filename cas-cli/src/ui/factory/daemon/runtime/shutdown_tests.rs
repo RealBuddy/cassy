@@ -641,7 +641,7 @@ fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool) -> Fixture
             agents.update(&worker).unwrap();
             let mut task = cas_types::Task::new(format!("cas-retire-{index}"), "Finished work".into());
             task.assignee = Some(name.clone());
-            task.status = if index == 0 { cas_types::TaskStatus::AwaitingMerge } else { cas_types::TaskStatus::Cancelled };
+            task.status = if index == 0 { cas_types::TaskStatus::Closed } else { cas_types::TaskStatus::Cancelled };
             tasks.add(&task).unwrap();
             crate::worker_lifecycle::retire_after_delivery(&cas_dir, &task.id).unwrap();
         }
@@ -696,9 +696,9 @@ async fn retirement_waits_for_close_outcome_and_attempts_shutdown_once_cas_bb34(
         let pid = pane.process_group_id().unwrap();
         daemon.app.adopt_worker_pane_for_test(pane);
         let tasks = crate::store::open_task_store(&root).unwrap();
-        let mut task = cas_types::Task::new("cas-retiring".into(), "Parked delivery".into());
+        let mut task = cas_types::Task::new("cas-retiring".into(), "Merged delivery".into());
         task.assignee = Some(name.into());
-        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.status = cas_types::TaskStatus::Closed;
         tasks.add(&task).unwrap();
         let close = crate::mcp::tools::service::close_continuation::shutdown_guards(
             &root, [worker.id.as_str()],
@@ -761,7 +761,7 @@ async fn retirement_waits_for_close_outcome_and_attempts_shutdown_once_cas_bb34(
             daemon.app.shutdown_worker(name, false).await.unwrap();
         }
         assert!(wait_until(Duration::from_secs(5), || !alive(pid)));
-        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::AwaitingMerge);
+        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Closed);
     }
 }
 
