@@ -107,7 +107,8 @@ const HEREDOC_DATA_CONSUMERS: [&str; 14] = [
 /// them is a known data consumer (cas-0169: a file written through a heredoc
 /// whose body quoted a merge command was refused as a merge). A body whose
 /// terminator never appears is kept, because the shell may not read it as a
-/// heredoc.
+/// heredoc; so is an unquoted body holding `$(` or a backtick, which the shell
+/// runs before the consumer reads anything.
 fn strip_data_heredoc_bodies(command: &str) -> String {
     let lines: Vec<&str> = command.lines().collect();
     let mut kept = Vec::with_capacity(lines.len());
@@ -116,7 +117,7 @@ fn strip_data_heredoc_bodies(command: &str) -> String {
         let line = lines[index];
         kept.push(line);
         index += 1;
-        for (delimiter, strip_tabs, data) in heredocs_opened_by(line) {
+        for (delimiter, strip_tabs, data, quoted) in heredocs_opened_by(line) {
             let terminator = lines[index..].iter().position(|body| {
                 let body = if strip_tabs {
                     body.trim_start_matches('\t')
@@ -126,7 +127,13 @@ fn strip_data_heredoc_bodies(command: &str) -> String {
                 body.trim_end() == delimiter
             });
             match terminator {
-                Some(offset) if data => {
+                Some(offset)
+                    if data
+                        && (quoted
+                            || !lines[index..index + offset]
+                                .iter()
+                                .any(|body| body.contains("$(") || body.contains('`'))) =>
+                {
                     // Drop the body; keep the terminator line.
                     index += offset;
                 }
@@ -145,9 +152,9 @@ fn strip_data_heredoc_bodies(command: &str) -> String {
     kept.join("\n")
 }
 
-/// `(delimiter, <<- strips tabs, body is data)` for each `<<WORD` on a line,
-/// in order. `<<<` here-strings open nothing.
-fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool)> {
+/// `(delimiter, <<- strips tabs, body is data, delimiter quoted)` for each
+/// `<<WORD` on a line, in order. `<<<` here-strings open nothing.
+fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool, bool)> {
     let mut opened = Vec::new();
     let mut rest = line;
     let mut consumed = 0;
@@ -188,12 +195,12 @@ fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool)> {
             .find(|token| !token.contains('='))
             .map(|token| token.rsplit('/').next().unwrap_or(token))
             .unwrap_or_default();
-        // `apply_patch` reads its patch from stdin, but an unquoted delimiter
-        // lets the shell run `$(...)` in the body first; only a quoted or
-        // escaped delimiter makes the body inert.
-        let data =
-            HEREDOC_DATA_CONSUMERS.contains(&program) && (quoted || program != "apply_patch");
-        opened.push((word, strip_tabs, data));
+        opened.push((
+            word,
+            strip_tabs,
+            HEREDOC_DATA_CONSUMERS.contains(&program),
+            quoted,
+        ));
     }
     opened
 }
@@ -1170,10 +1177,21 @@ mod tests {
             only(&format!("{patch}\ngh pr merge 8")).selector,
             MergeSelector::Number(8)
         );
-        // An unquoted delimiter lets the shell run `$(...)` in the body first.
-        let substitution = "apply_patch <<PATCH\n*** Begin Patch\n+    $( gh pr merge 8 --squash )\n*** End Patch\nPATCH";
-        assert_eq!(only(substitution).selector, MergeSelector::Number(8));
-        assert!(github_merges_in(&substitution.replace("<<PATCH", "<<'PATCH'")).is_empty());
+        // An unquoted delimiter lets the shell run `$(...)` or backticks in the body first.
+        for (command, number) in [
+            (
+                "apply_patch <<PATCH\n*** Begin Patch\n+    $( gh pr merge 8 --squash )\n*** End Patch\nPATCH",
+                8,
+            ),
+            ("cat <<EOF\n$( gh pr merge 9 )\nEOF", 9),
+            ("cat <<EOF\n`gh pr merge 10`\nEOF", 10),
+        ] {
+            assert_eq!(only(command).selector, MergeSelector::Number(number));
+            let quoted = command
+                .replace("<<PATCH", "<<'PATCH'")
+                .replace("<<EOF", "<<'EOF'");
+            assert!(github_merges_in(&quoted).is_empty(), "{quoted}");
+        }
         // A here-string opens no body.
         assert_eq!(
             only("cat <<< x\ngh pr merge 7").selector,
