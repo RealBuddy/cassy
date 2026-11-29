@@ -13,10 +13,12 @@ use std::time::Duration;
 const READ_WINDOW: Duration = Duration::from_secs(30);
 const CALL_CAP: Duration = Duration::from_secs(15);
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_ARCHIVES: usize = 12;
+const MAX_ARCHIVES: usize = 16;
 const MAX_RUNS: usize = 5;
 const NAMED_TESTS: usize = 10;
-const TARGET_WORKFLOWS: [&str; 2] = [".github/workflows/lane.yml", ".github/workflows/ci.yml"];
+/// The workflows whose receipts record a branch tip's failing tests: the
+/// lane on a lane or epic branch, the merge-group full suite on a trunk tip.
+const TARGET_WORKFLOWS: [&str; 3] = [".github/workflows/lane.yml", ".github/workflows/ci.yml", ".github/workflows/full-validation.yml"];
 
 /// One failing test as the lane's receipts name it: its test binary, then its name.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,7 +32,6 @@ struct Reads<'a> {
     cwd: &'a Path,
     binary: PathBuf,
     deadline: crate::bounded_process::Deadline,
-    archives: usize,
 }
 
 impl Reads<'_> {
@@ -46,20 +47,21 @@ impl Reads<'_> {
         serde_json::from_slice(&self.get(endpoint)?).map_err(|error| format!("GET {endpoint} returned invalid JSON: {error}"))
     }
 
-    /// The failing tests that the receipts of this run's artifacts (those `wanted` by name) record at `head`.
-    fn receipt_failures(&mut self, run: &str, head: &str, wanted: impl Fn(&str) -> bool) -> Result<BTreeSet<Failure>, String> {
+    /// The failing tests that the lane receipts of this run record at `head`.
+    fn receipt_failures(&self, run: &str, head: &str) -> Result<BTreeSet<Failure>, String> {
         let listing = self.json(&format!("repos/{}/actions/runs/{run}/artifacts", self.repo))?;
         let mut failures = BTreeSet::new();
-        for artifact in listing["artifacts"].as_array().into_iter().flatten() {
-            let (Some(id), Some(name)) = (artifact["id"].as_u64(), artifact["name"].as_str()) else { continue };
-            if artifact["expired"].as_bool() == Some(true)
-                || artifact["size_in_bytes"].as_u64().unwrap_or(0) > MAX_ARTIFACT_BYTES
-                || !wanted(name)
-                || self.archives == MAX_ARCHIVES
-            {
-                continue;
-            }
-            self.archives += 1;
+        let receipts = listing["artifacts"].as_array().into_iter().flatten().filter_map(|artifact| {
+            let (id, name) = (artifact["id"].as_u64()?, artifact["name"].as_str()?);
+            // `-failures` is the same receipt published before attribution; the archive holds no receipt.
+            let ours = ["lane-impact-", "ci-test-impact-"]
+                .iter()
+                .any(|prefix| name.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(&format!("{run}-"))));
+            (ours && !name.ends_with("-failures") && artifact["expired"].as_bool() != Some(true)
+                && artifact["size_in_bytes"].as_u64().unwrap_or(0) <= MAX_ARTIFACT_BYTES)
+                .then_some((id, name))
+        });
+        for (id, name) in receipts.take(MAX_ARCHIVES) {
             let bytes = self.get(&format!("repos/{}/actions/artifacts/{id}/zip", self.repo))?;
             let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
                 .map_err(|error| format!("artifact {name} is not a readable archive: {error}"))?;
@@ -93,21 +95,13 @@ pub(super) fn require_red_on_target(repo: Option<&str>, red_url: Option<&str>, s
     ));
     let Some(run) = red_url.and_then(workflow_run_in_url) else { return Ok(()) };
     let Some(repo) = repo else { return Err(unverified("repository unresolved".into())) };
-    let mut reads = Reads {
+    let reads = Reads {
         repo,
         cwd,
         binary: crate::github_repo::gh_binary(),
         deadline: crate::bounded_process::Deadline::after(READ_WINDOW),
-        archives: 0,
     };
-    let lane_prefix = format!("lane-impact-{run}-");
-    let failing = reads
-        .receipt_failures(run, sha, |name| {
-            name.strip_prefix(&lane_prefix).is_some_and(|rest| {
-                rest == "own" || rest.strip_prefix("ring-").is_some_and(|shard| shard.parse::<u32>().is_ok())
-            })
-        })
-        .map_err(&unverified)?;
+    let failing = reads.receipt_failures(run, sha).map_err(&unverified)?;
     if failing.is_empty() {
         return Ok(());
     }
@@ -126,13 +120,7 @@ pub(super) fn require_red_on_target(repo: Option<&str>, red_url: Option<&str>, s
     });
     for target_run in candidates.take(MAX_RUNS) {
         let Some(id) = target_run["id"].as_u64() else { continue };
-        red_there.extend(
-            reads
-                .receipt_failures(&id.to_string(), &tip, |name| {
-                    name != "lane-impact-archive" && (name.starts_with("lane-impact-") || name.starts_with("ci-test-impact-"))
-                })
-                .map_err(&unverified)?,
-        );
+        red_there.extend(reads.receipt_failures(&id.to_string(), &tip).map_err(&unverified)?);
         if failing.is_subset(&red_there) {
             return Ok(());
         }
