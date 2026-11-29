@@ -1438,7 +1438,8 @@ mod tests {
                 std::fs::create_dir_all(&receiver_repo).unwrap();
                 let receiver_root = crate::store::init_cas_dir(&receiver_repo).unwrap();
                 let mut config = crate::config::Config::load(&receiver_root).unwrap();
-                config.set("factory.worker_model", "claude-opus-4-8").unwrap();
+                config.set("llm.worker.harness", "claude").unwrap();
+                config.set("llm.worker.model", "claude-opus-4-8").unwrap();
                 config.save(&receiver_root).unwrap();
                 crate::store::open_task_store(&receiver_root).unwrap().add(&routed).unwrap();
                 let receiver = CasCore::with_daemon(receiver_root.clone(), None, None);
