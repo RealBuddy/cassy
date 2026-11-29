@@ -1127,11 +1127,7 @@ pub struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_base_branch: Option<String>,
 
-    /// One integration per release: a task created with no epic and no
-    /// explicit target joins the repository's open release-train epic, cut
-    /// from the integration branch, instead of targeting it directly. Opt-in
-    /// (Cassy's own repository sets it); off keeps per-task integration
-    /// targets and retires trains the old default opened (GH #1613).
+    /// Compatibility field for existing configurations; release trains are retired.
     #[serde(default)]
     #[serde(skip_deserializing)]
     pub release_train: bool,

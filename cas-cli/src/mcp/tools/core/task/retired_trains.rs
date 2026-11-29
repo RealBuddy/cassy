@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use cas_store::TaskStore;
-use cas_types::{DependencyType, Task, TaskStatus, TaskType, WorkTarget};
+use cas_types::{DependencyType, Task, TaskStatus, TaskType};
 
 pub(crate) const RELEASE_TRAIN_LABEL: &str = "release-train";
 
@@ -26,6 +26,8 @@ pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Val
             target.target_branch = "main".into();
             let marker = format!("RETIRED_TRAIN:{}", train.id);
             if !task.notes.lines().any(|line| line.starts_with(&marker)) {
+                let previous = task.deliverables.work_target.clone();
+                task.deliverables.record_prior_work_target(previous.as_ref());
                 task.deliverables.work_target = Some(target.clone());
                 task.deliverables.work_target_pinned = true;
                 if let Some(mut start) = task.deliverables.factory_branch_start.clone() {
@@ -56,6 +58,7 @@ pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cas_types::WorkTarget;
 
     #[test]
     fn retires_all_open_trains_and_children_once() {

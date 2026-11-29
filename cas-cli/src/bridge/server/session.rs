@@ -107,8 +107,6 @@ pub(crate) fn task_summary_json(
         branch: t.branch,
         updated_at: t.updated_at.map(|at| at.to_rfc3339()),
         tip,
-        freeze: None,
-        auto_cut_paused: None,
     }
 }
 

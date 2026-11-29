@@ -35,7 +35,7 @@ export function releaseHeader(document: Document, epic: ReleaseEpic | undefined,
   const header = document.createElement("header"); header.className = "release-progress"; header.dataset.testid = "release-progress";
   if (!epic) {
     const evidence = document.createElement("p"); evidence.className = "release-meta";
-    evidence.textContent = "No release train for this supervisor";
+    evidence.textContent = "No epic for this supervisor";
     header.append(evidence);
     return header;
   }
@@ -43,10 +43,6 @@ export function releaseHeader(document: Document, epic: ReleaseEpic | undefined,
   const title = document.createElement("h3"); title.textContent = epicTitle(epic) || "Untitled release";
   if (epic?.title) title.title = epic.title;
   header.append(eyebrow, title);
-  if (epic?.freeze?.summary) {
-    const freeze = document.createElement("p"); freeze.className = "release-freeze"; freeze.textContent = epic.freeze.summary;
-    header.append(freeze);
-  }
   const counts = epicCounts(epic);
   const progress = epic?.progress;
   const valid = progress && Number.isSafeInteger(progress.total) && Number.isSafeInteger(progress.merged) && progress.total >= progress.merged && progress.merged >= 0;

@@ -244,7 +244,7 @@ describe("the rail's controls draw that state (cas-a474)", () => {
       { id: "closed", title: "Old release", status: "closed", assignee: "lead", priority: 0 },
       { id: "cancelled", title: "Abandoned", status: "cancelled", assignee: "lead", priority: 0 },
       { id: "high", title: "Launch repair", status: "in_progress", assignee: "lead", priority: 0 },
-      { id: "train", title: "Release train next", status: "open", assignee: "lead", priority: 1, auto_cut_paused: false },
+      { id: "train", title: "Release train next", status: "open", assignee: "lead", priority: 1 },
     ];
     const choose = vi.fn();
     const header = headerControls(document, { ...context([...CONTROL, "factory-operate"], state, { choose }), epics: catalog, currentEpic: "current", supervisors: ["lead", "lead-id"] }, "focus");

@@ -57,10 +57,7 @@ export interface ReleaseEpic {
   readonly progress?: { readonly total: number; readonly merged: number; readonly merges_per_hour: number; readonly last_merged_at?: string | null };
   /** The factory TUI's child split: open (open or blocked), in progress (in progress or parked), merged (delivered closures). */
   readonly counts?: EpicCounts;
-  /** cas-2f4d: a frozen train's measured line, "Frozen 2:05 PM ET · ETA 2:50 PM ET". */
-  readonly freeze?: { readonly frozen_at: string; readonly eta?: string | null; readonly summary: string } | null;
-  /** cas-e060: whether the operator paused this train's automatic cut; absent on other epics. */
-  readonly auto_cut_paused?: boolean;
+
 }
 export interface EpicCounts { readonly open: number; readonly in_progress: number; readonly merged: number }
 
@@ -103,11 +100,10 @@ export function ownsEpic(epic: ReleaseEpic, supervisors: readonly string[]): boo
     || (epic.epic_verification_owner != null && supervisors.includes(epic.epic_verification_owner));
 }
 
-/** The project/session's available focus targets, with the release lane first. */
+/** The project/session's available focus targets, in priority order. */
 export function focusEpicChoices(epics: readonly ReleaseEpic[], supervisors: readonly string[], current: string | null): ReleaseEpic[] {
-  const train = (epic: ReleaseEpic) => epic.auto_cut_paused != null || epic.freeze != null || epic.branch?.includes("release-train") === true;
   return epics.filter(epic => epic.id !== current && isLiveEpic(epic) && ownsEpic(epic, supervisors) && epicTitle(epic))
-    .sort((a, b) => Number(train(b)) - Number(train(a)) || (a.priority ?? 2) - (b.priority ?? 2) || epicTitle(a).localeCompare(epicTitle(b)) || a.id.localeCompare(b.id));
+    .sort((a, b) => (a.priority ?? 2) - (b.priority ?? 2) || epicTitle(a).localeCompare(epicTitle(b)) || a.id.localeCompare(b.id));
 }
 
 /** Status epics are a project catalog, never a session ownership list. */

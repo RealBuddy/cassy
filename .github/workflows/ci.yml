@@ -1522,17 +1522,9 @@ jobs:
           if [[ -f scripts/cas-test-targets.py ]]; then
             python3 scripts/cas-test-targets.py cas-cli --check
           fi
-          mkdir -p target/train-suite-build
+          mkdir -p target/suite-build
           set -o pipefail
-          cargo nextest archive --workspace --archive-file fast-validation-suite.tar.zst 2>&1 | tee target/train-suite-build/build.log
-
-      - name: Preserve complete train suite build log
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/epic/release-train-')) }}"
-        uses: actions/upload-artifact@v6
-        with:
-          name: train-suite-build
-          path: target/train-suite-build/
-          if-no-files-found: warn
+          cargo nextest archive --workspace --archive-file fast-validation-suite.tar.zst 2>&1 | tee target/suite-build/build.log
 
       # The archive carries test executables, but integration tests that spawn
       # `cas` resolve it from target/debug/. Package that runner separately:

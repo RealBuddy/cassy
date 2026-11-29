@@ -241,14 +241,10 @@ pub fn inventory(args: &InventoryArgs, root: &Path) -> Result<()> {
 
 #[cfg(test)]
 struct FixtureRelease {
-    #[arg(long)]
     commit: String,
-    #[arg(long)]
     version: String,
-    #[arg(long)]
     first_child: String,
     /// Audited constituent refs, deferrals and included delivery IDs
-    #[arg(long)]
     inputs: Option<PathBuf>,
 }
 #[derive(Debug, Args)]
