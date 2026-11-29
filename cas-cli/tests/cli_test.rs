@@ -3824,3 +3824,60 @@ fn ledger_backfill_preserves_attested_manual_interventions() {
     assert_eq!(interventions[0].occurred_at.to_rfc3339(), "2026-11-11T17:54:00+00:00");
     assert_eq!(interventions[0].local_note.as_deref(), Some("supervisor-attested: message 4238980"));
 }
+
+/// cas-5495: `pgrep -f` matched the supervisor's own wait loop, so a finished
+/// build looked live. `cas wait` must return on the exit or the line even
+/// though its own command line names the pid and the pattern.
+#[test]
+fn wait_returns_on_pid_exit_and_log_line_not_its_own_command_line_cas_5495() {
+    let root = TempDir::new().unwrap();
+    let home = root.path().join(".test-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let wait = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(cas::test_paths::cas_binary());
+        cmd.arg("wait").args(args).current_dir(root.path())
+            .env("HOME", &home).env("XDG_CONFIG_HOME", &home)
+            .env("CAS_SKIP_FACTORY_TOOLING", "1")
+            .env_remove("CAS_ROOT").env_remove("CLAUDE_CONFIG_DIR");
+        if let Some(host_home) = std::env::var_os("HOME") {
+            cmd.env("CAS_TEST_PROTECTED_HOME", host_home);
+        }
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+            .spawn().unwrap()
+    };
+    let finished = |waiter: &mut std::process::Child, within: std::time::Duration| {
+        let deadline = std::time::Instant::now() + within;
+        while std::time::Instant::now() < deadline {
+            if let Some(status) = waiter.try_wait().unwrap() {
+                return Some(status);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        None
+    };
+    let quiet = std::time::Duration::from_millis(1000);
+    let settle = std::time::Duration::from_secs(20);
+
+    // The watched process is left unreaped on exit: a zombie has exited too.
+    let mut watched = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+    let mut by_pid = wait(&["--pid", &watched.id().to_string()]);
+    assert!(finished(&mut by_pid, quiet).is_none(), "returned while the process ran");
+    watched.kill().unwrap();
+    assert!(finished(&mut by_pid, settle).is_some_and(|status| status.success()), "no return after exit");
+    watched.wait().unwrap();
+
+    let log = root.path().join("build.log");
+    std::fs::write(&log, "Compiling cas\nFinished unrelated\n").unwrap();
+    let pattern = "Finished `release` profile in [0-9]+s";
+    let mut by_line = wait(&["--log", log.to_str().unwrap(), "--until", pattern]);
+    assert!(finished(&mut by_line, quiet).is_none(), "matched its own --until argument");
+    let mut appended = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    // The pattern already matches the unfinished line; the whole line is printed.
+    std::io::Write::write_all(&mut appended, b"Finished `release` profile in 42s").unwrap();
+    assert!(finished(&mut by_line, quiet).is_none(), "matched an unfinished line");
+    std::io::Write::write_all(&mut appended, b" [unoptimized]\n").unwrap();
+    assert!(finished(&mut by_line, settle).is_some_and(|status| status.success()), "no return on the line");
+    let mut printed = String::new();
+    std::io::Read::read_to_string(&mut by_line.stdout.take().unwrap(), &mut printed).unwrap();
+    assert_eq!(printed.trim(), "Finished `release` profile in 42s [unoptimized]");
+}

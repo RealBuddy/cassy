@@ -298,8 +298,17 @@ fn every_registered_refusal_site_emits_its_code() {
 
 /// A refusal, its override and a declared false positive are counted under
 /// the refused code; a refusal with no code is counted as uncoded.
-#[tokio::test]
-async fn refusals_overrides_and_false_positives_are_counted_per_code() {
+#[test]
+fn refusals_overrides_and_false_positives_are_counted_per_code() {
+    // In debug builds the body's async frame plus clap's command builder, one
+    // frame per `Cli` subcommand, outgrow the 2 MB test-thread stack.
+    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+            .block_on(refusals_overrides_and_false_positives_body())
+    }).unwrap().join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+async fn refusals_overrides_and_false_positives_body() {
     let mut env = crate::test_support::TestEnvGuard::temp_home();
     let dir = tempfile::tempdir().unwrap();
     env.set("CAS_ROOT", dir.path());

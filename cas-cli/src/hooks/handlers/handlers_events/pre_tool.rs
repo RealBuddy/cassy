@@ -762,6 +762,15 @@ fn handle_pre_tool_use_checked(
         return Ok(denial);
     }
 
+    // cas-5495: a `while pgrep -f` loop matches its own shell and never ends;
+    // `cas wait` is the paved wait on a PID or a log marker.
+    // gate[H-51 pre-tool]: Self-matching pgrep wait loop
+    if let Some(reason) = super::wait_loop::warning(input)
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-51", reason), warnings)
+    {
+        return Ok(denial);
+    }
+
     let is_factory_agent = crate::harness_policy::is_factory_agent(input);
 
     // A worker or reviewer must not skip Git's pre-push hook: it enforces
