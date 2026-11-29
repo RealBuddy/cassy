@@ -1,0 +1,3 @@
+### Fixed — Factory watchdog
+
+- **Idle factory staffs its own ready work** — Was: the stall watchdog woke the supervisor only when the focused epic had ready tasks and an idle worker was already live. A focus parked on an operator decision, or zero live workers, meant no wake at all, so the factory sat idle for hours overnight with ready work and free capacity. Now: when the focus has no ready work, ready children of other open epics count; ready work with no free worker wakes the supervisor to spawn workers whenever worker capacity is free; and from the third unanswered wake the daemon queues one fresh worker per top-priority ready task itself, within the worker cap. Epic-less backlog tasks still never count.

@@ -256,9 +256,11 @@ fn historical_backlog_is_not_authorized_idle_work_cas_c243() {
     assert_eq!(focused, Some(SupervisorActionableState::AssignReadyWork {
         task_ids: vec!["cas-focused".into()], idle_workers: vec!["gold-fox".into()],
     }));
-    assert_eq!(supervisor_actionable_state(&snapshot, None, "supervisor", &HashSet::new(), now, 600, |_| None), None);
+    // cas-f65c: without a focus, ready children of open epics still surface.
+    assert_eq!(supervisor_actionable_state(&snapshot, None, "supervisor", &HashSet::new(), now, 600, |_| None), focused);
     let held = HashSet::from(["gold-fox".to_string()]);
-    assert_eq!(supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &held, now, 600, |_| None), None);
+    assert_eq!(supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &held, now, 600, |_| None),
+        Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new() }));
 }
 
 #[test]
@@ -279,16 +281,17 @@ fn pending_reviewers_are_not_idle_assignment_candidates_cas_c73a() {
         });
         snapshot.agents = vec![implementer, worker("reviewer", now - Duration::hours(1))];
         let action = |snapshot: &DirectorData| supervisor_actionable_state(snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), now, 600, |_| None);
-        assert_eq!(action(&snapshot), None, "pending reviewer {identity} is reserved");
+        let unnamed = Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new() });
+        assert_eq!(action(&snapshot), unnamed, "pending reviewer {identity} is reserved");
         snapshot.agents[0].active_lease.as_mut().unwrap().pending_qa.as_mut().unwrap().deadline_at = now;
         assert!(matches!(action(&snapshot), Some(SupervisorActionableState::AssignReadyWork { .. })), "an expired round does not reserve the reviewer");
         snapshot.agents[0].active_lease.as_mut().unwrap().pending_qa = None;
         assert!(matches!(action(&snapshot), Some(SupervisorActionableState::AssignReadyWork { .. })), "unreserved worker remains available");
         snapshot.agents[1].qa_reviewer_between_rounds = true;
-        assert_eq!(action(&snapshot), None, "reviewer between rounds remains reserved");
+        assert_eq!(action(&snapshot), unnamed, "reviewer between rounds remains reserved");
         snapshot.agents[1].qa_reviewer_between_rounds = false;
         snapshot.ready_tasks.push(task("cas-open-qa-role", TaskStatus::Open, Some("reviewer"), None));
-        assert_eq!(action(&snapshot), None, "an assigned open QA role is not idle for new work");
+        assert_eq!(action(&snapshot), unnamed, "an assigned open QA role is not idle for new work");
     }
 }
 
