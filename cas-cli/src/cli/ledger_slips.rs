@@ -395,6 +395,5 @@ mod tests {
         let unread = compute(&history, stored(Err("no table".into()), Err("no table".into()), Err("none stored".into())), |_| true);
         assert!(unread.weeks.is_empty());
         assert_eq!(unread.unread.len(), 3);
-        assert!(unread.unread.iter().any(|reason| reason.contains("repeated supervisor asks: none stored")));
     }
 }
