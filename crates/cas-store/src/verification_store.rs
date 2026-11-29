@@ -142,6 +142,9 @@ fn validate_verification_authority_with_conn(
 /// Re-exported via `cas_store::VERIFICATION_SCHEMA` so the migration runner in
 /// `cas-cli` can bootstrap the base tables before applying ALTER migrations.
 /// See cas-bdb9 / EPIC cas-9fdb.
+pub const VERIFICATION_ISSUE_IMPACT_STATEMENT: &str =
+    "ALTER TABLE verification_issues ADD COLUMN impact TEXT";
+
 pub const VERIFICATION_ISSUE_TRIAGE_STATEMENT: &str =
     "ALTER TABLE verification_issues ADD COLUMN triage TEXT NOT NULL DEFAULT '{}'";
 
@@ -185,6 +188,7 @@ CREATE TABLE IF NOT EXISTS verification_issues (
     problem TEXT NOT NULL,
     suggestion TEXT,
     triage TEXT NOT NULL DEFAULT '{}',
+    impact TEXT,
     FOREIGN KEY (verification_id) REFERENCES verifications(id) ON DELETE CASCADE
 );
 
@@ -395,7 +399,7 @@ impl SqliteVerificationStore {
         verification_id: &str,
     ) -> Result<Vec<VerificationIssue>> {
         let mut stmt = conn.prepare_cached(
-            "SELECT file, line, severity, category, code, problem, suggestion, triage
+            "SELECT file, line, severity, category, code, problem, suggestion, triage, impact
              FROM verification_issues WHERE verification_id = ?1
              ORDER BY id",
         )?;
@@ -406,6 +410,7 @@ impl SqliteVerificationStore {
                 let severity = IssueSeverity::from_str(&severity_str).unwrap_or_default();
 
                 Ok(VerificationIssue {
+                    impact: row.get::<_, Option<String>>(8)?.and_then(|value| serde_json::from_str(&value).ok()),
                     triage: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
                     file: row.get(0)?,
                     line: row.get::<_, Option<i32>>(1)?.map(|v| v as u32),
@@ -435,7 +440,7 @@ impl SqliteVerificationStore {
             .map(|i| format!("?{}", i + 1))
             .collect();
         let query = format!(
-            "SELECT verification_id, file, line, severity, category, code, problem, suggestion, triage
+            "SELECT verification_id, file, line, severity, category, code, problem, suggestion, triage, impact
              FROM verification_issues WHERE verification_id IN ({})
              ORDER BY id",
             placeholders.join(", ")
@@ -455,6 +460,7 @@ impl SqliteVerificationStore {
             Ok((
                 vid,
                 VerificationIssue {
+                    impact: row.get::<_, Option<String>>(9)?.and_then(|value| serde_json::from_str(&value).ok()),
                     triage: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
                     file: row.get(1)?,
                     line: row.get::<_, Option<i32>>(2)?.map(|v| v as u32),
@@ -497,8 +503,8 @@ impl SqliteVerificationStore {
         // Insert new issues
         let mut stmt = conn.prepare_cached(
             "INSERT INTO verification_issues
-             (verification_id, file, line, severity, category, code, problem, suggestion, triage)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (verification_id, file, line, severity, category, code, problem, suggestion, triage, impact)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
 
         for issue in &verification.issues {
@@ -512,6 +518,7 @@ impl SqliteVerificationStore {
                 issue.problem,
                 issue.suggestion,
                 serde_json::to_string(&issue.triage)?,
+                issue.impact.map(|impact| serde_json::to_string(&impact)).transpose()?,
             ])?;
         }
 
@@ -805,8 +812,8 @@ pub fn save_verification_issues_with_conn(
 
     let mut stmt = conn.prepare_cached(
         "INSERT INTO verification_issues
-         (verification_id, file, line, severity, category, code, problem, suggestion, triage)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         (verification_id, file, line, severity, category, code, problem, suggestion, triage, impact)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
 
     for issue in &verification.issues {
@@ -820,6 +827,7 @@ pub fn save_verification_issues_with_conn(
             issue.problem,
             issue.suggestion,
             serde_json::to_string(&issue.triage)?,
+                issue.impact.map(|impact| serde_json::to_string(&impact)).transpose()?,
         ])?;
     }
 
@@ -4064,6 +4072,9 @@ impl VerificationStore for SqliteVerificationStore {
                 VERIFICATION_ISSUE_TRIAGE_STATEMENT,
             )?;
             crate::shared_db::ensure_column(
+                &conn, "verification_issues", "impact", VERIFICATION_ISSUE_IMPACT_STATEMENT,
+            )?;
+            crate::shared_db::ensure_column(
                 &conn,
                 "verifications",
                 "status_detail",
@@ -4799,6 +4810,8 @@ mod tests {
             repro: Some("Saving an idea charged twice".into()),
         };
         let expected = issues[0].triage.clone();
+        issues[0].impact = Some(cas_types::ReviewImpact::Correctness);
+        issues[1].impact = Some(cas_types::ReviewImpact::Improvement);
         let verification = Verification::rejected(
             "ver-test".to_string(),
             "cas-1234".to_string(),
@@ -4819,8 +4832,12 @@ mod tests {
         assert_eq!(first_issue.line, Some(42));
         assert!(first_issue.is_blocking());
         assert_eq!(first_issue.triage, expected, "single reads retain finding reach");
+        assert_eq!(first_issue.impact, Some(cas_types::ReviewImpact::Correctness));
         let batch = store.get_for_task("cas-1234").unwrap();
         assert_eq!(batch[0].issues[0].triage, expected, "batch reads retain finding reach");
+        assert_eq!(batch[0].issues[1].impact, Some(cas_types::ReviewImpact::Improvement));
+        store.update(&retrieved).unwrap();
+        assert_eq!(store.get("ver-test").unwrap().issues[1].impact, Some(cas_types::ReviewImpact::Improvement));
     }
 
     #[test]

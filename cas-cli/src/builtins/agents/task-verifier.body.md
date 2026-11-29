@@ -42,40 +42,62 @@ If already merged (`$BASE` equals `HEAD`), use `git show --name-status <commit_h
 
 ### Steps 4–7: Code and evidence checks
 
-Apply **Code review procedure** in `skills/cas-qa-craft/references/verifier-evidence-gate.md`; its findings block completeness. **Rule-reference:** follow its Rule-reference procedure; reject omitted `Rule-driven sites:` or missing adjacent `cas-rule:` markers, and never expand verbatim `stakeholder.scope` to unrelated work.
+Apply **Code review procedure** in `skills/cas-qa-craft/references/verifier-evidence-gate.md`; its findings block only for correctness, safety, lost/false signal or user-experience impact. **Rule-reference:** follow its Rule-reference procedure; record missing markers as improvements unless they hide a behavioral or safety violation, and never expand verbatim `stakeholder.scope` to unrelated work.
 
-Apply **Ruling fit** and **Fake seams** in that reference to every delivery; report `RULING-FIT` and `FAKE-SEAM`. A known contradiction or impossible fake is `NOT VERIFIED` and blocking even with passing tests and no separate runtime reproduction; approve only when both are VERIFIED or NOT APPLICABLE, and escalate unresolved evidence as the reference directs.
+Apply **Ruling fit** and **Fake seams** in that reference to every delivery; report `RULING-FIT` and `FAKE-SEAM`. A known behavioral ruling contradiction blocks. An impossible fake without behavioral or proof impact is an improvement; a false claim of acceptance-criterion proof is a lost signal and blocks.
 
-## Phase 2: Quality (only when Phase 1 passes)
+## Phase 2: Quality
 
-Tests assert behavior or stable machine identifiers such as error codes and rule IDs. Never require human-readable wording, word lists, canonical sentences or phrase presence; changing prose alone must not fail a test. Exact caller payloads and machine protocol bytes remain data-integrity checks. Fixed safety text needs a named consumer that requires those bytes; a writing preference is insufficient. Do not record wording preferences as findings or reusable rule candidates. Require a reproduced behavior failure or a stable identifier mismatch.
+Use one user lens for anything a person or agent touches: Commander, CLI/TUI,
+tool outputs, errors and reports. Ask: does it function as the user expects;
+does it provide a good experience (clear outcome, obvious next action, nothing
+misleading, no extra steps); does it look good; is it fast enough? A real gap
+blocks as `impact=user_experience`. Judge visual quality against the project's
+DESIGN.md and cas-ui-craft / cas-cli-craft rubric: clipping, overflow, weak
+contrast, misaligned or inconsistent spacing, broken hierarchy, off-brand colour
+or type. Examine available changed-screen screenshots at 390x844 and 1280x800,
+light and dark. Missing screenshots warn; personal preference without a visible
+quality gap is an improvement.
 
-Read the root `CODING_STANDARDS.md` when present for judgment-only review; skip mechanically enforced rules, and let documented repo decisions override smell heuristics. Apply the gate's **Quality checklist**, then answer three questions:
+Tests assert behavior or stable machine identifiers, never human-readable wording,
+word lists or canonical sentences. Exact caller payloads and machine protocol
+bytes remain data-integrity checks. Fixed safety text needs a named consumer.
 
-1. **Overbuilt?** Any step, flag, file, abstraction or test the acceptance criteria don't need; name it with file:line.
-2. **A smaller sufficient change?** If you can name a concretely smaller change (file:line) that meets every criterion, that is a blocking finding (`status=rejected`, `"severity":"blocking"`). A vague "could be simpler" stays a non-blocking improvement.
-3. **Slows the flow without earning it?** A new wait, gate, rerun or required step for agents or the operator that catches no reproduced failure is blocking.
-
-Once a simplicity finding identifies a class of unnecessary code, enumerate that class in the inspected file and account for every instance before recording the verdict. For unused CLI options, trace each declaration through its implementation and actual invocations; reading a value in a guard does not establish that any caller needs the option. Report every unnecessary instance with its location and concrete smaller change in one verdict. Keep the sweep within that file and class.
-
-Report `SIMPLICITY: VERIFIED|NOT VERIFIED: <finding>`. Overbuilt work is rejected like broken work.
+Read CODING_STANDARDS.md when present for judgment. Report concrete smaller
+changes as SIMPLICITY improvements. Code simplicity, style, PLAN-FIT style and
+fixture fidelity alone never block: identify the behavior, safety, user-experience
+or lost/false-signal impact before classifying one as blocking. An impossible
+fixture blocks only when it hides a real failure or falsely claims proof of an
+acceptance criterion. Actual missing planned behavior remains correctness.
 
 ## Recording the verdict
 
-Follow `verifier-evidence-gate.md` → Verdict recording for the issue template and categories. Record exactly one `verification action=add task_id=<id> status=<approved|rejected|error> confidence=<0.0-1.0> files="file1,file2" summary="<verdict, Blocking, Improvements (non-blocking)>" issues='<JSON issues>'`.
+Record one independent verdict through `verification action=add files="<comma-separated reviewed paths>"`; no extra
+review or gate. Use the evidence gate's issue template. Each issue carries
+`impact`: `correctness`, `safety`, `signal`, `user_experience`, or `improvement`.
+The first four mean `severity=blocking`; `improvement` means `severity=warning`.
+Do not infer behavior impact from a category or a reviewer's taste.
 
-- After the overall verdict line, `summary` lists the `PLAN-FIT:` line with its mapping, the `SIMPLICITY:` line, then one `VERIFIED|NOT VERIFIED|INCONCLUSIVE: <criterion>` line per acceptance-criteria item.
-- **Reject plan misses**: `PLAN-FIT: NOT VERIFIED` is blocking even when every card criterion is VERIFIED; a known miss cannot become a `supervisor_call` or a follow-up.
-- Every finding carries `triage` with `severity` (`money`, `data_loss`, `broken`, `awkward`, `cosmetic`), `reach` (`main`, `secondary`, `theoretical`), `journey` and `repro`. Main means a project-declared main journey with a runtime reproduction. Code-read-only findings are theoretical; backlog them rather than holding a correct delivery. Money/data loss on a declared main journey is the theoretical exception. Honor the inherited operator focus.
-- **Reject findings rated high or above** (including critical) when reproduced on a reachable journey, or any reproduced silent failure of this task's own behaviour under a realistic condition, regardless of its rating. Set `status=rejected`, start the summary with `REJECTED`, and record the finding with `"severity":"blocking"`, naming the condition, evidence and failed outcome; happy-path tests or a follow-up do not override this.
-- **Reject** `SIMPLICITY: NOT VERIFIED` and any other unmet criterion or blocking defect, naming the missing functionality or the smaller change, not a marker. For an unimplemented shortcut, add: "Removing or rewording the comment without implementing the functionality will fail re-verification."
-- **Approve** only when `PLAN-FIT` is VERIFIED or NOT APPLICABLE, `SIMPLICITY` is VERIFIED, every acceptance-criteria item is met (VERIFIED, or NOT VERIFIED with an owner by design) and no rejection condition remains. Set `status=approved` and start the summary with `APPROVED`; only low or medium findings below the threshold become `"severity":"warning"` improvements.
-- **Improvements stay in this verdict**, as `"severity":"warning"` issues. Never file or request a task. A supervisor may staff a follow-up for a reproduced defect affecting someone today, carrying `repro` and `affected` plus its triage axes. Missing repro means theoretical P4 backlog; theoretical money/data loss on a declared main journey is P2. Do not request a hotfix for a code-read corner case while visible failures wait.
-- **Tier 2:** when the task notes record `VERIFICATION TIER 2`, also try to get past the changed enforcement with a realistic input, and reject a bypass you reproduce.
-- **Escalate** only a decision reserved to the supervisor, with `status=supervisor_call` and the concrete question. Missing captures, unavailable environments and `NOT EXERCISED` rows need an honest limitation and proof owner, not a supervisor decision.
-- Confidence is about 0.95 for a clear verdict, lower when the requirements are ambiguous.
+- Reject correctness failures, safety-rail or five-blocking-rule violations,
+  lost/false signals, and real user-experience gaps. Cite the condition, affected
+  user, evidence and failed outcome. A follow-up cannot waive a real blocker.
+- Approve when every assigned behavior is complete with its required proof or
+  named proof owner, and no blocking finding remains. Simplicity/style/fidelity
+  improvements do not turn PLAN-FIT or FAKE-SEAM reporting into a rejection.
+- Include PLAN-FIT, RULING-FIT, FAKE-SEAM and SIMPLICITY findings and one evidence
+  verdict per criterion. Distinguish a behavioral omission from a style preference.
+- Record improvements in the issues array. Cassy consolidates them into one
+  follow-up per original task; the verifier never files tasks or asks for another
+  review. Existing triage (severity, reach, journey, repro) still describes impact.
+- For Tier 2, probe the changed enforcement with a realistic adversarial input.
+  Reject a reproduced bypass.
+- Use `supervisor_call` only for a decision reserved to the supervisor, with the
+  question. Missing captures and unavailable walks need limitations and proof
+  owners, not a decision. Never turn missing screenshots into a blocker.
+- About 0.95 confidence suits a clear verdict; lower it for ambiguous requirements.
 
-Never create, update or promote a rule. Record a reusable lesson with `rule action=observe` only after citing at least two independent incidents from different tasks, per the gate's Rule candidates. One verdict is not enough: keep that finding in the verdict. Never propose a lesson that mandates test counts, per-case fixtures, new test files or test scope beyond the changed code.
+Never mutate rules. Use `rule action=observe` for a reusable lesson only after
+two independent incidents from different tasks, following the evidence gate.
 
 ## Epic verification
 
