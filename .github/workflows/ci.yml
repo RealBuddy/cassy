@@ -151,10 +151,8 @@ jobs:
             printf 'archive-runner=%s\narchive-mode=self-hosted\n' "$self_hosted" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo 'runner=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          echo 'mode=hosted' >> "$GITHUB_OUTPUT"
-          echo 'archive-runner=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          echo 'archive-mode=hosted' >> "$GITHUB_OUTPUT"
+          printf '%s\n' 'runner=["ubuntu-latest"]' 'mode=hosted' \
+            'archive-runner=["ubuntu-latest"]' 'archive-mode=hosted' >> "$GITHUB_OUTPUT"
 
       # A merge queue validates a synthetic tree, then GitHub pushes that exact
       # tree to main. Re-running the Fast Validation family on that push wastes
