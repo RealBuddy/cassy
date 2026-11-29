@@ -156,6 +156,8 @@ fn worker_rust_builds_are_denied_naming_the_assembly_rule() {
         "eval \"cargo build\"",
         "eval cargo build",
         "eval -- \"cargo build\"",
+        // Nested past the scan bound: refused unread, not skipped.
+        "eval eval eval eval 'cargo build'",
         "cat <<EOF\n$(cargo build)\nEOF",
     ] {
         let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");

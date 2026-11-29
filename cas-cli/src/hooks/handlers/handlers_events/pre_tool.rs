@@ -2029,8 +2029,13 @@ pub(super) fn worker_command_rust_build(command: &str, cwd: &Path) -> Option<Str
 
 fn worker_command_rust_build_at_depth(command: &str, cwd: &Path, depth: usize) -> Option<String> {
     // The shared scan also reaches substitution bodies, `eval` and `env -S`
-    // payloads (cas-cfd6, cas-cd6b).
-    for words in scan_shell_invocations(command).statements {
+    // payloads (cas-cfd6, cas-cd6b). A payload nested too deep to read could
+    // be a build, so it is refused as one.
+    let scan = scan_shell_invocations(command);
+    if scan.depth_exhausted {
+        return Some(NESTED_TOO_DEEP.to_string());
+    }
+    for words in scan.statements {
         if let Some(found) = rust_build_invocation(&words, cwd) {
             return Some(found);
         }
@@ -6433,13 +6438,19 @@ pub(super) fn shell_invocations(command: &str) -> Vec<(String, Vec<String>)> {
 /// raw words, including assignment prefixes, in the line itself and in every
 /// nested text the scan opens: substitution bodies (quoted or not, backticks,
 /// expanding heredocs), `sh -c` and `eval` payloads, and `env -S` strings.
+/// `depth_exhausted` marks a payload nested past the recursion bound, which
+/// the scan did not read; guards judging executed commands refuse it.
 #[derive(Default)]
 struct ShellInvocationScan {
     commands: Vec<(String, Vec<String>)>,
     statements: Vec<Vec<String>>,
     unresolved_heredoc: bool,
     unresolved_ansi_c: bool,
+    depth_exhausted: bool,
 }
+
+/// What a guard names when [`ShellInvocationScan::depth_exhausted`] is set.
+const NESTED_TOO_DEEP: &str = "a shell payload nested too deeply to inspect";
 
 fn scan_shell_invocations(command: &str) -> ShellInvocationScan {
     let mut scan = ShellInvocationScan::default();
@@ -6449,6 +6460,7 @@ fn scan_shell_invocations(command: &str) -> ShellInvocationScan {
 
 fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvocationScan) {
     if depth > 3 {
+        found.depth_exhausted = true;
         return;
     }
     let substitutions = shell_substitutions(command);
@@ -7584,7 +7596,11 @@ fn role_env_tampering_denial(command: &str) -> Option<String> {
             .filter(|(name, _)| is_shell_variable_name(name) && role_name(name))
             .map(|(name, _)| name.to_string())
     };
-    for words in scan_shell_invocations(command).statements {
+    let scan = scan_shell_invocations(command);
+    if scan.depth_exhausted {
+        return Some(role_env_denial(&format!("this command runs {NESTED_TOO_DEEP}")));
+    }
+    for words in scan.statements {
         // Assignment prefixes: `CAS_AGENT_ROLE=supervisor cas …`.
         let mut index = 0;
         while let Some(word) = words.get(index) {
@@ -8386,13 +8402,14 @@ mod workspace_contract_tests {
         let rendered = serde_json::to_string(&output).unwrap();
         assert!(rendered.contains("deny") && rendered.contains("cas factory verifier-test"), "{rendered}");
         // cas-cd6b: a quoted substitution or `eval` is still that build.
-        for hidden in ["echo \"$(cargo test -p cas)\"", "eval \"cargo test -p cas\""] {
+        for hidden in ["echo \"$(cargo test -p cas)\"", "eval \"cargo test -p cas\"", "eval eval eval eval 'cargo test -p cas'"] {
             let output = handle_pre_tool_use_inner(&verifier(hidden), Some(root.path()), None, root.path()).unwrap();
             assert!(crate::gates::facts::hook_denial(&output).is_some_and(|reason| crate::gates::codes_in(reason) == ["H-04"]), "{hidden}");
         }
-        let output =
-            handle_pre_tool_use_inner(&verifier("git log --oneline -3"), Some(root.path()), None, root.path()).unwrap();
-        assert!(!serde_json::to_string(&output).unwrap().contains("VERIFIER RUST BUILD"));
+        for literal in ["git log --oneline -3", "echo 'eval eval eval eval cargo test -p cas'"] {
+            let output = handle_pre_tool_use_inner(&verifier(literal), Some(root.path()), None, root.path()).unwrap();
+            assert!(!serde_json::to_string(&output).unwrap().contains("VERIFIER RUST BUILD"), "{literal}");
+        }
     }
 
     /// cas-a30e9: Codex edits through apply_patch, so its leases cover every
@@ -10567,6 +10584,7 @@ EOF
             "eval 'unset CAS_AGENT_ROLE'",
             "env -S 'CAS_AGENT_ROLE=supervisor cas x'",
             "cat <<EOF\n$(CAS_AGENT_ROLE=supervisor cas task list)\nEOF",
+            "eval eval eval eval 'CAS_AGENT_ROLE=supervisor cas task list'",
         ] {
             let denial = role_env_tampering_denial(command)
                 .unwrap_or_else(|| panic!("{command} must be refused"));
@@ -10582,6 +10600,7 @@ EOF
             "echo '$(CAS_AGENT_ROLE=supervisor cas x)'",
             "echo \"$(printenv CAS_AGENT_ROLE)\"",
             "cat <<'EOF'\n$(CAS_AGENT_ROLE=supervisor cas x)\nEOF",
+            "echo 'eval eval eval eval CAS_AGENT_ROLE=supervisor cas x'",
         ] {
             assert_eq!(role_env_tampering_denial(allowed), None, "{allowed}");
         }
