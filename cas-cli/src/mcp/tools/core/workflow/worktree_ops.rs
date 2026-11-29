@@ -3933,15 +3933,13 @@ impl CasCore {
         }) else {
             return Ok(None);
         };
-        let Some(start) = task.deliverables.factory_branch_start.as_ref() else {
-            return Ok(None);
-        };
         let Some(target) = task.deliverables.work_target.as_ref() else {
             return Ok(None);
         };
-        let branch = task.deliverables.parked_branch.as_deref()
-            .filter(|branch| !branch.trim().is_empty())
-            .unwrap_or(&start.branch);
+        let Some(source) = crate::mcp::tools::core::task::lifecycle::close_ops::task_delivery_branch(repo, task) else {
+            return Ok(None);
+        };
+        let branch = source.strip_prefix("origin/").unwrap_or(&source);
         let refuse = |reason: String| McpError {
             code: ErrorCode::INVALID_PARAMS,
             message: Cow::from(format!(
@@ -4021,7 +4019,10 @@ impl CasCore {
         // A branch still at its start base delivered nothing: never "merged".
         // A reused lane's earlier merged work is another task's delivery, so
         // the delivered tip must also carry this task's own commit.
-        let delivered_tip = delivered.iter().copied().find(|delivered| *delivered != start.base_sha);
+        let delivered_tip = delivered.iter().copied().find(|delivered| {
+            task.deliverables.factory_branch_start.as_ref()
+                .is_none_or(|start| *delivered != start.base_sha)
+        });
         let task_claims = crate::mcp::tools::core::task::lifecycle::close_ops::task_attribution::branch_task_claims;
         let identity = crate::mcp::tools::core::task::lifecycle::close_ops::task_commit_identity(task, None);
         if let Some(delivered_tip) = delivered_tip
@@ -8191,7 +8192,8 @@ mod cas_6b42_peer_delivery_tests {
         git(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
         git(repo, &["push", "-q", "origin", "staging", lane]);
         let worker = "successor";
-        let branch = "factory/predecessor-cas-89d85";
+        let predecessor_branch = "factory/predecessor-cas-89d85";
+        let branch = "factory/successor-cas-89d85";
         let checkout = root.join("worktrees").join(worker);
         git(repo, &["worktree", "add", "-qb", branch, checkout.to_str().unwrap(), lane]);
         std::fs::write(checkout.join("old-base.md"), "discarded\n").unwrap();
@@ -8218,8 +8220,17 @@ mod cas_6b42_peer_delivery_tests {
         task.deliverables.work_target = Some(target);
         task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
             work_target: WorkTarget { repo_selector: "project:cas-src".into(), target_branch: "retired-target".into() },
-            assignee: "predecessor".into(), branch: branch.into(), base_sha: old_base,
+            assignee: "predecessor".into(), branch: predecessor_branch.into(), base_sha: old_base.clone(),
         });
+        for status in [TaskStatus::InProgress, TaskStatus::AwaitingMerge] {
+            let mut delivery = task.clone();
+            delivery.status = status;
+            delivery.deliverables.factory_branch_anchor = Some(old_base.clone());
+            let attributed = crate::mcp::tools::core::task::lifecycle::close_ops::task_attribution::started_delivery(repo, &delivery)
+                .unwrap().unwrap();
+            assert_eq!(attributed.branch, branch);
+            assert_eq!(attributed.commits, vec![tip.clone()]);
+        }
         core.open_task_store().unwrap().add(&task).unwrap();
 
         let merged = core.worktree_merge(branch, false, Some(&task.id), false, Some(false), false, None).await.unwrap();
