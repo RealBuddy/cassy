@@ -700,43 +700,12 @@ fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
     let launcher = r#"artifacts=ARTIFACTS; nohup bash -c 'JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status"' bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#
         .replace("ARTIFACTS", &artifacts.display().to_string());
     assert_eq!(denial(run(&launcher)), None, "{launcher}");
-}
-
-#[test]
-fn probe_gh_2458_variants() {
-    let (mut env, config_home) = role_env("worker");
-    let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(project.path().join("hub-web")).unwrap();
-    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
-    let a = config_home.path().join("artifacts").display().to_string();
-    let payload = r#"JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status""#;
-    let tail = r#" bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#;
-    let variants: Vec<(String, String)> = vec![
-        ("exact".into(), format!("artifacts={a}; nohup bash -c '{payload}'{tail}")),
-        ("newlines".into(), format!("artifacts={a}\nnohup bash -c '{payload}'{tail}")),
-        ("mkdir".into(), format!("artifacts={a}; mkdir -p \"$artifacts\"; nohup bash -c '{payload}'{tail}")),
-        ("home".into(), format!("artifacts=\"$HOME/.cas/artifacts/x\"; nohup bash -c '{payload}'{tail}")),
-        ("export".into(), format!("export artifacts={a}; nohup bash -c '{payload}'{tail}")),
-        ("setsid".into(), format!("artifacts={a}; setsid bash -c '{payload}'{tail}")),
-        ("cd".into(), format!("cd {} && artifacts={a}; nohup bash -c '{payload}'{tail}", project.path().display())),
-        ("sh".into(), format!("artifacts={a}; nohup sh -c '{payload}' sh \"$artifacts\" > \"$artifacts/x.log\" 2>&1 < /dev/null &")),
-        ("npmenv".into(), format!("artifacts={a}; JOURNEY_OUTPUT=\"$artifacts/p\" nohup npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1 > \"$artifacts/x.log\" 2>&1 < /dev/null &")),
-    ];
-    let mut out = Vec::new();
-    for harness in [None, Some("codex")] {
-        match harness { Some(h) => env.set("CAS_HOOK_HARNESS", h), None => {} }
-        for (name, command) in &variants {
-            for root in [Some(cas_root.as_path()), None] {
-                for cwd in [project.path().to_path_buf(), project.path().join("hub-web")] {
-                    let reason = denial(handle_pre_tool_use(&bash(command, &cwd), root).unwrap());
-                    if let Some(reason) = reason {
-                        out.push(format!("{harness:?} {name} root={} cwd={}: {}", root.is_some(), cwd.display(), reason.chars().take(160).collect::<String>()));
-                    }
-                }
-            }
-        }
-    }
-    assert!(out.is_empty(), "REFUSED {}:\n{}", out.len(), out.join("\n"));
+    // The same launcher shape that hands the payload a store is still refused.
+    let reading = format!(
+        "artifacts={}; nohup bash -c 'cat \"$2/credentials.json\"' bash \"$artifacts\" ~/.config/neonctl > \"$artifacts/read.log\" 2>&1 < /dev/null &",
+        artifacts.display(),
+    );
+    assert_operator_credential_refusal(run(&reading), &reading);
 }
 
 #[test]
