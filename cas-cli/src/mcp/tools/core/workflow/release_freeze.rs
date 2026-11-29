@@ -853,7 +853,7 @@ mod tests {
         release
     }
 
-    /// cas-d972 / GH #2027, the v4.62.0 cut: a cut-marked, green frozen train
+    /// cas-d972 / GH #2027: a cut-marked, green frozen train
     /// refused the cut worker's release-repair delivery of the commit
     /// `release.sh` prepared, with no red to name. Only that commit's tree is
     /// admitted; any other tree, or a non-repair task, stays refused.
