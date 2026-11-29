@@ -742,10 +742,11 @@ fn stall_nudge_never_suggests_foreign_origin_tasks_cas_0c98() {
         }),
         "the stall nudge must name only this project's task"
     );
-    // An unavailable pin must not expand into the session's unrelated queue.
+    // A foreign pin never surfaces the foreign epic's children; cas-f65c:
+    // this project's open-epic work still counts when the pin has none.
     assert_eq!(
         nudge(Some("pulse-card"), "cas-foreign-epic"),
-        None,
+        nudge(Some("pulse-card"), "cas-epic"),
         "a foreign epic's children are never suggested"
     );
     // Precondition: without a project scope the foreign rows reach the nudge,
