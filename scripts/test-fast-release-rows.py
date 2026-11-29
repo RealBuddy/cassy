@@ -119,6 +119,7 @@ class FastRows(unittest.TestCase):
             for source in (ROOT / source_dir).glob("*.sql"):
                 self.write(source_dir + "/" + source.name, source.read_text())
         (self.repo / "scripts/fast-rows-pre-push.sh").chmod(0o755)
+        self.write("scripts/ci_tiers/test-policy.py", "raise SystemExit(0)\n")
         self.write("scripts/test-env-baseline.json", '{"version":1,"violations":[],"exceptions":[]}\n')
         self.write("cas-cli/src/builtins/skills/example/SKILL.md", EXAMPLE_SKILL)
         self.write("cas-cli/src/builtins/skills/violet/SKILL.md", VIOLET_SKILL)
@@ -525,6 +526,29 @@ esac
         failing = self.fast_from(base)
         self.assertEqual(failing.returncode, 1, failing.stdout + failing.stderr)
         self.assertIn("FAIL ci-script-tests-changed", failing.stdout)
+
+    def test_ci_policy_fast_row_selects_inputs_and_propagates_failure(self):
+        self.write("scripts/ci_tiers/test-policy.py",
+                   "from pathlib import Path\nimport os\n"
+                   "Path('policy-called').touch()\nraise SystemExit(int(os.environ['POLICY_EXIT']))\n")
+        self.write(".gitignore", (self.repo / ".gitignore").read_text() + "/policy-called\n")
+        self.commit()
+        base = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
+        marker = self.repo / "policy-called"
+        self.write("docs/unrelated.txt", "unrelated\n")
+        self.commit()
+        unrelated = self.fast_from(base, POLICY_EXIT="17")
+        self.assertEqual(unrelated.returncode, 0, unrelated.stdout + unrelated.stderr)
+        self.assertFalse(marker.exists())
+        self.write(".github/workflows/fixture.yml", "jobs: {}\n")
+        self.commit()
+        for status in (0, 17):
+            with self.subTest(policy_exit=status):
+                result = self.fast_from(base, POLICY_EXIT=str(status))
+                self.assertTrue(marker.exists(), result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 0 if status == 0 else 1,
+                                 result.stdout + result.stderr)
+                marker.unlink()
 
     def test_changed_markdown_failure(self):
         if not LINTER:

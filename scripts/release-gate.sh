@@ -2091,6 +2091,18 @@ check_ci_script_tests_changed() (
         printf 'ci-script-tests-changed: the full gate runs every entry in ci-script-tests\n'
         exit 0
     fi
+    if lane_touches .github scripts/ci_tiers docs/branch-protection \
+        scripts/setup-cassy-actions-rust.sh scripts/check-cassy-actions-runner-isolation.sh \
+        scripts/ci-queue-flakes.py scripts/ci-script-tests-for-diff.py \
+        cas-cli/Makefile scripts/release-gate.sh; then
+        if ! python3 -c 'import yaml' 2>/dev/null; then
+            python3 -m venv "$tmp_dir/ci-policy-venv" || exit $?
+            "$tmp_dir/ci-policy-venv/bin/pip" install --disable-pip-version-check --quiet \
+                -r scripts/ci_tiers/requirements.txt || exit $?
+            export PATH="$tmp_dir/ci-policy-venv/bin:$PATH"
+        fi
+        release_test_child python3 scripts/ci_tiers/test-policy.py || exit $?
+    fi
     release_test_child python3 scripts/ci-script-tests-for-diff.py --base "${fast_base:-HEAD^}"
 )
 
