@@ -31,8 +31,8 @@ enum BranchCiState {
     Red {
         sha: String,
         url: Option<String>,
-        /// Every workflow run holding a failed verdict-bearing check (cas-c2b9).
-        runs: std::collections::BTreeSet<String>,
+        /// Every failed verdict-bearing check (cas-c2b9).
+        failed: Vec<red_ci_override::FailedCheck>,
     },
     Pending {
         sha: String,
@@ -701,11 +701,12 @@ fn superseded_code_ci(
 
 /// The workflow run in a check-run's Actions URL, which is `.../actions/runs/<id>/job/<job>`.
 fn check_run_workflow_id(run: &serde_json::Value) -> Option<&str> {
-    workflow_run_in_url(run.get("html_url").and_then(serde_json::Value::as_str)?)
-}
-
-fn workflow_run_in_url(url: &str) -> Option<&str> {
-    let id = url.split_once("/actions/runs/")?.1.split('/').next()?;
+    let tail = run
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)?
+        .split_once("/actions/runs/")?
+        .1;
+    let id = tail.split('/').next()?;
     (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
 }
 
@@ -772,10 +773,11 @@ fn fast_lane_ci(lane: &crate::fast_lane::FastLaneConfig, sha: &str, cwd: &Path) 
         crate::fast_lane::Gate::Red { url, .. } => BranchCiState::Red {
             sha,
             url,
-            runs: checks
+            // A merge check is the lane's test evidence.
+            failed: checks
                 .into_iter()
                 .filter(|check| check.state == crate::fast_lane::State::Failure && lane.merge_checks.contains(&check.name))
-                .filter_map(|check| check.run_id)
+                .map(|check| red_ci_override::FailedCheck { name: check.name, run: check.run_id, test: true })
                 .collect(),
         },
     };
@@ -966,11 +968,17 @@ fn classify_branch_ci_response(_branch: &str, sha: &str, output: GhApiOutput) ->
                     .get("html_url")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string),
-                runs: runs
+                failed: runs
                     .iter()
                     .filter(|failed| check_run_failed(failed))
-                    .filter_map(|failed| check_run_workflow_id(failed))
-                    .map(str::to_string)
+                    .map(|failed| {
+                        let name = failed.get("name").and_then(serde_json::Value::as_str);
+                        red_ci_override::FailedCheck {
+                            name: name.unwrap_or("unnamed check").to_string(),
+                            run: check_run_workflow_id(failed).map(str::to_string),
+                            test: name.is_none_or(|name| is_test_check_run(failed, name)),
+                        }
+                    })
                     .collect(),
             };
         }
@@ -5178,8 +5186,8 @@ impl CasCore {
         // cas-fd0a: CI state alone admits the merge; the daemon's red-epic
         // integration gate (cas-6f48) is retired with the rolling sweep.
         let admission = admit_branch_ci(&branch_ci_state, supervisor_override, reason).and_then(|accepted| match &branch_ci_state {
-            BranchCiState::Red { sha, runs, .. } if accepted => red_ci_override::require_red_on_target(
-                branch_ci_lookup.repo.as_deref(), runs, sha, &worktree.parent_branch, &cwd,
+            BranchCiState::Red { sha, failed, .. } if accepted => red_ci_override::require_red_on_target(
+                branch_ci_lookup.repo.as_deref(), failed, sha, &worktree.parent_branch, &cwd,
             ).map(|()| accepted),
             _ => Ok(accepted),
         });
