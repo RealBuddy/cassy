@@ -364,4 +364,19 @@ pub fn pass_self_review(core: &crate::mcp::CasCore, task: &str, tip: &str, reaso
     .unwrap();
     let current = core.open_task_store().unwrap().get(task).unwrap();
     self_review::park_receipt(core, &current, tip, reason).unwrap();
+    let dispatch = cas_store::get_latest_verification_dispatch(&core.cas_root, task)
+        .unwrap()
+        .unwrap();
+    let requested = reviewed.created_at - chrono::Duration::days(1);
+    rusqlite::Connection::open(core.cas_root.join("cas.db"))
+        .unwrap()
+        .execute(
+            "UPDATE verification_dispatches SET requested_at=?2,deadline_at=?3 WHERE id=?1",
+            rusqlite::params![
+                dispatch.id,
+                requested.to_rfc3339(),
+                (requested + chrono::Duration::minutes(10)).to_rfc3339(),
+            ],
+        )
+        .unwrap();
 }
