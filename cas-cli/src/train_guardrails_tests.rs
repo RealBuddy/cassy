@@ -193,6 +193,118 @@ fn frozen_train_cut_notice_waits_for_green_at_its_tip_gh_1635() {
 }
 
 #[test]
+fn readiness_emitters_share_one_queue_wake_per_tip_and_child_state_cas_8a6c() {
+    let mut env = TestEnvGuard::temp_home();
+    env.set("CAS_FACTORY_SESSION", "factory-session");
+    let (dir, _origin) = repo_with_origin();
+    let repo = dir.path();
+    let cas_dir = train(repo, &[("cas-a", TaskStatus::Closed), ("cas-b", TaskStatus::Open)]);
+    std::fs::write(cas_dir.join("config.toml"), "[release]\nauto_cut_max_per_day=0\n").unwrap();
+    merge_child(repo, &cas_dir, "cas-a", &[]);
+    let tasks = open_task_store(&cas_dir).unwrap();
+    let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
+    let notices = open_supervisor_queue_store(&cas_dir).unwrap();
+    let observer = tempfile::tempdir().unwrap();
+    let script = observer.path().join("train-ci.py");
+    std::fs::write(&script, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/train-ci.py"))).unwrap();
+    let forge = observer.path().join("forge.py");
+    std::fs::write(&forge, r#"import json, subprocess, sys
+args = sys.argv[1:]
+if args[:2] == ['repo', 'view']:
+    print('fixture/repo')
+elif args[0] == 'api':
+    endpoint = next(arg for arg in args if arg.startswith('repos/'))
+    if endpoint.endswith('/runs'):
+        def git(*args):
+            return subprocess.check_output(['git', *args], text=True).strip()
+        print(json.dumps({'workflow_runs': [{'id': 101, 'run_attempt': 1,
+            'head_sha': git('rev-parse', 'HEAD'), 'head_branch': git('branch', '--show-current'),
+            'event': 'workflow_dispatch', 'status': 'completed', 'conclusion': 'success'}]}))
+    elif endpoint.endswith('/jobs'):
+        print(json.dumps({'jobs': [{'name': 'Full-set gate', 'conclusion': 'success'}]}))
+    else:
+        raise ValueError(args)
+else:
+    raise ValueError(args)
+"#).unwrap();
+    let gh = observer.path().join("gh");
+    crate::test_paths::warm_stub(&gh, "#!/bin/sh\nexec python3 \"$TRAIN_OBSERVER_FORGE\" \"$@\"\n");
+    let collect_and_observe = r#"import contextlib, io, json, os, pathlib, runpy, sys, zipfile
+from types import SimpleNamespace
+script, repo, out, gh = sys.argv[1:]
+repo, out = pathlib.Path(repo), pathlib.Path(out)
+ci = runpy.run_path(script)
+head = ci['git'](repo, 'rev-parse', 'HEAD')
+branch = ci['git'](repo, 'branch', '--show-current')
+out = out / head
+evidence = out / '101-1'
+os.environ.update(GITHUB_SHA=head, GITHUB_REF_NAME=branch, GITHUB_RUN_ID='101',
+                  GITHUB_RUN_ATTEMPT='1', GITHUB_REPOSITORY='fixture/repo')
+with contextlib.redirect_stdout(io.StringIO()):
+    ci['full_collect'](SimpleNamespace(repo=repo, evidence=evidence,
+        jobs_json=json.dumps({job: {'result': 'success'} for job in ci['REQUIRED_JOBS']}),
+        main_baseline='main', started_at='2026-01-01T00:00:00Z',
+        gate_status='success', publication_status='success'))
+with zipfile.ZipFile(evidence / 'complete-workflow-logs.zip', 'w') as logs:
+    logs.writestr('full-set.log', 'fixture workflow completed')
+sys.argv = [script, 'observe', '--repo', str(repo), '--branch', branch,
+            '--head', head, '--out', str(out), '--gh', gh]
+ci['main']()
+"#;
+    let now = Utc::now();
+    let poll = |minute| {
+        let epic = tasks.get(EPIC).unwrap();
+        let output = Command::new("python3").args(["-c", collect_and_observe])
+            .arg(&script).arg(repo).arg(observer.path().join("observations")).arg(&gh)
+            .env("TRAIN_OBSERVER_FORGE", &forge).current_dir(repo).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let state: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(state["outcome"], "PASS");
+        crate::train_ci::notify(&cas_dir, &epic, None, &state).unwrap();
+        notify_train_cuts(&cas_dir, &BTreeSet::new(), now + chrono::Duration::minutes(minute)).unwrap();
+        crate::ui::factory::daemon::runtime::progress_watchdog::sweep(
+            &cas_dir, "factory-session", now + chrono::Duration::minutes(minute));
+    };
+    for minute in 0..12 {
+        tasks.append_note(EPIC, &format!("poll {minute}")).unwrap();
+        tasks.append_note("cas-a", &format!("poll {minute}")).unwrap();
+        poll(minute);
+        let rows = queue.peek_all(50).unwrap();
+        assert_eq!(rows.len(), 1, "minute {minute}: {rows:?}");
+        assert_eq!(rows[0].target, "supervisor");
+        assert_eq!(rows[0].factory_session.as_deref(), Some("factory-session"));
+        let pending = notices.peek("sup-id", 50).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&pending[0].payload).unwrap()["kind"], "release_cut_ready");
+    }
+
+    run(repo, &["commit", "-qm", "new train tip", "--allow-empty"]);
+    notify_train_cuts(&cas_dir, &BTreeSet::new(), now + chrono::Duration::minutes(12)).unwrap();
+    assert_eq!(queue.peek_all(50).unwrap().len(), 2);
+    poll(12);
+    poll(13);
+    assert_eq!(queue.peek_all(50).unwrap().len(), 2);
+    let mut child = tasks.get("cas-b").unwrap();
+    child.status = TaskStatus::Cancelled;
+    tasks.update(&child).unwrap();
+    crate::ui::factory::daemon::runtime::progress_watchdog::sweep(
+        &cas_dir, "factory-session", now + chrono::Duration::minutes(14));
+    assert_eq!(queue.peek_all(50).unwrap().len(), 3);
+    poll(14);
+    poll(15);
+    assert_eq!(queue.peek_all(50).unwrap().len(), 3);
+
+    for minute in [59, 60, 104, 105] { poll(minute); }
+    let rows = queue.peek_all(50).unwrap();
+    let kinds: Vec<_> = notices.peek("sup-id", 50).unwrap().iter()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.payload).unwrap()["kind"].clone()).collect();
+    assert_eq!(kinds.iter().filter(|kind| *kind == "release_cut_ready").count(), 3, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|kind| *kind == "progress_stalled").count(), 2, "{kinds:?}");
+    assert_eq!(rows.iter().filter(|row| row.target == "supervisor").count(), 5, "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row.target == "operator").count(), 1, "{rows:?}");
+}
+
+#[test]
 fn cut_notice_is_sent_once_per_state_and_names_the_project_release_command_cas_d9d3c() {
     let _env = TestEnvGuard::temp_home();
     let (dir, _origin) = repo_with_origin();
