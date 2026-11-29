@@ -25738,20 +25738,6 @@ fn parked_anchor_advance_with_target_is_attributable(
     )
 }
 
-fn parked_anchor_advance_for_task_is_attributable(
-    repo_path: &std::path::Path,
-    recorded: &str,
-    candidate: &str,
-    task: &Task,
-    foreign_since: Option<i64>,
-    target_ref: &str,
-) -> bool {
-    let upstream = task_attribution::upstream_refs(repo_path, target_ref, task);
-    parked_anchor_advance_with_upstream_is_attributable(
-        repo_path, recorded, candidate, &task.id, foreign_since, target_ref, &upstream,
-    )
-}
-
 fn parked_anchor_advance_with_upstream_is_attributable(
     repo_path: &std::path::Path,
     recorded: &str,

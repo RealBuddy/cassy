@@ -3822,6 +3822,14 @@ async fn remote_only_delivery_uses_normal_merge_gates_and_receipt_cas_efff() {
             assert_ne!(rebased_tip, anchor);
             run_git(&["push", "--force-with-lease", "origin", branch], &peer);
             env.set(cas::github_issue_attach::GH_BIN_ENV, ci_check_run::green_ci(remote.path()));
+            if branch.ends_with("-r10") {
+                let target_before = git_stdout(&repo.root, &["rev-parse", "epic/peer"]);
+                svc.factory(Parameters(request.clone())).await
+                    .expect_err("a divergent local source must be preserved before remote-only recovery");
+                assert_eq!(git_stdout(&repo.root, &["rev-parse", branch]), anchor);
+                assert_eq!(git_stdout(&repo.root, &["rev-parse", "epic/peer"]), target_before);
+                run_git(&["branch", "-D", branch], &repo.root);
+            }
             let merged = svc.factory(Parameters(request)).await
                 .expect("the current pushed delivery must merge after its normal gates");
             assert!(get_text(&merged).contains("Merged worktree"), "{}", get_text(&merged));
