@@ -4378,7 +4378,7 @@ async fn check_observation_recovery(conclusion: &str, ci_override: bool) {
 
     env.set(
         cas::github_issue_attach::GH_BIN_ENV,
-        ci_check_run::ci_concluded(remote.path(), conclusion),
+        if ci_override { ci_check_run::infra_red_ci(remote.path()) } else { ci_check_run::ci_concluded(remote.path(), conclusion) },
     );
     let _env = env.enter_dir(&repo.root);
     let service = delivery_service(&cas_root, "observation-supervisor");

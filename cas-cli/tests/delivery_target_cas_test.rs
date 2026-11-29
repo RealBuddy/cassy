@@ -607,6 +607,8 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
                 "#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '{\"nameWithOwner\":\"org/cas\"}\\n'; exit 0; fi\nif [ \"$1 $2\" = 'api graphql' ]; then printf '%s\\n' '{\"data\":{\"repository\":{\"mergeQueue\":null}}}'; exit 0; fi\nprintf '{\"check_runs\":[{\"name\":\"Scoped Validation (factory/PR)\",\"status\":\"in_progress\",\"conclusion\":null}]}\\n'\n",
             );
             path
+        } else if conclusion == "failure" {
+            ci_check_run::infra_red_ci(&cas_root)
         } else {
             ci_check_run::ci_concluded(&cas_root, conclusion)
         };

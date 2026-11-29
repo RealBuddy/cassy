@@ -33,21 +33,30 @@ pub fn green_ci(dir: &Path) -> PathBuf {
 /// A `gh` double whose lane check run finished with `conclusion`, on a
 /// GitHub repository whose default branch has no merge queue.
 pub fn ci_concluded(dir: &Path, conclusion: &str) -> PathBuf {
-    ci_double(dir, conclusion, "printf '%s\\n' '{\"data\":{\"repository\":{\"mergeQueue\":null}}}'")
+    ci_double(dir, LANE_CHECK, conclusion, NO_MERGE_QUEUE)
 }
+
+/// cas-c2b9: red CI whose only failed check runs no tests (a platform build),
+/// so a supervisor override of it follows the override's reason.
+pub fn infra_red_ci(dir: &Path) -> PathBuf {
+    ci_double(dir, "macOS Check", "failure", NO_MERGE_QUEUE)
+}
+
+const LANE_CHECK: &str = "Scoped Validation (factory/PR)";
+const NO_MERGE_QUEUE: &str = "printf '%s\\n' '{\"data\":{\"repository\":{\"mergeQueue\":null}}}'";
 
 /// Green CI where GitHub does not answer the merge-queue probe, so the
 /// queue state stays unconfirmed (cas-662e kept this case for epic close).
 #[allow(dead_code)]
 pub fn green_ci_queue_unconfirmed(dir: &Path) -> PathBuf {
-    ci_double(dir, "success", "exit 1")
+    ci_double(dir, LANE_CHECK, "success", "exit 1")
 }
 
-fn ci_double(dir: &Path, conclusion: &str, queue_probe: &str) -> PathBuf {
+fn ci_double(dir: &Path, check: &str, conclusion: &str, queue_probe: &str) -> PathBuf {
     let binary = dir.join(format!("{conclusion}-ci-gh"));
     cas::test_paths::warm_stub(
         &binary,
-        &format!("#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '{{\"nameWithOwner\":\"%s\"}}\\n' \"$3\"; exit 0; fi\nif [ \"$1 $2\" = 'api graphql' ]; then {queue_probe}; exit 0; fi\ncat <<'JSON'\n{{\"check_runs\":[{{\"name\":\"Scoped Validation (factory/PR)\",\"status\":\"completed\",\"conclusion\":\"{conclusion}\"}}]}}\nJSON\n"),
+        &format!("#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '{{\"nameWithOwner\":\"%s\"}}\\n' \"$3\"; exit 0; fi\nif [ \"$1 $2\" = 'api graphql' ]; then {queue_probe}; exit 0; fi\ncat <<'JSON'\n{{\"check_runs\":[{{\"name\":\"{check}\",\"status\":\"completed\",\"conclusion\":\"{conclusion}\"}}]}}\nJSON\n"),
     );
     binary
 }
