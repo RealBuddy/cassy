@@ -1210,7 +1210,14 @@ mod tests {
                 key,
                 QualityPayload::Turn {
                     woken_by: WakeChannel::Unknown,
-                    notice_kind: Some("task_lifecycle".into()),
+                    notice_kind: Some(
+                        if key == "reminder-wake" {
+                            "reminder_fired"
+                        } else {
+                            "task_lifecycle"
+                        }
+                        .into(),
+                    ),
                     supersedes,
                     actions: if no_op {
                         vec![]
@@ -1221,7 +1228,16 @@ mod tests {
                     input_tokens: Some(6000),
                     output_tokens: Some(60),
                     minutes: Some(duration),
-                    spend: Some(TurnSpend::default()),
+                    spend: Some(if key == "shipped-turn" {
+                        TurnSpend {
+                            harness: Some("claude".into()),
+                            model: Some("opus".into()),
+                            cached_input_tokens: Some(100),
+                            ..Default::default()
+                        }
+                    } else {
+                        TurnSpend::default()
+                    }),
                 },
             );
             event.actor = Some(actor.into());
@@ -1411,7 +1427,12 @@ mod tests {
             triggers: vec![],
             members: BTreeMap::new(),
             close_intents: BTreeMap::new(),
-            issue_outcomes: vec![],
+            issue_outcomes: vec![crate::issue_reconcile::IssueOutcome {
+                issue: "org/repo#44".into(),
+                action: crate::issue_reconcile::IssueAction::Closed,
+                comment_or_error: String::new(),
+                task_ids: vec![member.id.clone()],
+            }],
             parents: BTreeMap::new(),
             exceptions: vec![],
             started_at: at.to_rfc3339(),
@@ -1425,6 +1446,96 @@ mod tests {
             .unwrap()
             .save(&serde_json::to_value(receipt).unwrap())
             .unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        for target in [&worker.id, &lead.id] {
+            let id = reminders
+                .create(
+                    &lead.id,
+                    Some(target),
+                    "fixture",
+                    cas_store::ReminderTriggerType::Time,
+                    Some(at),
+                    None,
+                    None,
+                    3600,
+                    None,
+                )
+                .unwrap();
+            reminders.mark_fired(id, None).unwrap();
+        }
+        emit_turn(
+            "reminder-wake",
+            &worker.id,
+            None,
+            at + Duration::minutes(14),
+            1.0,
+            false,
+            None,
+        );
+        crate::store::open_prompt_queue_store(&root)
+            .unwrap()
+            .enqueue_with_summary(
+                "task-assignment",
+                "worker",
+                "fixture",
+                None,
+                Some(&format!("Assigned task: {}", task.id)),
+            )
+            .unwrap();
+        let mut link = cas_types::CommitLink::new(
+            "c".repeat(40),
+            "session".into(),
+            worker.id.clone(),
+            "factory/worker".into(),
+            "fixture".into(),
+            vec![],
+            vec![],
+            "worker".into(),
+        );
+        link.committed_at = at + Duration::minutes(8);
+        crate::store::open_commit_link_store(&root).unwrap().add(&link).unwrap();
+        crate::efficiency_facts::merge_queue_entered(&root, &task.id, at + Duration::minutes(25));
+        crate::efficiency_facts::capped_capacity(
+            &root,
+            &task.id,
+            at + Duration::minutes(5),
+            json!({"local":"soundwave","peers":[
+                {"machine":"prowl","free_slots":2,"live_workers":1,"max_workers":3},
+                {"machine":"idle-mac","free_slots":null,"live_workers":null,"max_workers":null}]}),
+        );
+        crate::efficiency_facts::issue_closed(&root, "org/repo#44", at + Duration::minutes(55));
+        let finding = {
+            let mut t = Task::new("cas-finding".into(), "Theoretical finding".into());
+            t.labels = vec!["from-finding".into(), "reach:theoretical".into()];
+            t.notes = format!("Finding origin: qa:{}\nRepro: none", task.id);
+            t
+        };
+        tasks.add(&finding).unwrap();
+        let mut lane = NewQualityEvent::new(
+            "lane-fixture",
+            QualityPayload::CheckRun {
+                check_id: "lane".into(),
+                review: None,
+                stage: CheckStage::Lane,
+                outcome: cas_store::CheckOutcome::Pass,
+                sha: None,
+                minutes: Some(5.0),
+            },
+        );
+        lane.task_id = Some(task.id.clone());
+        lane.occurred_at = at + Duration::minutes(47);
+        assert!(crate::quality_ledger::emit(&root, &lane));
+        let run = format!("{:032x}", 7);
+        std::fs::create_dir_all(root.join("worker-runs")).unwrap();
+        std::fs::write(
+            root.join("worker-runs").join(format!("{run}.json")),
+            json!({"id":run,"worker_id":worker.id,"worker":"worker","session":null,"task":task.id,
+                "repo":"/repo","log":"/log","log_offset":0,
+                "started_at":(at + Duration::minutes(30)).to_rfc3339(),"pid":null,"fingerprint":null,
+                "finished_at":(at + Duration::minutes(36)).to_rfc3339(),"exit_code":0,"notified":true})
+            .to_string(),
+        )
+        .unwrap();
         let mut release = NewQualityEvent::new(
             "release-fixture",
             QualityPayload::Release {
@@ -1496,7 +1607,7 @@ mod tests {
         );
         assert_eq!(s["tokens_per_shipped_fix"]["shipped_fixes"], 2);
         assert_eq!(s["tokens_per_shipped_fix"]["input_per_fix"], 6000.0);
-        assert_eq!(report["efficiency"]["issues"]["closed_in_window"], 1);
+        assert_eq!(report["efficiency"]["issues"]["closed_in_window"], 2);
         let implementation = s["phase_waterfall"]["tasks"]
             .as_array()
             .unwrap()
@@ -1517,11 +1628,72 @@ mod tests {
                 .windows(2)
                 .all(|p| p[0]["minutes"].as_f64() >= p[1]["minutes"].as_f64())
         );
+        // Slice 3: each item from rows the real producers wrote.
+        std::fs::create_dir_all(root.join("ledger-sensors")).unwrap();
+        let job = |id: u64, run: u64, name: &str, attempt: u64, c: i64, q: i64, s: i64, e: i64| {
+            let t = |m: i64| (at + Duration::minutes(m)).to_rfc3339();
+            json!({"job_id":id,"run_id":run,"head_sha":"abc","name":name,"run_attempt":attempt,
+                "run_created_at":t(c),"created_at":t(q),"started_at":t(s),"completed_at":t(e)})
+        };
+        std::fs::write(
+            root.join("ledger-sensors").join("fixture.json"),
+            json!({"from":window.0,"to":window.1,"captured_at":window.1,"actions_repo":null,"issues_repo":null,
+                "runners":{"jobs_examined":3,"losses":[],"by_job_and_runner_labels":{},"missing":[],"timings":[
+                    job(1, 10, "lane", 1, 0, 1, 3, 13),
+                    job(2, 11, "lane", 2, 20, 20, 21, 25),
+                    job(3, 10, "web", 1, 0, 2, 3, 8)]},
+                "issues":{"unknown":"fixture"}})
+            .to_string(),
+        )
+        .unwrap();
+        let s = serde_json::to_value(build(&root, &db, window.0, window.1).unwrap()).unwrap();
+        let phases = &s["phase_boundaries"]["phases"];
+        near(&phases["review_start_to_review_verdict"]["completed_minutes"]["total"], 5.0);
+        near(&phases["review_verdict_to_queue_enter"]["completed_minutes"]["total"], 5.0);
+        near(&phases["first_turn_to_first_commit"]["completed_minutes"]["total"], 3.0);
+        near(&phases["main_to_tag"]["completed_minutes"]["total"], 5.0);
+        near(&phases["tag_to_issue_closed"]["completed_minutes"]["total"], 5.0);
+        assert_eq!(phases["first_commit_to_park"]["missing_boundary"], 1);
+        assert!(phases["assigned_to_first_turn"]["completed_minutes"]["samples"].as_u64() >= Some(1));
+        let states = &s["worker_states"]["by_worker"][&worker.id];
+        near(&states["compiling"], 6.0);
+        near(&states["thinking_or_tool_unsplit"], 16.0);
+        near(&states["waiting_on_supervisor"], 14.0);
+        near(&states["waiting_on_review"], 3.0);
+        near(&states["waiting_on_ci"], 5.0);
+        near(&states["leased_unattributed"], 20.0 + pre_start_lease);
+        near(&states["idle_with_ready_work"], 6.0 - pre_start_lease);
+        near(&states["idle_nothing_ready"], 0.0);
+        let sum: f64 = states.as_object().unwrap().iter().filter(|(k, _)| *k != "observed_alive").map(|(_, v)| v.as_f64().unwrap()).sum();
+        near(&states["observed_alive"], sum);
+        assert_eq!(s["reminders"]["by_recipient_role"]["worker"]["acted"], 1);
+        assert_eq!(s["reminders"]["by_recipient_role"]["supervisor"]["no_turn"], 1);
+        assert_eq!(s["ci_load"]["jobs"], 3);
+        assert_eq!(s["ci_load"]["rerun_jobs"], 1);
+        near(&s["ci_load"]["rerun_run_minutes"], 4.0);
+        assert_eq!(s["ci_load"]["peak_running"], 2);
+        assert_eq!(s["ci_load"]["peak_queued"], 2);
+        near(&s["ci_load"]["minutes_with_queue"], 3.0);
+        assert_eq!(s["review_deliveries"]["deliveries"], 1);
+        near(&s["review_deliveries"]["minutes_per_round"]["total"], 5.0);
+        assert_eq!(s["review_deliveries"]["findings"]["judged_theoretical"], 1);
+        assert_eq!(s["review_deliveries"]["findings"]["by_delivery_task"][&task.id], 1);
+        assert_eq!(s["peer_action"]["acted"], 1);
+        near(&s["peer_action"]["admitted_to_action_minutes"]["total"], 16.0);
+        assert_eq!(s["peer_action"]["capped_capacity"]["samples_with_free_peer_slots"], 1);
+        assert_eq!(s["peer_action"]["capped_capacity"]["peer_observations_without_sample"], 1);
+        assert_eq!(s["model_cost"]["by_model"]["claude/opus"]["turns"], 1);
+        near(&s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["minutes"], 4.0);
+        assert_eq!(s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["cached_input"], 100);
         db.execute_batch("DROP TABLE efficiency_observations; DROP TABLE task_lease_history")
             .unwrap();
         let missing = serde_json::to_value(build(&root, &db, window.0, window.1).unwrap()).unwrap();
         assert!(missing["peer_latency"]["unknown"].is_string());
         assert!(missing["worker_minutes"]["unknown"].is_string());
+        assert!(missing["peer_action"]["unknown"].is_string());
+        assert!(missing["worker_states"]["unknown"].is_string());
+        assert!(missing["phase_boundaries"]["unavailable_sources"]["queue_enter"].is_string());
+        assert!(missing["phase_boundaries"]["unavailable_sources"]["first_commit"].is_string());
         assert_eq!(missing["supervisor"]["turns"], 2);
     }
 }
