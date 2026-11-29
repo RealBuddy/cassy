@@ -5358,7 +5358,8 @@ impl CasCore {
             // Only the preserving path may bypass the source checkout gate;
             // exact origin/anchor agreement is verified inside the manager.
             let parked_anchor = parked_source_tip.as_deref();
-            let dirty_pushed_anchor = if !force && !do_cleanup && source_worktree_live {
+            let dirty_pushed_anchor = if !force && !do_cleanup && source_worktree_live
+                && scoped_task.as_deref().is_some_and(|task| task.status == cas_types::TaskStatus::AwaitingMerge) {
                 let dirty = manager.git().classify_dirty_status(&worktree.path)
                     .map_err(|error| worktree_merge_mcp_error(error.into(), &worktree.branch, &worktree.parent_branch))?;
                 parked_anchor.filter(|_| dirty.is_blocked())

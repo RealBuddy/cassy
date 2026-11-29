@@ -7780,6 +7780,9 @@ impl CasCore {
                 .map(|owner| close_measured_factory_branch(&close_project_root, &task, owner))
                 .or_else(|| task_delivery_branch(&close_project_root, &task))
         {
+            if let Some(target) = close_target.as_deref() {
+                let _ = fetch_parent_branch_best_effort(&close_project_root, target);
+            }
             let local_tip = resolve_branch_sha(&close_project_root, &format!("refs/heads/{}", remote_branch_name(&branch)));
             let source_integrated = local_tip.as_deref().is_some_and(|local| {
                 close_target.as_deref().is_some_and(|target|
@@ -7801,7 +7804,7 @@ impl CasCore {
                 {
                     return Ok(Self::tool_error(crate::gates::tag("G-59", "Empty delivery: the branch is still at the task's start base.")));
                 }
-                if req.commit_receipt.as_deref().is_none_or(|receipt| {
+                if !source_integrated && req.commit_receipt.as_deref().is_none_or(|receipt| {
                     !declared_repo_context.as_ref().map(|context| context.target_branch.clone())
                         .or_else(|| resolve_close_gate_default_branch(&close_project_root).ok())
                         .is_some_and(|target| commit_is_merged_into_parent(&close_project_root, receipt, &target))
@@ -8441,7 +8444,7 @@ impl CasCore {
                 })
                 .flatten()
         }).flatten();
-        if branch_head.is_some() && !integrated_receipt {
+        if branch_head.as_deref().is_some_and(|head| !commit_is_merged_into_parent(&close_project_root, head, &resolved_parent_branch)) && !integrated_receipt {
             if req.commit_receipt.is_some() {
                 close_notes.record(&mut task, "Advisory: commit_receipt is informational; the delivery branch tip is used.");
             }
