@@ -7,6 +7,7 @@ struct Request {
     task_id: String,
     dispatch_id: String,
     close_reason: String,
+    delivery_cycle: u32,
 }
 
 fn request_path(root: &Path, dispatch: &str) -> PathBuf {
@@ -152,6 +153,7 @@ pub(crate) fn park_receipt(
     let mut reviewed = task.clone();
     reviewed.deliverables.parked_close_reason = Some(reason.trim().into());
     if request.task_id != task.id
+        || request.delivery_cycle != task.deliverables.delivery_cycle
         || request.close_reason != reason.trim()
         || candidate.source_sha != source
         || context_digest(&core.cas_root, &reviewed)? != candidate.context_digest
@@ -303,6 +305,7 @@ impl CasCore {
                     .map_err(fail)?;
             let old = candidate_for_dispatch(&self.cas_root, &dispatch).map_err(fail)?;
             if previous.close_reason == reason
+                && previous.delivery_cycle == task.deliverables.delivery_cycle
                 && old.as_ref().is_some_and(|old| {
                     old.source_sha == head
                         && old.context_digest == digest
@@ -387,6 +390,7 @@ impl CasCore {
             task_id: task_id.into(),
             dispatch_id: dispatch.id.clone(),
             close_reason: reason.into(),
+            delivery_cycle: task.deliverables.delivery_cycle,
         };
         let path = request_path(&self.cas_root, &dispatch.id);
         std::fs::create_dir_all(path.parent().unwrap()).map_err(fail)?;

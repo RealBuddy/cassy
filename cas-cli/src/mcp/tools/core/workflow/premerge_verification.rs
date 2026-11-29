@@ -261,6 +261,8 @@ pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prom
 mod factory_launch;
 #[cfg(unix)]
 pub(crate) use factory_launch::launch as launch_factory_verifier;
+#[cfg(test)]
+pub(crate) use factory_launch::launch_with as launch_factory_verifier_with;
 /// The requester's launch entrypoint, for a test that runs it in a child process.
 #[cfg(test)]
 pub(crate) use automatic::launch as launch_automatic_verifier;

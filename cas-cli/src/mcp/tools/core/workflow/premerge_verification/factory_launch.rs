@@ -184,7 +184,7 @@ pub(crate) fn launch(
     launch_with(root, session, dispatch_id, super::automatic::launch_local)
 }
 
-pub(super) fn launch_with(
+pub(crate) fn launch_with(
     root: &Path,
     session: &str,
     dispatch_id: &str,
