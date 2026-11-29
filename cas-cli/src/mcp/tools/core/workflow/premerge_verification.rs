@@ -1215,10 +1215,15 @@ impl CasCore {
                 dispatch.task_id, dispatch.id
             ),
             &format!("{}:{status}", dispatch.id),
-            rejection.map(|action| serde_json::json!({
-                "task_id": dispatch.task_id, "dispatch_id": dispatch.id,
-                "rejection_action": action,
-            })),
+            // Delivery re-reads task_id and dispatch_id to retire a notice
+            // whose task closed or whose dispatch was superseded (GH #2485).
+            Some(match rejection {
+                Some(action) => serde_json::json!({
+                    "task_id": dispatch.task_id, "dispatch_id": dispatch.id,
+                    "rejection_action": action,
+                }),
+                None => serde_json::json!({"task_id": dispatch.task_id, "dispatch_id": dispatch.id}),
+            }),
         )
         .map_err(fail)?;
         Ok(format!("\n{action}"))
