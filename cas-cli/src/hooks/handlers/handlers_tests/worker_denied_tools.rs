@@ -697,8 +697,9 @@ fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
     let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
     let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
     let artifacts = config_home.path().join("artifacts");
-    let launcher = r#"artifacts=ARTIFACTS; nohup bash -c 'JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status"' bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#;
-    assert_eq!(denial(run(launcher)), None, "{launcher}");
+    let launcher = r#"artifacts=ARTIFACTS; nohup bash -c 'JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status"' bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#
+        .replace("ARTIFACTS", &artifacts.display().to_string());
+    assert_eq!(denial(run(&launcher)), None, "{launcher}");
 }
 
 #[test]
