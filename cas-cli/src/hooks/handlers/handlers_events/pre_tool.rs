@@ -831,10 +831,18 @@ fn handle_pre_tool_use_checked(
         }
         // gate[H-03 pre-tool]: NO WORKER RUST BUILDS
         if let Some(what) = command.and_then(|command| worker_command_rust_build(command, Path::new(&input.cwd))) {
+            // A binary is not a worker build: the daemon builds one at an exact SHA.
+            let candidate = if matches!(what.as_str(), "cargo build" | "cargo b" | "cargo install" | "cargo run" | "cargo r") {
+                " For a Cassy binary of your commit (`cas update --sync`, QA or proof) call \
+                 `factory action=candidate_request task_id=<your-task> revision=<full-sha>`; \
+                 the factory daemon builds it and messages you the path."
+            } else {
+                ""
+            };
             return Ok(HookOutput::with_pre_tool_permission(
                 "deny",
                 &crate::gates::tag("H-03", format!(
-                    "🚫 NO WORKER RUST BUILDS: `{what}` is outside the capped worker exceptions. \
+                    "🚫 NO WORKER RUST BUILDS: `{what}` is outside the capped worker exceptions.{candidate} \
                      Use exactly `cargo check -p <crate> [-p <crate> ...] --lib` for lib-only edits or `--tests` when test files changed. Choose one target flag; only --lib also accepts --no-default-features. \
                      The hook runs it under max_concurrent_builders. \
                      Commit first so a successful check records `check: PASS <sha>`. \

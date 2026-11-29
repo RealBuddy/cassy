@@ -15,12 +15,21 @@ compile-checked and launch-tested.
 Release prep checklist: compare the locked Playwright version with the latest stable and verify browser binaries plus the chosen Node runtime. Any gap needs an upgrade decision before authoring/cut; the Node 26 tracing incident is a compatibility warning, not a universal engine constraint. Generate `npx playwright init-agents --loop=<harness>` and `npx playwright init-skills --loop=<harness>` in scratch, then review the official diff against [cas-playwright-tests](../cas-playwright-tests/SKILL.md), including its healer guard.
 
 In the current-source train worktree, run `cas update --sync` before the final
-train proof and cut, using the Cassy binary built from that source. Commit the
+train proof and cut, using a candidate built at the train tip's full SHA. A
+worker never compiles it: Cargo builds are refused (H-03), and an assignment
+never tells a worker to run one. The worker calls
+`factory action=candidate_request task_id=<own-task> revision=<full-sha>`, waits
+for the daemon's message, checks that its `Revision:` is that SHA, and runs
+`<Path> update --sync` (`cas qa candidate path --task <own-task>` prints the
+newest build's path). A supervisor, or a host whose daemon cannot sandbox the
+build, runs `cas qa candidate build --task <task> --rev <sha>` and hands the
+worker that receipt's path. Commit the
 regenerated mixed project files (`.claude/settings.json`, `.codex/config.toml`,
 `.mcp.json`, `.codex/hooks.json`, `AGENTS.md` and `CLAUDE.md` when changed).
 Pure generated agents and `rules/cas/` stay ignored. Run sync again and verify
-that it leaves those tracked projections unchanged. Reuse the current-source
-binary; this step requires no second candidate build or new release command.
+that it leaves those tracked projections unchanged. Reuse the same candidate;
+this step requires no second candidate build or new release command unless
+builtin sources changed after its revision.
 
 1. Start from the epic branch only after closeout is complete: one full review,
    one batch fix, fix-diff re-review, one QA round (cas-supervisor Phase 4).
