@@ -555,7 +555,7 @@ const BLOCKING_GUARDS: [&str; 35] = [
 
 /// `Some(deny)` for a blocking refusal; a demoted guard records its fact, queues a
 /// warning and returns `None` so the remaining guards still run.
-fn refuse(input: &HookInput, cas_root: Option<&Path>, reason: String, warnings: &mut Vec<String>) -> Option<HookOutput> {
+pub(super) fn refuse(input: &HookInput, cas_root: Option<&Path>, reason: String, warnings: &mut Vec<String>) -> Option<HookOutput> {
     let codes = crate::gates::codes_in(&reason);
     if codes.is_empty() || codes.iter().any(|code| BLOCKING_GUARDS.contains(code)) {
         return Some(HookOutput::with_pre_tool_permission("deny", &reason));
@@ -762,12 +762,8 @@ fn handle_pre_tool_use_checked(
         return Ok(denial);
     }
 
-    // cas-5495: a `while pgrep -f` loop matches its own shell and never ends;
-    // `cas wait` is the paved wait on a PID or a log marker.
-    // gate[H-51 pre-tool]: Self-matching pgrep wait loop
-    if let Some(reason) = super::wait_loop::warning(input)
-        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-51", reason), warnings)
-    {
+    // cas-5495: a `while pgrep -f` loop matches its own shell and never ends.
+    if let Some(denial) = super::wait_loop::gate(input, cas_root, warnings) {
         return Ok(denial);
     }
 

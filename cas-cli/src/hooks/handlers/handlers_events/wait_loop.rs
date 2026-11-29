@@ -1,10 +1,21 @@
 //! A `while pgrep -f` wait loop warns (cas-5495). `pgrep -f` matches every
 //! command line, including the shell that runs the loop, so the loop waits on
 //! itself. `cas wait` names the process by PID or reads a log marker instead.
-use super::pre_tool::shell_invocations;
+use super::pre_tool::{refuse, shell_invocations};
+use crate::hooks::HookOutput;
 use cas_core::hooks::types::HookInput;
+use std::path::Path;
 
-pub(super) fn warning(input: &HookInput) -> Option<String> {
+/// Kept out of `handle_pre_tool_use_checked`: its debug frame already sits
+/// near the 2 MB test-thread stack, and a few more locals overflow it.
+// gate[H-51 pre-tool]: Self-matching pgrep wait loop
+#[inline(never)]
+pub(super) fn gate(input: &HookInput, cas_root: Option<&Path>, warnings: &mut Vec<String>) -> Option<HookOutput> {
+    let reason = warning(input)?;
+    refuse(input, cas_root, crate::gates::tag("H-51", reason), warnings)
+}
+
+fn warning(input: &HookInput) -> Option<String> {
     if input.tool_name.as_deref() != Some("Bash") {
         return None;
     }
