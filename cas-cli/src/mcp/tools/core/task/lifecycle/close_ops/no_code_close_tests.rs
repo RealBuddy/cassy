@@ -4211,7 +4211,7 @@ async fn ops_only_epic_on_root_commit_closes_by_ordinary_path_gh2384() {
 #[tokio::test]
 async fn pushed_identity_ignores_stale_anchors_and_receipts_at_park() {
     let mut env = TestEnvGuard::temp_home();
-    for stale in ["missing", "ancestor"] {
+    for stale in ["missing", "ancestor", "landed"] {
         let f = fixture(&mut env, "main");
         let id = "cas-89d85";
         let (checkout, lane) = issue_delivery(&f, id, "main");
@@ -4219,23 +4219,35 @@ async fn pushed_identity_ignores_stale_anchors_and_receipts_at_park() {
         git(&checkout, &["add", "feature.rs"]);
         git(&checkout, &["commit", "-qm", "feat(cas-89d85): prior delivery"]);
         let prior = git(&checkout, &["rev-parse", "HEAD"]);
+        if stale == "landed" {
+            git(f.dir.path(), &["merge", "--no-ff", &lane, "-m", "land delivery A"]);
+            git(f.dir.path(), &["push", "-q", "origin", "main"]);
+        }
         std::fs::write(checkout.join("feature.rs"), "pub fn feature() { println!(\"new\"); }\n").unwrap();
         git(&checkout, &["commit", "-qam", "Continue delivery after takeover"]);
         git(&checkout, &["push", "-q", "origin", &lane]);
         let tip = git(&checkout, &["rev-parse", "HEAD"]);
         let mut task = f.task(id);
-        task.deliverables.factory_branch_anchor = Some(if stale == "missing" { "d".repeat(40) } else { prior });
+        task.deliverables.factory_branch_anchor = Some(if stale == "missing" { "d".repeat(40) } else { prior.clone() });
+        if stale == "landed" {
+            task.status = TaskStatus::AwaitingMerge;
+            task.deliverables.parked_branch = Some(lane.clone());
+        }
         task.deliverables.factory_branch_start.as_mut().unwrap().assignee = "previous-worker".into();
         f.put(&task);
         let response = call(&f.worker, serde_json::json!({
             "action":"close", "id":id, "reason":"Delivery continued on the pushed branch",
-            "commit_receipt":"invalid-old-receipt", "completion_receipt":"{}",
+            "commit_receipt": if stale == "landed" { prior.as_str() } else { "invalid-old-receipt" },
+            "completion_receipt":"{}",
         })).await;
         let parked = f.task(id);
         assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{stale}: {response}");
         assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
         assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(lane.as_str()));
-        assert_eq!(crate::qa_batch::delivery_anchor(f.dir.path(), &parked), Some(tip));
+        assert_eq!(crate::qa_batch::delivery_anchor(f.dir.path(), &parked), Some(tip.clone()));
+        let state = open_task_store(&f.cas_dir()).unwrap().get_execution_state(id).unwrap().unwrap();
+        assert_eq!(state["qa_impact"]["head_sha"], tip);
+        assert!(!commit_is_merged_into_parent(f.dir.path(), &tip, "main"));
     }
 }
 
