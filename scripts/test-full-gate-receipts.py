@@ -2,16 +2,12 @@
 """Exercise full-set receipts through their CLI with real Git."""
 import json
 import os
-import runpy
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
-import zipfile
 import yaml
 
 SCRIPT = Path(__file__).with_name('full-gate-receipts.py').resolve()
@@ -31,12 +27,8 @@ elif args[0]=='api':
  elif endpoint.endswith('/artifacts'): print(json.dumps({'artifacts':data.get('job_outputs',[])}))
  elif '/actions/runs/' in endpoint and endpoint.rsplit('/',1)[-1].isdigit():
   print(data['job_run']['run_started_at'] if args[-2:]==['--jq','.run_started_at'] else json.dumps(data['job_run']))
- elif endpoint.split('?')[0].endswith('/pulls'): print('[]')
- elif '/pulls/' in endpoint: print(json.dumps(data['pr']))
- elif '/statuses?' in endpoint: print(json.dumps(data.get('statuses_by_head',{}).get(endpoint.split('/commits/')[1].split('/')[0],data['statuses'])))
- elif endpoint.endswith('/logs'): sys.stdout.buffer.write((root/'logs.zip').read_bytes())
- elif endpoint.split('?')[0].endswith('/jobs'): print(json.dumps({'jobs':data.get('job_jobs',[{'name':'Shared train and queue graph / Full-set gate','conclusion':data.get('fanin','success')}])}))
- else: print(json.dumps({'workflow_runs':data['runs']}))
+ elif endpoint.split('?')[0].endswith('/jobs'): print(json.dumps({'jobs':data.get('job_jobs',[])}))
+ else: sys.exit(2)
 else: sys.exit(2)
 '''
 

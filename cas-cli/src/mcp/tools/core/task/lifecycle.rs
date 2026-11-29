@@ -4988,7 +4988,7 @@ mod related_recall_response_tests {
         let temp = TempDir::new().unwrap();
         let repo = temp.path();
         for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base"], vec!["remote", "add", "origin", "https://github.com/example/target-test.git"]] {
-            assert!(Command::new("git").current_dir(repo).args(args).status().unwrap().success());
+            assert!(std::process::Command::new("git").current_dir(repo).args(args).status().unwrap().success());
         }
         std::fs::create_dir_all(repo.join(".cas")).unwrap();
         std::fs::write(repo.join(".cas/config.toml"), "[factory]\nrelease_train = true\n").unwrap();

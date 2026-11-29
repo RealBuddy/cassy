@@ -1070,7 +1070,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Release(ReleaseCommands::RetireTrains) => {
             let root = require_cas_root(cas_root)?;
             let core = crate::mcp::CasCore::for_cli(root.to_path_buf());
-            let actor = core.resolve_live_supervisor_authority().map_err(|e| anyhow::anyhow!(e.message))?;
+            let actor = core.resolve_live_supervisor_authority().map_err(|e| anyhow::anyhow!("retiring trains requires a live registered supervisor: {e:?}"))?;
             println!("{}", crate::mcp::tools::core::task::retired_trains::retire(root, &actor.id)?);
             Ok(())
         }

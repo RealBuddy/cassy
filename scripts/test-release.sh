@@ -27,7 +27,8 @@ case "$1 $2" in
   "release view") exit 1 ;;
   "release create") ;;
   "api repos/"*)
-    if [[ "${FAKE_MAIN_CI:-green}" == missing ]]; then echo '[{"check_runs":[]}]'
+    if [[ "$2" == */pulls ]]; then echo '{}'
+    elif [[ "${FAKE_MAIN_CI:-green}" == missing ]]; then echo '[{"check_runs":[]}]'
     else
       sha="$(git rev-parse origin/main)"
       jq -cn --arg sha "$sha" --arg result "${FAKE_MAIN_CI:-success}" \
@@ -163,7 +164,8 @@ fixture "$tmp/release"
 main="$(git -C "$tmp/release" rev-parse HEAD)"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/release.log" 2>&1 || { cat "$tmp/release.log"; exit 1; }
 check '[[ "$(git -C "$tmp/release" branch --show-current)" == release/v9.99.1 ]] && [[ "$(git -C "$tmp/release" rev-parse HEAD^)" == "$main" ]]' 'release commit starts from exact green main'
-check '[[ "$(git -C "$tmp/release" show HEAD:cas-cli/Cargo.toml | sed -n '''s/^version = "\(.*\)"/\1/p''')" == 9.99.1 ]] && grep -q 9.99.1 "$tmp/release/hub-web/dist/app.js"' 'version and embedded Commander assets agree'
+prepared_version="$(python3 -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["package"]["version"])' "$tmp/release/cas-cli/Cargo.toml")"
+check '[[ "$prepared_version" == 9.99.1 ]] && grep -q 9.99.1 "$tmp/release/hub-web/dist/app.js"' 'version and embedded Commander assets agree'
 check '[[ "$(git -C "$tmp/origin.git" rev-parse refs/heads/release/v9.99.1)" == "$(git -C "$tmp/release" rev-parse HEAD)" ]] && grep -q "^pr create --base main --head release/v9.99.1 " "$FAKE_GH_LOG" && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'release branch pushed and admitted through main queue once'
 prepared="$(git -C "$tmp/release" rev-parse HEAD)"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/retry.log" 2>&1 || { cat "$tmp/retry.log"; exit 1; }
@@ -188,6 +190,18 @@ FAKE_MERGE_EXIT=1 run "$tmp/queue-refusal" --version 9.99.2 --notes "$tmp/notes.
 check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/queue-refusal" branch --show-current)" == release/v9.99.2 ]]' 'queue refusal preserves prepared branch for retry'
 run "$tmp/queue-refusal" --version 9.99.2 --notes "$tmp/notes.md" >"$tmp/queue-retry.log" 2>&1 || { cat "$tmp/queue-retry.log"; exit 1; }
 check '[[ "$(git -C "$tmp/queue-refusal" rev-list --count origin/main..HEAD)" == 1 ]]' 'queue retry reuses the version commit'
+
+git -C "$tmp/release" checkout --quiet main
+git -C "$tmp/release" merge --quiet --no-ff -m 'queue landing' release/v9.99.1
+git -C "$tmp/release" push --quiet origin main
+landed="$(git -C "$tmp/release" rev-parse HEAD)"
+export FAKE_GH_STATE="$tmp/release/.git/fake-gh"
+mkdir -p "$tmp/assets"
+printf 'linux fixture\n' >"$tmp/assets/cas-x86_64-unknown-linux-gnu.tar.gz"
+printf 'macos fixture\n' >"$tmp/assets/cas-aarch64-apple-darwin.tar.gz"
+(cd "$tmp/release" && GITHUB_REPOSITORY=example/repo "$script_dir/release-publish.sh" \
+    --version 9.99.1 --sha "$landed" --assets "$tmp/assets" --notes-out "$tmp/published.md") >"$tmp/publish.log" 2>&1 || { cat "$tmp/publish.log"; exit 1; }
+check '[[ "$(git -C "$tmp/origin.git" rev-parse "refs/tags/v9.99.1^{}")" == "$landed" ]] && grep -q "^release create v9.99.1 " "$FAKE_GH_LOG"' 'publisher tags and publishes the landed main commit'
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 test "$fail" -eq 0

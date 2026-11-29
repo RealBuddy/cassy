@@ -143,9 +143,6 @@ def full_collect(args):
     failures = [name for name in required if jobs.get(name, {}).get('result') != 'success']
     checks = {'gate': args.gate_status, 'repair-publication': args.publication_status}
     failures.extend(name for name, status in checks.items() if status != 'success')
-    queue_check = jobs.get('fast-validation-queue-check', {}).get('result', 'skipped')
-    if queue_check not in ('success', 'skipped'):
-        failures.append('fast-validation-queue-check')
     main = git(args.repo, 'rev-parse', args.main_baseline + '^{commit}')
     head = git(args.repo, 'rev-parse', 'HEAD')
     if subprocess.run(['git', 'merge-base', '--is-ancestor', main, head], cwd=args.repo).returncode:

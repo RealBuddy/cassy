@@ -251,8 +251,8 @@ describe("the rail's controls draw that state (cas-a474)", () => {
     const items = [...header.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
     for (const item of items) item.click();
     const actions = choose.mock.calls.map(call => call[1]);
-    expect(actions.map(action => action.request.op.epic_id)).toEqual(["train", "high", "low"]);
-    for (const [index, id] of ["train", "high", "low"].entries()) {
+    expect(actions.map(action => action.request.op.epic_id)).toEqual(["high", "train", "low"]);
+    for (const [index, id] of ["high", "train", "low"].entries()) {
       const title = catalog.find(epic => epic.id === id)!.title;
       expect(items[index]!.textContent).toContain(title);
       expect(actions[index].progress).toContain(title);

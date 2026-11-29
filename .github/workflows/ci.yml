@@ -108,10 +108,8 @@ jobs:
       validating-run-id: ${{ steps.tree-dedupe.outputs.validating-run-id }}
       prior-run-url: ${{ steps.tree-dedupe.outputs.prior-run-url }}
       reuse-source: ${{ steps.tree-dedupe.outputs.reuse-source }}
-      journeys-reuse: ${{ steps.tree-dedupe.outputs.journeys-reuse }}
       journeys-prior-url: ${{ steps.tree-dedupe.outputs.journeys-prior-url }}
       receipt-head: ${{ steps.tree-dedupe.outputs.receipt-head }}
-      receipt-tree: ${{ steps.tree-dedupe.outputs.receipt-tree }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -742,15 +740,11 @@ jobs:
   #   fast-validation-journeys      Commander journeys, 6 hosted shards (web inputs)
   # Steps inside a job use `!cancelled()` where a later step does not depend on
   # an earlier one, so one red step does not hide the next.
-  # cas-4cb8: on a queue tree the release train's full gate already proved,
-  # only the compile checks and (unless cas-9f70 also proved them) the journeys
-  # run. See docs/branch-protection/README.md section 3.
   fast-validation-preflight:
     name: Fast Validation — preflight (no test suite)
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
-      && (needs.ci-diff.outputs.run-fast-validation == 'true'
-      || needs.ci-diff.outputs.reuse-source == 'full-gate')
+      && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
@@ -805,25 +799,15 @@ jobs:
           esac
           ./scripts/check-cassy-actions-runner-isolation.sh
 
-      # The full-gate consumer has already checked the producer workflow,
-      # complete receipt, unchanged main and queue tree. Only identical bytes
-      # may borrow its executable; release-plumbing deltas still compile.
       - name: Restore the proven source-built CLI
         id: cli-restore
         env:
           GH_TOKEN: ${{ github.token }}
           CACHED_RUN: ${{ steps.job-receipt.outputs.reused == 'true' && steps.job-receipt.outputs.producer_run || '' }}
-          REUSE_SOURCE: ${{ needs.ci-diff.outputs.reuse-source }}
-          PROVEN_RUN: ${{ needs.ci-diff.outputs.validating-run-id }}
-          PROVEN_TREE: ${{ needs.ci-diff.outputs.receipt-tree }}
         run: |
           echo 'restored=false' >> "$GITHUB_OUTPUT"
           rm -rf "$RUNNER_TEMP/preflight-cli"
           producer="$CACHED_RUN"
-          if [[ -z "$producer" && "$REUSE_SOURCE" == full-gate
-                && "$PROVEN_TREE" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
-            producer="$PROVEN_RUN"
-          fi
           [[ "$producer" =~ ^[0-9]+$ ]] || exit 0
           download="$(mktemp -d "$RUNNER_TEMP/preflight-cli.XXXXXX")"
           trap 'rm -rf "$download"' EXIT
@@ -937,17 +921,6 @@ jobs:
           python3 scripts/ci-script-tests-for-diff.py "${comparison[@]}" \
             --only scripts/test-factory-client-terminal.py
 
-      - name: Smoke the source-built CLI and compile release assets
-        if: needs.ci-diff.outputs.reuse-source == 'full-gate' && success()
-        env:
-          RESTORED: ${{ steps.cli-restore.outputs.restored }}
-        run: |
-          # Restore already smoked the executable on this runner.
-          if [[ "$RESTORED" != true ]]; then "$RUNNER_TEMP/preflight-cli/cas" --version; fi
-          npm ci --prefix hub-web --no-audit --no-fund
-          npm run --prefix hub-web build
-          test -z "$(git status --porcelain --untracked-files=all -- hub-web/dist)"
-
       - name: Report sccache stats
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         run: |
@@ -974,93 +947,9 @@ jobs:
           status: ${{ job.status }}
 
 
-  # cas-f0e7: on a queue tree the train's full gate already proved, the
-  # default-feature compile check runs here, beside preflight's
-  # no-default-features build instead of before it. The default-feature
-  # archive covers a full run; an identical proven tree needs neither.
-  fast-validation-queue-check:
-    name: Fast Validation — default-feature check
-    if: >-
-      needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.run-fast-validation != 'true'
-      && needs.ci-diff.outputs.reuse-source == 'full-gate'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || github.event_name == 'merge_group'
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-    needs: [ci-diff]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Restore exact-tree job receipt
-        id: job-receipt
-        if: (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: restore
-          job: fast-validation-queue-check
-          job-name: Fast Validation — default-feature check
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-
-      # The same classifier preflight's compile steps use.
-      - id: classify-diff
-        uses: ./.github/actions/classify-required-diff
-        with:
-          full-set: ${{ inputs.full-set }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-
-      - name: Skip a tree the full gate proved byte for byte
-        id: proven
-        if: steps.job-receipt.outputs.reused != 'true'
-        env:
-          PROVEN_TREE: ${{ needs.ci-diff.outputs.receipt-tree }}
-        run: |
-          if [[ "$PROVEN_TREE" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
-            echo 'identical=true' >> "$GITHUB_OUTPUT"
-          fi
-
-      # A queue ref's cache is readable by no later run; do not write one.
-      - if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && steps.proven.outputs.identical != 'true'
-          && steps.classify-diff.outputs.rust-unaffected != 'true' }}
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          cache-key: fast-validation
-          cache-save-if: "false"
-
-      - name: Check
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && steps.proven.outputs.identical != 'true'
-          && steps.classify-diff.outputs.rust-unaffected != 'true' }}
-        env:
-          ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: cargo check -p cas
-
-      - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: save
-          job: fast-validation-queue-check
-          job-name: Fast Validation — default-feature check
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-          status: ${{ job.status }}
-
   # The release, CI and factory machinery's own tests. They compile no Rust.
   # Visual-QA tool fixtures follow their registered inputs; full assembly
-  # retains the exhaustive Makefile tier. A trusted full-gate tree skips this.
+  # retains the exhaustive Makefile tier.
   fast-validation-ci-tiers:
     name: Fast Validation — CI tiers
     if: >-
@@ -1187,7 +1076,6 @@ jobs:
 
 
   # Commander checks that need no browser fan-out. cas-4cb8: the full gate
-  # proved all of them on a full-gate queue tree, so that tree skips this job.
   fast-validation-web:
     name: Fast Validation — Commander web
     if: >-
@@ -1290,15 +1178,12 @@ jobs:
   # workers each (one 141-journey job took 13.7-22 min, cas-a677; four workers
   # on a 4-vCPU hosted runner timed out, run 38674369439). They run only
   # when Commander inputs change (scripts/classify-web-inputs.py), and cas-9f70:
-  # a full-gate queue tree skips them when the train also proved the journeys.
   fast-validation-journeys:
     name: Fast Validation — Commander journeys ${{ matrix.shard }}/6
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
       && needs.ci-diff.outputs.journeys-check-needed == 'true'
-      && (needs.ci-diff.outputs.run-fast-validation == 'true'
-      || (needs.ci-diff.outputs.reuse-source == 'full-gate'
-      && needs.ci-diff.outputs.journeys-reuse != 'true'))
+      && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
@@ -1932,7 +1817,6 @@ jobs:
       - ci-diff
       - scoped-validation-fast
       - fast-validation-preflight
-      - fast-validation-queue-check
       - fast-validation-ci-tiers
       - fast-validation-slack-bridge
       - fast-validation-web
@@ -2030,7 +1914,6 @@ jobs:
           PREFLIGHT: ${{ needs.fast-validation-preflight.result }}
           SUITE_BUILD: ${{ needs.fast-validation-suite-build.result }}
           SHARDS: ${{ needs.fast-validation-suite-shards.result }}
-          QUEUE_CHECK: ${{ needs.fast-validation-queue-check.result }}
           DOCS: ${{ needs.fast-validation-docs.result }}
           CI_TIERS: ${{ needs.fast-validation-ci-tiers.result }}
           SLACK_BRIDGE: ${{ needs.fast-validation-slack-bridge.result }}
@@ -2044,7 +1927,7 @@ jobs:
           # Input-gated lanes: skipped when their inputs did not change, never
           # failed or cancelled. Report every red lane, not just the first.
           failed=0
-          for lane in CI_TIERS SLACK_BRIDGE WEB JOURNEYS QUEUE_CHECK; do
+          for lane in CI_TIERS SLACK_BRIDGE WEB JOURNEYS; do
             case "${!lane}" in
               success|skipped) ;;
               *) echo "::error title=Fast Validation::$lane lane is ${!lane}"; failed=1 ;;
@@ -2261,7 +2144,6 @@ jobs:
           github.event_name != 'pull_request'
           && steps.classify-diff.outputs.rust-unaffected != 'true'
         env:
-          REUSE_SOURCE: ${{ needs.ci-diff.outputs.reuse-source }}
           PRIOR_RUN_URL: ${{ needs.ci-diff.outputs.prior-run-url }}
           CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |

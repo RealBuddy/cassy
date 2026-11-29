@@ -1,7 +1,9 @@
-//! Release script adapters. Train selection and notice delivery stay in core.
+//! Release publication adapters and historical receipt reconciliation.
 use crate::qa_batch::ReleaseScope;
 use std::collections::BTreeMap;
-use crate::store::{open_agent_store, open_reminder_store, open_task_store};
+use crate::store::open_task_store;
+#[cfg(test)]
+use crate::store::open_agent_store;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use cas_types::{TaskStatus, TaskType};
