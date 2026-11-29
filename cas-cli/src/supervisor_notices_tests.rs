@@ -217,38 +217,6 @@ fn superseded_session_end_preserves_epic_ownership() {
     );
 }
 
-#[test]
-fn release_and_binary_skew_notices_wake_once() {
-    let temp = tempfile::TempDir::new().unwrap();
-    let root = crate::store::init_cas_dir(temp.path()).unwrap();
-    let mut owner = Agent::new_with_role("release-owner".into(), "owner".into(), AgentRole::Supervisor);
-    owner.factory_session = Some("release-session".into());
-    open_agent_store(&root).unwrap().register(&owner).unwrap();
-    for kind in ["release_cut_ready", "release_post_publish", "factory_binary_skew", "premerge_candidate_ready", "premerge_candidate_failed", "train_ready"] {
-        for _ in 0..2 {
-            enqueue(&root, &Recipient::agent(&owner), kind, "release action due", "v9.99.2").unwrap();
-        }
-    }
-    let mut epic = cas_types::Task::new("cas-train".into(), "Train".into());
-    epic.epic_verification_owner = Some(owner.id.clone());
-    let state = serde_json::json!({"outcome":"FAIL", "head":"tested-merge", "run_id":"17", "run_attempt":1,
-        "introducing_merge":"tested-merge", "merge_range":[{"sha":"tested-merge", "tasks":["cas-fix"]}],
-        "failures":["fixture::regression"], "complete_log":"complete.zip", "artifact":"train-rust-suite", "run_url":"https://example.test/runs/17"});
-    for _ in 0..2 { crate::train_ci::notify(&root, &epic, None, &state).unwrap(); }
-    let rows = open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
-    assert_eq!(rows.len(), 7, "retrying an occurrence must not repeat its wake");
-    // pin: train_ci_red is the action-envelope kind consumed by the supervisor.
-    let red = rows.iter().find(|row| row.prompt.contains("train_ci_red")).unwrap();
-    for value in [&state["failures"][0], &state["head"], &state["merge_range"][0]["tasks"][0]] {
-        assert!(red.prompt.contains(value.as_str().unwrap()));
-    }
-    for row in rows {
-        assert_eq!(row.target, owner.name);
-        assert_eq!(row.factory_session, owner.factory_session);
-        assert!(is_action_envelope(&row.prompt));
-    }
-    assert!(!is_action_envelope("<cas-supervisor-notice kind=\"status\" notification_id=\"1\">\nFYI\n</cas-supervisor-notice>"));
-}
 
 /// GH #2310: a train's notices go to its owner only. An owner who is not a
 /// supervisor of this machine is a live peer elsewhere; the local supervisor,

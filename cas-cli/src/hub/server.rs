@@ -1299,12 +1299,7 @@ enum FleetOperation {
         #[serde(default)]
         assignee: Option<String>,
     },
-    /// Freeze a release train for its release (cas-2f4d).
-    FreezeTrain { epic_id: String },
-    /// The operator's lift of a train freeze; the supervisor's is train_freeze decision=lift.
-    LiftTrainFreeze { epic_id: String },
-    /// The operator's pause or resume of a train's auto-cut (cas-e060).
-    SetAutoCutPaused { epic_id: String, paused: bool },
+
 }
 
 impl FleetOperation {
@@ -1317,9 +1312,6 @@ impl FleetOperation {
             Self::RecycleWorker { .. } => "operation:recycle_worker",
             Self::ShutdownWorkers { .. } => "operation:shutdown_workers",
             Self::AssignTask { .. } => "operation:assign_task",
-            Self::FreezeTrain { .. } => "operation:freeze_train",
-            Self::LiftTrainFreeze { .. } => "operation:lift_train_freeze",
-            Self::SetAutoCutPaused { .. } => "operation:set_auto_cut_paused",
         }
     }
 
@@ -1330,12 +1322,10 @@ impl FleetOperation {
     fn scope(&self) -> Scope {
         match self {
             Self::RequestMerge { .. } => Scope::MessageSend,
-            Self::FreezeTrain { .. } | Self::LiftTrainFreeze { .. } => Scope::MachineRead,
             Self::FocusEpic { .. }
             | Self::SpawnWorkers { .. }
             | Self::SetWorkerHold { .. }
-            | Self::AssignTask { .. }
-            | Self::SetAutoCutPaused { .. } => Scope::FactoryOperate,
+            | Self::AssignTask { .. } => Scope::FactoryOperate,
             Self::RecycleWorker { .. } | Self::ShutdownWorkers { .. } => Scope::FactoryManage,
         }
     }
@@ -1361,8 +1351,6 @@ impl FleetOperation {
                 "task={task_id} assignee={}",
                 assignee.as_deref().unwrap_or("<none>")
             ),
-            Self::FreezeTrain { epic_id } | Self::LiftTrainFreeze { epic_id } => format!("epic={epic_id}"),
-            Self::SetAutoCutPaused { epic_id, paused } => format!("epic={epic_id} paused={paused}"),
         }
     }
 }
@@ -1525,12 +1513,7 @@ async fn session_operation<R: SessionReadModel>(
         tracing::warn!(%error, %session, action, "cas-566b: operation outcome audit row could not be written");
     }
     if status == StatusCode::OK {
-        let kind = match action {
-            "operation:lift_train_freeze" => cas_store::InterventionKind::TrainFreezeLift,
-            "operation:set_auto_cut_paused" => cas_store::InterventionKind::AutoCutPause,
-            _ => cas_store::InterventionKind::CommanderAction,
-        };
-        crate::quality_ledger::intervention(&cas_dir, kind,
+        crate::quality_ledger::intervention(&cas_dir, cas_store::InterventionKind::CommanderAction,
             format!("commander|{}|{op_id}", context.device_id),
             body["outcome"]["epic_id"].as_str().or_else(|| body["outcome"]["task_id"].as_str()),
             Some(&context.device_id), Some(action));
@@ -1876,24 +1859,6 @@ fn run_store_operation(
                 // S3 (cas-31f0): Undo sends this as a new operation.
                 "inverse": fleet::focus_epic_inverse(current.as_deref(), now.as_deref()),
             }))
-        }
-        FleetOperation::FreezeTrain { epic_id } => {
-            let actor = format!("operator {}", attribution.operator_label.as_deref().unwrap_or("via Commander"));
-            let detail = crate::mcp::tools::core::workflow::release_freeze::freeze(cas_dir, &epic_id, &actor, None)
-                .map_err(|error| OperationError::Invalid(error.to_string()))?;
-            Ok(serde_json::json!({"kind": "freeze_train", "epic_id": epic_id, "detail": detail}))
-        }
-        FleetOperation::LiftTrainFreeze { epic_id } => {
-            let actor = format!("operator {}", attribution.operator_label.as_deref().unwrap_or("via Commander"));
-            let detail = crate::mcp::tools::core::workflow::release_freeze::lift(cas_dir, &epic_id, &actor)
-                .map_err(|error| OperationError::Invalid(error.to_string()))?;
-            Ok(serde_json::json!({"kind": "lift_train_freeze", "epic_id": epic_id, "detail": detail}))
-        }
-        FleetOperation::SetAutoCutPaused { epic_id, paused } => {
-            let actor = format!("operator {}", attribution.operator_label.as_deref().unwrap_or("via Commander"));
-            let detail = crate::mcp::tools::core::workflow::release_auto_cut::set_paused(cas_dir, &epic_id, &actor, paused)
-                .map_err(|error| OperationError::Invalid(error.to_string()))?;
-            Ok(serde_json::json!({"kind": "set_auto_cut_paused", "epic_id": epic_id, "paused": paused, "detail": detail}))
         }
         worker => Err(OperationError::Failed(format!(
             "{} is a worker operation, not a store operation",

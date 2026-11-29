@@ -12,9 +12,6 @@ import {
   assignAction,
   awaitingMerge,
   focusEpicAction,
-  autoCutAction,
-  freezeTrainAction,
-  liftFreezeAction,
   gatedItems,
   idleWorkers,
   mergeRequestMessage,
@@ -264,27 +261,6 @@ export function agentControls(document: Document, context: FleetOpsViewContext, 
   wrap.append(trigger);
   if (open) wrap.append(menu(document, context, rowKey, agentMenu(agent), `Actions for ${agent.name}`));
   if (context.state.confirm?.rowKey === rowKey) wrap.append(confirmation(document, context, rowKey, context.state.confirm.action));
-  const note = noteLine(document, context, rowKey);
-  if (note) wrap.append(note);
-  return wrap;
-}
-
-/** cas-2f4d: the release card's one-tap Freeze, or Lift while frozen; cas-e060: Pause or Resume auto-cut. */
-export function trainControls(document: Document, context: FleetOpsViewContext, train: { readonly id: string; readonly freeze?: unknown; readonly auto_cut_paused?: boolean }): HTMLElement {
-  const rowKey = `train:${train.id}`;
-  const wrap = document.createElement("div");
-  wrap.className = "fleet-ops release-freeze-controls";
-  const actions: [string, FleetAction][] = [["freeze", train.freeze ? liftFreezeAction(train.id) : freezeTrainAction(train.id)]];
-  if (train.auto_cut_paused !== undefined) actions.push(["auto-cut", autoCutAction(train.id, train.auto_cut_paused)]);
-  for (const [slot, action] of actions) {
-    const node = button(document, action.label, "fleet-ops-ask", `${rowKey}:${slot}`, () => context.on.choose(rowKey, action));
-    const gate = fleetControlGate(context.scopes, action.operation, context.origin);
-    const reasonId = `fleet-reason-${safeId(rowKey)}-${slot}`;
-    gateDisabled(node, gate, reasonId);
-    wrap.append(node);
-    const reason = reasonLine(document, gate, reasonId);
-    if (reason) wrap.append(reason);
-  }
   const note = noteLine(document, context, rowKey);
   if (note) wrap.append(note);
   return wrap;

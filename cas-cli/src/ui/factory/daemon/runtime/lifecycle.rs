@@ -4662,17 +4662,6 @@ impl FactoryDaemon {
                     }
                     let retry_runtime = tokio::runtime::Handle::current();
                     ci_watch_task = Some(tokio::task::spawn_blocking(move || {
-                        // Consume CI before resuming the queue, so a known red
-                        // cannot admit another delivery in this pass.
-                        // gate[W-53 watchdog]: Train CI observe, merge resume and CI merge retry
-                        if let Err(error) = crate::train_ci::observe(&watch_cas_dir, &session_name) {
-                            tracing::warn!(%error, "train CI scan deferred");
-                        }
-                        if let Err(error) = retry_runtime.block_on(
-                            crate::mcp::tools::core::workflow::train_merge::resume_pending(&watch_cas_dir, &session_name)
-                        ) {
-                            tracing::warn!(%error, "train merge scan deferred");
-                        }
                         // Durable merge intents are independent of reminders and
                         // model turns. Run normal admission on the blocking pool.
                         if let Err(error) = retry_runtime.block_on(
@@ -4685,11 +4674,6 @@ impl FactoryDaemon {
                             crate::factory_delivery_wake::reconcile_contained(&watch_cas_dir, &session_name)
                         ) {
                             tracing::warn!(%error, "contained delivery reconcile deferred");
-                        }
-                        // cas-f823: open trains take main's new commits. Before the
-                        // GitHub reads below, so an API error cannot skip the sync.
-                        if let Err(error) = crate::train_main_sync::sync_open_trains(&watch_cas_dir) {
-                            tracing::warn!(%error, "release-train main sync failed");
                         }
                         // cas-c24e: the poll's GitHub reads, shared with
                         // `cas factory ci-watch-dry-run` so their cost is measurable.
@@ -4716,21 +4700,6 @@ impl FactoryDaemon {
                             ) {
                                 tracing::error!(%task, %error, "CI rerun completion wake not armed");
                             }
-                        }
-                        // cas-dcc9: one "train ready to cut" notice per train
-                        // state, from this same queue read; never an auto-cut.
-                        let queued_trains = queue_poll
-                            .observed_prs
-                            .iter()
-                            .filter(|pr| pr.in_merge_queue)
-                            .map(|pr| pr.branch.clone())
-                            .collect();
-                        if let Err(error) = crate::train_guardrails::notify_train_cuts(
-                            &watch_cas_dir,
-                            &queued_trains,
-                            chrono::Utc::now(),
-                        ) {
-                            tracing::warn!(%error, "release-train cut notice check failed");
                         }
                         // Reuse this existing bounded background read. Presence
                         // publishes the local snapshot; the control loop does

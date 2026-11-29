@@ -1,0 +1,95 @@
+use std::path::Path;
+
+use cas_store::TaskStore;
+use cas_types::{DependencyType, Task, TaskStatus, TaskType, WorkTarget};
+
+pub(crate) const RELEASE_TRAIN_LABEL: &str = "release-train";
+
+pub(crate) fn is_release_train(task: &Task) -> bool {
+    task.task_type == TaskType::Epic && (task.labels.iter().any(|label| label == RELEASE_TRAIN_LABEL)
+        || task.effective_epic_branch().is_some_and(|branch| branch.starts_with("epic/release-train-")))
+}
+
+pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Value> {
+    let store = crate::store::open_task_store(root)?;
+    let trains: Vec<_> = store.list(None)?.into_iter()
+        .filter(|task| is_release_train(task) && !task.is_terminal()).collect();
+    let mut moved = Vec::new();
+    let mut retired = Vec::new();
+    for train in trains {
+        let children = store.get_subtasks(&train.id)?;
+        for current in children.into_iter().filter(|task| !task.is_terminal()) {
+            let mut task = current.clone();
+            let mut target = task.deliverables.work_target.clone()
+                .or_else(|| train.deliverables.work_target.clone())
+                .ok_or_else(|| anyhow::anyhow!("{} has no repository selector", task.id))?;
+            target.target_branch = "main".into();
+            let marker = format!("RETIRED_TRAIN:{}", train.id);
+            if !task.notes.lines().any(|line| line.starts_with(&marker)) {
+                task.deliverables.work_target = Some(target.clone());
+                task.deliverables.work_target_pinned = true;
+                if let Some(mut start) = task.deliverables.factory_branch_start.clone() {
+                    start.work_target = target;
+                    super::rebind::rebind_start(&mut task, start, actor, "release trains retired; target main", super::rebind::StartAudit::Note);
+                }
+                task.notes.push_str(&format!("\n{marker} DECISION by {actor}: release trains superseded; delivery targets main through the merge queue.\n"));
+                store.update_if_current(&task, &current)?;
+            }
+            store.remove_dependency_of_type(&task.id, &train.id, DependencyType::ParentChild)?;
+            moved.push(task.id);
+        }
+        let current = store.get(&train.id)?;
+        let mut task = current.clone();
+        task.status = TaskStatus::Cancelled;
+        task.terminal_outcome = Some(cas_types::TaskTerminalOutcome::Cancelled { superseded_by: None });
+        task.closed_at = Some(chrono::Utc::now());
+        task.notes.push_str(&format!("\nDECISION by {actor}: superseded by main and its merge queue; all open children migrated.\n"));
+        store.update_if_current(&task, &current)?;
+        retired.push(task.id);
+    }
+    let mut config = crate::config::Config::load(root)?;
+    config.set("factory.release_train", "false")?;
+    config.save(root)?;
+    Ok(serde_json::json!({"target":"main", "migrated":moved, "superseded":retired}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retires_all_open_trains_and_children_once() {
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        std::fs::write(root.join("config.toml"), "[factory]\nrelease_train=true\n").unwrap();
+        let store = crate::store::open_task_store(&root).unwrap();
+        for (n, status) in [TaskStatus::Open, TaskStatus::InProgress, TaskStatus::Blocked, TaskStatus::AwaitingMerge].into_iter().enumerate() {
+            let mut train = Task::new(format!("cas-tr{n}"), format!("Old train {n}"));
+            train.task_type = TaskType::Epic;
+            train.labels = vec![RELEASE_TRAIN_LABEL.into(), "release-train-cut".into()];
+            train.branch = Some(format!("epic/release-train-{n}"));
+            train.deliverables.work_target = Some(WorkTarget { repo_selector:"project:fixture".into(), target_branch:"main".into() });
+            store.add(&train).unwrap();
+            let mut child = Task::new(format!("cas-child{n}"), "Delivery".into());
+            child.status = status;
+            child.deliverables.work_target = Some(WorkTarget { repo_selector:"project:fixture".into(), target_branch:train.branch.clone().unwrap() });
+            store.create_atomic(&child, &[], Some(&train.id), None).unwrap();
+        }
+        let first = retire(&root, "supervisor").unwrap();
+        assert_eq!(first["migrated"].as_array().unwrap().len(), 4);
+        assert_eq!(first["superseded"].as_array().unwrap().len(), 4);
+        let before = serde_json::to_value(store.list(None).unwrap()).unwrap();
+        for task in store.list(None).unwrap() {
+            if is_release_train(&task) { assert!(task.is_terminal()); }
+            else {
+                assert_eq!(task.deliverables.work_target.unwrap().target_branch, "main");
+                assert!(store.get_parent_epic(&task.id).unwrap().is_none());
+                assert_eq!(task.notes.lines().filter(|line| line.starts_with("RETIRED_TRAIN:")).count(), 1);
+            }
+        }
+        assert!(retire(&root, "supervisor").unwrap()["migrated"].as_array().unwrap().is_empty());
+        assert_eq!(serde_json::to_value(store.list(None).unwrap()).unwrap(), before);
+        assert!(!crate::config::Config::load(&root).unwrap().factory().release_train);
+    }
+}
