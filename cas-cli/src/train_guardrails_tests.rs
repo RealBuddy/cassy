@@ -204,27 +204,62 @@ fn readiness_emitters_share_one_queue_wake_per_tip_and_child_state_cas_8a6c() {
     let tasks = open_task_store(&cas_dir).unwrap();
     let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
     let notices = open_supervisor_queue_store(&cas_dir).unwrap();
+    let observer = tempfile::tempdir().unwrap();
+    let script = observer.path().join("train-ci.py");
+    std::fs::write(&script, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/train-ci.py"))).unwrap();
+    let forge = observer.path().join("forge.py");
+    std::fs::write(&forge, r#"import json, subprocess, sys
+args = sys.argv[1:]
+if args[:2] == ['repo', 'view']:
+    print('fixture/repo')
+elif args[0] == 'api':
+    endpoint = next(arg for arg in args if arg.startswith('repos/'))
+    if endpoint.endswith('/runs'):
+        def git(*args):
+            return subprocess.check_output(['git', *args], text=True).strip()
+        print(json.dumps({'workflow_runs': [{'id': 101, 'run_attempt': 1,
+            'head_sha': git('rev-parse', 'HEAD'), 'head_branch': git('branch', '--show-current'),
+            'event': 'workflow_dispatch', 'status': 'completed', 'conclusion': 'success'}]}))
+    elif endpoint.endswith('/jobs'):
+        print(json.dumps({'jobs': [{'name': 'Full-set gate', 'conclusion': 'success'}]}))
+    else:
+        raise ValueError(args)
+else:
+    raise ValueError(args)
+"#).unwrap();
+    let gh = observer.path().join("gh");
+    crate::test_paths::warm_stub(&gh, "#!/bin/sh\nexec python3 \"$TRAIN_OBSERVER_FORGE\" \"$@\"\n");
+    let collect_and_observe = r#"import contextlib, io, json, os, pathlib, runpy, sys, zipfile
+from types import SimpleNamespace
+script, repo, out, gh = sys.argv[1:]
+repo, out = pathlib.Path(repo), pathlib.Path(out)
+ci = runpy.run_path(script)
+head = ci['git'](repo, 'rev-parse', 'HEAD')
+branch = ci['git'](repo, 'branch', '--show-current')
+out = out / head
+evidence = out / '101-1'
+os.environ.update(GITHUB_SHA=head, GITHUB_REF_NAME=branch, GITHUB_RUN_ID='101',
+                  GITHUB_RUN_ATTEMPT='1', GITHUB_REPOSITORY='fixture/repo')
+with contextlib.redirect_stdout(io.StringIO()):
+    ci['full_collect'](SimpleNamespace(repo=repo, evidence=evidence,
+        jobs_json=json.dumps({job: {'result': 'success'} for job in ci['REQUIRED_JOBS']}),
+        main_baseline='main', started_at='2026-01-01T00:00:00Z',
+        gate_status='success', publication_status='success'))
+with zipfile.ZipFile(evidence / 'complete-workflow-logs.zip', 'w') as logs:
+    logs.writestr('full-set.log', 'fixture workflow completed')
+sys.argv = [script, 'observe', '--repo', str(repo), '--branch', branch,
+            '--head', head, '--out', str(out), '--gh', gh]
+ci['main']()
+"#;
     let now = Utc::now();
     let poll = |minute| {
         let epic = tasks.get(EPIC).unwrap();
-        let head = run(repo, &["rev-parse", TRAIN]);
-        let required_jobs = [
-            "fast-validation-preflight", "fast-validation-ci-tiers", "fast-validation-web",
-            "fast-validation-suite-build", "fast-validation-suite-shards", "fast-validation-docs",
-        ];
-        let jobs: serde_json::Map<String, serde_json::Value> = required_jobs.iter()
-            .map(|name| ((*name).into(), serde_json::json!("success"))).collect();
-        let state = serde_json::json!({
-            "schema": 2, "branch": TRAIN, "head": head, "run_id": "8a6c", "run_attempt": 1,
-            "scope": "full-set", "tree": run(repo, &["rev-parse", &format!("{TRAIN}^{{tree}}")]),
-            "main_baseline": run(repo, &["rev-parse", "main"]),
-            "parent": run(repo, &["rev-parse", &format!("{TRAIN}^1")]),
-            "outcome": "PASS", "failures": [], "job_receipts": [],
-            "journeys_required": false, "bridge_required": false,
-            "required_jobs": required_jobs, "jobs": jobs,
-            "checks": {"gate": "success", "repair-publication": "success"}, "elapsed_seconds": 1,
-            "artifact": "train-full-gate",
-        });
+        let output = Command::new("python3").args(["-c", collect_and_observe])
+            .arg(&script).arg(repo).arg(observer.path().join("observations")).arg(&gh)
+            .env("TRAIN_OBSERVER_FORGE", &forge).current_dir(repo).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let state: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(state["outcome"], "PASS");
         crate::train_ci::notify(&cas_dir, &epic, None, &state).unwrap();
         notify_train_cuts(&cas_dir, &BTreeSet::new(), now + chrono::Duration::minutes(minute)).unwrap();
         crate::ui::factory::daemon::runtime::progress_watchdog::sweep(
