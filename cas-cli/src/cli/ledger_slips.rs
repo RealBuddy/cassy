@@ -9,7 +9,7 @@
 //! - `override_proved_wrong`: the same CI check failed on the overridden tip and passed on a
 //!   later tip of that cycle with a code change. Minutes run from the override to that pass.
 //! - `repeated_operator_ask`: an operator prompt sent again unchanged in one session.
-//! - `repeated_supervisor_ask`: the same question sentence sent again in a session and task context.
+//! - `repeated_supervisor_ask`: the same decision request sent again in a session and task context.
 //!   Minutes for both run from the previous identical send.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -154,17 +154,25 @@ fn operator_key(text: &str) -> BTreeSet<String> {
 fn supervisor_keys(text: &str) -> BTreeSet<String> {
     static CHOICE: OnceLock<Regex> = OnceLock::new();
     let choice = CHOICE.get_or_init(|| Regex::new(r#"(?i)["“][^"“”\n]+["”]\s+or\s+["“][^"“”\n]+["”]"#).expect("static pattern"));
+    let framing = |ch: char| ch.is_whitespace() || matches!(ch, '*' | '_' | '>');
+    let text = text.trim_matches(framing);
     let mut keys = BTreeSet::new();
-    let mut chars = text.char_indices().peekable();
+    let mut chars = text.char_indices().chain(std::iter::once((text.len(), '\n'))).peekable();
     let mut start = 0;
+    let mut previous_question = None;
     while let Some((index, character)) = chars.next() {
         let ends = matches!(character, '!' | '?' | '\n')
             || (character == '.' && chars.peek().is_none_or(|(_, next)| next.is_whitespace()));
         if !ends { continue }
-        let sentence = text[start..index].trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '*' | '_' | '>'));
-        if character == '?' && choice.replace_all(sentence, "").split_whitespace().count() >= 2 {
+        let sentence = text[start..index].trim_matches(framing);
+        let question = character == '?' && sentence.split_whitespace().count() >= 2;
+        if choice.is_match(sentence) {
+            let ask_start = previous_question.unwrap_or(start);
+            keys.insert(normalized(text[ask_start..index].trim_matches(framing)));
+        } else if question {
             keys.insert(normalized(sentence));
         }
+        previous_question = question.then_some(start);
         start = index + character.len_utf8();
     }
     keys
@@ -378,8 +386,8 @@ mod tests {
     /// The Nov 29 incidents as stored, plus the boundary cases the first version got wrong:
     /// cas-c454 merged over red CI then rejected (its red test was fixed under another task, so
     /// the override is not proved wrong), cas-28f7 rejected twice after the supervisor's
-    /// pre-merge dispatches, the operator repeating "update please", and the supervisor asking
-    /// the same operator question again.
+    /// pre-merge dispatches, the operator repeating "update please", and the supervisor
+    /// repeatedly asking the operator to hold or cut.
     #[test]
     fn nov_29_slips_are_tallied_only_with_delivery_evidence_and_unknowns_stay_unknown() {
         use super::super::tests::git_in;
@@ -494,14 +502,25 @@ mod tests {
             ask(3, "ready-jay-58", "19:41:20", "again"), ask(4, "ready-jay-58", "19:41:30", "again"),
             ask(5, "other-session", "19:50:00", "update please"),
         ];
-        let supervisor = vec![
+        let questions = [
             ask(10, "ready-jay-58", "17:33:22", r#"Deploy production? Say "yes" or "no"."#),
             ask(11, "ready-jay-58", "17:34:52", r#"Delete backups? Say "yes" or "no"."#),
             ask(12, "ready-jay-58", "17:35:04", "**Deploy  production?**"),
-            ask(13, "ready-jay-58", "17:40:00", "“yes” or “no”?"),
-            ask(14, "ready-jay-58", "17:40:30", "“yes” or “no”?"),
-            ask(15, "other-session", "17:41:00", "Deploy production?"),
-            Message { task: Some("cas-elsewhere".into()), ..ask(16, "ready-jay-58", "17:42:00", "Deploy production?") },
+        ];
+        assert!(repeats(&questions[..2], supervisor_keys).is_empty());
+        let question_repeats = repeats(&questions, supervisor_keys);
+        assert_eq!(question_repeats.len(), 1);
+        assert_eq!(question_repeats[0].3, 102.0 / 60.0);
+
+        let hold_cut = r#"**still waiting on you: "hold" or "cut".**"#;
+        let supervisor = vec![
+            ask(13, "ready-jay-58", "17:43:00", hold_cut),
+            ask(14, "ready-jay-58", "17:44:00", hold_cut),
+            ask(15, "ready-jay-58", "17:46:00", hold_cut),
+            ask(16, "ready-jay-58", "17:49:00", hold_cut),
+            ask(17, "ready-jay-58", "17:53:00", hold_cut),
+            ask(18, "other-session", "17:54:00", hold_cut),
+            Message { task: Some("cas-elsewhere".into()), ..ask(19, "ready-jay-58", "17:55:00", hold_cut) },
         ];
         let slips = serde_json::to_value(compute(&history, stored(Ok(delivered()), Ok(operator), Ok(supervisor)), repo, |_| true)).unwrap();
         let week = &slips["weeks"][0];
@@ -523,8 +542,8 @@ mod tests {
         assert_eq!(week["repeated_operator_ask"]["subjects"], serde_json::json!(["ask #2", "ask #4"]));
         near(minutes("repeated_operator_ask"), (3.0 * 3600.0 + 27.0 * 60.0 + 27.0) + 10.0);
 
-        assert_eq!(week["repeated_supervisor_ask"]["count"], 1);
-        near(minutes("repeated_supervisor_ask"), 102.0);
+        assert_eq!(week["repeated_supervisor_ask"]["count"], 4);
+        near(minutes("repeated_supervisor_ask"), 600.0);
 
         assert_eq!(slips["unread"].as_array().map(Vec::len), Some(5));
 
