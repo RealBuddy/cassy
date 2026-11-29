@@ -9076,6 +9076,57 @@ async fn test_1145_urgent_assignment_of_owned_task_is_emitted() {
     );
 }
 
+/// cas-0d4b: `urgent` + `blocker` + `task_id` must bind to the supplied task.
+/// The blocker envelope CAS appends names `cas-blocker`, which the urgent path
+/// once read as the task id and refused as a task that does not exist.
+#[tokio::test(start_paused = true)]
+async fn test_0d4b_urgent_blocker_binds_to_the_supplied_task_id() {
+    let _guard = EnvGuard::set(&[
+        ("CAS_AGENT_ROLE", "supervisor"),
+        ("CAS_AGENT_NAME", "supervisor"),
+    ]);
+    let env = FactoryTestEnv::with_server_supervisor();
+    env.register_worker("swift-fox");
+
+    let task_id = env.task_store().generate_id().expect("task id");
+    let mut task = Task::new(task_id.clone(), "blocked lane".to_string());
+    task.assignee = Some("swift-fox".to_string());
+    env.task_store().add(&task).expect("add assigned task");
+
+    let mut req = coord_msg(
+        "message",
+        "swift-fox",
+        "Your task is assigned to the wrong lane. Stop and wait for me.",
+        Some(true),
+    );
+    req.task_id = Some(task_id.clone());
+    req.blocker = Some(true);
+    // No transport stamp in the hermetic env, so the call itself still errs
+    // (as in the owned-task test); the queue row and halt are the evidence.
+    let _ = env.service.coordination(Parameters(req)).await;
+
+    assert!(
+        env.prompt_queue()
+            .peek_all(10)
+            .expect("peek")
+            .iter()
+            .any(|prompt| prompt.urgent),
+        "the interrupt must be queued, not refused as a missing task"
+    );
+    let worker = env
+        .agent_store()
+        .list(None)
+        .expect("agents")
+        .into_iter()
+        .find(|agent| agent.name == "swift-fox")
+        .expect("worker");
+    assert_eq!(
+        worker.metadata.get("halt_task_work_task_id"),
+        Some(&task_id),
+        "the halt must bind to the supplied task_id"
+    );
+}
+
 /// GH #750 / cas-1145: existence alone is insufficient; an urgent assignment
 /// for another worker's task must not interrupt this recipient.
 #[tokio::test(start_paused = true)]
