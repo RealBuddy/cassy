@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Release preparation with real Git and npm, a bare origin and fake GitHub.
 set -euo pipefail
 # A git hook (the pre-push fast rows) exports GIT_DIR and friends. A fixture
 # `git init` would then reinitialise the real repository (cas-f95b), so drop

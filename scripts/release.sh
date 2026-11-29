@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 # gate[C-34 release-script]: One-command release cut (scripts/release.sh)
 #
-# Prepare a release from green main. The version, notes and generated assets
-# form a PR through the same merge queue as every delivery. On landing, the
-# Release workflow tags that green main commit and publishes its archives.
-# Run scripts/release.sh --notes <draft>; --hotfix selects the next patch.
 set -Eeuo pipefail
 
 # Every failed script exit emits its registered check codes, including early

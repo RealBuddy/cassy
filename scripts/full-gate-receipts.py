@@ -57,7 +57,6 @@ def elapsed(started, ended=None):
 
 
 def job_identity(args):
-    # Runtime selection, matrix and toolchain inputs matter even on one tree.
     inputs=json.loads(args.inputs)
     workflow=git(args.repo,'ls-tree','-r','HEAD','--','.github','scripts/full-gate-receipts.py','scripts/ci-queue-flakes.py')
     digest=hashlib.sha256(json.dumps({'workflow':workflow,'inputs':inputs,
@@ -119,7 +118,6 @@ def job_check(args):
                 outputs=api('actions/runs/'+str(producer)+'/artifacts')['artifacts']
                 if not any(item['name']==args.requires_artifact and not item.get('expired') for item in outputs):
                     continue
-            # Legacy recovered failures are not successful reusable proof.
             if record.get('recovery'):
                 continue
             result.update(reused=True,reused_from=run_id,producer_run=record.get('producer_run',run_id))
@@ -127,7 +125,6 @@ def job_check(args):
                 'source_tree':record.get('source_tree',record['tree'])})
             break
     except (ValueError,OSError,KeyError,subprocess.SubprocessError) as error:
-        # Cache outage or malformed evidence means execution, never approval.
         print('Job receipt unavailable; executing: '+str(error),file=sys.stderr)
     return result
 

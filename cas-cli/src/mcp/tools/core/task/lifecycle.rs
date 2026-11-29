@@ -1683,8 +1683,6 @@ impl CasCore {
                     blocking_warnings.push(message);
                 }
             }
-            // Every supervisor shares the release train; that is not a
-            // competing plan.
             if let (Some(epic), Some(creator)) =
                 (epic_id.as_deref(), created_by.as_deref())
             {

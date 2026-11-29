@@ -1127,7 +1127,6 @@ pub struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_base_branch: Option<String>,
 
-    /// Compatibility field for existing configurations; release trains are retired.
     #[serde(default)]
     #[serde(skip_deserializing)]
     pub release_train: bool,

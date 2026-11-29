@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Main pushes may reuse a successful queue's exact-tree artifact. Queue entries
-# skip their full graph only on exact-tree proof.
 set -euo pipefail
 
 output="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"

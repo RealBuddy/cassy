@@ -100,7 +100,6 @@ export function ownsEpic(epic: ReleaseEpic, supervisors: readonly string[]): boo
     || (epic.epic_verification_owner != null && supervisors.includes(epic.epic_verification_owner));
 }
 
-/** The project/session's available focus targets, in priority order. */
 export function focusEpicChoices(epics: readonly ReleaseEpic[], supervisors: readonly string[], current: string | null): ReleaseEpic[] {
   return epics.filter(epic => epic.id !== current && isLiveEpic(epic) && ownsEpic(epic, supervisors) && epicTitle(epic))
     .sort((a, b) => (a.priority ?? 2) - (b.priority ?? 2) || epicTitle(a).localeCompare(epicTitle(b)) || a.id.localeCompare(b.id));

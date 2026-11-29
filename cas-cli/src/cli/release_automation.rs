@@ -1,4 +1,3 @@
-//! Release publication adapters and historical receipt reconciliation.
 use crate::qa_batch::ReleaseScope;
 use std::collections::BTreeMap;
 use crate::store::open_task_store;
@@ -242,7 +241,7 @@ pub fn inventory(args: &InventoryArgs, root: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-struct FixtureRelease {
+pub(in crate::cli) struct FixtureRelease {
     commit: String,
     version: String,
     first_child: String,

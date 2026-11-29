@@ -515,7 +515,6 @@ done
 require_text "$merge_hit_output" 'reuse-source=merge-queue' 'main-push reuse names the merge-queue receipt'
 
 # Full-set artifact integrity, plumbing-only reuse, and moved-main/no-receipt
-# controls now exercise the real consumer in scripts/test-full-gate-receipts.py. A bare
 # cas/full-gate status is deliberately insufficient; retired status-only and
 # separate full-journeys fixtures no longer authorize queue shortcuts.
 non_queue_output="$guard_tmp/queue-non-pr-ref.output"

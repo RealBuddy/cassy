@@ -96,7 +96,6 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
         && task.deliverables.factory_branch_anchor.as_deref()
             .is_some_and(crate::factory_delivery_wake::full_sha)).cloned().collect();
     tasks.retain(|task| {
-        // These intentional waits have no local next step. Removing them also resets any previous stall episode.
         if dependency_held.contains(&task.id)
             || task.assignee.as_ref().is_some_and(|who| held_assignees.contains(who))
         {

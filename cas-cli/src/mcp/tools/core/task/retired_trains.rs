@@ -84,12 +84,11 @@ pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Val
                             "release trains retired; target main",
                         )?;
                     }
-                    crate::store::publish_direct_task_write(root, &task.id)
-                        .map_err(anyhow::Error::msg)?;
                 } else {
                     store.update_if_current(&task, &current)?;
                 }
             }
+            crate::store::publish_direct_task_write(root, &task.id).map_err(anyhow::Error::msg)?;
             store.remove_dependency_of_type(&task.id, &train.id, DependencyType::ParentChild)?;
             moved.push(task.id);
         }
@@ -127,6 +126,7 @@ mod tests {
             TaskStatus::InProgress,
             TaskStatus::Blocked,
             TaskStatus::AwaitingMerge,
+            TaskStatus::AwaitingMerge,
         ]
         .into_iter()
         .enumerate()
@@ -159,10 +159,35 @@ mod tests {
             store
                 .create_atomic(&child, &[], Some(&train.id), None)
                 .unwrap();
+            if status == TaskStatus::AwaitingMerge {
+                let receipt = cas_store::build_worker_completion_receipt(
+                    &cas_types::WorkerCompletionReceiptInput {
+                        task_id: child.id.clone(),
+                        worker_agent_id: "worker".into(),
+                        repo_selector: "project:fixture".into(),
+                        source_branch: "factory/worker".into(),
+                        commit_sha: "b".repeat(40),
+                        merge_base_sha: "a".repeat(40),
+                        target_branch: train.branch.clone().unwrap(),
+                        target_sha: "a".repeat(40),
+                        proof_reference: "fixture".into(),
+                        scope_summary: "delivery".into(),
+                        artifact_path: None,
+                    },
+                    "worker",
+                    chrono::Utc::now(),
+                );
+                let state = if n == 3 {
+                    cas_types::WorkerDeliveryState::AwaitingMerge
+                } else {
+                    cas_types::WorkerDeliveryState::Merged
+                };
+                cas_store::create_worker_delivery(&root, &receipt, state, "supervisor").unwrap();
+            }
         }
         let first = retire(&root, "supervisor").unwrap();
-        assert_eq!(first["migrated"].as_array().unwrap().len(), 4);
-        assert_eq!(first["superseded"].as_array().unwrap().len(), 4);
+        assert_eq!(first["migrated"].as_array().unwrap().len(), 5);
+        assert_eq!(first["superseded"].as_array().unwrap().len(), 5);
         let before = serde_json::to_value(store.list(None).unwrap()).unwrap();
         for task in store.list(None).unwrap() {
             if is_release_train(&task) {
@@ -188,6 +213,19 @@ mod tests {
                     );
                     assert_eq!(task.status, TaskStatus::Open);
                     assert!(!task.pending_worktree_merge);
+                    let (receipt, delivery) =
+                        cas_store::get_latest_worker_delivery(&root, &task.id)
+                            .unwrap()
+                            .unwrap();
+                    assert_ne!(receipt.target_branch, "main");
+                    assert_eq!(
+                        delivery.state,
+                        if task.id == "cas-child3" {
+                            cas_types::WorkerDeliveryState::Stale
+                        } else {
+                            cas_types::WorkerDeliveryState::Merged
+                        }
+                    );
                 }
                 assert!(store.get_parent_epic(&task.id).unwrap().is_none());
                 assert_eq!(

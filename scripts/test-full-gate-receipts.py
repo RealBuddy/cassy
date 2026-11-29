@@ -66,7 +66,6 @@ class FullGateReceipts(unittest.TestCase):
         return json.loads(result.stdout) if result.stdout and not expected else None
 
     def test_exact_tree_requeue_validates_successful_producer_jobs(self):
-        # Execute the actual composite's shell, not a parallel CLI wiring.
         action=yaml.safe_load((SCRIPT.parent.parent/'.github/actions/full-gate-job/action.yml').read_text())
         body=action['runs']['steps'][0]['run']
         (self.repo/'scripts').mkdir()

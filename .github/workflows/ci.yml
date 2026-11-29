@@ -949,7 +949,6 @@ jobs:
 
   # The release, CI and factory machinery's own tests. They compile no Rust.
   # Visual-QA tool fixtures follow their registered inputs; full assembly
-  # retains the exhaustive Makefile tier.
   fast-validation-ci-tiers:
     name: Fast Validation — CI tiers
     if: >-
