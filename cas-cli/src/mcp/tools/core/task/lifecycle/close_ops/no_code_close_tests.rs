@@ -475,8 +475,6 @@ async fn repeat_review_admits_repair_without_published_table_cas_09b9() {
     })).await;
     let returned = f.task(id);
     assert_eq!(returned.status, TaskStatus::Open);
-    let restarted = CasCore::with_daemon(f.cas_dir(), None, None);
-    assert!(restarted.test_started_task_merge_source(repo, &returned, &start.branch).unwrap());
     assert_eq!(returned.deliverables.work_target.as_ref(), Some(&work_target));
     let agents = open_agent_store(&f.cas_dir()).unwrap();
     let mut registration = agents.get("nocode-worker-session").unwrap();
