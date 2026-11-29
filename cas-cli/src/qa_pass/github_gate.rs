@@ -107,8 +107,8 @@ const HEREDOC_DATA_CONSUMERS: [&str; 14] = [
 /// them is a known data consumer (cas-0169: a file written through a heredoc
 /// whose body quoted a merge command was refused as a merge). A body whose
 /// terminator never appears is kept, because the shell may not read it as a
-/// heredoc; so is an unquoted body holding `$(` or a backtick, which the shell
-/// runs before the consumer reads anything.
+/// heredoc; so is an unquoted body containing `$` or a backtick, since the
+/// shell processes line continuations and expansions before the consumer reads it.
 fn strip_data_heredoc_bodies(command: &str) -> String {
     let lines: Vec<&str> = command.lines().collect();
     let mut kept = Vec::with_capacity(lines.len());
@@ -132,7 +132,7 @@ fn strip_data_heredoc_bodies(command: &str) -> String {
                         && (quoted
                             || !lines[index..index + offset]
                                 .iter()
-                                .any(|body| body.contains("$(") || body.contains('`'))) =>
+                                .any(|body| body.contains(['$', '`']))) =>
                 {
                     // Drop the body; keep the terminator line.
                     index += offset;
@@ -1185,6 +1185,7 @@ mod tests {
             ),
             ("cat <<EOF\n$( gh pr merge 9 )\nEOF", 9),
             ("cat <<EOF\n`gh pr merge 10`\nEOF", 10),
+            ("cat <<EOF\n$\\\n( gh pr merge 11 )\nEOF", 11),
         ] {
             assert_eq!(only(command).selector, MergeSelector::Number(number));
             let quoted = command
