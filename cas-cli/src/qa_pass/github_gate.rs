@@ -1171,15 +1171,9 @@ mod tests {
             MergeSelector::Number(8)
         );
         // An unquoted delimiter lets the shell run `$(...)` in the body first.
-        let expanded = patch.replace("'PATCH'", "PATCH");
-        assert_eq!(
-            only(&expanded.replace(
-                "run(\"gh pr merge 77 --squash\");",
-                "$( gh pr merge 8 --squash )"
-            ))
-            .selector,
-            MergeSelector::Number(8)
-        );
+        let substitution = "apply_patch <<PATCH\n*** Begin Patch\n+    $( gh pr merge 8 --squash )\n*** End Patch\nPATCH";
+        assert_eq!(only(substitution).selector, MergeSelector::Number(8));
+        assert!(github_merges_in(&substitution.replace("<<PATCH", "<<'PATCH'")).is_empty());
         // A here-string opens no body.
         assert_eq!(
             only("cat <<< x\ngh pr merge 7").selector,
