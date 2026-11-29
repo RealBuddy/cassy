@@ -2665,7 +2665,7 @@ async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
     let _keep = &temp;
     let config = cas_dir.join("config.toml");
     let body = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{body}github_status = true\n")).unwrap();
+    std::fs::write(&config, body.replace("[qa]", "[qa]\ngithub_status = true")).unwrap();
     let head = git(&repo, &["rev-parse", "factory/test-agent"]);
     // cas-0169: the project's own GitHub repository; rounds are scoped to it.
     git(

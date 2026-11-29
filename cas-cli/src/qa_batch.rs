@@ -491,7 +491,9 @@ pub(crate) fn commit(repo: &Path, rev: &str) -> Option<String> {
 pub(crate) fn delivery_anchor(repo: &Path, task: &Task) -> Option<String> {
     use crate::mcp::tools::core::task::lifecycle::close_ops::{task_delivery_branch, delivery_branch_tip};
     if !matches!(task.status, cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled)
-        && let Some(branch) = task_delivery_branch(repo, task)
+        && let Some(branch) = task.deliverables.parked_branch.clone()
+            .or_else(|| task.deliverables.factory_branch_start.as_ref().map(|start| start.branch.clone()))
+            .or_else(|| task_delivery_branch(repo, task))
     {
         if let Some(tip) = delivery_branch_tip(repo, task, &branch) {
             return Some(tip);
@@ -561,10 +563,11 @@ pub(crate) fn delivery_generation(task: &Task) -> String {
 
 pub(crate) fn resolved_delivery_anchor(repo: &Path, task: &Task, target: &str) -> Option<String> {
     let d = &task.deliverables;
-    if d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty()
-        && d.factory_branch_start.is_some()
-    {
-        return merged_branch_anchor(repo, task, target);
+    if d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty() {
+        let merged = merged_branch_anchor(repo, task, target);
+        if merged.is_some() || d.factory_branch_start.is_some() {
+            return merged;
+        }
     }
     delivery_anchor(repo, task).or_else(|| {
         let d = &task.deliverables;

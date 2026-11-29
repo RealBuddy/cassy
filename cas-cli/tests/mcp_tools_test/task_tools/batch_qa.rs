@@ -1010,7 +1010,7 @@ async fn batch_qa_receipt_rejects_invalid_bindings_cas_d697() {
     ] {
         let id = format!("cas-anchor-{name}");
         let mut task = Task::new(id.clone(), "Invalid recovery boundary".into());
-        task.assignee = Some("absent-worker".into());
+        task.assignee = Some("test-agent".into());
         task.deliverables.parked_branch = Some(format!("factory/absent-worker-{id}"));
         task.deliverables.factory_branch_anchor = active;
         task.deliverables.historical_factory_branch_anchors = history;
