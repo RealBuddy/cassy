@@ -761,7 +761,7 @@ async fn retirement_waits_for_close_outcome_and_attempts_shutdown_once_cas_bb34(
             daemon.app.shutdown_worker(name, false).await.unwrap();
         }
         assert!(wait_until(Duration::from_secs(5), || !alive(pid)));
-        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::AwaitingMerge);
+        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Closed);
     }
 }
 

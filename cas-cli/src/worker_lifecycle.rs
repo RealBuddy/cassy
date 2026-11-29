@@ -453,12 +453,12 @@ mod tests {
                     assert!(notices.iter().any(|row| row.id == prompt));
                     let worker_core = CasCore::with_daemon(root.clone(), None, None);
                     worker_core.set_agent_id_for_testing(worker.id.clone());
-                    worker_core
-                        .cas_task_start(Parameters(crate::mcp::tools::IdRequest {
-                            id: task.id.clone(),
-                        }))
-                        .await
-                        .unwrap();
+                    let start = || worker_core.cas_task_start(Parameters(crate::mcp::tools::IdRequest {
+                        id: task.id.clone(),
+                    }));
+                    // A first start may first hand the worker its queued findings.
+                    let _ = start().await;
+                    start().await.unwrap();
                     assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
                     task = tasks.get(&task.id).unwrap();
                 }
