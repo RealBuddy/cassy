@@ -156,7 +156,7 @@ fn publish_train_branch(repo: &Path, lane: &str, integration: &str) -> Result<()
 }
 
 /// Prefer shared origin history over a machine's possibly stale local branch.
-pub(super) fn branch_tip(repo: &Path, branch: &str) -> Option<String> {
+pub(crate) fn branch_tip(repo: &Path, branch: &str) -> Option<String> {
     [format!("refs/remotes/origin/{branch}"), format!("refs/heads/{branch}")]
         .iter()
         .find_map(|reference| {

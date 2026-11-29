@@ -944,6 +944,17 @@ pub(super) fn release_roots(current_root: Option<&Path>) -> Result<std::collecti
     Ok(roots)
 }
 
+/// The release commits `release track` recorded for `train_id`, one per cut version.
+pub(crate) fn tracked_release_commits(root: &Path, train_id: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root.join("releases")) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|entry| serde_json::from_slice::<ReleaseContext>(&fs::read(entry.path()).ok()?).ok())
+        .filter(|context| context.train_id == train_id)
+        .filter_map(|context| context.release_commit)
+        .collect()
+}
+
 /// The tracked cut receipt of `version` for `repo`, if this project cut it.
 pub(super) fn tracked_context(root: &Path, repo: &str, version: &str) -> Result<Option<ReleaseContext>> {
     let path = receipt_path(root, version)?;
