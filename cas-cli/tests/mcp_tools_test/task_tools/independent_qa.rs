@@ -2660,7 +2660,7 @@ async fn independent_qa_status_falls_back_to_explicit_origin_cas_28c8() {
 
 async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
     let mut test_env = TestEnvGuard::temp_home();
-    let (temp, core, repo, task_id) = fixture(&mut test_env);
+    let (temp, core, repo, task_id) = fixture_with_project(&mut test_env, Some("qa-status-project"));
     let cas_dir = repo.join(".cas");
     let _keep = &temp;
     let config = cas_dir.join("config.toml");
@@ -2677,6 +2677,11 @@ async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
             "https://github.com/acme/gabber.git",
         ],
     );
+    let remote = temp.path().join(".git/status-origin.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&repo, &["config", &format!("url.{}.insteadOf", remote.display()), "https://github.com/acme/gabber.git"]);
+    git(&repo, &["push", "-q", "origin", "main", "factory/test-agent"]);
     git(
         &repo,
         &["remote", "add", "upstream", "https://github.com/upstream/wrong.git"],

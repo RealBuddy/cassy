@@ -559,10 +559,13 @@ pub(crate) fn delivery_generation(task: &Task) -> String {
     format!("cycle:{}", task.deliverables.delivery_cycle)
 }
 
-/// The delivery identity every receipt consumer shares: the recorded anchor, or,
-/// when none was ever recorded (PR merge), the merged branch tip. Invalid
-/// recorded anchors never fall back.
 pub(crate) fn resolved_delivery_anchor(repo: &Path, task: &Task, target: &str) -> Option<String> {
+    let d = &task.deliverables;
+    if d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty()
+        && d.factory_branch_start.is_some()
+    {
+        return merged_branch_anchor(repo, task, target);
+    }
     delivery_anchor(repo, task).or_else(|| {
         let d = &task.deliverables;
         (d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty())

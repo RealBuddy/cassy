@@ -7760,7 +7760,14 @@ impl CasCore {
         };
 
         let close_target = declared_repo_context.as_ref().map(|context| context.target_branch.clone())
-            .or_else(|| resolve_close_gate_default_branch(&close_project_root).ok());
+            .or_else(|| resolve_close_parent_branch(
+                task.worktree_id.as_deref().and_then(|id| self.open_worktree_store().ok()
+                    .and_then(|store| store.get(id).ok()).map(|wt| wt.parent_branch)),
+                parent_epic.as_ref().and_then(|epic| epic.branch.clone()),
+                parent_epic.as_ref().and_then(|epic| epic.deliverables.work_target.as_ref()
+                    .map(|target| target.target_branch.clone())),
+                &close_project_root,
+            ).ok());
         let integrated_receipt = req.commit_receipt.as_deref().is_some_and(|receipt| {
             close_target.as_deref().is_some_and(|target|
                 commit_is_merged_into_parent(&close_project_root, receipt, target))
