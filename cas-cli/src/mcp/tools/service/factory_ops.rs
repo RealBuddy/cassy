@@ -5120,7 +5120,7 @@ impl CasService {
                 .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
         let scoped_worker_count = scoped_workers.len();
         let compact = req.full != Some(true) && req.detail != Some(true) && req.summary != Some(true);
-        if (compact || req.summary == Some(true)) && req.full != Some(true) {
+        if req.summary == Some(true) && req.full != Some(true) {
             let mut summary = render_worker_liveness_summary_scoped(
                 &liveness_rows,
                 &scoped_workers,
@@ -5176,9 +5176,7 @@ impl CasService {
             } else {
                 format!("{}\n{summary}\n{}", health.trim_end(), mailbox_health.trim_end())
             };
-            return Ok(Self::success(if compact {
-                bounded_tool_summary(&answer, "factory action=worker_status full=true")
-            } else { answer }));
+            return Ok(Self::success(answer));
         }
 
         // cas-e477: supervisors of this repo on other machines or sessions,
@@ -5561,7 +5559,9 @@ impl CasService {
                 ));
             }
             msg.push_str(&format!("\n{binary_versions}\n"));
-            return Ok(Self::success(msg));
+            return Ok(Self::success(if compact {
+                bounded_tool_summary(&msg, "factory action=worker_status full=true")
+            } else { msg }));
         }
 
         let owned = supervisor_owned_workers();
@@ -6464,7 +6464,7 @@ impl CasService {
                 // the verdict with evidence makes every row lose its alert,
                 // which hides both healthy turn boundaries and real stalls.
                 let activity_info = if let Some((_, observation)) =
-                    liveness_rows.iter().find(|(name, _)| name == &agent.name)
+                    liveness_rows.iter().filter(|_| !compact).find(|(name, _)| name == &agent.name)
                 {
                     format!("{activity_info}\n    evidence: {}", observation.evidence)
                 } else {
@@ -6507,34 +6507,50 @@ impl CasService {
                     .find(|(name, _)| name == &agent.name)
                     .map(|(_, observation)| observation.state.as_str())
                     .unwrap_or("stalled");
-                output.push_str(&format!(
-                    "  liveness: {execution} | {} (heartbeat: {}){}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n    session: {}\n",
-                    &agent.name,
-                    since,
-                    if usage_limited {
+                if compact {
+                    let availability = if usage_limited {
                         match worker_cli {
                             cas_mux::SupervisorCli::Claude => " [UNAVAILABLE: Claude usage limit]",
                             _ => " [UNAVAILABLE: Codex usage limit]",
                         }
-                    } else {
-                        liveness_label
-                    },
-                    held_label,
-                    clone_info,
-                    git_info,
-                    transcript_info,
-                    model_info,
-                    account_info,
-                    context_info,
-                    compaction_info,
-                    activity_info,
-                    progress_timestamps,
-                    harness_turn_info,
-                    task_info,
-                    inbox_info,
-                    rehome_info,
-                    session_uuid
-                ));
+                    } else { liveness_label };
+                    let resets = if usage_limited {
+                        worker_usage_reset_lines(agent, transcript_path_for_worker.as_deref(), now)
+                    } else { String::new() };
+                    output.push_str(&format!(
+                        "  liveness: {execution} | {} (heartbeat: {since}){availability}{held_label}{clone_info}{context_info}{activity_info}{task_info}{inbox_info}{rehome_info}{resets}\n",
+                        agent.name,
+                    ));
+                } else {
+                    output.push_str(&format!(
+                        "  liveness: {execution} | {} (heartbeat: {}){}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n    session: {}\n",
+                        &agent.name,
+                        since,
+                        if usage_limited {
+                            match worker_cli {
+                                cas_mux::SupervisorCli::Claude => " [UNAVAILABLE: Claude usage limit]",
+                                _ => " [UNAVAILABLE: Codex usage limit]",
+                            }
+                        } else {
+                            liveness_label
+                        },
+                        held_label,
+                        clone_info,
+                        git_info,
+                        transcript_info,
+                        model_info,
+                        account_info,
+                        context_info,
+                        compaction_info,
+                        activity_info,
+                        progress_timestamps,
+                        harness_turn_info,
+                        task_info,
+                        inbox_info,
+                        rehome_info,
+                        session_uuid
+                    ));
+                }
                 if worker_cli == cas_mux::SupervisorCli::OpenCode {
                     let opencode_info =
                         crate::mcp::tools::service::opencode_liveness::render_status(
@@ -6570,7 +6586,9 @@ impl CasService {
 
         output.push_str(&format!("\n{binary_versions}\n"));
         output.push_str(&crate::supervisor_continuity::status_section(&self.inner.cas_root));
-        Ok(Self::success(output))
+        Ok(Self::success(if compact {
+            bounded_tool_summary(&output, "factory action=worker_status full=true")
+        } else { output }))
     }
 
     pub(super) async fn factory_worker_activity(
@@ -8350,8 +8368,8 @@ impl CasService {
             let unknown = collection.statuses.iter().filter(|row| row.refs_unresolved).count();
             let unmerged = collection.statuses.iter().filter(|row| row.unmerged_count > 0).count();
             let content_issues = collection.statuses.iter().filter(|row| !row.dropped_paths.is_empty() || row.content_check_error.is_some()).count();
-            let summary = format!(
-                "Epic {epic_id}: {} children; {} open, {} in progress, {} blocked, {} awaiting merge, {} terminal\nBranch: {parent_branch}\nChecked: {}/{}; partial={}\nUnmerged: {unmerged}; unreadable refs: {unknown}; content issues: {content_issues}\nRetained local work: {}; inventory partial={}\n{}\nNext: inspect full detail before merging or closing.\n",
+            let mut summary = format!(
+                "Epic {epic_id}: {} children; {} open, {} in progress, {} blocked, {} awaiting merge, {} terminal\nParent branch: {parent_branch}\nChecked: {}/{}; partial={}\nUnmerged: {unmerged}; unreadable refs: {unknown}; content issues: {content_issues}\nRetained local work: {}; inventory partial={}\n{}\nNext: inspect full detail before merging or closing.\n",
                 subtasks.len(), count(cas_types::TaskStatus::Open), count(cas_types::TaskStatus::InProgress),
                 count(cas_types::TaskStatus::Blocked), count(cas_types::TaskStatus::AwaitingMerge),
                 subtasks.iter().filter(|task| task.is_terminal()).count(),
@@ -8359,6 +8377,22 @@ impl CasService {
                 retained_tasks.len(), retained.is_partial(),
                 shipping,
             );
+            if !stacked_on.is_empty() {
+                let quoted: Vec<_> = stacked_on.iter().map(|branch| format!("'{branch}'")).collect();
+                let mut order = quoted.clone();
+                order.push(format!("'{parent_branch}'"));
+                summary.push_str(&format!(
+                    "Stacked on: {} unlanded epic branch(es) — {}\nLanding order: {}\n",
+                    stacked_on.len(), quoted.join(" → "), order.join(" → "),
+                ));
+            }
+            if !collection.statuses.is_empty()
+                && !collection.statuses.iter().any(|row| row.blocks_epic_close())
+                && unknown == 0 && retained_tasks.is_empty()
+                && !retained.is_partial() && !collection.budget_exhausted
+            {
+                summary.push_str("✓ All child factory branches are merged into the parent epic branch.\n");
+            }
             return Ok(Self::success(bounded_tool_summary(&summary, &format!("factory action=epic_status id={epic_id} full=true"))));
         }
         Ok(Self::success(report))
