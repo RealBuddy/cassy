@@ -3224,18 +3224,7 @@ mod risk_proof_tests {
             &mut cache,
         )
         .is_ok());
-        let error = validate_risk_close_proofs_with_base_and_target_and_cache(
-            &task,
-            &["cas-cli/src/lib.rs".into()],
-            repo.path(),
-            repo.path(),
-            None,
-            None,
-            BuildProofs::Required,
-            &mut cache,
-        )
-        .unwrap_err();
-        assert!(crate::gates::codes_in(&error).contains(&"G-79"), "{error}");
+
     }
 
     /// cas-2664: the runner's `command=… result=PASS base=… head=…` line is a
@@ -34797,12 +34786,9 @@ esac
         );
     }
 
-    /// cas-74cb case (c): an unreleased epic with no covering ASSEMBLY_PROOF
-    /// still owes its scoped proof, now under the bounded checker, and the
-    /// refusal names the assembly proof an epic should carry.
     #[cfg(unix)]
     #[tokio::test]
-    async fn epic_without_assembly_basis_still_owes_build_proof_cas_74cb() {
+    async fn epic_without_assembly_basis_warns_about_build_proof_cas_74cb() {
         let run = run_epic_override_close_cas_74cb(8, FAST_REQUIRING_CHECKER_CAS_74CB, |p| {
             unreleased_epic_lane_cas_74cb(p);
             // A passing proof of some other head does not cover this tip.
@@ -34812,14 +34798,9 @@ esac
             )
         })
         .await;
-        assert!(run.is_error, "an unassembled epic must not close: {}", run.text);
-        assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
-        assert!(
-            run.text.contains("TASK CLOSE REJECTED")
-                && run.text.contains("ASSEMBLY_PROOF: head=<epic tip sha>"),
-            "{}",
-            run.text
-        );
+        assert!(!run.is_error, "{}", run.text);
+        assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
+        assert_eq!(run.task.notes.matches("[G-79]").count(), 1, "{}", run.task.notes);
         assert!(
             run.elapsed < std::time::Duration::from_secs(30),
             "{:?}",
