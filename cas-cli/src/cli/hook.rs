@@ -147,7 +147,8 @@ fn execute_worker_release_cut_push() -> anyhow::Result<()> {
     let tasks = store::open_task_store(&root)?.list(None)?;
     let (train, freeze) = crate::mcp::tools::core::workflow::release_freeze::frozen_target(&root, &tasks, &branch)
         .with_context(|| format!("H-40: {branch} is not a frozen release train lane"))?;
-    ensure!(crate::mcp::tools::core::workflow::release_freeze::is_prepared_release(&root, &repo, &train, &freeze, &local),
+    ensure!(crate::mcp::tools::core::workflow::release_freeze::prepared_releases(&root, &repo, &train, &freeze)
+        .iter().any(|release| release.eq_ignore_ascii_case(&local)),
         "H-40: {local} is not the release commit prepared on {}'s frozen tip", train.id);
     Ok(())
 }
