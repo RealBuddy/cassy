@@ -118,7 +118,7 @@ impl SyncingRuleStore {
 
     // Receipts live outside the generated directory, so clearing it leaves
     // them intact.
-    fn receipt_path(project_root: &Path, id: &str) -> PathBuf {
+    pub(crate) fn receipt_path(project_root: &Path, id: &str) -> PathBuf {
         let filename: String = id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
         project_root.join(".cas/rule-projections").join(filename)
     }
