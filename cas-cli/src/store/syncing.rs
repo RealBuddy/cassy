@@ -206,26 +206,30 @@ impl SyncingRuleStore {
             self.record_projection(&rule.id, "projected")?;
             return Ok(rule);
         }
-        if receipt.as_deref() == Some("unprojected")
+        let projected = receipt.as_deref() == Some("projected");
+        if projected
+            || receipt.as_deref() == Some("unprojected")
             || (receipt.is_none() && !self.predates_receipts(&rule.id))
         {
-            // Known new writes and post-marker Cloud arrivals are new policy,
-            // not unknown legacy absence; projection must not re-enqueue pull.
-            self.record_projection(&rule.id, "unprojected")?;
+            // A missing projection is generated output gone missing (stash,
+            // checkout, rm), never an operator decision: the store is the
+            // source, so re-project and leave the rule's status alone. Known
+            // new writes and post-marker Cloud arrivals are new policy, not
+            // unknown legacy absence; projection must not re-enqueue pull.
+            if !projected {
+                self.record_projection(&rule.id, "unprojected")?;
+            }
             self.try_sync(&rule)?;
             return Ok(rule);
         }
-        let deleted = receipt.as_deref() == Some("projected");
-        let reason = if deleted {
-            "retired: previously projected rule file was removed"
-        } else {
-            self.record_projection(&rule.id, "held")?;
-            "held: file absent; use rule action=restore to keep, or delete to retire"
-        };
-        rule.status = if deleted { RuleStatus::Retired } else { RuleStatus::Stale };
-        self.inner.update_with_metadata(&rule, Some("rule projection reconciliation"), Some(reason))?;
+        self.record_projection(&rule.id, "held")?;
+        rule.status = RuleStatus::Stale;
+        self.inner.update_with_metadata(
+            &rule,
+            Some("rule projection reconciliation"),
+            Some("held: file absent; use rule action=restore to keep, or delete to retire"),
+        )?;
         // A legacy hold is local uncertainty, never a speculative Cloud change.
-        if deleted { self.queue_upsert(&rule); }
         Ok(rule)
     }
 
@@ -528,8 +532,11 @@ mod tests {
         r
     }
 
+    /// cas-4248: a stash or checkout briefly removes the generated directory.
+    /// Files are outputs of the store, so absence re-projects and never
+    /// retires a rule.
     #[test]
-    fn deleting_projected_rule_files_retires_their_store_source_cas_83c3() {
+    fn missing_projected_rule_files_are_reprojected_not_retired_cas_4248() {
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let temp = TempDir::new().unwrap();
         let root = temp.path().join(".cas");
@@ -543,26 +550,23 @@ mod tests {
         rule.status = cas_types::RuleStatus::Proven;
         rule.helpful_count = 1;
         store.add(&rule).unwrap();
-        assert!(target.join("rule-deleted.md").exists());
         let mut hard = make_rule("rule-hard-deleted", Scope::Project);
         hard.content = "HARD RULE: operator policy".into();
         hard.authorize_operator_hard_rule("operator:fixture");
         store.add(&hard).unwrap();
-        assert!(target.join("rule-hard-deleted.md").exists());
-        // Generated files need not be tracked: deleting the whole rules
-        // directory must still withdraw the policy from prompt injection.
+        let versions = inner.list_versions("rule-deleted").unwrap().len();
         std::fs::remove_dir_all(&target).unwrap();
-        // A fresh wrapper must discover the deletion from durable receipts.
-        let store = SyncingRuleStore::new(inner, target.clone(), 1)
+        // A fresh wrapper sees the receipts but not the files.
+        let store = SyncingRuleStore::new(inner.clone(), target.clone(), 1)
             .with_project_root(temp.path().to_path_buf());
         let rows = store.list().unwrap();
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|rule| rule.status == cas_types::RuleStatus::Retired));
-        cas_core::Syncer::new(target.clone(), 1).sync_all(&rows).unwrap();
-        assert!(!target.join("rule-deleted.md").exists());
-        assert!(store.list_proven().unwrap().is_empty());
-        assert_eq!(store.get("rule-deleted").unwrap().content, rule.content,
-                   "retirement preserves the source and history");
+        assert!(rows.iter().all(|row| SyncingRuleStore::live(row)), "no rule changes status");
+        assert_eq!(inner.get("rule-deleted").unwrap().status, RuleStatus::Proven);
+        assert_eq!(inner.list_versions("rule-deleted").unwrap().len(), versions);
+        assert!(target.join("rule-deleted.md").is_file());
+        assert!(target.join("rule-hard-deleted.md").is_file());
+        assert_eq!(store.list_proven().unwrap().len(), 1);
     }
 
     #[test]
