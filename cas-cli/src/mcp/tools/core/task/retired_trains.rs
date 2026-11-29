@@ -113,12 +113,40 @@ mod tests {
     use super::*;
     use cas_types::WorkTarget;
 
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    fn init_repo(repo: &Path) {
+        git(repo, &["init", "-b", "main"]);
+        git(repo, &["config", "user.name", "Fixture"]);
+        git(repo, &["config", "user.email", "fixture@example.test"]);
+        git(repo, &["commit", "--allow-empty", "-m", "landed"]);
+        git(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    }
+
     #[test]
     fn retires_all_open_trains_and_children_once() {
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let temp = tempfile::tempdir().unwrap();
+        init_repo(temp.path());
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
-        std::fs::write(root.join("config.toml"), "[factory]\nrelease_train=true\n").unwrap();
+        std::fs::write(
+            root.join("config.toml"),
+            "[project]\ncanonical_id=\"fixture\"\n[factory]\nrelease_train=true\n",
+        )
+        .unwrap();
         let store = crate::store::open_task_store(&root).unwrap();
         for (n, status) in [
             TaskStatus::Open,
@@ -134,6 +162,7 @@ mod tests {
             train.task_type = TaskType::Epic;
             train.labels = vec![RELEASE_TRAIN_LABEL.into(), "release-train-cut".into()];
             train.branch = Some(format!("epic/release-train-{n}"));
+            git(temp.path(), &["branch", train.branch.as_deref().unwrap()]);
             train.deliverables.work_target = Some(WorkTarget {
                 repo_selector: "project:fixture".into(),
                 target_branch: "main".into(),
@@ -184,7 +213,19 @@ mod tests {
                 cas_store::create_worker_delivery(&root, &receipt, state, "supervisor").unwrap();
             }
         }
+        git(temp.path(), &["checkout", "epic/release-train-0"]);
+        git(temp.path(), &["commit", "--allow-empty", "-m", "unlanded"]);
+        assert_eq!(
+            git(
+                temp.path(),
+                &["rev-list", "--count", "origin/main..epic/release-train-0"]
+            ),
+            "1"
+        );
         let first = retire(&root, "supervisor").unwrap();
+        eprintln!(
+            "REPRO: train cas-tr0 is one commit ahead of origin/main; retire returned {first}"
+        );
         assert_eq!(first["migrated"].as_array().unwrap().len(), 5);
         assert_eq!(first["superseded"].as_array().unwrap().len(), 5);
         let before = serde_json::to_value(store.list(None).unwrap()).unwrap();
