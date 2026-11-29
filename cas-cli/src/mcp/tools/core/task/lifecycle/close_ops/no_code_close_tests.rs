@@ -4242,7 +4242,8 @@ async fn pushed_identity_ignores_stale_anchors_and_receipts_at_park() {
         })).await;
         let parked = f.task(id);
         assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{stale}: {response}");
-        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
+        let recorded = if stale == "landed" { prior.as_str() } else { tip.as_str() };
+        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(recorded), "{stale}: {response}");
         assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(lane.as_str()));
         assert_eq!(crate::qa_batch::delivery_anchor(f.dir.path(), &parked), Some(tip.clone()));
         let state = open_task_store(&f.cas_dir()).unwrap().get_execution_state(id).unwrap().unwrap();
