@@ -7,6 +7,7 @@ use std::time::Duration;
 
 mod frozen_train_ci;
 mod epic_ci;
+mod red_ci_override;
 
 /// A bounded response from the `gh api` invocation used by the merge receipt.
 /// Keeping status, stdout, and stderr together lets classification distinguish
@@ -698,12 +699,11 @@ fn superseded_code_ci(
 
 /// The workflow run in a check-run's Actions URL, which is `.../actions/runs/<id>/job/<job>`.
 fn check_run_workflow_id(run: &serde_json::Value) -> Option<&str> {
-    let tail = run
-        .get("html_url")
-        .and_then(serde_json::Value::as_str)?
-        .split_once("/actions/runs/")?
-        .1;
-    let id = tail.split('/').next()?;
+    workflow_run_in_url(run.get("html_url").and_then(serde_json::Value::as_str)?)
+}
+
+fn workflow_run_in_url(url: &str) -> Option<&str> {
+    let id = url.split_once("/actions/runs/")?.1.split('/').next()?;
     (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
 }
 
@@ -825,6 +825,11 @@ fn fetch_branch_ci(sha: &str, cwd: &Path, repo: &str, binary: &Path) -> GhApiOut
 
 #[track_caller]
 fn gh_api_get(endpoint: &str, cwd: &Path, binary: &Path) -> GhApiOutput {
+    gh_api_get_within(endpoint, cwd, binary, BRANCH_CI_LOOKUP_TIMEOUT)
+}
+
+#[track_caller]
+fn gh_api_get_within(endpoint: &str, cwd: &Path, binary: &Path, timeout: Duration) -> GhApiOutput {
     let mut command = Command::new(binary);
     command
         .current_dir(cwd)
@@ -833,8 +838,8 @@ fn gh_api_get(endpoint: &str, cwd: &Path, binary: &Path) -> GhApiOutput {
     command.arg(endpoint).args(["-F", "per_page=100"]);
     match crate::bounded_process::run_command(
         &mut command,
-        crate::bounded_process::Deadline::after(BRANCH_CI_LOOKUP_TIMEOUT),
-        BRANCH_CI_LOOKUP_TIMEOUT,
+        crate::bounded_process::Deadline::after(timeout),
+        timeout,
     ) {
         Ok(output) => GhApiOutput {
             success: output.status.success(),
@@ -5155,7 +5160,12 @@ impl CasCore {
         let branch_ci_state = branch_ci_lookup.state;
         // cas-fd0a: CI state alone admits the merge; the daemon's red-epic
         // integration gate (cas-6f48) is retired with the rolling sweep.
-        let admission = admit_branch_ci(&branch_ci_state, supervisor_override, reason);
+        let admission = admit_branch_ci(&branch_ci_state, supervisor_override, reason).and_then(|accepted| match &branch_ci_state {
+            BranchCiState::Red { sha, url } if accepted => red_ci_override::require_red_on_target(
+                branch_ci_lookup.repo.as_deref(), url.as_deref(), sha, &worktree.parent_branch, &cwd,
+            ).map(|()| accepted),
+            _ => Ok(accepted),
+        });
         let ci_override = match admission {
             Ok(accepted) => accepted,
             Err(message) => {
