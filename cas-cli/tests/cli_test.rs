@@ -3872,9 +3872,12 @@ fn wait_returns_on_pid_exit_and_log_line_not_its_own_command_line_cas_5495() {
     let mut by_line = wait(&["--log", log.to_str().unwrap(), "--until", pattern]);
     assert!(finished(&mut by_line, quiet).is_none(), "matched its own --until argument");
     let mut appended = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
-    std::io::Write::write_all(&mut appended, b"Finished `release` profile in 42s\n").unwrap();
+    // The pattern already matches the unfinished line; the whole line is printed.
+    std::io::Write::write_all(&mut appended, b"Finished `release` profile in 42s").unwrap();
+    assert!(finished(&mut by_line, quiet).is_none(), "matched an unfinished line");
+    std::io::Write::write_all(&mut appended, b" [unoptimized]\n").unwrap();
     assert!(finished(&mut by_line, settle).is_some_and(|status| status.success()), "no return on the line");
     let mut printed = String::new();
     std::io::Read::read_to_string(&mut by_line.stdout.take().unwrap(), &mut printed).unwrap();
-    assert_eq!(printed.trim(), "Finished `release` profile in 42s");
+    assert_eq!(printed.trim(), "Finished `release` profile in 42s [unoptimized]");
 }

@@ -84,13 +84,14 @@ fn wait_for_line(log: &Path, until: &Regex) -> Result<()> {
         file.seek(SeekFrom::Start(offset))?;
         let mut chunk = Vec::new();
         file.read_to_end(&mut chunk)?;
-        let text = String::from_utf8_lossy(&chunk);
+        // An unfinished last line is read again, whole, on the next poll.
+        let complete = chunk.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+        let text = String::from_utf8_lossy(&chunk[..complete]);
         if let Some(line) = text.lines().find(|line| until.is_match(line)) {
             println!("{line}");
             return Ok(());
         }
-        // An unfinished last line is read again, whole, on the next poll.
-        offset += chunk.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1) as u64;
+        offset += complete as u64;
         std::thread::sleep(POLL);
     }
 }
