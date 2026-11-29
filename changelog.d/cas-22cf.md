@@ -1,3 +1,3 @@
 ### Fixed — Factory workers
 
-- **A parked worker fixes its own rejection** — Was: a worker shut down as soon as it parked, so a pre-merge rejection or `request_changes` found no live worker and the supervisor had to spawn a fresh one and transfer the branch. Now: the worker stays live and idle until its task merges, closes or is cancelled; a rejection wakes that same worker on its own branch, and it shuts down at close as before. It still takes no new task while parked.
+- **A parked worker fixes its own delivery** — The worker stays live and idle until its task merges, closes or is cancelled. A merge conflict or the supervisor’s `request_changes` wakes the same worker on its own branch. A verifier rejection reaches the worker through the supervisor’s `request_changes`. The worker takes no new task while parked.
