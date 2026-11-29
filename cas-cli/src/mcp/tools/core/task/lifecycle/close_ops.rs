@@ -8085,7 +8085,16 @@ impl CasCore {
                 })
                 .flatten()
         }).flatten();
-        if branch_head.as_deref().is_some_and(|head| !commit_is_merged_into_parent(&close_project_root, head, &resolved_parent_branch)) {
+        let integrated_receipt = req.commit_receipt.as_deref().is_some_and(|receipt|
+            commit_is_merged_into_parent(&close_project_root, receipt, &resolved_parent_branch));
+        let delivered_source = task.deliverables.factory_branch_anchor.as_deref()
+            .and_then(|anchor| resolve_branch_sha(&close_project_root, anchor))
+            .or_else(|| req.commit_receipt.as_deref()
+                .and_then(|receipt| resolve_branch_sha(&close_project_root, receipt)));
+        if branch_head.as_deref().is_some_and(|head|
+            !commit_is_merged_into_parent(&close_project_root, head, &resolved_parent_branch)
+                && (!integrated_receipt || delivered_source.as_deref().is_some_and(|source|
+                    source != head && git_commit_is_ancestor(&close_project_root, source, head)))) {
             if req.commit_receipt.is_some() {
                 close_notes.record(&mut task, "Advisory: commit_receipt is informational; the delivery branch tip is used.");
             }
