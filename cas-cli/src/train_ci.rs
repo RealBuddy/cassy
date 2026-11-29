@@ -48,33 +48,12 @@ pub(crate) fn release_red(root: &Path, train: &str) -> Option<Value> {
 }
 
 /// A known red holds an existing queue even while its repair's tip is pending.
-/// An override belongs to one observed red run, never to a future failure.
 // gate[G-114 train-merge as-of]: Train suite red hold
-// gate-audit[supervisor_override]: bypass G-114 Train-merge producer tags only a newly accepted red-run token; replaying the same token adds no fact.
-// gate-audit[prior_override]: selector Replays the identical stored CI exception; only a newly accepted token emits G-114.
-// gate-audit[accepted_by]: train_merge
-pub(crate) fn guard(
-    core: &crate::mcp::CasCore,
-    train: &str,
-    branch: &str,
-    prior_override: Option<&str>,
-    supervisor_override: bool,
-    reason: Option<&str>,
-) -> Result<Option<String>> {
-    ensure!(
-        supervisor_override || reason.is_none(),
-        crate::gates::tag("G-114", "train_merge reason requires supervisor_override=true")
-    );
-    if supervisor_override {
-        ensure!(
-            reason.is_some_and(|reason| !reason.trim().is_empty()),
-            crate::gates::tag("G-114", "train suite override requires a nonempty reason")
-        );
-    }
-    let path = directory(&core.cas_root, train)?.join("state.json");
+pub(crate) fn guard(root: &Path, train: &str, branch: &str) -> Result<()> {
+    let path = directory(root, train)?.join("state.json");
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
     let state: Value = serde_json::from_slice(&bytes)?;
@@ -83,41 +62,10 @@ pub(crate) fn guard(
         crate::gates::tag("G-114", "train suite receipt belongs to another branch; refresh CI")
     );
     if state["red_since"].as_str().is_none() {
-        return Ok(None);
-    }
-    let token = format!(
-        "{}:{}:{}",
-        state["run_id"]
-            .as_str()
-            .context(crate::gates::tag("G-114", "red receipt has no run id"))?,
-        state["run_attempt"]
-            .as_u64()
-            .context(crate::gates::tag("G-114", "red receipt has no run attempt"))?,
-        state["red_head"]
-            .as_str()
-            .context(crate::gates::tag("G-114", "red receipt has no tested head"))?
-    );
-    if prior_override == Some(&token) {
-        return Ok(Some(token));
-    }
-    if supervisor_override {
-        let actor = core.resolve_live_supervisor_authority().map_err(|_| {
-            anyhow::anyhow!(crate::gates::tag("G-114", "train suite override requires a live registered supervisor"))
-        })?;
-        let reason = reason.unwrap().trim().replace(['\n', '\r'], " ");
-        core.open_task_store()
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?
-            .append_note(
-                train,
-                &format!(
-                    "TRAIN SUITE OVERRIDE: supervisor {} accepted red {token}; reason: {reason}",
-                    actor.id
-                ),
-            )?;
-        return Ok(Some(token));
+        return Ok(());
     }
     anyhow::bail!(crate::gates::tag("G-114", format!(
-        "TRAIN SUITE RED: {branch} is held at tested merge {} (run {}). Failing tests: {}. Complete log: {}. Repair until green, or use supervisor_override=true with a visible reason.",
+        "TRAIN SUITE RED: {branch} is held at tested merge {} (run {}). Failing tests: {}. Complete log: {}. Rerun CI if infrastructure failed, or repair the failure and wait for green CI.",
         state["red_head"].as_str().unwrap_or("unknown"),
         state["run_id"].as_str().unwrap_or("unknown"),
         state["failures"],
@@ -188,7 +136,7 @@ pub(crate) fn notify(
         .map(|sha| format!("Introducing merge: {sha}."))
         .unwrap_or_else(|| "Introducing merge unproven.".into());
     let detail = format!(
-        "Train {} is red at tested merge {}. {introducing}\nLast tested green: {}. Observed merge/task range: {}.\nFailing tests: {}\nComplete log: {}. CI artifact {} at {}. train_merge is held until green or a visible supervisor override.",
+        "Train {} is red at tested merge {}. {introducing}\nLast tested green: {}. Observed merge/task range: {}.\nFailing tests: {}\nComplete log: {}. CI artifact {} at {}. train_merge is held until green; rerun CI for infrastructure failures or repair the failure.",
         epic.id,
         state["head"].as_str().unwrap_or("unknown"),
         state["last_green"].as_str().unwrap_or("unknown"),

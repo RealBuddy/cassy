@@ -287,21 +287,21 @@ mod tests {
                         matches!(state, BranchCiState::Green { .. }),
                         "{case}: {state:?}"
                     );
-                    assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                    assert_eq!(admit_branch_ci(&state), Ok(()));
                 }
                 "red" => {
                     assert!(
                         matches!(state, BranchCiState::Red { .. }),
                         "{case}: {state:?}"
                     );
-                    assert!(admit_branch_ci(&state, false, None).is_err());
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 _ => {
                     assert!(
                         matches!(state, BranchCiState::CodePending { .. }),
                         "{case}: {state:?}"
                     );
-                    assert!(admit_branch_ci(&state, false, None).is_err());
+                    assert!(admit_branch_ci(&state).is_err());
                 }
             }
         }

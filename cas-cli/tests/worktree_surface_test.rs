@@ -4288,12 +4288,12 @@ async fn cas_01dc_empty_checkpoint_proves_task_content_but_not_empty_only_delive
 }
 #[tokio::test]
 async fn cas_8045_retries_failed_observation_and_dispatches_verification() {
-    for (conclusion, ci_override) in [("success", false), ("failure", true), ("neutral", false)] {
-        check_observation_recovery(conclusion, ci_override).await;
+    for conclusion in ["success", "neutral"] {
+        check_observation_recovery(conclusion).await;
     }
 }
 
-async fn check_observation_recovery(conclusion: &str, ci_override: bool) {
+async fn check_observation_recovery(conclusion: &str) {
     let mut env = test_env();
     let repo = GitRepo::new();
     let remote = TempDir::new_in(cas::test_paths::runtime_fixture_parent()).unwrap();
@@ -4386,8 +4386,6 @@ async fn check_observation_recovery(conclusion: &str, ci_override: bool) {
     request.id = Some("factory/alice".into());
     request.task_id = Some(task_id.into());
     request.cleanup = Some(false);
-    request.supervisor_override = Some(ci_override);
-    request.reason = ci_override.then(|| "Fixture supervisor reviewed failing CI".into());
     let held = service.factory(Parameters(request.clone())).await
         .expect_err("required verification now precedes the merge");
 
@@ -4430,14 +4428,14 @@ async fn check_observation_recovery(conclusion: &str, ci_override: bool) {
     let current = dispatch.as_ref().expect("pre-merge approval remains recorded");
     assert_eq!(current.id, prepared.id);
     assert_eq!(current.state, cas::types::VerificationDispatchState::Resolved);
-    if !ci_override && conclusion == "neutral" {
+    if conclusion == "neutral" {
         assert!(tasks.get(task_id).unwrap().notes.contains("CI unconfirmed"), "{text}");
     }
     let self_handoffs: i64 = conn.query_row(
         "SELECT COUNT(*) FROM prompt_queue WHERE source LIKE 'verification-dispatch:%'",
         [], |row| row.get(0),
     ).unwrap();
-    assert_eq!(self_handoffs, 1, "one review before publication, including CI overrides");
+    assert_eq!(self_handoffs, 1, "one review before publication");
     let observations: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM observed_delivery_merges WHERE task_id = ?1",

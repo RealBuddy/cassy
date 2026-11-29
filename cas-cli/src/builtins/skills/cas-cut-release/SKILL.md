@@ -70,8 +70,7 @@ builtin sources changed after its revision.
    A freeze the operator applied in Commander is theirs to lift unless they granted it.
 2. Read the train CI receipt and complete log artifact; fix every red first.
    The existing CI suite at the newest train tip replaces a local pre-cut full
-   run. A known red holds `train_merge`; any override is a visible decision for
-   that observed run and does not authorize a red cut. A queued train run with
+   run. A known red holds `train_merge` until green. A queued train run with
    zero jobs is replaced once at the same head after ninety seconds; do not
    re-dispatch it by hand. The command checks a
    green receipt for the starting tip before version preparation, reusing it
