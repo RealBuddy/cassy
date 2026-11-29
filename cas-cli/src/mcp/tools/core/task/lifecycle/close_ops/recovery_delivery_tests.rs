@@ -3505,10 +3505,10 @@ async fn held_close_recovery_reaches_only_the_trains_owner_gh2485() {
     tasks.add_dependency(&cas_types::Dependency::new(
         TASK.into(), train.id.clone(), cas_types::DependencyType::ParentChild,
     )).unwrap();
-    // An approval lets the close reach its gates; without changelog evidence
-    // one holds it, so no verifier is dispatched and the supervisor owns the gate.
+    // An approval lets the close reach its gates; an unreceipted proof claim in
+    // the park reason holds it, so no verifier is dispatched and a supervisor owns the gate.
     let mut task = tasks.get(TASK).unwrap();
-    task.notes.clear();
+    task.deliverables.parked_close_reason = Some("CI passed".into());
     tasks.update(&task).unwrap();
     let review = Parameters(serde_json::from_value(serde_json::json!({
         "task_id": TASK, "dispatch_id": null, "status": "approved", "summary": "Reviewed the integrated delivery"
