@@ -178,7 +178,7 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
             "summary": "Thorough review", "confidence": 0.95,
             "duration_ms": 1500, "files": "src/main.rs,src/lib.rs",
             "issues": json!([
-                {"file": "src/main.rs", "line": 42, "severity": "blocking", "category": "todo_comment", "problem": "TODO comment found"},
+                {"file": "src/main.rs", "line": 42, "severity": "blocking", "category": "todo_comment", "problem": "TODO comment found", "triage": {"reach": "secondary", "repro": "grep TODO src/main.rs"}},
                 {"file": "src/lib.rs", "severity": "warning", "category": "magic_number", "problem": "Magic number detected"}
             ]).to_string(),
             "dispatch_id": dispatch.id,
@@ -624,7 +624,7 @@ async fn supervisor_verdict_waits_for_a_running_verifier_and_the_late_rejection_
     text(fixture.as_agent("running-verifier").verification(json!({
         "action":"add", "task_id":"cas-running", "dispatch_id":dispatch.id,
         "status":"rejected", "summary":"verifier rejects", "verifier_capability":issued.token,
-        "issues":"[{\"file\":\"src/lib.rs\",\"category\":\"correctness\",\"problem\":\"incomplete\"}]",
+        "issues":"[{\"file\":\"src/lib.rs\",\"category\":\"correctness\",\"problem\":\"incomplete\",\"triage\":{\"reach\":\"secondary\",\"repro\":\"cargo test lib fails\"}}]",
     })).await.expect("the verifier's late verdict is recorded"));
     let latest = open_verification_store(&fixture.root).unwrap().get_latest_for_task("cas-running").unwrap().unwrap();
     assert_eq!(latest.status.to_string(), "rejected");
