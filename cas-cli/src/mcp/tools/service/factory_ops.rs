@@ -8387,7 +8387,7 @@ impl CasService {
                 ));
             }
             if !collection.statuses.is_empty()
-                && !collection.statuses.iter().any(|row| row.blocks_epic_close())
+                && unmerged == 0 && content_issues == 0
                 && unknown == 0 && retained_tasks.is_empty()
                 && !retained.is_partial() && !collection.budget_exhausted
             {
