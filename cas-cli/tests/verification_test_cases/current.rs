@@ -142,11 +142,14 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
         .service
         .inner
         .set_agent_id_for_testing(supervisor_id.to_string());
-    for (index, (status, expected_status)) in [
-        (VerificationStatus::Approved, "approved"),
-        (VerificationStatus::Rejected, "rejected"),
-        (VerificationStatus::Error, "error"),
-        (VerificationStatus::Skipped, "skipped"),
+    // A reproduced secondary-reach blocker rejects even a legacy payload without
+    // `impact`; the warning-only payload is the clean approved round trip.
+    for (index, (input_status, status, expected_status, first_severity)) in [
+        ("approved", VerificationStatus::Rejected, "rejected", "blocking"),
+        ("approved", VerificationStatus::Approved, "approved", "warning"),
+        ("rejected", VerificationStatus::Rejected, "rejected", "blocking"),
+        ("error", VerificationStatus::Error, "error", "blocking"),
+        ("skipped", VerificationStatus::Skipped, "skipped", "blocking"),
     ]
     .into_iter()
     .enumerate()
@@ -174,11 +177,11 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
         )
         .unwrap();
         let added = text(fixture.verification(json!({
-            "action": "add", "task_id": task_id, "status": expected_status,
+            "action": "add", "task_id": task_id, "status": input_status,
             "summary": "Thorough review", "confidence": 0.95,
             "duration_ms": 1500, "files": "src/main.rs,src/lib.rs",
             "issues": json!([
-                {"file": "src/main.rs", "line": 42, "severity": "blocking", "category": "todo_comment", "problem": "TODO comment found", "triage": {"reach": "secondary", "repro": "grep TODO src/main.rs"}},
+                {"file": "src/main.rs", "line": 42, "severity": first_severity, "category": "todo_comment", "problem": "TODO comment found", "triage": {"reach": "secondary", "repro": "grep TODO src/main.rs"}},
                 {"file": "src/lib.rs", "severity": "warning", "category": "magic_number", "problem": "Magic number detected"}
             ]).to_string(),
             "dispatch_id": dispatch.id,
@@ -196,6 +199,10 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
         assert_eq!(persisted.duration_ms, Some(1500));
         assert_eq!(persisted.duration_source.as_deref(), Some("explicit"));
         assert_eq!(persisted.issues.len(), 2);
+        assert_eq!(
+            persisted.issues.iter().filter(|issue| issue.is_blocking()).count(),
+            usize::from(first_severity == "blocking")
+        );
         assert_eq!(persisted.files_reviewed, ["src/main.rs", "src/lib.rs"]);
         let shown = text(
             fixture
@@ -205,12 +212,11 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
         );
         for expected in [
             persisted.id.as_str(),
-            "Summary: Thorough review",
+            "Thorough review",
             "Confidence: 95%",
             "Duration: 1500ms",
             "Files Reviewed (2)",
             "src/lib.rs",
-            "Issues (1 blocking, 1 warnings)",
             "src/main.rs:42",
             "TODO comment found",
             "Magic number detected",

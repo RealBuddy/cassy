@@ -138,7 +138,6 @@ fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -
     if !matches!(status, VerificationStatus::Approved | VerificationStatus::Rejected) {
         return status;
     }
-    let mut explicit_blocker = false;
     for issue in &mut content.issues {
         if let Some(impact) = issue.impact {
             issue.severity = if impact == cas_types::ReviewImpact::Improvement {
@@ -146,13 +145,12 @@ fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -
             } else {
                 IssueSeverity::Blocking
             };
-            explicit_blocker |= blocks_today(issue);
         }
     }
     let issues = &content.issues;
-    let normalized = if explicit_blocker {
+    let normalized = if issues.iter().any(blocks_today) {
         VerificationStatus::Rejected
-    } else if status == VerificationStatus::Rejected && !issues.is_empty() && !issues.iter().any(blocks_today)
+    } else if status == VerificationStatus::Rejected && !issues.is_empty()
         && (issues.iter().any(VerificationIssue::is_blocking)
             || issues.iter().all(|issue| issue.impact == Some(cas_types::ReviewImpact::Improvement)))
     {
