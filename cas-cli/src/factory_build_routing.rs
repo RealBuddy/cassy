@@ -1249,6 +1249,23 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn cas_d1fe_only_spawn_routes_and_receiver_preserves_spawn_recipe_gh_2419() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("ROUTED_RECIPE_CHILD").is_none() {
+            let bin = tempfile::tempdir().unwrap();
+            let claude = bin.path().join("claude");
+            std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n").unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let paths = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+            let name = "factory_build_routing::tests::cas_d1fe_only_spawn_routes_and_receiver_preserves_spawn_recipe_gh_2419";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env("PATH", paths).env("ROUTED_RECIPE_CHILD", "1").output().unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr));
+            crate::test_child::assert_passed(&String::from_utf8_lossy(&output.stdout), name);
+            return;
+        }
         use crate::mcp::tools::{TaskCreateRequest, TaskUpdateRequest};
         use crate::mcp::{CasCore, CasService};
         use cas_mcp::FactoryRequest;
@@ -1412,19 +1429,10 @@ mod tests {
             );
             assert_eq!(routed.notes.contains("build-route:"), action == "spawn");
             if action == "spawn" {
-                use std::os::unix::fs::PermissionsExt;
                 let plan = routed.notes.lines().find_map(|line| {
                     serde_json::from_str::<RoutePlan>(line.strip_prefix(ROUTE_MARKER)?).ok()
                 }).unwrap();
                 assert_eq!(plan.recipe, sonnet_high());
-                let bin = env.home().join("bin");
-                std::fs::create_dir_all(&bin).unwrap();
-                let claude = bin.join("claude");
-                std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n").unwrap();
-                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-                let paths = std::env::join_paths(std::iter::once(bin.clone()).chain(
-                    std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
-                env.set("PATH", paths);
                 env.set("CAS_FACTORY_BUILD_GUARD", "off");
                 let receiver_repo = env.home().join("receiver");
                 std::fs::create_dir_all(&receiver_repo).unwrap();
