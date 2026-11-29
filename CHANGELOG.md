@@ -7,6 +7,48 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.61.0] - 2026-11-29
+
+### Changed — MCP tools
+
+- **Compact status answers** — Worker status, reminder lists, epic status and GC reports now default to summaries below 1,500 bytes with a full-detail command. Task show and notes lead with status, owner, source branch and next action while preserving full reads and byte paging.
+- **Worker continuity after supervisor restart** — Compact worker status preserves each surviving worker's prior factory session when its registration moves to the restarted supervisor.
+- **Actionable compact status** — Default worker status keeps task and inbox state, provider limits, worktree paths, supervisor epics and worker death recovery. Epic summaries retain the target branch, merge verdict and stacked landing order.
+
+### Added — Scorecard
+
+- **Recorded factory time sinks** — Nightly scorecards show task phase waterfalls and tokens, worker minute buckets, refusal recovery cost, supervisor no-op rates and wake reasons, CI queue versus execution time, review rounds, peer delivery latency, and tokens per shipped fix. The five largest recorded costs are ranked with their units and coverage. Successful issue closes retain their observation time; missing historical inputs remain explicit.
+
+### Changed — Playwright skills
+
+- **Twelve browser-testing tips consolidated** — The authoring and debugging skills now cover current-source inventories, network observation and CORS-safe sabotage, per-run auth files, signed-out contexts, live fixtures, persisted Cancel/Save proof, overlay targets, microphone input and fake-clock timers in their existing references.
+
+### Fixed — Release validation
+
+- **Promoted train publication** — Full-set validation publishes test repairs on promoted epic branches, allowing successful trains to produce passing receipts while publication failures still fail validation.
+
+### Fixed — Factory
+
+- **Train readiness wakes once** — Cut polling, green CI and the progress watchdog share one readiness notice per train tip and child status set. Unchanged trains no longer wake their supervisor every minute; stall escalation remains independent.
+- **Worker retirement waits for close completion** — Parked workers shut down once after their close outcome is recorded. Pending closes stay silent, and a failed retirement reports once instead of retrying every second.
+- **Proof receipts stay advisory at close** — Missing or incomplete loaded-proof and scoped-proof receipts now produce warnings and counted G-76/G-79 facts while allowing delivery close. Platform and delivery-content checks still run.
+
+### Changed — Reviews
+
+- **Review behavior and user impact** — Reviews block correctness, safety, signal and user-experience failures. Code nits become one follow-up per task. Returning repairs are reviewed against prior findings and the changed code, with full review when scope changes.
+
+### Fixed — Factory coordination
+
+- **Supervisors can resume each other’s trains** — A live registered project supervisor can verify, merge and close train deliveries even while the routing owner is unavailable or the epic has closed. Queue advancement still serializes publication. Owner transfer also accepts authenticated live peers of the same account and project by ID or name@machine without adding them to the local roster.
+
+### Fixed — Factory, updates and releases
+
+- **Retired train runtime fixes** — Keep spawn admission receipts through response deadlines; bind Codex tool readiness to its launch while retaining live sibling fronts and the mux spawn API. Repair linked hooks from shared configuration, defer managed writes on protected branches, isolate preflight downloads, classify `find -lname` metadata, quiet already surfaced blocker replays, replicate rollover decisions, allocate standalone IDs after train creation, admit exact parked origin deliveries past stale rows, and limit locale registration proof to affected keys.
+
+### Changed — Factory
+
+- **Claude supervisor state** — Turn and tool boundaries share a compact state snapshot with persistent open asks, merge holds, CI alerts, worker counts, train state and the next reminder. Unchanged snapshots stay quiet; session resets refresh them. Operator messages and blockers retain their full text. The Stop hook no longer emits the separate no-wake-source reminder.
+
 ## [4.60.0] - 2026-11-28
 
 ### Changed — Factory

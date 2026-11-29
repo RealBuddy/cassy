@@ -1,4 +1,0 @@
-title: Train readiness wakes once across notice producers
-statement: Cut polling, green CI and the progress watchdog share one durable readiness wake per train tip and child status set. Repeated polls and note changes do not add wakes. New tips and child status sets can wake again; watchdog escalation stays independent.
-tasks: [cas-8a6c]
-journeys: [FACTORY-SUPERVISE, HUB-J5, HUB-J26]
