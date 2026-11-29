@@ -30072,17 +30072,7 @@ mod merge_state_gate_tests {
     }
 
 
-    fn advance_conflicting_train(f: &UnpushedAnchorFixture) {
-        // Another delivery lands through a separate checkout. The local train
-        // branch remains at its old tip; only origin has the conflicting file.
-        let checkout = tempfile::tempdir().unwrap();
-        git(f.dir.path(), &["worktree", "add", "-q", "--detach", checkout.path().to_str().unwrap(), "main"]);
-        std::fs::write(checkout.path().join("delivery.rs"), "// sibling delivery\n").unwrap();
-        git(checkout.path(), &["add", "delivery.rs"]);
-        git(checkout.path(), &["commit", "-q", "-m", "fix: landed sibling"]);
-        git(checkout.path(), &["push", "-q", "origin", "HEAD:epic/conflict-train"]);
-        git(f.dir.path(), &["worktree", "remove", "--force", checkout.path().to_str().unwrap()]);
-    }
+
 
 
 

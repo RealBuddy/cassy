@@ -56,8 +56,6 @@ on:
 
 # cas-12ab: a newer push to the same factory/* branch cancels the run it
 # supersedes (one worker pushed 6 times in 31 minutes: 12 workflow runs). Other
-# events keep a run-id group, so main, ordinary epics, tags, the merge queue and
-# the one train run dispatched at a release freeze (cas-0fc56) stay independent.
 concurrency:
   group: ${{ startsWith(github.ref, 'refs/heads/factory/') && format('ci-branch-{0}', github.ref) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/factory/') }}
@@ -310,9 +308,6 @@ jobs:
   # once in lane.yml and drops broad Rust tests from factory pushes. Park
   # reads focused-test receipts; local fast-row receipts are only feedback.
   # PRs are unaffected, and unsetting the variable is the one-setting rollback.
-  # Factory pushes under the small-delta policy use the mapped proof surface
-  # only. The release train can accept this exact job, or a supervisor's
-  # equivalent --proof receipt, without waiting for the full scoped lane.
 
   scoped-validation-fast:
     name: Scoped Validation (fast)
@@ -1074,7 +1069,6 @@ jobs:
           status: ${{ job.status }}
 
 
-  # Commander checks that need no browser fan-out. cas-4cb8: the full gate
   fast-validation-web:
     name: Fast Validation — Commander web
     if: >-
@@ -1993,16 +1987,6 @@ jobs:
           path: target/full-gate/
           if-no-files-found: error
           retention-days: 90
-      - name: Publish tree-bound full gate status
-        if: inputs.full-set && github.event_name == 'workflow_dispatch' && success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tree="$(git rev-parse 'HEAD^{tree}')"
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
-            -f state=success -f context=cas/full-gate -f "description=PASS tree=$tree" \
-            -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-
   # Advisory lint, split out of Fast Validation so a lint pass never sits on the
   # critical path of the job that answers "do the tests pass?" (GH #142).
   # It compiles its own --all-targets artifacts; it executes no tests.

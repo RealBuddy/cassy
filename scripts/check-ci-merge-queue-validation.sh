@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Main pushes may reuse a successful queue's exact-tree artifact. Queue entries
 set -euo pipefail
 
 output="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
@@ -7,7 +6,7 @@ event="${GITHUB_EVENT_NAME:-}"
 ref="${GITHUB_REF:-}"
 repository="${GITHUB_REPOSITORY:-}"
 
-printf 'run-fast-validation=true\njourneys-reuse=false\n' >>"$output"
+printf 'run-fast-validation=true\n' >>"$output"
 
 if [[ "$event" != "push" || "$ref" != "refs/heads/main" ]]; then
     echo "Merge-queue tree dedupe applies only to main pushes; running Fast Validation for ${event:-unknown} ${ref:-unknown}."

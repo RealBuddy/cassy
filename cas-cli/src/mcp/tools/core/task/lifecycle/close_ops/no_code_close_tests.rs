@@ -440,18 +440,7 @@ async fn reject_repeat_review_gh2373(f: &Fixture, id: &str, finding: &str) -> se
     request
 }
 
-async fn link_repeat_review_gh2373(f: &Fixture, id: &str, path: &Path) -> String {
-    f.supervisor.artifact(Parameters(serde_json::from_value(serde_json::json!({
-        "action":"publish", "task_id":id, "path":path,
-    })).unwrap())).await.unwrap();
-    let artifact = cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap()
-        .list_for_task(id).unwrap().into_iter().find(|artifact|
-            Some(artifact.name.as_str()) == path.file_name().and_then(std::ffi::OsStr::to_str)
-        ).unwrap();
-    call(&f.supervisor, serde_json::json!({"action":"notes", "id":id, "note_type":"decision",
-        "notes":format!("whole-flow review: {}", artifact.id)})).await;
-    artifact.id
-}
+
 
 #[tokio::test]
 async fn repeat_review_admits_repair_without_published_table_cas_09b9() {

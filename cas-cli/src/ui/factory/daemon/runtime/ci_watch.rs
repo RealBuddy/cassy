@@ -319,14 +319,7 @@ impl CiWake {
         })
     }
 
-    pub(crate) fn description(&self) -> String {
-        let run = |run: &CiRun| {
-            let conclusion = run.conclusion.as_deref().unwrap_or("unknown");
-            format!("{} {conclusion} {}", run.name, run.html_url)
-        };
-        let runs: Vec<String> = self.runs.iter().map(run).collect();
-        format!("CI completed for {}: {}", &self.condition.sha[..12], runs.join("; "))
-    }
+
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -514,9 +514,6 @@ done
 
 require_text "$merge_hit_output" 'reuse-source=merge-queue' 'main-push reuse names the merge-queue receipt'
 
-# Full-set artifact integrity, plumbing-only reuse, and moved-main/no-receipt
-# cas/full-gate status is deliberately insufficient; retired status-only and
-# separate full-journeys fixtures no longer authorize queue shortcuts.
 non_queue_output="$guard_tmp/queue-non-pr-ref.output"
 : >"$non_queue_output"
 GITHUB_OUTPUT="$non_queue_output" GITHUB_EVENT_NAME=merge_group GITHUB_REF=refs/heads/gh-readonly-queue/main/unknown \

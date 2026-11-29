@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use cas_store::TaskStore;
 use cas_types::{DependencyType, Task, TaskStatus, TaskType};
 
 pub(crate) const RELEASE_TRAIN_LABEL: &str = "release-train";

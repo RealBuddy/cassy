@@ -2257,8 +2257,6 @@ impl CasCore {
                             data: None,
                         })?;
 
-                    // cas-2f4d: a new assignment is staffing, so a frozen train
-                    // refuses it here, on the path MCP and Commander share.
                     if assignment_changes {
                         crate::epic_design_review::ensure_staffing_allowed(&self.cas_root, &task.id)
                             .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;

@@ -74,9 +74,7 @@ fn delivery_closed(
         && task.closed_at.is_some_and(|at| at > row.created_at)
 }
 
-fn run_number(value: &serde_json::Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
-}
+
 
 fn ci_resolved(
     db: &Connection,

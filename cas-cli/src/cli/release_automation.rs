@@ -182,24 +182,7 @@ impl ReleasePreview {
         value
     }
 
-    pub(crate) fn allow_cut(&self) -> Result<()> {
-        let missing: Vec<_> = self.review_missing.iter().filter(|id|
-            self.scope.included_task_ids.is_empty() || self.scope.included_task_ids.contains(id)).collect();
-        ensure!(missing.is_empty(), "REVIEW_MISSING: {}", missing.into_iter().cloned().collect::<Vec<_>>().join(", "));
-        let missing: Vec<_> = self.lane_ci_missing.iter().filter(|id|
-            self.scope.included_task_ids.is_empty() || self.scope.included_task_ids.contains(id)).collect();
-        ensure!(missing.is_empty(), "LANE_CI_MISSING: {}", missing.into_iter().cloned().collect::<Vec<_>>().join(", "));
-        // Legacy members outside this release's included tasks never refuse its cut.
-        use crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose;
-        let own: Vec<_> = self.members_by_id.iter().filter(|(id, _)|
-            self.scope.included_task_ids.is_empty() || self.scope.included_task_ids.contains(id)).map(|(_, o)| o).collect();
-        let closes = own.iter().any(|o| matches!(o, CassyMergeClose::Closed { .. }));
-        let stuck = own.iter().any(|o| matches!(o, CassyMergeClose::Held(_) | CassyMergeClose::NotEligible));
-        ensure!(closes || !stuck,
-            "release cut refused: {} members, zero would-close; by_reason {:?}; review_missing {:?}",
-            self.members, self.by_reason, self.review_missing);
-        Ok(())
-    }
+
 }
 
 fn preview_scope(root: &Path, repo: &Path, scope: ReleaseScope) -> Result<ReleasePreview> {
@@ -244,9 +227,6 @@ pub fn inventory(args: &InventoryArgs, root: &Path) -> Result<()> {
 pub(in crate::cli) struct FixtureRelease {
     commit: String,
     version: String,
-    first_child: String,
-    /// Audited constituent refs, deferrals and included delivery IDs
-    inputs: Option<PathBuf>,
 }
 #[derive(Debug, Args)]
 pub struct InstalledArgs {
@@ -713,9 +693,7 @@ pub(super) mod tests {
         let sha = git(repo, &["rev-parse", "HEAD"]).unwrap();
         let args = FixtureRelease {
             commit: sha.clone(),
-            first_child: sha.clone(),
             version: "9.99.2".into(),
-            inputs: None,
         };
         (temp, root, train, owner, args)
     }
