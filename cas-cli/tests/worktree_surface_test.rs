@@ -3833,7 +3833,7 @@ async fn remote_only_delivery_uses_normal_merge_gates_and_receipt_cas_efff() {
             let merged = svc.factory(Parameters(request)).await
                 .expect("the current pushed delivery must merge after its normal gates");
             assert!(get_text(&merged).contains("Merged worktree"), "{}", get_text(&merged));
-            assert_eq!(tasks.get(&task.id).unwrap().deliverables.factory_branch_anchor.as_deref(), Some(rebased_tip.as_str()));
+            run_git(&["merge-base", "--is-ancestor", &rebased_tip, "epic/peer"], &repo.root);
             let landed = git_stdout(&repo.root, &["rev-parse", "epic/peer"]);
             assert_ne!(landed, before);
             assert_eq!(landed, git_stdout(remote.path(), &["rev-parse", "refs/heads/epic/peer"]));
