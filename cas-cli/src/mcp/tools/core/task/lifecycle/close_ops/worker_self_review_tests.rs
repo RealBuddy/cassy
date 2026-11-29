@@ -6,28 +6,6 @@ use crate::mcp::tools::core::workflow::premerge_verification::{
 use cas_types::{AgentRole, Verification, VerificationDispatch};
 use std::process::Command;
 
-pub(super) fn pass_self_review(core: &CasCore, task: &str, tip: &str, reason: &str) {
-    let root = core.cas_root.clone();
-    let reviewed = core.open_task_store().unwrap().get(task).unwrap();
-    let repo = crate::mcp::tools::core::task::repo_context::resolve_task_metadata_repo(&root, &reviewed).unwrap();
-    run(&repo, &["config", "user.name", "Fixture"]);
-    run(&repo, &["config", "user.email", "fixture@example.invalid"]);
-    let response = root.join("self-review-response.json");
-    std::fs::write(&response, serde_json::json!({
-        "status":"approved", "summary":"candidate reviewed", "issues":"[]",
-    }).to_string()).unwrap();
-    core.worker_self_review_with(task, Some(tip), Some(reason), move |core, task, dispatch| {
-        launch_verifier_with(core, task, dispatch, root.join(format!("{}.json", dispatch.id)), move |_| {
-            let mut command = Command::new("sh");
-            command.args(["-c", "cat \"$1\"", "self-review"]).arg(response);
-            Ok((command, None))
-        }).unwrap().unwrap().join().unwrap();
-        Ok(())
-    }).unwrap();
-    let current = core.open_task_store().unwrap().get(task).unwrap();
-    self_review::park_receipt(core, &current, tip, reason).unwrap();
-}
-
 #[test]
 fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
     for worker_host in [false, true] {

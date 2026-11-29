@@ -313,3 +313,55 @@ mod tests {
         );
     }
 }
+
+#[doc(hidden)]
+pub fn pass_self_review(core: &crate::mcp::CasCore, task: &str, tip: &str, reason: &str) {
+    use crate::mcp::tools::core::workflow::premerge_verification::{launch_verifier_with, self_review};
+    use std::process::Command;
+
+    let root = core.cas_root.clone();
+    let reviewed = core.open_task_store().unwrap().get(task).unwrap();
+    let repo = crate::mcp::tools::core::task::repo_context::resolve_task_metadata_repo(&root, &reviewed)
+        .unwrap();
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.invalid"),
+    ] {
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["config", key, value])
+            .status()
+            .unwrap()
+            .success());
+    }
+    let response = root.join("self-review-response.json");
+    std::fs::write(
+        &response,
+        serde_json::json!({
+            "status":"approved", "summary":"candidate reviewed", "issues":"[]",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    core.worker_self_review_with(task, Some(tip), Some(reason), move |core, task, dispatch| {
+        launch_verifier_with(
+            core,
+            task,
+            dispatch,
+            root.join(format!("{}.json", dispatch.id)),
+            move |_| {
+                let mut command = Command::new("sh");
+                command.args(["-c", "cat \"$1\"", "self-review"]).arg(response);
+                Ok((command, None))
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .join()
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let current = core.open_task_store().unwrap().get(task).unwrap();
+    self_review::park_receipt(core, &current, tip, reason).unwrap();
+}

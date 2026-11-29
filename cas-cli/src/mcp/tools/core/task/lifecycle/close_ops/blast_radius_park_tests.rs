@@ -406,7 +406,7 @@ async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
     let missing_review = call(&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "gear turns"})).await;
     assert!(crate::gates::codes_in(&missing_review).contains(&"G-170"), "{missing_review}");
     assert_eq!(f.task().status, TaskStatus::InProgress);
-    super::worker_self_review_tests::pass_self_review(&f.worker.inner, ID, &tip, "gear turns");
+    crate::test_paths::pass_self_review(&f.worker.inner, ID, &tip, "gear turns");
     let parked = call(&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "gear turns"})).await;
     assert!(parked.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{parked}");
 
@@ -665,7 +665,7 @@ async fn a_missing_or_failed_fast_lane_receipt_holds_the_close_cas_5ea7() {
     crate::factory_worker_check::record_passing_test_for_tests(
         &f.cas_dir(), &f.worker_path, &tip, "widget", "test(gear)",
     );
-    super::worker_self_review_tests::pass_self_review(&f.worker.inner, ID, &tip, "gear turns");
+    crate::test_paths::pass_self_review(&f.worker.inner, ID, &tip, "gear turns");
     let parked = call(&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "gear turns"})).await;
     assert!(parked.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{parked}");
     let notes = f.task().notes;
