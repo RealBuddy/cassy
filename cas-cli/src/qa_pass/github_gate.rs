@@ -86,8 +86,20 @@ fn is_gh(token: &str) -> bool {
 /// never executed, so it cannot be a merge. Shells, `ssh`, `sudo`,
 /// interpreters (`python3`, `node`, … run their body as a program) and
 /// anything unknown keep their bodies (fail closed).
-const HEREDOC_DATA_CONSUMERS: [&str; 13] = [
-    "cat", "tee", "git", "jq", "sed", "awk", "grep", "wc", "diff", "patch", "psql", "sqlite3",
+const HEREDOC_DATA_CONSUMERS: [&str; 14] = [
+    "cat",
+    "tee",
+    "git",
+    "jq",
+    "sed",
+    "awk",
+    "grep",
+    "wc",
+    "diff",
+    "patch",
+    "apply_patch",
+    "psql",
+    "sqlite3",
     "rustfmt",
 ];
 
@@ -1117,6 +1129,9 @@ mod tests {
         assert!(github_merges_in(tabbed).is_empty());
         let two = "git commit -F - <<A && cat <<B\ngh pr merge 1\nA\ngh pr merge 2\nB\n";
         assert!(github_merges_in(two).is_empty());
+        // The patch text `apply_patch` reads is inert, added, removed or context.
+        let patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: gate.rs\n \"gh pr merge 2546 --squash\",\n-    [\"mergePullRequest\", \"enablePullRequestAutoMerge\"]\n+    run(\"gh pr merge 77 --squash\");\n*** End Patch\nPATCH";
+        assert!(github_merges_in(patch).is_empty(), "{patch}");
 
         // A merge after the body, a shell-fed body, an interpreter's body
         // (code, not data), an unknown consumer, and an unterminated body are
@@ -1138,6 +1153,10 @@ mod tests {
                 "{command}"
             );
         }
+        assert_eq!(
+            only(&format!("{patch}\ngh pr merge 8")).selector,
+            MergeSelector::Number(8)
+        );
         // A here-string opens no body.
         assert_eq!(
             only("cat <<< x\ngh pr merge 7").selector,
