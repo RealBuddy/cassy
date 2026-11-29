@@ -387,13 +387,9 @@ impl CasCore {
             {
                 return CassyMergeClose::Held(error);
             }
-            // One conditional field write, never a read-modify-write of the row:
-            // a worker close landing first must stay closed.
             match store.record_merge_admission(task_id, merge_commit, admission) {
                 Ok(true) => {
                     if admission == cas_types::MergeCiAdmission::Override {
-                        // An override remains a manual close, including after a
-                        // verdict arrives. Recording evidence grants no close authority.
                         return CassyMergeClose::NotEligible;
                     }
                     if admission == cas_types::MergeCiAdmission::Advisory {

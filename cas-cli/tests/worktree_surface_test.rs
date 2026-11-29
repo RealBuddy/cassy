@@ -3893,12 +3893,11 @@ async fn remote_only_delivery_uses_normal_merge_gates_and_receipt_cas_efff() {
             // With a recorded branch, the same sibling stays present through merge.
         }
         if !exact_sha {
-            task.assignee = Some("other-worker".into());
-            tasks.update(&task).unwrap();
-            let refused = svc
-                .factory(Parameters(request.clone()))
-                .await
-                .expect_err("task ownership must bind the pushed branch");
+            let mut unrelated = request.clone();
+            unrelated.id = Some("factory/unrelated-worker".into());
+            svc.factory(Parameters(unrelated)).await
+                .expect_err("an unrelated worker branch must not authorize this task's delivery");
+            assert_eq!(git_stdout(&repo.root, &["rev-parse", "epic/peer"]), before);
 
             task.assignee = Some("peer-worker".into());
             task.deliverables.factory_branch_anchor = Some(before.clone());
