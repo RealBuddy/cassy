@@ -5218,10 +5218,18 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
 
 /// GH #2592: a delivery merged with cleanup removes its worker's checkout and
 /// branch. The worker's registration still names that path, so the successor's
-/// `task start` must provision a fresh checkout cut from the target.
+/// `task start` must provision a fresh checkout cut from the target, whether
+/// the successor is a plain assignment or the head the worker's queue reserved.
 #[tokio::test]
 async fn gh_2592_successor_start_recreates_checkout_removed_after_merge() {
+    for queued in [false, true] {
+        gh_2592_successor_start(queued).await;
+    }
+}
+
+async fn gh_2592_successor_start(queued: bool) {
     let mut env = test_env();
+    let project = format!("gh2592-{}", if queued { "queued" } else { "plain" });
     let repo = GitRepo::new();
     let remote = TempDir::new_in(cas::test_paths::runtime_fixture_parent()).unwrap();
     run_git(&["init", "--bare", remote.path().to_str().unwrap()], &repo.root);
@@ -5230,7 +5238,7 @@ async fn gh_2592_successor_start_recreates_checkout_removed_after_merge() {
     run_git(&["push", "origin", "main", "epic/next"], &repo.root);
     let root = init_cas_dir(&repo.root, &mut env).unwrap();
     std::fs::write(root.join("config.toml"),
-        "[verification]\nenabled = false\n[project]\ncanonical_id = \"gh2592-fixture\"\n").unwrap();
+        format!("[verification]\nenabled = false\n[project]\ncanonical_id = \"{project}\"\n")).unwrap();
     cas::store::known_repos::register_repo_strict(&repo.root).unwrap();
     register_delivery_agent(&root, "alice-session", "alice", AgentRole::Worker, "gh2592-session");
 
@@ -5249,16 +5257,27 @@ async fn gh_2592_successor_start_recreates_checkout_removed_after_merge() {
     successor.depth = TaskDepth::Light;
     successor.assignee = Some("alice".into());
     successor.deliverables.work_target = Some(WorkTarget {
-        repo_selector: "project:gh2592-fixture".into(), target_branch: "epic/next".into(),
+        repo_selector: format!("project:{project}"), target_branch: "epic/next".into(),
     });
     let tasks = open_task_store(&root).unwrap();
     tasks.add(&successor).unwrap();
+    if queued {
+        // The prior delivery's close advanced the queue and reserved this head.
+        let mut queue = cas_store::worker_task_queue_store::WorkerTaskQueue {
+            current_task: Some(successor.id.clone()),
+            starting: true,
+            dispatch_from: Some("cas-2591".into()),
+            ..Default::default()
+        };
+        cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&root).unwrap()
+            .save("gh2592-session", "alice", &mut queue).unwrap();
+    }
     env.set_current_dir(&repo.root);
 
     let started = delivery_service(&root, "alice-session")
         .task(Parameters(task_req(serde_json::json!({"action": "start", "id": successor.id}))))
         .await
-        .unwrap_or_else(|error| panic!("successor start must provision its checkout: {}", error.message));
+        .unwrap_or_else(|error| panic!("{project}: successor start must provision its checkout: {}", error.message));
     assert!(!started.is_error.unwrap_or(false), "{}", get_text(&started));
     assert_eq!(tasks.get(&successor.id).unwrap().status, TaskStatus::InProgress);
     assert_eq!(git_stdout(&worker, &["rev-parse", "--abbrev-ref", "HEAD"]), "factory/alice-cas-2592");
