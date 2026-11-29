@@ -489,6 +489,14 @@ pub(crate) fn commit(repo: &Path, rev: &str) -> Option<String> {
 /// An unresolvable newer anchor must never resurrect an older reviewed tip,
 /// and a recorded anchor is a commit id, never a ref name.
 pub(crate) fn delivery_anchor(repo: &Path, task: &Task) -> Option<String> {
+    use crate::mcp::tools::core::task::lifecycle::close_ops::{task_delivery_branch, delivery_branch_tip};
+    if !matches!(task.status, cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled)
+        && let Some(branch) = task_delivery_branch(repo, task)
+    {
+        if let Some(tip) = delivery_branch_tip(repo, task, &branch) {
+            return Some(tip);
+        }
+    }
     task.deliverables
         .factory_branch_anchor
         .as_ref()
