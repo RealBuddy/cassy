@@ -116,8 +116,8 @@ impl SyncingRuleStore {
             .is_some()
     }
 
-    // Keep receipts outside the generated directory: removing that entire
-    // directory must still withdraw its previously projected policy.
+    // Receipts live outside the generated directory, so clearing it leaves
+    // them intact.
     fn receipt_path(project_root: &Path, id: &str) -> PathBuf {
         let filename: String = id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
         project_root.join(".cas/rule-projections").join(filename)
@@ -146,13 +146,6 @@ impl SyncingRuleStore {
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error.error.into()),
         }
-    }
-
-    fn predates_receipts(&self, id: &str) -> bool {
-        self.project_root.as_deref()
-            .and_then(|root| std::fs::read(root.join(".cas/rule-projections/started.json")).ok())
-            .and_then(|bytes| serde_json::from_slice::<HashSet<String>>(&bytes).ok())
-            .is_some_and(|ids| ids.contains(id))
     }
 
     fn receipt(&self, id: &str) -> Option<String> {
@@ -206,22 +199,19 @@ impl SyncingRuleStore {
             self.record_projection(&rule.id, "projected")?;
             return Ok(rule);
         }
-        let projected = receipt.as_deref() == Some("projected");
-        if projected
-            || receipt.as_deref() == Some("unprojected")
-            || (receipt.is_none() && !self.predates_receipts(&rule.id))
-        {
+        if receipt.as_deref() != Some("held") {
             // A missing projection is generated output gone missing (stash,
             // checkout, rm), never an operator decision: the store is the
-            // source, so re-project and leave the rule's status alone. Known
-            // new writes and post-marker Cloud arrivals are new policy, not
-            // unknown legacy absence; projection must not re-enqueue pull.
-            if !projected {
+            // source, so re-project and leave the rule's status alone. That
+            // holds for rules from before receipts existed too. Projection
+            // must not re-enqueue pull, so no upsert is queued here.
+            if receipt.is_none() {
                 self.record_projection(&rule.id, "unprojected")?;
             }
             self.try_sync(&rule)?;
             return Ok(rule);
         }
+        // Only an explicit prior hold stays held, until restore or delete.
         self.record_projection(&rule.id, "held")?;
         rule.status = RuleStatus::Stale;
         self.inner.update_with_metadata(
@@ -229,7 +219,7 @@ impl SyncingRuleStore {
             Some("rule projection reconciliation"),
             Some("held: file absent; use rule action=restore to keep, or delete to retire"),
         )?;
-        // A legacy hold is local uncertainty, never a speculative Cloud change.
+        // A hold is local uncertainty, never a speculative Cloud change.
         Ok(rule)
     }
 
@@ -569,8 +559,10 @@ mod tests {
         assert_eq!(store.list_proven().unwrap().len(), 1);
     }
 
+    /// A live rule that predates receipts is re-projected when its file is
+    /// absent (cas-4248); only an explicit prior hold stays held until restore.
     #[test]
-    fn legacy_missing_rules_are_held_until_explicit_restore_cas_83c3() {
+    fn legacy_missing_rules_are_reprojected_and_explicit_holds_stay_held_cas_4248() {
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let temp = TempDir::new().unwrap();
         let root = temp.path().join(".cas");
@@ -595,7 +587,16 @@ mod tests {
         queue.init().unwrap();
         let store = SyncingRuleStore::with_cloud_queue(inner.clone(), target.clone(), 1, queue.clone())
             .with_project_root(temp.path().to_path_buf());
-        assert!(store.list_proven().unwrap().is_empty(), "legacy missing files must not inject");
+        let versions = inner.list_versions(&rule.id).unwrap().len();
+        assert_eq!(store.list_proven().unwrap().len(), 1, "a legacy rule stays live");
+        assert_eq!(inner.get(&rule.id).unwrap().status, RuleStatus::Proven);
+        assert_eq!(inner.list_versions(&rule.id).unwrap().len(), versions, "no history is written");
+        assert!(target.join("rule-legacy.md").is_file(), "the missing file is recreated");
+        assert!(queue.pending(100, 5).unwrap().is_empty(), "re-projection must not propagate to Cloud");
+        // An explicit hold recorded earlier is still a hold.
+        std::fs::remove_file(target.join("rule-legacy.md")).unwrap();
+        store.record_projection(&rule.id, "held").unwrap();
+        assert!(store.list_proven().unwrap().is_empty(), "a held rule must not inject");
         assert_eq!(inner.get(&rule.id).unwrap().status, cas_types::RuleStatus::Stale);
         assert!(!target.join("rule-legacy.md").exists());
         assert!(store.list_critical().unwrap().is_empty());
@@ -610,8 +611,9 @@ mod tests {
         assert!(target.join("rule-legacy.md").exists());
         let moved = SyncingRuleStore::new(inner.clone(), temp.path().join("custom-rules"), 1)
             .with_project_root(temp.path().to_path_buf());
-        assert_eq!(moved.get(&rule.id).unwrap().status, RuleStatus::Stale,
+        assert_eq!(moved.get(&rule.id).unwrap().status, RuleStatus::Proven,
             "changing the configured target is not proof of repository deletion");
+        assert!(temp.path().join("custom-rules/rule-legacy.md").is_file());
         for mut row in inactive {
             row.status = RuleStatus::Proven;
             row.helpful_count = 1;
