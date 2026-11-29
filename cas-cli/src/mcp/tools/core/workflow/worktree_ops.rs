@@ -2283,14 +2283,17 @@ impl CasCore {
         source: &str,
         _parent_branch: &str,
         task: &cas_types::Task,
+        pushed_tip: Option<&str>,
     ) -> Result<Option<String>, String> {
         if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
             return Ok(None);
         }
         let branch = source.strip_prefix("origin/").unwrap_or(source);
-        let pushed = requested_merge_source_tip(repo, branch, true)
-            .map_err(|error| format!("Cannot resolve pushed {branch}: {error}"))?
-            .ok_or_else(|| crate::gates::tag("G-59", format!("Delivery branch {branch} has not been pushed")))?;
+        let pushed = match pushed_tip {
+            Some(tip) => Some(tip.to_string()),
+            None => requested_merge_source_tip(repo, branch, true)
+                .map_err(|error| format!("Cannot resolve pushed {branch}: {error}"))?,
+        }.ok_or_else(|| crate::gates::tag("G-59", format!("Delivery branch {branch} has not been pushed")))?;
         let git = crate::worktree::GitOperations::new(repo.to_path_buf());
         let local = git.resolve_commit(&format!("refs/heads/{branch}"));
         if local.as_deref() == Some(pushed.as_str()) {
@@ -4101,13 +4104,13 @@ impl CasCore {
                 });
             }
             if git.resolve_commit(&format!("refs/heads/{branch}")).is_some()
-                || (!local_merge && git.has_origin_remote() && !merge_source_refs(repo, &[
-                    "ls-remote", "--heads", "origin", &format!("refs/heads/{branch}"),
-                ])?.is_empty())
+                || (!local_merge && !anchor.is_empty())
             {
                 return Ok(Some(RemoteMergeSource {
                     assignee, branch: branch.into(),
-                    anchor: requested_merge_source_tip(repo, branch, !local_merge)?.unwrap_or_default(),
+                    anchor: if local_merge {
+                        git.resolve_commit(&format!("refs/heads/{branch}")).unwrap_or_default()
+                    } else { anchor.to_string() },
                 }));
             }
         }
@@ -4852,6 +4855,8 @@ impl CasCore {
         {
             match self.parked_merge_source_for_task(
                 store.as_ref(), &cwd, &worktree.branch, &worktree.parent_branch, &task,
+                task_source.as_ref().filter(|source| source.branch == worktree.branch)
+                    .map(|source| source.anchor.as_str()),
             ) {
                 Ok(Some(delivery_branch)) => worktree.branch = delivery_branch,
                 Ok(None) => {}
@@ -8270,11 +8275,11 @@ mod cas_6b42_peer_delivery_tests {
         task.deliverables.parked_branch = Some("factory/worker".into());
         for anchor in [None, Some(prior), Some("d".repeat(40))] {
             task.deliverables.factory_branch_anchor = anchor;
-            assert_eq!(core.parked_merge_source_for_task(store.as_ref(), &repo, "factory/worker", "main", &task), Ok(None));
+            assert_eq!(core.parked_merge_source_for_task(store.as_ref(), &repo, "factory/worker", "main", &task, None), Ok(None));
         }
         git(&repo, &["update-ref", "refs/heads/factory/worker", "main"]);
         std::fs::write(repo.join("unsaved"), "keep").unwrap();
-        assert_eq!(core.parked_merge_source_for_task(store.as_ref(), &repo, "factory/worker", "main", &task), Ok(Some(tip)));
+        assert_eq!(core.parked_merge_source_for_task(store.as_ref(), &repo, "factory/worker", "main", &task, None), Ok(Some(tip)));
         assert_eq!(std::fs::read(repo.join("unsaved")).unwrap(), b"keep");
         assert_eq!(git(&repo, &["rev-parse", "factory/worker"]), git(&repo, &["rev-parse", "main"]));
     }

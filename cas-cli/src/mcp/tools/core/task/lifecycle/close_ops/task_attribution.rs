@@ -150,7 +150,18 @@ pub(super) fn validated_started_delivery(
             "DELIVERY BRANCH UNRESOLVED: task {}: {reason}.", task.id,
         )
     };
-    let Some(branch) = task_delivery_branch(repo, task) else { return Ok(None); };
+    let resolve = |branch: &str| {
+        [branch.to_string(), format!("origin/{branch}")].into_iter()
+            .find(|branch| is_safe_git_refname(branch) && git_ref_exists(repo, branch))
+    };
+    let branch = task.deliverables.parked_branch.as_deref().and_then(resolve).or_else(|| {
+        if task.assignee.as_deref() == Some(start.assignee.as_str()) {
+            resolve(&start.branch)
+        } else {
+            task.assignee.as_deref().and_then(|assignee| worker_task_branch_ref(repo, assignee, &task.id))
+        }
+    });
+    let Some(branch) = branch else { return Ok(None); };
     let tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
         .ok_or_else(|| refuse("the delivery tip cannot be read"))?;
     let target = preferred_diff_target_ref_for_delivery(

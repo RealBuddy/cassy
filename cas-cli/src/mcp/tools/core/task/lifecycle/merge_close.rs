@@ -51,6 +51,16 @@ pub(crate) struct MergedLane<'a> {
     pub tip: &'a str,
 }
 
+tokio::task_local! {
+    static PUBLISHED_LANE: (std::path::PathBuf, String, String);
+}
+
+pub(super) fn published_lane_tip(repo: &std::path::Path, branch: &str) -> Option<String> {
+    PUBLISHED_LANE.try_with(|(source_repo, source_branch, tip)| {
+        (source_repo == repo && source_branch == branch).then(|| tip.clone())
+    }).ok().flatten()
+}
+
 /// A reused worker lane is not task identity. The recorded start excludes
 /// preceding work, including a prior task's tip at exactly that boundary.
 /// Legacy tasks need a durable task anchor or an explicitly named commit.
@@ -366,43 +376,50 @@ impl CasCore {
         admission: cas_types::MergeCiAdmission,
         lane: Option<MergedLane<'_>>,
     ) -> CassyMergeClose {
-        let Ok(store) = self.open_task_store() else {
-            return CassyMergeClose::NotEligible;
-        };
-        if admission != cas_types::MergeCiAdmission::Override
-            && let Some(lane) = lane
-            && let Err(error) = self.park_merged_lane(store.as_ref(), task_id, merge_commit, &lane)
-        {
-            return CassyMergeClose::Held(error);
-        }
-        // One conditional field write, never a read-modify-write of the row:
-        // a worker close landing first must stay closed.
-        match store.record_merge_admission(task_id, merge_commit, admission) {
-            Ok(true) => {
-                if admission == cas_types::MergeCiAdmission::Override {
-                    // An override remains a manual close, including after a
-                    // verdict arrives. Recording evidence grants no close authority.
-                    return CassyMergeClose::NotEligible;
-                }
-                if admission == cas_types::MergeCiAdmission::Advisory {
-                    let note = format!(
-                        "CI unconfirmed at merge {merge_commit}; the merge was recorded under advisory CI policy (worktree_merge, or a landing Cassy observed on the target)."
-                    );
-                    if let Err(error) = store.append_trusted_note(task_id, &note) {
-                        return CassyMergeClose::Held(format!(
-                            "the advisory CI close note could not be recorded ({error}); retry task close."
-                        ));
-                    }
-                }
-                self.close_green_merged_delivery(task_id).await
+        let source = lane.as_ref().map(|lane| (lane.repo.to_path_buf(), lane.branch.to_string(), lane.tip.to_string()));
+        let close = async {
+            let Ok(store) = self.open_task_store() else {
+                return CassyMergeClose::NotEligible;
+            };
+            if admission != cas_types::MergeCiAdmission::Override
+                && let Some(lane) = lane
+                && let Err(error) = self.park_merged_lane(store.as_ref(), task_id, merge_commit, &lane)
+            {
+                return CassyMergeClose::Held(error);
             }
-            Ok(false) => match store.get(task_id) {
-                Ok(task) if task.status == TaskStatus::Closed => CassyMergeClose::AlreadyClosed,
-                _ => CassyMergeClose::NotEligible,
-            },
-            Err(error) => CassyMergeClose::Held(format!(
-                "the published merge could not be recorded ({error}); retry task close."
-            )),
+            // One conditional field write, never a read-modify-write of the row:
+            // a worker close landing first must stay closed.
+            match store.record_merge_admission(task_id, merge_commit, admission) {
+                Ok(true) => {
+                    if admission == cas_types::MergeCiAdmission::Override {
+                        // An override remains a manual close, including after a
+                        // verdict arrives. Recording evidence grants no close authority.
+                        return CassyMergeClose::NotEligible;
+                    }
+                    if admission == cas_types::MergeCiAdmission::Advisory {
+                        let note = format!(
+                            "CI unconfirmed at merge {merge_commit}; the merge was recorded under advisory CI policy (worktree_merge, or a landing Cassy observed on the target)."
+                        );
+                        if let Err(error) = store.append_trusted_note(task_id, &note) {
+                            return CassyMergeClose::Held(format!(
+                                "the advisory CI close note could not be recorded ({error}); retry task close."
+                            ));
+                        }
+                    }
+                    self.close_green_merged_delivery(task_id).await
+                }
+                Ok(false) => match store.get(task_id) {
+                    Ok(task) if task.status == TaskStatus::Closed => CassyMergeClose::AlreadyClosed,
+                    _ => CassyMergeClose::NotEligible,
+                },
+                Err(error) => CassyMergeClose::Held(format!(
+                    "the published merge could not be recorded ({error}); retry task close."
+                )),
+            }
+        };
+        match source {
+            Some(source) => PUBLISHED_LANE.scope(source, close).await,
+            None => close.await,
         }
     }
 

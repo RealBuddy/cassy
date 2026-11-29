@@ -15672,10 +15672,19 @@ fn anchored_delivery_content_gate_unbounded(
             content_identity,
             commit_receipt,
         )
-        .unwrap_or_else(|| DeliveryContentPresence::Unknown {
-            reason: format!(
-                "delivery commit `{anchor}` has no task-attributed non-merge content commits with a tree effect"
-            ),
+        .unwrap_or_else(|| {
+            if merge_only_delivery(repo_path, anchor, parent_branch)
+                && let Some(base) = resolve_branch_sha(repo_path, &format!("{anchor}^1"))
+            {
+                return delivery_content_presence_on_target_for_paths(
+                    repo_path, anchor, parent_branch, None, false, &[task_id], Some(&base),
+                );
+            }
+            DeliveryContentPresence::Unknown {
+                reason: format!(
+                    "delivery commit `{anchor}` has no task-attributed non-merge content commits with a tree effect"
+                ),
+            }
         })
     } else {
         task_attribution::ordinary_anchor_content_presence(repo_path, parent_branch, anchor, content_identity)
@@ -16187,6 +16196,9 @@ fn peer_lane_tip(
 ) -> Option<String> {
     // A remote-only lane is measured as `origin/<lane>`; fetch and read it as `<lane>`.
     let branch = remote_branch_name(branch);
+    if let Some(tip) = super::merge_close::published_lane_tip(repo, branch) {
+        return Some(tip);
+    }
     if delivery_mode == cas_types::DeliveryMode::LocalMerge || !origin_remote_configured(repo) {
         return resolve_branch_sha(repo, branch)
             .or_else(|| resolve_branch_sha(repo, &format!("origin/{branch}")));
@@ -17194,6 +17206,7 @@ fn run_factory_branch_merge_gate_inner(
     };
     let live_tip = branch_ref.and_then(|branch| delivery_branch_tip(repo_path, task, branch));
     let trusted_anchor = task.deliverables.factory_branch_anchor.as_deref()
+        .filter(|_| task.status == TaskStatus::AwaitingMerge || live_tip.is_none())
         .filter(|tip| git_ref_exists(repo_path, tip)
             && !attribution.receipt.is_some_and(|receipt|
                 Some(receipt) == live_tip.as_deref()
@@ -17334,7 +17347,11 @@ fn run_factory_branch_merge_gate_inner(
         }
     }
     if stranded == 0 {
-        if let Some(recorded_anchor) = trusted_anchor {
+        if let Some(recorded_anchor) = trusted_anchor.filter(|tip| {
+            task.deliverables.factory_branch_anchor.is_some()
+                || attribution.receipt.is_some()
+                || git_commit_parent_count(repo_path, tip) > 0
+        }) {
             // The local parent ref may be stale immediately after the
             // supervisor merges a PR: a refusal from cached refs is re-judged
             // once after a refresh, which may prove a descendant branch tip.
