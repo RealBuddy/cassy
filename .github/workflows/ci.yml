@@ -175,6 +175,17 @@ jobs:
           QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MAIN_BASELINE: ${{ steps.classify-diff.outputs.main-baseline }}
         run: scripts/check-ci-merge-queue-validation.sh
+
+  docs-lint:
+    name: Docs Lint
+    if: >-
+      needs.ci-diff.outputs.class == 'docs-only'
+      && (github.event_name == 'pull_request'
+      || github.event_name == 'merge_group'
+      || github.event_name == 'push')
+    needs: ci-diff
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
