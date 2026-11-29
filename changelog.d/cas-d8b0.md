@@ -1,3 +1,3 @@
 ### Fixed — Factory
 
-- **Concurrency close stays advisory** — Missing or incomplete loaded-proof receipts now produce one warning and a counted G-76 fact while allowing delivery close. Platform and scoped proof checks still run.
+- **Proof receipts stay advisory at close** — Missing or incomplete loaded-proof and scoped-proof receipts now produce warnings and counted G-76/G-79 facts while allowing delivery close. Platform and delivery-content checks still run.

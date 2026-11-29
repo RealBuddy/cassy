@@ -2188,187 +2188,6 @@ fn scoped_proof_command(required_targets: &[String], base: Option<&str>) -> Stri
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct FailedScopedRun {
-    failures: std::collections::BTreeSet<String>,
-    tests_run: usize,
-    platform: String,
-}
-
-fn compare_failed_scoped_runs(
-    base: &FailedScopedRun,
-    delivery: &FailedScopedRun,
-) -> Result<(), String> {
-    if base.platform != delivery.platform {
-        return Err(format!(
-            "base and delivery ran on different platforms: {} vs {}",
-            base.platform, delivery.platform
-        ));
-    }
-    let new_failures: Vec<_> = delivery
-        .failures
-        .difference(&base.failures)
-        .cloned()
-        .collect();
-    if !new_failures.is_empty() {
-        return Err(format!(
-            "delivery-only failing tests block close: {}",
-            new_failures.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-fn parse_failed_scoped_run(
-    log: &str,
-    expected_head: &str,
-    expected_base: &str,
-    expected_command: &str,
-) -> Result<FailedScopedRun, String> {
-    // The runner preserves nextest's raw log for diagnosis. Match against the
-    // same ANSI-free view that its own success/failure guard uses.
-    let ansi = regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]")
-        .map_err(|error| format!("cannot parse scoped log colors: {error}"))?;
-    let clean_log = ansi.replace_all(log, "");
-    let log = clean_log.as_ref();
-    let header = log
-        .lines()
-        .find(|line| line.starts_with("SCOPED_RUN: "))
-        .ok_or("missing SCOPED_RUN header")?;
-    for (field, expected) in [
-        ("version=", "1"),
-        ("head=", expected_head),
-        ("base=", expected_base),
-        ("runner=", "nextest_run"),
-    ] {
-        if scoped_proof_receipt_field(header, field).as_deref() != Some(expected) {
-            return Err(format!("SCOPED_RUN {field} does not match the delivery"));
-        }
-    }
-    if header.split_once(" command=").map(|(_, command)| command) != Some(expected_command) {
-        return Err("SCOPED_RUN command differs from the required scoped command".into());
-    }
-    let platform = scoped_proof_receipt_field(header, "platform=")
-        .filter(|platform| platform.contains('/') && platform.split_whitespace().count() == 1)
-        .ok_or("SCOPED_RUN platform is missing")?;
-    let exit = log
-        .lines()
-        .find_map(|line| line.strip_prefix("SCOPED_RUN_RESULT: cargo_exit="))
-        .and_then(|exit| exit.parse::<i32>().ok())
-        .ok_or("missing scoped cargo exit status")?;
-    if exit == 0 {
-        return Err("base-red comparison requires a failed test run".into());
-    }
-    let summary = log
-        .lines()
-        .filter(|line| line.trim_start().starts_with("Summary ["))
-        .last()
-        .ok_or("missing nextest summary; a build failure is not a base-red test result")?;
-    let summary = summary.trim();
-    let run = summary
-        .split_once(" run: ")
-        .ok_or("malformed nextest summary")?;
-    let tests_run = run
-        .0
-        .split_whitespace()
-        .rev()
-        .nth(1)
-        .and_then(|count| count.parse::<usize>().ok())
-        .ok_or("malformed nextest test count")?;
-    let reported_failed = run
-        .1
-        .split(',')
-        .find_map(|part| {
-            let mut words = part.split_whitespace();
-            let count = words.next()?.parse::<usize>().ok()?;
-            (words.next() == Some("failed")).then_some(count)
-        })
-        .ok_or("nextest summary does not report failed tests")?;
-    let failures: std::collections::BTreeSet<String> = log
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            line.starts_with("FAIL [")
-                .then(|| line.split_once(") ").map(|(_, name)| name.trim().to_string()))
-                .flatten()
-        })
-        .collect();
-    if tests_run == 0 || reported_failed == 0 || failures.len() != reported_failed {
-        return Err(format!(
-            "nextest failure list is incomplete: {tests_run} tests run, {reported_failed} reported failed, {} identified",
-            failures.len()
-        ));
-    }
-    Ok(FailedScopedRun {
-        failures,
-        tests_run,
-        platform,
-    })
-}
-
-fn read_task_scoped_log(
-    cas_root: &std::path::Path,
-    task_id: &str,
-    path: &str,
-) -> Result<String, String> {
-    validate_completion_artifact_path(cas_root, task_id, path)
-        .map_err(|error| format!("scoped log path rejected: {error}"))?;
-    let path = std::path::Path::new(path);
-    let metadata =
-        std::fs::metadata(path).map_err(|error| format!("scoped log unreadable at {}: {error}", path.display()))?;
-    if !metadata.is_file() || metadata.len() > 32 * 1024 * 1024 {
-        return Err("scoped log must be a file no larger than 32 MiB".into());
-    }
-    std::fs::read_to_string(path).map_err(|error| format!("scoped log unreadable at {}: {error}", path.display()))
-}
-
-fn validate_inherited_scoped_failures(
-    task: &Task,
-    cas_root: &std::path::Path,
-    proof_repo: &std::path::Path,
-    expected_base: Option<&str>,
-    required_targets: &[String],
-) -> Result<String, String> {
-    let expected_base = expected_base.ok_or("delivery has no attributable scoped proof base")?;
-    let note = task
-        .notes
-        .lines()
-        .filter(|line| line.contains("SCOPED_BASE_RED:"))
-        .last()
-        .ok_or("add a progress note with SCOPED_BASE_RED: base_log=<durable path> delivery_log=<durable path> after running the same scoped command at the base and delivery; a registered supervisor must close with supervisor_override=true")?;
-    let base_path = scoped_proof_receipt_field(note, "base_log=").ok_or("missing base_log")?;
-    let delivery_path =
-        scoped_proof_receipt_field(note, "delivery_log=").ok_or("missing delivery_log")?;
-    if base_path == delivery_path {
-        return Err("base and delivery logs must be distinct".into());
-    }
-    let head = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(proof_repo)
-        .output()
-        .map_err(|error| format!("cannot resolve delivery HEAD: {error}"))?;
-    if !head.status.success() {
-        return Err("cannot resolve delivery HEAD".into());
-    }
-    let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
-    let command = scoped_proof_command(required_targets, None);
-    let base_log = read_task_scoped_log(cas_root, &task.id, &base_path)?;
-    let delivery_log = read_task_scoped_log(cas_root, &task.id, &delivery_path)?;
-    use sha2::Digest;
-    let base_digest = hex::encode(sha2::Sha256::digest(base_log.as_bytes()));
-    let delivery_digest = hex::encode(sha2::Sha256::digest(delivery_log.as_bytes()));
-    let base = parse_failed_scoped_run(&base_log, expected_base, expected_base, &command)?;
-    let delivery = parse_failed_scoped_run(&delivery_log, &head, expected_base, &command)?;
-    compare_failed_scoped_runs(&base, &delivery)?;
-    Ok(format!(
-        "SCOPED_BASE_RED accepted for base={expected_base}, head={head}, command={command}; base: {} failed / {} run ({base_path}, sha256={base_digest}); delivery: {} failed / {} run ({delivery_path}, sha256={delivery_digest}); every delivery failure was present at base",
-        base.failures.len(),
-        base.tests_run,
-        delivery.failures.len(),
-        delivery.tests_run,
-    ))
-}
-
 /// Mount discovery is local to one changed-source batch: each directory is
 /// listed once and each candidate parent is read/parsed once with one parser.
 struct SiblingTestParents {
@@ -3376,25 +3195,6 @@ mod risk_proof_tests {
             .expect_err("code must never close using a no-code declaration");
     }
 
-    fn failed_run_log(head: &str, base: &str, command: &str, failed: &[&str]) -> String {
-        let mut log = format!(
-            "SCOPED_RUN: version=1 head={head} base={base} runner=nextest_run platform=Darwin/arm64 command={command}\n"
-        );
-        for (index, name) in failed.iter().enumerate() {
-            log.push_str(&format!(
-                "        FAIL [   0.010s] ({}/{}) cas::lib {name}\n",
-                index + 1,
-                failed.len()
-            ));
-        }
-        log.push_str(&format!(
-            "     Summary [   0.010s] {} tests run: 0 passed, {} failed, 0 skipped\nSCOPED_RUN_RESULT: cargo_exit=100\n",
-            failed.len(),
-            failed.len()
-        ));
-        log
-    }
-
     /// cas-2664: a supervisor closing an epic child whose delivery is merged
     /// defers build proofs to the epic's assembly, like a worker close.
     #[test]
@@ -3504,148 +3304,6 @@ mod risk_proof_tests {
             uncovered_blast_radius_modules(std::path::Path::new("."), &changed, &targets),
             ["updates"]
         );
-    }
-
-    #[test]
-    fn inherited_scoped_failures_accept_only_failures_seen_at_base() {
-        let command = "scripts/run-scoped-tests.sh --proof -p cas --lib --test lifecycle";
-        let base_log = failed_run_log("base", "base", command, &["test_a", "test_b"]);
-        let delivery_log = failed_run_log("head", "base", command, &["test_a"]);
-        let base = parse_failed_scoped_run(&base_log, "base", "base", command).unwrap();
-        let delivery = parse_failed_scoped_run(&delivery_log, "head", "base", command).unwrap();
-        compare_failed_scoped_runs(&base, &delivery).unwrap();
-
-        let regression_log = failed_run_log("head", "base", command, &["test_a", "test_c"]);
-        let regression = parse_failed_scoped_run(&regression_log, "head", "base", command).unwrap();
-        let error = compare_failed_scoped_runs(&base, &regression).unwrap_err();
-        assert!(error.contains("test_c"), "{error}");
-        assert!(!error.contains("test_a"), "{error}");
-
-        let other_platform = parse_failed_scoped_run(
-            &delivery_log.replace("platform=Darwin/arm64", "platform=Linux/x86_64"),
-            "head",
-            "base",
-            command,
-        )
-        .unwrap();
-        let _ = compare_failed_scoped_runs(&base, &other_platform)
-            .unwrap_err();
-    }
-
-    #[test]
-    fn inherited_scoped_failure_logs_must_match_command_revision_and_complete_summary() {
-        let command = "scripts/run-scoped-tests.sh --proof -p cas --lib --test lifecycle";
-        let log = failed_run_log("head", "base", command, &["test_a"]);
-        assert!(parse_failed_scoped_run(&log, "other-head", "base", command).is_err());
-        assert!(parse_failed_scoped_run(&log, "head", "other-base", command).is_err());
-        assert!(parse_failed_scoped_run(&log, "head", "base", "other command").is_err());
-        assert!(parse_failed_scoped_run(
-            &log.replace("1 failed", "2 failed"),
-            "head",
-            "base",
-            command
-        )
-        .is_err());
-        assert!(parse_failed_scoped_run(
-            &log.replace("SCOPED_RUN_RESULT: cargo_exit=100", "SCOPED_RUN_RESULT: cargo_exit=0"),
-            "head",
-            "base",
-            command
-        )
-        .is_err());
-        assert!(parse_failed_scoped_run(
-            &log.replace("Summary [", "Build ["),
-            "head",
-            "base",
-            command
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn inherited_scoped_failure_close_audit_reads_task_owned_base_and_delivery_logs() {
-        let repo = tempfile::tempdir().unwrap();
-        std::fs::write(repo.path().join("fixture.txt"), "base\n").unwrap();
-        initialize_scoped_proof_git_fixture(repo.path());
-        let rev = |dir: &std::path::Path| {
-            String::from_utf8(
-                std::process::Command::new("git")
-                    .args(["rev-parse", "HEAD"])
-                    .current_dir(dir)
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .to_string()
-        };
-        let base = rev(repo.path());
-        std::fs::write(repo.path().join("fixture.txt"), "delivery\n").unwrap();
-        assert!(std::process::Command::new("git")
-            .args(["add", "."])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        assert!(std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=scoped-proof-test",
-                "-c",
-                "user.email=scoped-proof-test@example.invalid",
-                "commit",
-                "-qm",
-                "delivery",
-            ])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        let head = rev(repo.path());
-        let cas_root = tempfile::tempdir().unwrap();
-        let artifacts = cas_root.path().join("artifacts/cas-base-red");
-        std::fs::create_dir_all(&artifacts).unwrap();
-        std::fs::write(
-            cas_root.path().join("config.toml"),
-            format!("[factory]\nartifacts_root = {:?}\n", artifacts.parent().unwrap().display().to_string()),
-        )
-        .unwrap();
-        let command = "scripts/run-scoped-tests.sh --proof -p cas --lib --test lifecycle";
-        let base_path = artifacts.join("base.log");
-        let delivery_path = artifacts.join("delivery.log");
-        std::fs::write(&base_path, failed_run_log(&base, &base, command, &["test_a", "test_b"]))
-            .unwrap();
-        std::fs::write(&delivery_path, failed_run_log(&head, &base, command, &["test_a"]))
-            .unwrap();
-        let mut task = Task::new("cas-base-red".into(), "base red audit".into());
-        task.notes = format!(
-            "SCOPED_BASE_RED: base_log={} delivery_log={}",
-            base_path.display(),
-            delivery_path.display()
-        );
-        let targets = vec!["lifecycle".to_string()];
-        let decision = validate_inherited_scoped_failures(
-            &task,
-            cas_root.path(),
-            repo.path(),
-            Some(&base),
-            &targets,
-        )
-        .expect("inherited-only failures should permit audited supervisor close");
-        assert!(decision.contains("every delivery failure was present at base"));
-
-        std::fs::write(&delivery_path, failed_run_log(&head, &base, command, &["test_c"]))
-            .unwrap();
-        let error = validate_inherited_scoped_failures(
-            &task,
-            cas_root.path(),
-            repo.path(),
-            Some(&base),
-            &targets,
-        )
-        .unwrap_err();
-        assert!(error.contains("test_c"), "{error}");
     }
 
     #[test]
@@ -8086,7 +7744,7 @@ impl CasCore {
         result
     }
 
-    // gate-audit[supervisor_override]: bypass G-33,G-35,G-45,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-78,G-79,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
+    // gate-audit[supervisor_override]: bypass G-33,G-35,G-45,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-78,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
     // gate-audit[stranded_branch_override]: bypass G-125 A live supervisor accepts measured stranded children; malformed waiver authority still refuses.
     // gate-audit[skip_verification]: selector Derived waiver outcome; the external supervisor_override acceptor supplies G-68 exactly once.
     // gate-audit[bypass_close_gates]: selector A measured non-delivery disposition selects applicable checks; it does not waive a delivered-code check.
@@ -12082,7 +11740,6 @@ impl CasCore {
             };
 
         let mut waived_risk_gate = None;
-        let mut accepted_inherited_scoped_failures = None;
         let mut accepted_merge_queue_proof = None;
         if close_disposition.requires_delivery_gates() {
             let proof_repo = worker_worktree_path
@@ -12393,11 +12050,7 @@ impl CasCore {
                 None => None,
             };
             if validate_loaded_proof(&task).is_err() {
-                let warning = crate::gates::tag("G-76", format!(
-                    "Warning: task {} has no complete loaded-proof receipt. Close proceeds; integration CI owns the proof.", task.id,
-                ));
-                close_notes.record(&mut task, &warning);
-                crate::gates::facts::observe_refusal(&self.cas_root, Some(&task.id), &warning);
+                let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-76", "loaded");
                 registry_upkeep_notices.push(warning);
             }
             let gate_task = receipt_scoped_task.as_ref().unwrap_or(&task);
@@ -12418,8 +12071,6 @@ impl CasCore {
                         accepted_merge_queue_proof = Some(proof);
                         BuildProofs::ScopedByMergeQueue
                     }
-                    // Missing or invalid queue evidence never changes the
-                    // ordinary scoped-proof requirement or override policy.
                     Ok(None) | Err(_) => build_proofs,
                 }
             } else {
@@ -12435,80 +12086,39 @@ impl CasCore {
                 build_proofs,
                 &mut scoped_proof_cache,
             ) {
-                let measured_gaps = declared_risk_close_gaps(gate_task, &changed_paths, proof_repo);
-                if !supervisor_override {
-                    return Ok(Self::tool_error(epic_refusal(message)));
-                }
-                for code in crate::gates::codes_in(&message) {
-                    match code {
-                        "G-61" => accepted_override_codes.push("G-61"),
-                        "G-78" => accepted_override_codes.push("G-78"),
-                        _ => {},
+                if crate::gates::codes_in(&message).contains(&"G-79") {
+                    let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-79", "scoped");
+                    registry_upkeep_notices.push(warning);
+                } else {
+                    let measured_gaps = declared_risk_close_gaps(gate_task, &changed_paths, proof_repo);
+                    if !supervisor_override {
+                        return Ok(Self::tool_error(epic_refusal(message)));
                     }
-                }
-                // Supervisor authority and a non-empty reason were checked at
-                // entry. Waive only the declared-risk mismatch; the mandatory
-                // scoped proof derived from the actual diff still runs.
-                let mut without_declared_risk = task.clone();
-                without_declared_risk.risk = vec![TaskRisk::None];
-                if let Err(scoped_error) = validate_risk_close_proofs_with_base_and_target_and_cache(
-                    &without_declared_risk,
-                    &changed_paths,
-                    proof_repo,
-                    target_repo,
-                    scoped_proof_base.as_deref(),
-                    delivered_tip.as_deref(),
-                    build_proofs,
-                    &mut scoped_proof_cache,
-                ) {
-                    // A registered supervisor may cite an already successful
-                    // queue run. Substitute only the scoped test obligation;
-                    // the ordinary content, CI and QA gates still run.
-                    match merge_queue_proof::verify(
-                        req.reason.as_deref().unwrap_or_default(),
-                        proof_repo,
-                        delivered_tip.as_deref(),
-                    ) {
-                        Ok(Some(proof)) => accepted_merge_queue_proof = Some(proof),
-                        Err(error) => return Ok(Self::tool_error(epic_refusal(format!(
-                            "{scoped_error} Merge-queue proof rejected: {error}"
-                        )))),
-                        Ok(None) => {
-                            // The cache already holds this result; an unresolved
-                            // surface is the refusal the gate just returned.
-                            let Ok(required_targets) = required_scoped_proof_targets(
-                                proof_repo,
-                                target_repo,
-                                &changed_paths,
-                                &mut scoped_proof_cache,
-                            ) else {
-                                return Ok(Self::tool_error(epic_refusal(scoped_error)));
-                            };
-                            if required_targets.is_empty() {
-                                return Ok(Self::tool_error(epic_refusal(scoped_error)));
-                            }
-                            match validate_inherited_scoped_failures(
-                                &task,
-                                &self.cas_root,
-                                proof_repo,
-                                scoped_proof_base.as_deref(),
-                                &required_targets,
-                            ) {
-                                Ok(measurement) => {
-                                    accepted_override_codes.push("G-79");
-                                    accepted_inherited_scoped_failures = Some(measurement);
-                                },
-                                Err(audit_error) => {
-                                    return Ok(Self::tool_error(epic_refusal(format!(
-                                        "{scoped_error} Inherited base-red audit rejected: {audit_error}. Alternatively, cite merge_group_run=<run id> in the supervisor override reason to reuse successful CI for a landed tree containing this delivery."
-                                    ))));
-                                }
-                            }
+                    for code in crate::gates::codes_in(&message) {
+                        match code {
+                            "G-61" => accepted_override_codes.push("G-61"),
+                            "G-78" => accepted_override_codes.push("G-78"),
+                            _ => {},
                         }
                     }
-                }
-                if !measured_gaps.is_empty() {
-                    waived_risk_gate = Some(measured_gaps.join("; "));
+                    let mut without_declared_risk = task.clone();
+                    without_declared_risk.risk = vec![TaskRisk::None];
+                    if validate_risk_close_proofs_with_base_and_target_and_cache(
+                        &without_declared_risk,
+                        &changed_paths,
+                        proof_repo,
+                        target_repo,
+                        scoped_proof_base.as_deref(),
+                        delivered_tip.as_deref(),
+                        build_proofs,
+                        &mut scoped_proof_cache,
+                    ).is_err() {
+                        let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-79", "scoped");
+                        registry_upkeep_notices.push(warning);
+                    }
+                    if !measured_gaps.is_empty() {
+                        waived_risk_gate = Some(measured_gaps.join("; "));
+                    }
                 }
             }
         }
@@ -12882,11 +12492,7 @@ impl CasCore {
                     "\n\n[{timestamp}] DECISION: supervisor waived declared-risk close gate after measuring: {measurement}"
                 ));
             }
-            if let Some(measurement) = accepted_inherited_scoped_failures.as_deref() {
-                task.notes.push_str(&format!(
-                    "\n\n[{timestamp}] DECISION: supervisor accepted inherited scoped failures after comparing durable base and delivery logs: {measurement}"
-                ));
-            }
+
         }
         if let Some(proof) = accepted_merge_queue_proof.as_deref() {
             let timestamp = now.format("%Y-%m-%d %H:%M");
@@ -22171,6 +21777,15 @@ impl<'a> CloseNoteTracker<'a> {
         if append_close_decision_note(self.store, task, note) {
             self.persisted_bytes = task.notes.len();
         }
+    }
+
+    fn proof_warning(&mut self, root: &std::path::Path, task: &mut Task, code: &'static str, kind: &str) -> String {
+        let warning = crate::gates::tag(code, format!(
+            "Warning: task {} has no complete {kind}-proof receipt. Close proceeds; integration CI owns the proof.", task.id,
+        ));
+        self.record(task, &warning);
+        crate::gates::facts::observe_refusal(root, Some(&task.id), &warning);
+        warning
     }
 
     fn pending<'t>(&self, task: &'t Task) -> &'t str {
@@ -32733,10 +32348,11 @@ esac
             "action": "close", "id": task.id, "commit_receipt": delivery,
             "supervisor_override": supervisor_override, "reason": reason,
         })).unwrap())).await.unwrap();
-        if case == "concurrency" {
+        if matches!(case, "concurrency" | "no-citation") {
+            let code = if case == "concurrency" { "G-76" } else { "G-79" };
             let events = crate::store::open_event_store(&root).unwrap()
                 .list_by_type(cas_types::EventType::GateRefused, 100).unwrap();
-            let facts: Vec<_> = events.iter().filter(|event| event.entity_id == "G-76").collect();
+            let facts: Vec<_> = events.iter().filter(|event| event.entity_id == code).collect();
             assert_eq!(facts.len(), 1, "{response:?}");
             assert_eq!(facts[0].metadata.as_ref().unwrap()["task_id"], task.id);
             assert_ne!(response.is_error, Some(true), "{response:?}");
@@ -32752,6 +32368,15 @@ esac
         assert_eq!(task.risk, vec![TaskRisk::Concurrency]);
         assert_eq!(task.notes.matches("[G-76]").count(), 1, "{}", task.notes);
         assert!(!has_loaded_proof_note(&task.notes));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn merged_close_without_scoped_receipt_warns_once_and_counts_g79_cas_d8b0() {
+        let (task, text) = queue_proof_close_cas_4386("no-citation", false).await;
+        assert_eq!(task.status, TaskStatus::Closed, "{text}");
+        assert_eq!(task.notes.matches("[G-79]").count(), 1, "{}", task.notes);
+        assert!(scoped_proof_note_base(&task.notes).is_none());
     }
 
     #[cfg(unix)]
@@ -32779,7 +32404,7 @@ esac
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn supervisor_close_keeps_scoped_obligation_without_queue_proof_cas_4386() {
+    async fn supervisor_close_warns_without_queue_proof_cas_4386() {
         for case in ["no-citation", "failed", "pending", "wrong-event", "wrong-workflow", "wrong-target", "wrong-repo", "wrong-tree", "before-delivery", "no-gate-receipt", "expired"] {
             let cases = if case == "no-citation" {
                 vec![(case.to_string(), true)]
@@ -32788,8 +32413,8 @@ esac
             };
             for (case, supervisor_override) in cases {
                 let (task, text) = queue_proof_close_cas_4386(&case, supervisor_override).await;
-                assert_ne!(task.status, TaskStatus::Closed, "{case}: {text}");
-                assert!(text.contains("scoped proof receipt has base"), "{case}: {text}");
+                assert_eq!(task.status, TaskStatus::Closed, "{case}: {text}");
+                assert_eq!(task.notes.matches("[G-79]").count(), 1, "{case}: {text}");
                 assert!(!task.notes.contains("MERGE_QUEUE_PROOF:"), "{case}: {}", task.notes);
             }
         }
@@ -32810,7 +32435,6 @@ esac
     async fn ordinary_queue_proof_preserves_risk_and_target_gates_cas_fe831() {
         for (case, refusal) in [
             ("platform", "platform_proof"),
-            ("non-default-target", "scoped proof receipt has base"),
         ] {
             let (task, text) = queue_proof_close_cas_4386(case, false).await;
             assert_ne!(task.status, TaskStatus::Closed, "{case}: {text}");
