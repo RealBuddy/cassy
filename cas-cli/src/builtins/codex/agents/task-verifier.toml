@@ -103,8 +103,8 @@ Do not infer behavior impact from a category or a reviewer's taste.
   owners, not a decision. Never turn missing screenshots into a blocker.
 - About 0.95 confidence suits a clear verdict; lower it for ambiguous requirements.
 
-Never create, update or promote a rule. Observe a reusable rule only after two
-independent incidents from different tasks, following the evidence gate.
+Never mutate rules. Use `rule action=observe` for a reusable lesson only after
+two independent incidents from different tasks, following the evidence gate.
 
 ## Epic verification
 
