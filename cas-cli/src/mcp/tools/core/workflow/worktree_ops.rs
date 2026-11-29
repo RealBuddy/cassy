@@ -2300,8 +2300,21 @@ impl CasCore {
         if local.as_deref().is_some_and(|tip| !git.is_ancestor(tip, &pushed)) {
             return Err(crate::gates::tag("G-59", format!("Local {branch} contains work absent from its pushed tip")));
         }
+        let checkouts = git.list_worktrees().map_err(|error| format!("Cannot inspect checkouts of {branch}: {error}"))?;
+        if let Some(checkout) = checkouts.iter().find(|checkout| checkout.branch.as_deref() == Some(branch) && checkout.path.exists()) {
+            return Err(crate::gates::tag("G-59", format!("Local {branch} is checked out at {}; pull the worker checkout before merging", checkout.path.display())));
+        }
         git.fetch_branch(branch).map_err(|error| format!("Cannot fetch {branch}: {error}"))?;
-        Ok(Some(pushed))
+        let expected = local.unwrap_or_else(|| "0".repeat(40));
+        let output = std::process::Command::new("git")
+            .args(["update-ref", &format!("refs/heads/{branch}"), &pushed, &expected])
+            .current_dir(repo)
+            .output()
+            .map_err(|error| format!("Cannot advance {branch}: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("Cannot advance {branch}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        Ok(None)
     }
 }
 
@@ -8281,9 +8294,19 @@ mod cas_6b42_peer_delivery_tests {
         }
         git(&repo, &["update-ref", "refs/heads/factory/worker", "main"]);
         std::fs::write(repo.join("unsaved"), "keep").unwrap();
-        assert_eq!(core.parked_merge_source_for_task(&repo, "factory/worker", &task, None), Ok(Some(tip)));
+        let refusal = core.parked_merge_source_for_task(&repo, "factory/worker", &task, None).unwrap_err();
+        assert!(crate::gates::codes_in(&refusal).contains(&"G-59"));
         assert_eq!(std::fs::read(repo.join("unsaved")).unwrap(), b"keep");
         assert_eq!(git(&repo, &["rev-parse", "factory/worker"]), git(&repo, &["rev-parse", "main"]));
+        git(&repo, &["checkout", "--detach", &tip]);
+        for missing in [false, true] {
+            if missing {
+                git(&repo, &["update-ref", "-d", "refs/heads/factory/worker"]);
+            }
+            assert_eq!(core.parked_merge_source_for_task(&repo, "factory/worker", &task, None), Ok(None));
+            assert_eq!(git(&repo, &["rev-parse", "factory/worker"]), tip);
+            assert_eq!(std::fs::read(repo.join("unsaved")).unwrap(), b"keep");
+        }
     }
 
     /// cas-06f53, replaying cas-6a3e at 8:08 PM ET Nov 7: the pre-merge path

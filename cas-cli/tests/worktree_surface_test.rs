@@ -5401,7 +5401,9 @@ async fn protected_main_refusal_without_dispatch_restores_target_cas_d6cf() {
 #[cfg(unix)]
 #[tokio::test]
 async fn queued_main_uses_pr_before_local_merge_without_dispatch_cas_d6cf() {
-    protected_main_fixture_cas_d6cf("queued", false).await;
+    for mode in ["queued", "queued-stale", "queued-missing"] {
+        protected_main_fixture_cas_d6cf(mode, false).await;
+    }
 }
 
 #[cfg(unix)]
@@ -5453,7 +5455,7 @@ async fn protected_refusal_keeps_subsequent_target_progress_cas_d6cf() {
 async fn protected_main_fixture_cas_d6cf(mode: &str, cleanup: bool) {
     let route_reply = mode == "peer-route";
     let peer_ask = route_reply || matches!(mode, "peer-known" | "peer-discovered");
-    let queued = peer_ask || matches!(mode, "queued" | "moved" | "probe_failed" | "lookup_failed");
+    let queued = peer_ask || matches!(mode, "queued" | "queued-stale" | "queued-missing" | "moved" | "probe_failed" | "lookup_failed");
     let moved = mode == "moved";
     let mut env = test_env();
     let repo = GitRepo::new();
@@ -5487,6 +5489,14 @@ done
     run_git(&["commit", "-m", "fix(cas-d6cf): delivery"], &worker);
     park_merge_fixture(&cas_root, &worker, "bob", &task.id);
     let source = git_stdout(&worker, &["rev-parse", "HEAD"]);
+    if matches!(mode, "queued-stale" | "queued-missing") {
+        run_git(&["checkout", "--detach", &source], &worker);
+        if mode == "queued-stale" {
+            run_git(&["update-ref", "refs/heads/factory/bob", &before, &source], &repo.root);
+        } else {
+            run_git(&["update-ref", "-d", "refs/heads/factory/bob", &source], &repo.root);
+        }
+    }
     let pr_url = "https://github.com/org/protected/pull/37";
     let gh_calls = env.home().join("gh-calls.log");
     let pr_exists = env.home().join("pr-created");
@@ -5656,9 +5666,15 @@ printf '%s\n' "$peer" > '{}'
         // pin: one external PR creation is the idempotency contract on retry.
         assert_eq!(calls.lines().filter(|line| line.starts_with("pr create ")).count(), 1,
             "retry must reuse the same PR: {calls}");
+        let create = calls.lines().find(|line| line.starts_with("pr create ")).unwrap();
+        let args: Vec<_> = create.split_whitespace().collect();
+        let head = args.iter().position(|arg| *arg == "--head").unwrap();
+        assert_eq!(args[head + 1], "factory/bob");
         let stored = tasks.get(&task.id).unwrap();
         assert_eq!(stored.status, TaskStatus::AwaitingMerge);
         assert_eq!(stored.deliverables.delivery_pr_number, Some(37));
+        assert_eq!(stored.deliverables.parked_branch.as_deref(), Some("factory/bob"));
+        assert_eq!(git_stdout(&repo.root, &["rev-parse", "factory/bob"]), source);
     } else {
         // pin: this machine-readable refusal code selects the resumable PR route.
         assert!(text.contains("PROTECTED_DEFAULT_BRANCH_REQUIRES_PR"), "{text}");

@@ -5995,16 +5995,13 @@ impl CasCore {
     /// anchor stands.
     pub(crate) fn eligible_awaiting_merge_advance(
         &self,
-        task_store: &dyn cas_store::TaskStore,
         task: &Task,
         repo_path: &std::path::Path,
-        parent_branch: &str,
         candidate: Option<&str>,
     ) -> Option<String> {
         if task.status != TaskStatus::AwaitingMerge {
             return None;
         }
-        let _ = (task_store, parent_branch);
         let branch = task_delivery_branch(repo_path, task)?;
         let pushed = delivery_branch_tip(repo_path, task, &branch)?;
         let candidate = resolve_branch_sha(repo_path, candidate?)?;
@@ -6177,10 +6174,8 @@ impl CasCore {
         // cas-ba4a: retain attribution checks for changed continuations. A
         // rewritten delivery additionally needs positive patch equivalence.
         let Some(factory_branch_anchor) = self.eligible_awaiting_merge_advance(
-            task_store,
             task,
             repo_path,
-            parent_branch,
             Some(factory_branch_anchor),
         ) else {
             return Ok(());
@@ -7409,10 +7404,6 @@ impl CasCore {
                     .map(|target| target.target_branch.clone())),
                 &close_project_root,
             ).ok());
-        let integrated_receipt = req.commit_receipt.as_deref().is_some_and(|receipt| {
-            close_target.as_deref().is_some_and(|target|
-                commit_is_merged_into_parent(&close_project_root, receipt, target))
-        });
         if close_disposition.requires_delivery_gates()
             && task.deliverables.no_delivery_close_intent.is_none()
             && task.task_type != TaskType::Epic
@@ -8094,7 +8085,14 @@ impl CasCore {
                 })
                 .flatten()
         }).flatten();
-        if branch_head.as_deref().is_some_and(|head| !commit_is_merged_into_parent(&close_project_root, head, &resolved_parent_branch)) && !integrated_receipt {
+        let integrated_receipt = req.commit_receipt.as_deref().is_some_and(|receipt|
+            commit_is_merged_into_parent(&close_project_root, receipt, &resolved_parent_branch));
+        let receipt_source = req.commit_receipt.as_deref()
+            .and_then(|receipt| resolve_branch_sha(&close_project_root, receipt));
+        if branch_head.as_deref().is_some_and(|head|
+            !commit_is_merged_into_parent(&close_project_root, head, &resolved_parent_branch)
+                && (!integrated_receipt || receipt_source.as_deref().is_some_and(|source|
+                    source != head && git_commit_is_ancestor(&close_project_root, source, head)))) {
             if req.commit_receipt.is_some() {
                 close_notes.record(&mut task, "Advisory: commit_receipt is informational; the delivery branch tip is used.");
             }
