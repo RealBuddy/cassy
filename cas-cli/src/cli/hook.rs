@@ -79,9 +79,6 @@ pub enum HookCommand {
     /// Validate a non-fast-forward checkpoint push against live task/delivery state.
     #[command(name = "WorkerCheckpointPush")]
     WorkerCheckpointPush,
-    /// Validate the release cut's push of the prepared release commit to a frozen train lane.
-    #[command(name = "WorkerReleaseCutPush")]
-    WorkerReleaseCutPush,
     /// Record a factory worker pre-push refusal for supervisor activity views.
     #[command(name = "WorkerPushRejected")]
     WorkerPushRejected,
@@ -122,35 +119,7 @@ pub fn execute(args: &HookArgs, cli: &Cli) -> anyhow::Result<()> {
         HookCommand::MessageDisplay => execute_event("MessageDisplay", cli),
         HookCommand::WorkerPushRejected => execute_worker_push_rejected(),
         HookCommand::WorkerCheckpointPush => execute_worker_checkpoint_push(),
-        HookCommand::WorkerReleaseCutPush => execute_worker_release_cut_push(),
     }
-}
-
-/// H-40's exception for the release cut (GH #2027): `release.sh` pushes from
-/// the frozen train's own lane, not the worker's branch. Only a fast-forward
-/// to the release commit it prepared on the frozen tip passes; anything else
-/// keeps the guard's refusal.
-fn execute_worker_release_cut_push() -> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
-    let required = |key: &str| std::env::var(key).with_context(|| format!("H-40: missing {key}; the release cut is unproven"));
-    let root = PathBuf::from(required("CAS_ROOT")?);
-    let branch = required("CAS_PUSH_GUARD_BRANCH")?;
-    let (remote_ref, local, remote) =
-        (required("CAS_PUSH_GUARD_REMOTE_REF")?, required("CAS_PUSH_GUARD_LOCAL_SHA")?, required("CAS_PUSH_GUARD_REMOTE_SHA")?);
-    let sha = |value: &str| matches!(value.len(), 40 | 64)
-        && value.bytes().all(|byte| byte.is_ascii_hexdigit()) && value.bytes().any(|byte| byte != b'0');
-    ensure!(remote_ref == format!("refs/heads/{branch}") && sha(&local) && sha(&remote),
-        "H-40: a release cut updates the frozen train lane it is checked out on");
-    let repo = std::env::current_dir()?;
-    ensure!(crate::worktree::GitOperations::new(repo.clone()).is_ancestor(&remote, &local),
-        "H-40: a release cut fast-forwards the frozen train lane");
-    let tasks = store::open_task_store(&root)?.list(None)?;
-    let (train, freeze) = crate::mcp::tools::core::workflow::release_freeze::frozen_target(&root, &tasks, &branch)
-        .with_context(|| format!("H-40: {branch} is not a frozen release train lane"))?;
-    ensure!(crate::mcp::tools::core::workflow::release_freeze::prepared_releases(&root, &repo, &train, &freeze)
-        .iter().any(|release| release.eq_ignore_ascii_case(&local)),
-        "H-40: {local} is not the release commit prepared on {}'s frozen tip", train.id);
-    Ok(())
 }
 
 /// H-40's narrow exception for a supervisor-directed rebase of live work.

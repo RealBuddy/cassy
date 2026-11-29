@@ -440,18 +440,7 @@ async fn reject_repeat_review_gh2373(f: &Fixture, id: &str, finding: &str) -> se
     request
 }
 
-async fn link_repeat_review_gh2373(f: &Fixture, id: &str, path: &Path) -> String {
-    f.supervisor.artifact(Parameters(serde_json::from_value(serde_json::json!({
-        "action":"publish", "task_id":id, "path":path,
-    })).unwrap())).await.unwrap();
-    let artifact = cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap()
-        .list_for_task(id).unwrap().into_iter().find(|artifact|
-            Some(artifact.name.as_str()) == path.file_name().and_then(std::ffi::OsStr::to_str)
-        ).unwrap();
-    call(&f.supervisor, serde_json::json!({"action":"notes", "id":id, "note_type":"decision",
-        "notes":format!("whole-flow review: {}", artifact.id)})).await;
-    artifact.id
-}
+
 
 #[tokio::test]
 async fn repeat_review_admits_repair_without_published_table_cas_09b9() {
@@ -479,87 +468,6 @@ async fn repeat_review_admits_repair_without_published_table_cas_09b9() {
     call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
     assert_eq!(f.task(id).status, TaskStatus::InProgress);
     assert_eq!(agents.get_lease(id).unwrap().unwrap().agent_id, registration.id);
-}
-
-#[tokio::test]
-async fn detached_task_keeps_recorded_start_gh2373() {
-    let mut env = TestEnvGuard::temp_home();
-    for (keep, fail_first_notice) in [(false, true), (false, false), (true, false)] {
-        let target = "epic/release-train";
-        let f = fixture(&mut env, target);
-        let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
-        config.set("factory.release_train", "true").unwrap();
-        config.save(&f.cas_dir()).unwrap();
-        let store = open_task_store(&f.cas_dir()).unwrap();
-        let mut train = Task::new("cas-2374-train".into(), "Release train".into());
-        train.task_type = TaskType::Epic;
-        train.labels.push("release-train".into());
-        train.branch = Some(target.into());
-        train.deliverables.work_target = assigned("unused", TaskType::Task, "main").deliverables.work_target;
-        f.put(&train);
-        let id = "cas-2374";
-        env.set("CAS_AGENT_ROLE", "worker");
-        park_for_repeat_review_gh2373(&f, id, target, Some(&train)).await;
-        env.set("CAS_AGENT_ROLE", "supervisor");
-        reject_repeat_review_gh2373(&f, id, "The abort transition is unreachable").await;
-        assert_eq!(store.get_parent_epic(id).unwrap().unwrap().id, train.id);
-        if keep {
-            call(&f.supervisor, serde_json::json!({"action":"notes", "id":id, "note_type":"decision",
-                "notes":format!("keep release train: {}: Required correction for this cut", train.id)})).await;
-        }
-        let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
-        let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
-        if fail_first_notice {
-            conn.execute_batch("CREATE TRIGGER fail_repeat_notice BEFORE INSERT ON prompt_queue
-                WHEN NEW.source LIKE 'supervisor-notice:%' AND
-                (NEW.summary = 'repeat-review-train-detached' OR instr(NEW.prompt, 'G-172') > 0)
-                BEGIN SELECT RAISE(ABORT, 'injected repeat notice delivery error'); END;").unwrap();
-        }
-        let verdict = reject_repeat_review_gh2373(&f, id, "A stale queue can claim the successor").await;
-        assert_eq!(store.get_parent_epic(id).unwrap().map(|parent| parent.id), keep.then(|| train.id.clone()));
-        assert_eq!(f.task(id).deliverables.work_target.unwrap().target_branch, if keep { target } else { "main" });
-        let detach_notices = || queue.peek_all(50).unwrap().into_iter().filter(|row|
-            row.summary.as_deref() == Some("repeat-review-train-detached") && row.target == "supervisor").collect::<Vec<_>>();
-        let assert_notices = || {
-            let notices = detach_notices();
-            assert_eq!(notices.len(), usize::from(!keep));
-            assert!(notices.iter().all(|row| crate::supervisor_notices::is_action_envelope(&row.prompt)));
-            let notice = crate::store::open_supervisor_queue_store(&f.cas_dir()).unwrap()
-                .get_by_transition_key(&format!("repeat-review:{id}:{}",
-                    cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap()
-                        .latest_repeated_rejection(id).unwrap().unwrap().0)).unwrap().unwrap();
-            assert!(notice.prompt_delivered_at.is_some());
-            let payload: serde_json::Value = serde_json::from_str(&notice.payload).unwrap();
-            assert_eq!(payload["context"]["train_id"].as_str(), (!keep).then_some(train.id.as_str()));
-        };
-        if fail_first_notice {
-            assert!(detach_notices().is_empty());
-            conn.execute_batch("DROP TRIGGER fail_repeat_notice").unwrap();
-            for _ in 0..2 {
-                let retry = f.supervisor.verification(Parameters(serde_json::from_value(verdict.clone()).unwrap())).await.unwrap();
-                assert_ne!(retry.is_error, Some(true), "{retry:?}");
-                assert_notices();
-            }
-        } else {
-            assert_notices();
-        }
-        let parked = f.task(id);
-        let start = parked.deliverables.factory_branch_start.unwrap();
-        let work_target = parked.deliverables.work_target.unwrap();
-        assert_eq!(start.work_target, work_target);
-        if !keep {
-            assert!(parked.deliverables.work_target_pinned);
-            assert!(parked.deliverables.prior_work_targets.iter().any(|previous| previous.target_branch == target));
-            let path = f.artifact(id).with_file_name("whole-flow-review.md");
-            std::fs::write(&path, "| Actor | Operation | Design | Observed |\n| --- | --- | --- | --- |\n| Owner | Abort | Allowed | Unreachable |\n\n## Mismatches\n- Abort is unreachable.\n").unwrap();
-            link_repeat_review_gh2373(&f, id, &path).await;
-            call(&f.supervisor, serde_json::json!({"action":"request_changes", "id":id, "reason":"Correct the mismatches"})).await;
-            let restarted = CasCore::with_daemon(f.cas_dir(), None, None);
-            let returned = f.task(id);
-            assert_eq!(returned.status, TaskStatus::Open);
-            assert!(restarted.test_started_task_merge_source(f.dir.path(), &returned, &start.branch).unwrap());
-        }
-    }
 }
 
 /// Ordinary parks must make all close-reason proof portable before handing

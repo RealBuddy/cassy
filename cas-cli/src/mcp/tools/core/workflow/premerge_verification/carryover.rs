@@ -26,7 +26,7 @@ fn scope(root: &Path, task: &Task) -> Result<String, String> {
     let mut seen = std::collections::HashSet::new();
     while let Some(plan) = current {
         if !seen.insert(plan.id.clone()) { return Err("cyclic carry-over plan".into()); }
-        if !crate::mcp::tools::core::task::release_train::is_release_train(&plan) {
+        if !crate::mcp::tools::core::task::retired_trains::is_release_train(&plan) {
             let mut context = task_context(&plan);
             context.as_object_mut().unwrap().remove("work_target");
             context.as_object_mut().unwrap().remove("proof");

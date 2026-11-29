@@ -31,6 +31,7 @@ use chrono::{DateTime, Utc};
 use crate::factory_supervisor_overlap::live_supervisor_sessions;
 use crate::types::{Agent, AgentRole, Task};
 
+// gate[G-113 merge-admission integrity]: Registered delivery owner and host preconditions
 pub(crate) fn train_owner_generation(epic: &Task) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let owner = epic.epic_verification_owner.as_deref().filter(|id| !id.trim().is_empty())

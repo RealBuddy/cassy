@@ -664,17 +664,10 @@ pub(crate) fn recovery(root: &Path, dispatch: &VerificationDispatch) -> String {
 pub(crate) fn retry_call(root: &Path, dispatch: &VerificationDispatch) -> String {
     let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
     match candidate_for_dispatch(root, dispatch).ok().flatten() {
-        Some(candidate) => match crate::mcp::tools::core::workflow::train_merge::owner(
-            root,
-            &candidate.repository,
-            &candidate.target_branch,
-        ) {
-            Some(train) => format!("{prefix}factory action=train_merge id={train}"),
-            None => format!(
-                "{prefix}factory action=worktree_merge id={} task_id={}",
-                candidate.source_branch, dispatch.task_id
-            ),
-        },
+        Some(candidate) => format!(
+            "{prefix}factory action=worktree_merge id={} task_id={}",
+            candidate.source_branch, dispatch.task_id
+        ),
         None => format!("{prefix}task action=close id={}", dispatch.task_id),
     }
 }
