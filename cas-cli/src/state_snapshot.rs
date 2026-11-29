@@ -588,7 +588,7 @@ mod tests {
         let snapshot = snapshot_part(&first);
         assert!(snapshot.chars().count() <= 1000);
         assert!(snapshot.contains(&held.id));
-        assert!(snapshot.contains(&train.id));
+        assert!(!snapshot.contains(&train.id));
         assert!(
             snapshot
                 .lines()

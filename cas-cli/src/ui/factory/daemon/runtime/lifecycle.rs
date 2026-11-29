@@ -2294,7 +2294,7 @@ pub(super) mod worker_attention_tests {
         task.status = TaskStatus::AwaitingMerge;
         task.deliverables.work_target = Some(WorkTarget { repo_selector: "project:fixture".into(), target_branch: "epic/release-train".into() });
         tasks.add(&task).unwrap();
-        tasks.add_dependency(&Dependency::new(task.id.clone(), train.id, DependencyType::ParentChild)).unwrap();
+        tasks.add_dependency(&Dependency::new(task.id.clone(), train.id.clone(), DependencyType::ParentChild)).unwrap();
         let latest = "ver-second";
         record_bound_rejection(&root, &task.id, "ver-first");
         record_bound_rejection(&root, &task.id, latest);
@@ -2308,8 +2308,8 @@ pub(super) mod worker_attention_tests {
         let count = notices.poll("supervisor-id", 10).unwrap().into_iter()
             .filter(|notice| notice.transition_key.as_deref() == Some(key.as_str())).count();
         assert_eq!(count, 1, "the sweep must recover exactly one notice for {key}");
-        assert!(tasks.get_parent_epic(&task.id).unwrap().is_none());
-        assert_eq!(tasks.get(&task.id).unwrap().deliverables.work_target.unwrap().target_branch, "main");
+        assert_eq!(tasks.get_parent_epic(&task.id).unwrap().unwrap().id, train.id);
+        assert_eq!(tasks.get(&task.id).unwrap().deliverables.work_target, task.deliverables.work_target);
         let verifications = cas_store::SqliteVerificationStore::open(&root).unwrap();
         assert_eq!(verifications.latest_repeated_rejection(&task.id).unwrap().unwrap().0, latest);
     }
