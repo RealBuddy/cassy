@@ -3,6 +3,7 @@
 > Auto-generated structural map of the Rust workspace, Commander and the Slack bridge. Regenerate with `/codemap` after module moves.
 
 ## Top-level layout
+
 - `cas-cli/`, `crates/` — application composition and shared Rust packages.
 - `hub-web/`, `slack-bridge/` — Commander browser client and TypeScript Slack routing services.
 - `contrib/`, `homebrew/` — shell integrations and package formulas.
@@ -16,7 +17,9 @@
 - `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` — onboarding and contributor policies.
 - `DESIGN.md`, `CODING_STANDARDS.md`, `CHANGELOG.md`, `CAS-DEEP-DIVE.md` — design, standards and system references.
 - `changelog.d/` — delivery fragments compiled by `scripts/release_changelog.py`.
+
 ## Workspace / packages
+
 - `cas-cli/` — executable `cas` and composed application library.
 - `crates/cas-types/` — task, agent, delivery, event and wire types.
 - `crates/cas-store/` — SQLite task, agent, verification, prompt, QA and knowledge stores.
@@ -33,6 +36,7 @@
 - `crates/ghostty_vt/`, `crates/ghostty_vt_sys/` — terminal parser and Ghostty FFI/build support.
 
 ## CLI, hooks and application services
+
 - `cas-cli/src/main.rs`, `cas-cli/src/lib.rs`, `cas-cli/src/cli/mod.rs` — executable, library modules and command dispatch.
 - `cas-cli/src/cli/init.rs`, `cas-cli/src/cli/setup.rs`, `cas-cli/src/cli/project_files/` — initialization, provisioning and managed-file sync.
 - `cas-cli/src/cli/first_run.rs` — fresh-machine detection, signing-only macOS state and first-launch routing.
@@ -60,6 +64,7 @@
 - `cas-cli/src/model_eval.rs`, `cas-cli/src/phase_outcome.rs`, `fixtures/verification-plan-fit/` — dataset proofs and verifier replay fixtures.
 
 ## Factory runtime and terminals
+
 - `cas-cli/src/ui/factory/app/`, `cas-cli/src/ui/factory/director/` — TUI state, dispatch, readiness and provisioning.
 - `cas-cli/src/ui/factory/daemon/runtime/` — lifecycle jobs, worker events, polling and queues.
 - `cas-cli/src/ui/factory/daemon/runtime/delivery.rs`, `cas-cli/src/ui/factory/daemon/runtime/prompt_queue_jobs.rs` — delivery envelopes and prompt receipts.
@@ -89,6 +94,7 @@
 - `crates/cas-types/src/factory_gateway.rs`, `crates/cas-mux/src/gateway.rs`, `crates/cas-pty/src/gateway_key.rs` — opt-in home-gateway model transport for workers and its private client key.
 
 ## MCP, storage and delivery gates
+
 - `cas-cli/src/gates/`, `cas-cli/build.rs` — generated stable gate codes, classifications and registry stamps; `gates/declarations.rs` is the registry validation shared by the build script and merge publication.
 - `cas-cli/src/mcp/daemon.rs`, `cas-cli/src/mcp/server/` — stdio transport, independent sync scheduling, caller identity and backend replacement.
 - `cas-cli/src/cloud/`, `cas-cli/src/cloud/sync_lease.rs` — Cloud clients, entity/knowledge/quality sync and cursor leases.
@@ -115,6 +121,7 @@
 - `crates/cas-core/src/memory/`, `crates/cas-core/src/search/temporal/` — memory and temporal search primitives.
 
 ## QA, Commander and services
+
 - `cas-cli/src/qa_registry.rs`, `cas-cli/src/qa_impact.rs`, `cas-cli/src/qa_upkeep.rs` — journey validation, diff impact and lane upkeep.
 - `cas-cli/src/qa_ledger.rs`, `cas-cli/src/qa_evidence.rs`, `cas-cli/src/qa_pass/` — ledger parsing, proof manifests and independent QA dispatch.
 - `cas-cli/src/qa_batch/`, `cas-cli/src/qa_post_release.rs`, `cas-cli/src/release_reconcile.rs`, `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/release_parent.rs` — release membership, batch verdicts, parent acceptance and durable reconciliation.
@@ -135,7 +142,9 @@
 - `hub-web/src/account-meters.ts`, `cas-cli/src/hub/gateway_accounts.rs` — account capacity readings and the read-only gateway account inventory.
 - `hub-web/e2e/journeys/`, `hub-web/preview/` — browser journeys, protocol doubles and real-hub fixtures.
 - `slack-bridge/src/router-main.ts`, `slack-bridge/src/daemon-main.ts` — Slack router and user-daemon entrypoints.
+
 ## Cross-cutting
+
 - **Tests:** inline Rust modules and `cas-cli/tests/`; process isolation uses `cas-cli/src/test_env_guard.rs`. Workers run capped named nextest filters; the merge queue runs the Rust suite.
 - **Browser proof:** Vitest under `hub-web/src/`, Playwright under `hub-web/e2e/`; affected selection in `scripts/journeys-for-diff.py`.
 - **Docs:** `cas-cli/docs/ARCHITECTURE.md`, `cas-cli/docs/CONTRIBUTING.md`, `docs/design/`, `docs/qa/`; `docs/analysis/2026-11-27-factory-efficiency-audit.md` records the factory efficiency baseline.
@@ -145,6 +154,8 @@
 - **Release/CI:** `scripts/release.sh`, `scripts/train-ci.py`, `.github/workflows/ci.yml`, `.github/workflows/full-validation.yml`.
 - **Proof/scripts:** `scripts/run-verified-tests.sh`, `scripts/fast-rows-pre-push.sh`, `scripts/check-test-shape.py`, `scripts/check-changed-markdown.py`; `scripts/test-test-audit.py` with `scripts/fixtures/test-audit/` covers the audit detectors.
 - **Config:** `.mcp.json`, `.claude/settings.json`, `.codex/hooks.json`, `cas-cli/src/config/`, `hub-web/DESIGN.md`.
+
 ## Entrypoints
+
 - **CLI/library:** `cas-cli/src/main.rs` (`cas`), `cas-cli/src/lib.rs`; MCP daemon `cas-cli/src/mcp/daemon.rs` (`cas serve`).
 - **Factory:** `cas-cli/src/ui/factory/app/mod.rs`, `cas-cli/src/ui/factory/daemon/mod.rs`; Commander `hub-web/src/main.ts`.
