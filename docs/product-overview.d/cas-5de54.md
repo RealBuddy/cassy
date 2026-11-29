@@ -1,0 +1,3 @@
+## Core Concepts
+
+- **Scorecard delivery detail** - The nightly `cas scorecard --since … --until …` view now also reports an eleven-boundary phase waterfall with completed median/p90 and censored counts, worker minutes by cause (compiling, waiting on CI, review or supervisor, idle with or without ready work), reminders fired against the turns they woke, CI reruns and queue saturation, review rounds and findings per delivery, peer admission-to-action latency, and spend by harness and model. Merge-queue entry and capped-capacity samples are recorded from now on; earlier rows and unrecorded sources show as unknown, never zero.
