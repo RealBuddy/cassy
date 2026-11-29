@@ -11,7 +11,7 @@ FAST_ROWS = (
     "journey-catalog", "builtin-skill-limits", "migration-registry",
     "communication-slos", "ci-script-tests-changed", "fixture-paths-src", "builtin-projections-src",
     "call-shapes",
-    "release-notes-draft",
+    "release-notes-draft", "workflow-job-graph",
 )
 
 

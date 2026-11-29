@@ -1,0 +1,6 @@
+# Self-hosted runner labels the workflows target; the job-graph row
+# (scripts/check-workflow-job-graph.py) runs actionlint with this config.
+self-hosted-runner:
+  labels:
+    - cas-lane-light
+    - cas-mac-release

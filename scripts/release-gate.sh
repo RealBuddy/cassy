@@ -48,7 +48,7 @@ readonly -a gate_check_ids=(
     snapshot-portability builtin-projections changelog-and-versions release-script release-notes-shell-injection
     procedure-guardrails working-tree test-targets markdown-lint test-shape test-env builtin-doc-hygiene
     journey-catalog builtin-skill-limits communication-slos migration-registry ci-script-tests-changed
-    fixture-paths-src builtin-projections-src call-shapes release-notes-draft
+    fixture-paths-src builtin-projections-src call-shapes release-notes-draft workflow-job-graph
 )
 
 usage() {
@@ -2050,6 +2050,14 @@ check_release_notes_draft() {
     return "$failed"
 }
 
+check_workflow_job_graph() {
+    if [[ "$fast_rows" != true ]]; then
+        printf 'workflow-job-graph: lane check; a cut has no delivery base\n'
+        return 0
+    fi
+    python3 scripts/check-workflow-job-graph.py --base "${fast_base:-HEAD^}"
+}
+
 check_builtin_projections_src() {
     local body='cas-cli/src/builtins/agents/task-verifier.body.md'
     local projection='.claude/agents/task-verifier.md' stray
@@ -2566,6 +2574,8 @@ gate_row call-shapes 'python3 scripts/check-call-shapes.py (builtin and runtime 
     check_call_shapes
 gate_row release-notes-draft 'lint changed runtime Slack releases or harness-diary threads with their respective rubrics' \
     check_release_notes_draft
+gate_row workflow-job-graph 'changed workflows: no undeclared job removal or step move between jobs (changelog.d declaration); actionlint' \
+    check_workflow_job_graph
 run_gate_rows
 # After an abort no row after it reports, including the final tree check.
 if [[ -z "$gate_abort" ]]; then
