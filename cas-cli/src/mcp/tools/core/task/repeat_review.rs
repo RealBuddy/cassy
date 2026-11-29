@@ -257,8 +257,6 @@ struct DetachIntent {
     train_id: String,
     owner: Option<String>,
     integrated: bool,
-    #[serde(default)]
-    requires_target_merge: bool,
 }
 
 fn detach_from_train(
@@ -279,16 +277,6 @@ fn detach_from_train(
     })) {
         return Ok(None);
     }
-    let mut replacement = parent.as_ref().and_then(|train| {
-        let target = current.deliverables.work_target.as_ref()?;
-        (train.effective_epic_branch() == Some(target.target_branch.as_str())).then(|| target.clone())
-    });
-    if let (Some(target), Some(train)) = (replacement.as_mut(), parent.as_ref()) {
-        target.target_branch = train.deliverables.work_target.as_ref()
-            .map(|target| target.target_branch.clone())
-            .or_else(|| super::repo_context::integration_branch(root).map(|(_, branch)| branch))
-            .ok_or_else(|| anyhow::anyhow!("No integration target is recorded for train {}", train.id))?;
-    }
     let intent = if let Some(intent) = pending {
         intent
     } else {
@@ -297,14 +285,6 @@ fn detach_from_train(
             verdict: verdict.to_owned(), train_id: train.id.clone(),
             owner: train.epic_verification_owner.clone().or_else(|| owner.map(str::to_owned)),
             integrated: current.deliverables.green_merge_commit.is_some(),
-            requires_target_merge: replacement.as_ref().is_some_and(|target| {
-                current.deliverables.factory_branch_start.as_ref().is_some_and(|start| {
-                    !super::repo_context::resolve_repo_context(root, target).ok().is_some_and(|context| {
-                        release_train::branch_tip(&context.repo_root, &target.target_branch).is_some_and(|tip|
-                            release_train::is_ancestor(&context.repo_root, &start.base_sha, &tip))
-                    })
-                })
-            }),
         };
         crate::store::open_event_store(root)?.record(
             &Event::new(EventType::TaskNoteAdded, EventEntityType::Task, task_id, "Release train detachment notice pending")
@@ -313,18 +293,6 @@ fn detach_from_train(
         intent
     };
     let Some(train) = parent.filter(|train| train.id == intent.train_id) else { return Ok(Some(intent)) };
-    if let Some(target) = replacement {
-        let mut detached = current.clone();
-        detached.deliverables.work_target_pinned = true;
-        detached.deliverables.work_target = Some(target.clone());
-        if let Some(mut start) = current.deliverables.factory_branch_start.clone()
-            && current.deliverables.work_target.as_ref() == Some(&start.work_target)
-        {
-            start.work_target = target;
-            super::rebind::rebind_start(&mut detached, start, "cassy-repeat-review", "detached from release train", super::rebind::StartAudit::Note);
-        }
-        store.update_if_current(&detached, &current)?;
-    }
     store.remove_dependency_of_type(
         task_id,
         &train.id,
@@ -349,10 +317,7 @@ fn enqueue_hold(
     };
     let guidance = repeat_review_refusal(task_id, Some(verdict), Some(count)).message;
     let detail = if let Some(intent) = detached {
-        let merge = if intent.requires_target_merge {
-            " The assigned worker must merge the integration branch into the source branch before tests or CI, then re-park."
-        } else { "" };
-        format!("{task_id} detached from release train {} after repeated verifier rejections.{integrated}{merge} {guidance}", intent.train_id)
+        format!("{task_id} detached from release train {} after repeated verifier rejections.{integrated} {guidance}", intent.train_id)
     } else {
         format!("{task_id} held after repeated verifier rejections. {guidance}")
     };
@@ -362,7 +327,7 @@ fn enqueue_hold(
         if detached.is_some() { "repeat-review-train-detached" } else { "premerge_verification" },
         &detail,
         &transition_key(task_id, verdict),
-        Some(serde_json::json!({"task_id":task_id,"train_id":detached.map(|intent| &intent.train_id),"verification_id":verdict,"rejection_action":"hold_escalate", "requires_target_merge":detached.is_some_and(|intent| intent.requires_target_merge)})),
+        Some(serde_json::json!({"task_id":task_id,"train_id":detached.map(|intent| &intent.train_id),"verification_id":verdict,"rejection_action":"hold_escalate"})),
     )?;
     Ok(detail)
 }
