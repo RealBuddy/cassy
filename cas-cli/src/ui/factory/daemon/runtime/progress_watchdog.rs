@@ -38,7 +38,7 @@ pub(crate) struct Observation {
     supervisor: crate::supervisor_notices::Recipient,
     freeze_held: FreezeHeld,
     close_held: CloseHeld,
-    train_ready: bool,
+    cut_ready: Vec<(cas_types::Task, String)>,
     /// A parked delivery is among the waiting work.
     parked: bool,
     /// Completion edges for parked deliveries a recorded hold explains,
@@ -183,6 +183,7 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
     // remains after its last child merges. Older explicitly owned trains have
     // only the release-train branch, without the newer label.
     let mut ready_trains = HashSet::new();
+    let mut cut_ready = Vec::new();
     for train in store.list(None).ok()? {
         if train.task_type != cas_types::TaskType::Epic
             || !matches!(train.status, TaskStatus::Open | TaskStatus::InProgress)
@@ -199,6 +200,11 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
             || children.iter().any(|child| matches!(child.status, TaskStatus::InProgress | TaskStatus::AwaitingMerge))
         { continue; }
         ready_trains.insert(train.id.clone());
+        if let Some(tip) = crate::train_guardrails::train_repo_root(cas_dir, &train).ok()
+            .and_then(|repo| crate::git_evidence::resolve_ref_commit_sha(&repo, train.effective_epic_branch()?))
+        {
+            cut_ready.push((train.clone(), tip));
+        }
         tasks.retain(|task| task.id != train.id);
         tasks.push(train);
     }
@@ -248,7 +254,7 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
     }
     Some(Observation {
         fingerprint: fingerprint.join("\n"), waiting, supervisor, freeze_held, close_held,
-        train_ready: !ready_trains.is_empty(), held, unwatched,
+        cut_ready, held, unwatched,
         parked: tasks.iter().any(|task| task.status == TaskStatus::AwaitingMerge),
     })
 }
@@ -337,7 +343,7 @@ pub(crate) fn sweep(cas_dir: &Path, session: &str, now: DateTime<Utc>) {
 
 /// The sample's writes, on the store writer: wake edges, notices and pages.
 pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observation: Observation) {
-    let Observation { fingerprint, waiting, supervisor, freeze_held, close_held, train_ready, parked, held, unwatched } = observation;
+    let Observation { fingerprint, waiting, supervisor, freeze_held, close_held, cut_ready, parked, held, unwatched } = observation;
     // Preserve held deliveries' own notices, and leave durable completion
     // edges ready for the hold's lift.
     for plan in &held {
@@ -355,6 +361,16 @@ pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observati
     let episodes = episodes.get_or_insert_with(HashMap::new);
     // A project hold is the operator's own stop, not a stall.
     let open = !waiting.is_empty() && !cas_store::project_hold::is_held(cas_dir);
+    if open {
+        for (train, tip) in cut_ready {
+            if let Err(error) = crate::supervisor_notices::release_action(cas_dir, &train,
+                crate::supervisor_notices::ReleaseNoticePhase::CutReady, &tip,
+                &format!("Train {} has merged work and no children in flight: run tip CI and freeze; resolve any remaining open rows before the cut.", train.id))
+            {
+                tracing::warn!(train_id=%train.id, %error, "train readiness notice unavailable");
+            }
+        }
+    }
     let episode = episodes.entry(session.to_string()).or_insert_with(|| (fingerprint.clone(), now, None, false));
     if !open || episode.0 != fingerprint {
         *episode = (fingerprint, now, None, false);
@@ -365,21 +381,18 @@ pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observati
     let waiting = waiting.join("\n");
     // gate[W-01 watchdog]: Progress watchdog supervisor wake (progress_stalled)
     let cadence = quiet / QUIET_SECS;
-    if (train_ready || quiet >= QUIET_SECS) && episode.2 != Some(cadence) {
+    if quiet >= QUIET_SECS && episode.2 != Some(cadence) {
         let detail = format!(
             "Nothing has moved in this factory for {minutes} min with work open: no task change, lane commit, merge or message from any agent here. Heartbeats do not count.\nWaiting:\n{waiting}\nFind who owes the next step and chase it, take it over, or tell the operator. If nothing moves in another {} min, the operator is paged.{}",
             QUIET_SECS / 60,
             if parked { "\nA parked delivery that waits on an external review: hold it with `task action=update id=<id> state_patch={\"merge_hold\":{\"owner\":\"<who>\",\"reason\":\"<why>\",\"until\":\"<RFC3339>\"}}`." } else { "" },
         );
         let key = format!("progress-stall:{session}:{start}:{cadence}");
-        let recorded = if train_ready {
-            crate::supervisor_notices::enqueue(cas_dir, &supervisor, "train_ready",
-                &format!("Train ready for its supervisor:\n{waiting}\nIf nothing moves in another {} min, the watchdog wakes you again and pages the operator after {} min without progress.", QUIET_SECS / 60, 2 * QUIET_SECS / 60), &key).is_ok()
-        } else { matches!(
+        let recorded = matches!(
             super::lifecycle::enqueue_worker_attention_relay_detail_with_key(cas_dir, "progress_stalled", "supervisor",
                 None, Some(quiet as u64), |_| detail.clone(), &start, Some(&key)),
             super::lifecycle::WorkerAttentionRelayOutcome::Persisted { .. }
-        ) };
+        );
         if recorded { episode.2 = Some(cadence); }
     }
     // gate[W-02 watchdog]: Progress watchdog operator page
@@ -439,6 +452,13 @@ mod tests {
             env.set("CAS_FACTORY_SESSION", &session);
             let project = env.home().join(&session);
             std::fs::create_dir_all(&project).unwrap();
+            for args in [
+                vec!["init", "-q", "-b", "epic/release-train-overnight-2ba4"],
+                vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed", "--allow-empty"],
+            ] {
+                let output = std::process::Command::new("git").current_dir(&project).args(args).output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
             let root = crate::store::init_cas_dir(&project).unwrap();
             let agents = crate::store::open_agent_store(&root).unwrap();
             for (id, role) in [("owner-2ba4", AgentRole::Supervisor), ("worker-2ba4", AgentRole::Worker)] {
@@ -470,8 +490,9 @@ mod tests {
             tasks.update(&child).unwrap();
             for minutes in [50, 95, 140, 141] { sweep(minutes); }
             let rows = queue.peek_all(50).unwrap();
-            let ready: Vec<_> = rows.iter().filter(|row| row.prompt.contains("kind=\"train_ready\"")).collect();
-            assert_eq!(ready.len(), 3, "{rows:?}");
+            let ready: Vec<_> = rows.iter().filter(|row| row.prompt.contains("kind=\"release_cut_ready\"")).collect();
+            assert_eq!(ready.len(), 1, "{rows:?}");
+            assert_eq!(rows.iter().filter(|row| row.target == "owner-2ba4").count(), 4, "{rows:?}");
             assert!(ready.iter().all(|row| row.target == "owner-2ba4" && row.prompt.contains(&train.id)));
             assert_eq!(rows.iter().filter(|row| row.target == "operator").count(), 1);
             // A recorded freeze or a foreign owner ends local chasing.

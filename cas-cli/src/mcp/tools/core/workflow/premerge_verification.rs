@@ -253,6 +253,7 @@ struct Promotion {
 mod peer;
 mod carryover;
 mod automatic;
+mod review_scope;
 #[cfg(test)]
 pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prompt as verifier_prompt};
 #[cfg(unix)]

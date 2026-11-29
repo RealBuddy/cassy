@@ -27,6 +27,8 @@ await expect(page.getByRole('dialog').getByTestId('order-id')).toHaveText(fixtur
 | q-banner | status/alert when appropriate | getByRole('status'/'alert'); otherwise add explicit test id, never a framework styling class |
 | hidden retained menus | several mounted copies | .visible() on the semantic locator when visibility is the actual distinction |
 
+For a 0×0 link whose pseudo-element stretches over a tile, locate the visible tile by semantic container/heading, click it normally, and assert URL plus mounted destination content. A forced click on the hidden anchor proves no usable hit target. Handle optional interrupting tours/dialogs with page.addLocatorHandler and a semantic dismiss action; keep required dialogs in the asserted flow.
+
 Teleported options/dialogs are not descendants of the triggering component; scope them from page or their semantic container, then assert the selected result back on the form.
 
 ## Structure and keyboard

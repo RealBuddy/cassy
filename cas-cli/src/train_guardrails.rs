@@ -415,7 +415,7 @@ pub(crate) fn notify_train_cuts(
             Err(error) => format!("Auto-cut failed: {error:#}."),
         };
         let merged = admitted_merges(cas_dir, tasks.as_ref(), &train)?;
-        let (Some(first), Some(last)) = (merged.first(), merged.last()) else { continue };
+        let Some(first) = merged.first() else { continue };
         let in_flight = tasks
             .get_subtasks(&epic.id)?
             .iter()
@@ -432,27 +432,21 @@ pub(crate) fn notify_train_cuts(
         } else {
             format!("Freeze it with train_freeze to start its one train suite, then once green cut it: {cut}")
         };
-        let (occurrence, detail) = if in_flight == 0 {
-            (
-                last.merge_commit_sha.clone(),
-                format!(
-                    "Release train {train} ({}) is ready to cut: {} deliveries merged, none in \
+        let detail = if in_flight == 0 {
+            format!(
+                "Release train {train} ({}) is ready to cut: {} deliveries merged, none in \
                      progress, no queue run in flight. {cut}. {auto_cut}",
-                    epic.id,
-                    merged.len()
-                ),
+                epic.id,
+                merged.len()
             )
         } else if age >= chrono::Duration::hours(i64::from(max_age_hours)) {
-            (
-                format!("max-age:{tip}"),
-                format!(
-                    "Release train {train} ({}) reached its {max_age_hours} h max age: {} deliveries \
+            format!(
+                "Release train {train} ({}) reached its {max_age_hours} h max age: {} deliveries \
                      merged, first {} min ago; {in_flight} still in flight remain assigned to this train. \
                      {cut}; retarget unfinished deliveries to the next train before merging them. {auto_cut}",
-                    epic.id,
-                    merged.len(),
-                    age.num_minutes()
-                ),
+                epic.id,
+                merged.len(),
+                age.num_minutes()
             )
         } else {
             continue;
@@ -461,8 +455,7 @@ pub(crate) fn notify_train_cuts(
             cas_dir,
             &epic,
             supervisor_notices::ReleaseNoticePhase::CutReady,
-            // The "freeze it" notice must not suppress the later "cut it" one.
-            &if frozen { format!("frozen:{occurrence}") } else { occurrence },
+            &tip,
             &detail,
         )?;
         sent += 1;

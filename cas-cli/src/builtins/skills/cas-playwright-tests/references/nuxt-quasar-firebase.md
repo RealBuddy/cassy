@@ -19,6 +19,7 @@ A setup project signs in for each persona in the [shared persona list](configura
 
 ```ts
 import { test as setup, expect } from '@playwright/test';
+import { statePath } from '../config/personas';
 
 for (const key of ['QA_EMAIL', 'QA_PASSWORD', 'QA_ACCOUNT_ID']) {
   if (!process.env[key]) throw new Error(`Missing required QA input: ${key}`);
@@ -32,7 +33,7 @@ setup('prepare reserved QA state', async ({ page }) => {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByTestId('account-id')).toHaveText(process.env.QA_ACCOUNT_ID!);
   // Wait through the app's supported persistence/completion seam if asynchronous.
-  await page.context().storageState({ path: 'playwright/.auth/qa.json', indexedDB: true });
+  await page.context().storageState({ path: statePath('creator'), indexedDB: true });
 });
 ```
 

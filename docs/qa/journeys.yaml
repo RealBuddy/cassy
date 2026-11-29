@@ -2894,6 +2894,21 @@ bug_families:
     tasks: [cas-1364]
     invariants: [HUB-J27-EXIT-WORKER-RECOVERY]
     journeys: [HUB-J27]
+  factory-spawn-response-receipt:
+    title: Slow factory spawn preserves its admission receipt
+    statement: A spawn request that outlives the MCP deadline returns a readable receipt. That receipt identifies the original queue admission without adding another request or claiming the worker has registered.
+    tasks: [cas-b5f3]
+    journeys: [FACTORY-SPAWN]
+  release-rollover-lifecycle-replication:
+    title: Release rollover replicates its lifecycle decision
+    statement: A parked delivery that needs the successor merged reopens with an explicit lifecycle event, so the peer applies its state and target while retaining the source and anchor. Missing or old events cannot reopen the delivery, and repeated rollover does not append another transition.
+    tasks: [cas-b0d1]
+    journeys: [CLI-RELEASE]
+  train-readiness-notice-deduplication:
+    title: Train readiness wakes once across notice producers
+    statement: Cut polling, green CI and the progress watchdog share one durable readiness wake per train tip and child status set. Repeated polls and note changes do not add wakes. New tips and child status sets can wake again; watchdog escalation stays independent.
+    tasks: [cas-8a6c]
+    journeys: [FACTORY-SUPERVISE, HUB-J5, HUB-J26]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

@@ -107,25 +107,35 @@ fn retire(root: &Path, worker: &Agent, task: &Task) -> crate::Result<()> {
         .map_err(|e| crate::error::CasError::Other(e.to_string()))?;
     let agents = crate::store::open_agent_store(root)?;
     let mut current = agents.get(&worker.id)?;
+    if current.metadata.contains_key("worker_retirement_request") {
+        return Ok(());
+    }
     if !current.metadata.contains_key("worker_retired_task") {
         current.metadata.insert("worker_retired_task".into(), task.id.clone());
         agents.update(&current)?;
     }
+    let Some(_close_guard) = crate::mcp::tools::service::close_continuation::try_shutdown_guard(root, &worker.id)
+        .map_err(crate::error::CasError::Other)? else { return Ok(()) };
     let queue = crate::store::open_spawn_queue_store(root)?;
-    let pending = queue.peek(1000)?.iter().any(|request| {
+    let pending = queue.peek(1000)?.into_iter().find(|request| {
         request.action == cas_store::SpawnAction::Shutdown
             && request.factory_session.as_deref() == Some(session)
             && (request.worker_names.contains(&worker.name) || request.worker_names.is_empty())
     });
-    if !pending {
-        queue.enqueue_shutdown(
+    let request_id = if let Some(request) = pending {
+        request.id
+    } else {
+        let id = queue.enqueue_shutdown(
             None,
             std::slice::from_ref(&worker.name),
             false,
             Some(session),
         )?;
         let _ = cas_factory::notify_daemon(root);
-    }
+        id
+    };
+    current.metadata.insert("worker_retirement_request".into(), request_id.to_string());
+    agents.update(&current)?;
     Ok(())
 }
 
@@ -441,9 +451,6 @@ mod tests {
                 assert_eq!(tasks.get(&pending.id).unwrap().status, TaskStatus::Open);
             }
             let spawns = crate::store::open_spawn_queue_store(&root).unwrap();
-            for row in spawns.peek(100).unwrap() {
-                spawns.mark_processed(row.id).unwrap();
-            }
             task.status = TaskStatus::InProgress;
             tasks.update(&task).unwrap();
             let service = CasService::new(

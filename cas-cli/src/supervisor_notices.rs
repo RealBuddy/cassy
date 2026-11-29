@@ -336,6 +336,17 @@ pub(crate) fn release_action(
     occurrence: &str,
     detail: &str,
 ) -> Result<(), crate::error::CasError> {
+    release_action_with_context(root, train, phase, occurrence, detail, None)
+}
+
+pub(crate) fn release_action_with_context(
+    root: &Path,
+    train: &cas_types::Task,
+    phase: ReleaseNoticePhase,
+    occurrence: &str,
+    detail: &str,
+    context: Option<serde_json::Value>,
+) -> Result<(), crate::error::CasError> {
     let agents = open_agent_store(root)?.list(None)?;
     let owner = train.epic_verification_owner.as_deref();
     if matches!(phase, ReleaseNoticePhase::CutReady | ReleaseNoticePhase::RustRed)
@@ -346,7 +357,15 @@ pub(crate) fn release_action(
         return Ok(());
     }
     let recipient = resolve(&agents, owner, None);
-    enqueue(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id))
+    if phase == ReleaseNoticePhase::CutReady {
+        let mut children: Vec<_> = open_task_store(root)?.get_subtasks(&train.id)?
+            .into_iter().map(|child| (child.id, child.status)).collect();
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+        let key = format!("supervisor-notice:{}:{}", phase.kind(),
+            serde_json::json!([train.id, occurrence, children]));
+        return enqueue_keyed(root, &recipient, phase.kind(), detail, &key, context);
+    }
+    enqueue_with_context(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id), context)
 }
 
 /// Only CAS-authored rows use this envelope; the daemon checks origin too.

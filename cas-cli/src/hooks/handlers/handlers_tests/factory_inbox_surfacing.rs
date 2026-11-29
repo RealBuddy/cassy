@@ -385,9 +385,8 @@ fn supervisor_turn_writes_receipts_for_every_inbox_alias() {
     assert_receipted_for_every_alias(&store, &aliases);
 }
 
-/// An empty supervisor inbox adds no per-prompt context.
 #[test]
-fn supervisor_turn_without_mail_adds_no_context() {
+fn supervisor_turn_without_mail_emits_initial_state_then_stays_quiet() {
     let mut env = TestEnvGuard::new();
     supervisor_env(&mut env);
     let temp = TempDir::new().unwrap();
@@ -395,7 +394,10 @@ fn supervisor_turn_without_mail_adds_no_context() {
 
     let context =
         context_of(&handle_user_prompt_submit(&input("supervisor"), Some(temp.path())).unwrap());
-    assert!(context.is_empty(), "{context}");
+    assert!(context.contains("<cas-state>"), "{context}");
+    assert!(!context.contains("[incoming messages]"), "{context}");
+    let unchanged = context_of(&handle_user_prompt_submit(&input("supervisor"), Some(temp.path())).unwrap());
+    assert!(unchanged.is_empty(), "{unchanged}");
 }
 
 #[test]
@@ -1535,6 +1537,9 @@ fn a_blocker_parked_behind_a_busy_supervisor_surfaces_at_its_next_tool_boundary_
     crate::hooks::turn_context::record_prompt_hook(&cas_root, &hook);
     hook.hook_event_name = "PostToolUse".into();
     hook.tool_name = Some("Bash".into());
+
+    let initial = context_of(&handle_user_prompt_submit(&input("supervisor"), Some(&cas_root)).unwrap());
+    assert!(initial.contains("<cas-state>"), "{initial}");
 
     let blocker = "Measurement report awaits credentialed result JSON";
     let id = store.enqueue_with_session(WORKER, SUPERVISOR, blocker, SESSION).unwrap();

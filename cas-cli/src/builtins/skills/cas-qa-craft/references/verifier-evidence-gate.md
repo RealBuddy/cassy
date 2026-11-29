@@ -81,12 +81,12 @@ For a lesson backed by at least two independent incidents from different tasks, 
 
 ### Step 4: Read every changed file in full
 
-Run `rule action=list` for the project rules. Read each changed file completely. In the changed code, reject:
+Run `rule action=list` for the project rules. Read each changed file completely. In the changed code, identify the behavior, safety, signal or user-experience impact before rejecting:
 
 - TODO/FIXME/XXX/HACK markers, and `todo!()`, `unimplemented!()`, `raise NotImplementedError`, `throw new Error('Not implemented')`;
 - temporal shortcuts ("for now", "temporarily", "placeholder") that leave an acceptance-criteria item undone;
 - new `@ts-ignore`, `#[allow(dead_code)]`, `# type: ignore` without a stated reason;
-- code that duplicates existing functionality (search before approving).
+- code that duplicates existing functionality (record as an improvement unless it changes behavior, safety, signals or user experience).
 
 ### Step 5: Structural checks with receipts
 
@@ -134,7 +134,7 @@ Respect the planned division of work: a child implementing its assigned slice ne
 Record one explicit `PLAN-FIT:` line in the verdict summary:
 
 - **VERIFIED**: every applicable planned obligation is implemented and proven; cite the plan sections and evidence, including a receipt for each measurable target.
-- **NOT VERIFIED**: the delivery or card is narrower than its assigned plan scope, a planned field or behaviour is omitted, or an applicable plan target was missed. Set `status=rejected`, name every omission or missed target as blocking, and include a supervisor decision question: restore the planned scope/outcome, or obtain an authorized plan revision? Do not broaden the worker's assignment yourself. An owner, follow-up or non-blocking label does not excuse a known plan miss.
+- **NOT VERIFIED**: the delivery or card is narrower than its assigned plan scope, a planned field or behaviour is omitted, or an applicable plan target was missed. Set `status=rejected` for missing behavior or a false/lost signal, name every such omission or missed target as blocking; PLAN-FIT style differences alone are improvements, and include a supervisor decision question: restore the planned scope/outcome, or obtain an authorized plan revision? Do not broaden the worker's assignment yourself. An owner, follow-up or non-blocking label does not excuse a known plan miss.
 - **INCONCLUSIVE**: the referenced plan cannot be read, the assigned slice is ambiguous, or outcome evidence is unavailable. State the missing source or proof and ask the supervisor to resolve it; use `status=supervisor_call` only if no known rejection condition applies. Never approve by assuming plan fit.
 - **NOT APPLICABLE**: no parent epic, referenced plan or applicable plan target exists after checking dependencies and evidence. State that reason; do not invent a plan.
 
@@ -143,8 +143,8 @@ Record one explicit `PLAN-FIT:` line in the verdict summary:
 
 For a task or brief citing an existing stakeholder rule, compare the causal code/test sites
 with its `Rule-driven sites:` declaration and `cas rules refs <id> --json`.
-Reject omitted rule-driven sites or missing adjacent `cas-rule:` markers; a
-marker on an unrelated function does not cover them. Check the verbatim scope
+Missing rule-driven sites or adjacent `cas-rule:` markers are improvements unless
+they hide a behavioral or safety violation; a marker alone does not prove compliance. Check the verbatim scope
 against `stakeholder.scope` when present, without expanding it to unrelated work.
 
 ## Ruling fit
@@ -202,18 +202,18 @@ result are different boundaries; use the one actually replaced by the fake.
 
 Report `FAKE-SEAM: VERIFIED|NOT VERIFIED|INCONCLUSIVE|NOT APPLICABLE`, mapping
 each fake's test file:line to the real contract file:line and allowed output.
-An impossible variant/value is NOT VERIFIED: reject with a blocking
-`missing_validation` issue naming the fake and real contract, even if the test
-passes or the consumer contains a branch for that value. This invalidates delivery
-proof without needing a separate runtime reproduction. Ask for a contract-valid
-fixture that exercises reachable behavior, not a weakened contract or a cast.
+An impossible variant/value is a non-blocking fixture-fidelity improvement unless
+it hides a real failure or falsely claims proof of an acceptance criterion. For
+that lost/false signal, reject with `impact=signal`, naming the fake, the real
+contract and the behavior whose proof is invalid. Request a contract-valid fixture;
+never weaken the real contract to make a fake pass.
 
 VERIFIED means the inspected fakes satisfy the real contracts; NOT APPLICABLE
 means no output seam is faked after inspection. Broad types, unavailable producer
 code or undocumented constraints do not prove a fake impossible or valid: record
-INCONCLUSIVE with the missing contract, and request `status=supervisor_call` if
-no known rejection condition remains. Approve only when RULING-FIT and FAKE-SEAM
-are each VERIFIED or NOT APPLICABLE; include both lines in the verdict summary.
+INCONCLUSIVE with the missing contract and proof owner. Only a question reserved
+to the supervisor needs `status=supervisor_call`. Include RULING-FIT and FAKE-SEAM
+in the summary; fixture fidelity without behavior or proof impact does not block.
 
 
 ## Epic verification
@@ -235,6 +235,7 @@ One template; set `status`, `summary`, `confidence` and `issues` for the outcome
 verification action=add task_id=<id> dispatch_id=<dispatch-id> status=<approved|rejected|error> confidence=<0.0-1.0> files="file1,file2" summary="<verdict>\n\nBlocking:\n- <file:line: what must be done>\n\nImprovements (non-blocking):\n- <file:line: suggestion>" issues='[{"file":"src/file","line":42,"severity":"blocking","category":"stub","code":"<snippet>","problem":"<what is missing>","suggestion":"<exact fix>"}]'
 ```
 
+- Each issue declares `impact`: `correctness`, `safety`, `signal`, `user_experience` (blocking), or `improvement` (warning). Legacy issues without impact retain their severity. Cassy records improvements as one follow-up per original task.
 - Categories describe the defect, not whether it blocks: `correctness`, `todo_comment`, `temporal_shortcut`, `placeholder`, `stub`, `dead_code`, `incomplete_close_reason`, `code_duplication`, `error_handling`, `performance`, `security`, `naming`, `pattern_inconsistency`, `missing_edge_case`, `readability`, `unnecessary_complexity`, `missing_validation`, `resource_leak`. Issue severity stays `blocking` or `warning`; put the impact rating in the problem text.
 
 ## Delivery checkout

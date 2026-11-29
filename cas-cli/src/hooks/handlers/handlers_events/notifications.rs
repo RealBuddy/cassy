@@ -317,6 +317,8 @@ pub fn handle_pre_compact(
         None => return Ok(HookOutput::empty()),
     };
 
+    let snapshot_reset_error = crate::state_snapshot::reset(cas_root, input);
+
     // Native PreCompact is an execution fact, unlike submission of /compact.
     // Record it before optional context work; failures must not block compaction.
     let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
@@ -329,7 +331,7 @@ pub fn handle_pre_compact(
         ],
     );
 
-    let mut context_parts: Vec<String> = Vec::new();
+    let mut context_parts: Vec<String> = snapshot_reset_error.into_iter().collect();
 
     // 1. Inject high-importance memories (importance >= 0.7)
     let store = open_store(cas_root)?;
