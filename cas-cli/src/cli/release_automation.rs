@@ -2009,6 +2009,9 @@ pub(super) mod tests {
         let repo = temp.path();
         let lane = train.branch.clone().unwrap();
         let store = open_task_store(&root).unwrap();
+        // The freeze gate resolves the train's repository by project identity.
+        let target = WorkTarget { repo_selector: "project:release-fixture".into(), target_branch: lane.clone() };
+        train.deliverables.work_target.as_mut().unwrap().repo_selector = target.repo_selector.clone();
         train.labels.push(format!("release-train-frozen:{}:{}", chrono::Utc::now().timestamp(), args.commit));
         store.update(&train).unwrap();
         fs::write(repo.join("VERSION"), "9.99.2\n").unwrap();
@@ -2016,7 +2019,6 @@ pub(super) mod tests {
         git(repo, &["commit", "-qm", "release: v9.99.2"]).unwrap();
         args.commit = git(repo, &["rev-parse", "HEAD"]).unwrap();
         git(repo, &["branch", "factory/cutter", &args.commit]).unwrap();
-        let target = WorkTarget { repo_selector: "project:fixture".into(), target_branch: lane.clone() };
         let mut repair = Task::new("cas-a0r1".into(), "Cut v9.99.2".into());
         repair.status = TaskStatus::InProgress;
         repair.labels.push(crate::mcp::tools::core::workflow::release_freeze::REPAIR_LABEL.into());
