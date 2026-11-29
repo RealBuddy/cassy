@@ -152,7 +152,7 @@ pub(super) fn register_coordination_lease_telemetry_and_missing(registry: &mut C
     registry.register(ConfigMeta {
         key: "factory.claude.worker_sandbox", section: "factory",
         name: "Claude Worker OS Sandbox",
-        description: "shadow (default) runs macOS Claude workers' Bash tool in the OS sandbox with the generated profile, and the text guards it replaces only log would-deny counts. off launches workers without the sandbox and the text guards enforce. Linux, supervisors and MCP are unchanged.",
+        description: "shadow (default) runs macOS Claude workers' Bash tool in the OS sandbox with the generated profile, and the write-containment text guards it replaces (H-22, H-28, H-29, H-33) only log would-deny counts; H-11, H-12, H-14 and H-16 still deny. off launches workers without the sandbox and the text guards enforce. Linux, supervisors and MCP are unchanged.",
         value_type: ConfigType::String, default: "shadow",
         constraint: Constraint::OneOf(vec!["shadow".into(), "off".into()]),
         advanced: false, requires_feature: None,
