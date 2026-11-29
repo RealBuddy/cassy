@@ -875,7 +875,13 @@ OS sandbox (cas-3751a):
 - **`shadow`:** the worker settings carry a generated `sandbox` block, which
   `cas-mux` completes at launch with the checkout's exact git paths. While the
   sandbox enforces, the stage-A text guards record would-deny facts for Bash
-  instead of refusing it (`cas gates report`, column `shadowed`).
+  instead of refusing it (`cas gates report`, column `shadowed`). Only the
+  write-containment guards are shadowed (H-22, H-28, H-29, and H-33 for the
+  secret names the profile denies), because the profile is a write and network
+  allowlist and its corpus proves write escapes. H-11, H-12, H-14 and H-16 keep
+  denying at the hook in every mode: no profile rule covers a role-environment
+  change, an operator-only `cas` action, the checkout's own `.cas/config.*`, or
+  a pattern kill of another worker's process (cas-cd6b).
 - **Grants (cas-f157):** besides the checkout, git paths, the capped runner's
   `CAS_ROOT` directories and the operator's effective write roots, the profile
   grants only the worker's current tasks' artifact directories
