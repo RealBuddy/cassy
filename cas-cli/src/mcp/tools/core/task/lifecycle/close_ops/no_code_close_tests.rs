@@ -585,23 +585,6 @@ async fn detached_task_keeps_recorded_start_gh2373() {
             assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
 
             env.set("CAS_AGENT_ROLE", "supervisor");
-            call(&f.supervisor, serde_json::json!({
-                "action":"update", "id":id, "proof_scope_fix":true,
-                "target_branch":"main", "reason":"Explicit integration target control",
-            })).await;
-            assert_eq!(f.task(id).deliverables.work_target.as_ref().unwrap().target_branch, "main");
-            env.set("CAS_AGENT_ROLE", "worker");
-            let refused = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
-                "action":"start", "id":id,
-            })).unwrap())).await.unwrap_err();
-            assert!(refused.message.contains("G-10"), "{refused:?}");
-            assert_eq!(f.task(id).status, TaskStatus::Open);
-            assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
-            env.set("CAS_AGENT_ROLE", "supervisor");
-            call(&f.supervisor, serde_json::json!({
-                "action":"update", "id":id, "target_branch":target,
-            })).await;
-
             let receiver_path = f.cas_dir().join("worktrees/target-receiver");
             git(repo, &["worktree", "add", "-q", "-b", "factory/target-receiver", receiver_path.to_str().unwrap(), target]);
             let mut receiver = Agent::new_with_role("target-receiver-session".into(), "target-receiver".into(), AgentRole::Worker);
@@ -621,9 +604,28 @@ async fn detached_task_keeps_recorded_start_gh2373() {
             let receiver_core = CasCore::with_daemon(f.cas_dir(), None, None);
             receiver_core.set_agent_id_for_testing(receiver.id);
             env.set("CAS_AGENT_ROLE", "worker");
-            call(&CasService::new(receiver_core, None), serde_json::json!({"action":"start", "id":id})).await;
+            let receiver_service = CasService::new(receiver_core, None);
+            call(&receiver_service, serde_json::json!({"action":"start", "id":id})).await;
             assert_eq!(f.task(id).status, TaskStatus::InProgress);
             assert_eq!(f.task(id).deliverables.work_target.as_ref(), Some(&work_target));
+            env.set("CAS_AGENT_ROLE", "supervisor");
+            call(&f.supervisor, serde_json::json!({
+                "action":"update", "id":id, "proof_scope_fix":true,
+                "target_branch":"main", "reason":"Explicit integration target control",
+            })).await;
+            assert_eq!(f.task(id).deliverables.work_target.as_ref().unwrap().target_branch, "main");
+            std::fs::write(receiver_path.join("foreign.rs"), "pub fn foreign() {}\n").unwrap();
+            git(&receiver_path, &["add", "foreign.rs"]);
+            git(&receiver_path, &["commit", "-qm", "fix(cas-dead): unrelated delivery"]);
+            let foreign_tip = git(&receiver_path, &["rev-parse", "HEAD"]);
+            env.set("CAS_AGENT_ROLE", "worker");
+            let refused = receiver_service.task(Parameters(serde_json::from_value(serde_json::json!({
+                "action":"start", "id":id,
+            })).unwrap())).await.unwrap_err();
+            assert!(refused.message.contains("G-10"), "{refused:?}");
+            assert_eq!(f.task(id).status, TaskStatus::Open);
+            assert_eq!(git(&receiver_path, &["rev-parse", "HEAD"]), foreign_tip);
+            assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
         }
     }
 }
