@@ -77,6 +77,10 @@ review or gate. Use the evidence gate's issue template. Each issue carries
 `impact`: `correctness`, `safety`, `signal`, `user_experience`, or `improvement`.
 The first four mean `severity=blocking`; `improvement` means `severity=warning`.
 Do not infer behavior impact from a category or a reviewer's taste.
+A blocking finding blocks only when it is reproduced or affects someone today:
+give it `triage.repro` (command or steps and the observed wrong output) and
+`triage.reach` `main` or `secondary`. A theoretical finding never blocks; Cassy
+approves the merge and files one follow-up task per theoretical finding.
 
 - Reject correctness failures, safety-rail or five-blocking-rule violations,
   lost/false signals, and real user-experience gaps. Cite the condition, affected

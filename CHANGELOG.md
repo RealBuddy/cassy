@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.62.0] - 2026-11-29
+
+### Changed — Factory delivery
+
+- **One delivery identity** — Close, park and merge resolve the task's pushed branch tip through Git. Stale anchors and caller receipts no longer require a supervisor rebind; unpushed and empty deliveries still refuse with G-59. Merge checks preserve divergent local work.
+- **Continued deliveries** — A pushed continuation takes precedence over a receipt for an earlier merged commit. Recovering a stale or missing local source ref keeps the branch name for protected pull requests and preserves live worker checkouts.
+
 ## [4.61.0] - 2026-11-29
 
 ### Changed — MCP tools

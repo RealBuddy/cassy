@@ -143,7 +143,7 @@ pub fn execute(args: &LedgerArgs, cli: &Cli, cas_root: Option<&Path>) -> Result<
                     // After branch cleanup, use the same immutable delivery
                     // identity as batch receipts, never a movable tag or HEAD.
                     crate::qa_impact::io::resolve_ref(&repo, &format!("refs/heads/{branch}"))
-                        .or_else(|error| crate::qa_batch::delivery_anchor(&repo, &task).ok_or(error))
+                        .or_else(|error| crate::qa_impact::io::resolve_ref(&repo, &format!("refs/remotes/origin/{branch}")).map_err(|_| error))
                         .with_context(|| {
                             format!("resolve recorded task source branch {branch:?} for {id}")
                         })?

@@ -97,6 +97,59 @@ fn focus(root: &Path) -> String {
     .unwrap()
 }
 
+#[test]
+fn cas_bfa1_focus_publishes_missing_epic_and_advances_stale_local() {
+    for provenance in ["matching", "missing", "renamed"] {
+        with_fixture(|repo, origin, root, base| {
+            let tasks = crate::store::open_task_store(root).unwrap();
+            let mut epic = tasks.get("cas-unpublished").unwrap();
+            match provenance {
+                "missing" => epic.deliverables.epic_branch_origin = None,
+                "renamed" => {
+                    epic.deliverables
+                        .epic_branch_origin
+                        .as_mut()
+                        .unwrap()
+                        .branch = "epic/previous".into()
+                }
+                _ => {}
+            }
+            tasks.update(&epic).unwrap();
+            let previous = git(repo, &["rev-parse", "epic/unpublished"]);
+            let receipt = focus(root);
+            if provenance != "matching" {
+                assert!(
+                    git(
+                        origin,
+                        &[
+                            "for-each-ref",
+                            "--format=%(refname)",
+                            "refs/heads/epic/unpublished"
+                        ]
+                    )
+                    .is_empty(),
+                    "{receipt}"
+                );
+                assert_eq!(
+                    git(repo, &["rev-parse", "epic/unpublished"]),
+                    previous,
+                    "unowned or renamed refs must not be advanced before publication is refused: {receipt}"
+                );
+                return;
+            }
+            assert_eq!(
+                git(&origin, &["rev-parse", "refs/heads/epic/unpublished"]),
+                base,
+                "focus must publish the missing remote epic at its recorded base"
+            );
+            assert_eq!(git(&repo, &["rev-parse", "epic/unpublished"]), base);
+            focus(root);
+            assert_eq!(git(repo, &["rev-parse", "epic/unpublished"]), base);
+            assert_eq!(git(origin, &["rev-parse", "refs/heads/epic/unpublished"]), base);
+        });
+    }
+}
+
 
 #[test]
 fn cas_bfa1_self_target_preserves_tip_and_recorded_parent_preserves_unique_work() {
