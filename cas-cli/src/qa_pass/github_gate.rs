@@ -115,6 +115,9 @@ const HEREDOC_DATA_CONSUMERS: [&str; 14] = [
 /// - a body ends only at a line that is exactly the delimiter (`<<-` strips
 ///   leading tabs); with no such line bash reads the rest as the body, so the
 ///   rest is kept and not scanned for further openers;
+/// - inside `$(…)` or `<(…)` bash also ends the body at a line that only starts
+///   with the delimiter (`EOF)`) and runs the rest of it, so such a line keeps
+///   the rest;
 /// - an unquoted body containing `$` or a backtick is kept, since the shell
 ///   expands it (after joining continued lines) before the consumer reads it.
 fn strip_data_heredoc_bodies(command: &str) -> String {
@@ -131,14 +134,14 @@ fn strip_data_heredoc_bodies(command: &str) -> String {
             break;
         };
         for opener in opened {
-            let Some(offset) = lines[index..].iter().position(|body| {
-                let body = if opener.strip_tabs {
-                    body.trim_start_matches('\t')
-                } else {
-                    body
-                };
+            let end = lines[index..].iter().position(|body| {
+                let body = opener.compared(body);
                 body == opener.delimiter
-            }) else {
+                    || (opener.nested && body.starts_with(opener.delimiter.as_str()))
+            });
+            let Some(offset) =
+                end.filter(|offset| opener.compared(lines[index + offset]) == opener.delimiter)
+            else {
                 kept.extend(&lines[index..]);
                 return kept.join("\n");
             };
@@ -163,7 +166,21 @@ struct HeredocOpener {
     data: bool,
     /// `'WORD'`, `"WORD"` or `\WORD`: the body is not expanded.
     quoted: bool,
+    /// Inside `(…)`, `$(…)`, `<(…)` or `>(…)`, where bash also ends the body at
+    /// a line that only starts with the delimiter and reads the rest as code.
+    nested: bool,
     frame: usize,
+}
+
+impl HeredocOpener {
+    /// `line` as bash compares it with the delimiter.
+    fn compared<'a>(&self, line: &'a str) -> &'a str {
+        if self.strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        }
+    }
 }
 
 /// Quoting or nesting a line can end inside; the shell carries it to the next.
@@ -426,7 +443,9 @@ impl HeredocLexer {
         let assignment = word.split_once('=').is_some_and(|(name, _)| {
             let name = name.strip_suffix('+').unwrap_or(name);
             name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
-                && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
         });
         if plain && assignment {
             return Some(());
@@ -475,6 +494,7 @@ impl HeredocLexer {
         if !known {
             return None;
         }
+        let nested = self.frames.len() > 1;
         let frame = self.frame();
         let data = frame
             .program
@@ -485,6 +505,7 @@ impl HeredocLexer {
             strip_tabs,
             data,
             quoted,
+            nested,
             frame: frame.id,
         };
         Some((opener, start + raw.chars().count()))
@@ -1434,11 +1455,14 @@ mod tests {
         // The patch text `apply_patch` reads is inert, added, removed or context.
         let patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: gate.rs\n \"gh pr merge 2546 --squash\",\n-    [\"mergePullRequest\", \"enablePullRequestAutoMerge\"]\n+    run(\"gh pr merge 77 --squash\");\n*** End Patch\nPATCH";
         assert!(github_merges_in(patch).is_empty(), "{patch}");
+        let message = "git commit -m \"$(cat <<'EOF'\nfix gh pr merge 30 parsing\nEOF\n)\"";
+        assert!(github_merges_in(message).is_empty(), "{message}");
 
         // A merge after the body, a shell-fed body, an interpreter's body
         // (code, not data), an unknown consumer, an unterminated body, a
-        // continued opener and a partly quoted delimiter are still merges
-        // (fail closed).
+        // continued opener, a partly quoted delimiter, a line bash does not
+        // take as the terminator, and a `<<` bash does not read as an opener
+        // (comment, quotes, `sh -c` text) are still merges (fail closed).
         let after = "cat > notes.md <<'EOF'\nnotes\nEOF\ngh pr merge 5 --squash";
         assert_eq!(only(after).selector, MergeSelector::Number(5));
         for command in [
@@ -1451,6 +1475,16 @@ mod tests {
             "cat <<'EOF'\ngh pr merge 6 --squash\n",
             "apply_patch <<PATCH\\\n\n*** Begin Patch\n+    $( gh pr merge 6 --squash )\n*** End Patch\nPATCH",
             "cat <<E\"O\"F\n$( gh pr merge 6 )\nEOF",
+            "apply_patch <<EOF\nEOF \napply_patch <<'X'\n$( gh pr merge 6 --squash )\nX\nEOF",
+            "apply_patch <<EOF\nEOF\t\napply_patch <<'X'\n$( gh pr merge 6 )\nX\nEOF",
+            "apply_patch <<EOF\nEOF\r\napply_patch <<'X'\n$( gh pr merge 6 )\nX\nEOF",
+            "apply_patch <<EOF\napply_patch <<'X'\n$( gh pr merge 6 --squash )\nX",
+            "x=$(apply_patch <<'E'\nE)\ngh pr merge 6\nE\n)",
+            "apply_patch x # <<X\ngh pr merge 6\nX",
+            "apply_patch ' <<X '\ngh pr merge 6\nX",
+            "apply_patch $'\\'' ' x <<X '\ngh pr merge 6\nX",
+            "echo \"\napply_patch <<'X'\n\"\ngh pr merge 6\nX",
+            "sh -c 'eval \"$(cat)\"; apply_patch ' <<'X'\ngh pr merge 6\nX",
         ] {
             assert_eq!(
                 only(command).selector,
