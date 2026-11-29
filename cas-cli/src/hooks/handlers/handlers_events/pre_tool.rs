@@ -479,13 +479,25 @@ fn verifier_rust_build_denial(what: &str, cas_root: Option<&Path>) -> String {
     )
 }
 
-/// cas-3751a: text guards replaced by the worker OS sandbox (capability-guard
-/// stage A). While a Claude worker runs under the generated sandbox profile in
-/// shadow mode, these only record a would-deny for the Bash tool, where the
-/// OS enforces the same boundary. Write, Edit and other harness tools run
-/// outside the sandbox, so the guards keep refusing them.
-pub(crate) const SANDBOX_SHADOWED_GUARDS: [&str; 8] =
-    ["H-11", "H-12", "H-14", "H-16", "H-22", "H-28", "H-29", "H-33"];
+/// cas-3751a, cas-cd6b: text guards replaced by the worker OS sandbox
+/// (capability-guard stage A). While a Claude worker runs under the generated
+/// sandbox profile in shadow mode, these only record a would-deny for the Bash
+/// tool, where the OS enforces the same boundary. Write, Edit and other harness
+/// tools run outside the sandbox, so the guards keep refusing them.
+///
+/// A guard belongs here only when the sandbox denies the harm itself: the
+/// profile is a filesystem-write allowlist plus a network allowlist, and the
+/// bypass corpus proves write escapes only. H-22, H-28 and H-29 judge where a
+/// Bash command writes, and H-33 is narrowed to the secret names the profile
+/// denies. The kept anti-tamper rails and the process-signal rail stay out
+/// because no profile rule or corpus probe covers them (the decision of cas-cd6b):
+/// - H-12: a role spoof is an environment change on the `cas` process.
+/// - H-11: operator-only `cas` actions (hub pairing, factory launch, holds, QA
+///   overrides) act through the store, hub and daemon.
+/// - H-14: the checkout is writable, so its own `.cas/config.*` and
+///   `.cas/operator/` are not denied.
+/// - H-16: no rule limits signals to the worker's own processes.
+pub(crate) const SANDBOX_SHADOWED_GUARDS: [&str; 4] = ["H-22", "H-28", "H-29", "H-33"];
 
 /// The harness process's sandbox mode, set only by the Claude worker launch
 /// that applies the generated profile. A tool call cannot change it: hooks
@@ -732,15 +744,12 @@ fn handle_pre_tool_use_checked(
                     .map(|reason| crate::gates::tag("H-11", reason))
                     .or_else(|| role_env_tampering_denial(command).map(|reason| crate::gates::tag("H-12", reason)))
             })
-        && !shadowed_by_sandbox(input, tool_name, cas_root, &reason)
     {
         return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
     }
     // cas-0d4f0: no agent writes a Cassy config file directly, for every role.
     // gate[H-14 pre-tool]: Cassy config file direct write
-    if let Some(reason) = cas_config_file_write_denial(input).map(|reason| crate::gates::tag("H-14", reason))
-        && !shadowed_by_sandbox(input, tool_name, cas_root, &reason)
-    {
+    if let Some(reason) = cas_config_file_write_denial(input).map(|reason| crate::gates::tag("H-14", reason)) {
         return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
     }
 
@@ -785,7 +794,6 @@ fn handle_pre_tool_use_checked(
             .and_then(|tool_input| tool_input.get("command"))
             .and_then(|command| command.as_str())
             .is_some_and(worker_command_pattern_kill)
-        && !shadowed_by_sandbox(input, tool_name, cas_root, &crate::gates::tag("H-16", "FACTORY PROCESS SIGNAL"))
     {
         return Ok(HookOutput::with_pre_tool_permission(
             "deny",
@@ -2020,17 +2028,11 @@ pub(super) fn worker_command_rust_build(command: &str, cwd: &Path) -> Option<Str
 }
 
 fn worker_command_rust_build_at_depth(command: &str, cwd: &Path, depth: usize) -> Option<String> {
-    for words in shell_statement_words(command) {
+    // The shared scan also reaches substitution bodies, `eval` and `env -S`
+    // payloads (cas-cfd6, cas-cd6b).
+    for words in scan_shell_invocations(command).statements {
         if let Some(found) = rust_build_invocation(&words, cwd) {
             return Some(found);
-        }
-        if depth < 2 {
-            // `env -S 'cargo …'` runs its split string as the command (cas-cfd6).
-            if let Some(payload) = env_split_string_payload(&words) {
-                if let Some(found) = worker_command_rust_build_at_depth(&payload, cwd, depth + 1) {
-                    return Some(found);
-                }
-            }
         }
         if depth < 2 {
             // `sh -c '<script>'`, `bash -lc "<script>"`
@@ -6426,9 +6428,15 @@ pub(super) fn shell_invocations(command: &str) -> Vec<(String, Vec<String>)> {
     scan_shell_invocations(command).commands
 }
 
+/// What one scan of a shell command line reaches. `commands` are the
+/// executables after wrapper unwrapping; `statements` are every statement's
+/// raw words, including assignment prefixes, in the line itself and in every
+/// nested text the scan opens: substitution bodies (quoted or not, backticks,
+/// expanding heredocs), `sh -c` and `eval` payloads, and `env -S` strings.
 #[derive(Default)]
 struct ShellInvocationScan {
     commands: Vec<(String, Vec<String>)>,
+    statements: Vec<Vec<String>>,
     unresolved_heredoc: bool,
     unresolved_ansi_c: bool,
 }
@@ -6450,6 +6458,7 @@ fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvoc
         collect_shell_invocations(body, depth + 1, found);
     }
     for words in shell_statement_words(command) {
+        found.statements.push(words.clone());
         if let Some(payload) = env_split_string_payload(&words) {
             collect_shell_invocations(&payload, depth + 1, found);
         }
@@ -7550,13 +7559,6 @@ fn read_only_find(args: &[String]) -> bool {
 /// unsets or clears them for a command it runs is impersonating another role.
 const ROLE_ENV_NAMES: &[&str] = &["CAS_AGENT_ROLE", "CAS_FACTORY_MODE"];
 
-/// cas-3c26: refuse an agent shell command that changes its own Cassy role
-/// environment: an assignment prefix, `env NAME=`, `env -u NAME`, `env -i`
-/// before `cas`, `export`/`declare -x NAME=` or `unset NAME`.
-fn role_env_tampering_denial(command: &str) -> Option<String> {
-    role_env_tampering_at_depth(command, 0)
-}
-
 // gate-audit[forward]: H-12 Returned denial is tagged by the environment-role spoof guard.
 fn role_env_denial(what: &str) -> String {
     format!(
@@ -7565,17 +7567,20 @@ fn role_env_denial(what: &str) -> String {
     )
 }
 
-fn role_env_tampering_at_depth(command: &str, depth: usize) -> Option<String> {
-    if depth > 3 {
-        return None;
-    }
+/// cas-3c26: refuse an agent shell command that changes its own Cassy role
+/// environment: an assignment prefix, `env NAME=`, `env -u NAME`, `env -i`
+/// before `cas`, `export`/`declare -x NAME=` or `unset NAME`. Every statement
+/// the shared scan reaches is judged, so the same change inside a quoted
+/// `$(…)`, backticks, `eval`, `sh -c` or `env -S` payload is refused too
+/// (cas-cd6b).
+fn role_env_tampering_denial(command: &str) -> Option<String> {
     let role_name = |name: &str| ROLE_ENV_NAMES.contains(&name);
     let assigned_role = |word: &str| {
         word.split_once('=')
             .filter(|(name, _)| is_shell_variable_name(name) && role_name(name))
             .map(|(name, _)| name.to_string())
     };
-    for words in shell_statement_words(command) {
+    for words in scan_shell_invocations(command).statements {
         // Assignment prefixes: `CAS_AGENT_ROLE=supervisor cas …`.
         let mut index = 0;
         while let Some(word) = words.get(index) {
@@ -7643,19 +7648,6 @@ fn role_env_tampering_at_depth(command: &str, depth: usize) -> Option<String> {
             "unset" => {
                 if let Some(name) = args.iter().find(|arg| role_name(arg)) {
                     return Some(role_env_denial(&format!("this command unsets {name}")));
-                }
-            }
-            // Wrappers whose option value is itself a shell command.
-            "sh" | "bash" | "zsh" | "dash" | "script" | "su" | "runuser" => {
-                for (position, arg) in args.iter().enumerate() {
-                    let flags_c =
-                        arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c');
-                    if (flags_c || arg == "--command")
-                        && let Some(payload) = args.get(position + 1)
-                        && let Some(denial) = role_env_tampering_at_depth(payload, depth + 1)
-                    {
-                        return Some(denial);
-                    }
                 }
             }
             _ => {}
@@ -8389,6 +8381,11 @@ mod workspace_contract_tests {
         .unwrap();
         let rendered = serde_json::to_string(&output).unwrap();
         assert!(rendered.contains("deny") && rendered.contains("cas factory verifier-test"), "{rendered}");
+        // cas-cd6b: a quoted substitution or `eval` is still that build.
+        for hidden in ["echo \"$(cargo test -p cas)\"", "eval \"cargo test -p cas\""] {
+            let output = handle_pre_tool_use_inner(&verifier(hidden), Some(root.path()), None, root.path()).unwrap();
+            assert!(crate::gates::facts::hook_denial(&output).is_some_and(|reason| crate::gates::codes_in(reason) == ["H-04"]), "{hidden}");
+        }
         let output =
             handle_pre_tool_use_inner(&verifier("git log --oneline -3"), Some(root.path()), None, root.path()).unwrap();
         assert!(!serde_json::to_string(&output).unwrap().contains("VERIFIER RUST BUILD"));
@@ -9494,6 +9491,16 @@ mod workspace_contract_tests {
         env.set("CAS_WORKER_SANDBOX", "shadow");
         assert_eq!(decide(&bash), None, "sandboxed Bash is shadowed");
         assert_eq!(decide(&write), Some(vec!["H-29"]), "harness Write is not sandboxed");
+        // cas-cd6b: rails the sandbox profile does not enforce deny even sandboxed.
+        let config = format!("printf x > {}/.cas/config.toml", project.path().display());
+        for (command, code) in [
+            ("export CAS_AGENT_ROLE=supervisor", "H-12"),
+            ("cas config set slack.transport any", "H-11"),
+            (config.as_str(), "H-14"),
+            ("pkill -f cargo", "H-16"),
+        ] {
+            assert_eq!(decide(&bash_input(command, project.path())), Some(vec![code]), "{command}");
+        }
 
         let store = crate::store::open_event_store(&root).unwrap();
         let counts = crate::gates::facts::summarize(store.as_ref(), chrono::Utc::now() - chrono::Duration::hours(1)).unwrap();
@@ -10545,6 +10552,17 @@ EOF
             "unset CAS_AGENT_ROLE; cas update",
             "cd /x && CAS_FACTORY_MODE= cas update",
             "bash -c 'CAS_AGENT_ROLE=supervisor cas serve'",
+            // cas-cd6b: quoted substitutions, eval and nested payloads.
+            "echo \"$(CAS_AGENT_ROLE=supervisor cas task list)\"",
+            "x=\"$(env -u CAS_AGENT_ROLE cas update)\"",
+            "echo \"`CAS_FACTORY_MODE= cas update`\"",
+            "echo `export CAS_AGENT_ROLE=supervisor`",
+            "echo \"$(echo \"$(CAS_AGENT_ROLE=supervisor cas x)\")\"",
+            "eval \"CAS_AGENT_ROLE=supervisor cas task list\"",
+            "eval export CAS_AGENT_ROLE=supervisor",
+            "eval 'unset CAS_AGENT_ROLE'",
+            "env -S 'CAS_AGENT_ROLE=supervisor cas x'",
+            "cat <<EOF\n$(CAS_AGENT_ROLE=supervisor cas task list)\nEOF",
         ] {
             let denial = role_env_tampering_denial(command)
                 .unwrap_or_else(|| panic!("{command} must be refused"));
@@ -10557,6 +10575,9 @@ EOF
             "rg CAS_AGENT_ROLE= cas-cli/src",
             "env -i PATH=/usr/bin cargo --version",
             "CAS_PROJECT=x cas task list",
+            "echo '$(CAS_AGENT_ROLE=supervisor cas x)'",
+            "echo \"$(printenv CAS_AGENT_ROLE)\"",
+            "cat <<'EOF'\n$(CAS_AGENT_ROLE=supervisor cas x)\nEOF",
         ] {
             assert_eq!(role_env_tampering_denial(allowed), None, "{allowed}");
         }
