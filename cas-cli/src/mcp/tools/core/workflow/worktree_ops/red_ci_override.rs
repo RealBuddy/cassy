@@ -2,7 +2,7 @@
 //! target tip's CI shows too. A test that is green there failed because of
 //! the delivery, whatever the override reason says.
 
-use super::{gh_api_get_within, workflow_run_in_url};
+use super::gh_api_get_within;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -47,53 +47,97 @@ impl Reads<'_> {
         serde_json::from_slice(&self.get(endpoint)?).map_err(|error| format!("GET {endpoint} returned invalid JSON: {error}"))
     }
 
-    /// The failing tests that the lane receipts of this run record at `head`.
-    fn receipt_failures(&self, run: &str, head: &str) -> Result<BTreeSet<Failure>, String> {
+    /// The failing tests that the receipts of this run record at `head`, and
+    /// every reason a receipt of it cannot be trusted to name them all.
+    fn receipt_failures(&self, run: &str, head: &str) -> Result<Receipts, String> {
         let listing = self.json(&format!("repos/{}/actions/runs/{run}/artifacts", self.repo))?;
-        let mut failures = BTreeSet::new();
-        let receipts = listing["artifacts"].as_array().into_iter().flatten().filter_map(|artifact| {
-            let (id, name) = (artifact["id"].as_u64()?, artifact["name"].as_str()?);
-            // `-failures` is the same receipt published before attribution; the archive holds no receipt.
-            let ours = ["lane-impact-", "ci-test-impact-"]
-                .iter()
-                .any(|prefix| name.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(&format!("{run}-"))));
-            (ours && !name.ends_with("-failures") && artifact["expired"].as_bool() != Some(true)
-                && artifact["size_in_bytes"].as_u64().unwrap_or(0) <= MAX_ARTIFACT_BYTES)
-                .then_some((id, name))
-        });
-        for (id, name) in receipts.take(MAX_ARCHIVES) {
+        let mut found = Receipts::default();
+        // `-failures` is the same receipt published before attribution; the archive holds no receipt.
+        let mut ours: Vec<&Value> = listing["artifacts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|artifact| {
+                let name = artifact["name"].as_str().unwrap_or_default();
+                ["lane-impact-", "ci-test-impact-"]
+                    .iter()
+                    .any(|prefix| name.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(&format!("{run}-"))))
+                    && !name.ends_with("-failures")
+            })
+            .collect();
+        if ours.len() > MAX_ARCHIVES {
+            found.gaps.push(format!("run {run} has {} receipt artifacts, more than the {MAX_ARCHIVES} read", ours.len()));
+            ours.truncate(MAX_ARCHIVES);
+        }
+        let mut matched = 0;
+        for artifact in ours {
+            let name = artifact["name"].as_str().unwrap_or_default();
+            let Some(id) = artifact["id"].as_u64() else {
+                found.gaps.push(format!("artifact {name} has no id"));
+                continue;
+            };
+            if artifact["expired"].as_bool() == Some(true) || artifact["size_in_bytes"].as_u64().unwrap_or(0) > MAX_ARTIFACT_BYTES {
+                found.gaps.push(format!("artifact {name} is expired or too large to read"));
+                continue;
+            }
             let bytes = self.get(&format!("repos/{}/actions/artifacts/{id}/zip", self.repo))?;
             let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
                 .map_err(|error| format!("artifact {name} is not a readable archive: {error}"))?;
             for index in 0..archive.len() {
-                let Ok(file) = archive.by_index(index) else { continue };
-                if !file.name().ends_with("receipt.json") || file.size() > 1024 * 1024 {
+                let Ok(file) = archive.by_index(index) else {
+                    found.gaps.push(format!("artifact {name} has an unreadable entry"));
+                    continue;
+                };
+                let entry = file.name().to_string();
+                if !entry.ends_with("receipt.json") || entry.ends_with("base-receipt.json") {
                     continue;
                 }
-                let Ok(receipt) = serde_json::from_reader::<_, Value>(file.take(1024 * 1024)) else { continue };
+                let receipt = (file.size() <= 1024 * 1024)
+                    .then(|| serde_json::from_reader::<_, Value>(file.take(1024 * 1024)).ok())
+                    .flatten();
+                let Some(receipt) = receipt else {
+                    found.gaps.push(format!("{entry} in {name} is malformed or too large"));
+                    continue;
+                };
                 if receipt["head"].as_str() != Some(head) {
+                    found.gaps.push(format!("{entry} in {name} records another commit than {head}"));
                     continue;
                 }
+                matched += 1;
                 let text = |row: &Value, field: &str| row[field].as_str().unwrap_or_default().to_string();
-                failures.extend(receipt["failures"].as_array().into_iter().flatten().filter(|row| row["test"].is_string()).map(|row| Failure {
+                found.failures.extend(receipt["failures"].as_array().into_iter().flatten().filter(|row| row["test"].is_string()).map(|row| Failure {
                     binary: format!("{}::{}", text(row, "package"), text(row, "binary")),
                     test: text(row, "test"),
                 }));
             }
         }
-        Ok(failures)
+        if matched == 0 {
+            found.gaps.push(format!("run {run} has no receipt recording {head}"));
+        }
+        Ok(found)
     }
 }
 
-/// Err when the red lane run named failing tests that the target tip's CI does
-/// not also fail, or when that cannot be read. A red with no named test (infra,
-/// lint, a build that never ran tests) is left to the supervisor's reason.
-pub(super) fn require_red_on_target(repo: Option<&str>, red_url: Option<&str>, sha: &str, target: &str, cwd: &Path) -> Result<(), String> {
+/// What the receipts of one workflow run say about its failing tests.
+#[derive(Default)]
+struct Receipts {
+    failures: BTreeSet<Failure>,
+    /// Reasons the receipts may not name every failing test of the run.
+    gaps: Vec<String>,
+}
+
+/// Err when a red workflow run named failing tests that the target tip's CI
+/// does not also fail, or when its receipts or the tip's CI cannot be read. Only
+/// a failure whose receipts are all read and name no test (infra, lint, a build
+/// that never ran tests) is left to the supervisor's reason.
+pub(super) fn require_red_on_target(repo: Option<&str>, red_runs: &BTreeSet<String>, sha: &str, target: &str, cwd: &Path) -> Result<(), String> {
     cas_store::lane_guard::note_blocking_call(cas_store::lane_guard::BlockingKind::Command, "gh target tip CI lookup");
     let unverified = |why: String| crate::gates::tag("G-108", format!(
         "RED CI OVERRIDE UNVERIFIED: cannot compare the failing tests of {sha} with the CI of {target}: {why}. Retry; no merge was attempted."
     ));
-    let Some(run) = red_url.and_then(workflow_run_in_url) else { return Ok(()) };
+    if red_runs.is_empty() {
+        return Ok(());
+    }
     let Some(repo) = repo else { return Err(unverified("repository unresolved".into())) };
     let reads = Reads {
         repo,
@@ -101,7 +145,14 @@ pub(super) fn require_red_on_target(repo: Option<&str>, red_url: Option<&str>, s
         binary: crate::github_repo::gh_binary(),
         deadline: crate::bounded_process::Deadline::after(READ_WINDOW),
     };
-    let failing = reads.receipt_failures(run, sha).map_err(&unverified)?;
+    let mut failing = BTreeSet::new();
+    for run in red_runs {
+        let receipts = reads.receipt_failures(run, sha).map_err(&unverified)?;
+        if !receipts.gaps.is_empty() {
+            return Err(unverified(receipts.gaps.join("; ")));
+        }
+        failing.extend(receipts.failures);
+    }
     if failing.is_empty() {
         return Ok(());
     }
@@ -120,7 +171,7 @@ pub(super) fn require_red_on_target(repo: Option<&str>, red_url: Option<&str>, s
     });
     for target_run in candidates.take(MAX_RUNS) {
         let Some(id) = target_run["id"].as_u64() else { continue };
-        red_there.extend(reads.receipt_failures(&id.to_string(), &tip).map_err(&unverified)?);
+        red_there.extend(reads.receipt_failures(&id.to_string(), &tip).map_err(&unverified)?.failures);
         if failing.is_subset(&red_there) {
             return Ok(());
         }

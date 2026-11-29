@@ -31,6 +31,8 @@ enum BranchCiState {
     Red {
         sha: String,
         url: Option<String>,
+        /// Every workflow run holding a failed verdict-bearing check (cas-c2b9).
+        runs: std::collections::BTreeSet<String>,
     },
     Pending {
         sha: String,
@@ -121,7 +123,7 @@ fn admit_branch_ci(
         }
         return Ok(true);
     }
-    if let BranchCiState::Red { sha, url } = state {
+    if let BranchCiState::Red { sha, url, .. } = state {
         if !override_requested {
             return Err(crate::gates::tag("G-108", format!(
                 "CI RED: refusing worktree_merge for {sha}. Failing run: {}. A registered supervisor may retry with supervisor_override=true, task_id=<task>, and a non-empty reason. No merge was attempted.",
@@ -208,7 +210,7 @@ fn ci_override_note(
     reason: &str,
 ) -> String {
     let evidence = match state {
-        BranchCiState::Red { sha, url } => format!(
+        BranchCiState::Red { sha, url, .. } => format!(
             "red lane CI for {branch} (sha {sha}, failing run {})",
             url.as_deref().unwrap_or("unavailable"),
         ),
@@ -763,10 +765,19 @@ fn fast_lane_ci(lane: &crate::fast_lane::FastLaneConfig, sha: &str, cwd: &Path) 
     let output = fetch_branch_ci(sha, cwd, &repo, &binary);
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).ok().filter(|_| output.success)?;
     let sha = sha.to_string();
-    let state = match crate::fast_lane::merge_gate(lane, &crate::fast_lane::check_runs(&response)) {
+    let checks = crate::fast_lane::check_runs(&response);
+    let state = match crate::fast_lane::merge_gate(lane, &checks) {
         crate::fast_lane::Gate::Green(test_checks) => BranchCiState::Green { sha, url: None, test_checks },
         crate::fast_lane::Gate::Pending(_) => BranchCiState::CodePending { sha, url: None, waiting_for_rerun: false },
-        crate::fast_lane::Gate::Red { url, .. } => BranchCiState::Red { sha, url },
+        crate::fast_lane::Gate::Red { url, .. } => BranchCiState::Red {
+            sha,
+            url,
+            runs: checks
+                .into_iter()
+                .filter(|check| check.state == crate::fast_lane::State::Failure && lane.merge_checks.contains(&check.name))
+                .filter_map(|check| check.run_id)
+                .collect(),
+        },
     };
     Some(BranchCiLookup { state, repo: Some(repo), repository_lookup_attempted: true, gh_failed: false })
 }
@@ -931,7 +942,7 @@ fn classify_branch_ci_response(_branch: &str, sha: &str, output: GhApiOutput) ->
     let mut test_checks = Vec::new();
     let mut passed_test_checks = Vec::new();
     let mut passed_test_url = None;
-    for run in runs {
+    for &run in &runs {
         if let Some(name) = run.get("name").and_then(serde_json::Value::as_str) {
             observed_checks.push(name.to_string());
             if is_test_check_run(run, name) {
@@ -955,6 +966,12 @@ fn classify_branch_ci_response(_branch: &str, sha: &str, output: GhApiOutput) ->
                     .get("html_url")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string),
+                runs: runs
+                    .iter()
+                    .filter(|failed| check_run_failed(failed))
+                    .filter_map(|failed| check_run_workflow_id(failed))
+                    .map(str::to_string)
+                    .collect(),
             };
         }
         if check_run_unfinished(run) {
@@ -1191,7 +1208,7 @@ fn describe_branch_ci_state(branch: &str, state: &BranchCiState) -> String {
             "CI check-run (green)",
             url.as_deref().unwrap_or("unavailable"),
         ),
-        BranchCiState::Red { sha, url } => (
+        BranchCiState::Red { sha, url, .. } => (
             sha,
             format!(
                 "⚠️ CI RED — checks for {sha} failed{}.",
@@ -5161,8 +5178,8 @@ impl CasCore {
         // cas-fd0a: CI state alone admits the merge; the daemon's red-epic
         // integration gate (cas-6f48) is retired with the rolling sweep.
         let admission = admit_branch_ci(&branch_ci_state, supervisor_override, reason).and_then(|accepted| match &branch_ci_state {
-            BranchCiState::Red { sha, url } if accepted => red_ci_override::require_red_on_target(
-                branch_ci_lookup.repo.as_deref(), url.as_deref(), sha, &worktree.parent_branch, &cwd,
+            BranchCiState::Red { sha, runs, .. } if accepted => red_ci_override::require_red_on_target(
+                branch_ci_lookup.repo.as_deref(), runs, sha, &worktree.parent_branch, &cwd,
             ).map(|()| accepted),
             _ => Ok(accepted),
         });
