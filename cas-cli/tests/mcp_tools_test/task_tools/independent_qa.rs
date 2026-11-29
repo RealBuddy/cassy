@@ -2833,6 +2833,7 @@ async fn raw_github_merges_with_status_lookup(lookup_fails: bool) {
     // A commit pushed after the waiver is not covered.
     let drift = commit_file(&repo, "web/composer.css", "/* drift */\n", "unreviewed drift");
     assert_ne!(drift, head);
+    git(&repo, &["push", "-q", "origin", "factory/test-agent"]);
     assert!(
         cas::qa_pass::github_merge_refusal(&cas_dir, &repo, "gh pr merge 3000").is_some(),
         "the recorded PR's new head has no verdict"
