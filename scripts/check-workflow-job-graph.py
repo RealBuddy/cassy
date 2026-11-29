@@ -132,13 +132,13 @@ def job_graph_findings(root, base, changed):
         for job in removed:
             if not {job, f"{name}:{job}"} & declared["ci-jobs-removed"]:
                 findings.append(
-                    f"{path}: job {job} was removed\n"
+                    f"{path}: JOB_REMOVED {job}\n"
                     f"FIX: restore the job, or declare it in a changelog.d fragment: <!-- ci-jobs-removed: {job} -->"
                 )
         for (source, target), labels in moved.items():
             if not {source, f"{name}:{source}"} & declared["ci-steps-moved"]:
                 findings.append(
-                    f"{path}: {len(labels)} step(s) moved from job {source} to job {target}: {'; '.join(labels)}\n"
+                    f"{path}: STEPS_MOVED {source} -> {target}: {'; '.join(labels)}\n"
                     f"FIX: restore the job header for {source}, or declare the move in a changelog.d fragment: "
                     f"<!-- ci-steps-moved: {source} -->"
                 )
@@ -192,7 +192,7 @@ def run_actionlint(root):
     result = subprocess.run([*command, *flags], cwd=root, capture_output=True, text=True)
     if result.returncode == 0:
         return []
-    return [f"actionlint exited {result.returncode}:\n{result.stdout}{result.stderr}".rstrip()
+    return [f"actionlint: ACTIONLINT_FAILED exit={result.returncode}\n{result.stdout}{result.stderr}".rstrip()
             + "\nFIX: fix the actionlint findings above"]
 
 

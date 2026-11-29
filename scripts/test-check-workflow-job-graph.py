@@ -6,6 +6,7 @@ Fixtures are verbatim excerpts of ci.yml at fbde528ccd (docs-lint present) and
 is stubbed with `true`/`false`; the pinned download is not exercised.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,12 @@ DELETED = (SCRIPTS / "fixtures/workflow-job-graph/ci-docs-lint-deleted.yml").rea
 # docs-lint is the excerpt's last job: cutting at its header drops the job and its steps.
 JOB_AND_STEPS_REMOVED = PRESENT[: PRESENT.index("\n  docs-lint:")].rstrip() + "\n"
 WORKFLOW = ".github/workflows/ci.yml"
+
+
+def findings(result):
+    """(code, job, target job) of each finding line: `<path>: CODE job[ -> job]...`."""
+    lines = (re.match(r"\S+: ([A-Z_]+) (\S+?)(?: -> ([^\s:]+))?(?::|\s|$)", line) for line in result.stdout.splitlines())
+    return [match.groups() for match in lines if match]
 
 
 class JobGraph(unittest.TestCase):
@@ -61,17 +68,15 @@ class JobGraph(unittest.TestCase):
     def test_deleted_job_header_fails_naming_the_job(self):
         result = self.deliver(DELETED)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("job docs-lint was removed", result.stdout)
-        self.assertIn("moved from job docs-lint to job ci-diff", result.stdout)
+        self.assertEqual(findings(result), [("JOB_REMOVED", "docs-lint", None), ("STEPS_MOVED", "docs-lint", "ci-diff")])
 
-    def test_declared_removal_passes_but_declared_removal_does_not_cover_absorbed_steps(self):
+    def test_declared_removal_passes_but_does_not_cover_absorbed_steps(self):
         removal = "<!-- ci-jobs-removed: docs-lint -->"
         self.assertEqual(self.deliver(JOB_AND_STEPS_REMOVED, removal).returncode, 0)
         self.git("reset", "-q", "--hard", "HEAD^")
         result = self.deliver(DELETED, removal)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertNotIn("job docs-lint was removed", result.stdout)
-        self.assertIn("moved from job docs-lint to job ci-diff", result.stdout)
+        self.assertEqual(findings(result), [("STEPS_MOVED", "docs-lint", "ci-diff")])
         self.git("reset", "-q", "--hard", "HEAD^")
         self.assertEqual(self.deliver(DELETED, f"{removal}\n<!-- ci-steps-moved: ci.yml:docs-lint -->").returncode, 0)
 
@@ -80,15 +85,12 @@ class JobGraph(unittest.TestCase):
         self.assertEqual(self.check("true").returncode, 0)
         result = self.check("false")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("actionlint exited 1", result.stdout)
+        self.assertEqual(findings(result), [("ACTIONLINT_FAILED", "exit=1", None)])
 
-    def test_delivery_without_workflow_changes_is_not_checked(self):
+    def test_delivery_without_workflow_changes_does_not_run_actionlint(self):
         self.write("README.md", "docs\n")
         self.commit("docs")
-        result = self.check("false")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("no workflow change", result.stdout)
-
+        self.assertEqual(self.check("false").returncode, 0)
 
 if __name__ == "__main__":
     unittest.main()
