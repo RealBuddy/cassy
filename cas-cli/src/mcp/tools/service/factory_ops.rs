@@ -6518,7 +6518,7 @@ impl CasService {
                         worker_usage_reset_lines(agent, transcript_path_for_worker.as_deref(), now)
                     } else { String::new() };
                     output.push_str(&format!(
-                        "  liveness: {execution} | {} (heartbeat: {since}){availability}{held_label}{clone_info}{context_info}{activity_info}{task_info}{inbox_info}{rehome_info}{resets}\n",
+                        "  liveness: {execution} | {} (heartbeat: {since}){availability}{held_label}{clone_info}{model_info}{context_info}{activity_info}{task_info}{inbox_info}{rehome_info}{resets}\n",
                         agent.name,
                     ));
                 } else {
@@ -8321,6 +8321,7 @@ impl CasService {
         }
         // cas-fd4c: a successor stacked on an open predecessor epic must not
         // silently fall behind it until the predecessor lands.
+        let mut stale_base = String::new();
         if let Some(branch) = epic.branch.as_deref().filter(|branch| !branch.trim().is_empty()) {
             use crate::mcp::tools::core::task::lifecycle::epic_lane;
             let blockers: Vec<String> = task_store
@@ -8332,14 +8333,15 @@ impl CasService {
             if let Some((predecessor, predecessor_branch)) =
                 epic_lane::open_predecessor_epic(task_store.as_ref(), &blockers)
             {
-                report.push_str(&epic_lane::stale_base_note(
+                stale_base = epic_lane::stale_base_note(
                     &close_project_root,
                     branch,
                     &predecessor,
                     &predecessor_branch,
-                ));
+                );
             }
         }
+        report.push_str(&stale_base);
         let staged: Vec<_> = subtasks.iter().filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge).filter_map(|task| task.deliverables.integration_batch.as_ref().map(|batch| (task, batch))).collect();
         if !staged.is_empty() {
             report.push_str("\nStaged integration batch receipts:\n");
@@ -8361,7 +8363,8 @@ impl CasService {
                 format!("Failed to list encode chores: {error}"),
             )
         })?;
-        report.push_str(&crate::mcp::tools::core::rules::render_pending_encode_chores(&project_tasks));
+        let encode_chores = crate::mcp::tools::core::rules::render_pending_encode_chores(&project_tasks);
+        report.push_str(&encode_chores);
 
         if req.full != Some(true) && req.limit.is_none() && req.offset.is_none() && req.summary.is_none() {
             let count = |state| subtasks.iter().filter(|task| task.status == state).count();
@@ -8377,6 +8380,8 @@ impl CasService {
                 retained_tasks.len(), retained.is_partial(),
                 shipping,
             );
+            summary.push_str(&stale_base);
+            summary.push_str(&encode_chores);
             if !stacked_on.is_empty() {
                 let quoted: Vec<_> = stacked_on.iter().map(|branch| format!("'{branch}'")).collect();
                 let mut order = quoted.clone();
