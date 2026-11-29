@@ -1321,6 +1321,112 @@ fn supervisor_merge_through_close_stays_under_stack_budget_cas_6a57() {
     );
 }
 
+const RED_ON_TARGET: &str = "mcp::tools::red_ci_fixture::red_on_the_target_tip_too";
+const CAUSED_BY_DELIVERY: &str = "mcp::tools::red_ci_fixture::green_on_the_target_tip";
+
+fn merge_text(result: Result<rmcp::model::CallToolResult, rmcp::ErrorData>) -> String {
+    match result {
+        Ok(result) => get_text(&result),
+        Err(error) => format!("MCP_ERROR: {error}"),
+    }
+}
+
+/// An artifact archive holding one entry.
+fn zip_of(entry: &str, content: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file(entry, stored).unwrap();
+    zip.write_all(content).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+/// One lane receipt as the lane's artifact archive holds it.
+fn receipt_zip(head: &str, failing: &[&str]) -> Vec<u8> {
+    let rows: Vec<_> = failing
+        .iter()
+        .map(|test| serde_json::json!({"package": "cas", "binary": "cas", "test": test}))
+        .collect();
+    zip_of("own-receipt.json", serde_json::json!({"head": head, "failures": rows}).to_string().as_bytes())
+}
+
+struct ArmedRedCi {
+    fixture: DeliveryFixture,
+    _home: TempDir,
+    gh_dir: TempDir,
+}
+
+impl ArmedRedCi {
+    /// Replace one document the fake GitHub serves.
+    fn serve(&self, file: &str, content: impl AsRef<[u8]>) {
+        std::fs::write(self.gh_dir.path().join(file), content).unwrap();
+    }
+
+    /// The lane run `run`'s artifact listing: one receipt artifact `artifact`.
+    fn serve_receipt(&self, run: u32, artifact: u32, archive: Vec<u8>) {
+        self.serve(
+            &format!("artifacts-{run}.json"),
+            serde_json::json!({"artifacts": [{"id": artifact, "name": format!("lane-impact-{run}-own"), "size_in_bytes": 100, "expired": false}]}).to_string(),
+        );
+        self.serve(&format!("zip-{artifact}"), archive);
+    }
+}
+
+/// A failed check of workflow run `run`.
+fn failed_check(name: &str, run: u32) -> serde_json::Value {
+    serde_json::json!({"name": name, "status": "completed", "conclusion": "failure",
+        "html_url": format!("https://github.com/org/repo/actions/runs/{run}/job/1")})
+}
+
+const FAKE_GH: &str = r#"#!/bin/sh
+D='__DATA__'
+G=repos/Richards-LLC/cassy
+if [ "$1 $2 $3" = 'repo view org/red-ci-override' ]; then printf '%s\n' '{"nameWithOwner":"Richards-LLC/cassy"}'; exit 0; fi
+if [ "$1 $2" = 'api graphql' ]; then printf '%s\n' '{"data":{"repository":{"mergeQueue":null}}}'; exit 0; fi
+case "$4" in
+$G/actions/runs/*/artifacts) id=${4#$G/actions/runs/}; cat "$D/artifacts-${id%/artifacts}.json"; exit 0 ;;
+$G/actions/artifacts/*/zip) id=${4#$G/actions/artifacts/}; cat "$D/zip-${id%/zip}"; exit 0 ;;
+$G/branches/main) cat "$D/branch.json"; exit 0 ;;
+$G/actions/runs\?head_sha=*) cat "$D/tip-runs.json"; exit 0 ;;
+$G/commits/*/check-runs) cat "$D/check-runs.json"; exit 0 ;;
+*) echo 'HTTP 422: No commit found for SHA' >&2; exit 1 ;;
+esac
+"#;
+
+/// cas-c2b9: a delivery whose lane run (4150) is red on `RED_ON_TARGET` and
+/// `CAUSED_BY_DELIVERY`, with GitHub answering for the target tip `main` with
+/// a full-validation run (7001) whose receipt fails exactly `on_target`.
+async fn armed_red_ci(env: &mut TestEnvGuard, on_target: &[&str]) -> ArmedRedCi {
+    let home = TempDir::new().expect("temp HOME");
+    let gh_dir = TempDir::new().expect("fake gh dir");
+    let gh = gh_dir.path().join("gh");
+    cas::test_paths::warm_stub(&gh, &FAKE_GH.replace("__DATA__", &gh_dir.path().display().to_string()));
+    env.set("HOME", home.path());
+    // cas-9790: select the fake through Cassy's `CAS_GH_BIN` seam; process
+    // PATH stays untouched (factory_mcp_ops_test PATH-isolation lint).
+    env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
+    let fixture = arm_delivery("redcioverride", "red-ci-override", env).await;
+    let armed = ArmedRedCi { fixture, _home: home, gh_dir };
+    let (head, target) = (armed.fixture.receipt.commit_sha.clone(), armed.fixture.receipt.target_sha.clone());
+    armed.serve("check-runs.json", serde_json::json!({"check_runs": [failed_check("Fast Validation", 4150)]}).to_string());
+    armed.serve_receipt(4150, 1, receipt_zip(&head, &[RED_ON_TARGET, CAUSED_BY_DELIVERY]));
+    armed.serve(
+        "artifacts-7001.json",
+        serde_json::json!({"artifacts": [{"id": 2, "name": "ci-test-impact-7001-full-1", "size_in_bytes": 100, "expired": false}]}).to_string(),
+    );
+    armed.serve("zip-2", receipt_zip(&target, on_target));
+    armed.serve("branch.json", serde_json::json!({"commit": {"sha": target}}).to_string());
+    armed.serve("tip-runs.json", serde_json::json!({"workflow_runs": [{
+        "id": 7001, "head_sha": target, "head_repository": {"full_name": "Richards-LLC/cassy"},
+        "path": ".github/workflows/full-validation.yml",
+    }]}).to_string());
+    // cas-28c8: origin maps to a renamed canonical repo; upstream/default must
+    // not select CI. The fake refuses every noncanonical endpoint.
+    run_git(&["remote", "add", "upstream", "https://github.com/codingagentsystem/cas.git"], &armed.fixture.repo.root);
+    env.set("GH_REPO", "codingagentsystem/cas");
+    armed
+}
+
 /// Drift that lands *before* the merge is entered must be refused as the
 /// typed, recoverable `TipChanged` — target drift is a tip change, and the
 /// supervisor needs `is_recoverable_failure()` to offer recovery.
@@ -1330,20 +1436,10 @@ fn supervisor_merge_through_close_stays_under_stack_budget_cas_6a57() {
 /// still refused, and an accepted override merges and records its decision.
 #[tokio::test]
 async fn red_ci_worktree_merge_accepts_supervisor_override_end_to_end_cas_4150() {
-    let home = TempDir::new().expect("temp HOME");
-    let fake_bin = TempDir::new().expect("fake gh dir");
-    let gh = fake_bin.path().join("gh");
-    cas::test_paths::warm_stub(&gh, "#!/bin/sh\nif [ \"$1 $2 $3\" = 'repo view org/red-ci-override' ]; then printf '%s\\n' '{\"nameWithOwner\":\"Richards-LLC/cassy\"}'; exit 0; fi\nif [ \"$1 $2\" = 'api graphql' ]; then printf '%s\\n' '{\"data\":{\"repository\":{\"mergeQueue\":null}}}'; exit 0; fi\ncase \"$4\" in repos/Richards-LLC/cassy/commits/*/check-runs) ;; *) echo 'HTTP 422: No commit found for SHA' >&2; exit 1 ;; esac\ncat <<'JSON'\n{\"check_runs\":[{\"name\":\"Fast Validation\",\"status\":\"completed\",\"conclusion\":\"failure\",\"html_url\":\"https://github.com/org/repo/actions/runs/4150\"}]}\nJSON\n");
     let mut env = TestEnvGuard::new();
-    env.set("HOME", home.path());
-    // cas-9790: select the fake through Cassy's `CAS_GH_BIN` seam; process
-    // PATH stays untouched (factory_mcp_ops_test PATH-isolation lint).
-    env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
-    let fixture = arm_delivery("redcioverride", "red-ci-override", &mut env).await;
-    // cas-28c8: origin maps to a renamed canonical repo; upstream/default must
-    // not select CI. The fake refuses every noncanonical endpoint.
-    run_git(&["remote", "add", "upstream", "https://github.com/codingagentsystem/cas.git"], &fixture.repo.root);
-    env.set("GH_REPO", "codingagentsystem/cas");
+    // cas-c2b9: both failing tests are also red on the target tip.
+    let armed = armed_red_ci(&mut env, &[RED_ON_TARGET, CAUSED_BY_DELIVERY]).await;
+    let fixture = &armed.fixture;
     let supervisor_service = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
     let merge_with = |supervisor_override: Option<bool>, reason: Option<&str>| {
         let mut merge = coord_req("worktree_merge");
@@ -1355,12 +1451,8 @@ async fn red_ci_worktree_merge_accepts_supervisor_override_end_to_end_cas_4150()
         merge.reason = reason.map(str::to_string);
         merge
     };
-    let outcome = |result: Result<rmcp::model::CallToolResult, rmcp::ErrorData>| match result {
-        Ok(result) => get_text(&result),
-        Err(error) => format!("MCP_ERROR: {error}"),
-    };
 
-    let refused = outcome(supervisor_service.factory(Parameters(merge_with(None, None))).await);
+    let refused = merge_text(supervisor_service.factory(Parameters(merge_with(None, None))).await);
     assert!(refused.contains("CI RED"), "{refused}");
     assert!(refused.contains(&format!("repos/Richards-LLC/cassy/commits/{}/check-runs", fixture.receipt.commit_sha)), "{refused}");
     assert!(refused.contains("supervisor_override=true"), "{refused}");
@@ -1381,12 +1473,12 @@ async fn red_ci_worktree_merge_accepts_supervisor_override_end_to_end_cas_4150()
     unmerged("red CI without override");
 
     let no_reason =
-        outcome(supervisor_service.factory(Parameters(merge_with(Some(true), None))).await);
+        merge_text(supervisor_service.factory(Parameters(merge_with(Some(true), None))).await);
     assert!(!no_reason.contains("Unsupported parameter(s)"), "{no_reason}");
     assert!(no_reason.contains("non-empty reason"), "{no_reason}");
     unmerged("override without reason");
 
-    let merged = outcome(
+    let merged = merge_text(
         supervisor_service
             .factory(Parameters(merge_with(
                 Some(true),
@@ -1428,6 +1520,98 @@ async fn red_ci_worktree_merge_accepts_supervisor_override_end_to_end_cas_4150()
     assert!(notes.contains("overrode red lane CI"), "{notes}");
     assert!(notes.contains("known flaky runner"), "{notes}");
     assert!(notes.contains("actions/runs/4150"), "{notes}");
+}
+
+/// A supervisor's override of the delivery's red lane CI, as a merge reply.
+async fn override_red_ci(fixture: &DeliveryFixture) -> String {
+    let mut merge = coord_req("worktree_merge");
+    merge.id = Some(fixture.receipt.source_branch.clone());
+    merge.task_id = Some(fixture.task_id.clone());
+    merge.allow_trunk = Some(true);
+    merge.cleanup = Some(false);
+    merge.supervisor_override = Some(true);
+    merge.reason = Some("base defect".to_string());
+    merge_text(delivery_service(&fixture.cas_root, &fixture.supervisor_id).factory(Parameters(merge)).await)
+}
+
+/// The override was refused before Git ran: the delivery is retryable and
+/// no override was recorded.
+fn assert_override_refused(fixture: &DeliveryFixture, refused: &str) {
+    assert!(refused.contains("G-108"), "{refused}");
+    assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha, "{refused}");
+    assert_eq!(delivery_state(fixture), TaskStatus::AwaitingMerge, "{refused}");
+    let overrides = cas_store::quality_interventions_since(
+        &fixture.cas_root,
+        cas_store::InterventionKind::OverrideMerge,
+        chrono::Utc::now() - chrono::Duration::minutes(5),
+    )
+    .unwrap();
+    assert!(overrides.is_empty(), "{overrides:?}");
+}
+
+/// cas-c2b9: cas-c454 was overridden as a base defect while its failing test
+/// passed on the target tip. An override of red lane CI is refused, naming that
+/// test, and leaves the delivery retryable.
+#[tokio::test]
+async fn red_ci_override_refused_for_a_test_green_on_the_target_tip_cas_c2b9() {
+    let mut env = TestEnvGuard::new();
+    let armed = armed_red_ci(&mut env, &[RED_ON_TARGET]).await;
+    let refused = override_red_ci(&armed.fixture).await;
+    assert_override_refused(&armed.fixture, &refused);
+    assert!(refused.contains(CAUSED_BY_DELIVERY), "{refused}");
+    assert!(!refused.contains(RED_ON_TARGET), "only the test that is green on the target is named: {refused}");
+}
+
+/// cas-c2b9: the override guard reads every failed workflow, not the first.
+/// The first failed workflow's tests are all red on the target tip; only the
+/// second workflow's test is green there.
+#[tokio::test]
+async fn red_ci_override_compares_the_tests_of_every_failed_workflow_cas_c2b9() {
+    let mut env = TestEnvGuard::new();
+    let armed = armed_red_ci(&mut env, &[RED_ON_TARGET]).await;
+    let head = armed.fixture.receipt.commit_sha.clone();
+    armed.serve(
+        "check-runs.json",
+        serde_json::json!({"check_runs": [failed_check("Fast Validation", 4150), failed_check("Scoped Validation", 4151)]}).to_string(),
+    );
+    armed.serve_receipt(4150, 1, receipt_zip(&head, &[RED_ON_TARGET]));
+    armed.serve_receipt(4151, 3, receipt_zip(&head, &[CAUSED_BY_DELIVERY]));
+    let refused = override_red_ci(&armed.fixture).await;
+    assert_override_refused(&armed.fixture, &refused);
+    assert!(refused.contains(CAUSED_BY_DELIVERY), "{refused}");
+    assert!(!refused.contains(RED_ON_TARGET), "{refused}");
+}
+
+/// cas-c2b9: a receipt that is missing, expired, malformed or recorded at
+/// another commit is no evidence that the failure names no test, so the
+/// override is refused with a retry. A receipt that is read and names no test
+/// is a failure the supervisor's reason may stand for.
+#[tokio::test]
+async fn red_ci_override_needs_the_red_runs_receipts_cas_c2b9() {
+    let mut env = TestEnvGuard::new();
+    let armed = armed_red_ci(&mut env, &[]).await;
+    let head = armed.fixture.receipt.commit_sha.clone();
+    let listing = |expired: bool| {
+        serde_json::json!({"artifacts": [{"id": 1, "name": "lane-impact-4150-own", "size_in_bytes": 100, "expired": expired}]}).to_string()
+    };
+    for (what, listing_json, archive) in [
+        ("missing", serde_json::json!({"artifacts": []}).to_string(), receipt_zip(&head, &[])),
+        ("expired", listing(true), receipt_zip(&head, &[])),
+        ("malformed", listing(false), zip_of("own-receipt.json", b"{not json")),
+        ("at another commit", listing(false), receipt_zip(&"0".repeat(40), &[])),
+    ] {
+        armed.serve("artifacts-4150.json", listing_json);
+        armed.serve("zip-1", archive);
+        let refused = override_red_ci(&armed.fixture).await;
+        assert_override_refused(&armed.fixture, &refused);
+        assert!(refused.contains("UNVERIFIED") && refused.contains("Retry"), "{what}: {refused}");
+    }
+
+    armed.serve("artifacts-4150.json", listing(false));
+    armed.serve("zip-1", receipt_zip(&head, &[]));
+    let merged = override_red_ci(&armed.fixture).await;
+    assert!(merged.contains("red CI was explicitly overridden by a registered supervisor"), "{merged}");
+    run_git(&["merge-base", "--is-ancestor", &head, "main"], &armed.fixture.repo.root);
 }
 
 /// cas-d1eb: refusing red CI must withdraw merge intent without consuming
@@ -1477,10 +1661,7 @@ async fn docs_only_code_ci_supervisor_override_is_logged_cas_a9bd() {
         merge.reason = reason.map(str::to_string);
         merge
     };
-    let outcome = |result: Result<rmcp::model::CallToolResult, rmcp::ErrorData>| match result {
-        Ok(result) => get_text(&result),
-        Err(error) => format!("MCP_ERROR: {error}"),
-    };
+    let outcome = merge_text;
 
     let refused = outcome(
         supervisor_service
