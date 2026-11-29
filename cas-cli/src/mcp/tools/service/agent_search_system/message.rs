@@ -2979,7 +2979,22 @@ impl CasService {
                 // the addressed worker before either metadata or queue state
                 // is touched. This closes the reserved-but-never-created id
                 // race while preserving ordinary urgent stop messages.
-                let assignment_task_id = urgent_assignment_task_id(&message);
+                // The caller's task_id argument is the binding when the target
+                // is a single worker; prose is only the fallback.
+                let explicit_task_id = req
+                    .task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .filter(|_| {
+                        resolved_target_agent.as_ref().is_some_and(|agent| {
+                            agent.role == AgentRole::Worker
+                                && agent.name.eq_ignore_ascii_case(&resolved_target)
+                        })
+                    });
+                let assignment_task_id = explicit_task_id
+                    .map(str::to_owned)
+                    .or_else(|| urgent_assignment_task_id(&message));
                 if let Some(task_id) = assignment_task_id.as_deref() {
                     let Some(target_agent) = resolved_target_agent.as_ref().filter(|agent| {
                         agent.role == AgentRole::Worker
