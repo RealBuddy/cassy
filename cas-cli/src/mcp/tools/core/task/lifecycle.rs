@@ -4980,6 +4980,7 @@ mod related_recall_response_tests {
     #[tokio::test]
     async fn standalone_create_targets_main_without_creating_a_train() {
         let _env = TestEnvGuard::temp_home();
+        crate::store::known_repos::ensure_host_schema().unwrap();
         let temp = TempDir::new().unwrap();
         let repo = temp.path();
         for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base"], vec!["remote", "add", "origin", "https://github.com/example/target-test.git"]] {
