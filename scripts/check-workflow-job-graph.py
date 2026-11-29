@@ -3,11 +3,12 @@
 
 cas-28f7 deleted ci.yml's docs-lint job header. Its steps silently joined the
 job above, and scheduled and manual runs broke (`git merge-base '' HEAD`).
-Compare each changed `.github/workflows/*.yml` between the delivery base and the
-working tree:
+Compare the changed `.github/workflows/*.yml` files, as one job graph keyed by
+workflow file and job, between the delivery base and the working tree:
 
 - a job that existed at the base and is gone is a removed job;
-- a step (same content) whose owning job changed is a moved step.
+- a step (same content) whose owning job changed, in one workflow file or from
+  one workflow file to another, is a moved step.
 
 Both fail unless a changelog fragment the delivery adds or edits declares them,
 one line each (an HTML comment keeps it out of the rendered notes):
@@ -118,30 +119,38 @@ def declarations(root, base):
 def job_graph_findings(root, base, changed):
     declared = declarations(root, base)
     findings = []
+    before, after = {}, {}  # (workflow path, job id) -> Counter of step content
     for path in changed:
         if not path.endswith((".yml", ".yaml")):
             continue
-        before = job_graph(git("show", f"{base}:{path}") or "") or {}
         file = root / path
-        after = job_graph(file.read_text()) if file.is_file() else {}
-        if after is None:
+        now = job_graph(file.read_text()) if file.is_file() else {}
+        if now is None:
             findings.append(f"{path}: cannot parse the workflow YAML\nFIX: repair the YAML in {path}")
             continue
-        name = Path(path).name
-        removed, moved = removed_and_moved(before, after)
-        for job in removed:
-            if not {job, f"{name}:{job}"} & declared["ci-jobs-removed"]:
-                findings.append(
-                    f"{path}: JOB_REMOVED {job}\n"
-                    f"FIX: restore the job, or declare it in a changelog.d fragment: <!-- ci-jobs-removed: {job} -->"
-                )
-        for (source, target), labels in moved.items():
-            if not {source, f"{name}:{source}"} & declared["ci-steps-moved"]:
-                findings.append(
-                    f"{path}: STEPS_MOVED {source} -> {target}: {'; '.join(labels)}\n"
-                    f"FIX: restore the job header for {source}, or declare the move in a changelog.d fragment: "
-                    f"<!-- ci-steps-moved: {source} -->"
-                )
+        was = job_graph(git("show", f"{base}:{path}") or "") or {}
+        before.update({(path, job): steps for job, steps in was.items()})
+        after.update({(path, job): steps for job, steps in now.items()})
+
+    def declared_in(kind, key):
+        path, job = key
+        return {job, f"{Path(path).name}:{job}"} & declared[kind]
+
+    removed, moved = removed_and_moved(before, after)
+    for key in removed:
+        if not declared_in("ci-jobs-removed", key):
+            findings.append(
+                f"{key[0]}: JOB_REMOVED {key[1]}\n"
+                f"FIX: restore the job, or declare it in a changelog.d fragment: <!-- ci-jobs-removed: {key[1]} -->"
+            )
+    for (source, target), labels in moved.items():
+        if not declared_in("ci-steps-moved", source):
+            to = target[1] if target[0] == source[0] else f"{Path(target[0]).name}:{target[1]}"
+            findings.append(
+                f"{source[0]}: STEPS_MOVED {source[1]} -> {to}: {'; '.join(labels)}\n"
+                f"FIX: put the steps back in {source[1]}, or declare the move in a changelog.d fragment: "
+                f"<!-- ci-steps-moved: {source[1]} -->"
+            )
     return findings
 
 
