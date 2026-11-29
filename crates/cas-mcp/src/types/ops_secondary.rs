@@ -387,7 +387,7 @@ pub struct VerificationRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::verification_action_schema",
-        description = "Operation. batch_receipt: immutable PASS ledger in qa.mode=batch (registered supervisor, no self-review). qa_record: independent reviewer's verdict. qa_waive: logged supervisor waiver; qa_request: open review; qa_status: rounds and batch receipts. qa_reconcile: retire obsolete QA children of one closed task (registered supervisor), preserving current rounds/evidence. external_verify: receipted supervisor-only external checks."
+        description = "Operation. self_review: assigned worker runs the shared pre-merge verifier before park (task_id, head_sha, summary=planned close reason); omit head_sha to read findings. batch_receipt: immutable PASS ledger in qa.mode=batch (registered supervisor, no self-review). qa_record: independent reviewer's verdict. qa_waive: logged supervisor waiver; qa_request: open review; qa_status: rounds and batch receipts. qa_reconcile: retire obsolete QA children of one closed task (registered supervisor), preserving current rounds/evidence. external_verify: receipted supervisor-only external checks."
     )]
     pub action: String,
 
@@ -480,7 +480,7 @@ pub struct VerificationRequest {
 
     /// Explicit waiver or reopened QA binding, checked against the live pushed task tip.
     #[schemars(
-        description = "qa_waive or qa_request: full SHA of the delivery's pushed task branch tip. qa_request with head_sha can review Open or InProgress work without bypassing close/merge gates. Must match the live origin branch exactly."
+        description = "self_review: own committed and pushed delivery tip (local_merge uses the local tip). qa_waive or qa_request: full SHA of the delivery's pushed task branch tip. qa_request with head_sha can review Open or InProgress work without bypassing close/merge gates. Must match the live origin branch exactly."
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_sha: Option<String>,

@@ -5885,6 +5885,13 @@ impl CasCore {
         // Parking precedes verification dispatch. Clear only this task's
         // pending flag so the next close attempt can create a fresh typed
         // dispatch after the merge gate succeeds.
+        if matches!(park_source, ParkSource::Delivery)
+            && let Some(source) = factory_branch_anchor.as_deref()
+                .or(task.deliverables.factory_branch_anchor.as_deref())
+            && let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
+                self, task, source, close_reason.unwrap_or_default(),
+            )?
+        { parked.notes.push_str(&format!("\n\n{receipt}")); }
         parked.pending_verification = false;
         parked.pending_worktree_merge = false;
         parked.updated_at = now;
@@ -6193,6 +6200,9 @@ impl CasCore {
         else {
             return Ok(());
         };
+        if let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
+            self, task, factory_branch_anchor, task.deliverables.parked_close_reason.as_deref().unwrap_or_default(),
+        )? { advanced.notes.push_str(&format!("\n\n{receipt}")); }
         match task_store.update_if_current(&advanced, task) {
             Err(error) => {
                 tracing::warn!(
@@ -47488,3 +47498,7 @@ mod g61_family_close_tests;
 #[cfg(test)]
 #[path = "close_ops/merge_only_delivery_tests.rs"]
 mod merge_only_delivery_tests;
+
+#[cfg(test)]
+#[path = "close_ops/worker_self_review_tests.rs"]
+mod worker_self_review_tests;
