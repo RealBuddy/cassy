@@ -109,6 +109,8 @@ const HEREDOC_DATA_CONSUMERS: [&str; 14] = [
 /// terminator never appears is kept, because the shell may not read it as a
 /// heredoc; so is an unquoted body containing `$` or a backtick, since the
 /// shell processes line continuations and expansions before the consumer reads it.
+/// An opener line ending in a backslash keeps everything after it: the shell
+/// joins the next line on, so the delimiter and the body's extent are unknown.
 fn strip_data_heredoc_bodies(command: &str) -> String {
     let lines: Vec<&str> = command.lines().collect();
     let mut kept = Vec::with_capacity(lines.len());
@@ -117,7 +119,12 @@ fn strip_data_heredoc_bodies(command: &str) -> String {
         let line = lines[index];
         kept.push(line);
         index += 1;
-        for (delimiter, strip_tabs, data, quoted) in heredocs_opened_by(line) {
+        let opened = heredocs_opened_by(line);
+        if line.ends_with('\\') && !opened.is_empty() {
+            kept.extend(&lines[index..]);
+            break;
+        }
+        for (delimiter, strip_tabs, data, quoted) in opened {
             let terminator = lines[index..].iter().position(|body| {
                 let body = if strip_tabs {
                     body.trim_start_matches('\t')
@@ -179,7 +186,18 @@ fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool, bool)> {
                 !ch.is_whitespace() && !matches!(ch, ';' | '|' | '&' | '<' | '>' | ')')
             })
             .collect();
-        let quoted = raw.contains(['\'', '"', '\\']);
+        // Only a plain word wholly quoted or escaped makes the body literal;
+        // partial quoting or a trailing backslash counts as unquoted.
+        let quoted = raw
+            .strip_prefix('\\')
+            .or_else(|| raw.strip_prefix('\'')?.strip_suffix('\''))
+            .or_else(|| raw.strip_prefix('"')?.strip_suffix('"'))
+            .is_some_and(|word| {
+                !word.is_empty()
+                    && word
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+            });
         let word: String = raw
             .chars()
             .filter(|ch| !matches!(ch, '\'' | '"' | '\\'))
@@ -1148,14 +1166,11 @@ mod tests {
         // The patch text `apply_patch` reads is inert, added, removed or context.
         let patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: gate.rs\n \"gh pr merge 2546 --squash\",\n-    [\"mergePullRequest\", \"enablePullRequestAutoMerge\"]\n+    run(\"gh pr merge 77 --squash\");\n*** End Patch\nPATCH";
         assert!(github_merges_in(patch).is_empty(), "{patch}");
-        for quoted in ["\"PATCH\"", "\\PATCH"] {
-            let patch = patch.replace("'PATCH'", quoted);
-            assert!(github_merges_in(&patch).is_empty(), "{patch}");
-        }
 
         // A merge after the body, a shell-fed body, an interpreter's body
-        // (code, not data), an unknown consumer, and an unterminated body are
-        // still merges (fail closed).
+        // (code, not data), an unknown consumer, an unterminated body, a
+        // continued opener and a partly quoted delimiter are still merges
+        // (fail closed).
         let after = "cat > notes.md <<'EOF'\nnotes\nEOF\ngh pr merge 5 --squash";
         assert_eq!(only(after).selector, MergeSelector::Number(5));
         for command in [
@@ -1166,6 +1181,8 @@ mod tests {
             "python3 <<EOF\ncmd = \"gh pr merge 6 --squash\"\nEOF",
             "node <<'EOF'\nconst merge = \"gh pr merge 6 --squash\";\nEOF",
             "cat <<'EOF'\ngh pr merge 6 --squash\n",
+            "apply_patch <<PATCH\\\n\n*** Begin Patch\n+    $( gh pr merge 6 --squash )\n*** End Patch\nPATCH",
+            "cat <<E\"O\"F\n$( gh pr merge 6 )\nEOF",
         ] {
             assert_eq!(
                 only(command).selector,
@@ -1188,10 +1205,12 @@ mod tests {
             ("cat <<EOF\n$\\\n( gh pr merge 11 )\nEOF", 11),
         ] {
             assert_eq!(only(command).selector, MergeSelector::Number(number));
-            let quoted = command
-                .replace("<<PATCH", "<<'PATCH'")
-                .replace("<<EOF", "<<'EOF'");
-            assert!(github_merges_in(&quoted).is_empty(), "{quoted}");
+            for (open, close) in [("'", "'"), ("\"", "\""), ("\\", "")] {
+                let quoted = command
+                    .replace("<<PATCH", &format!("<<{open}PATCH{close}"))
+                    .replace("<<EOF", &format!("<<{open}EOF{close}"));
+                assert!(github_merges_in(&quoted).is_empty(), "{quoted}");
+            }
         }
         // A here-string opens no body.
         assert_eq!(
