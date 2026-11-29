@@ -81,7 +81,7 @@ pub(super) fn build(root: &Path, since: DateTime<Utc>, until: DateTime<Utc>, vis
     let mut events = cas_store::quality_events_between(root, Some(since - Duration::seconds(1)), Some(until))?;
     events.retain(|row| row.occurred_at >= since && row.occurred_at < until);
     let mut ledger = aggregate("window".into(), false, Some(since), Some(until), &events);
-    ledger.slips = super::slips::compute(&cas_store::quality_events_between(root, None, None)?, super::slips::operator_asks(root),
+    ledger.slips = super::slips::compute(&cas_store::quality_events_between(root, None, None)?, super::slips::read(root),
         |at| at >= since && at < until);
     ledger.sensors = sensors::local(root, Some(since), Some(until), visibility);
     ledger.health = health::assess(&ledger);

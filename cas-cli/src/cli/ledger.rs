@@ -941,7 +941,7 @@ fn build_report(cas_root: &Path, repo: &Path, release: Option<&str>) -> Result<L
     let reviews: Vec<_> = history.iter().filter(|e| e.task_id.as_ref()
         .is_some_and(|task| reviewed.contains(&(project_name(e), task.clone())))).cloned().collect();
     report.reviews = review_rows(&reviews);
-    report.slips = slips::compute(&history, slips::operator_asks(cas_root),
+    report.slips = slips::compute(&history, slips::read(cas_root),
         |at| from.is_none_or(|from| at > from) && to.is_none_or(|to| at <= to));
     report.scorers = scorers::score(cas_root, repo, &report);
     report.sensors = sensors::local(cas_root, report.from, report.to, 10);
