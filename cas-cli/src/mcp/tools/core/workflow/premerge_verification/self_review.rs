@@ -128,8 +128,19 @@ pub(crate) fn park_admission(
             .get(&id)
             .map_err(|e| e.to_string())?;
         if actor.role != AgentRole::Worker
-            || (!core.load_config().verification_enabled()
-                && read::<Request>(&latest_path(&core.cas_root, &task.id))?.is_none())
+            || ![Some(actor.id.as_str()), Some(actor.name.as_str())]
+                .contains(&task.assignee.as_deref())
+            || (actor.factory_session.is_none()
+                && std::env::var("CAS_FACTORY_MODE").as_deref() != Ok("1"))
+            || !core.load_config().verification_enabled()
+            || task.execution_note.as_deref() == Some("no-code")
+        {
+            return Ok(None);
+        }
+        if read::<Request>(&latest_path(&core.cas_root, &task.id))?.is_none()
+            && (task.status == TaskStatus::AwaitingMerge
+                || task.deliverables.parked_branch.is_some()
+                || !task.deliverables.handoff_branches.is_empty())
         {
             return Ok(None);
         }

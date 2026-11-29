@@ -5885,13 +5885,6 @@ impl CasCore {
         // Parking precedes verification dispatch. Clear only this task's
         // pending flag so the next close attempt can create a fresh typed
         // dispatch after the merge gate succeeds.
-        if matches!(park_source, ParkSource::Delivery)
-            && let Some(source) = factory_branch_anchor.as_deref()
-                .or(task.deliverables.factory_branch_anchor.as_deref())
-            && let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
-                self, task, source, close_reason.unwrap_or_default(),
-            )?
-        { parked.notes.push_str(&format!("\n\n{receipt}")); }
         parked.pending_verification = false;
         parked.pending_worktree_merge = false;
         parked.updated_at = now;
@@ -6200,9 +6193,6 @@ impl CasCore {
         else {
             return Ok(());
         };
-        if let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
-            self, task, factory_branch_anchor, task.deliverables.parked_close_reason.as_deref().unwrap_or_default(),
-        )? { advanced.notes.push_str(&format!("\n\n{receipt}")); }
         match task_store.update_if_current(&advanced, task) {
             Err(error) => {
                 tracing::warn!(
@@ -8486,6 +8476,16 @@ impl CasCore {
                     gate_refusals.extend(unpushed_refusal);
                     let mut parking = task.clone();
                     let park_anchor = anchor.clone();
+
+                    if let Some(source) = park_anchor.as_deref() {
+                        match crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
+                            self, &task, source, req.reason.as_deref().unwrap_or_default(),
+                        ) {
+                            Ok(Some(receipt)) => close_notes.record(&mut parking, &receipt),
+                            Ok(None) => {}
+                            Err(error) => gate_refusals.push(error.to_string()),
+                        }
+                    }
 
                     if let Some(refusal) = conflict_refusal {
                         if task.status == TaskStatus::AwaitingMerge
@@ -10973,6 +10973,12 @@ impl CasCore {
                     parking.deliverables.factory_branch_anchor = None;
                     parking.deliverables.historical_factory_branch_anchors.clear();
                     parking.deliverables.parked_branch = None;
+                } else if let Some(source) = parking.deliverables.factory_branch_anchor.as_deref()
+                    && let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
+                        self, &task, source, req.reason.as_deref().unwrap_or_default(),
+                    ).map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error.to_string()))?
+                {
+                    close_notes.record(&mut parking, &receipt);
                 }
                 let message = format!("PARKED {}; awaiting the train owner's review.", task.id);
                 self.park_task_awaiting_merge(

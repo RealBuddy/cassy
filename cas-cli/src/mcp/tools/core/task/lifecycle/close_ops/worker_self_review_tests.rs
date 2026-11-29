@@ -6,6 +6,28 @@ use crate::mcp::tools::core::workflow::premerge_verification::{
 use cas_types::{AgentRole, Verification, VerificationDispatch};
 use std::process::Command;
 
+pub(super) fn pass_self_review(core: &CasCore, task: &str, tip: &str, reason: &str) {
+    let root = core.cas_root.clone();
+    let reviewed = core.open_task_store().unwrap().get(task).unwrap();
+    let repo = crate::mcp::tools::core::task::repo_context::resolve_task_metadata_repo(&root, &reviewed).unwrap();
+    run(&repo, &["config", "user.name", "Fixture"]);
+    run(&repo, &["config", "user.email", "fixture@example.invalid"]);
+    let response = root.join("self-review-response.json");
+    std::fs::write(&response, serde_json::json!({
+        "status":"approved", "summary":"candidate reviewed", "issues":"[]",
+    }).to_string()).unwrap();
+    core.worker_self_review_with(task, Some(tip), Some(reason), move |core, task, dispatch| {
+        launch_verifier_with(core, task, dispatch, root.join(format!("{}.json", dispatch.id)), move |_| {
+            let mut command = Command::new("sh");
+            command.args(["-c", "cat \"$1\"", "self-review"]).arg(response);
+            Ok((command, None))
+        }).unwrap().unwrap().join().unwrap();
+        Ok(())
+    }).unwrap();
+    let current = core.open_task_store().unwrap().get(task).unwrap();
+    self_review::park_receipt(core, &current, tip, reason).unwrap();
+}
+
 #[test]
 fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
     for worker_host in [false, true] {
@@ -13,6 +35,8 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
         run(repo, &["init", "-q", "-b", "main"]);
+        run(repo, &["config", "user.name", "Fixture"]);
+        run(repo, &["config", "user.email", "fixture@example.invalid"]);
         commit_file(repo, ".gitignore", ".cas/\n", "state");
         let base = commit_file(
             repo,
@@ -95,6 +119,13 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
         core.open_task_store().unwrap().add(&task).unwrap();
         let reason = "Targeted behaviour verified; full suite deferred to lane CI";
         assert!(self_review::park_receipt(&core, &task, &first, reason).is_err());
+        assert!(self_review::park_admission(&core, &task, &first, reason).is_err());
+        let mut no_code = task.clone();
+        no_code.execution_note = Some("no-code".into());
+        assert!(self_review::park_admission(&core, &no_code, &first, reason).unwrap().is_none());
+        let mut recovery = task.clone();
+        recovery.deliverables.parked_branch = Some("factory/previous-worker".into());
+        assert!(self_review::park_admission(&core, &recovery, &first, reason).unwrap().is_none());
         assert!(
             core.worker_self_review_with(&task.id, Some(&first), Some(reason), |_, _, _| panic!(
                 "unpushed review launched"
@@ -155,9 +186,13 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
             .unwrap();
         let current = core.open_task_store().unwrap().get(&task.id).unwrap();
         let park = |task: &Task, tip: &str| {
+            let mut parking = task.clone();
+            if let Some(receipt) = self_review::park_admission(&core, task, tip, reason)? {
+                parking.notes.push_str(&format!("\n\n{receipt}"));
+            }
             core.park_task_awaiting_merge(
                 core.open_task_store().unwrap().as_ref(),
-                task,
+                &parking,
                 task,
                 "MERGE REQUIRED",
                 "delivery",

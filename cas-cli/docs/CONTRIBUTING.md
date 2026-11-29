@@ -80,13 +80,15 @@ InProgress code delivery. The source must be clean and match the live pushed bra
 verifier prompt, model/account routing and daemon launch. Omit `head_sha` to read the
 status and findings. Correct blockers, commit and push the correction, then review again.
 
-G-170 requires an approved receipt at park, bound to the exact source and review
+G-170 requires an approved receipt when a registered factory worker closes its own
+code delivery, bound to the exact source and review
 context, including the planned close reason. The park audit records the self-verdict.
 Self-review dispatches cannot accept `verification action=add`, write authoritative
 verifications, continue a merge or issue portable approvals. The supervisor's independent
-pre-merge review still runs after park. Artifact-only/no-delivery parks have no code tip
-to self-review. The `verification.enabled=false` setting skips the requirement unless
-a self-review was explicitly requested.
+pre-merge review still runs after park. No-code, evidence-only, supervisor recovery,
+redelivery/rebind and low-level helper parks retain their existing admission. A requested
+review still must pass at its source and cycle. The `verification.enabled=false` setting
+skips the requirement.
 
 ## Native Codex verifier identity
 
