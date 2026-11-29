@@ -869,8 +869,10 @@ mod tests {
         let env = crate::test_support::TestEnvGuard::temp_home();
         let (root, sender) = failed_route_fixture(&server, env.home()).await;
         server.reset().await;
+        let receiver = peer("best", 1, 4.0, 0);
+        let candidate = format!("{}@{}", receiver["name"].as_str().unwrap(), receiver["metadata"]["hostname"].as_str().unwrap());
         Mock::given(method("GET")).and(path("/api/agents"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 1, 4.0, 0)]))).mount(&server).await;
+            .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![receiver]))).mount(&server).await;
         Mock::given(method("POST")).and(path("/api/peer-messages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":"accepted-route","status":"queued"}))).mount(&server).await;
         assert!(retry_route(&root, &sender).await.unwrap().is_some());
@@ -894,7 +896,7 @@ mod tests {
         Mock::given(method("GET")).and(path("/api/agents"))
             .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![]))).mount(&server).await;
         let refusal = retry_route(&root, &sender).await.expect_err("no live receiver must refuse");
-        assert!(refusal.contains("best@best"), "{refusal}");
+        assert!(refusal.contains(&candidate), "{refusal}");
         let age = refusal.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<i64>().ok()).max().unwrap();
         assert!((453_531..453_531 + 60).contains(&age), "{refusal}");
 
