@@ -2309,7 +2309,7 @@ pub(super) mod worker_attention_tests {
             .filter(|notice| notice.transition_key.as_deref() == Some(key.as_str())).count();
         assert_eq!(count, 1, "the sweep must recover exactly one notice for {key}");
         assert!(tasks.get_parent_epic(&task.id).unwrap().is_none());
-        assert_eq!(tasks.get(&task.id).unwrap().deliverables.work_target.unwrap().target_branch, "main");
+        assert_eq!(tasks.get(&task.id).unwrap().deliverables.work_target, task.deliverables.work_target);
         let verifications = cas_store::SqliteVerificationStore::open(&root).unwrap();
         assert_eq!(verifications.latest_repeated_rejection(&task.id).unwrap().unwrap().0, latest);
     }

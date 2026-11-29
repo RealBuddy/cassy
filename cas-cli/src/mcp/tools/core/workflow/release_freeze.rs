@@ -212,12 +212,13 @@ pub(crate) fn check_merge(root: &Path, target: &str, task_id: Option<&str>) -> R
         let subject = task_id.map_or("this merge names no task".to_string(), |id| format!("{id} stays parked"));
         return Err(crate::gates::tag("G-100", refusal(&train, &freeze, &subject)));
     };
-    // The recorded parked anchor is the delivery when one exists; only
-    // unparked work falls back to its start branch.
     let prepared = repo_of(root, &train).is_some_and(|repo| {
         let d = &task.deliverables;
-        let delivery = if d.factory_branch_anchor.is_some() || !d.historical_factory_branch_anchors.is_empty() {
-            crate::qa_batch::delivery_anchor(&repo, &task)
+        let delivery = if let Some(anchor) = d.factory_branch_anchor.as_ref()
+            .or_else(|| d.historical_factory_branch_anchors.last())
+        {
+            git_line(&repo, &["rev-parse", &format!("{anchor}^{{commit}}")])
+                .filter(|resolved| resolved.eq_ignore_ascii_case(anchor))
         } else {
             d.factory_branch_start.as_ref()
                 .and_then(|start| crate::mcp::tools::core::task::release_train::branch_tip(&repo, &start.branch))
@@ -906,7 +907,6 @@ mod tests {
             check_cut_merge(&root, lane, Some(id))
         };
         deliver("cas-fix", None).expect("the prepared release tree on a repair");
-        // A parked anchor is the delivery, whatever its start branch holds.
         for (id, anchor) in [("cas-fix", Some(extra.as_str())), ("cas-feat", None)] {
             let refused = deliver(id, anchor).expect_err("anything else stays refused");
             assert_eq!(crate::gates::codes_in(&refused), vec!["G-100"], "{id} {anchor:?}: {refused}");
