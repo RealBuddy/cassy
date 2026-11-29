@@ -1636,7 +1636,7 @@ availability failures remain unacknowledged for retry.
 
 An existing dispatch or verdict keeps its authority, and the `force-verifier` label keeps a verifier on Tier 0.
 
-The release verdict is computed from each code delivery's existing approved merge verdict, local or peer, and the green full-set receipt for the frozen train tip. The cut names members missing an approval and stops before push or enqueue. There is no separate release review, published review ledger or recorder identity for code deliveries. Batch QA remains separate evidence; its ledger cannot approve code. The merge queue remains the final gate to `main`. Deliberate depth=light, rapid-response sampling and Tier 0 exemptions use green lane CI plus the green frozen-train run. Pending or rejected reviews retain their authority. Missing lane CI is named separately from a missing required review.
+Delivery approvals and lane CI remain required before merge; the merge queue proves the landing tree on `main`. Release preparation uses green main. Batch QA remains separate evidence; its ledger cannot approve code.
 
 Verifier improvements stay in the verdict; verifiers never file or request tasks. A supervisor staffs a follow-up for a reproduced defect affecting someone today, carrying `repro` and `affected` plus severity, reach and journey. Code-read findings remain theoretical P4 backlog, except theoretical money/data loss on a declared main journey is P2. Visible main-journey failures rank ahead of those hypotheses. `cas qa polish --epic <id>` lists an epic's warning findings by file at release prep, for one polish task per release or none. After a release's scope freeze, findings go to the next board unless they lose data, hide state or hurt someone today.
 
@@ -2931,22 +2931,6 @@ Merge-queue proof reuse accepts successful completed `merge_group` runs from
 `merge_group_run=<id>` followed by ordinary separator punctuation, including a
 colon. Repository identities, queue branch, exact tree receipt and landed
 containment remain mandatory.
-
-Release cuts accept the nearest green train ancestor when all intervening commits
-change only the release assets recognized by `scripts/train-ci.py`. This includes
-CODEMAP, changelog, notes, release reports and per-task doc fragments. Source
-changes, even if reverted later, require fresh proof. The receipt still needs
-matching run identity, complete logs, successful full-set jobs and the current
-main baseline. Normal train observation continues to report the exact tip.
-A pending `.claude/CODEMAP.md` edit can ride the release commit without a
-separate train commit. The release verdict uses existing member approvals and
-the green frozen-train receipt, with no separate batch release review. Missing
-required member approvals or exempt-lane CI still refuse the cut by task ID.
-The zero-would-close check counts only the release's `included_task_ids` (every
-member when that list is empty): it refuses when none of them would close and
-one is held or ineligible. Held members outside that list print as `legacy
-holds outside this release (nonblocking)` and never refuse the cut
-(`scripts/release.sh` `preview_cut`, `release_automation.rs` `allow_cut`).
 
 Tool and CLI status text follows [Status words and their evidence](../../docs/status-words.md).
 Name cached or recorded state as such; a successful mutation does not establish
