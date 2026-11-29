@@ -105,122 +105,390 @@ const HEREDOC_DATA_CONSUMERS: [&str; 14] = [
 
 /// The command with here-document bodies removed when the program reading
 /// them is a known data consumer (cas-0169: a file written through a heredoc
-/// whose body quoted a merge command was refused as a merge). A body whose
-/// terminator never appears is kept, because the shell may not read it as a
-/// heredoc; so is an unquoted body containing `$` or a backtick, since the
-/// shell processes line continuations and expansions before the consumer reads it.
-/// An opener line ending in a backslash keeps everything after it: the shell
-/// joins the next line on, so the delimiter and the body's extent are unknown.
+/// whose body quoted a merge command was refused as a merge).
+///
+/// Only a body bash itself reads as that heredoc's input is removed, so
+/// anything bash would run stays visible (fail closed):
+/// - each line is lexed with the quoting, comments and nesting carried from
+///   the lines before ([`HeredocLexer`]); a `<<` inside quotes or a comment
+///   opens nothing, and a construct the lexer does not follow keeps the rest;
+/// - a body ends only at a line that is exactly the delimiter (`<<-` strips
+///   leading tabs); with no such line bash reads the rest as the body, so the
+///   rest is kept and not scanned for further openers;
+/// - an unquoted body containing `$` or a backtick is kept, since the shell
+///   expands it (after joining continued lines) before the consumer reads it.
 fn strip_data_heredoc_bodies(command: &str) -> String {
-    let lines: Vec<&str> = command.lines().collect();
+    let lines: Vec<&str> = command.split('\n').collect();
     let mut kept = Vec::with_capacity(lines.len());
+    let mut lexer = HeredocLexer::default();
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
         kept.push(line);
         index += 1;
-        let opened = heredocs_opened_by(line);
-        if line.ends_with('\\') && !opened.is_empty() {
+        let Some(opened) = lexer.line(line) else {
             kept.extend(&lines[index..]);
             break;
-        }
-        for (delimiter, strip_tabs, data, quoted) in opened {
-            let terminator = lines[index..].iter().position(|body| {
-                let body = if strip_tabs {
+        };
+        for opener in opened {
+            let Some(offset) = lines[index..].iter().position(|body| {
+                let body = if opener.strip_tabs {
                     body.trim_start_matches('\t')
                 } else {
                     body
                 };
-                body.trim_end() == delimiter
-            });
-            match terminator {
-                Some(offset)
-                    if data
-                        && (quoted
-                            || !lines[index..index + offset]
-                                .iter()
-                                .any(|body| body.contains(['$', '`']))) =>
-                {
-                    // Drop the body; keep the terminator line.
-                    index += offset;
-                }
-                Some(offset) => {
-                    kept.extend(&lines[index..index + offset]);
-                    index += offset;
-                }
-                None => break,
+                body == opener.delimiter
+            }) else {
+                kept.extend(&lines[index..]);
+                return kept.join("\n");
+            };
+            let body = &lines[index..index + offset];
+            let literal = opener.quoted || !body.iter().any(|line| line.contains(['$', '`']));
+            if !(opener.data && literal) {
+                kept.extend(body);
             }
-            if index < lines.len() {
-                kept.push(lines[index]);
-                index += 1;
-            }
+            kept.push(lines[index + offset]);
+            index += offset + 1;
         }
     }
     kept.join("\n")
 }
 
-/// `(delimiter, <<- strips tabs, body is data, delimiter quoted)` for each
-/// `<<WORD` on a line, in order. `<<<` here-strings open nothing.
-fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool, bool)> {
-    let mut opened = Vec::new();
-    let mut rest = line;
-    let mut consumed = 0;
-    while let Some(at) = rest.find("<<") {
-        let before = &line[..consumed + at];
-        let after = &rest[at + 2..];
-        consumed += at + 2;
-        rest = after;
-        if after.starts_with('<') {
-            rest = &after[1..];
-            consumed += 1;
-            continue;
+/// A `<<WORD` whose body starts on the next line.
+struct HeredocOpener {
+    delimiter: String,
+    /// `<<-`: leading tabs are stripped before comparing with the delimiter.
+    strip_tabs: bool,
+    /// The program reading the body is a [`HEREDOC_DATA_CONSUMERS`] entry.
+    data: bool,
+    /// `'WORD'`, `"WORD"` or `\WORD`: the body is not expanded.
+    quoted: bool,
+    frame: usize,
+}
+
+/// Quoting or nesting a line can end inside; the shell carries it to the next.
+#[derive(Clone, Copy)]
+enum Nest {
+    /// `(…)`, `$(…)`, `<(…)` or `>(…)`: a nested command list, read as code.
+    Commands,
+    Single,
+    /// `$'…'`, where a backslash escapes the closing quote.
+    AnsiC,
+    Double,
+    /// `${…}` parameter expansion.
+    Brace,
+}
+
+/// The simple command being read at one command nesting level.
+struct Frame {
+    id: usize,
+    /// First word that is not an assignment; empty when it is not a plain word.
+    program: Option<String>,
+    word: String,
+    in_word: bool,
+    /// The current word has no quoting, escape or expansion.
+    plain: bool,
+    /// The next word is a redirection target, not the program.
+    target: bool,
+}
+
+/// Line-by-line shell lexer that follows only what decides heredoc openers:
+/// quotes, comments, escapes, command nesting, separators and redirections.
+/// Anything else that could change how bash reads later lines (backticks,
+/// arithmetic, `case` patterns, unusual delimiters) stops it.
+#[derive(Default)]
+struct HeredocLexer {
+    nests: Vec<Nest>,
+    frames: Vec<Frame>,
+    frames_opened: usize,
+}
+
+impl HeredocLexer {
+    /// Heredocs `line` opens, in order; `None` when bash's reading of the line
+    /// and of the lines after it is not modelled.
+    fn line(&mut self, line: &str) -> Option<Vec<HeredocOpener>> {
+        if self.frames.is_empty() {
+            self.push_frame();
         }
-        let (strip_tabs, after) = match after.strip_prefix('-') {
-            Some(after) => (true, after),
-            None => (false, after),
-        };
-        let raw: String = after
-            .trim_start()
-            .chars()
-            .take_while(|ch| {
-                !ch.is_whitespace() && !matches!(ch, ';' | '|' | '&' | '<' | '>' | ')')
-            })
-            .collect();
-        // Only a plain word wholly quoted or escaped makes the body literal;
-        // partial quoting or a trailing backslash counts as unquoted.
-        let quoted = raw
-            .strip_prefix('\\')
-            .or_else(|| raw.strip_prefix('\'')?.strip_suffix('\''))
-            .or_else(|| raw.strip_prefix('"')?.strip_suffix('"'))
-            .is_some_and(|word| {
-                !word.is_empty()
-                    && word
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
-            });
-        let word: String = raw
-            .chars()
-            .filter(|ch| !matches!(ch, '\'' | '"' | '\\'))
-            .collect();
-        if word.is_empty() {
-            continue;
+        let chars: Vec<char> = line.chars().collect();
+        let mut opened = Vec::new();
+        let mut continued = false;
+        let mut at = 0;
+        while at < chars.len() {
+            let ch = chars[at];
+            let next = chars.get(at + 1).copied();
+            match self.nests.last() {
+                Some(Nest::Single) => {
+                    if ch == '\'' {
+                        self.nests.pop();
+                    }
+                }
+                Some(Nest::AnsiC) => match ch {
+                    '\\' => at += 1,
+                    '\'' => {
+                        self.nests.pop();
+                    }
+                    _ => {}
+                },
+                Some(Nest::Brace) => match ch {
+                    '}' => {
+                        self.nests.pop();
+                    }
+                    '\'' | '"' | '`' | '\\' | '$' => return None,
+                    _ => {}
+                },
+                Some(Nest::Double) => match ch {
+                    '"' => {
+                        self.nests.pop();
+                    }
+                    '\\' => at += 1,
+                    '`' => return None,
+                    '$' => at += self.expansion(&chars[at + 1..], false)?,
+                    _ => {}
+                },
+                None | Some(Nest::Commands) => match ch {
+                    ' ' | '\t' => self.end_word()?,
+                    '\\' if next.is_none() => continued = true,
+                    '\\' => {
+                        self.word_part(None);
+                        at += 1;
+                    }
+                    '\'' => {
+                        self.word_part(None);
+                        self.nests.push(Nest::Single);
+                    }
+                    '"' => {
+                        self.word_part(None);
+                        self.nests.push(Nest::Double);
+                    }
+                    '`' => return None,
+                    '$' => at += self.expansion(&chars[at + 1..], true)?,
+                    '#' if !self.frame().in_word => break,
+                    '&' if next == Some('>') => {
+                        at += 1 + usize::from(chars.get(at + 2) == Some(&'>'));
+                        self.redirect()?;
+                    }
+                    ';' | '&' | '|' => self.end_command()?,
+                    '(' if next == Some('(') => return None,
+                    '(' => {
+                        self.end_word()?;
+                        self.push_commands();
+                    }
+                    ')' => {
+                        self.end_word()?;
+                        if !matches!(self.nests.last(), Some(Nest::Commands)) {
+                            return None;
+                        }
+                        self.nests.pop();
+                        self.frames.pop();
+                    }
+                    '<' | '>' if next == Some('(') => {
+                        self.push_commands();
+                        at += 1;
+                    }
+                    '<' if next == Some('<') && chars.get(at + 2) == Some(&'<') => {
+                        at += 2;
+                        self.redirect()?;
+                    }
+                    '<' if next == Some('<') => {
+                        self.end_word()?;
+                        let (opener, used) = self.opener(&chars[at + 2..])?;
+                        opened.push(opener);
+                        at += 1 + used;
+                    }
+                    '<' | '>' => {
+                        if next.is_some_and(|next| matches!(next, '>' | '&' | '|')) {
+                            at += 1;
+                        }
+                        self.redirect()?;
+                    }
+                    _ => self.word_part(Some(ch)),
+                },
+            }
+            at += 1;
         }
-        let program = before
-            .rsplit([';', '|', '&', '('])
-            .next()
-            .unwrap_or_default()
-            .split_whitespace()
-            .find(|token| !token.contains('='))
-            .map(|token| token.rsplit('/').next().unwrap_or(token))
-            .unwrap_or_default();
-        opened.push((
-            word,
-            strip_tabs,
-            HEREDOC_DATA_CONSUMERS.contains(&program),
-            quoted,
-        ));
+        if continued {
+            // A backslash-newline joins the next line on: no separator, and a
+            // body would start only after the joined line.
+            return opened.is_empty().then_some(opened);
+        }
+        if let None | Some(Nest::Commands) = self.nests.last() {
+            self.end_command()?;
+        } else if !opened.is_empty() {
+            // The newline is quoted, so the bodies start after a later line.
+            return None;
+        }
+        let frame = self.frame().id;
+        opened
+            .iter()
+            .all(|opener| opener.frame == frame)
+            .then_some(opened)
     }
-    opened
+
+    fn frame(&mut self) -> &mut Frame {
+        self.frames
+            .last_mut()
+            .expect("the top-level frame always exists")
+    }
+
+    fn push_frame(&mut self) {
+        self.frames_opened += 1;
+        self.frames.push(Frame {
+            id: self.frames_opened,
+            program: None,
+            word: String::new(),
+            in_word: false,
+            plain: true,
+            target: false,
+        });
+    }
+
+    fn push_commands(&mut self) {
+        self.word_part(None);
+        self.nests.push(Nest::Commands);
+        self.push_frame();
+    }
+
+    /// Adds to the current word: `Some(ch)` literally, `None` as quoting,
+    /// escaping or expansion, which makes it not a plain program name.
+    fn word_part(&mut self, ch: Option<char>) {
+        let frame = self.frame();
+        frame.in_word = true;
+        match ch {
+            Some(ch) => frame.word.push(ch),
+            None => frame.plain = false,
+        }
+    }
+
+    /// After `$` (`rest` follows it): enters `$(…)`, `${…}` or `$'…'` and
+    /// returns the extra characters consumed.
+    fn expansion(&mut self, rest: &[char], unquoted: bool) -> Option<usize> {
+        match rest {
+            ['(', '(', ..] => None,
+            ['(', ..] => {
+                self.push_commands();
+                Some(1)
+            }
+            // bash 5.3 `${ command; }` and `${| command; }` run commands.
+            ['{', ' ' | '\t' | '|', ..] | ['{'] => None,
+            ['{', ..] => {
+                self.word_part(None);
+                self.nests.push(Nest::Brace);
+                Some(1)
+            }
+            ['\'', ..] if unquoted => {
+                self.word_part(None);
+                self.nests.push(Nest::AnsiC);
+                Some(1)
+            }
+            _ => {
+                if unquoted {
+                    self.word_part(None);
+                }
+                Some(0)
+            }
+        }
+    }
+
+    /// A redirection operator: the next word is its target. A preceding
+    /// all-digit word is the file descriptor, not a word.
+    fn redirect(&mut self) -> Option<()> {
+        let frame = self.frame();
+        if frame.in_word && frame.plain && frame.word.chars().all(|ch| ch.is_ascii_digit()) {
+            frame.word.clear();
+            frame.in_word = false;
+        }
+        self.end_word()?;
+        self.frame().target = true;
+        Some(())
+    }
+
+    /// A separator or newline: the next word starts a new command.
+    fn end_command(&mut self) -> Option<()> {
+        self.end_word()?;
+        let frame = self.frame();
+        frame.program = None;
+        frame.target = false;
+        Some(())
+    }
+
+    fn end_word(&mut self) -> Option<()> {
+        let frame = self.frame();
+        if !frame.in_word {
+            return Some(());
+        }
+        let word = std::mem::take(&mut frame.word);
+        let plain = std::mem::replace(&mut frame.plain, true);
+        frame.in_word = false;
+        if std::mem::take(&mut frame.target) || frame.program.is_some() {
+            return Some(());
+        }
+        let assignment = word.split_once('=').is_some_and(|(name, _)| {
+            let name = name.strip_suffix('+').unwrap_or(name);
+            name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+                && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        });
+        if plain && assignment {
+            return Some(());
+        }
+        // `case` patterns close with an unmatched `)`.
+        if plain && word == "case" {
+            return None;
+        }
+        frame.program = Some(if plain {
+            word.rsplit('/').next().unwrap_or_default().to_string()
+        } else {
+            String::new()
+        });
+        Some(())
+    }
+
+    /// The opener after `<<` (`rest` follows it) and the characters it used.
+    /// Only a plain word, bare or wholly quoted or escaped, is a delimiter
+    /// whose matching line is known.
+    fn opener(&mut self, rest: &[char]) -> Option<(HeredocOpener, usize)> {
+        let strip_tabs = rest.first() == Some(&'-');
+        let blanks = rest[usize::from(strip_tabs)..]
+            .iter()
+            .take_while(|ch| matches!(ch, ' ' | '\t'))
+            .count();
+        let start = usize::from(strip_tabs) + blanks;
+        let raw: String = rest[start..]
+            .iter()
+            .take_while(|ch| !matches!(ch, ' ' | '\t' | ';' | '&' | '|' | '(' | ')' | '<' | '>'))
+            .collect();
+        let (word, quoted) = if let Some(word) = raw.strip_prefix('\\') {
+            (word, true)
+        } else if let Some(word) = raw
+            .strip_prefix('\'')
+            .and_then(|word| word.strip_suffix('\''))
+            .or_else(|| raw.strip_prefix('"')?.strip_suffix('"'))
+        {
+            (word, true)
+        } else {
+            (raw.as_str(), false)
+        };
+        let known = !word.is_empty()
+            && word
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'));
+        if !known {
+            return None;
+        }
+        let frame = self.frame();
+        let data = frame
+            .program
+            .as_deref()
+            .is_some_and(|program| HEREDOC_DATA_CONSUMERS.contains(&program));
+        let opener = HeredocOpener {
+            delimiter: word.to_string(),
+            strip_tabs,
+            data,
+            quoted,
+            frame: frame.id,
+        };
+        Some((opener, start + raw.chars().count()))
+    }
 }
 
 /// Raw GitHub merges a shell command would perform (cas-2ee2 pre-tool guard).
