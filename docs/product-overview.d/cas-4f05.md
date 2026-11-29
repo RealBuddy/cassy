@@ -1,0 +1,3 @@
+## Core Concepts
+
+- **Supervisor slips are measured, not felt** — `cas scorecard` ends its review history with a weekly per-project tally of four slips and the minutes each cost: independent verifier rejections of deliveries the supervisor had already moved to merge (a pre-merge dispatch bound to the delivery), red-CI merge overrides whose delivery later pushed a newer tip and was approved, identical operator prompts repeated in a session, and the same question sent to the operator more than once in a session. Counts come from stored verdicts, delivery cycles, dispatches, merge-gate rows, override interventions and Commander prompts; evidence that cannot be read is reported as unknown and a missing duration as unmeasured, never as zero.
