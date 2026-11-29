@@ -687,6 +687,19 @@ fn worker_dependency_logging_after_a_literal_cd_is_allowed_gh_2171() {
     }
 }
 
+/// GH #2458: a worker's backgrounded local journey launcher binds an artifacts
+/// directory, runs a `bash -c` payload that reads `$1` and a local test command,
+/// and sends its output to a log and `/dev/null`. No store is named.
+#[test]
+fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
+    let (_env, _config_home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
+    let launcher = r#"artifacts=/tmp/task-artifacts; nohup bash -c 'JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status"' bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#;
+    assert_eq!(denial(run(launcher)), None, "{launcher}");
+}
+
 #[test]
 fn worker_piped_or_background_cd_keeps_credential_cwd_cas_707a2() {
     assert_credential_cwd_cases(
