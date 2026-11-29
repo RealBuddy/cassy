@@ -1,0 +1,3 @@
+### Fixed — Merge gates
+
+- **A red-CI override needs each failing test red on the target tip too** — Was: `worktree_merge` with `supervisor_override=true` merged any red lane CI on the supervisor's reason alone, so a delivery whose own change broke a test went in as a "base defect". Now: the override reads the failing tests from the red run's lane receipts and the target branch tip's CI receipts, and refuses, naming each test that is green there. A red with no named test (infra, build, lint) and an expired receipt still follow the supervisor's reason; a receipt that cannot be read refuses with a retry.
