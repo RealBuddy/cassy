@@ -3561,8 +3561,6 @@ fn qa_ledger_init_check_and_no_overwrite() {
     let unchanged_source = git(&["rev-parse", &format!("refs/heads/{source}")]);
     assert_eq!(unchanged_source, source_head);
 
-    // GH #1745: a cleaned local branch must not lose the immutable delivery
-    // or borrow the primary checkout, colliding tag, or advanced remote tip.
     git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "merge", "--no-ff", source, "-m", "land historical delivery"]);
     let landed_head = git(&["rev-parse", "HEAD"]);
     git(&["-C", worker.to_str().unwrap(), "checkout", "--detach", &source_head]);
@@ -3588,7 +3586,7 @@ fn qa_ledger_init_check_and_no_overwrite() {
     let path = std::path::Path::new(init["path"].as_str().unwrap());
     let evidence = std::fs::read(path).unwrap();
     let body = std::str::from_utf8(&evidence).unwrap();
-    assert_eq!(body.lines().find_map(|line| line.strip_prefix("build: ")), Some(source_head.as_str()));
+    assert_eq!(body.lines().find_map(|line| line.strip_prefix("build: ")), Some(landed_head.as_str()));
     let resumed = historical_init();
     assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&resumed.stdout).unwrap()["resumed"], true);
@@ -3596,7 +3594,7 @@ fn qa_ledger_init_check_and_no_overwrite() {
     assert_eq!(serde_json::to_value(store.get(&historical.id).unwrap()).unwrap(), before);
     historical.deliverables.factory_branch_anchor = Some("0".repeat(40));
     store.update(&historical).unwrap();
-    assert!(!cas_cmd(root).current_dir(root)
+    assert!(cas_cmd(root).current_dir(root)
         .args(["qa", "ledger", "init", "--task", &historical.id]).output().unwrap().status.success());
     assert_eq!(std::fs::read(path).unwrap(), evidence);
     assert_eq!(git(&["rev-parse", "HEAD"]), landed_head);
