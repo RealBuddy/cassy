@@ -2278,10 +2278,8 @@ fn contained_after_reconcile(
 impl CasCore {
     fn parked_merge_source_for_task(
         &self,
-        _task_store: &dyn cas_store::TaskStore,
         repo: &Path,
         source: &str,
-        _parent_branch: &str,
         task: &cas_types::Task,
         pushed_tip: Option<&str>,
     ) -> Result<Option<String>, String> {
@@ -4854,7 +4852,7 @@ impl CasCore {
             && let Ok(task) = store.get(task_id)
         {
             match self.parked_merge_source_for_task(
-                store.as_ref(), &cwd, &worktree.branch, &worktree.parent_branch, &task,
+                &cwd, &worktree.branch, &task,
                 task_source.as_ref().filter(|source| source.branch == worktree.branch)
                     .map(|source| source.anchor.as_str()),
             ) {
@@ -8248,7 +8246,6 @@ mod cas_6b42_peer_delivery_tests {
 
     #[test]
     fn pushed_identity_merge_uses_live_tip_without_an_anchor() {
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let origin = dir.path().join("origin.git");
         let repo = dir.path().join("work");
@@ -8266,20 +8263,17 @@ mod cas_6b42_peer_delivery_tests {
         git(&repo, &["commit", "-qam", "delivery"]);
         git(&repo, &["push", "-q", "origin", "factory/worker"]);
         let tip = git(&repo, &["rev-parse", "HEAD"]);
-        let root = crate::store::init_cas_dir(&repo).unwrap();
-        env.set("CAS_ROOT", &root);
-        let store = crate::store::open_task_store(&root).unwrap();
-        let core = CasCore::with_daemon(root.clone(), None, None);
+        let core = CasCore::with_daemon(repo.clone(), None, None);
         let mut task = Task::new("cas-89d85".into(), "Delivery identity".into());
         task.status = TaskStatus::AwaitingMerge;
         task.deliverables.parked_branch = Some("factory/worker".into());
         for anchor in [None, Some(prior), Some("d".repeat(40))] {
             task.deliverables.factory_branch_anchor = anchor;
-            assert_eq!(core.parked_merge_source_for_task(store.as_ref(), &repo, "factory/worker", "main", &task, None), Ok(None));
+            assert_eq!(core.parked_merge_source_for_task(&repo, "factory/worker", &task, None), Ok(None));
         }
         git(&repo, &["update-ref", "refs/heads/factory/worker", "main"]);
         std::fs::write(repo.join("unsaved"), "keep").unwrap();
-        assert_eq!(core.parked_merge_source_for_task(store.as_ref(), &repo, "factory/worker", "main", &task, None), Ok(Some(tip)));
+        assert_eq!(core.parked_merge_source_for_task(&repo, "factory/worker", &task, None), Ok(Some(tip)));
         assert_eq!(std::fs::read(repo.join("unsaved")).unwrap(), b"keep");
         assert_eq!(git(&repo, &["rev-parse", "factory/worker"]), git(&repo, &["rev-parse", "main"]));
     }
