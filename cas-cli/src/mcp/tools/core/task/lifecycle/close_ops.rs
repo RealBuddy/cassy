@@ -15674,7 +15674,16 @@ fn anchored_delivery_content_gate_unbounded(
         )
         .unwrap_or_else(|| {
             if merge_only_delivery(repo_path, anchor, parent_branch)
+                && git_commit_parent_count(repo_path, anchor) == 2
                 && let Some(base) = resolve_branch_sha(repo_path, &format!("{anchor}^1"))
+                && let Some(merged) = resolve_branch_sha(repo_path, &format!("{anchor}^2"))
+                && task_attribution::lane_commits_all_claim_other_tasks(
+                    repo_path, &base, &merged, content_identity, None,
+                ) == Some(true)
+                && let Some(tree) = crate::git_evidence::git_text(
+                    repo_path, &["merge-tree", "--write-tree", &base, &merged],
+                )
+                && resolve_branch_sha(repo_path, &format!("{anchor}^{{tree}}")) == Some(tree)
             {
                 return delivery_content_presence_on_target_for_paths(
                     repo_path, anchor, parent_branch, None, false, &[task_id], Some(&base),
@@ -18427,6 +18436,21 @@ pub(crate) fn check_close_merge_reality(
     parent_branch: &str,
 ) -> MergeRealityOutcome {
     let measured = close_measured_factory_branch(repo_path, task, assignee);
+    let target = if origin_remote_configured(repo_path) {
+        format!("origin/{parent_branch}")
+    } else {
+        parent_branch.to_string()
+    };
+    let identity = TaskCommitIdentity {
+        task_id: Some(task.id.clone()),
+        ..Default::default()
+    };
+    if git_commit_is_ancestor(repo_path, &measured, &target)
+        && let Some((Some(own), _)) = task_attribution::branch_task_claims(repo_path, &measured, &identity)
+        && task_attribution::has_first_parent_tree_effect(repo_path, &own) == Some(true)
+    {
+        return MergeRealityOutcome::Proceed;
+    }
     check_factory_branch_merge_reality_with_delivery_mode(
         repo_path,
         measured.strip_prefix("origin/").unwrap_or(&measured),
