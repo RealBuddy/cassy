@@ -62,6 +62,7 @@ pub(crate) const COORDINATION_FIELDS: &[&str] = &[
     "task_id",
     "notification_id",
     "limit",
+    "full",
     "name",
     "agent_type",
     "parent_id",
@@ -85,6 +86,8 @@ pub(crate) const COORDINATION_FIELDS: &[&str] = &[
 pub(crate) const COORDINATION_DESCRIPTIONS: &[(&str, &str)] = &[
     ("action", "`inbox` is an alias of `inbox_poll`."),
     ("id", "Agent id (self); message_status: id."),
+    ("full", "remind_list: all."),
+    ("summary", "message/interrupt: required one-line UI preview."),
     ("target", "To: agent|supervisor|all_workers|operator|commander:<label>; remind=self."),
     ("message", "Caps: message 1200, blocker/merge 2500, notes 1500. Over-cap operator/Commander refused; supervisor spills to artifact."),
     ("urgent", "Discard in-flight work; inject next."),
@@ -362,6 +365,8 @@ mod tests {
         // cas-b1e7: role contracts tell workers to send FYIs with wake=false;
         // a strict-schema client rejects any parameter the tool does not publish.
         assert!(coordination["properties"].as_object().unwrap().contains_key("wake"));
+        assert!(coordination["properties"].as_object().unwrap().contains_key("full"));
+        assert!(factory["properties"].as_object().unwrap().contains_key("full"));
         assert!(!factory["properties"].as_object().unwrap().contains_key("wake"));
         for supervisor_only in ["count", "worker_names", "config_dir", "workers", "allow_trunk", "command", "port"] {
             assert!(
