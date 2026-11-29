@@ -3079,6 +3079,14 @@ fn validate_risk_close_proofs_with_base_and_head(
     )
 }
 
+fn validate_loaded_proof(task: &Task) -> Result<(), String> {
+    // gate[G-76 park as-of]: Loaded proof for risk=concurrency
+    if task.risk.contains(&TaskRisk::Concurrency) && !has_loaded_proof_note(&task.notes) {
+        return Err(crate::gates::tag("G-76", loaded_proof_missing_evidence(&task.notes)));
+    }
+    Ok(())
+}
+
 fn validate_risk_close_proofs_with_base_and_target_and_cache(
     task: &Task,
     changed_paths: &[String],
@@ -3089,17 +3097,6 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
     build_proofs: BuildProofs,
     scoped_proof_cache: &mut ScopedProofTargetCache,
 ) -> Result<(), String> {
-    // gate[G-76 park as-of]: Loaded proof for risk=concurrency
-    if task.risk.contains(&TaskRisk::Concurrency)
-        && build_proofs != BuildProofs::DeferredToAssembly
-        && !has_loaded_proof_note(&task.notes)
-    {
-        let missing = loaded_proof_missing_evidence(&task.notes);
-        return Err(crate::gates::tag("G-76", format!(
-            "TASK CLOSE REJECTED: task {} declares risk=concurrency but its loaded_proof receipt is incomplete (missing evidence: {missing}). Add one with action=notes note_type=loaded_proof proving the whole or explicit non-Rust target under -j16 for at least 3 loops with a passing result, then retry close.",
-            task.id,
-        )));
-    }
     if build_proofs == BuildProofs::DeferredToAssembly {
         return Ok(());
     }
@@ -3128,9 +3125,6 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
             id = task.id,
         )));
     }
-    // cas-fe831: reuse the queue's full-suite proof only after checking
-    // declared risks. A verified tree receipt is scoped-test evidence, never
-    // an authority to waive loaded, platform or blast-radius obligations.
     if build_proofs == BuildProofs::ScopedByMergeQueue {
         return Ok(());
     }
@@ -3441,7 +3435,7 @@ mod risk_proof_tests {
             &mut cache,
         )
         .unwrap_err();
-        assert!(error.contains("loaded_proof"), "{error}");
+        assert!(crate::gates::codes_in(&error).contains(&"G-79"), "{error}");
     }
 
     /// cas-2664: the runner's `command=… result=PASS base=… head=…` line is a
@@ -3903,7 +3897,7 @@ mod risk_proof_tests {
         task.notes =
             "[2026-09-14] 🧪 LOADED_PROOF non-Rust target: pnpm test -j16; 3 runs; PASS".into();
 
-        validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+        validate_loaded_proof(&task)
             .expect("a typed non-Rust -j16 receipt should satisfy concurrency risk");
     }
 
@@ -3918,7 +3912,7 @@ mod risk_proof_tests {
         task.id = "cas-incomplete-loaded-proof".into();
         task.risk = vec![TaskRisk::Concurrency];
         task.notes = "[2026-09-14] 🧪 LOADED_PROOF non-Rust target: pnpm test -j16; 2 runs; PASS".into();
-        let error = validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+        let error = validate_loaded_proof(&task)
             .expect_err("a loaded receipt with fewer than three runs must remain rejected");
     }
 
@@ -3937,7 +3931,7 @@ mod risk_proof_tests {
             task.risk = vec![TaskRisk::Concurrency];
             task.notes = format!("[2026-09-14] 🧪 LOADED_PROOF {receipt}");
             assert!(
-                validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err(),
+                validate_loaded_proof(&task).is_err(),
                 "ambiguous or contradictory loaded receipt must be rejected: {receipt}"
             );
         }
@@ -3969,7 +3963,7 @@ mod risk_proof_tests {
             let mut task = Task::new("cas-loaded-positive".into(), "loaded proof".into());
             task.risk = vec![TaskRisk::Concurrency];
             task.notes = format!("[2026-09-14] 🧪 LOADED_PROOF {receipt}");
-            validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+            validate_loaded_proof(&task)
                 .expect("valid cross-ecosystem loaded receipt should pass");
         }
 
@@ -8092,7 +8086,7 @@ impl CasCore {
         result
     }
 
-    // gate-audit[supervisor_override]: bypass G-33,G-35,G-45,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-76,G-78,G-79,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
+    // gate-audit[supervisor_override]: bypass G-33,G-35,G-45,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-78,G-79,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
     // gate-audit[stranded_branch_override]: bypass G-125 A live supervisor accepts measured stranded children; malformed waiver authority still refuses.
     // gate-audit[skip_verification]: selector Derived waiver outcome; the external supervisor_override acceptor supplies G-68 exactly once.
     // gate-audit[bypass_close_gates]: selector A measured non-delivery disposition selects applicable checks; it does not waive a delivered-code check.
@@ -12398,6 +12392,14 @@ impl CasCore {
                 }
                 None => None,
             };
+            if validate_loaded_proof(&task).is_err() {
+                let warning = crate::gates::tag("G-76", format!(
+                    "Warning: task {} has no complete loaded-proof receipt. Close proceeds; integration CI owns the proof.", task.id,
+                ));
+                close_notes.record(&mut task, &warning);
+                crate::gates::facts::observe_refusal(&self.cas_root, Some(&task.id), &warning);
+                registry_upkeep_notices.push(warning);
+            }
             let gate_task = receipt_scoped_task.as_ref().unwrap_or(&task);
             // cas-fe831: direct-to-default deliveries have no epic assembly.
             // Cassy's post-merge close can read the queue receipt for its
@@ -12439,7 +12441,6 @@ impl CasCore {
                 }
                 for code in crate::gates::codes_in(&message) {
                     match code {
-                        "G-76" => accepted_override_codes.push("G-76"),
                         "G-61" => accepted_override_codes.push("G-61"),
                         "G-78" => accepted_override_codes.push("G-78"),
                         _ => {},
@@ -32732,7 +32733,25 @@ esac
             "action": "close", "id": task.id, "commit_receipt": delivery,
             "supervisor_override": supervisor_override, "reason": reason,
         })).unwrap())).await.unwrap();
+        if case == "concurrency" {
+            let events = crate::store::open_event_store(&root).unwrap()
+                .list_by_type(cas_types::EventType::GateRefused, 100).unwrap();
+            let facts: Vec<_> = events.iter().filter(|event| event.entity_id == "G-76").collect();
+            assert_eq!(facts.len(), 1, "{response:?}");
+            assert_eq!(facts[0].metadata.as_ref().unwrap()["task_id"], task.id);
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+        }
         (store.get(&task.id).unwrap(), format!("{response:?}"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn merged_concurrency_close_warns_once_and_counts_g76_cas_d8b0() {
+        let (task, text) = queue_proof_close_cas_4386("concurrency", false).await;
+        assert_eq!(task.status, TaskStatus::Closed, "{text}");
+        assert_eq!(task.risk, vec![TaskRisk::Concurrency]);
+        assert_eq!(task.notes.matches("[G-76]").count(), 1, "{}", task.notes);
+        assert!(!has_loaded_proof_note(&task.notes));
     }
 
     #[cfg(unix)]
@@ -32791,7 +32810,6 @@ esac
     async fn ordinary_queue_proof_preserves_risk_and_target_gates_cas_fe831() {
         for (case, refusal) in [
             ("platform", "platform_proof"),
-            ("concurrency", "loaded_proof"),
             ("non-default-target", "scoped proof receipt has base"),
         ] {
             let (task, text) = queue_proof_close_cas_4386(case, false).await;

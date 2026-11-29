@@ -1,0 +1,1 @@
+Concurrency-risk deliveries previously refused close without a complete loaded-proof receipt. Close now records a warning and a counted G-76 fact, and continues through the remaining delivery checks. Integration CI owns the proof.
