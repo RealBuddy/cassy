@@ -19831,7 +19831,8 @@ mod tests {
         );
         // cas-7a05: the supervisor asked for the shutdown, so the receipt is
         // state: inbox_poll reads it and it never wakes.
-        assert_eq!(prompts[0].kind.as_deref(), Some("state"));
+        let row = queue.queued_prompt(prompts[0].id).unwrap().unwrap();
+        assert_eq!(row.kind.as_deref(), Some("state"));
     }
 
     /// GH #60: every audit stage the daemon logs is ALSO persisted on the

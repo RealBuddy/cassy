@@ -719,9 +719,11 @@ fn original_candidate_for_dispatch(
 }
 
 /// cas-7a05: one supervisor wake per approved candidate, whichever dispatch
-/// approved it. A repeat approval of the same (task, tip, target) is not news.
+/// approved it. A repeat approval of the same (task, tip, target) is not news;
+/// a changed review context is a new candidate whose approval must wake.
 fn approved_candidate_occurrence(candidate: &Candidate) -> String {
-    format!("approved:{}:{}:{}", candidate.task_id, candidate.source_sha, candidate.target_sha)
+    format!("approved:{}:{}:{}:{}", candidate.task_id, candidate.source_sha,
+        candidate.target_sha, candidate.context_digest)
 }
 
 pub(crate) fn candidate_for_dispatch(root: &Path, dispatch: &VerificationDispatch) -> Result<Option<Candidate>, String> {
