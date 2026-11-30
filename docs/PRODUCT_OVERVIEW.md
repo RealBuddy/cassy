@@ -1220,6 +1220,40 @@ An approved delivery whose tip is already in its target branch counts as landed,
 
 - **Unattended staffing** — When the supervisor stays silent with ready epic work and free worker capacity, the watchdog re-wakes it on its normal cadence, even with no worker live or with the focused epic waiting on the operator. After the third unanswered wake, the daemon queues one fresh worker per highest-priority ready task itself, within the worker cap. Supervisor activity hands staffing back to the supervisor.
 
+Automatic verification shares account capacity policy with worker spawns. A provider credit or usage refusal excludes that account from automatic selection for an hour. The same review tries another eligible Codex account before Claude; if none are available, the supervisor receives one decision request. Worker spawns can still inherit a login when no accounts are configured, but not when the inherited login is known to be exhausted.
+
+Automatic post-merge close accepts committed evidence recorded in the task's synced publication notes. If Cloud cannot find the task during upload, a same-machine park can retain its cited evidence with a local-only warning. Review routed to another machine requires committed evidence.
+
+The factory daemon keeps worker panes and task leases alive if the supervisor harness exits on its own. Reattach to the same factory with `cas attach <session>` to start a replacement supervisor without interrupting worker writes or losing their checkout bindings.
+
+While a task-scoped worker spawn is unresolved or still launching, retries with the same arguments return its original receipt. Once the spawn settles, an identical unkeyed request can staff the task again, subject to normal assignment checks. Supply a `request_id` and reuse it with the same arguments to reconcile a specific dispatch even after it settles.
+
+When a live worker loses its Cassy MCP channel after listing its tools, the factory sends its supervisor one recovery notice for the outage. The supervisor can reconnect the channel in the worker pane or use a checkpointed recycle. Reconnecting in the same live pane keeps the worker's identity and active task lease.
+
+If a predecessor's checkout is gone, Cassy can recover its build slot for the replacement without losing the slot's saved logs. A worker that fails to launch releases its build slot without deleting its checkout.
+
+Workers can preview Git extracts in a generated task artifact directory in one command. Cassy recognizes `mktemp -d` with a literal, contained parent and checks the preview from a fresh child of that parent. This does not grant access to operator credential stores.
+
+An armed merge retry follows the checks that govern the parked delivery. After those checks pass, Cassy lands the exact parked commit or sends it to the configured merge queue. If the parked source cannot be verified or the merge cannot land, Cassy gives the supervisor one recovery notice for that commit.
+
+### Factory build routing
+
+A build task overflows to a peer only when that peer's newest Cloud pull is later than Cloud's acceptance of the task, so the peer can read it. When a routed task is still open and unassigned at the 15-minute route lifetime, the factory daemon retires the ask and re-routes it, or queues a local worker when a slot is free. A peer that cannot staff a routed task (missing from its store, or a spawn that fails at any stage) sends a typed refusal back instead of a chat reply; the sender's daemon settles it the same way. Local staffing keeps the routed worker recipe (harness, model, effort or lane).
+
+Fresh initialization and managed-file sync use the same placement for new Cassy guidance and a single managed block for generated ignore rules. After the first repair commit, project-authored instructions and ignore rules still remain outside Cassy's changes.
+
+Factory daemon reexec applies completed worker cleanups before checking for active jobs. Removing a checkout by hand does not release a live cleanup's worker name or locks. If a job is still stuck, the refusal names its occurrence where known and suggests a full factory restart once workers are idle.
+
+After a confirmed worker shutdown, another authorized machine can take over the task without waiting for the stopped worker's Cloud claim to expire.
+
+After an artifact-only worker turn, a persistent Codex Node REPL does not by itself mean the worker is executing. If the exact independent verdict approved the artifact but the automatic close is held, factory stall routing sends an actionable close-recovery notice to its supervisor once, without retrying the worker or bypassing the close gates.
+
+If a shell lookup leaves an artifact write target unresolved, the factory workspace guard can suggest a literal assignment for the current task’s artifact directory. Retry with that assignment instead of the lookup; filesystem containment still applies.
+
+Sandboxed macOS Claude workers can run capped builds with a private compiler cache and push their branches with pre-push checks enabled.
+
+A task's recorded source branch follows a transfer. If the new assignee's branch already contains every tip of the previous source branch, task start binds it. Otherwise park binds it once that branch contains them, for example after the worker merges the previous branch in. Binding retires any earlier anchor to history and records an audited rebind in the task notes. If a previous tip is missing from the new branch, the recorded source stays unchanged and the supervisor's explicit `rebind_branch` remains the recovery.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1429,6 +1463,12 @@ Release train readiness from cut polling, green CI and the progress watchdog use
 The next train carries the retired train’s runtime fixes: durable spawn admission, launch-specific readiness across sibling MCP fronts, compatible mux spawning, linked-hook configuration and protected-branch update deferral, isolated preflight downloads, link metadata discovery, stale blocker suppression, replicated rollover decisions, collision-free standalone task allocation, origin-only parked delivery admission, and affected locale registration discovery. Release-content proof and frozen QA binding changes from the retired train are excluded.
 
 The Rust hub exports checked-in wire schemas for session catalogs, leases, session endings, supervisor command receipts and machine events. A focused Commander test checks the journey double at its HTTP, SSE and WebSocket output boundaries.
+
+A factory worker keeps its launch model and effort when Cassy refreshes sandbox permissions or recycles its pane. Native model and effort observations still appear in status. When a spawn selects a model without supplying an effort, an applicable configured effort takes precedence over the selected recipe's default.
+
+Factory worker status distinguishes a queue start refusal that still needs action from an earlier refusal for a task the worker has since accepted. The historical entry keeps the task and gate IDs without repeating the obsolete retry instruction.
+
+When the macOS worker sandbox blocks pre-push fast rows, a registered supervisor can prepare the matching receipt from the clean delivery checkout. The push guard directs the supervisor to this handoff, and the assigned worker publishes the branch.
 
 ## Authoritative Sources
 

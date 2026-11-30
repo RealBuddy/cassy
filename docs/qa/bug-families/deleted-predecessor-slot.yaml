@@ -1,5 +1,0 @@
-title: A removed predecessor checkout must not strand its build slot
-statement: A replacement provisions successfully after its predecessor's checkout is removed, preserving evidence before reusing the slot. A refused harness launch releases the replacement's slot while retaining its checkout.
-tasks: [cas-43cc]
-fixed_by: [cas-43cc]
-journeys: [FACTORY-SPAWN]
