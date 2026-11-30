@@ -2914,6 +2914,41 @@ bug_families:
     statement: Session catalog, lease, session-end, supervisor command receipt and machine-event fixtures match the Rust hub wire schemas.
     tasks: [cas-b5b5]
     journeys: [HUB-J3, HUB-J14]
+  mcp-startup-without-ps:
+    title: MCP startup without ps
+    statement: A real MCP front opens its private backend and completes initialization even when ps cannot run. The backend still rejects parents that are not Cas serve fronts and refuses nested backends.
+    found: Backend ownership verification depended on spawning ps, so an execution denial prevented the front from reaching readiness.
+    tasks: [cas-e171]
+    fixed_by: [cas-e171]
+    journeys: [HUB-J27]
+  qa-startup-host-discovery:
+    title: QA startup host discovery containment
+    statement: Validated QA startup and automatic daemon retention leave the inherited host registry and maintenance metadata unchanged; malformed context and shared stores outside the sandbox refuse startup. Ordinary local registration and retention are preserved.
+    found: Actual serve --sandbox MCP initialize succeeded while a temporary inherited registry gained a row and host sweep metadata was created (GH 2580). The embedded heartbeat later also created an inherited host database despite a validated sandbox.
+    tasks: [cas-6893, cas-b0d7, cas-2dd35]
+    fixed_by: [cas-6893, cas-b0d7, cas-2dd35]
+    journeys: [HUB-J26]
+  supervisor-close-merge-admission:
+    title: Supervisor close on an unmerged parked delivery
+    statement: A registered supervisor closing a parked code delivery without active review receives the exact merge admission command and no committed park receipt.
+    found: Repeated supervisor closes returned committed park receipts while no pre-merge verification dispatch was created.
+    tasks: [cas-c1a9]
+    fixed_by: [cas-c1a9]
+    journeys: [FACTORY-CLOSE]
+  worker-cargo-slot-handoff:
+    title: Cargo target handoff between factory workers
+    statement: A replacement worker inherits the previous worker's reusable Cargo target after the build lease clears. Concurrent workers retain separate targets, and retirement preserves worker evidence.
+    found: New worker names selected empty Cargo targets, so rejection repairs rebuilt cached dependencies from scratch.
+    tasks: [cas-7962]
+    fixed_by: [cas-7962]
+    journeys: [FACTORY-SPAWN]
+  worker-web-park-proof:
+    title: Commander web proof at worker park
+    statement: Park keeps Vitest evidence and records impacted Playwright journeys for batch QA. A source-backed web receipt carries across a bundle-only refresh and preserves its tested commit.
+    found: Park demanded locally served Playwright journeys as worker proof and discarded source-based evidence after refreshing only the generated Commander bundle.
+    tasks: [cas-15b6]
+    fixed_by: [cas-15b6]
+    journeys: [FACTORY-CLOSE]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

@@ -1170,6 +1170,56 @@ The watchdog uses the same refresh snapshot for reminders, delivered child count
 
 - **Kept rails deny at the hook, quoted or not** — The role-spoof, operator-only, config-write, build-cap and verifier-build guards judge every statement a Bash command can run, including quoted `$(…)` and backtick bodies, `eval`, `sh -c`, `env -S` and expanding heredocs. In worker sandbox shadow mode only the write-containment guards (H-22, H-28, H-29 and H-33 for denied secret names) log a would-deny and proceed; H-11, H-12, H-14 and H-16 deny as they do without the sandbox.
 
+- **Lane CI refuses an undeclared workflow job removal or step move** — The `workflow-job-graph` fast row compares the job graph of every changed `.github/workflows/*.yml` with the delivery base. A removed job, or steps whose owning job changed (a deleted job header absorbs its steps into the job above), fails with the job name unless the delivery's changelog fragment declares it (`<!-- ci-jobs-removed: <job> -->`, `<!-- ci-steps-moved: <job> -->`). The row also runs the pinned actionlint.
+
+Commander web deliveries keep focused unit-test evidence at park without requiring workers to rerun Playwright journeys. Lane CI and release batch QA own those journeys. Source-based web test receipts retain their tested commit when only the generated Commander bundle changes.
+
+Factory delivery classifies queue events as Wake, State or Delete through the public `cas_store::delivery_class` API. Unknown event kinds default to Wake. Each fallback records its source and original kind in the row's attribution JSON for counting, preserving the kind read by delivery consumers. Explicit State rows remain available by inbox handle without a transport or digest. Questions, answers, blockers, CI failures, operator messages, actionable reminders and folded actions retain delivery. Merge readiness producers share a task/tip boundary; an active automatic review does not reserve its eventual decision wake. Automatic context clears no longer send below-threshold skipped prompts, and retain the existing wake ledger. Owned verification waits stay readable as State receipts; the dispatch handoff, expiry and close-recovery alerts own the next actionable wake.
+
+Supervisor succession handoffs remain actionable and reach the successor at startup, preserving owned epics, worker leases and pending asks.
+
+### Retiring legacy release trains
+
+Train retirement fetches origin/main and each train branch before checking local and remote train commits. If either train tip contains unlanded commits, the result names the train, commit count and child task IDs and asks the supervisor to land the train through the merge queue before retrying. A failed check leaves that train and its children unchanged and reports the error. Landed trains can retire independently. Release-train configuration changes once all open trains retire.
+
+- QA daemon heartbeats and maintenance skip automatic host-wide retention. They do not open the inherited host repository registry or write host retention state.
+
+### Stranded parked deliveries
+
+Each minute the daemon checks parked deliveries that have not landed on their target. A delivery is stranded when its target branch is gone from origin, or when its release train is already on the trunk. The supervisor then gets one notice listing every stranded delivery with the `task action=update proof_scope_fix=true target_branch=<trunk>` command that retargets it. Deliveries that use local merge are skipped. A blast-radius task with no proof targets can still be retargeted.
+
+- **Staffing reservations** — Each requested worker occupies a slot until it registers or its spawn fails, including workers in bulk requests. Unattended staffing skips tasks that already have a spawn in flight.
+
+Managed Rust workers lease reusable Cargo build slots. A repair worker can continue with the same slot after its predecessor stops. Capped builds use sccache when installed.
+
+A supervisor is woken once per approved delivery candidate (task, tip, target and review context); a repeat approval of the same candidate is not a new event. While an automatic merge waits on pending CI with its retry armed, the hold is state: red or stopped CI wakes the supervisor, and the landing arrives as a receipt. Routine receipts (a spawn cancelled by the supervisor's own shutdown, unkeyed spawn-base warnings, a rapid-response window closing with nothing skipped, and worker target-seed provenance) are state, readable by `inbox_poll`. A wake line counts only when it starts its line, so a quoted handle in an operator's sentence stays the operator's.
+
+Supervisor panes (Claude and Codex) get one wake line per routine message from an agent or CAS: at most 120 characters, giving the kind, sender and message handle, with the body readable by handle. A Codex pane also receives the state snapshot after the line. A Claude pane gets the snapshot from its turn-start hook. Operator messages, blockers, urgent control payloads, session briefs, unattributed mail and any message whose text is refreshed at delivery still arrive whole, with provenance. Worker peer status and receipt messages are state for every recipient, and so are notices about ended recipients.
+
+- **Routed builds keep the worker recipe** - A build task routed to a peer machine carries the requester's `cli`, `model`, `effort` or `lane` in its route brief and `BUILD_ROUTE` note. The receiving `spawn_workers` for that task uses exactly that recipe, filling omitted fields and refusing a conflicting one; a route without a recipe is unchanged.
+
+### Factory build routing
+
+When a spawn reuses a peer build delivery, the reply includes its ID and age. If the task is still open and unassigned after 15 minutes, a new spawn retires the old route and checks capacity again, staffing locally when possible or sending a new peer ask.
+
+- **Failed CI holds delivery** — A supervisor cannot waive failing lane, train, or epic CI. Rerun a failed infrastructure check or repair the failure before retrying.
+
+- QA startup validates the actual store against its sandbox, including shared stores resolved through linked worktrees. Validated QA init, daemon and MCP startup suppress incidental host repository registration and maintenance. Codex MCP children receive and revalidate the same confinement marker; the marker grants no agent authority.
+
+- **Parked code deliveries** — Workers park their deliveries with task close. Supervisors start merge admission with `factory action=worktree_merge`; a supervisor close on an unmerged parked delivery without active review returns the exact merge command instead of re-parking it.
+
+### Factory build routing
+
+A spawn is routed to a peer only while that peer's heartbeat and capacity sample are fresh and it has a free builder slot. If no builder is available, a refusal names a stale peer and the age of its last presence when the directory still lists that peer. When a task already routed to a peer is spawned again and that peer is no longer live, an unclaimed task releases the route and staffs locally; a staffed or parked task is refused with the peer's name and the age of its last presence.
+
+- **MCP startup in restricted environments** — On Linux and macOS, `cas serve` verifies its private backend's owning front without spawning `ps`.
+
+An approved merge that is held while its merge candidate is still being prepared continues by itself when preparation finishes. The existing approval is reused when it still covers the prepared candidate, so no new review starts; a candidate whose target change touched the delivery gets its automatic review without a supervisor retry. The supervisor is woken for the landing or a failure, not for the hold.
+
+An approved delivery whose tip is already in its target branch counts as landed, even when it was merged outside Cassy (for example, through the PR merge queue) after the target changed one of its files. It closes on an ordinary task close, and a reconcile merge reuses the approval instead of starting another review.
+
+- **Unattended staffing** — When the supervisor stays silent with ready epic work and free worker capacity, the watchdog re-wakes it on its normal cadence, even with no worker live or with the focused epic waiting on the operator. After the third unanswered wake, the daemon queues one fresh worker per highest-priority ready task itself, within the worker cap. Supervisor activity hands staffing back to the supervisor.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.

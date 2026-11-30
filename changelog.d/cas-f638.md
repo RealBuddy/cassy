@@ -1,4 +1,0 @@
-### Fixed — Factory
-
-- **Approved merges continue after candidate preparation** — An approved merge held while its merge candidate was still being prepared used to wait for the supervisor to see "candidate ready" and retry `worktree_merge`. It now continues by itself when preparation finishes, reuses the approval when it still covers the candidate, and wakes the supervisor only for the landing or a failure. The candidate-preparation hold and a scheduled automatic review of a changed candidate are state, not wakes.
-- **Landed deliveries close on their approval** — A delivery that landed through the PR merge queue after its target changed one of its files used to refuse every close with G-104 "candidate has no matching landed mapping", and the reconcile merge started another review of a no-op candidate. An approved delivery whose tip is in its target now closes on an ordinary close, and the reconcile merge reuses the approval instead of starting a review.
