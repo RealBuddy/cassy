@@ -1,0 +1,6 @@
+title: MCP startup without ps
+statement: A real MCP front opens its private backend and completes initialization even when ps cannot run. The backend still rejects parents that are not Cas serve fronts and refuses nested backends.
+found: Backend ownership verification depended on spawning ps, so an execution denial prevented the front from reaching readiness.
+tasks: [cas-e171]
+fixed_by: [cas-e171]
+journeys: [HUB-J27]
