@@ -4938,6 +4938,14 @@ impl FactoryDaemon {
                             &previously_held,
                             &failed_run_lookups,
                         )?;
+                        // cas-dab7: runner-caused queue exits go back in the queue.
+                        let mut requeue_transport = None;
+                        let ejections = super::merge_queue_ejection::requeue_infra_exits(&watch_cas_dir, ejections, |pr, head| {
+                            if requeue_transport.is_none() {
+                                requeue_transport = Some(super::ci_watch::GhCiTransport::from_project(&project)?);
+                            }
+                            requeue_transport.as_ref().expect("set above").requeue(pr, head)
+                        });
                         for (supervisor, task, filter) in ci_rearms {
                             if let Err(error) = crate::factory_delivery_wake::arm_event(
                                 &watch_cas_dir, &supervisor, &task, "ci_completed", &filter, true,

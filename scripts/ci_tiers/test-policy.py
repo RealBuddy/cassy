@@ -153,7 +153,7 @@ class PolicyTests(unittest.TestCase):
             if isinstance(dependencies,str): dependencies=[dependencies]
             self.assertTrue(set(dependencies).issubset(jobs),name)
             self.assertNotIn(name,dependencies)
-        self.assertTrue({'runner','mode','archive-runner','archive-mode','run-fast-validation',
+        self.assertTrue({'archive-mode','run-fast-validation',
             'reuse-source'}.issubset(jobs['ci-diff']['outputs']))
         shards=jobs['fast-validation-suite-shards']
         self.assertEqual(shards['strategy']['matrix']['shard'],list(range(1,7)))
@@ -247,19 +247,19 @@ printf 'pip %s\\n' "$*" >> "$CALLS"
                             'tier', str(runner_temp / 'ci-tiers-venv/bin/python3')])
 
     def test_parsed_archive_fail_open_contract_and_all_four_mutations(self):
-        job = self.ci()['jobs']['fast-validation-suite-build']
-        source = {'file': '.github/workflows/ci.yml', 'job': 'fast-validation-suite-build'}
+        job = policy.load(self.root / '.github/workflows/full-validation.yml')['jobs']['suite-archive-heavy']
+        source = {'file': '.github/workflows/full-validation.yml', 'job': 'suite-archive-heavy'}
         probe_i, _ = policy.role(job, 'Verify private self-hosted sccache', source)
         disable_i, _ = policy.role(job, 'Disable sccache for the self-hosted suite archive', source)
         archive_i, _ = policy.role(job, 'Build full suite archive', source)
         def valid(candidate):
             probe, disable = candidate['steps'][probe_i], candidate['steps'][disable_i]
-            return probe.get('continue-on-error') is True and "steps.classify-diff.outputs.rust-unaffected != 'true'" in disable['if'] and "needs.ci-diff.outputs.archive-mode == 'self-hosted'" in disable['if'] and "echo 'RUSTC_WRAPPER='" in policy.uncomment(disable['run']) and disable_i < archive_i
+            return probe.get('continue-on-error') is True and disable.get('if') == candidate['steps'][archive_i].get('if') and "echo 'RUSTC_WRAPPER='" in policy.uncomment(disable['run']) and disable_i < archive_i
         self.assertTrue(valid(job), 'positive control for the actual parsed archive contract')
         changed = copy.deepcopy(job);changed['steps'][probe_i].pop('continue-on-error')
         self.assertFalse(valid(changed), 'legacy removed probe fail-open mutation')
-        changed = copy.deepcopy(job);changed['steps'][disable_i]['if'] = changed['steps'][disable_i]['if'].replace('self-hosted', 'hosted')
-        self.assertFalse(valid(changed), 'legacy removed self-hosted gate mutation')
+        changed = copy.deepcopy(job);changed['steps'][disable_i]['if'] = 'false'
+        self.assertFalse(valid(changed), 'wrapper clear skipped while the archive builds')
         changed = copy.deepcopy(job);changed['steps'][disable_i]['run'] = changed['steps'][disable_i]['run'].replace('RUSTC_WRAPPER=', 'RUSTC_WRAPPER=sccache')
         self.assertFalse(valid(changed), 'legacy restored compiler wrapper mutation')
         # Reordering mutates the real steps list, then resolves actual positions.
@@ -401,7 +401,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         body = re.sub(r'\b(?:github|needs|steps|vars|inputs|env|runner)\.[\w.-]+', lambda m: repr(context.get(m.group(0), '')), body)
         body = body.replace('always()', 'True').replace('cancelled()', 'False').replace('success()', 'True').replace('&&', ' and ').replace('||', ' or ')
         body = re.sub(r'!(?!=)', ' not ', body)
-        return eval(body, {'__builtins__': {}, 'startsWith': lambda a, b: str(a).startswith(b), 'fromJSON': json.loads,
+        return eval(body, {'__builtins__': {}, 'true': True, 'false': False, 'startsWith': lambda a, b: str(a).startswith(b), 'fromJSON': json.loads,
                            'format': lambda template, *args: template.format(*args)})
 
     @classmethod
@@ -665,6 +665,11 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         build = next(step for step in archive['steps'] if step.get('name') == 'Build full suite archive')
         seed = next(step for step in prime['steps'] if step.get('name') == 'Prime full suite archive dependencies')
         self.assertEqual(build['run'], seed['run'])
+        # The heavy slot's archive is adopted in place of this build: same inputs.
+        heavy = policy.load(self.root / '.github/workflows/full-validation.yml')['jobs']['suite-archive-heavy']
+        self.assertEqual(next(step for step in heavy['steps'] if step.get('name') == 'Build full suite archive')['run'], build['run'])
+        self.assertEqual({k: heavy['env'][k] for k in archive['env']}, archive['env'])
+        self.assertEqual(heavy['env']['CARGO_INCREMENTAL'], self.ci()['env']['CARGO_INCREMENTAL'])
         (self.root/'scripts').mkdir(exist_ok=True)
         shutil.copyfile(policy.ROOT/'scripts/ci-queue-flakes.py',self.root/'scripts/ci-queue-flakes.py')
         calls = self.root / 'cargo.calls'
@@ -692,7 +697,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
                         'steps.classify-diff.outputs.rust-unaffected':'false',
                         'needs.ci-diff.outputs.run-fast-validation':run,
                         'needs.ci-diff.outputs.reuse-source':reuse,
-                        'needs.ci-diff.outputs.mode':'hosted',
+                        'needs.ci-diff.outputs.archive-mode':'hosted',
                         'steps.rust-setup.outputs.cache-hit':hit}
                     self.assertEqual(self.gh_value(action['outputs']['cache-hit']['value'],
                         {f'steps.{cache["id"]}.outputs.cache-hit':hit}),hit)
@@ -731,7 +736,8 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
                 'needs.ci-diff.outputs.run-fast-validation':'false',
                 'needs.ci-diff.outputs.class':'docs-only'}
         self.assertFalse(self.gh_expr(prime['if'],docs))
-        self.assertFalse(self.gh_expr(prime['if'],{**docs,
+        # cas-dab7: the hosted takeover stays warm while the queue uses the heavy slots.
+        self.assertTrue(self.gh_expr(prime['if'],{**docs,
             'needs.ci-diff.outputs.class':'rust-touched',
             'vars.CASSY_MERGE_QUEUE_SELF_HOSTED':'enabled'}))
         calls.write_text('')
@@ -1336,10 +1342,12 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
     def test_real_runner_route_defaults_to_hosted_and_requires_queue_opt_in(self):
         jobs = self.ci()['jobs']
         route = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == 'route')['run']
-        guard = next(s for s in jobs['fast-validation-suite-build']['steps'] if s.get('name') == 'Verify self-hosted archive trust boundary')['run']
+        heavy = policy.load(self.root / '.github/workflows/full-validation.yml')['jobs']['suite-archive-heavy']
+        guard = next(s for s in heavy['steps'] if s.get('name') == 'Verify self-hosted archive trust boundary')['run']
         guard_script = self.root / 'scripts/check-cassy-actions-runner-isolation.sh'; guard_script.parent.mkdir(exist_ok=True)
         shutil.copyfile(policy.ROOT / guard_script.relative_to(self.root), guard_script); guard_script.chmod(0o755)
         local = ['self-hosted','Linux','X64','cas-ci-32core']
+        self.assertEqual(heavy['runs-on'], local)
         events = [('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1'), ('push', 'refs/heads/main'),
                   ('pull_request', 'refs/pull/1/merge'), ('schedule', 'refs/heads/main'),
                   ('workflow_dispatch', 'refs/heads/epic/release-train-x'), ('workflow_dispatch', 'refs/heads/factory/x')]
@@ -1351,16 +1359,41 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = local if event == 'merge_group' and queue == 'enabled' else ['ubuntu-latest']
                 lines = dict(line.split('=', 1) for line in output.read_text().splitlines())
-                self.assertEqual(json.loads(lines['runner']), expected)
-                self.assertEqual(lines['mode'], 'self-hosted' if len(expected)>1 else 'hosted')
-                self.assertEqual(json.loads(lines['archive-runner']), expected)
-                self.assertEqual(lines['archive-mode'], 'self-hosted' if len(expected)>1 else 'hosted')
+                self.assertEqual(lines, {'archive-mode': 'self-hosted' if len(expected)>1 else 'hosted'})
+                context = {'github.event_name': event, 'github.repository': 'Richards-LLC/cassy',
+                           'github.event.repository.fork': False, 'vars.CASSY_MERGE_QUEUE_SELF_HOSTED': queue}
+                self.assertEqual(self.gh_expr(heavy['if'], context), len(expected) > 1)
                 # The archive job re-checks on the machine; it admits exactly the routed runs.
                 slot = dict(GITHUB_EVENT_NAME=event, GITHUB_REF=ref, GITHUB_REPOSITORY='Richards-LLC/cassy',
                             SELF_HOSTED_ENABLED=queue,
                             CARGO_TARGET_DIR='/var/lib/cassy-actions/cache/cargo-target',
                             SCCACHE_DIR='/var/lib/cassy-actions/cache/sccache', SCCACHE_SERVER_PORT='4227')
                 self.assertEqual(self.run_body(guard, slot).returncode == 0, len(expected) > 1)
+
+    def test_heavy_slot_archive_never_holds_the_required_check_cas_dab7(self):
+        queue = policy.load(self.root / '.github/workflows/full-validation.yml')['jobs']
+        needs = queue['fast-validation']['needs']
+        self.assertNotIn('suite-archive-heavy', [needs] if isinstance(needs, str) else needs)
+        self.assertTrue(queue['suite-archive-heavy']['continue-on-error'])
+        self.assertLessEqual(queue['suite-archive-heavy']['timeout-minutes'], 10)
+        jobs = self.ci()['jobs']
+        self.assertNotIn('cas-ci-32core', json.dumps({name: job.get('runs-on') for name, job in jobs.items()}))
+        archive = jobs['fast-validation-suite-build']
+        adopt = next(s for s in archive['steps'] if s.get('id') == 'heavy')
+        upload = next(s for s in archive['steps'] if s.get('uses', '').startswith('actions/upload-artifact@'))
+        self.assertIs(upload['with'].get('overwrite'), True, 'a takeover replaces a late heavy upload')
+        base = {'steps.job-receipt.outputs.reused': 'false', 'steps.classify-diff.outputs.rust-unaffected': 'false',
+                'needs.ci-diff.outputs.archive-mode': 'self-hosted', 'github.event_name': 'merge_group',
+                'github.ref': 'refs/heads/gh-readonly-queue/main/pr-1'}
+        self.assertTrue(self.gh_expr(adopt['if'], base))
+        self.assertFalse(self.gh_expr(adopt['if'], {**base, 'needs.ci-diff.outputs.archive-mode': 'hosted'}))
+        after = archive['steps'][archive['steps'].index(adopt) + 1:]
+        work = [s for s in after if s.get('with', {}).get('phase') != 'save']
+        self.assertTrue(work)
+        for step in work:
+            label = step.get('name', step.get('uses'))
+            self.assertTrue(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'false'}), label)
+            self.assertFalse(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'true'}), label)
 
     def mac_route(self, values):
         # Fake gh: the dispatch prints a run id (or fails), the jobs query

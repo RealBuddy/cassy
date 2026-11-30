@@ -2,10 +2,13 @@
 //! tracked PR leave the queue; the supervisor gets one typed wake naming the
 //! PR and the failing job. cas-e369's diagnosis and automatic re-enqueue are
 //! retired: a person decides what an ejection means (rule-176 (5)).
+//! cas-dab7: the one exception is an exit the PR's code did not cause (the
+//! runner was lost or the queue's check timed out); it is requeued once per
+//! head, and a second exit on that head reaches a person as before.
 
 use std::path::Path;
 
-use super::ci_watch::{AwaitingMergeDelivery, CiTransport, SupervisorPr};
+use super::ci_watch::{AwaitingMergeDelivery, CiTransport, CiWatchError, MergeQueueEjection, SupervisorPr};
 
 /// Parked deliveries whose PR GitHub has not yet been seen merging.
 /// cas-c24e: a recorded merge is final, and in batch QA a merged delivery
@@ -74,6 +77,7 @@ pub(crate) struct FailedRunLookups {
     jobs: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, super::ci_watch::FailedJob>>>,
     named: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, String>>>,
     tests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
+    annotations: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
 }
 
 impl FailedRunLookups {
@@ -134,6 +138,33 @@ impl FailedRunLookups {
         run_id.and_then(|id| self.tests.lock().ok()?.get(&id).cloned()).unwrap_or_default()
     }
 
+    /// cas-dab7: why a queue exit is the runner's fault rather than the PR's,
+    /// or `None`. Only a queue exit of a known head whose run names no
+    /// failing test qualifies: GitHub removed it for `checks_timed_out`, or
+    /// its first failed job carries a runner-infrastructure annotation.
+    pub(crate) fn infra_cause(&self, transport: &dyn CiTransport, ejection: &MergeQueueEjection) -> Option<String> {
+        /// Runner loss or cancellation, in GitHub's annotation wording.
+        const INFRA: [&str; 4] = [
+            "lost communication with the server",
+            "received a shutdown signal",
+            "exceeded the maximum execution time",
+            "exit code 143",
+        ];
+        if !ejection.occurrence.starts_with("queue-exit:")
+            || ejection.head_sha.is_empty()
+            || !self.failing_test_names(ejection.failed_run_id).is_empty()
+        {
+            return None;
+        }
+        if ejection.removal_reason.as_deref() == Some("checks_timed_out") {
+            return Some("the merge queue's check timed out".to_string());
+        }
+        let run_id = ejection.failed_run_id?;
+        let annotations = Self::remember(&self.annotations, run_id, || transport.failed_job_annotations(run_id).ok())?;
+        annotations.into_iter().find(|message| INFRA.iter().any(|infra| message.contains(infra)))
+            .map(|message| message.split(". ").next().unwrap_or_default().trim_end_matches('.').to_string())
+    }
+
     /// cas-25ce/cas-f2ea: whether the merge-group entry ahead may have caused
     /// this failure, so it must not spend the task's repair cycle: it failed
     /// the same job, or it is still running or unreadable. Only an entry
@@ -153,6 +184,43 @@ impl FailedRunLookups {
             _ => true,
         }
     }
+}
+
+/// cas-dab7: requeue each runner-caused queue exit once per PR head and
+/// return the ejections still owed a wake. The task note records the exit
+/// it requeued, so a repeat poll of that exit stays quiet and a second exit
+/// on the same head is relayed. A failed requeue is relayed.
+pub(crate) fn requeue_infra_exits(
+    cas_dir: &Path,
+    ejections: Vec<(MergeQueueEjection, Option<String>, bool)>,
+    mut requeue: impl FnMut(u64, &str) -> Result<(), CiWatchError>,
+) -> Vec<(MergeQueueEjection, Option<String>, bool)> {
+    ejections
+        .into_iter()
+        .filter(|(ejection, _, _)| {
+            let Some(cause) = ejection.infra_cause.as_deref() else { return true };
+            let Ok(store) = crate::store::open_task_store_cached(cas_dir) else { return true };
+            let Ok(task) = store.get(&ejection.task_id) else { return true };
+            let head = format!("(merge-queue-requeue pr={} head={} ", ejection.pr_number, ejection.head_sha);
+            let marker = format!("{head}occurrence={})", ejection.occurrence);
+            if task.notes.contains(&marker) {
+                return false;
+            }
+            if task.notes.contains(&head) {
+                return true;
+            }
+            if let Err(error) = requeue(ejection.pr_number, &ejection.head_sha) {
+                tracing::warn!(task_id = %ejection.task_id, pr = ejection.pr_number, %error, "cas-dab7: infra-only queue exit not requeued");
+                return true;
+            }
+            let _ = store.append_note(&ejection.task_id, &format!(
+                "PR #{} re-entered the merge queue automatically after an infra-only exit ({cause}); a second exit at this head will be relayed. {marker}",
+                ejection.pr_number,
+            ));
+            tracing::info!(task_id = %ejection.task_id, pr = ejection.pr_number, %cause, "cas-dab7: requeued infra-only queue exit");
+            false
+        })
+        .collect()
 }
 
 #[cfg(test)]

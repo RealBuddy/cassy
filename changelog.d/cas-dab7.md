@@ -1,0 +1,7 @@
+### Changed — CI
+
+- **Merge-queue suite archive builds on the warm heavy slots** — Was: the queue's suite archive compiled on a GitHub-hosted runner in 8–15 minutes, and a lost hosted runner held the entry for up to 50 minutes. Now: with `CASSY_MERGE_QUEUE_SELF_HOSTED=enabled`, a soundwave heavy slot builds it in about 3–4 minutes from its warm target directory. The hosted job adopts that archive, or builds it itself when the slot is not picked up within 5 minutes or not done within 10. An offline slot never holds the required check.
+- **Runner-caused merge-queue exits go back in the queue** — Was: a PR that left the queue because its hosted runner lost contact with GitHub or its queue check timed out woke the supervisor. If the failed run named a job, it also returned the task to its worker for a repair cycle. Now: the factory daemon reads GitHub's removal reason and the failed job's annotations. A runner-caused exit with no failing test is requeued once per PR head at that exact head. A second exit on the same head, or a refused requeue, is relayed as before.
+- **The stale merge-queue run watchdog matches queue job names** — Was: queue runs prefix the archive job's name ("Merge queue proof / …"), so the watchdog never matched it and a hung run held its entry until GitHub's 60-minute check timeout. Now: it matches the prefixed name and cancels after 40 minutes. The hosted archive job also times out at 30 minutes, which the daemon requeues.
+
+<!-- ci-steps-moved: ci.yml:fast-validation-suite-build -->
