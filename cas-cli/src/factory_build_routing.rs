@@ -24,7 +24,7 @@ pub(crate) struct BuildCapacity {
     pub cpu_count: usize,
     pub cpu_psi_avg10: Option<f64>,
     pub memory_psi_avg10: Option<f64>,
-    /// This store's newest Cloud pull: a routed task must be older (cas-58bd).
+    /// This store's newest Cloud pull: a routed task must be older.
     #[serde(default)]
     pub pulled_at: Option<DateTime<Utc>>,
 }
@@ -180,6 +180,24 @@ impl Recipe {
 
     fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The queued `WorkerSpec` for staffing this recipe locally; `None` for an
+    /// empty recipe, which the session default already serves.
+    fn worker_spec(&self, root: &Path) -> Result<Option<String>, String> {
+        use crate::mcp::tools::service::factory_ops;
+        if self.is_empty() { return Ok(None); }
+        let spec = match self.lane.as_deref() {
+            Some(lane) => {
+                let snapshot = crate::factory_preflight::collect_live_capability_snapshot();
+                let mut specs = factory_ops::build_lane_spawn_specs(1, lane, None, None, &snapshot)?.0;
+                serde_json::to_string(&specs.remove(0)).map_err(|error| error.to_string())?
+            }
+            None => factory_ops::build_spawn_spec_json_with_project_config(
+                self.cli.as_deref(), self.model.as_deref(), self.effort.as_deref(), Some(root.join("config.toml")),
+            )?,
+        };
+        Ok(Some(spec))
     }
 
     fn render(&self) -> String {
@@ -544,8 +562,8 @@ pub(crate) fn reconcile_retry(root: &Path, sender: &str, key: &str, send_failed:
     Ok(true)
 }
 
-/// Retire an accepted ask whose task is still Open, unassigned and unleased
-/// (cas-8731). False: it is staffed, or another retirement won the race.
+/// Retire an accepted ask whose task is still Open, unassigned and unleased.
+/// False: it is staffed, or another retirement won the race.
 fn retire_unstaffed(
     root: &Path,
     tasks: &dyn crate::store::TaskStore,
@@ -576,7 +594,7 @@ pub(crate) fn free_worker_slots(root: &Path) -> usize {
     live_workers(root).map(|workers| workers.remaining(&config)).unwrap_or(0)
 }
 
-/// cas-58bd: settle an accepted ask nobody staffed, at its lifetime or on the
+/// Settle an accepted ask nobody staffed, at its lifetime or on the
 /// receiver's refusal (`refused_by` = refusing agent and the ask it answers).
 /// Retire it, then re-route or queue a local worker; with no slot the task
 /// waits for local admission. False: retry later (project hold).
@@ -621,9 +639,15 @@ pub(crate) fn reclaim(
     if task.status == cas_types::TaskStatus::Open && task.assignee.is_none()
         && !task.notes.lines().any(|line| line.starts_with(ROUTE_MARKER))
     {
-        crate::store::open_spawn_queue_store(root).map_err(|error| error.to_string())?
-            .enqueue_ready_workers(&[task.id], free_worker_slots(root), Some(session), None)
-            .map_err(|error| error.to_string())?;
+        // Staff the routed recipe or nothing; never the session default.
+        match recipe.worker_spec(root) {
+            Ok(spec) => {
+                crate::store::open_spawn_queue_store(root).map_err(|error| error.to_string())?
+                    .enqueue_ready_workers(&[task.id], free_worker_slots(root), Some(session), spec.as_deref())
+                    .map_err(|error| error.to_string())?;
+            }
+            Err(error) => tracing::warn!(task = task_id, %error, "routed recipe unavailable here; not staffing locally"),
+        }
     }
     Ok(true)
 }
@@ -736,7 +760,7 @@ fn prepare(
             && peer.machine_id.as_deref().is_some_and(|id| id != local_machine)
     };
     // A receiver can staff only a task its store holds: route only to a peer
-    // whose newest pull follows Cloud's acceptance of this task (cas-58bd).
+    // whose newest pull follows Cloud's acceptance of this task.
     let accepted = crate::cloud::SyncQueue::open_read_only(root).ok()
         .and_then(|queue| queue.revision_observed_at(crate::cloud::EntityType::Task, &task.id).ok().flatten());
     let mut unsynced = false;
@@ -1192,7 +1216,9 @@ mod tests {
         assert_eq!(previous, "abandoned");
     }
 
-    async fn accept_route(server: &MockServer, root: &Path, sender: &cas_types::Agent, id: &str) -> crate::cloud::peer_mailbox::PeerSend {
+    async fn accept_route(
+        server: &MockServer, root: &Path, sender: &cas_types::Agent, id: &str, recipe: Recipe,
+    ) -> crate::cloud::peer_mailbox::PeerSend {
         server.reset().await;
         Mock::given(method("GET")).and(path("/api/agents"))
             .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 1, 4.0, 0)])))
@@ -1200,7 +1226,11 @@ mod tests {
         Mock::given(method("POST")).and(path("/api/peer-messages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": id, "status": "queued"})))
             .mount(server).await;
-        assert!(retry_route(root, sender).await.unwrap().is_some());
+        let (route_root, route_sender) = (root.to_path_buf(), sender.clone());
+        assert!(tokio::task::spawn_blocking(move || route(
+            &route_root, &route_sender, "cas-retry", None, &recipe, &Default::default(),
+            &crate::factory_build_guard::evaluate(8, Some(24.0), 5, 1, 5),
+        )).await.unwrap().unwrap().is_some());
         let post = server.received_requests().await.unwrap().into_iter()
             .find(|request| request.method == "POST").unwrap();
         serde_json::from_slice(&post.body).unwrap()
@@ -1214,12 +1244,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn cas_58bd_daemon_reroutes_then_staffs_an_unstaffed_route_at_its_lifetime() {
+    async fn daemon_reroutes_then_staffs_an_unstaffed_route_at_its_lifetime() {
         let server = MockServer::start().await;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_FACTORY_BUILD_GUARD", "off");
         let (root, sender) = failed_route_fixture(&server, env.home()).await;
-        let original = accept_route(&server, &root, &sender, "original-42950a15").await;
+        let original = accept_route(&server, &root, &sender, "original-42950a15", Recipe::default()).await;
         let agents = crate::store::open_agent_store(&root).unwrap();
         for index in 0..8 {
             let mut worker = cas_types::Agent::new(format!("worker-{index}"), format!("worker-{index}"));
@@ -1266,46 +1296,81 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn cas_58bd_receiver_without_the_task_refuses_and_sender_staffs_locally() {
-        let server = MockServer::start().await;
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        env.set("CAS_FACTORY_BUILD_GUARD", "off");
-        let project = env.home().join("sender");
-        std::fs::create_dir_all(&project).unwrap();
-        let (root, sender) = failed_route_fixture(&server, &project).await;
-        let ask = accept_route(&server, &root, &sender, "original-42950a15").await;
+    async fn receiver_that_cannot_staff_refuses_and_sender_staffs_the_routed_recipe_locally() {
+        use crate::cloud::peer_mailbox::{PeerAckOutcome, PeerSend, PeerScope, ClaimedPeerMessage, build_routes};
+        for synced_here in [false, true] {
+            let server = MockServer::start().await;
+            let mut env = crate::test_support::TestEnvGuard::temp_home();
+            env.set("CAS_FACTORY_BUILD_GUARD", "off");
+            let project = env.home().join("sender");
+            std::fs::create_dir_all(&project).unwrap();
+            let (root, mut sender) = failed_route_fixture(&server, &project).await;
+            sender.machine_id = Some("sender-machine".into());
+            let ask = accept_route(&server, &root, &sender, "original-42950a15", sonnet_high()).await;
 
-        // The receiver has not synced cas-retry: it refuses instead of chatting.
-        let receiver_project = env.home().join("receiver");
-        std::fs::create_dir_all(&receiver_project).unwrap();
-        let receiver_root = crate::store::init_cas_dir(&receiver_project).unwrap();
-        let mut receiver = cas_types::Agent::new("best".into(), "best".into());
-        receiver.role = cas_types::AgentRole::Supervisor;
-        crate::store::open_agent_store(&receiver_root).unwrap().register(&receiver).unwrap();
-        let claimed = |body: String, sender: &str, in_reply_to: Option<&str>| crate::cloud::peer_mailbox::ClaimedPeerMessage {
-            id: "original-42950a15".into(), project_id: REPO.into(), recipient_agent_id: String::new(),
-            sender_agent_id: sender.into(), sender_name: sender.into(), sender_machine_id: None, sender_session: None,
-            body, summary: None, in_reply_to: in_reply_to.map(Into::into), created_at: Utc::now().to_rfc3339(),
-            attempts: 0, sender_label: None, scope: crate::cloud::peer_mailbox::PeerScope::Project,
-        };
-        let outcome = crate::cloud::peer_mailbox::build_routes::ingest(
-            &receiver_root, "receiver", &receiver, &claimed(ask.body.clone(), &sender.id, None)).unwrap();
-        assert_eq!(outcome, Some(crate::cloud::peer_mailbox::PeerAckOutcome::Rejected));
-        let refusal: String = rusqlite::Connection::open(receiver_root.join("cas.db")).unwrap()
-            .query_row("SELECT payload FROM peer_message_outbox", [], |row| row.get(0)).unwrap();
-        let refusal: crate::cloud::peer_mailbox::PeerSend = serde_json::from_str(&refusal).unwrap();
-        assert_eq!((refusal.recipient_agent_id.as_str(), refusal.in_reply_to.as_deref()), (sender.id.as_str(), Some("original-42950a15")));
+            let receiver_project = env.home().join("receiver");
+            std::fs::create_dir_all(&receiver_project).unwrap();
+            let receiver_root = crate::store::init_cas_dir(&receiver_project).unwrap();
+            let mut receiver = cas_types::Agent::new("best".into(), "best".into());
+            receiver.role = cas_types::AgentRole::Supervisor;
+            crate::store::open_agent_store(&receiver_root).unwrap().register(&receiver).unwrap();
+            let claimed = |body: String, sender: &str, in_reply_to: Option<&str>| ClaimedPeerMessage {
+                id: "original-42950a15".into(), project_id: REPO.into(), recipient_agent_id: String::new(),
+                sender_agent_id: sender.into(), sender_name: sender.into(), sender_machine_id: None, sender_session: None,
+                body, summary: None, in_reply_to: in_reply_to.map(Into::into), created_at: Utc::now().to_rfc3339(),
+                attempts: 0, sender_label: None, scope: PeerScope::Project,
+            };
+            if synced_here {
+                // The receiver holds the task, but its spawn fails on the routed recipe.
+                let task = crate::store::open_task_store(&root).unwrap().get("cas-retry").unwrap();
+                crate::store::open_task_store(&receiver_root).unwrap().add(&task).unwrap();
+                crate::store::open_prompt_queue_store(&receiver_root).unwrap().enqueue_idempotent(
+                    "peer:local-sup@sender-machine", "best",
+                    &crate::cloud::peer_mailbox::render_prompt(&claimed(ask.body.clone(), &sender.id, None)),
+                    Some("receiver-factory"), None, None, "peer:original-42950a15",
+                    Some(&cas_store::QueueOrigin::Daemon),
+                ).unwrap();
+                let core = crate::mcp::CasCore::with_daemon(receiver_root.clone(), None, None);
+                #[cfg(feature = "mcp-proxy")]
+                let service = crate::mcp::CasService::new(core, None);
+                #[cfg(not(feature = "mcp-proxy"))]
+                let service = crate::mcp::CasService::new(core);
+                let request = serde_json::json!({"action":"spawn_workers", "task_id":"cas-retry", "model":"claude-opus-4-8"});
+                let error = service.factory_spawn_workers_in(
+                    &crate::ops::fleet::FleetContext::operator("receiver-factory"),
+                    serde_json::from_value(request).unwrap(),
+                ).await.unwrap_err();
+                assert_eq!(error.data.unwrap()["code"], RecipeMismatch::CODE);
+            } else {
+                // The receiver has not synced the task: it refuses at ingest.
+                let outcome = build_routes::ingest(&receiver_root, "receiver", &receiver, &claimed(ask.body.clone(), &sender.id, None)).unwrap();
+                assert_eq!(outcome, Some(PeerAckOutcome::Rejected));
+            }
+            let refusal: String = rusqlite::Connection::open(receiver_root.join("cas.db")).unwrap()
+                .query_row("SELECT payload FROM peer_message_outbox", [], |row| row.get(0)).unwrap();
+            let refusal: PeerSend = serde_json::from_str(&refusal).unwrap();
+            assert_eq!(
+                (refusal.recipient_agent_id.as_str(), refusal.in_reply_to.as_deref()),
+                (sender.id.as_str(), Some("original-42950a15")),
+                "synced_here={synced_here}",
+            );
 
-        // A refusal from anyone but the routed peer is ignored.
-        let ingest = |from: &str| crate::cloud::peer_mailbox::build_routes::ingest(
-            &root, "local", &sender, &claimed(refusal.body.clone(), from, refusal.in_reply_to.as_deref())).unwrap();
-        assert_eq!(ingest("impostor"), Some(crate::cloud::peer_mailbox::PeerAckOutcome::Delivered));
-        assert_eq!(spawn_session(&root, "cas-retry"), None);
-        assert!(crate::cloud::peer_mailbox::build_route_ownership(&root, &ask.dedupe_key).unwrap().is_some());
-        // The sender settles the routed peer's refusal mechanically.
-        assert_eq!(ingest("best"), Some(crate::cloud::peer_mailbox::PeerAckOutcome::Delivered));
-        assert!(crate::cloud::peer_mailbox::build_route_ownership(&root, &ask.dedupe_key).unwrap().is_none());
-        assert_eq!(spawn_session(&root, "cas-retry").as_deref(), Some("local"));
+            // A refusal from anyone but the routed peer is ignored.
+            let ingest = |from: &str| build_routes::ingest(
+                &root, "local", &sender, &claimed(refusal.body.clone(), from, refusal.in_reply_to.as_deref())).unwrap();
+            assert_eq!(ingest("impostor"), Some(PeerAckOutcome::Delivered));
+            assert_eq!(spawn_session(&root, "cas-retry"), None);
+            assert!(crate::cloud::peer_mailbox::build_route_ownership(&root, &ask.dedupe_key).unwrap().is_some());
+            // The sender settles the routed peer's refusal mechanically, with
+            // the routed recipe rather than the session default.
+            assert_eq!(ingest("best"), Some(PeerAckOutcome::Delivered));
+            assert!(crate::cloud::peer_mailbox::build_route_ownership(&root, &ask.dedupe_key).unwrap().is_none());
+            assert_eq!(spawn_session(&root, "cas-retry").as_deref(), Some("local"));
+            let spec: String = rusqlite::Connection::open(root.join("cas.db")).unwrap()
+                .query_row("SELECT worker_spec FROM spawn_queue WHERE task_id='cas-retry'", [], |row| row.get(0)).unwrap();
+            let spec: cas_mux::WorkerSpec = serde_json::from_str(&spec).unwrap();
+            assert_eq!((spec.model.as_deref(), spec.effort), (Some("claude-sonnet-5-5"), Some(cas_mux::Effort::High)));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1516,7 +1581,7 @@ mod tests {
         teammate["user_id"] = "other-owner".into();
         let mut unknown_owner = peer("best", 3, 4.0, 0);
         unknown_owner.as_object_mut().unwrap().remove("user_id");
-        // cas-58bd: the peer's newest pull predates Cloud's acceptance of the task.
+        // The peer's newest pull predates Cloud's acceptance of the task.
         let mut behind = peer("lagging", 3, 4.0, 0);
         let mut capacity: serde_json::Value =
             serde_json::from_str(behind["metadata"][CAPACITY_META].as_str().unwrap()).unwrap();

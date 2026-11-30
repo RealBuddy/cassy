@@ -1711,6 +1711,13 @@ pub(super) fn report_provision_failure(
     let worker = worker_name.to_owned();
     let task = task_id.map(str::to_owned);
     let detail = detail.to_owned();
+    if let Some(task) = task.clone() {
+        // A routed task that cannot be staffed here goes back to its requester.
+        let (cas_dir, detail) = (cas_dir.clone(), detail.clone());
+        super::store_worker::persist_or_defer("refuse failed build route", move || {
+            crate::cloud::peer_mailbox::build_routes::refuse_failed_spawn(&cas_dir, &task, &detail).map(drop)
+        });
+    }
     super::store_worker::persist_or_defer("notify supervisor of provision failure", move || {
         enqueue_spawn_outcome_notice(
             &cas_dir,

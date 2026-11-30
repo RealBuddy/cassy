@@ -380,7 +380,7 @@ fn tick_at(root: &Path, session: &str, now: i64) -> anyhow::Result<()> {
             failed_routes.insert(id);
         }
     }
-    // cas-58bd: an accepted ask still unstaffed at its lifetime is retired and
+    // An accepted ask still unstaffed at its lifetime is retired and
     // re-routed or staffed locally, with no supervisor or re-spawn needed.
     let lifetimes = {
         let mut stmt = conn.prepare("SELECT id,json_extract(payload,'$.dedupe_key') FROM peer_message_outbox WHERE state='sent' AND cloud_id IS NOT NULL AND created_at<=?1 AND json_valid(payload) AND json_extract(payload,'$.dedupe_key') LIKE 'build-route:%' AND json_extract(payload,'$.lifetime_checked') IS NULL")?;
