@@ -3287,9 +3287,25 @@ PYTHON
     env.set("CAS_AGENT_ROLE", "supervisor");
     let supervisor = CasCore::with_daemon(root.clone(), None, None);
     supervisor.set_agent_id_for_testing("supervisor-session".into());
-    for route in ["request_changes", "merge_conflict", "verifier_rejection"] {
+    let agents = open_agent_store(&root).unwrap();
+    let mut worker = agents.get("recovery-session").unwrap();
+    worker.metadata.insert("clone_path".into(), f.worker_path.display().to_string());
+    agents.update(&worker).unwrap();
+    parked.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+        work_target: parked.deliverables.work_target.clone().unwrap(),
+        assignee: WORKER.into(), branch: BRANCH.into(),
+        base_sha: git(repo, &["rev-parse", "main"]),
+    });
+    for route in ["request_changes", "merge_conflict", "verifier_rejection", "conflict_start_recorded", "conflict_start_live"] {
+        if route == "conflict_start_live" {
+            std::fs::write(repo.join("footer.css"), ".footer { gap: 20px; }\n").unwrap();
+            git(repo, &["add", "footer.css"]);
+            git(repo, &["commit", "-qm", "Target adds a conflicting footer"]);
+            git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        }
         for case in ["queued", "dequeue_failure", "disable_failure", "moved", "unarmed", "absent", "in_progress"] {
             let mut current = parked.clone();
+            current.deliverables.merge_conflicted = route == "conflict_start_recorded";
             if case == "in_progress" { current.status = TaskStatus::InProgress; }
             tasks.update(&current).unwrap();
             let state_path = root.join("pr-state.json");
@@ -3313,6 +3329,12 @@ PYTHON
                     let _ = crate::mcp::tools::core::task::lifecycle::parked_conflicts::return_to_worker(
                         &root, &parked, "main", &f.predecessor, &["footer.css".into()], "supervisor-session");
                 }
+                "conflict_start_recorded" | "conflict_start_live" => {
+                    let result = f.core.cas_task_start_with_options(Parameters(crate::mcp::tools::TaskStartRequest {
+                        id: TASK.into(), brief: Some(true), force: None,
+                    })).await;
+                    assert_eq!(result.is_ok(), !matches!(case, "dequeue_failure" | "disable_failure" | "moved"), "{route}/{case}: {result:?}");
+                }
                 _ => {
                     let mut verdict = cas_types::Verification::new("ver-repair".into(), TASK.into());
                     verdict.status = cas_types::VerificationStatus::Rejected;
@@ -3322,7 +3344,7 @@ PYTHON
             let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
             let returned = tasks.get(TASK).unwrap();
             let failed = matches!(case, "dequeue_failure" | "disable_failure" | "moved");
-            assert_eq!(returned.status, if case == "in_progress" { TaskStatus::InProgress } else if failed { TaskStatus::AwaitingMerge } else { TaskStatus::Open }, "{route}/{case}");
+            assert_eq!(returned.status, if case == "in_progress" { TaskStatus::InProgress } else if failed { TaskStatus::AwaitingMerge } else if route.starts_with("conflict_start") { TaskStatus::InProgress } else { TaskStatus::Open }, "{route}/{case}");
             assert_eq!(returned.assignee, parked.assignee);
             if !failed && !matches!(case, "absent" | "in_progress") {
                 assert_eq!(state["queued"], false, "{route}/{case}");

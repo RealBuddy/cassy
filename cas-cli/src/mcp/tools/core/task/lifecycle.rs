@@ -2941,6 +2941,8 @@ impl CasCore {
         }
 
         if resuming_awaiting_merge {
+            crate::mcp::tools::core::workflow::protected_pr::release_for_repair(&self.cas_root, &task.id)
+                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error))?;
             if let Some((target_ref, paths)) = live_conflict.as_ref() {
                 task.notes = format!(
                     "{}{}[{}] ✅ DECISION parked tip conflicts with {target_ref} in {}; owner resumes for a conflict-only repair (cas-2bdf). Merge the target into the branch rather than rebasing: prior test receipts stay valid when the resolution touches only CHANGELOG.md or generated hub-web/dist files",
