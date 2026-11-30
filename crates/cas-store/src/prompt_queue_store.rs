@@ -2900,8 +2900,8 @@ pub trait PromptQueueStore: Send + Sync {
     }
 
     /// Queue a prompt with structured sender attribution persisted on the same
-    /// durable row. Existing MCP senders pass `None`; Commander messages pass
-    /// their explicit device/operator wire object.
+    /// durable row. Commander messages pass their explicit device/operator wire
+    /// object; MCP senders can persist message intent without changing the body.
     fn enqueue_attributed_urgent_with_outcome(
         &self,
         source: &str,
@@ -6001,8 +6001,18 @@ fn recipient_action_satisfies_alarm_on_conn(conn: &Connection, prompt_id: i64) -
             "OR (q.transport_delivered_at IS NOT NULL AND EXISTS (
             SELECT 1 FROM agents recipient
              WHERE recipient.factory_session = q.factory_session
-               AND recipient.role = 'worker' AND recipient.name = q.target
-               AND ({})))",
+               AND ((recipient.role = 'worker' AND recipient.name = q.target
+                     AND ({}))
+                 OR (recipient.role = 'supervisor'
+                     AND (recipient.name = q.target OR q.target = 'supervisor')
+                     AND EXISTS (SELECT 1 FROM prompt_queue outbound
+                         WHERE outbound.origin_kind = 'registered_agent'
+                           AND outbound.origin_agent_id = recipient.id
+                           AND outbound.factory_session = q.factory_session
+                           AND outbound.target = q.source
+                           AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
+                               THEN outbound.attribution_json ELSE '{{}}' END, '$.message_kind') = 'answer'
+                           AND julianday(outbound.created_at) > julianday(q.transport_delivered_at))))))",
             evidence.join(" OR ")
         );
     }
