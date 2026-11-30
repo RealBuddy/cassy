@@ -530,8 +530,9 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
 /// cas-eda0: a parked delivery that `worktree_merge` lands with green CI is
 /// closed by Cassy using its pre-merge approval: no worker re-close, the parked
 /// close reason and the merge SHA are recorded, and the worker hears once.
-/// A rejected verdict prevents publication; a red-CI override never auto-closes. A merge
-/// without check runs still starts the close and records its unconfirmed CI.
+/// A rejected verdict prevents publication, and so does red lane CI even after
+/// approval and with a legacy override. A merge without check runs still starts
+/// the close and records its unconfirmed CI.
 #[tokio::test]
 async fn cassy_closes_green_merged_delivery_on_approval_cas_eda0() {
     premerge_record_then_merge(&[
@@ -541,7 +542,7 @@ async fn cassy_closes_green_merged_delivery_on_approval_cas_eda0() {
         ("green-rejected", "success", Some("rejected"), false),
         ("advisory-no-checks", "no-checks", Some("approved"), true),
         ("advisory-pending-docs", "pending", Some("approved"), true),
-        ("red-override", "failure", Some("approved"), false),
+        ("red-approved", "failure", Some("approved"), false),
         ("fresh-branch", "success", Some("approved"), true),
     ])
     .await;
@@ -774,6 +775,7 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
         merge.allow_trunk = Some(true);
         merge.cleanup = Some(false);
         if conclusion == "failure" {
+            // Legacy clients still send these; red CI is never waived.
             merge.supervisor_override = Some(true);
             merge.reason = Some("red run reviewed".to_string());
         }
@@ -1066,6 +1068,16 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(notices, 1, "one supervisor verdict handoff");
             continue;
         }
+        if conclusion == "failure" {
+            // Rerun or repair: an approved candidate on red CI stays unpublished.
+            supervisor.factory(Parameters(merge)).await.expect_err("red lane CI holds publication");
+            assert_eq!(git_stdout(&repo.root, &["rev-parse", "main"]), target_before);
+            assert!(!cas_git_is_ancestor(&repo.root, &delivery_branch, "main"));
+            let held = task_store.get(&task.id).unwrap();
+            assert_eq!(held.status, TaskStatus::AwaitingMerge, "{row}");
+            assert!(held.deliverables.green_merge_commit.is_none());
+            continue;
+        }
         let merged = if row == "green-approved" {
             // A close slower than the post-commit grace, deterministically.
             env.set("CAS_TEST_POST_MERGE_DELAY_MS", "300");
@@ -1091,7 +1103,6 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
         assert_eq!(after_merge.status == TaskStatus::Closed, closes, "{row}: {merged}");
         let admission = match conclusion {
             "success" => "green",
-            "failure" => "override",
             _ => "advisory",
         };
         let stored = serde_json::to_value(&after_merge.deliverables).unwrap();
@@ -1113,8 +1124,6 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
         if closes {
             assert_eq!(after_merge.close_reason.as_deref(), Some(parked_reason.as_str()));
             assert_eq!(after_merge.assignee.as_deref(), Some(worker.as_str()), "{row}: attributed to the assignee");
-        } else {
-            assert_eq!(after_merge.status, TaskStatus::AwaitingMerge, "CI override stays a manual close: {row}: {merged}");
         }
 
         let worker_prompts: Vec<String> = cas::store::open_prompt_queue_store(&cas_root)
