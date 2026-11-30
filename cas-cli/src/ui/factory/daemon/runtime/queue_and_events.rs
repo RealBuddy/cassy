@@ -1373,18 +1373,19 @@ pub(super) fn append_spawn_audit(
     // choke point every spawn stage already flows through — so no call site
     // can report a stage to the log and forget to report it to the store.
     //
-    // Audit stages must never break a spawn. Registration also ends durable
-    // replacement intent: retry it off-loop rather than leaving a completed
-    // recycle pending for the rest of the session when this write fails.
     if let Some(id) = request_id {
         if let Some(state) = cas_store::SpawnLifecycleState::from_stage_outcome(stage, outcome) {
-            if state == cas_store::SpawnLifecycleState::Registered {
-                record_terminal_spawn_state(cas_dir, id, state, worker_name.filter(|name| !name.is_empty()), detail);
+            let worker_name = worker_name.filter(|name| !name.is_empty());
+            if state.is_terminal() {
+                let unnamed_slot = worker_name.is_none()
+                    && (matches!(stage, "prepare" | "provision" | "launch")
+                        || (stage == "dequeue" && outcome == "cancelled"));
+                record_terminal_spawn_state(cas_dir, id, state, worker_name, detail, unnamed_slot);
             } else if let Ok(queue) = crate::store::open_spawn_queue_store(cas_dir) {
                 let _ = queue.record_spawn_state(
                     id,
                     state,
-                    worker_name.filter(|name| !name.is_empty()),
+                    worker_name,
                     (!detail.is_empty()).then_some(detail),
                 );
             }
@@ -1565,7 +1566,7 @@ fn record_shutdown_outcome(
         &detail,
     );
     if let Some(id) = request_id {
-        record_terminal_spawn_state(cas_dir, id, state, None, &detail);
+        record_terminal_spawn_state(cas_dir, id, state, None, &detail, false);
     }
     // cas-b06f (spec-6194 P2.6): the supervisor asked for this, so it gets
     // ONE receipt with every worker's outcome, never a Critical worker_died
@@ -1666,24 +1667,25 @@ fn record_terminal_spawn_state(
     state: cas_store::SpawnLifecycleState,
     worker: Option<&str>,
     detail: &str,
+    unnamed_slot: bool,
 ) {
     let cas_dir = cas_dir.to_path_buf();
     let worker = worker.map(str::to_owned);
     let detail = detail.to_owned();
     super::store_worker::persist_or_defer("record lifecycle outcome", move || {
-        crate::store::open_spawn_queue_store(&cas_dir)
-            .map_err(|error| error.to_string())?
-            .record_spawn_state(request_id, state, worker.as_deref(), Some(&detail))
-            .map_err(|error| error.to_string())
+        let queue = crate::store::open_spawn_queue_store(&cas_dir)?;
+        if unnamed_slot {
+            queue.record_unnamed_spawn_failure(request_id, &detail)?;
+        } else {
+            queue.record_spawn_state(request_id, state, worker.as_deref(), Some(&detail))?;
+        }
+        Ok::<(), anyhow::Error>(())
     });
 }
 
 /// cas-d741: a spawn that fails in provisioning ends its request row
 /// `failed` with the reason, so worker_status names it FAILED instead of
 /// leaving it "queued — UNCONFIRMED" with the cause only in the session log.
-/// The audit line's own row write is best effort and is lost under a spent
-/// pass budget (GH #1165), so the terminal state and, if the direct notice
-/// fails, the supervisor notice go through the store worker as well.
 pub(super) fn report_provision_failure(
     cas_dir: &std::path::Path,
     factory_session: &str,
@@ -1702,15 +1704,6 @@ pub(super) fn report_provision_failure(
         "failed",
         detail,
     );
-    if let Some(request_id) = request_id {
-        record_terminal_spawn_state(
-            cas_dir,
-            request_id,
-            cas_store::SpawnLifecycleState::Failed,
-            Some(worker_name),
-            detail,
-        );
-    }
     // A spent loop budget must not downgrade the deferred notice to ordinary
     // inbox traffic: retry the same blocker-bearing enqueue off the loop.
     let cas_dir = cas_dir.to_path_buf();
@@ -11593,11 +11586,15 @@ impl FactoryDaemon {
             if holds_spawn_slot {
                 self.app.spawning_count = self.app.spawning_count.saturating_sub(1);
             }
+            let worker = match &pending {
+                PendingSpawn::Named { name, .. } => Some(name.as_str()),
+                _ => None,
+            };
             append_spawn_audit(
                 self.app.cas_dir(),
                 &self.session_name,
                 request_id,
-                None,
+                worker,
                 "dequeue",
                 "cancelled",
                 &format!("{description}: dropped by a supervisor spawn-queue restart"),
@@ -11811,6 +11808,7 @@ impl FactoryDaemon {
                                     self.app.cas_dir(), request.id,
                                     cas_store::SpawnLifecycleState::Failed, None,
                                     "Invalid scoped teardown generation; no process stopped",
+                                    false,
                                 );
                                 continue;
                             }
@@ -11849,6 +11847,7 @@ impl FactoryDaemon {
                             self.app.cas_dir(), request.id,
                             cas_store::SpawnLifecycleState::Failed, None,
                             "Automatic account switching removed; usage-limited worker kept waiting on its current account.",
+                            false,
                         );
                         continue;
                     }
@@ -13094,6 +13093,7 @@ impl FactoryDaemon {
                             cas_store::SpawnLifecycleState::Failed,
                             Some(&name),
                             &detail,
+                            false,
                         );
                         let still_running =
                             self.app.worker_names().iter().any(|worker| worker == &name);
