@@ -1086,6 +1086,42 @@ fn cas_0cdaa_action_after_scan_cancels_durable_sender_bounce() {
     assert!(f.scan().is_empty());
 }
 
+#[tokio::test]
+async fn gh_2568_supervisor_scope_answer_retires_unconfirmed_request_alarm() {
+    let _env = env();
+    for kind in [None, Some("answer")] {
+        let mut f = Fixture::new();
+        let id = handed_off_row(&f, "worker", SUPERVISOR);
+        let context = message_attention::AttentionInputs::from_daemon(&f.daemon);
+        let candidates = super::super::poison_sweep_jobs::read_bounces(
+            &context,
+            &HashMap::new(),
+            cas_mux::SupervisorCli::Codex,
+        );
+        let pending = candidates.into_iter().find(|candidate| candidate.row.id == id).unwrap();
+        let core = crate::mcp::CasCore::with_daemon(f.cas_dir.clone(), None, None);
+        core.set_agent_id_for_testing(format!("{SUPERVISOR}-id"));
+        #[cfg(feature = "mcp-proxy")]
+        let service = crate::mcp::CasService::new(core, None);
+        #[cfg(not(feature = "mcp-proxy"))]
+        let service = crate::mcp::CasService::new(core);
+        let request = serde_json::from_value(serde_json::json!({
+            "action":"message", "target":"worker", "kind":kind,
+            "summary":"Scope granted", "message":"Granted the requested producer scope."
+        })).unwrap();
+        service.coordination(rmcp::handler::server::wrapper::Parameters(request)).await.unwrap();
+        let report = f.queue.message_delivery_report(id).unwrap().unwrap();
+        assert!(report.confirmed_at.is_none());
+        assert_eq!(report.confirmation_source, cas_store::ConfirmationSource::Unconfirmed);
+        assert_eq!(report.recipient_receipt, Some(cas_store::SurfacingSource::TransportClaimed));
+        super::super::poison_sweep_jobs::write_bounce(
+            &context, pending, Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        );
+        let alarms = f.scan();
+        assert!(alarms.iter().any(|row| row.source == "delivery-watchdog"));
+    }
+}
+
 #[test]
 fn cas_0cdaa_forged_outbound_source_is_not_recipient_action() {
     let _env = env();
