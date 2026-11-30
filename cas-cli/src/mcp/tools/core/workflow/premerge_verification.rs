@@ -264,7 +264,13 @@ pub(crate) struct Approval {
     pub candidate: Candidate,
     pub dispatch_id: String,
     pub verdict_id: String,
-    require_disjoint: bool,
+    target_advance: TargetAdvancePolicy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetAdvancePolicy {
+    ExistingProof,
+    RequireDisjoint,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -777,10 +783,10 @@ impl Candidate {
     }
 
     pub(crate) fn validate(&self, root: &Path, task: &Task) -> Result<(), String> {
-        self.validate_on_target(root, task, false).map(|_| ())
+        self.validate_on_target(root, task, TargetAdvancePolicy::ExistingProof).map(|_| ())
     }
 
-    fn validate_on_target(&self, root: &Path, task: &Task, require_disjoint: bool) -> Result<Option<(String, String)>, String> {
+    fn validate_on_target(&self, root: &Path, task: &Task, policy: TargetAdvancePolicy) -> Result<Option<(String, String)>, String> {
         if context_digest(root, task)? != self.context_digest
             || git(&self.repository, &["rev-parse", &self.source_branch])? != self.source_sha
         {
@@ -799,7 +805,7 @@ impl Candidate {
         {
             self.verify_landing(&target)?;
             Ok(None)
-        } else if require_disjoint && target != self.target_sha {
+        } else if policy == TargetAdvancePolicy::RequireDisjoint && target != self.target_sha {
             if !self.disjoint_target_advance(&target)? {
                 return Err("target moved into the reviewed delivery scope; review the new candidate".into());
             }
@@ -1090,7 +1096,7 @@ impl Approval {
         if report.covered() && !report.approves(&self.dispatch_id, &self.verdict_id) {
             return Err(crate::gates::tag("G-104", "the approved report proof is no longer current"));
         }
-        if let Some((target, tree)) = self.candidate.validate_on_target(root, task, self.require_disjoint)
+        if let Some((target, tree)) = self.candidate.validate_on_target(root, task, self.target_advance)
             .map_err(|error| crate::gates::tag("G-104", error))?
         {
             self.record_target_advance(&target, &tree)?;
@@ -1129,7 +1135,7 @@ impl Approval {
 
     pub(crate) fn verify_landing(&self, landed: &str) -> Result<(), String> {
         let candidate = &self.candidate;
-        if self.require_disjoint {
+        if self.target_advance == TargetAdvancePolicy::RequireDisjoint {
             let target = candidate.landing_base(landed)?;
             if target != candidate.target_sha {
                 if !candidate.disjoint_target_advance(&target)? {
@@ -1245,7 +1251,7 @@ impl CasCore {
             candidate,
             dispatch_id: dispatch.id.clone(),
             verdict_id: verdict_id.into(),
-            require_disjoint: false,
+            target_advance: TargetAdvancePolicy::ExistingProof,
         };
         if !approval.reconcile_promotion().map_err(fail)? {
             return Err(fail(
@@ -1550,7 +1556,11 @@ impl CasCore {
                 });
             let approved = dispatch.state == cas_types::VerificationDispatchState::Resolved
                 && verdict.as_ref().is_some_and(|verdict| verdict.status == VerificationStatus::Approved);
-            let require_disjoint = approved && !report.covered() && receipt.transaction().is_none();
+            let target_advance = if approved && !report.covered() && receipt.transaction().is_none() {
+                TargetAdvancePolicy::RequireDisjoint
+            } else {
+                TargetAdvancePolicy::ExistingProof
+            };
             if dispatch.state == cas_types::VerificationDispatchState::Resolved
                 && !unbound_report_approval
                 && candidate.repository == repository
@@ -1566,7 +1576,7 @@ impl CasCore {
                     candidate: candidate.clone(),
                     dispatch_id: dispatch.id.clone(),
                     verdict_id: verdict.id.clone(),
-                    require_disjoint,
+                    target_advance,
                 };
                 if approval.reconcile_promotion().map_err(fail)? {
                     return Ok(Some(approval));
@@ -1576,14 +1586,16 @@ impl CasCore {
                 && candidate.repository == repository
                 && candidate.source_branch == source
                 && candidate.target_branch == target;
-            if same_boundary && require_disjoint && task.delivery_mode != cas_types::DeliveryMode::LocalMerge {
+            if same_boundary && target_advance == TargetAdvancePolicy::RequireDisjoint
+                && task.delivery_mode != cas_types::DeliveryMode::LocalMerge
+            {
                 refresh_review_target(repo, target).map_err(fail)?;
                 refreshed_target = true;
             }
             if same_boundary
                 && !unbound_report_approval
                 && dispatch.state != cas_types::VerificationDispatchState::Invalidated
-                && (candidate.validate_on_target(&self.cas_root, task, require_disjoint).is_ok()
+                && (candidate.validate_on_target(&self.cas_root, task, target_advance).is_ok()
                     || (receipt.transaction().is_some()
                         && repository_proof::verify_repository_proof(&candidate.proof).is_ok()))
             {
@@ -1595,7 +1607,7 @@ impl CasCore {
                         candidate,
                         dispatch_id: dispatch.id.clone(),
                         verdict_id: verdict.id,
-                        require_disjoint,
+                        target_advance,
                     }));
                 }
                 let dispatch = automatic::recover_expired_claim(self, dispatch).map_err(fail)?;
@@ -3146,6 +3158,8 @@ mod tests {
         for (overlap, revert) in [(false, false), (true, false), (true, true)] {
             let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } =
                 approved_train_delivery("main");
+            let parent = core.open_task_store().unwrap().get_parent_epic(&task.id).unwrap();
+            review_scope::inputs(&core, &task, parent.as_ref(), &dispatch).unwrap();
             let repo = dir.path();
             let moved = if overlap {
                 let edit = commit_file(repo, "README.md", &train_readme("new heading", "base"), "edit delivered file");
@@ -3173,7 +3187,6 @@ mod tests {
                 assert_eq!(fresh.target_sha, moved);
                 let mut repaired = task.clone();
                 repaired.notes.push_str(cas_store::REQUEST_CHANGES_AUDIT_PREFIX);
-                let parent = core.open_task_store().unwrap().get_parent_epic(&task.id).unwrap();
                 let review = review_scope::inputs(&core, &repaired, parent.as_ref(), &latest).unwrap();
                 assert_eq!(review["mode"], "full");
             } else {
