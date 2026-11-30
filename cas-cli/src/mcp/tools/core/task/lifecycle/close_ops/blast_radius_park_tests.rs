@@ -212,6 +212,7 @@ fn declared_parent_covers_only_real_sibling_test_mounts_cas_ba56() {
         None,
         None,
         BuildProofs::DeferredToAssembly,
+        "macOS",
         &mut ScopedProofTargetCache::default(),
     )
     .expect("mounted tests remain covered without a changed parent");
@@ -241,7 +242,7 @@ fn declared_parent_covers_only_real_sibling_test_mounts_cas_ba56() {
     }
     validate_risk_close_proofs_with_base_and_target_and_cache(
         &task, &changed, repo.path(), repo.path(), None, None,
-        BuildProofs::DeferredToAssembly, &mut ScopedProofTargetCache::default(),
+        BuildProofs::DeferredToAssembly, "macOS", &mut ScopedProofTargetCache::default(),
     ).expect("actual path mounts cover differently named sibling test files");
 
     std::fs::write(
@@ -265,7 +266,7 @@ fn declared_parent_covers_only_real_sibling_test_mounts_cas_ba56() {
     task.proof_targets.push("cas-cli named::close_ops::blast_radius_park_tests".into());
     validate_risk_close_proofs_with_base_and_target_and_cache(
         &task, &changed[2..], repo.path(), repo.path(), None, None,
-        BuildProofs::DeferredToAssembly, &mut ScopedProofTargetCache::default(),
+        BuildProofs::DeferredToAssembly, "macOS", &mut ScopedProofTargetCache::default(),
     ).expect("an explicit physical module target resolves ambiguous parent aliases");
 }
 

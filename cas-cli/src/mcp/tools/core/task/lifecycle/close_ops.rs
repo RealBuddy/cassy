@@ -1122,14 +1122,19 @@ fn has_platform_command(lower: &str) -> bool {
     })
 }
 
-fn has_platform_proof_note(notes: &str) -> bool {
-    notes.lines().any(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.contains("platform_proof")
-            && contains_word(&lower, "macos")
-            && has_platform_command(&lower)
-            && has_passing_result(&lower)
-    })
+fn has_platform_marker(lower: &str, required_platform: &str) -> bool {
+    if required_platform == "Linux" {
+        return lower
+            .split_once("] ")
+            .and_then(|(_, note)| note.strip_prefix("🧪 platform_proof "))
+            .is_some_and(|receipt| {
+                let mut platforms = receipt
+                    .split([';', ',', '|'])
+                    .filter_map(|field| field.trim().strip_prefix("platform="));
+                platforms.next() == Some("linux") && platforms.next().is_none()
+            });
+    }
+    contains_word(lower, "macos")
 }
 
 fn has_target_scope(lower: &str) -> bool {
@@ -1228,36 +1233,47 @@ fn has_at_least_three_runs(lower: &str) -> bool {
     })
 }
 
-/// A platform proof is deliberately a typed note rather than an unstructured
-/// close-reason claim. The note must identify macOS, a real platform command,
-/// and a passing result so a close receipt remains useful after the worker pane
-/// is gone.
-fn platform_proof_missing_evidence(notes: &str) -> Vec<&'static str> {
-    let lines = notes
+fn platform_proof_missing_evidence(notes: &str, required_platform: &str) -> Option<Vec<&'static str>> {
+    let (mut has_note, mut has_platform, mut has_command, mut has_result) =
+        (false, false, false, false);
+    for line in notes
         .lines()
-        .filter(|line| line.to_ascii_lowercase().contains("platform_proof"))
-        .collect::<Vec<_>>();
-    if lines.is_empty() {
-        return vec!["typed note_type=platform_proof"];
+        .map(str::to_ascii_lowercase)
+        .filter(|line| line.contains("platform_proof"))
+    {
+        has_note = true;
+        let platform = has_platform_marker(&line, required_platform);
+        let command = has_platform_command(&line);
+        let result = has_passing_result(&line);
+        if platform && command && result {
+            return None;
+        }
+        has_platform |= platform;
+        has_command |= command;
+        has_result |= result;
+    }
+    if !has_note {
+        return Some(vec!["typed note_type=platform_proof"]);
     }
 
     let mut missing = Vec::new();
-    if !lines.iter().any(|line| {
-        let lower = line.to_ascii_lowercase();
-        contains_word(&lower, "macos")
-    }) {
-        missing.push("macOS marker");
+    if !has_platform {
+        missing.push(if required_platform == "Linux" {
+            "platform=linux marker"
+        } else {
+            "macOS marker"
+        });
     }
-    if !lines.iter().any(|line| has_platform_command(&line.to_ascii_lowercase())) {
+    if !has_command {
         missing.push("recognized platform command (for example cargo or xcodebuild)");
     }
-    if !lines.iter().any(|line| has_passing_result(&line.to_ascii_lowercase())) {
+    if !has_result {
         missing.push("passing result (PASS, SUCCESS, exit 0, or status 0)");
     }
     if missing.is_empty() {
         missing.push("all required evidence on the same typed note");
     }
-    missing
+    Some(missing)
 }
 
 /// A loaded proof must cover the complete target, use 16-way parallelism, and
@@ -2434,12 +2450,15 @@ fn declared_risk_close_gaps(
     task: &Task,
     changed_paths: &[String],
     proof_repo: &std::path::Path,
+    required_platform: &str,
 ) -> Vec<String> {
     let mut gaps = Vec::new();
-    if task.risk.contains(&TaskRisk::Platform) && !has_platform_proof_note(&task.notes) {
+    if task.risk.contains(&TaskRisk::Platform)
+        && let Some(missing) = platform_proof_missing_evidence(&task.notes, required_platform)
+    {
         gaps.push(format!(
             "platform_proof missing evidence: {}",
-            platform_proof_missing_evidence(&task.notes).join(", ")
+            missing.join(", ")
         ));
     }
     if task.risk.contains(&TaskRisk::Concurrency) && !has_loaded_proof_note(&task.notes) {
@@ -2855,6 +2874,7 @@ fn validate_risk_close_proofs(
         None,
         None,
         BuildProofs::Required,
+        "macOS",
         &mut scoped_proof_cache,
     )
 }
@@ -2892,6 +2912,7 @@ fn validate_risk_close_proofs_with_base_and_head(
         expected_base,
         delivery_head,
         BuildProofs::Required,
+        "macOS",
         &mut scoped_proof_cache,
     )
 }
@@ -2912,14 +2933,23 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
     expected_base: Option<&str>,
     delivery_head: Option<&str>,
     build_proofs: BuildProofs,
+    required_platform: &str,
     scoped_proof_cache: &mut ScopedProofTargetCache,
 ) -> Result<(), String> {
     if build_proofs == BuildProofs::DeferredToAssembly {
         return Ok(());
     }
     // gate[G-78 park as-of]: Platform proof and platform-risk plausibility
-    if task.risk.contains(&TaskRisk::Platform) && !has_platform_proof_note(&task.notes) {
-        let missing = platform_proof_missing_evidence(&task.notes).join(", ");
+    if task.risk.contains(&TaskRisk::Platform)
+        && let Some(missing) = platform_proof_missing_evidence(&task.notes, required_platform)
+    {
+        let missing = missing.join(", ");
+        let marker = if required_platform == "Linux" { "platform=linux" } else { "macOS" };
+        let host_only_hint = if required_platform == "macOS" && task.execution_note.as_deref() == Some("no-code") {
+            " For Linux-only work with no attributed code delivery, set the `proof-platform:linux` task label and use `platform=linux` in the receipt."
+        } else {
+            ""
+        };
         let caller = crate::mcp::tools::core::guidance::caller_prefix();
         let supervisor = crate::mcp::tools::core::guidance::supervisor_prefix();
         let correction = format!(
@@ -2937,8 +2967,8 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
             .unwrap_or_default();
         return Err(crate::gates::tag("G-78", format!(
             "{implausible}TASK CLOSE REJECTED: task {id} declares risk=platform but its platform_proof receipt is incomplete (missing evidence: {missing}). \
-             Add one with `{caller}task action=notes id={id} note_type=platform_proof notes=\"...\"` containing macOS, a platform command, and a passing result, \
-             then retry `{caller}task action=close id={id}`. {correction}",
+             Add one with `{caller}task action=notes id={id} note_type=platform_proof notes=\"...\"` containing {marker}, a platform command, and a passing result, \
+             then retry `{caller}task action=close id={id}`.{host_only_hint} {correction}",
             id = task.id,
         )));
     }
@@ -3219,6 +3249,7 @@ mod risk_proof_tests {
             None,
             None,
             BuildProofs::DeferredToAssembly,
+            "macOS",
             &mut cache,
         )
         .is_ok());
@@ -3302,6 +3333,7 @@ mod risk_proof_tests {
             &task,
             &["cas-cli/src/mcp/tools/service/core.rs".into()],
             std::path::Path::new("."),
+            "macOS",
         );
         assert_eq!(gaps.len(), 2);
         assert!(gaps[0].contains("platform_proof missing evidence"));
@@ -4528,6 +4560,7 @@ mod risk_proof_tests {
             Some(&expected_base),
             None,
             BuildProofs::Required,
+            "macOS",
             &mut cache,
         );
         assert!(
@@ -4543,6 +4576,7 @@ mod risk_proof_tests {
             Some(&expected_base),
             None,
             BuildProofs::DeferredToAssembly,
+            "macOS",
             &mut cache,
         )
         .expect("a worker close needs neither a scoped receipt nor a loaded proof");
@@ -4559,6 +4593,7 @@ mod risk_proof_tests {
             Some(&expected_base),
             None,
             BuildProofs::DeferredToAssembly,
+            "macOS",
             &mut cache,
         )
         .expect("a worker close defers platform proof to assembly");
@@ -4570,6 +4605,7 @@ mod risk_proof_tests {
             Some(&expected_base),
             None,
             BuildProofs::Required,
+            "macOS",
             &mut cache,
         )
         .expect_err("a non-worker close still needs its platform proof");
@@ -10751,6 +10787,16 @@ impl CasCore {
             } else {
                 build_proofs
             };
+            let required_platform = if no_code_without_own_commits
+                && !effective_has_reviewable
+                && changed_paths.is_empty()
+                && !has_recorded_code_delivery(&task)
+                && task.labels.iter().any(|label| label == "proof-platform:linux")
+            {
+                "Linux"
+            } else {
+                "macOS"
+            };
             if let Err(message) = validate_risk_close_proofs_with_base_and_target_and_cache(
                 gate_task,
                 &changed_paths,
@@ -10759,13 +10805,14 @@ impl CasCore {
                 scoped_proof_base.as_deref(),
                 delivered_tip.as_deref(),
                 build_proofs,
+                required_platform,
                 &mut scoped_proof_cache,
             ) {
                 if crate::gates::codes_in(&message).contains(&"G-79") {
                     let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-79", "scoped");
                     registry_upkeep_notices.push(warning);
                 } else {
-                    let measured_gaps = declared_risk_close_gaps(gate_task, &changed_paths, proof_repo);
+                    let measured_gaps = declared_risk_close_gaps(gate_task, &changed_paths, proof_repo, required_platform);
                     if !supervisor_override {
                         return Ok(Self::tool_error(epic_refusal(message)));
                     }
@@ -10786,6 +10833,7 @@ impl CasCore {
                         scoped_proof_base.as_deref(),
                         delivered_tip.as_deref(),
                         build_proofs,
+                        required_platform,
                         &mut scoped_proof_cache,
                     ).is_err() {
                         let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-79", "scoped");
@@ -30743,6 +30791,7 @@ esac
             Some(&old),
             Some(&delivery),
             proofs,
+            "macOS",
             &mut ScopedProofTargetCache::default(),
         )
         .unwrap();
