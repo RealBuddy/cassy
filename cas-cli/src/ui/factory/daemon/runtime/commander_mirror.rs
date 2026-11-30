@@ -3074,8 +3074,9 @@ mod tests {
         ] {
             let now = Utc::now();
             // cas-7cd1: a real typed message that pastes harness-shaped text
-            // after its own words is still the operator's.
-            let question = "Message from lifecycle team: please check this capture\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
+            // after its own words is still the operator's (cas-7aca: so is
+            // one quoting a wake line mid-sentence).
+            let question = "Message from lifecycle team: please check this capture, it said wake: status from w (msg 9) · state below\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
             let input = |id: &str, text: &str, at: DateTime<Utc>| match cli {
                 cas_mux::SupervisorCli::Claude if queued => vec![serde_json::json!({
                     "timestamp":at.to_rfc3339(),"type":"attachment","uuid":id,"userType":"external",
