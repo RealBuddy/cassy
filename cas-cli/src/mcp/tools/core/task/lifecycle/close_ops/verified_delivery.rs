@@ -144,6 +144,34 @@ pub(super) fn current(
     }))
 }
 
+pub(super) fn landed_takeover(
+    root: &std::path::Path,
+    repo: &std::path::Path,
+    task: &Task,
+    target: &str,
+) -> Result<Option<(String, String)>, String> {
+    let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
+        return Ok(None);
+    };
+    let verdict = crate::store::open_verification_store(root)
+        .and_then(|store| store.get_latest_for_task(&task.id))
+        .map_err(|error| format!("Cannot read takeover verification: {error}"))?;
+    let Some(verdict) = verdict.filter(|verdict|
+        verdict.verification_type == VerificationType::Task
+            && verdict.status == VerificationStatus::Approved)
+    else { return Ok(None) };
+    let Some(dispatch_id) = verdict.dispatch_id.as_deref() else { return Ok(None) };
+    let dispatch = cas_store::get_verification_dispatch(root, dispatch_id)
+        .map_err(|error| format!("Cannot read takeover dispatch: {error}"))?;
+    let Some(candidate) = premerge_verification::candidate_for_dispatch(root, &dispatch)?
+    else { return Ok(None) };
+    Ok((candidate.task_id == task.id
+        && candidate.source_sha != anchor
+        && task.deliverables.historical_factory_branch_anchors.contains(&candidate.source_sha)
+        && commit_is_merged_into_parent(repo, anchor, target))
+        .then(|| (dispatch.id, anchor.to_string())))
+}
+
 impl ReviewedDelivery {
     fn premerge_source_is_contained(
         &self,

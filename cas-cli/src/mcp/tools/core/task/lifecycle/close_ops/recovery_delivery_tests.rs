@@ -2987,6 +2987,97 @@ async fn foreign_head_review_is_retired_not_merged_gh2280_cas_6c33() {
     );
 }
 
+#[tokio::test]
+async fn landed_takeover_reverifies_its_own_head_cas_15c2() {
+    for retained_source in [true, false] {
+        let mut env = TestEnvGuard::temp_home();
+        let f = fixture_with_surface(&mut env, "note.txt", false);
+        let repo = f.dir.path();
+        let root = repo.join(".cas");
+        env.set("CAS_CLONE_PATH", repo);
+        let tasks = open_task_store(&root).unwrap();
+        let base = git(repo, &["rev-parse", "main"]);
+        let mut task = start_on_lane(tasks.as_ref(), &base);
+        task.notes = "no changelog: disposable fixture".into();
+        task.deliverables.factory_branch_anchor = Some(f.old.clone());
+        task.deliverables.parked_branch = Some(OLD_BRANCH.into());
+        tasks.update(&task).unwrap();
+        let candidate = f.core.build_completion_candidate(&task, repo, OLD_BRANCH, "main").unwrap();
+        let dispatch = cas_store::create_verification_dispatch_bound(
+            &root, TASK, "supervisor-session", "supervisor-session",
+            &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()),
+            chrono::Utc::now() + chrono::Duration::minutes(10), false,
+        ).unwrap();
+        let approve = |dispatch: &cas_types::VerificationDispatch, id: &str| {
+            let mut verdict = cas_types::Verification::approved(
+                id.into(), TASK.into(), "Reviewed this exact delivery".into(),
+            );
+            verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+            verdict.agent_id = Some("supervisor-session".into());
+            verdict.issuer_agent_id = verdict.agent_id.clone();
+            verdict.dispatch_id = Some(dispatch.id.clone());
+            use cas_store::VerificationStore;
+            cas_store::SqliteVerificationStore::open(&root).unwrap().add(&verdict).unwrap();
+            let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+            cas_store::resolve_verification_dispatch_with_conn(
+                &conn, &dispatch.id, "supervisor-session", None, true,
+            ).unwrap();
+        };
+        approve(&dispatch, "ver-pre-takeover");
+        task.status = TaskStatus::AwaitingMerge;
+        task.deliverables.factory_branch_anchor = Some(f.final_tip.clone());
+        task.deliverables.parked_branch = Some(BRANCH.into());
+        if retained_source {
+            task.deliverables.historical_factory_branch_anchors.push(f.old.clone());
+        }
+        tasks.update(&task).unwrap();
+        git(repo, &["merge", "-q", "--ff-only", &f.final_tip]);
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "--bare"]);
+        git(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+        git(repo, &["push", "-q", "origin", "main", &format!("{BRANCH}:{BRANCH}")]);
+        commit_file(repo, "later.txt", "chore: unrelated target progress");
+        git(repo, &["push", "-q", "origin", "main"]);
+        assert!(!git_commit_is_ancestor(repo, &candidate.proof.head_commit, "origin/main"));
+        let target_tip = git(repo, &["rev-parse", "main"]);
+        let config = root.join("config.toml");
+        std::fs::write(&config, std::fs::read_to_string(&config).unwrap()
+            .replace("enabled=false", "enabled=true")
+            .replace("independent_pass=true", "independent_pass=false")).unwrap();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        let supervisor = CasCore::with_daemon(root.clone(), None, None);
+        supervisor.set_agent_id_for_testing("supervisor-session".into());
+        let request = || Parameters(TaskCloseRequest {
+            id: TASK.into(), reason: Some("Reviewed the integrated takeover".into()),
+            commit_receipt: Some(f.final_tip.clone()), supervisor_override: None,
+            no_delivery: None, stranded_branch_override: None, search_manifest: None,
+        });
+        let pending = text(supervisor.cas_task_close(request()).await.unwrap());
+        if !retained_source {
+            assert!(crate::gates::codes_in(&pending).contains(&"G-65"), "{pending}");
+            assert_eq!(cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap().state,
+                cas_types::VerificationDispatchState::Resolved);
+            continue;
+        }
+        assert!(crate::gates::codes_in(&pending).contains(&"G-68"), "{pending}");
+        assert_ne!(tasks.get(TASK).unwrap().status, TaskStatus::Closed);
+        assert_eq!(cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap().state,
+            cas_types::VerificationDispatchState::Invalidated);
+        let fresh = cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().unwrap();
+        assert_ne!(fresh.id, dispatch.id);
+        let proof = fresh.repository.as_ref().unwrap();
+        assert_eq!(proof.head_commit, f.final_tip);
+        assert_eq!(proof.anchor_commits, vec![f.final_tip.clone()]);
+        let retried = text(supervisor.cas_task_close(request()).await.unwrap());
+        assert!(crate::gates::codes_in(&retried).contains(&"G-68"), "{retried}");
+        assert_eq!(cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().unwrap().id, fresh.id);
+        approve(&fresh, "ver-takeover");
+        let closed = text(supervisor.cas_task_close(request()).await.unwrap());
+        assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::Closed, "{closed}");
+        assert_eq!(git(repo, &["rev-parse", "main"]), target_tip);
+    }
+}
+
 /// cas-7305: request_changes on an in-progress task (a pushed PR, no park) is
 /// refused, and the refusal carries the exact calls that return the findings
 /// to its worker: a decision note and a wake, each a replayable payload.
