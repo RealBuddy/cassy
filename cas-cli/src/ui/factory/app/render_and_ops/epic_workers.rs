@@ -7011,17 +7011,18 @@ mod spawn_base_tests {
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "epic-only.txt", "epic-only work");
+        // cas-7b3d1: a clean divergence is cut as-is; only a conflict refuses.
+        commit(&repo, "shared.txt", "epic-only work");
         let epic_tip = head_sha(&repo, "epic/diverged");
         Command::new("git")
             .args(["checkout", "-q", "main"])
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "parent-only.txt", "parent-only work");
+        commit(&repo, "shared.txt", "parent-only work");
 
         let error = super::spawn_readiness_tests::prepare_recorded_lane(&repo, "epic/diverged", "main")
-            .expect_err("divergent epic/parent history cannot be fast-forwarded");
+            .expect_err("conflicting epic/parent history cannot be fast-forwarded");
 
         let refusal = epic_base_refresh_refusal(&error);
 
@@ -7088,6 +7089,9 @@ mod spawn_base_tests {
                     &["checkout", "epic/diverged-support"],
                 );
                 super::spawn_readiness_tests::commit(&fixture.repo, "epic-only");
+                // cas-7b3d1: only a conflicting divergence still refuses.
+                std::fs::write(fixture.repo.join("initial"), "epic side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "epic edit"]);
                 let tip = super::spawn_readiness_tests::git(
                     &fixture.repo,
                     &["rev-parse", "epic/diverged-support"],
@@ -7096,6 +7100,8 @@ mod spawn_base_tests {
                 // delivery: another clone can already depend on its graph.
                 super::spawn_readiness_tests::git(&fixture.repo, &["push", "origin", "epic/diverged-support"]);
                 super::spawn_readiness_tests::git(&fixture.repo, &["checkout", "main"]);
+                std::fs::write(fixture.repo.join("initial"), "parent side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "parent edit"]);
                 fixture.advance_parent();
                 if offline {
                     fixture.offline();
