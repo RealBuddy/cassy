@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Install the Cassy CI runner slots on an Apple Silicon Mac (cas-e870).
 # ci.yml sends the macOS Check, and the OS-neutral queue jobs proven green on
 # macOS, to label cas-mac-runner while repository variable CASSY_MAC_RUNNERS
@@ -9,9 +9,14 @@
 # logins, ssh keys or keychain. Each slot is a LaunchDaemon at background
 # priority, so the Mac's own agents get the CPU first. Run once with sudo from
 # the trusted checkout; the registration token comes from a file, which is
-# deleted after use, and is never printed:
+# deleted after use, and never reaches output or sudo's command log. Re-running
+# is safe: finished steps are skipped. --dry-run (no sudo) prints each
+# privileged command and lints the generated files under a staging directory.
 #   sudo scripts/install-mac-ci-runners.sh --token-file FILE [--slots N]
+#   scripts/install-mac-ci-runners.sh --dry-run --token-file FILE [--slots N]
 set -euo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 
 repo=Richards-LLC/cassy
 user=_cassyci
@@ -25,59 +30,87 @@ node_version=v24.22.3 # the hosted ubuntu-26.04 image's Node
 node_sha256=ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd
 
 fail() { echo "error: $1" >&2; exit 1; }
-slots=4 token_file=
+slots=4 token_file='' dry=false
 while (( $# )); do
     case "$1" in
         --slots) slots="$2"; shift 2 ;;
         --token-file) token_file="$2"; shift 2 ;;
+        --dry-run) dry=true; shift ;;
         *) fail "unknown argument $1" ;;
     esac
 done
-[[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" ]] || fail "run with sudo from the login user"
-[[ "$(uname -s)/$(uname -m)" == Darwin/arm64 ]] || fail "needs an Apple Silicon Mac"
+if ! $dry; then
+    [[ "$(/usr/bin/id -u)" -eq 0 && -n "${SUDO_USER:-}" ]] || fail "run with sudo from the login user"
+fi
+[[ "$(/usr/bin/uname -s)/$(/usr/bin/uname -m)" == Darwin/arm64 ]] || fail "needs an Apple Silicon Mac"
 [[ "$slots" =~ ^[1-9]$ ]] || fail "--slots must be 1-9"
 [[ -f "$token_file" ]] || fail "--token-file must name a repository registration token file"
 [[ -d /Applications/Xcode-26.3.0.app ]] || fail "the macOS Check needs /Applications/Xcode-26.3.0.app"
-token="$(<"$token_file")"
-rm -f "$token_file"
-as_ci() { sudo -H -u "$user" "$@"; }
+RUNNER_TOKEN="$(<"$token_file")"
+export RUNNER_TOKEN
+$dry || /bin/rm -f "$token_file"
+stage=''
+if $dry; then
+    stage="$(/usr/bin/mktemp -d)"
+    echo "dry run: privileged commands are printed, files are staged under $stage"
+fi
+
+# Runs a privileged command, or prints it in a dry run.
+run() {
+    if $dry; then printf '+'; printf ' %q' "$@"; printf '\n'; else "$@"; fi
+}
+as_ci() { run /usr/bin/sudo -H -u "$user" /usr/bin/env PATH="$PATH" "$@"; }
+# Writes stdin to a root- or service-owned file (staged in a dry run).
+put() {
+    local owner="$1" mode="$2" path="$3"
+    if $dry; then
+        path="$stage$path"
+        /bin/mkdir -p "$(/usr/bin/dirname "$path")"
+        echo "+ write $3 ($owner, $mode)"
+    fi
+    /bin/cat > "$path"
+    $dry || { /usr/sbin/chown "$owner" "$path" && /bin/chmod "$mode" "$path"; }
+}
+staged() { printf '%s%s\n' "$stage" "$1"; }
 
 # Service account and group, hidden, without a login shell or password.
-if ! dscl . -read "/Groups/$user" > /dev/null 2>&1; then
-    dscl . -create "/Groups/$user" PrimaryGroupID "$id_num"
-    dscl . -create "/Groups/$user" Password '*'
+if ! /usr/bin/dscl . -read "/Groups/$user" > /dev/null 2>&1; then
+    run /usr/bin/dscl . -create "/Groups/$user" PrimaryGroupID "$id_num"
+    run /usr/bin/dscl . -create "/Groups/$user" Password '*'
 fi
-if ! dscl . -read "/Users/$user" > /dev/null 2>&1; then
-    dscl . -create "/Users/$user" UniqueID "$id_num"
-    dscl . -create "/Users/$user" PrimaryGroupID "$id_num"
-    dscl . -create "/Users/$user" NFSHomeDirectory "$home"
-    dscl . -create "/Users/$user" UserShell /usr/bin/false
-    dscl . -create "/Users/$user" RealName "Cassy CI runner"
-    dscl . -create "/Users/$user" IsHidden 1
-    dscl . -create "/Users/$user" Password '*'
+if ! /usr/bin/dscl . -read "/Users/$user" > /dev/null 2>&1; then
+    for attr in "UniqueID $id_num" "PrimaryGroupID $id_num" "NFSHomeDirectory $home" \
+        "UserShell /usr/bin/false" "IsHidden 1" "Password *"; do
+        # shellcheck disable=SC2086 # attribute name and value
+        run /usr/bin/dscl . -create "/Users/$user" $attr
+    done
+    run /usr/bin/dscl . -create "/Users/$user" RealName "Cassy CI runner"
 fi
-install -d -o root -g wheel -m 755 "$root" "$root/bin" "$root/node"
-install -d -o "$user" -g "$user" -m 755 "$home" "$home/logs" "$home/cargo-target"
+run /usr/bin/install -d -o root -g wheel -m 755 "$root" "$root/bin" "$root/node"
+run /usr/bin/install -d -o "$user" -g "$user" -m 755 "$home" "$home/logs" "$home/cargo-target"
 
 # Pinned Node matching the hosted image, and the pinned runner archive.
 if [[ "$("$root/node/bin/node" --version 2> /dev/null)" != "$node_version" ]]; then
-    curl -fsSL -o "$root/node.tar.gz" "https://nodejs.org/dist/$node_version/node-$node_version-darwin-arm64.tar.gz"
-    echo "$node_sha256  $root/node.tar.gz" | shasum -a 256 -c -
-    rm -rf "$root/node" && mkdir "$root/node"
-    tar -xzf "$root/node.tar.gz" -C "$root/node" --strip-components 1
-    rm "$root/node.tar.gz"
+    run /usr/bin/curl -fsSL -o "$root/node.tar.gz" "https://nodejs.org/dist/$node_version/node-$node_version-darwin-arm64.tar.gz"
+    run /bin/sh -c "echo '$node_sha256  $root/node.tar.gz' | /usr/bin/shasum -a 256 -c -"
+    run /bin/rm -rf "$root/node"
+    run /bin/mkdir "$root/node"
+    run /usr/bin/tar -xzf "$root/node.tar.gz" -C "$root/node" --strip-components 1
+    run /bin/rm "$root/node.tar.gz"
 fi
 archive="$home/actions-runner.tar.gz"
-as_ci curl -fsSL -o "$archive" \
-    "https://github.com/actions/runner/releases/download/v$runner_version/actions-runner-osx-arm64-$runner_version.tar.gz"
-echo "$runner_sha256  $archive" | shasum -a 256 -c -
+if ! echo "$runner_sha256  $archive" | /usr/bin/shasum -a 256 -c - > /dev/null 2>&1; then
+    as_ci /usr/bin/curl -fsSL -o "$archive" \
+        "https://github.com/actions/runner/releases/download/v$runner_version/actions-runner-osx-arm64-$runner_version.tar.gz"
+    run /bin/sh -c "echo '$runner_sha256  $archive' | /usr/bin/shasum -a 256 -c -"
+fi
 
 # Hosted Linux steps probe Chromium with ldd; otool -L answers the same
 # question here, and lists no "not found" library.
-printf '#!/bin/sh\nexec /usr/bin/otool -L "$@"\n' > "$root/bin/ldd"
+printf '#!/bin/sh\nexec /usr/bin/otool -L "$@"\n' | put root:wheel 755 "$root/bin/ldd"
 # Second trust boundary, after the runner is assigned: only this repository's
 # trusted events (workflow_call reports its caller's event); never a pull request.
-cat > "$root/bin/job-started.sh" <<HOOK
+put root:wheel 755 "$root/bin/job-started.sh" <<HOOK
 #!/bin/bash
 case "\$GITHUB_REPOSITORY:\$GITHUB_EVENT_NAME" in
     $repo:push | $repo:merge_group | $repo:schedule | $repo:workflow_dispatch) exit 0 ;;
@@ -85,31 +118,35 @@ esac
 echo "cas-mac-runner refuses \$GITHUB_EVENT_NAME from \$GITHUB_REPOSITORY (\$GITHUB_REF)" >&2
 exit 1
 HOOK
-chmod 755 "$root/bin/ldd" "$root/bin/job-started.sh"
+/bin/bash -n "$(staged "$root/bin/job-started.sh")"
 # ci.yml's macOS Check sets DEVELOPER_DIR to the hosted image's Xcode path.
-[[ -e /Applications/Xcode_26.3.app ]] || ln -s /Applications/Xcode-26.3.0.app /Applications/Xcode_26.3.app
+[[ -e /Applications/Xcode_26.3.app ]] || run /bin/ln -s /Applications/Xcode-26.3.0.app /Applications/Xcode_26.3.app
 
-host="$(scutil --get LocalHostName)"
-for n in $(seq 1 "$slots"); do
+host="$(/usr/sbin/scutil --get LocalHostName)"
+for n in $(/usr/bin/seq 1 "$slots"); do
     dir="$root/runner-$n" label="$label_prefix-$n"
     plist="/Library/LaunchDaemons/$label.plist"
-    launchctl bootout "system/$label" 2> /dev/null || true
+    run /bin/launchctl bootout "system/$label" 2> /dev/null || true
     if [[ ! -f "$dir/.runner" ]]; then
-        install -d -o "$user" -g "$user" -m 755 "$dir"
-        as_ci tar -xzf "$archive" -C "$dir"
-        (cd "$dir" && as_ci ./config.sh --unattended --replace --url "https://github.com/$repo" --token "$token" \
-            --name "$host-cas-mac-ci-$n" --labels cas-mac-runner --work "$home/work-$n" > /dev/null)
+        run /bin/rm -rf "$dir"
+        run /usr/bin/install -d -o "$user" -g "$user" -m 755 "$dir"
+        as_ci /usr/bin/tar -xzf "$archive" -C "$dir"
+        # The token expands only inside the service account's shell.
+        run /usr/bin/sudo -H -u "$user" --preserve-env=RUNNER_TOKEN /usr/bin/env PATH="$PATH" /bin/bash -c \
+            'cd "$1" && shift && exec ./config.sh --unattended --replace --token "$RUNNER_TOKEN" "$@" > /dev/null' \
+            runner-config "$dir" --url "https://github.com/$repo" --name "$host-cas-mac-ci-$n" \
+            --labels cas-mac-runner --work "$home/work-$n"
     fi
-    as_ci tee "$dir/.path" > /dev/null <<< "$root/bin:$root/node/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    as_ci tee "$dir/.env" > /dev/null <<ENV
+    put "$user:$user" 644 "$dir/.path" <<< "$root/bin:$root/node/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    put "$user:$user" 644 "$dir/.env" <<ENV
 LANG=en_US.UTF-8
 HOME=$home
 CARGO_TARGET_DIR=$home/cargo-target
 SCCACHE_SERVER_PORT=$((4300 + n))
 ACTIONS_RUNNER_HOOK_JOB_STARTED=$root/bin/job-started.sh
 ENV
-    as_ci cp "$dir/bin/runsvc.sh" "$dir/runsvc.sh"
-    cat > "$plist" <<PLIST
+    as_ci /bin/cp "$dir/bin/runsvc.sh" "$dir/runsvc.sh"
+    put root:wheel 644 "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -123,6 +160,7 @@ ENV
   <dict>
     <key>ACTIONS_RUNNER_SVC</key><string>1</string>
     <key>HOME</key><string>$home</string>
+    <key>PATH</key><string>$PATH</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -136,24 +174,26 @@ ENV
 </dict>
 </plist>
 PLIST
-    chown root:wheel "$plist"
-    chmod 644 "$plist"
-    plutil -lint "$plist" > /dev/null
-    launchctl bootstrap system "$plist"
+    /usr/bin/plutil -lint "$(staged "$plist")" > /dev/null
+    run /bin/launchctl bootstrap system "$plist"
 done
-rm -f "$archive"
+run /bin/rm -f "$archive"
 
 # Permission check only: list as the service account, never read contents.
-owner_home="$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | awk '{print $2}')"
-dsmemberutil checkmembership -U "$user" -G staff
+login_user="${SUDO_USER:-$(/usr/bin/id -un)}"
+owner_home="$(/usr/bin/dscl . -read "/Users/$login_user" NFSHomeDirectory | /usr/bin/awk '{print $2}')"
+/usr/bin/dsmemberutil checkmembership -U "$user" -G staff
 leaks=0
 for path in "$owner_home"/.cas "$owner_home"/.claude* "$owner_home"/.codex* "$owner_home"/.ssh "$owner_home"/Library/Keychains; do
     [[ -e "$path" ]] || continue
-    if as_ci test -r "$path" || as_ci test -x "$path"; then
+    if $dry; then
+        as_ci /bin/test -r "$path"
+    elif as_ci /bin/test -r "$path" || as_ci /bin/test -x "$path"; then
         echo "READABLE by $user: $path"; leaks=1
     else
         echo "denied to $user: $(as_ci /bin/ls -ld "$path" 2>&1)"
     fi
 done
 (( leaks == 0 )) || fail "$user can reach the login user's private files"
+if $dry; then echo "dry run complete; staged files: $stage"; exit 0; fi
 echo "installed $slots slots; check: gh api repos/$repo/actions/runners --jq '.runners[] | [.name, .status] | @tsv'"
