@@ -322,10 +322,15 @@ pub(crate) fn resolve_release_inventory(
             }
         };
         let mapped = anchor.as_deref().and_then(&release_mapping);
-        if !expected.contains(&id) && mapped.is_none()
-            && !d.historical_factory_branch_anchors.iter()
-                .filter_map(|sha| recorded_commit(sha))
-                .any(|historical| release_mapping(&historical).is_some())
+        let no_code = crate::qa_pass::is_no_code(t) || d.evidence_only.is_some();
+        // A no-code task has no delivery to map: its anchor can be only the
+        // start base. It ships only when the scope declares it.
+        if !expected.contains(&id)
+            && (no_code
+                || (mapped.is_none()
+                    && !d.historical_factory_branch_anchors.iter()
+                        .filter_map(|sha| recorded_commit(sha))
+                        .any(|historical| release_mapping(&historical).is_some())))
         {
             continue;
         }
@@ -351,9 +356,7 @@ pub(crate) fn resolve_release_inventory(
             }
         }
         let explicit = scope.no_code_members.get(&id);
-        let (anchor, shipped_commit, membership, proofs) = if crate::qa_pass::is_no_code(t)
-            || t.deliverables.evidence_only.is_some()
-        {
+        let (anchor, shipped_commit, membership, proofs) = if no_code {
             let Some(proofs) = explicit.filter(|proofs| {
                 !proofs.is_empty()
                     && proofs.iter().all(|p| {
