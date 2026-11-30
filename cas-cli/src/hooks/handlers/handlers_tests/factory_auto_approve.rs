@@ -983,7 +983,7 @@ mod credential_write_tests {
         assert!(agents.try_claim(&task.id, agent_id, 600, None).unwrap().is_success());
 
         let grant = |path: &std::path::Path, mode: &str| {
-            revoke_operator_grants(root.path(), tasks.as_ref(), &task.id, None).unwrap();
+            revoke_operator_grants(root.path(), tasks.as_ref(), &task.id, None, &GrantSource::OperatorCli).unwrap();
             record_operator_grant(root.path(), tasks.as_ref(), &task.id, path.to_str().unwrap(), mode,
                 "Document the assigned feature flag", &GrantSource::OperatorCli).unwrap();
         };
