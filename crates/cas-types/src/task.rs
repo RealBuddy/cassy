@@ -280,7 +280,7 @@ pub enum TaskRisk {
     /// proof target for each touched module.
     #[serde(rename = "blast-radius")]
     BlastRadius,
-    /// The task needs a platform-specific proof (currently macOS).
+    /// The task needs a platform-specific proof.
     Platform,
     /// The task needs a repeated whole-target parallel-load proof.
     Concurrency,

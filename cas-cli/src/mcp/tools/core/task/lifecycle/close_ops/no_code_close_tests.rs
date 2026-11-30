@@ -1283,6 +1283,67 @@ async fn deploy_task_closes_on_no_code_proof_over_a_foreign_lane_gh1133() {
     assert!(task.notes.contains(PROOF), "{}", task.notes);
 }
 
+#[tokio::test]
+async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586() {
+    use cas_store::VerificationStore;
+
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&f.cas_dir()).unwrap();
+    env.set("CAS_AGENT_ROLE", "supervisor");
+
+    for (id, linux_scope, receipt, accepted) in [
+        ("cas-a586", false, "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-b586", true, "platform=macos; command=findmnt /srv/linux; result=PASS", false),
+        ("cas-c586", true, "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
+        ("cas-2586", true, "platform=linux; command=findmnt /srv/storage; result=PASS", true),
+    ] {
+        let mut task = assigned(id, TaskType::Task, "main");
+        task.execution_note = Some("no-code".into());
+        task.external_ref = Some(PROOF.into());
+        task.risk = vec![TaskRisk::Platform];
+        if linux_scope {
+            task.labels.push("proof-platform:linux".into());
+        }
+        f.put(&task);
+        call(&f.supervisor, serde_json::json!({
+            "action": "notes", "id": id, "note_type": "platform_proof", "notes": receipt,
+        })).await;
+        let supervisor = "nocode-supervisor-session";
+        let dispatch = cas_store::create_verification_dispatch_bound(
+            &f.cas_dir(), id, supervisor, supervisor, &cas_types::VerificationProofBoundary::task(),
+            chrono::Utc::now() + chrono::Duration::minutes(10), false,
+        ).unwrap();
+        let mut verdict = cas_types::Verification::approved(
+            format!("ver-{id}"), id.into(), "Storage validated".into(),
+        );
+        verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some(supervisor.into());
+        verdict.issuer_agent_id = verdict.agent_id.clone();
+        verdict.dispatch_id = Some(dispatch.id.clone());
+        cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap().add(&verdict).unwrap();
+        let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, supervisor, None, true).unwrap();
+
+        let response = call(&f.supervisor, serde_json::json!({
+            "action": "close", "id": id, "reason": "Storage migration validated",
+        })).await;
+        let current = f.task(id);
+        if accepted {
+            assert_closed_without_lane(&f, id, &response);
+            assert!(current.deliverables.merge_commit.is_none());
+            assert!(current.deliverables.commit_hash.is_none());
+            assert_eq!(current.external_ref, task.external_ref);
+            assert_eq!(current.risk, task.risk);
+        } else {
+            assert!(crate::gates::codes_in(&response).contains(&"G-78"), "{id}: {response}");
+            assert_eq!(current.status, TaskStatus::InProgress);
+        }
+    }
+}
+
 /// Every proof correction and reopen must survive both terminal race windows.
 #[tokio::test]
 async fn close_refuses_terminal_write_over_a_concurrent_proof_scope_fix_cas_c202() {
