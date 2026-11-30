@@ -8613,6 +8613,12 @@ impl CasService {
             let report = cleanup_target_cache_report(&self.inner.cas_root, &config, agents.as_ref(),
                 worktrees.as_ref(), &live, req.force == Some(true) && req.dry_run == Some(false), Some(Path::new(path)));
             let output = match report {
+                Ok(report) if report.dry_run => format!(
+                    "Named target-cache preview; nothing reclaimed.\n{}{}{}",
+                    report.remediation,
+                    report.terminal_reclaim_command.as_deref().map(|command| format!("\nTerminal: {command}")).unwrap_or_default(),
+                    render_target_cache_report(&report),
+                ),
                 Ok(report) => format!("Named target-cache reclaim.{}", render_target_cache_report(&report)),
                 Err(error) => format!("Named cache reclaim refused (fail-closed): {error}"),
             };
@@ -8953,6 +8959,8 @@ fn cleanup_target_cache_report(
     unknown: Option<&std::path::Path>,
 ) -> std::io::Result<crate::factory_target_cache::TargetCacheReport> {
     let policy = crate::factory_target_cache::TargetCachePolicy::from(config.factory());
+    let terminal_required = cfg!(target_os = "macos") && unknown.is_some();
+    let authorized = authorized && !terminal_required;
     let mut report = if let Some(path) = unknown {
         crate::factory_target_cache::inspect_named(cas_root, policy, path, live, !authorized)?
     } else {
@@ -8961,6 +8969,11 @@ fn cleanup_target_cache_report(
     };
     if authorized || unknown.is_some() {
         crate::factory_target_cache::cleanup_selected_with_opt_in(cas_root, &mut report, policy, live, unknown)?;
+    }
+    if terminal_required {
+        let command = crate::factory_target_cache::TERMINAL_RECLAIM_COMMAND;
+        report.terminal_reclaim_command = Some(command.to_string());
+        report.remediation = format!("Named target-cache reclaim is preview-only here on macOS. In a terminal, run {command}; it may trigger macOS privacy prompts.");
     }
     Ok(report)
 }
@@ -9146,6 +9159,8 @@ fn summarize_gc_report(full_report: &str, detail: &str, cleanup: bool) -> String
     }).count();
     let mut summary = if full_report.starts_with("Named cache reclaim refused") {
         "[WARN] GC cleanup refused: named cache preserved\nReview cleanup tiers: cas factory gc cleanup --help\n\n".to_owned()
+    } else if full_report.starts_with("Named target-cache preview") {
+        "[INFO] GC cleanup preview: named cache preserved\n\n".to_owned()
     } else if cleanup {
         format!("[INFO] GC cleanup complete: {category_count} inventory categories\nReview cleanup tiers: cas factory gc cleanup --help\n\n")
     } else {
@@ -9591,6 +9606,7 @@ mod gc_report_render_tests {
             pending_reclaim_bytes: 0,
             dry_run: true,
             remediation: "Review gc_report before cleanup.".into(),
+            terminal_reclaim_command: None,
             caches,
             lane_previews: Vec::new(),
         }
@@ -9820,7 +9836,7 @@ fn live_factory_workers(agent_store: &dyn cas_store::AgentStore) -> LiveFactoryW
     live_factory_workers_from_agents(agent_store.list(None).unwrap_or_default())
 }
 
-fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     agent_store
         .list(None)
         .unwrap_or_default()
