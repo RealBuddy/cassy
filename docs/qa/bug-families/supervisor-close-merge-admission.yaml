@@ -1,6 +1,0 @@
-title: Supervisor close on an unmerged parked delivery
-statement: A registered supervisor closing a parked code delivery without active review receives the exact merge admission command and no committed park receipt.
-found: Repeated supervisor closes returned committed park receipts while no pre-merge verification dispatch was created.
-tasks: [cas-c1a9]
-fixed_by: [cas-c1a9]
-journeys: [FACTORY-CLOSE]

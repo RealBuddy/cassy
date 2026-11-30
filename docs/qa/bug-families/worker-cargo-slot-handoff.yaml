@@ -1,6 +1,0 @@
-title: Cargo target handoff between factory workers
-statement: A replacement worker inherits the previous worker's reusable Cargo target after the build lease clears. Concurrent workers retain separate targets, and retirement preserves worker evidence.
-found: New worker names selected empty Cargo targets, so rejection repairs rebuilt cached dependencies from scratch.
-tasks: [cas-7962]
-fixed_by: [cas-7962]
-journeys: [FACTORY-SPAWN]
