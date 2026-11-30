@@ -3320,7 +3320,7 @@ pub(crate) fn queue_supervisor_restart_prompt(
     );
 }
 
-pub(crate) const SUPERVISOR_RESTART_PREFACE: &str = "Supervisor restart: this session replaced the previous supervisor of a running factory, at its request. Every current worker named below is still running with its task, pane and lease; do not respawn them. Read your handoff, then check factory action=worker_status.";
+const SUPERVISOR_RESTART_PREFACE: &str = "Supervisor restart: this session replaced the previous supervisor of a running factory. Worker panes and task ownership were not changed by the restart. Read your handoff, then check factory action=worker_status before spawning workers.";
 
 fn queue_supervisor_startup_prompt(
     cas_dir: &std::path::Path,

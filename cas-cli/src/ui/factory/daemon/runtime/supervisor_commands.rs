@@ -19,6 +19,7 @@ const RECEIPT_CAP: usize = 256;
 /// A finished receipt answers replays of its reference for this long after its
 /// last activity. Commander polls one reference for at most 95 seconds.
 const REPLAY_WINDOW: Duration = Duration::from_secs(10 * 60);
+const COMMAND_OUTCOME_DEADLINE: Duration = Duration::from_secs(90);
 #[derive(Default)]
 pub(crate) struct CommandState {
     restored: bool,
@@ -251,17 +252,30 @@ impl FactoryDaemon {
         Ok(true)
     }
 
-    /// Whether this supervisor exit belongs to a requested restart. An exit that
-    /// does not is the factory's shutdown signal.
+    /// Whether this supervisor exit belongs to a requested restart.
     pub(super) fn absorb_supervisor_restart_exit(&mut self) -> bool {
         let Some(pending) = self.supervisor_commands.restart.as_mut() else { return false };
         pending.exited = true;
         true
     }
 
+    pub(super) fn recover_supervisor_on_attach(&mut self) {
+        if self.supervisor_commands.restart.is_none()
+            && self.app.mux.supervisor().is_some_and(|pane| pane.has_exited())
+        {
+            self.supervisor_commands.restart = Some(PendingRestart { killed_at: Instant::now(), exited: true });
+        }
+    }
+
+    pub(super) fn supervisor_exit_was_requested(&self) -> bool {
+        self.supervisor_commands.records.values().any(|record| {
+            record.receipt.command == Command::Exit && record.receipt.phase == Phase::Submitted
+                && record.started.elapsed() <= COMMAND_OUTCOME_DEADLINE
+        })
+    }
+
     /// Start the replacement once the old pane has gone. The armed state clears
-    /// first, so any later exit of the new pane is ordinary. If it cannot start,
-    /// the factory stops as for any supervisor death: nothing would drive workers.
+    /// first; if launch fails, another attach can retry without stopping workers.
     pub(super) async fn advance_supervisor_restart(&mut self) {
         let Some(pending) = &self.supervisor_commands.restart else { return };
         if !pending.exited && pending.killed_at.elapsed() < RESTART_EXIT_DEADLINE { return; }
@@ -305,10 +319,9 @@ impl FactoryDaemon {
                 tracing::info!(workers = self.app.worker_names().len(), "Supervisor restarted; workers kept running");
             }
             Err(error) => {
-                let detail = format!("Supervisor restart could not start its replacement; shutting the factory down: {error}");
+                let detail = format!("Could not start a replacement supervisor: {error}. Run `cas attach {}` to retry.", self.session_name);
                 tracing::error!("{detail}");
                 self.app.set_error(detail);
-                self.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }
@@ -778,7 +791,7 @@ impl FactoryDaemon {
                     record.receipt.interactive = false;
                     record.receipt.detail = "The native chooser is no longer open. No additional change was confirmed.".into();
                 }
-                if record.receipt.phase == Phase::Submitted && record.started.elapsed() > Duration::from_secs(90) {
+                if record.receipt.phase == Phase::Submitted && record.started.elapsed() > COMMAND_OUTCOME_DEADLINE {
                     record.receipt.phase = Phase::Unconfirmed;
                     record.receipt.detail = if record.receipt.command == Command::ReloadCassy {
                         "Cassy reload timed out: no replacement live MCP process on the installed build was recorded. Check the supervisor pane, then Reload Cassy again."
@@ -951,7 +964,7 @@ impl FactoryDaemon {
                     detail.map(|detail| (Phase::Observed, detail))
                 }));
             }
-            if record.receipt.phase == Phase::Submitted && record.started.elapsed() > Duration::from_secs(90) {
+            if record.receipt.phase == Phase::Submitted && record.started.elapsed() > COMMAND_OUTCOME_DEADLINE {
                 record.receipt.phase = Phase::Unconfirmed;
                 record.receipt.detail = if record.receipt.command == Command::ReloadCassy {
                     "Cassy reload timed out: no replacement live MCP process on the installed build was recorded. Check the supervisor pane, then Reload Cassy again."

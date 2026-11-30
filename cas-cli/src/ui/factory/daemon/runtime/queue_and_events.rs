@@ -6106,9 +6106,15 @@ impl FactoryDaemon {
                             }
                         }
                     }
-                    // Supervisor exited (either /exit or crash) — shut down the whole factory
-                    tracing::info!("Supervisor exited with code {exit_code:?}, shutting down");
-                    self.shutdown.store(true, Ordering::Relaxed);
+                    let confirmed_exit = exit_code == Some(0) && self.supervisor_exit_was_requested();
+                    if self.app.worker_names().is_empty() || confirmed_exit {
+                        tracing::info!("Supervisor exited with code {exit_code:?}, shutting down factory");
+                        self.shutdown.store(true, Ordering::Relaxed);
+                    } else {
+                        let notice = format!("Supervisor exited. Workers keep running. Run `cas attach {}` to start a replacement.", self.session_name);
+                        tracing::info!("{notice}");
+                        self.app.set_error(notice);
+                    }
                 } else if is_worker {
                     let _ = self
                         .handle_worker_crash(&pane_id, exit_code, exit_signal)

@@ -1,0 +1,7 @@
+title: Terminal supervisor exit preserves live worker ownership
+statement: Workers keep their processes and leases when the supervisor harness exits. A replacement joins the same factory on reattach and receives the prior supervisor's handoff.
+found: A provider usage limit ended the supervisor and killed a worker partway through a batch of external writes.
+tasks: [cas-382b]
+fixed_by: [cas-382b]
+invariants: [HUB-J27-EXIT-WORKER-RECOVERY]
+journeys: [HUB-J27]

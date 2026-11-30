@@ -4443,7 +4443,7 @@ impl CasCore {
         if let Some((owner, caller)) = crate::factory_session_scope::foreign_owner_in_store(
             &cas_root,
             |agents, caller, now| crate::factory_session_scope::foreign_owner_of_merge(
-                agents, caller, id, scoped_task.as_deref(), now,
+                Some(&cas_root), agents, caller, id, scoped_task.as_deref(), now,
             ),
         ) {
             return Err(McpError {
