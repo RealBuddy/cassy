@@ -545,6 +545,13 @@ fn prepare(
     Ok(Some(plan))
 }
 
+fn dead_assignee(agents: &dyn cas_store::AgentStore, assignee: &str) -> Result<bool, String> {
+    let agents = agents.list(None).map_err(|error| error.to_string())?;
+    let mut rows = agents.iter().filter(|agent| agent.id == assignee || agent.name == assignee).peekable();
+    Ok(rows.peek().is_some()
+        && rows.all(|agent| !crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live()))
+}
+
 pub(crate) fn route(
     root: &Path,
     sender: &cas_types::Agent,
@@ -567,9 +574,10 @@ pub(crate) fn route(
                 .filter(|plan| plan.key == key)
         });
         if let Some(plan) = original.as_mut()
-            && task.status == cas_types::TaskStatus::Open && task.assignee.is_none()
-            && crate::store::open_agent_store(root).map_err(|error| error.to_string())?
-                .get_lease(task_id).map_err(|error| error.to_string())?.is_none_or(|lease| !lease.is_valid())
+            && task.status == cas_types::TaskStatus::Open
+            && let agents = crate::store::open_agent_store(root).map_err(|error| error.to_string())?
+            && task.assignee.as_deref().map_or(Ok(true), |assignee| dead_assignee(agents.as_ref(), assignee))?
+            && agents.get_lease(task_id).map_err(|error| error.to_string())?.is_none_or(|lease| !lease.is_valid())
             && let Ok(PeerDiscovery::Found { peers, .. }) = discover_peers(root, Some(&sender.id))
         {
             let now = Utc::now();
