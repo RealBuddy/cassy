@@ -24,7 +24,6 @@ pub(crate) const SOURCE: &str = "supervisor-auto-clear";
 const ROLE: &str = "supervisor";
 /// A turn read back from an old transcript is history, not a wake.
 const FRESH_MINUTES: i64 = 30;
-const NO_WINDOW_BUDGET: u64 = 160_000;
 const SECTION_CHARS: usize = 1_400;
 const RECEIPT_ROWS: usize = 100;
 /// Idle and lifecycle notices this old are history; they collapse to one count.
@@ -134,8 +133,9 @@ pub(crate) fn harness_window(root: &Path, harness_session: &str) -> Option<u64> 
 }
 
 pub(crate) fn context_budget(cap: u64, window: Option<u64>) -> u64 {
-    cap.min(window.filter(|window| *window > 0)
-        .map_or(NO_WINDOW_BUDGET, |window| window.saturating_mul(80) / 100))
+    window
+        .filter(|window| *window > 0)
+        .map_or(cap, |window| cap.min(window.saturating_mul(80) / 100))
 }
 
 fn tokens(n: u64) -> String {

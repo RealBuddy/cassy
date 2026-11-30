@@ -108,6 +108,7 @@ fn merge_lock(root: &Path) -> crate::worktree::target_lock::DeliveryTargetLock {
 
 #[test]
 fn codex_window_pressure_hands_off_silently_at_first_idle_boundary() {
+    assert_eq!(crate::supervisor_auto_clear::context_budget(500_000, None), 500_000);
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     for (window, cap, threshold, hard_limit) in [
         (200_000, Some(300_000), 160_000, false),

@@ -686,7 +686,7 @@ mod tests {
                 .split(|c: char| !c.is_ascii_digit())
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>(),
-            ["225", "160"]
+            ["225", "300"]
         );
         let mut tool = input("PostToolUse");
         tool.transcript_path = Some(transcript.display().to_string());
