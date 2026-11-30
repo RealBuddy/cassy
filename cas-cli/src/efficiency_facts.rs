@@ -90,3 +90,23 @@ pub(crate) fn issue_closed(root: &Path, issue: &str, at: DateTime<Utc>) {
         tracing::warn!(%error, "cannot record issue closure observation");
     }
 }
+
+/// First time a delivery entered the merge queue; later requeues keep the first time.
+pub(crate) fn merge_queue_entered(root: &Path, task: &str, at: DateTime<Utc>) {
+    let result = connection(root)
+        .and_then(|db| record(&db, "merge_queue_entered", task, at, json!({"task":task})));
+    if let Err(error) = result {
+        tracing::warn!(%error, "cannot record merge queue entry");
+    }
+}
+
+/// One routing attempt while this machine had no build capacity: what each peer machine
+/// advertised then. A peer without a fresh sample carries null slots.
+pub(crate) fn capped_capacity(root: &Path, task: &str, at: DateTime<Utc>, payload: Value) {
+    let result = connection(root).and_then(|db| {
+        record(&db, "capped_capacity", &format!("{task}|{}", at.timestamp() / 60), at, payload)
+    });
+    if let Err(error) = result {
+        tracing::warn!(%error, "cannot record capped capacity sample");
+    }
+}

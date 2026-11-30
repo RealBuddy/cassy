@@ -764,6 +764,23 @@ fn prepare(
     let accepted = crate::cloud::SyncQueue::open_read_only(root).ok()
         .and_then(|queue| queue.revision_observed_at(crate::cloud::EntityType::Task, &task.id).ok().flatten());
     let mut unsynced = false;
+    crate::efficiency_facts::capped_capacity(
+        root,
+        &task.id,
+        now,
+        serde_json::json!({
+            "local": local_machine,
+            "peers": peers.iter().filter(|peer| remote(peer)).map(|peer| {
+                let capacity = fresh_capacity(peer, now);
+                serde_json::json!({
+                    "machine": peer.machine,
+                    "free_slots": capacity.as_ref().map(|capacity| capacity.free_slots),
+                    "live_workers": capacity.as_ref().and_then(|capacity| capacity.live_workers),
+                    "max_workers": capacity.as_ref().and_then(|capacity| capacity.max_workers),
+                })
+            }).collect::<Vec<_>>(),
+        }),
+    );
     let mut candidates = peers
         .iter()
         .filter_map(|peer| {

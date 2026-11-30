@@ -5439,6 +5439,39 @@ The window's `efficiency.time_sinks` object and text output report:
   unattributed turns mean these are lower bounds. A close or train merge alone
   never counts as shipping.
 
+Seven more items live in `ledger_time_sinks_detail.rs` and are flattened into
+`efficiency.time_sinks`. Each reads recorded rows only; a source no producer
+keeps is a stated reason or count, never a zero.
+
+- `phase_boundaries`: eleven ordered boundaries (created, assigned, first turn,
+  first commit, park, review start, review verdict, queue entry, main, tag,
+  issue closed). Each adjacent pair reports completed minutes by end in the
+  window, a missing-boundary count, tasks that ended there, censored tasks and
+  order violations; a boundary source that errors is named in
+  `unavailable_sources`.
+- `worker_states`: alive minutes partitioned into compiling (worker-runs spans),
+  thinking/tool use (one Turn duration, so unsplit), waiting on CI, review or
+  supervisor, leased-unattributed, idle with ready work and idle with nothing
+  ready. Ready spans are rebuilt from tasks, requires-start dependencies,
+  claims and starts.
+- `reminders`: fired reminders against the turns they woke, per recipient role,
+  as acted, no-op or no turn, with latency.
+- `ci_load`: reruns (same head SHA and job name, later attempt), runs missing
+  identity, peak running and queued jobs, and minutes with a queue or at peak.
+  Runner pool size is not recorded and is reported as such.
+- `review_deliveries`: rounds per task and cycle, minutes per round, outcomes,
+  provenance, and findings (`from-finding`, `reach:*` labels) attributed to the
+  delivery task. Label history is absent, so a label is read as of the report.
+- `peer_action`: peer admission to the recipient's first non-no-op turn, plus
+  capped-capacity samples.
+- `model_cost`: turns, minutes and input, output and cached-input tokens by
+  harness/model, by phase and for shipped fixes.
+
+Two observation kinds feed them: `merge_queue_entered` (recorded when
+`train_merge` saves the queue; the first entry wins, so earlier merges have no
+queue-entry boundary) and `capped_capacity` (sampled when routing a build with
+`auto_route_builds` on; nothing is recorded between attempts).
+
 `efficiency_observations` is a local, idempotent telemetry table populated by
 successful MCP retries, accepted peer messages and successful issue closes.
 It does not change action admission. The top-five ranking compares recorded
