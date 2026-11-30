@@ -140,6 +140,7 @@ impl AssignmentRequest {
                     task.status == cas_types::TaskStatus::Open
                         && task.assignee.is_none()
                         && task.task_type != cas_types::TaskType::Gate
+                        && crate::pending_delivery::pending_branch(&self.cas_dir, tasks.as_ref(), &task).is_none()
                 })
             })
             .cloned()

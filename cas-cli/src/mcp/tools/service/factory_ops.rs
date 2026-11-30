@@ -2789,6 +2789,12 @@ impl CasService {
             let task = tasks.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
             crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None)
                 .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+            if let Some(branch) = crate::pending_delivery::pending_branch(&self.inner.cas_root, tasks.as_ref(), &task) {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has a delivery awaiting merge on `{branch}`; review that delivery instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_awaiting_merge", "task_id": id, "branch": branch}));
+                return Err(error);
+            }
         }
         if let Some(ids) = req.task_ids.as_ref() {
             let distinct = ids.iter().collect::<std::collections::HashSet<_>>();
