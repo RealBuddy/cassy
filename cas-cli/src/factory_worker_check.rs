@@ -2962,11 +2962,14 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
             && crate::factory_target_cache::owner::slot_key(&target_dir).is_some()
             && let Some(cache) = worker_sccache()
         {
-            if let Some(dir) = private_cache {
-                std::fs::create_dir_all(&dir)?;
+            let wrapper_dir = if let Some(dir) = private_cache.as_deref() {
+                std::fs::create_dir_all(dir)?;
                 command.env(SCCACHE_DIR_ENV, dir);
-            }
-            command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(&slots)?)
+                dir
+            } else {
+                &slots
+            };
+            command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(wrapper_dir)?)
                 .env("CAS_WORKER_SCCACHE", cache)
                 .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
         }
