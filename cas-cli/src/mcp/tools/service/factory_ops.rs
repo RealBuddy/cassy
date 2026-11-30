@@ -734,7 +734,15 @@ fn account_dir_harness(dir: &str) -> Option<cas_mux::SupervisorCli> {
     .map(|(_, cli)| cli)
 }
 
-pub(crate) fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
+fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
+    if let Some(mut spec) = agent
+        .metadata
+        .get(crate::mcp::daemon::WORKER_LAUNCH_SPEC)
+        .and_then(|recipe| serde_json::from_str::<cas_mux::WorkerSpec>(recipe).ok())
+    {
+        spec.name = Some(agent.name.clone());
+        return spec;
+    }
     let cli = recycle_worker_cli(agent);
     cas_mux::WorkerSpec {
         name: Some(agent.name.clone()),
@@ -752,6 +760,29 @@ pub(crate) fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::Worke
         requester_config_dir: None,
         requester_secure_storage_dir: None,
     }
+}
+
+pub(crate) fn resolve_worker_relaunch_spec(
+    agent: &cas_types::Agent,
+) -> Result<cas_mux::WorkerSpec, cas_factory::RoutingError> {
+    let mut spec = worker_spec_from_agent(agent);
+    resolve_worker_recipe(&mut spec, false)?;
+    Ok(spec)
+}
+
+fn resolve_worker_recipe(
+    spec: &mut cas_mux::WorkerSpec,
+    effort_omitted: bool,
+) -> Result<(), cas_factory::RoutingError> {
+    if effort_omitted {
+        spec.effort = (spec.cli != cas_mux::SupervisorCli::OpenCode).then(|| {
+            spec.model
+                .as_deref()
+                .and_then(|model| cas_factory::default_effort_for_model(spec.cli, model))
+                .unwrap_or_else(|| default_worker_effort_for_cli(spec.cli))
+        });
+    }
+    cas_factory::validate_explicit(spec, &cas_factory::CapabilitySnapshot::default())
 }
 
 fn parse_spawn_cli(cli: Option<&str>) -> Result<Option<cas_mux::SupervisorCli>, String> {
@@ -1555,13 +1586,11 @@ fn resolve_spawn_specs_with_project_config(
         // Codex role default must not supply model/effort to OpenCode (or
         // another harness) selected by explicit input or factory config.
         let llm_applies = llm.cli.is_none_or(|cli| cli == spec.cli);
-        let mut llm_effort = llm.effort.filter(|_| llm_applies);
         let mut model_source = source(
             model_explicit,
             configured_model,
             llm_applies && llm.model.is_some(),
         );
-        let mut effort_source = source(effort_explicit, configured_effort, llm_effort.is_some());
         if !model_explicit
             && !configured_model
             && llm_applies
@@ -1569,14 +1598,6 @@ fn resolve_spawn_specs_with_project_config(
         {
             spec.model = Some(model.clone());
         }
-        if !effort_explicit
-            && !configured_effort
-            && let Some(effort) = llm_effort
-        {
-            spec.effort = Some(effort);
-        }
-        // A role default belongs to its configured harness. An explicit
-        // harness/model switch must not inherit an incompatible role recipe.
         if !model_explicit
             && !configured_model
             && spec
@@ -1587,40 +1608,33 @@ fn resolve_spawn_specs_with_project_config(
         {
             spec.model = None;
             model_source = "registry";
-            if !effort_explicit && !configured_effort {
-                llm_effort = None;
-                spec.effort = Some(default_worker_effort_for_cli(spec.cli));
-                effort_source = "registry";
-            }
         }
         if !model_explicit && spec.model.is_none() {
             spec.model = Some(default_worker_model_for_cli(spec.cli).to_string());
         }
+        let llm_effort = llm.effort.filter(|_| {
+            llm_applies
+                && llm.model.as_deref().is_none_or(|model| {
+                    spec.model.as_deref().is_some_and(|chosen| model.eq_ignore_ascii_case(chosen))
+                })
+        });
+        let effort_source = source(effort_explicit, configured_effort, llm_effort.is_some());
         if !effort_explicit
             && !configured_effort
-            && llm_effort.is_none()
-            && spec.cli == cas_mux::SupervisorCli::OpenCode
+            && let Some(effort) = llm_effort
         {
-            // The shared resolver's High placeholder is not an OpenCode
-            // endpoint contract. Omitted effort means let the configured
-            // local provider choose its own default; only explicit/configured
-            // effort values go through model-aware validation below.
-            spec.effort = None;
-        } else if !effort_explicit
-            && !configured_effort
-            && llm_effort.is_none()
-            && spec.effort == Some(cas_mux::Effort::High)
-            && spec.cli != cas_mux::SupervisorCli::OpenCode
-        {
-            spec.effort = Some(default_worker_effort_for_cli(spec.cli));
+            spec.effort = Some(effort);
         }
 
         // Static registry policy is authoritative and always runs before the
         // route-specific OpenCode support/receipt checks below. This makes a
         // malformed recipe fail with one stable policy reason while keeping
         // the hosted pre-queue gate authoritative for otherwise valid routes.
-        cas_factory::validate_explicit(spec, &cas_factory::CapabilitySnapshot::default())
-            .map_err(|error| error.to_string())?;
+        resolve_worker_recipe(
+            spec,
+            !effort_explicit && !configured_effort && llm_effort.is_none(),
+        )
+        .map_err(|error| error.to_string())?;
         if spec.cli == cas_mux::SupervisorCli::OpenCode {
             let model = spec.model.as_deref().ok_or_else(|| {
                 "cli=opencode requires a configured provider/model selector".to_string()
@@ -1645,9 +1659,6 @@ fn resolve_spawn_specs_with_project_config(
                     );
                 }
             }
-        }
-        if let Some(model) = spec.model.as_deref() {
-            validate_model_matches_cli(spec.cli, model)?;
         }
         source_notices.push(format!(
             "slot {}: cli={cli_source}, model={model_source}, effort={effort_source}",
@@ -4531,26 +4542,20 @@ impl CasService {
             ));
         }
 
-        let spec = worker_spec_from_agent(&worker);
         // cas-033a: the daemon stops the worker before it relaunches it, so a
         // recipe the routing policy refuses must be refused here, while the
         // worker is still running, not after it is gone.
-        if let Err(error) =
-            cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default())
-        {
-            return Err(Self::error(
+        let spec = resolve_worker_relaunch_spec(&worker).map_err(|error| {
+            Self::error(
                 ErrorCode::INVALID_PARAMS,
                 format!(
-                    "recycle_worker refused: {worker_name}'s recorded recipe (cli={}, model={}, \
-                     effort={}) would not relaunch: {error}. Nothing was stopped or queued. \
+                    "recycle_worker refused: {worker_name}'s recorded recipe would not relaunch: \
+                     {error}. Nothing was stopped or queued. \
                      Respawn it explicitly with spawn_workers cli=<harness> model=<model> \
-                     effort=<effort> once it is idle.",
-                    spec.cli.backend().name(),
-                    spec.model.as_deref().unwrap_or("default"),
-                    spec.effort.map(|effort| effort.to_string()).unwrap_or_else(|| "default".into()),
+                     effort=<effort> once it is idle."
                 ),
-            ));
-        }
+            )
+        })?;
         // GH #1870: a relaunch on an account or Codex install that cannot run
         // commands only advertises another dead worker; refuse it like a spawn.
         // Unlike a spawn, the recorded account is not re-selected: only an
@@ -17092,6 +17097,23 @@ mod tests {
         assert_eq!(spec.cli, cas_mux::SupervisorCli::Claude);
         assert_eq!(spec.model.as_deref(), Some("opus"));
         assert_eq!(spec.effort, Some(cas_mux::Effort::High));
+    }
+
+    #[test]
+    fn spawn_uses_selected_sonnet_recipe_when_effort_is_omitted_gh_2513() {
+        let home = TestEnvGuard::temp_home();
+        std::fs::write(
+            home.home().join(".cas/config.toml"),
+            "[llm.worker]\nharness = \"claude\"\nmodel = \"claude-opus-5-5\"\nreasoning_effort = \"xhigh\"\n",
+        )
+        .unwrap();
+        let model = "claude-sonnet-5-5";
+        let spec =
+            decoded_spawn_spec(&build_spawn_spec_json(Some("claude"), Some(model), None).unwrap());
+        assert_eq!(spec.cli, cas_mux::SupervisorCli::Claude);
+        assert_eq!(spec.model.as_deref(), Some(model));
+        assert_eq!(spec.effort, Some(cas_mux::Effort::High));
+        assert!(build_spawn_spec_json(Some("claude"), Some(model), Some("minimal")).is_err());
     }
 
     /// cas-7eed: connect request resolution, queue serialization, receipt,
