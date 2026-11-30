@@ -5336,6 +5336,8 @@ mod tests {
                 .current_dir(&remote).output().unwrap();
             assert_eq!(published.status.success(), allow, "{case}");
         }
+        // The admitted release branch still cannot graft HEAD onto main.
+        assert!(!git("w", &["push", "-q", "origin", "HEAD:refs/heads/main"]).status.success());
     }
 
     #[test]
