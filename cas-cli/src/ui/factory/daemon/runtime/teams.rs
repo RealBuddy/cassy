@@ -5278,8 +5278,8 @@ mod tests {
         }
     }
 
-    /// cas-c08d: the v4.63.0 release worker was refused committing on and
-    /// pushing release/v4.63.0. Through Git, the installed H-39/H-40 hooks and
+    /// cas-c08d: the last release worker was refused committing on and
+    /// pushing its release/v<version> branch. Through Git, the installed H-39/H-40 hooks and
     /// the compiled CLI handler: only the worker assigned the release cut may
     /// use the one release branch release.sh recorded.
     #[test]
