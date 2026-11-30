@@ -939,7 +939,12 @@ def lane(root, args):
             return lane_attribute(root, selection.get("attribution_base", selection.get("base", "")), receipt["failures"], out.with_name("shard-attribution.json"),
                                   receipt.get("configuration"), selection.get("attribution_base_source", "no attribution base"),
                                   invocation=receipt.get("invocation"))
-        source = ["--archive-file", args.archive, "--workspace-remap", str(root)]
+        # cas-260e: unpack (~2.7 GB) on disk; four parallel shards filled the
+        # lane host's tmpfs /tmp, and the attribution rerun reuses the directory.
+        extract = root / "target/lane-extract"
+        extract.mkdir(parents=True, exist_ok=True)
+        source = ["--archive-file", args.archive, "--workspace-remap", str(root),
+                  "--extract-to", str(extract), "--extract-overwrite"]
         if args.phase == "build":
             # cas-260e: compile once; every shard runs from this archive.
             status, tests = 0, 0

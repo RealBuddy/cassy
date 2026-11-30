@@ -748,8 +748,10 @@ path="tests/builtin_archive_portability_test.rs"
         failure = {"package": "cas", "binary": "cas", "test": "alpha::broken"}
         self.assertEqual(receipt["failures"], [failure])
         self.assertEqual(receipt["configuration"], after["plan"]["configuration"])
+        top = self.git("rev-parse", "--show-toplevel")
         self.assertEqual(receipt["invocation"], ["nextest", "run", "--archive-file", "suite.tar.zst",
-            "--workspace-remap", self.git("rev-parse", "--show-toplevel"), "-E", after["split"]["lane"],
+            "--workspace-remap", top, "--extract-to", f"{top}/target/lane-extract", "--extract-overwrite",
+            "-E", after["split"]["lane"],
             "--partition", "count:1/1", "--no-fail-fast"])
         attributed = subprocess.run([str(HERE / "ci-test-impact.py"), "lane", "--phase", "attribute",
             "--out", str(state)], cwd=self.root, env=env, capture_output=True, text=True)
