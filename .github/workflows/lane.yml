@@ -524,6 +524,14 @@ jobs:
 
       - uses: ./.github/actions/setup-native-test-deps
 
+      # Puts cargo on PATH for the shard run; before the download, as its cache
+      # restore replaces target/, which holds lane.json.
+      - uses: ./.github/actions/setup-rust-linux
+        with:
+          cache-key: fast-validation-suite-archive
+          shared-key: fast-validation-suite-build
+          cache-save-if: "false"
+
       - name: Install nextest
         uses: taiki-e/install-action@nextest
 
@@ -533,7 +541,6 @@ jobs:
           name: lane-impact-archive
           path: .
 
-      # Results live outside target/, which the attribution cache restore replaces.
       - id: shard
         name: Run tests shard ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}
         env:
@@ -552,13 +559,6 @@ jobs:
           name: lane-impact-${{ github.run_id }}-shard-${{ matrix.shard }}-failures
           path: lane-impact/
           if-no-files-found: error
-
-      - uses: ./.github/actions/setup-rust-linux
-        if: steps.shard.outputs.failed == 'true'
-        with:
-          cache-key: fast-validation-suite-archive
-          shared-key: fast-validation-suite-build
-          cache-save-if: "false"
 
       # A red test fails the job only if it passes at the delivery's base; a
       # base failure is reported as inherited, by name.
