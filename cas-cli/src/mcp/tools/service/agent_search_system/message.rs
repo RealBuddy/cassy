@@ -2318,14 +2318,11 @@ impl CasService {
         if role == "supervisor" && req.kind.as_deref() == Some("ask") {
             message = crate::supervisor_message_wakes::attach_waking_kind(&message, "ask");
         }
-        if role == "supervisor"
+        let supervisor_answer = role == "supervisor"
             && matches!(req.kind.as_deref(), None | Some("answer"))
             && resolved_target_agent
                 .as_ref()
-                .is_some_and(|agent| agent.role == cas_types::AgentRole::Worker)
-        {
-            message = crate::supervisor_message_wakes::attach_waking_kind(&message, "answer");
-        }
+                .is_some_and(|agent| agent.role == cas_types::AgentRole::Worker);
         let linked_worker_reply = worker_to_own_supervisor && explicit_reply_to.is_some();
         if role == "worker"
             && let Some(kind @ ("ask" | "answer")) = req.kind.as_deref()
@@ -3253,7 +3250,9 @@ impl CasService {
                         action_origin,
                     )
                 } else {
-                    queue.enqueue_urgent_with_outcome(
+                    let attribution = supervisor_answer
+                        .then(|| serde_json::json!({"message_kind": "answer"}));
+                    queue.enqueue_attributed_urgent_with_outcome(
                         &row_source,
                         &resolved_target,
                         &message,
@@ -3261,6 +3260,7 @@ impl CasService {
                         Some(summary.as_str()),
                         priority,
                         urgent,
+                        attribution.as_ref(),
                         queue_origin.as_ref(),
                     )
                 };
