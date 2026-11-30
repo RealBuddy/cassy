@@ -166,6 +166,7 @@ check '[[ "$(git -C "$tmp/release" branch --show-current)" == release/v9.99.1 ]]
 prepared_version="$(python3 -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["package"]["version"])' "$tmp/release/cas-cli/Cargo.toml")"
 check '[[ "$prepared_version" == 9.99.1 ]] && grep -q 9.99.1 "$tmp/release/hub-web/dist/app.js"' 'version and embedded Commander assets agree'
 check '[[ "$(git -C "$tmp/origin.git" rev-parse refs/heads/release/v9.99.1)" == "$(git -C "$tmp/release" rev-parse HEAD)" ]] && grep -q "^pr create --base main --head release/v9.99.1 " "$FAKE_GH_LOG" && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'release branch pushed and admitted through main queue once'
+check '[[ "$(cat "$tmp/release/.git/cas/release-branch")" == release/v9.99.1 ]]' 'worker guards get the computed release branch'
 prepared="$(git -C "$tmp/release" rev-parse HEAD)"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/retry.log" 2>&1 || { cat "$tmp/retry.log"; exit 1; }
 check '[[ "$(git -C "$tmp/release" rev-parse HEAD)" == "$prepared" ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'prepared retry neither commits nor enqueues twice'
