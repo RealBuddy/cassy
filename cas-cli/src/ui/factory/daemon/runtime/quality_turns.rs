@@ -20,6 +20,8 @@ use super::commander_mirror::{RolloutOwnership, codex_rollout_owns_recipient, no
 use super::work_events::{
     SupervisorSource, WorkEventScope, codex_call, published_success, result_facts,
 };
+use crate::mcp::tools::service::factory_ops::{ContextUsage, context_usage};
+use crate::mcp::tools::service::harness_observation::context_limit_exceeded;
 
 #[derive(Default)]
 pub(super) struct Scanner {
@@ -52,8 +54,10 @@ struct Cursor {
     legacy_actors: Vec<String>,
     native_session: Option<String>,
     retry_at: Option<Instant>,
-    /// cas-5f67: input tokens and end time of turns newly written this pass.
-    recorded: Vec<(Option<u64>, DateTime<Utc>)>,
+    context_usage: Option<ContextUsage>,
+    context_exhausted: bool,
+    clear_boundary: Option<DateTime<Utc>>,
+    caught_up: bool,
     #[cfg(test)]
     before_read: Option<Box<dyn FnOnce(&Path) + Send>>,
     #[cfg(test)]
@@ -509,7 +513,10 @@ impl Cursor {
             legacy_actors: Vec::new(),
             native_session: None,
             retry_at: None,
-            recorded: Vec::new(),
+            context_usage: None,
+            context_exhausted: false,
+            clear_boundary: None,
+            caught_up: false,
             #[cfg(test)]
             before_read: None,
             #[cfg(test)]
@@ -522,6 +529,7 @@ impl Cursor {
         let Some(turn) = self.pending.take() else {
             return;
         };
+        self.clear_boundary = Some(at);
         if self.since.is_some_and(|since| at < since) { return }
         let usage = if turn.messages.is_empty() {
             turn.usage
@@ -579,12 +587,8 @@ impl Cursor {
         }
         while let Some((event, aliases)) = self.outbox.front() {
             match crate::quality_ledger::emit_turn_checked(root, event, aliases) {
-                Ok((inserted, new_wake)) => {
+                Ok((inserted, _)) => {
                     self.inserted += usize::from(inserted);
-                    // A replayed turn is already in the ledger; only a new row is a wake.
-                    if new_wake && let QualityPayload::Turn { input_tokens, .. } = &event.payload {
-                        self.recorded.push((*input_tokens, event.occurred_at));
-                    }
                     self.outbox.pop_front();
                 }
                 Err(error) => {
@@ -613,6 +617,15 @@ impl Cursor {
         }
         let at = timestamp(value);
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        let hard_limit = agent.role == AgentRole::Supervisor && context_limit_exceeded(value, self.source.cli);
+        if agent.role == AgentRole::Supervisor
+            && let Some(mut usage) = context_usage(value, self.source.cli)
+        {
+            usage.model_context_window = usage.model_context_window
+                .or(self.context_usage.and_then(|previous| previous.model_context_window));
+            self.context_usage = Some(usage);
+        }
+        self.context_exhausted |= hard_limit;
         if kind == "session_meta" && self.source.cli == cas_mux::SupervisorCli::Codex {
             self.native_session = value.pointer("/payload/id").and_then(Value::as_str).map(str::to_owned);
         }
@@ -690,14 +703,14 @@ impl Cursor {
                             turn.call(id, name, &part["input"]);
                         }
                     }
-                    if value
+                    if hard_limit || value
                         .pointer("/message/stop_reason")
                         .and_then(Value::as_str)
                         == Some("end_turn")
                     {
                         turn.reply(content);
                         // Thinking-only end_turn rows precede a final text row in some harness versions.
-                        if !text(content).is_empty() {
+                        if hard_limit || !text(content).is_empty() {
                             self.complete(at, root);
                         }
                     }
@@ -907,6 +920,7 @@ impl Cursor {
         queue: &dyn PromptQueueStore,
         agents: &[Agent],
     ) -> std::io::Result<()> {
+        self.caught_up = false;
         self.identity = crate::agent_model::AgentModel::from_agent(agent);
         self.legacy_actors = agents.iter().filter(|a| a.cc_session_id.as_deref().unwrap_or(&a.id) == self.source.harness_session)
             .map(|a| a.id.clone()).collect();
@@ -928,6 +942,9 @@ impl Cursor {
             self.pending = None;
             self.usage = (0, 0);
             self.cached_usage = 0;
+            self.context_usage = None;
+            self.context_exhausted = false;
+            self.clear_boundary = None;
         }
         #[cfg(test)]
         if let Some(hook) = self.before_read.take() {
@@ -958,6 +975,7 @@ impl Cursor {
         // Cache metadata from the file just read, so the next idle poll cannot
         // mistake that append for a same-length rewrite and replay the file.
         let after = reader.get_ref().metadata()?;
+        self.caught_up = self.offset == after.len();
         self.created = after.created().ok();
         self.modified = after.modified().ok();
         Ok(())
@@ -968,22 +986,22 @@ impl Cursor {
 /// clear; a queued clear is confirmed from the new transcript.
 fn auto_clear(root: &Path, session: &str, queue: &dyn PromptQueueStore, agent: &Agent, cursor: &mut Cursor) {
     use crate::supervisor_auto_clear as auto;
-    if let Err(error) = auto::poll(root, queue, agent, session) {
-        tracing::warn!(%error, "automatic supervisor clear confirmation deferred");
-    }
-    let recorded = std::mem::take(&mut cursor.recorded);
-    let Some((_, at)) = recorded.into_iter().max_by_key(|(_, at)| *at) else { return };
+    if !cursor.caught_up { return; }
+    let Some(at) = cursor.clear_boundary else { return; };
     let turn = auto::TurnEnd {
         agent,
         cli: cursor.source.cli,
         factory_session: session,
         harness_session: &cursor.source.harness_session,
-        transcript: &cursor.path,
+        usage: cursor.context_usage,
+        hard_limit: cursor.context_exhausted,
         at,
         mid_turn: cursor.pending.is_some(),
     };
-    if let Err(error) = auto::on_turn_end(root, queue, &turn) {
-        tracing::warn!(%error, "automatic supervisor clear step deferred");
+    match auto::on_turn_end(root, queue, &turn) {
+        Ok(false) => cursor.clear_boundary = None,
+        Ok(true) => {}
+        Err(error) => tracing::warn!(%error, "automatic supervisor clear step deferred"),
     }
 }
 
@@ -1123,7 +1141,7 @@ impl Scanner {
                 if let Err(error) = cursor.refresh(root, agent, session, queue, agents) {
                     tracing::debug!(%error, "turn ledger transcript read deferred");
                 }
-                if !self.history && agent.role == AgentRole::Supervisor {
+                if !self.history && agent.role == AgentRole::Supervisor && agent.is_alive() {
                     auto_clear(root, session, queue, agent, cursor);
                 }
             }

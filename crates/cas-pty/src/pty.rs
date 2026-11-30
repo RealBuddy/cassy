@@ -162,7 +162,8 @@ fn supervisor_contract(
 {ideal} task action=start is authoritative assignment acceptance; no prose ACK is required. Directed messages wake the recipient (the send result says whether it woke); receipts, acknowledgements, broadcasts and wake=false wait in the inbox on the \
 next turn. Use blocker=true/merge_request=true. 'Message from <sender>: …': triage trigger; reply with `{prefix}coordination action=message target=<worker> summary=\"...\" message=\"...\"` only when \
 the sender needs an answer, an action or a verdict; never acknowledge a receipt or a status. Act \
-on the injected signal; do not poll; end idle turns.{no_poll} {core_head} \
+on the injected signal; do not poll; end idle turns.{no_poll} Cassy handles context limits and refreshes. \
+Do not report context occupancy, announce a clear or restart, or ask the operator for either. {core_head} \
 READY TO MERGE, MERGE REQUIRED or task_awaiting_merge → merge first: `{prefix}factory \
 action=worktree_merge id=<worker> task_id=<task-id>` (`factory/<worker>`). Find via \
 `{prefix}factory action=epic_status id=<epic-id>` or `{prefix}task action=list \

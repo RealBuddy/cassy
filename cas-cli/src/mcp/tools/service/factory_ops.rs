@@ -13558,26 +13558,19 @@ pub(crate) fn read_context_usage_from_tail_for_cli(
     let (_, buf) = super::worker_liveness::read_jsonl_tail(path, 8192)?;
 
     for line in buf.lines().rev() {
-        let value: serde_json::Value = match serde_json::from_str(line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if cli != cas_mux::SupervisorCli::Codex {
-            if value["type"] != "assistant" { continue; }
-            let Some(usage) = value.pointer("/message/usage") else { continue };
-            let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0)
-                .saturating_add(usage["cache_creation_input_tokens"].as_u64().unwrap_or(0))
-                .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0));
-            return Some(ContextUsage {
-                input_tokens,
-                // Use only explicit harness metadata, never a model-name guess.
-                model_context_window: value.get("model_context_window")
-                    .or_else(|| usage.get("model_context_window"))
-                    .and_then(|window| window.as_u64()),
-            });
+        if let Ok(value) = serde_json::from_str(line)
+            && let Some(usage) = context_usage(&value, cli)
+        {
+            return Some(usage);
         }
+    }
+    None
+}
+
+pub(crate) fn context_usage(value: &serde_json::Value, cli: cas_mux::SupervisorCli) -> Option<ContextUsage> {
+    if cli == cas_mux::SupervisorCli::Codex {
         if value.pointer("/payload/type").and_then(|v| v.as_str()) != Some("token_count") {
-            continue;
+            return None;
         }
         let input_tokens = value
             .pointer("/payload/info/last_token_usage/input_tokens")
@@ -13589,7 +13582,19 @@ pub(crate) fn read_context_usage_from_tail_for_cli(
                 .and_then(|v| v.as_u64()),
         });
     }
-    None
+    if value["type"] != "assistant" || value["isApiErrorMessage"] == true {
+        return None;
+    }
+    let usage = value.pointer("/message/usage")?;
+    let input_tokens = usage["input_tokens"].as_u64()?
+        .saturating_add(usage["cache_creation_input_tokens"].as_u64().unwrap_or(0))
+        .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0));
+    Some(ContextUsage {
+        input_tokens,
+        model_context_window: value.get("model_context_window")
+            .or_else(|| usage.get("model_context_window"))
+            .and_then(|window| window.as_u64()),
+    })
 }
 
 // =============================================================================
