@@ -3069,7 +3069,7 @@ async fn landed_takeover_reverifies_its_own_head_cas_15c2() {
         assert_eq!(proof.head_commit, f.final_tip);
         assert_eq!(proof.anchor_commits, vec![f.final_tip.clone()]);
         let retried = text(supervisor.cas_task_close(request()).await.unwrap());
-        assert!(crate::gates::codes_in(&retried).contains(&"G-68"), "{retried}");
+        assert!(crate::gates::codes_in(&retried).contains(&"G-34"), "{retried}");
         assert_eq!(cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().unwrap().id, fresh.id);
         approve(&fresh, "ver-takeover");
         let closed = text(supervisor.cas_task_close(request()).await.unwrap());
