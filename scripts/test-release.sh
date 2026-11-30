@@ -29,19 +29,38 @@ case "$1 $2" in
     if [[ "$2" == */pulls ]]; then echo '{}'
     elif [[ "${FAKE_MAIN_CI:-green}" == missing ]]; then echo '[{"check_runs":[]}]'
     else
-      sha="$(git rev-parse origin/main)"
-      jq -cn --arg sha "$sha" --arg result "${FAKE_MAIN_CI:-success}" \
-        '[{check_runs:[{name:"Fast Validation",head_sha:$sha,status:"completed",conclusion:(if $result == "green" then "success" else $result end)}]}]'
+      sha="${2#*/commits/}"
+      sha="${sha%%/*}"
+      if [[ "$sha" == "$(git rev-parse origin/main)" ]]; then
+        result="${FAKE_MAIN_CI:-success}"
+      elif [[ -f "$state/pending" ]]; then
+        rm "$state/pending"
+        result=pending
+      else
+        result=success
+      fi
+      jq -cn --arg sha "$sha" --arg result "$result" \
+        '[{check_runs:[{name:"Fast Validation",head_sha:$sha,status:(if $result == "pending" then "in_progress" else "completed" end),conclusion:(if $result == "pending" then null elif $result == "green" then "success" else $result end)}]}]'
     fi ;;
   "pr list") [[ -f "$state/pr" ]] && cat "$state/pr" || true ;;
   "pr create") echo 77 >"$state/pr"; echo https://example.test/pull/77 ;;
   "pr edit") ;;
-  "pr merge") [[ "${FAKE_MERGE_EXIT:-0}" == 0 ]] && touch "$state/admitted"; exit "${FAKE_MERGE_EXIT:-0}" ;;
+  "pr ready") rm "$state/draft" ;;
+  "pr merge")
+    if [[ -f "$state/draft" ]]; then
+      echo 'GraphQL: Pull request is a draft (enablePullRequestAutoMerge)' >&2
+      exit 1
+    fi
+    [[ "${FAKE_MERGE_EXIT:-0}" == 0 ]] && touch "$state/admitted"
+    exit "${FAKE_MERGE_EXIT:-0}" ;;
   "pr checks") cat "${FAKE_PR_CHECKS_JSON:?}" ;;
   "api graphql")
     if [[ -n "${FAKE_PR_STATE_JSON:-}" ]]; then cat "$FAKE_PR_STATE_JSON"
     elif [[ -f "$state/admitted" ]]; then echo '{"state":"OPEN","autoMergeRequest":null,"mergeQueueEntry":{"state":"QUEUED"}}'
-    else echo '{"state":"OPEN","autoMergeRequest":null,"mergeQueueEntry":null}'; fi | jq --argjson config "${FAKE_QUEUE_CONFIG:-$(printf '%s' '{"maximumEntriesToMerge":1,"mergingStrategy":"ALLGREEN"}')}" '. + {queueConfiguration: $config}' ;;
+    else echo '{"state":"OPEN","autoMergeRequest":null,"mergeQueueEntry":null}'; fi |
+      jq --argjson draft "$(test -f "$state/draft" && echo true || echo false)" \
+        --argjson config "${FAKE_QUEUE_CONFIG:-$(printf '%s' '{"maximumEntriesToMerge":1,"mergingStrategy":"ALLGREEN"}')}" \
+        '. + {isDraft: $draft, queueConfiguration: $config}' ;;
   *) echo "unexpected fake gh invocation: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -190,6 +209,17 @@ FAKE_MERGE_EXIT=1 run "$tmp/queue-refusal" --version 9.99.2 --notes "$tmp/notes.
 check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/queue-refusal" branch --show-current)" == release/v9.99.2 ]]' 'queue refusal preserves prepared branch for retry'
 run "$tmp/queue-refusal" --version 9.99.2 --notes "$tmp/notes.md" >"$tmp/queue-retry.log" 2>&1 || { cat "$tmp/queue-retry.log"; exit 1; }
 check '[[ "$(git -C "$tmp/queue-refusal" rev-list --count origin/main..HEAD)" == 1 ]]' 'queue retry reuses the version commit'
+
+fixture "$tmp/draft"
+echo 77 >"$FAKE_GH_STATE/pr"
+touch "$FAKE_GH_STATE/draft" "$FAKE_GH_STATE/pending"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/sleep"
+chmod +x "$tmp/bin/sleep"
+PATH="$tmp/bin:$PATH" run "$tmp/draft" --version 9.99.3 --notes "$tmp/notes.md" >"$tmp/draft.log" 2>&1 || { cat "$tmp/draft.log"; exit 1; }
+draft_head="$(git -C "$tmp/draft" rev-parse HEAD)"
+head_checks="api repos/example/repo/commits/$draft_head/check-runs?per_page=100 --paginate --slurp"
+admission="$(grep -E "^pr (create|ready|merge) |^api repos/example/repo/commits/$draft_head/" "$FAKE_GH_LOG")"
+check '[[ "$admission" == "$(printf "%s\n" "pr ready 77" "$head_checks" "$head_checks" "pr merge 77 --auto --merge --match-head-commit $draft_head")" && -f "$FAKE_GH_STATE/admitted" ]]' 'reused draft becomes ready, waits for green on its exact head, and queues once'
 
 git -C "$tmp/release" checkout --quiet main
 git -C "$tmp/release" merge --quiet --no-ff -m 'queue landing' release/v9.99.1
