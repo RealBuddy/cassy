@@ -185,7 +185,10 @@ run /bin/rm -f "$archive"
 # Permission check only: list as the service account, never read contents.
 login_user="${SUDO_USER:-$(/usr/bin/id -un)}"
 owner_home="$(/usr/bin/dscl . -read "/Users/$login_user" NFSHomeDirectory | /usr/bin/awk '{print $2}')"
-/usr/bin/dsmemberutil checkmembership -U "$user" -G staff
+# dsmemberutil exits 0 either way; only its answer tells membership apart.
+staff="$(/usr/bin/dsmemberutil checkmembership -U "$user" -G staff)"
+echo "staff group: $staff"
+[[ "$staff" == "user is not a member of the group" ]] || fail "$user must stay outside staff"
 leaks=0
 for path in "$owner_home"/.cas "$owner_home"/.claude* "$owner_home"/.codex* "$owner_home"/.ssh "$owner_home"/Library/Keychains; do
     [[ -e "$path" ]] || continue
