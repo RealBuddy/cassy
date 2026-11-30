@@ -259,6 +259,13 @@ impl CasCore {
             message: Cow::from(format!("Task not found: {e}")),
             data: None,
         })?;
+        let observed_branch = (task.status == TaskStatus::Open)
+            .then(|| crate::pending_delivery::pending_branch(&self.cas_root, task_store.as_ref(), &task))
+            .flatten();
+        let mut view = std::borrow::Cow::Borrowed(&task);
+        if observed_branch.is_some() {
+            view.to_mut().status = TaskStatus::AwaitingMerge;
+        }
 
         // Creation notes are historical snapshots. Present fresh task-bound
         // metadata independently, including after a queued checkout changes.
@@ -302,7 +309,7 @@ impl CasCore {
             task.id,
             "=".repeat(task.id.len() + 6),
             task.title,
-            task.status,
+            view.status,
             task.assignee.as_deref().unwrap_or("(unassigned)"),
             task.priority.0,
             task.task_type,
@@ -436,7 +443,12 @@ impl CasCore {
         // can actually merge cleanly. Surface the distinction explicitly so
         // a conflicted parked task never looks indistinguishable from a
         // clean one queued for the supervisor.
-        if task.status == TaskStatus::AwaitingMerge {
+        if let Some(branch) = observed_branch {
+            let evidence = format!("Delivery observed on `{branch}`; recorded task status is open.\n");
+            read_status.push_str(&evidence);
+            output.push_str(&evidence);
+            delivery_next_action = Some("review the existing delivery before staffing");
+        } else if task.status == TaskStatus::AwaitingMerge {
             if task.deliverables.merge_conflicted {
                 read_status.insert_str(0, "MERGE CONFLICT / REWORK REQUIRED\n");
                 output.push_str(&format!(
@@ -836,7 +848,7 @@ impl CasCore {
         // Name full-only sections so callers cannot silently infer absence.
         let summary = format!(
             "{}Type: {}\nDemo: {}\n{qa_summary}Omitted from summary (full=true): Design, Deliverables (files/commit/merge), Dependencies/Epic/Subtasks, Outcome/Terminal reason/Superseded by, worktree.\n{}\n{}{}{}{}\nNotes:\n{}",
-            task_read_state(&task, delivery_next_action),
+            task_read_state(&view, delivery_next_action),
             task.task_type,
             clipping.excerpt(&task.demo_statement, 160),
             clipping.excerpt(&header, 400),
@@ -1025,9 +1037,6 @@ impl CasCore {
         let suppressed_ids: std::collections::BTreeSet<_> =
             suppressed.iter().map(|task| task.id.clone()).collect();
         filtered.extend(suppressed);
-        if project_hold.is_some() {
-            filtered.retain(|task| task.status != TaskStatus::AwaitingMerge);
-        }
         let mut exclusions = Vec::new();
         if let Some(ref epic_id) = req.epic {
             let subtasks = task_store.get_subtasks(epic_id).map_err(|e| McpError {
@@ -1042,6 +1051,20 @@ impl CasCore {
                 |task| ids.contains(&task.id),
                 &mut exclusions,
             );
+        }
+        let mut observed = std::collections::HashSet::new();
+        for task in &mut filtered {
+            if task.status == TaskStatus::Open
+                && !suppressed_ids.contains(&task.id)
+                && (req.include_foreign || project_scope.shows(task))
+                && crate::pending_delivery::pending_branch(&self.cas_root, task_store.as_ref(), task).is_some()
+            {
+                task.status = TaskStatus::AwaitingMerge;
+                observed.insert(task.id.clone());
+            }
+        }
+        if project_hold.is_some() {
+            filtered.retain(|task| task.status != TaskStatus::AwaitingMerge);
         }
         if let Some(ref status) = req.status {
             retain_list_tasks(
@@ -1143,7 +1166,9 @@ impl CasCore {
                 } else {
                     ""
                 };
-            let outcome_marker = if task.status == TaskStatus::Cancelled {
+            let outcome_marker = if observed.contains(&task.id) {
+                " [DELIVERY OBSERVED; RECORDED OPEN]"
+            } else if task.status == TaskStatus::Cancelled {
                 " [NO DELIVERY]"
             } else {
                 ""
