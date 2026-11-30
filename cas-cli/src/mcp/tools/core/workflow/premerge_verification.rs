@@ -279,6 +279,7 @@ struct Promotion {
 mod peer;
 mod carryover;
 mod automatic;
+pub(crate) use automatic::waiting_on_exhausted_accounts;
 mod review_scope;
 #[cfg(test)]
 pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prompt as verifier_prompt};

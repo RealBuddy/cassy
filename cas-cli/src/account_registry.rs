@@ -44,6 +44,8 @@ pub struct AccountFlags {
     pub never_logged_in: bool,
     /// Stored credentials were explicitly rejected (timeouts do not count).
     pub stale_login: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exhausted_until: Option<DateTime<Utc>>,
 }
 
 /// Capacity data, without localized display strings. Missing values are unknown.
@@ -179,6 +181,7 @@ pub(crate) fn account(provider: Provider, home: &Path, folder: PathBuf) -> Accou
     let never =
         !folder.join(provider.credentials()).exists() && email.is_none() && identity.is_none();
     let disabled = crate::account_lifecycle::disabled(home, &folder);
+    let exhausted_until = crate::account_selection::exhausted_until(&folder);
     Account {
         provider,
         display_name: email.clone().unwrap_or_else(|| name.clone()),
@@ -197,6 +200,7 @@ pub(crate) fn account(provider: Provider, home: &Path, folder: PathBuf) -> Accou
         flags: AccountFlags {
             never_logged_in: never,
             disabled,
+            exhausted_until,
             ..Default::default()
         },
     }

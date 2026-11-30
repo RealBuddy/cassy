@@ -274,9 +274,14 @@ pub(super) fn escalate_expired_verification_dispatches(
     // A close retry may already have persisted TimedOut. That dispatch still
     // owns its one expiry relay, but a finished task no longer needs recovery.
     let tasks = crate::store::open_task_store_local(cas_dir).ok();
-    expired.retain(|dispatch| !tasks.as_ref().is_some_and(|tasks| {
-        tasks.get(&dispatch.task_id).is_ok_and(|task| task.is_terminal())
-    }));
+    expired.retain(|dispatch| {
+        !tasks.as_ref().is_some_and(|tasks| {
+            tasks.get(&dispatch.task_id).is_ok_and(|task| task.is_terminal())
+        }) && !cas_store::get_verification_for_dispatch(cas_dir, &dispatch.id)
+            .ok().flatten().as_ref().is_some_and(
+                crate::mcp::tools::core::workflow::premerge_verification::waiting_on_exhausted_accounts,
+            )
+    });
     let session = std::env::var("CAS_FACTORY_SESSION").ok();
     let supervisor_queue = crate::store::open_supervisor_queue_store(cas_dir).ok();
     let woken = |dispatch: &&cas_types::VerificationDispatch| {

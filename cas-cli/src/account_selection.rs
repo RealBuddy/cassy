@@ -3,9 +3,23 @@ use crate::account_registry::{Account, LoginState};
 use crate::accounts::Provider;
 use crate::config::{AccountSelection, AccountsConfig};
 use chrono::{DateTime, Utc};
+use std::path::Path;
 
 /// Shared wording for the login-state exclusion already shown by picker labels.
 pub(crate) const LOGIN_UNAVAILABLE_REASON: &str = "not logged in or login unknown";
+
+const EXHAUSTION_MARKER: &str = ".cas-launch-exhausted-until";
+
+pub(crate) fn mark_exhausted(folder: &Path, now: DateTime<Utc>) -> anyhow::Result<()> {
+    crate::cli::integrate::fs::atomic_write(
+        &folder.join(EXHAUSTION_MARKER),
+        &(now + chrono::Duration::hours(1)).to_rfc3339(),
+    )
+}
+
+pub(crate) fn exhausted_until(folder: &Path) -> Option<DateTime<Utc>> {
+    std::fs::read_to_string(folder.join(EXHAUSTION_MARKER)).ok()?.parse().ok()
+}
 
 #[derive(Debug)]
 pub struct Recommendation<'a> {
@@ -18,6 +32,31 @@ pub struct Selection<'a> {
     pub recommended: Option<Recommendation<'a>>,
     /// Each excluded account and the reason automatic selection cannot use it.
     pub excluded: Vec<(&'a Account, String)>,
+    pub(crate) exhausted: Vec<&'a Account>,
+}
+
+impl Selection<'_> {
+    pub(crate) fn all_exhausted(&self) -> bool {
+        !self.exhausted.is_empty() && self.excluded.iter().all(|(account, _)| {
+            account.flags.disabled || account.flags.duplicate_of.is_some()
+                || self.exhausted.iter().any(|full| full.folder == account.folder)
+        }) && self.recommended.is_none()
+    }
+
+    pub(crate) fn exhausted_folder(&self, folder: &Path, now: DateTime<Utc>) -> bool {
+        if exhausted_until(folder).is_some_and(|until| until > now) {
+            return true;
+        }
+        let same_folder = |other: &Path| {
+            other == folder || folder.canonicalize().ok().is_some_and(|path| other.canonicalize().ok() == Some(path))
+        };
+        self.exhausted.iter().any(|account| same_folder(&account.folder))
+            || self.excluded.iter().any(|(account, _)| {
+                account.flags.duplicate_of.as_ref().is_some_and(|canonical| {
+                    same_folder(&account.folder) && self.exhausted.iter().any(|full| &full.folder == canonical)
+                })
+            })
+    }
 }
 
 /// Pure selection: no clock reads, probes, environment or configuration I/O.
@@ -56,7 +95,11 @@ pub fn recommend<'a>(
         }
         match capacity(account, now, threshold) {
             Ok(capacity) => candidates.push((account, capacity.reset, capacity.weekly, capacity.five, capacity.five_reset, capacity.assumed)),
-            Err(reason) => result.excluded.push((account, reason)),
+            Err(CapacityExclusion::Unavailable(reason)) => result.excluded.push((account, reason)),
+            Err(CapacityExclusion::Exhausted(reason)) => {
+                result.exhausted.push(account);
+                result.excluded.push((account, reason));
+            }
         }
     }
     // cas-c58f: an expired window's 0% is only assumed. Under either policy,
@@ -182,19 +225,28 @@ struct Capacity {
     assumed: bool,
 }
 
+enum CapacityExclusion {
+    Unavailable(String),
+    Exhausted(String),
+}
+
 fn capacity(
     account: &Account,
     now: DateTime<Utc>,
     threshold: u8,
-) -> Result<Capacity, String> {
+) -> Result<Capacity, CapacityExclusion> {
+    use CapacityExclusion::{Exhausted, Unavailable};
     if account.flags.disabled {
-        return Err("disabled".into());
+        return Err(Unavailable("disabled".into()));
+    }
+    if let Some(until) = account.flags.exhausted_until.filter(|until| *until > now) {
+        return Err(Exhausted(format!("provider reported exhausted credits or usage; {}", crate::cli::limits::format_reset(Some(until), now))));
     }
     if account.flags.stale_login || account.login_state == LoginState::StaleLogin {
-        return Err("stale login".into());
+        return Err(Unavailable("stale login".into()));
     }
     if account.login_state != LoginState::LoggedIn {
-        return Err(LOGIN_UNAVAILABLE_REASON.into());
+        return Err(Unavailable(LOGIN_UNAVAILABLE_REASON.into()));
     }
     // A successful usage response can omit an unopened window. No usage data
     // at all is different: never interpret a failed probe as spare capacity.
@@ -202,12 +254,12 @@ fn capacity(
         matches!(w.name.as_str(), "5h" | "weekly")
             && (w.used_percent.is_some() || w.resets_at.is_some())
     }) {
-        return Err("usage unknown".into());
+        return Err(Unavailable("usage unknown".into()));
     }
     let assumed = std::cell::Cell::new(false);
     let stale_observation = account.usage_observed_at.is_some_and(|at|
         at > now || now.signed_duration_since(at).num_seconds() > crate::cli::limits::CLAUDE_SNAPSHOT_MAX_AGE);
-    let window = |name: &str| -> Result<(Option<DateTime<Utc>>, f64), String> {
+    let window = |name: &str| -> Result<(Option<DateTime<Utc>>, f64), CapacityExclusion> {
         let Some(w) = account.windows.iter().find(|w| w.name == name) else {
             // An omitted window is unopened, not a cleared stale observation.
             // Its absence does not invalidate another window's observed usage.
@@ -227,15 +279,19 @@ fn capacity(
                 0.0
             },
             (Some(used), _) if used.is_finite() && (0.0..=100.0).contains(&used) => used,
-            _ => return Err(format!("{name} usage unknown")),
+            _ => return Err(Unavailable(format!("{name} usage unknown"))),
         };
         if used >= f64::from(threshold) {
-            return Err(format!("{name} at {used:.0}% (threshold {threshold}%); {}", crate::cli::limits::format_reset(w.resets_at, now)));
+            return Err(Exhausted(format!("{name} at {used:.0}% (threshold {threshold}%); {}", crate::cli::limits::format_reset(w.resets_at, now))));
         }
         Ok((w.resets_at, used))
     };
-    let (five_reset, five) = window("5h")?;
-    let (reset, weekly) = window("weekly")?;
+    let (five_hour, weekly_window) = (window("5h"), window("weekly"));
+    if let (Err(Exhausted(reason)), _) | (_, Err(Exhausted(reason))) = (&five_hour, &weekly_window) {
+        return Err(Exhausted(reason.clone()));
+    }
+    let (five_reset, five) = five_hour?;
+    let (reset, weekly) = weekly_window?;
     Ok(Capacity { reset, weekly, five, five_reset, assumed: assumed.get() })
 }
 

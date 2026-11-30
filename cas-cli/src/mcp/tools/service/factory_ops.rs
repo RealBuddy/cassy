@@ -1698,14 +1698,11 @@ fn spawn_worker_entries_len(raw: Option<&str>) -> Result<Option<usize>, String> 
     Ok(Some(values.len()))
 }
 
-/// Fill only unresolved worker accounts. The queue persists the selected directory;
-/// the receipt explains the choice even when no account is eligible. A Codex
-/// lane keeps its requester's account unless factory.codex_home is configured.
 fn recommend_spawn_accounts(
     specs: &mut [cas_mux::WorkerSpec], lane_request: bool, factory: &crate::config::FactoryConfig, policy: &crate::config::AccountsConfig,
     now: chrono::DateTime<chrono::Utc>,
     mut collect: impl FnMut(crate::accounts::Provider) -> std::io::Result<Vec<crate::account_registry::Account>>,
-) -> String {
+) -> Result<String, String> {
     let mut notices = Vec::new();
     if let Some(directory) = factory.codex_home.as_deref().map(str::trim).filter(|dir| !dir.is_empty()) {
         for (slot, spec) in specs.iter_mut().enumerate() {
@@ -1715,21 +1712,35 @@ fn recommend_spawn_accounts(
             }
         }
     }
-    let unresolved = |spec: &cas_mux::WorkerSpec| {
-        spec.config_dir.is_none()
-            && !(lane_request && spec.cli == cas_mux::SupervisorCli::Codex
-                && spec.requester_config_dir.as_deref().is_some_and(|dir| !dir.trim().is_empty()))
-    };
     for (provider, cli) in [(crate::accounts::Provider::Claude, cas_mux::SupervisorCli::Claude),
         (crate::accounts::Provider::Codex, cas_mux::SupervisorCli::Codex)] {
-        if !specs.iter().any(|s| s.cli == cli && unresolved(s)) { continue }
+        let automatic = |spec: &cas_mux::WorkerSpec| spec.cli == cli && spec.config_dir.is_none();
+        if !specs.iter().any(automatic) { continue }
         let accounts = match collect(provider) {
             Ok(rows) => rows,
-            Err(error) => { notices.push(format!("{} recommendation unavailable: {error}; using default/inherited account", provider.name())); continue },
+            Err(error) => {
+                notices.push(format!("{} recommendation unavailable: {error}", provider.name()));
+                Vec::new()
+            }
         };
         let selection = crate::account_selection::launch_choice(&accounts, provider, now, policy);
-        if let Some(recommended) = selection.recommended {
-            for spec in specs.iter_mut().filter(|s| s.cli == cli && unresolved(s)) {
+        let inherited = |spec: &cas_mux::WorkerSpec| spec.requester_config_dir.as_deref()
+            .map(str::trim).filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from);
+        let exhausted = |spec: &cas_mux::WorkerSpec| {
+            inherited(spec).or_else(|| accounts.iter().find(|account| account.name == "main")
+                .map(|account| account.folder.clone()))
+                .filter(|dir| selection.exhausted_folder(dir, now))
+        };
+        let unresolved = |spec: &cas_mux::WorkerSpec| automatic(spec)
+            && !(lane_request && cli == cas_mux::SupervisorCli::Codex
+                && inherited(spec).is_some() && exhausted(spec).is_none());
+        let excluded = || selection.excluded.iter().map(|(account, why)| format!("{}: {why}", account.folder.display())).collect::<Vec<_>>().join("; ");
+        if selection.all_exhausted() {
+            return Err(format!("No {} worker can start: all configured accounts are exhausted ({}). Wait for capacity or select an eligible account.", provider.name(), excluded()));
+        }
+        if let Some(recommended) = selection.recommended.as_ref() {
+            if !specs.iter().any(unresolved) { continue }
+            for spec in specs.iter_mut().filter(|spec| unresolved(spec)) {
                 if let Some(inherited) = spec.requester_config_dir.as_deref() {
                     notices.push(format!("{} recommended over inherited {inherited}", provider.name()));
                 }
@@ -1738,11 +1749,16 @@ fn recommend_spawn_accounts(
             notices.push(format!("{} recommended account={} ({}): {}", provider.name(), recommended.account.display_name,
                 recommended.account.folder.display(), recommended.reason));
         } else {
-            let why = selection.excluded.iter().map(|(a, why)| format!("{}: {why}", a.display_name)).collect::<Vec<_>>().join("; ");
+            if let Some(folder) = specs.iter().filter(|spec| automatic(spec)).find_map(exhausted) {
+                return Err(format!("No {} worker can start: {} has exhausted capacity and no eligible alternate is available ({}). Wait for capacity or select an eligible account.",
+                    provider.name(), folder.display(), excluded()));
+            }
+            if !specs.iter().any(unresolved) { continue }
+            let why = excluded();
             notices.push(format!("{}: no eligible account ({}); using default/inherited account", provider.name(), if why.is_empty() { "no accounts found" } else { &why }));
         }
     }
-    notices.into_iter().map(|notice| format!("\nAccount selection: {notice}")).collect()
+    Ok(notices.into_iter().map(|notice| format!("\nAccount selection: {notice}")).collect())
 }
 
 /// Automatic accounts may fall through to another eligible subscription;
@@ -3388,7 +3404,7 @@ impl CasService {
         let mut account_selection_notice = recommend_spawn_accounts(&mut specs, req.lane.is_some(), &factory_config, &account_policy, chrono::Utc::now(), |provider| {
             let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home directory unavailable"))?;
             crate::account_registry::collect_for(provider, &home, false)
-        });
+        }).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
         if let (Some(lane), Some(snapshot)) = (req.lane.as_deref(), lane_snapshot.as_ref()) {
             let previous_harnesses = specs.iter().map(|spec| spec.cli).collect::<Vec<_>>();
             (lane_recipe, lane_warnings) = resolve_spawn_lane_accounts(lane, &mut specs, &lane_automatic_accounts, snapshot, cas_mux::gateway::codex_hub_models(&self.inner.cas_root).as_deref(), &account_policy, chrono::Utc::now(), || {
@@ -3406,7 +3422,7 @@ impl CasService {
                 account_selection_notice.push_str(&recommend_spawn_accounts(&mut specs, true, &factory_config, &account_policy, chrono::Utc::now(), |provider| {
                     let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home directory unavailable"))?;
                     crate::account_registry::collect_for(provider, &home, false)
-                }));
+                }).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?);
             }
         }
         let account_error = |error: String| Self::error(ErrorCode::INVALID_PARAMS,
@@ -14361,7 +14377,7 @@ mod spawn_lifecycle_tests {
             &Default::default(),
             chrono::Utc::now(),
             |provider| crate::account_registry::collect_for(provider, env.home(), false),
-        );
+        ).unwrap();
         assert_eq!(unresolved[0].config_dir.as_deref(), logged_in.to_str(), "{selection_notice}");
         assert!(selection_notice.contains("usage unknown"), "{selection_notice}");
         preflight_account_auth(&unresolved)
@@ -14416,7 +14432,7 @@ mod spawn_lifecycle_tests {
         let resolve = || {
             let mut specs = vec![spec_for(cas_mux::SupervisorCli::Codex, None)];
             let notice = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(),
-                chrono::Utc::now(), |provider| crate::account_registry::collect_for(provider, &home, false));
+                chrono::Utc::now(), |provider| crate::account_registry::collect_for(provider, &home, false))?;
             preflight_account_auth(&specs).map(|()| specs[0].config_dir.clone()).map_err(|error| format!("{error}{notice}"))
         };
         // A single spawn is the baseline; the parallel ones then overlap
@@ -17266,7 +17282,7 @@ mod tests {
             specs[1].requester_config_dir = Some("/fixture/.codex-personal".into());
             let receipt = recommend_spawn_accounts(&mut specs, lane, &config.factory(), &Default::default(), now, |provider| {
                 Ok(vec![crate::account_selection::tests::row(provider, "personal", 6, 0.0, 0.0)])
-            });
+            }).unwrap();
             assert_eq!(specs[0].config_dir.as_deref(), Some("~/.codex-support"));
             assert_eq!(specs[1].config_dir, specs[0].config_dir);
             assert_eq!(specs[2].config_dir.as_deref(), Some("~/.codex-explicit"));
@@ -17297,7 +17313,7 @@ mod tests {
             let daniel = row(provider, "daniel", 150, 3.0, 40.0);
             let pippenz = row(provider, "pippenz", 120, 6.0, 0.0);
             Ok(vec![support, daniel, pippenz])
-        });
+        }).unwrap();
         assert_eq!(specs[0].config_dir.as_deref(), Some("/fixture/.codex-pippenz"), "{receipt}");
     }
 
@@ -17311,11 +17327,11 @@ mod tests {
             let mut requester = base.clone(); requester.requester_config_dir = Some("/requester/account".into());
             specs.extend([base, explicit, requester]);
         }
-        let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
+        recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
             let mut idle = crate::account_selection::tests::row(provider, "chosen", 6, 59.0, 0.0);
             idle.windows.remove(0);
             Ok(vec![idle, crate::account_selection::tests::row(provider, "later", 48, 80.0, 0.0)])
-        });
+        }).unwrap();
         for (offset, provider) in [(0, crate::accounts::Provider::Claude), (3, crate::accounts::Provider::Codex)] {
             assert_eq!(specs[offset].config_dir.as_deref(), Some(format!("/fixture/{}chosen", provider.prefix()).as_str()));
             assert_eq!(specs[offset + 1].config_dir.as_deref(), Some("/explicit/account"));
@@ -17328,12 +17344,6 @@ mod tests {
         assert!(preflight_codex_config_dir(specs[3].config_dir.as_deref().unwrap()).unwrap_err().contains("auth.json"));
         specs[0].config_dir = None;
         specs[0].requester_config_dir = Some("/fallback/account".into());
-        let fallback = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
-            let mut row = crate::account_selection::tests::row(provider, "full", 6, 100.0, 100.0);
-            row.login_state = crate::account_registry::LoginState::LoggedIn;
-            Ok(vec![row])
-        });
-        assert!(specs[0].config_dir.is_none());
 
         // Registry -> persisted disabled flag -> selection -> spawn. Capacity is
         // fixture data; discovery and the policy write use their real paths.
@@ -17359,7 +17369,7 @@ mod tests {
             assert!(selection.excluded.iter().any(|(row, reason)| row.name == "soonest"
                 && row.flags.disabled && reason == "disabled"));
             Ok(rows)
-        });
+        }).unwrap();
         for (offset, provider) in [(0, crate::accounts::Provider::Claude), (3, crate::accounts::Provider::Codex)] {
             assert_eq!(specs[offset].config_dir.as_deref(),
                 Some(home.path().join(format!("{}later", provider.prefix())).to_str().unwrap()));
@@ -17377,13 +17387,28 @@ mod tests {
             assert_eq!(p, provider);
             Ok(vec![crate::account_selection::tests::row(p, "a-low", 6, 84.0, 0.0),
                 crate::account_selection::tests::row(p, "z-headroom", 6, 34.0, 0.0)])
-        });
+        }).unwrap();
         assert!(lane_specs[0].config_dir.is_none(), "a lane must not override the requester's account");
         assert_eq!(lane_specs[0].requester_config_dir.as_deref(), Some("/fixture/.codex-a-low"));
         assert_eq!(lane_specs[1].config_dir.as_deref(), Some("/fixture/.codex-z-headroom"),
             "without a requester, use shared quota policy rather than path order");
         assert!(receipt.contains("codex recommended account=z-headroom") && receipt.contains("66% left"),
             "account substitution must name the recommended account and headroom: {receipt}");
+
+        let full = crate::account_selection::tests::row(provider, "a-low", 6, 100.0, 0.0);
+        let alternate = crate::account_selection::tests::row(provider, "z-headroom", 6, 34.0, 0.0);
+        for (accounts, refused, chosen) in [
+            (vec![], false, None),
+            (vec![full.clone()], true, None),
+            (vec![full, alternate], false, Some("/fixture/.codex-z-headroom")),
+        ] {
+            let mut lane_slot = lane_specs[0].clone();
+            let result = recommend_spawn_accounts(std::slice::from_mut(&mut lane_slot), true,
+                &Default::default(), &Default::default(), now, |_| Ok(accounts.clone()));
+            assert_eq!(result.is_err(), refused);
+            assert_eq!(lane_slot.config_dir.as_deref(), chosen);
+            assert_eq!(lane_slot.requester_config_dir, lane_specs[0].requester_config_dir);
+        }
     }
 
     #[test]
