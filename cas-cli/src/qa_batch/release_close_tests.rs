@@ -279,9 +279,8 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
     }
     for id in ["cas-reverted", "cas-partial", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only"] {
         let task = tasks.get(id).unwrap();
-        assert_eq!(release_tag_ships_delivery(&repo,
-            task.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str()),
-            task.deliverables.factory_branch_anchor.as_deref().unwrap(), &scope.final_release_sha, id),
+        assert_eq!(release_tag_ships_delivery(&root, &repo, &task,
+            task.deliverables.factory_branch_anchor.as_deref().unwrap(), &scope.final_release_sha),
             ["cas-retained", "cas-redrafted", "cas-evolved", "cas-doc-evolved"].contains(&id), "{id}");
     }
     // cas-8f6f: the published tag consumes the same reviewed drop as closeout.
