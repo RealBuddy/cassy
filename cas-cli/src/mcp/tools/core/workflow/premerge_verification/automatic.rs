@@ -854,6 +854,17 @@ pub(super) fn attention(
     dispatch: &VerificationDispatch,
     detail: &str,
 ) -> Result<(), String> {
+    notice(core, dispatch, detail, &format!("{}:{detail}", dispatch.id), "decision")
+}
+
+/// `delivery_status` "approved" is state; "decision" wakes once per `occurrence`.
+fn notice(
+    core: &CasCore,
+    dispatch: &VerificationDispatch,
+    detail: &str,
+    occurrence: &str,
+    delivery_status: &str,
+) -> Result<(), String> {
     let rows = core
         .open_agent_store()
         .map_err(|e| e.to_string())?
@@ -868,9 +879,9 @@ pub(super) fn attention(
             "Task {} dispatch {}: {detail}",
             dispatch.task_id, dispatch.id
         ),
-        &format!("{}:{detail}", dispatch.id),
+        occurrence,
         Some(serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id,
-            "delivery_status":"decision"})),
+            "delivery_status":delivery_status})),
     )
     .map_err(|e| e.to_string())
 }
@@ -910,7 +921,19 @@ pub(super) async fn approved(
         }
         other => {
             let detail = format!("Approved; automatic merge held: {other:?}");
-            attention(core, dispatch, &detail).map_err(fail)?;
+            // cas-7a05: an armed CI retry continues this merge and reports
+            // red CI or the landing itself, so the hold is state. A
+            // candidate-prep hold wakes once per approved candidate.
+            let reason = other.as_ref().err().and_then(|error| error.data.as_ref())
+                .and_then(|data| data["reason"].as_str());
+            let sent = match reason {
+                Some("ci_pending_retry_armed") =>
+                    notice(core, dispatch, &detail, &format!("{}:{detail}", dispatch.id), "approved"),
+                Some("candidate_preparation_pending") =>
+                    notice(core, dispatch, &detail, &approved_candidate_occurrence(&candidate), "decision"),
+                _ => attention(core, dispatch, &detail),
+            };
+            sent.map_err(fail)?;
             return Ok(detail);
         }
     };

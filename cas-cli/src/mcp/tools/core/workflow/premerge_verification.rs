@@ -718,6 +718,12 @@ fn original_candidate_for_dispatch(
     Ok(Some(candidate))
 }
 
+/// cas-7a05: one supervisor wake per approved candidate, whichever dispatch
+/// approved it. A repeat approval of the same (task, tip, target) is not news.
+fn approved_candidate_occurrence(candidate: &Candidate) -> String {
+    format!("approved:{}:{}:{}", candidate.task_id, candidate.source_sha, candidate.target_sha)
+}
+
 pub(crate) fn candidate_for_dispatch(root: &Path, dispatch: &VerificationDispatch) -> Result<Option<Candidate>, String> {
     let Some(original) = original_candidate_for_dispatch(root, dispatch)? else { return Ok(None) };
     Ok(carryover::mapped(root, dispatch, &original)?.or(Some(original)))
@@ -1190,7 +1196,11 @@ impl CasCore {
                 "Task {} dispatch {}: {status}. {action}{findings}",
                 dispatch.task_id, dispatch.id
             ),
-            &format!("{}:{status}", dispatch.id),
+            &(status == VerificationStatus::Approved)
+                .then(|| candidate_for_dispatch(&self.cas_root, dispatch).ok().flatten())
+                .flatten()
+                .map(|candidate| approved_candidate_occurrence(&candidate))
+                .unwrap_or_else(|| format!("{}:{status}", dispatch.id)),
             Some(serde_json::json!({
                 "task_id": dispatch.task_id, "dispatch_id": dispatch.id,
                 "branch_tip": task.deliverables.factory_branch_anchor,
