@@ -1,6 +1,0 @@
-title: Task close resolves owned artifact evidence
-statement: Automatic post-merge close resolves a synced publication for the task and refuses missing or foreign artifact IDs. A same-machine park retains cited local evidence when Cloud cannot find the task.
-found: Automatic close looked only in the local artifact table. A separate close refused to park after Cloud rejected the upload of a required local receipt.
-tasks: [cas-31cd, cas-bccc]
-fixed_by: [cas-31cd]
-journeys: [FACTORY-CLOSE, FACTORY-QA-RECEIPT]

@@ -1,4 +1,0 @@
-title: Queued worker checks must not build a changed checkout
-statement: Change the worker checkout while a capped run waits for admission. The run must refuse before Cargo starts and leave no receipt on either commit. An unchanged queued run must still finish and produce a receipt.
-tasks: [cas-22f6]
-journeys: [FACTORY-CLOSE]

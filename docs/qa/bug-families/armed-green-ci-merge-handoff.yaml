@@ -1,5 +1,0 @@
-title: An armed merge retry can stall after its CI checks pass
-statement: After its merge checks pass, the retry lands the parked commit, hands that exact commit to the merge queue, or sends one actionable notice when the source or landing cannot be verified.
-tasks: [cas-4f6e]
-fixed_by: [cas-4f6e]
-journeys: [FACTORY-MERGE]
