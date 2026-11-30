@@ -7,6 +7,51 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.65.0] - 2026-11-30
+
+### Fixed — Factory Accounts
+
+- **Exhausted verification accounts** — Automatic verification retries the same dispatch on another eligible account when a provider reports exhausted credits or usage. If none are available, Cassy asks the supervisor once. Automatic worker spawns no longer inherit a known exhausted account.
+
+### Fixed — Factory
+
+- **Queued worker checks reject checkout changes** — The capped runner refuses changed checkouts before starting Cargo and does not attribute outcomes from a changed checkout to the submitted commit.
+- **Task close resolves task-owned proof from synced publication notes** — Automatic post-merge close can use a committed artifact without a local artifact row. A same-machine park can retain cited evidence locally when Cloud has no task record. Routed review still requires portable proof.
+- **Worker relaunches keep the original recipe** — Sandbox relaunch and recycle reuse the launch model and effort instead of native status observations. A spawn without an effort uses the selected recipe's default rather than borrowing effort from a different model.
+- **Safe spawn retries** — Repeating an unsettled task-scoped worker spawn returns the original receipt instead of queuing another worker. Once the spawn settles, ordinary requests can staff the task again.
+- **Report disconnected worker Cassy MCP channels** — The factory alerts the supervisor when a live worker loses its listed Cassy MCP connections. Reconnecting keeps the worker's active task lease.
+- **Replacement workers can start after an old checkout is removed** — Provisioning preserves the old build slot's evidence and makes the slot reusable. If the replacement fails to launch, its checkout stays intact and the slot is released.
+- **Generated task artifact previews** — Workers can create a scratch directory with `mktemp -d`, extract Git files, and run a preview from that directory in one success-only shell chain. Unresolved directories and operator credential reads remain guarded.
+- **Green CI resumes an armed merge** — The retry uses the admission checks that armed it. If the parked source cannot be verified after CI passes, or the merge returns without landing or entering the merge queue, the supervisor gets one notice with the task, commit, and recovery step.
+- **Routed build tasks no longer sit unstaffed** — A build task is routed only to a peer whose store has pulled it since Cloud accepted it; otherwise it stays local. At the 15-minute route lifetime the daemon retires an ask that nobody staffed and re-routes it or queues a local worker, without a supervisor or re-spawn. A peer that cannot staff a routed task refuses it back: when the task is missing from its store, or when its spawn fails at any stage (request, provisioning, launch, registration, cancellation or pre-assignment). The sender then re-routes the task or staffs it locally with the routed worker recipe, never the session default.
+- **Accepted tasks no longer show an obsolete start instruction** — Worker status keeps the earlier refusal in history once the same task is running with its worker's active lease. A refusal that still needs action remains visible.
+- **Supervisor proof pushes show the supported handoff** — A registered supervisor who tries to publish a worker branch from its checkout now sees how to prepare the fast-row receipt and have the assigned worker publish the same tip.
+- **Completed cleanups no longer block daemon reexec** — Reexec applies finished shutdown and crash cleanups before checking reservations. Live jobs still block and the refusal names their occurrences where known.
+- **Release task claims when workers stop** — Confirmed worker shutdown releases the retired worker's Cloud task claims alongside its local leases, so another machine can take over without waiting for expiry. A successor's claim stays intact.
+- **Artifact-only close recovery wakes the supervisor, not the worker** — A held automatic close with a current approval sends one recovery wake to the responsible supervisor instead of repeating worker-stall alerts. Codex's persistent Node REPL no longer counts as active work on its own; in-flight calls and advancing jobs still do.
+- **Retry artifact writes without shell lookups** — When the workspace guard cannot resolve a shell write target, it offers a copyable assignment for the active task’s existing artifact directory. The retry still passes through the usual write-root checks.
+- **Restore builds and pushes in sandboxed macOS Claude workers** — Capped builds use a worker-local sccache socket and cache. Pre-push checks use private release scratch so fast rows can run with the sandbox enabled.
+
+### Fixed — Factory recovery
+
+- **Workers survive supervisor exit** — A provider exit no longer stops workers or releases their tasks. Run `cas attach <session>` to replace the supervisor in the existing factory and read its handoff. Explicit factory shutdown still stops the workers.
+
+### Fixed — Release tooling
+
+- **Fast-row receipts reject checkout drift** — A run no longer certifies a checkout or comparison base that changed while its checks were running.
+
+### Fixed — CLI
+
+- **Fresh project setup and managed sync agree** — The first managed sync commit on a repair branch no longer leaves generated changes in `CLAUDE.md` or `.gitignore`. Existing project instructions and ignore rules stay untouched.
+
+### Fixed — Worker test stability
+
+- **Use the test file’s runner for stability reruns** — G-61 now reads actual imports instead of fixture text. A `node:test` file that launches Playwright gets `node --test`; a Playwright spec still gets Playwright.
+
+### Fixed — Transferred task delivery branch
+
+- **A transferred task binds the new worker's branch at park** — When the new worker merges the previous worker's branch into a fresh branch and then parks, Cassy verifies that the new branch contains every previous tip. It records the new branch and pushed commit without a manual rebind (GH #1437, GH #2312).
+
 ## [4.64.0] - 2026-11-30
 
 ### Fixed — Factory
