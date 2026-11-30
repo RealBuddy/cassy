@@ -1705,9 +1705,14 @@ impl DeferredWorkerCleanup {
         let Some((worktree, repo_root)) = &self.worktree else {
             return Ok(CrashCleanupOutcome { worktree: None });
         };
-        let outcome = crate::worktree::remove_worker_worktree_io(&crate::worktree::WorkerRemovalPlan {
-            worker_name: self.agent.name.clone(), worktree: worktree.clone(), repo_root: repo_root.clone(),
-        });
+        let outcome = crate::worktree::remove_worker_worktree_io(
+            root,
+            &crate::worktree::WorkerRemovalPlan {
+                worker_name: self.agent.name.clone(),
+                worktree: worktree.clone(),
+                repo_root: repo_root.clone(),
+            },
+        );
         if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome {
             if let Err(error) = (|| -> anyhow::Result<()> {
                 let agents = open_agent_store(root)?;
@@ -1773,7 +1778,7 @@ pub fn crash_cleanup_io(cleanup: &CrashCleanup) -> CrashCleanupOutcome {
     {
         return CrashCleanupOutcome { worktree: None };
     }
-    let outcome = crate::worktree::remove_worker_worktree_io(plan);
+    let outcome = crate::worktree::remove_worker_worktree_io(&cleanup.cas_dir, plan);
     if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome
         && let Err(e) = flag_agent_dirty_on_shutdown(
             agent_store.as_ref(),
