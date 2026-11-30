@@ -3234,6 +3234,39 @@ async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
 
 
 #[tokio::test]
+async fn request_changes_skips_pr_release_for_unresolved_repo_cas_646dc() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env);
+    let root = f.dir.path().join(".cas");
+    let tasks = open_task_store(&root).unwrap();
+    let mut parked = tasks.get(TASK).unwrap();
+    parked.status = TaskStatus::AwaitingMerge;
+    parked.deliverables.record_park(Some(BRANCH), Some(&f.final_tip), Some(WORKER));
+    parked.deliverables.work_target = Some(WorkTarget {
+        repo_selector: "project:unavailable-peer-project".into(), target_branch: "main".into(),
+    });
+    tasks.update(&parked).unwrap();
+    assert!(crate::mcp::tools::core::task::repo_context::resolve_task_metadata_repo(&root, &parked).is_err());
+    let gh = root.join("gh");
+    let called = root.join("gh-called");
+    crate::test_paths::warm_stub(&gh, &format!("#!/bin/sh\ntouch '{}'\nexit 97\n", called.display()));
+    env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let supervisor = CasCore::with_daemon(root, None, None);
+    supervisor.set_agent_id_for_testing("supervisor-session".into());
+    let result = supervisor.cas_task_request_changes(Parameters(crate::mcp::tools::TaskRequestChangesRequest {
+        id: TASK.into(), reason: "Repair the peer delivery".into(), class_audit: None,
+    })).await.unwrap();
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let returned = tasks.get(TASK).unwrap();
+    assert_eq!(returned.status, TaskStatus::Open);
+    assert_eq!(returned.assignee, parked.assignee);
+    assert!(returned.deliverables.factory_branch_anchor.is_none());
+    assert!(returned.notes.contains("PR_RELEASE_SKIPPED_REPOSITORY_UNRESOLVED"));
+    assert!(!called.exists());
+}
+
+#[tokio::test]
 async fn returned_delivery_releases_queued_pr_before_worker_handback_cas_646dc() {
     let mut env = TestEnvGuard::temp_home();
     let f = fixture(&mut env);

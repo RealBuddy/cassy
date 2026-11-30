@@ -222,7 +222,16 @@ pub(crate) fn release_for_repair(root: &Path, task_id: &str) -> Result<(), Strin
     let head = task.deliverables.factory_branch_anchor.as_deref()
         .or_else(|| delivery.as_ref().map(|(receipt, _)| receipt.commit_sha.as_str()));
     let (Some(source), Some(head)) = (source, head) else { return Ok(()); };
-    let repo = repo_context::resolve_task_metadata_repo(root, &task)?;
+    let repo = match repo_context::resolve_task_metadata_repo(root, &task) {
+        Ok(repo) => repo,
+        Err(error) => {
+            store.append_note(task_id, &format!(
+                "[{}] PR_RELEASE_SKIPPED_REPOSITORY_UNRESOLVED: {error}",
+                chrono::Utc::now().to_rfc3339(),
+            )).map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+    };
     let Some(origin) = crate::github_repo::origin_slug(&repo, PROBE)? else { return Ok(()); };
     let slug = crate::github_repo::resolve_slug(&origin, &repo, &crate::github_repo::gh_binary(), PROBE)?.canonical;
     let parent = store.get_parent_epic(task_id).map_err(|error| error.to_string())?;
