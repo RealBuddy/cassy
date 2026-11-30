@@ -1,4 +1,0 @@
-title: Package-local runs retain their worker checkout ownership during recycle
-statement: An isolated worker with a package-local run that has no recorded exit code can recycle in place once its checkout lease is free. A shared or foreign checkout still refuses.
-tasks: [cas-e89f]
-journeys: [FACTORY-SUPERVISE, HUB-J26]

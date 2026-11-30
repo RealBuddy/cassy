@@ -1,4 +1,0 @@
-title: Assigned environment templates have an exact operator grant route
-statement: H-33 admits only an explicitly granted template file for its assigned worker with a live task lease; live env files, credential patterns and symlink operands remain protected.
-tasks: [cas-0957]
-journeys: []
