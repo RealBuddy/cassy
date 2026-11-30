@@ -22,9 +22,9 @@ name: CI
 # is observability only — it always exits 0 and can never redden a lane.
 # `build-benchmark` is the cold-build deliberately uncached compiling job: it
 # measures a cold compiler, so it gets neither the backend nor a stats step.
-# The self-hosted suite archive is the separate, merge-queue-gated exception:
-# cas-065a clears its wrapper after the fail-open cache probe so an outage
-# cannot block the lane.
+# The heavy-slot suite archive (merge queue only, cas-dab7) is the separate
+# exception: cas-065a clears its wrapper after the fail-open cache probe so an
+# outage cannot block the lane.
 # scripts/test-ci-test-tiers.sh pins all of this.
 
 on:
@@ -98,9 +98,6 @@ jobs:
       script-tests-needed: ${{ steps.script-tests.outputs.needed }}
       fast-admission: ${{ steps.classify-diff.outputs.fast-admission }}
       fast-admission-reason: ${{ steps.classify-diff.outputs.fast-admission-reason }}
-      runner: ${{ steps.route.outputs.runner }}
-      mode: ${{ steps.route.outputs.mode }}
-      archive-runner: ${{ steps.route.outputs.archive-runner }}
       archive-mode: ${{ steps.route.outputs.archive-mode }}
       run-fast-validation: ${{ steps.tree-dedupe.outputs.run-fast-validation }}
       validating-run-id: ${{ steps.tree-dedupe.outputs.validating-run-id }}
@@ -144,15 +141,14 @@ jobs:
           REF: ${{ github.ref }}
           REPOSITORY: ${{ github.repository }}
           SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
+        # cas-dab7: only the merge-queue suite archive may use the soundwave
+        # heavy slots; every other job, and the archive's takeover, is hosted.
         run: |
-          self_hosted='["self-hosted","Linux","X64","cas-ci-32core"]'
           if [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == enabled ]]; then
-            printf 'runner=%s\nmode=self-hosted\n' "$self_hosted" >> "$GITHUB_OUTPUT"
-            printf 'archive-runner=%s\narchive-mode=self-hosted\n' "$self_hosted" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo 'archive-mode=self-hosted' >> "$GITHUB_OUTPUT"
+          else
+            echo 'archive-mode=hosted' >> "$GITHUB_OUTPUT"
           fi
-          printf '%s\n' 'runner=["ubuntu-latest"]' 'mode=hosted' \
-            'archive-runner=["ubuntu-latest"]' 'archive-mode=hosted' >> "$GITHUB_OUTPUT"
 
       # A merge queue validates a synthetic tree, then GitHub pushes that exact
       # tree to main. Re-running the Fast Validation family on that push wastes
@@ -754,13 +750,8 @@ jobs:
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/tags/'))))
-      && (needs.ci-diff.outputs.mode != 'self-hosted'
-      || (github.event_name == 'merge_group'
-      && github.repository == 'Richards-LLC/cassy'
-      && github.event.repository.fork == false
-      && vars.CASSY_MERGE_QUEUE_SELF_HOSTED == 'enabled'))
     needs: [ci-diff]
-    runs-on: ${{ fromJSON(needs.ci-diff.outputs.runner) }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
@@ -787,21 +778,6 @@ jobs:
         with:
           full-set: ${{ inputs.full-set }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-
-      - name: Verify merge-queue self-hosted trust boundary
-        if: needs.ci-diff.outputs.mode == 'self-hosted'
-        env:
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = merge_group
-          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
-          test "$SELF_HOSTED_ENABLED" = enabled
-          case "$GITHUB_REF" in
-            refs/heads/gh-readonly-queue/*) ;;
-            *) echo "self-hosted route received a non-queue ref: $GITHUB_REF" >&2; exit 1 ;;
-          esac
-          ./scripts/check-cassy-actions-runner-isolation.sh
 
       - name: Restore the proven source-built CLI
         id: cli-restore
@@ -835,36 +811,10 @@ jobs:
 
       - if: >-
           ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'hosted') }}
+          && steps.classify-diff.outputs.rust-unaffected != 'true') }}
         uses: ./.github/actions/setup-rust-linux
         with:
           cache-key: fast-validation
-
-      - name: Set up shared self-hosted Rust toolchain
-        if: >-
-          ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/setup-cassy-actions-rust.sh
-
-      - name: Install Zig on the isolated merge-queue runner
-        if: >-
-          ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/bootstrap-zig.sh
-
-      - name: Verify private self-hosted sccache
-        if: >-
-          ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          sccache rustc -vV
-          sccache --show-stats
 
       - name: Test portable x86_64 ISA audit
         if: >-
@@ -1282,13 +1232,8 @@ jobs:
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/tags/'))))
-      && (needs.ci-diff.outputs.archive-mode != 'self-hosted'
-      || (github.repository == 'Richards-LLC/cassy'
-      && github.event.repository.fork == false
-      && ((github.event_name == 'merge_group' && vars.CASSY_MERGE_QUEUE_SELF_HOSTED == 'enabled')
-      )))
     needs: [ci-diff]
-    runs-on: ${{ fromJSON(needs.ci-diff.outputs.archive-runner) }}
+    runs-on: ubuntu-latest
     # Profile inputs must be visible when rust-cache computes its key, not
     # only at compile time. The advisory main producer reuses this mapping.
     env: &suite-archive-profile
@@ -1326,68 +1271,36 @@ jobs:
           full-set: ${{ inputs.full-set }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
 
-      - name: Verify self-hosted archive trust boundary
-        if: needs.ci-diff.outputs.archive-mode == 'self-hosted'
-        env:
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
-          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
-            merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = enabled ;;
-            *) echo "self-hosted route received an untrusted run: $GITHUB_EVENT_NAME $GITHUB_REF" >&2; exit 1 ;;
-          esac
-          ./scripts/check-cassy-actions-runner-isolation.sh
-
       - name: Report Rust short-circuit
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected == 'true') }}"
         env:
           DIFF_CLASS: ${{ steps.classify-diff.outputs.class }}
         run: echo "Rust suite archive build skipped for $DIFF_CLASS diff."
 
+      # cas-dab7: a merge-queue run routed to the heavy slots adopts their
+      # upload. A slot not picked up within 5 minutes, not done within 10, or
+      # ending without the archive is taken over here; nothing waits on it.
+      - name: Adopt the heavy-slot archive
+        id: heavy
+        if: >-
+          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
+          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/heavy-suite-archive.sh adopt
+
       - if: >-
           ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'hosted') }}
+          && steps.heavy.outputs.adopted != 'true') }}
         uses: ./.github/actions/setup-rust-linux
         with:
           cache-key: fast-validation-suite-archive
           shared-key: fast-validation-suite-build
           cache-save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
-      - name: Set up shared self-hosted Rust toolchain
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        run: ./scripts/setup-cassy-actions-rust.sh
-
-      - name: Install Zig on the isolated merge-queue runner
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        run: ./scripts/bootstrap-zig.sh
-
       - name: Install nextest
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         uses: taiki-e/install-action@nextest
-
-      - name: Verify private self-hosted sccache
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        # cas-065a: cache isolation stays observable, but its TCP failure must
-        # not block the merge queue while the server defect is investigated.
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          sccache rustc -vV
-          sccache --show-stats
-
-      - name: Disable sccache for the self-hosted suite archive
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        # cas-065a: the cache is an optimization, not a merge-queue prerequisite.
-        run: echo 'RUSTC_WRAPPER=' >> "$GITHUB_ENV"
 
       # Debug info is stripped from the archived test binaries (cas-59d3).
       # Every shard downloads this whole artifact, so its size is multiplied by
@@ -1404,7 +1317,7 @@ jobs:
       # (debug = 1) still applies. Only archive production and its advisory
       # main cache producer share this profile.
       - name: Build full suite archive
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         run: &suite-archive-command |
           if [[ -f scripts/cas-test-targets.py ]]; then
             python3 scripts/cas-test-targets.py cas-cli --check
@@ -1417,14 +1330,14 @@ jobs:
       # `cas` resolve it from target/debug/. Package that runner separately:
       # upload-artifact intentionally does not preserve executable mode bits.
       - name: Package CLI runner
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         run: |
           tar -C "${CARGO_TARGET_DIR:-target}/debug" \
             --transform='s,^cas$,target/debug/cas,' \
             -czf fast-validation-suite-runner.tar.gz cas
 
       - name: Upload full suite archive and CLI runner
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         uses: actions/upload-artifact@v6
         with:
           name: fast-validation-suite-archive
@@ -1433,11 +1346,13 @@ jobs:
             fast-validation-suite-runner.tar.gz
           retention-days: 1
           compression-level: 0
+          # A takeover replaces any late heavy-slot upload of the same tree.
+          overwrite: true
 
       # This lane compiles the whole workspace test graph, so its hit rate is
       # the single best predictor of the required critical path.
       - name: Report sccache stats
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         run: |
           # Version skew (cas-3e14): the workflow can come from a newer main
           # while the checkout is an older head that predates this script.
@@ -1473,7 +1388,6 @@ jobs:
       && needs.ci-diff.outputs.rust-unaffected != 'true'
       && needs.ci-diff.outputs.run-fast-validation == 'false'
       && needs.ci-diff.outputs.reuse-source == 'merge-queue'
-      && vars.CASSY_MERGE_QUEUE_SELF_HOSTED != 'enabled'
     needs: [ci-diff]
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -1682,13 +1596,8 @@ jobs:
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/tags/'))))
-      && (needs.ci-diff.outputs.mode != 'self-hosted'
-      || (github.event_name == 'merge_group'
-      && github.repository == 'Richards-LLC/cassy'
-      && github.event.repository.fork == false
-      && vars.CASSY_MERGE_QUEUE_SELF_HOSTED == 'enabled'))
     needs: [ci-diff]
-    runs-on: ${{ fromJSON(needs.ci-diff.outputs.runner) }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1715,21 +1624,6 @@ jobs:
           full-set: ${{ inputs.full-set }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
 
-      - name: Verify merge-queue self-hosted trust boundary
-        if: needs.ci-diff.outputs.mode == 'self-hosted'
-        env:
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = merge_group
-          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
-          test "$SELF_HOSTED_ENABLED" = enabled
-          case "$GITHUB_REF" in
-            refs/heads/gh-readonly-queue/*) ;;
-            *) echo "self-hosted route received a non-queue ref: $GITHUB_REF" >&2; exit 1 ;;
-          esac
-          ./scripts/check-cassy-actions-runner-isolation.sh
-
       - name: Report Rust short-circuit
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected == 'true') }}"
         env:
@@ -1737,33 +1631,10 @@ jobs:
         run: echo "Doctests skipped for $DIFF_CLASS diff."
 
       - if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'hosted') }}
+          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}
         uses: ./.github/actions/setup-rust-linux
         with:
           cache-key: fast-validation-docs
-
-      - name: Set up shared self-hosted Rust toolchain
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/setup-cassy-actions-rust.sh
-
-      - name: Install Zig on the isolated merge-queue runner
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/bootstrap-zig.sh
-
-      - name: Verify private self-hosted sccache
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          sccache rustc -vV
-          sccache --show-stats
 
       # nextest does not run doctests; keep this separate so it never waits
       # behind the partitioned suite.
