@@ -2776,6 +2776,61 @@ mod tests {
         assert!(prompts[0].prompt.contains(&verdict.summary), "supervisor needs the actual findings: {:?}", prompts[0]);
     }
 
+    /// cas-7a05 replays cas-2ec7 (Nov 30): one tip approved twice woke the
+    /// supervisor twice. One wake per approved (task, tip, target).
+    #[tokio::test]
+    async fn repeat_approval_of_one_candidate_wakes_once_cas_7a05() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        env.set("CAS_ROOT", &root);
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        let owner = cas_types::Agent::new_with_role("owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+        core.open_agent_store().unwrap().register(&owner).unwrap();
+        core.set_agent_id_for_testing(owner.id.clone());
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        run(repo, &["config", "user.name", "Fixture"]);
+        run(repo, &["config", "user.email", "fixture@example.invalid"]);
+        let base = commit_file(repo, ".gitignore", ".cas/\n", "base");
+        run(repo, &["checkout", "-q", "-b", "factory/w"]);
+        let source = commit_file(repo, "work.txt", "delivery\n", "delivery");
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='fixture'\n[verification]\nenabled=true\n").unwrap();
+        let mut task = Task::new("cas-2ec7".into(), "Review".into());
+        task.origin_project = Some("fixture".into());
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.deliverables.factory_branch_anchor = Some(source.clone());
+        task.deliverables.parked_branch = Some("factory/w".into());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() },
+            branch: "factory/w".into(), assignee: "worker".into(), base_sha: base,
+        });
+        core.open_task_store().unwrap().add(&task).unwrap();
+        // Same candidate twice, then the target moves: a new candidate wakes.
+        for (round, (move_target, wakes)) in [(false, 1), (false, 1), (true, 2)].into_iter().enumerate() {
+            if move_target {
+                run(repo, &["checkout", "-q", "main"]);
+                commit_file(repo, "other.txt", "moved\n", "target moved");
+                run(repo, &["checkout", "-q", "factory/w"]);
+            }
+            let candidate = core.build_verification_candidate_sync(&task, repo, "factory/w", "main",
+                context_digest(&root, &task).unwrap(), None).unwrap();
+            let dispatch = cas_store::create_verification_dispatch_bound(&root, &task.id, "worker", &owner.id,
+                &cas_types::VerificationProofBoundary::task_at(candidate.proof),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false).unwrap();
+            let mut verdict = Verification::new(format!("ver-{round}"), task.id.clone());
+            verdict.status = VerificationStatus::Approved;
+            verdict.provenance = VerificationProvenance::SupervisorDirect;
+            verdict.agent_id = Some(owner.id.clone());
+            verdict.issuer_agent_id = Some(owner.id.clone());
+            verdict.dispatch_id = Some(dispatch.id.clone());
+            record_supervisor_rejection(&root, &verdict, &dispatch);
+            core.continue_premerge_after_verdict(&dispatch, verdict.status).await.unwrap();
+            let prompts = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(20).unwrap();
+            assert_eq!(prompts.iter().filter(|p| p.target == owner.name).count(), wakes, "round {round}");
+        }
+    }
+
     fn record_supervisor_rejection(root: &Path, verdict: &Verification, dispatch: &VerificationDispatch) {
         let mut connection = rusqlite::Connection::open(root.join("cas.db")).unwrap();
         let transaction = connection.transaction().unwrap();
