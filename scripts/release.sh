@@ -462,6 +462,11 @@ case "$branch" in
     release/v*) ;;
     *) die "release preparation starts on main or a prepared release/v branch" ;;
 esac
+# cas-c08d: the factory worker guards admit only the release branch this
+# script computes, and only for the worker assigned the release cut.
+release_branch_record="$(git rev-parse --path-format=absolute --git-path cas/release-branch)"
+mkdir -p "$(dirname "$release_branch_record")"
+printf 'release/v%s\n' "$(next_version "$(version_at "$remote/main")")" >"$release_branch_record"
 version="$(prepare)"
 if "$dry_run"; then
     say "dry run: v$version committed locally on $branch; nothing pushed"

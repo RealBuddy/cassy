@@ -84,6 +84,11 @@ pub(crate) fn quiet(text: &str) -> bool {
         .strip_prefix("[CAS reply:")
         .and_then(|s| s.split_once('\n').map(|(_, text)| text))
         .unwrap_or(text);
+    let unframed = text.strip_prefix(QUIET).unwrap_or(text).trim_start();
+    if cas_types::parse_lifecycle_envelope(unframed)
+        .is_some_and(|event| event.new_status == cas_types::TaskStatus::Blocked) {
+        return false;
+    }
     text.starts_with(QUIET) || pure_ack(text)
 }
 
@@ -146,7 +151,7 @@ pub(crate) fn is_ask(prompt: &str) -> bool {
 /// kind counts as a peer's does.
 /// cas-eea8: ready handoffs and merge requests also need immediate action.
 fn waking_kind(prompt: &str) -> bool {
-    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker};
+    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker, Secret};
     prompt.contains("<cas-blocker ")
         || crate::prompt_revalidation::parse_worker_action_envelope(prompt)
             .is_some_and(|action| action.kind == crate::prompt_revalidation::WorkerActionKind::Ready)
@@ -155,7 +160,7 @@ fn waking_kind(prompt: &str) -> bool {
         || prompt.contains(&format!("{WAKING_KIND_TAG}answer\"/>"))
         || crate::cloud::peer_mailbox::parse_envelope(prompt)
             .is_some_and(|peer| peer.in_reply_to.is_some()
-                || matches!(peer.kind, Some(Ask | Answer | Blocker)))
+                || matches!(peer.kind, Some(Ask | Answer | Blocker | Secret)))
 }
 
 fn wants_wake_text(prompt: &str) -> bool {
@@ -904,8 +909,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             readable.iter().map(|row| row.id).collect::<Vec<_>>(),
-            vec![ack, receipt]
+            vec![ack]
         );
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[receipt]).unwrap();
+        assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![receipt]);
     }
     #[test]
     fn peer_cap_reports_eta_and_releases_linked_answer_cas_0e49() {
@@ -1022,9 +1029,13 @@ mod tests {
                 .iter()
                 .filter(|row| row.source == "supervisor-wake-cap")
                 .count(),
-            1,
-            "one readable notice, no notice storm"
+            0,
+            "state notices stay out of automatic hooks"
         );
+        let notices = queue.peek_all(30).unwrap().into_iter().filter(|row| row.source == "supervisor-wake-cap" && row.target == "supervisor").collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1);
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[notices[0].id]).unwrap();
+        assert_eq!(named.len(), 1);
 
         // cas-eea8: actionable worker messages must start a turn at arrival,
         // even after six status wakes. Status remains capped; wake=false stays quiet.

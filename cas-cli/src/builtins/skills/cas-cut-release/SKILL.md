@@ -23,6 +23,8 @@ is a version-bump PR from green `main`, through that same queue.
    and changelog fragments, commits and pushes the version branch, then opens its
    PR to main and requests auto-merge. It checks singleton queue admission once
    and returns. `--dry-run` prepares locally; `--no-watch` remains an alias.
+   A factory worker cutting the release needs its task labelled `release-cut`;
+   its commit and push guards then admit only the branch this command computed.
 3. A failed enqueue leaves the prepared branch for retry. Rerun there with the
    same arguments. If main moved, the command merges it and recalculates the
    version; conflicts outside release files stop with exit 4. Resolve them on the
