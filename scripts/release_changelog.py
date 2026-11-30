@@ -240,14 +240,20 @@ def verify_deliveries(base_ref, notes=None):
     missing = []
     for task in sorted(tasks):
         # Older deliveries identify themselves by adding their own fragment.
-        commits = deliveries.get(task) or git('log', '--all', '--no-merges',
-            '--diff-filter=A', '--format=%H', '--', f'changelog.d/{task}.md').splitlines()
+        fragments = git('log', '--all', '--no-merges', '--diff-filter=A', '--format=%H',
+                        '--', f'changelog.d/{task}.md').splitlines()
         # Prefix owners add proof without hiding historical fragment-owned fixes.
-        commits += prefix_deliveries.get(task, [])
+        commits = (deliveries.get(task) or fragments) + prefix_deliveries.get(task, [])
         commits = [commit for commit in commits if commit not in red]
         if contained.intersection(commits):
             continue
         if any(f'- {commit}' in git('cherry', 'HEAD', commit).splitlines() for commit in commits):
+            continue
+        # An unmerged attempt built on top of the task's landed fragment is an
+        # orphan; a fix the landed fragment does not descend from is missing.
+        landed = contained.intersection(fragments) - red
+        if landed and all(any(subprocess.run(['git', 'merge-base', '--is-ancestor', note, commit]).returncode == 0
+                              for note in landed) for commit in commits):
             continue
         missing.append(f'{task}: missing fix commit: {", ".join(commits) or "no non-red delivery found"}')
     if missing:
