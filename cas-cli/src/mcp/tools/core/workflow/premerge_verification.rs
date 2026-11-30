@@ -2474,12 +2474,12 @@ mod tests {
         let simplicity: VerificationIssue = serde_json::from_value(serde_json::json!({
             "file": "scripts/ci-queue-flakes.py", "line": 320,
             "severity": "blocking", "category": "unnecessary_complexity",
-            "problem": "unused --expect", "triage": {"severity": "awkward"}
+            "problem": "unused --expect", "triage": {"severity": "awkward", "reach": "secondary", "repro": "replayed on the delivery"}
         })).unwrap();
         let data_loss: VerificationIssue = serde_json::from_value(serde_json::json!({
             "file": "cas-cli/src/factory_review_scratch.rs", "line": 1221,
             "severity": "blocking", "category": "missing_validation",
-            "problem": "citation protection bypass", "triage": {"severity": "data_loss"}
+            "problem": "citation protection bypass", "triage": {"severity": "data_loss", "reach": "secondary", "repro": "replayed on the delivery"}
         })).unwrap();
         env.set("CAS_FACTORY_SESSION", "ed08-fixture");
         let mut worker = cas_types::Agent::new_with_role("worker".into(), "worker".into(), cas_types::AgentRole::Worker);
@@ -2524,7 +2524,8 @@ mod tests {
             cases.push((name, vec![simplicity.clone(), warning.clone()], false));
         }
         let missing_triage: VerificationIssue = serde_json::from_value(serde_json::json!({
-            "file": "proof", "category": "evidence", "problem": "missing receipt"
+            "file": "proof", "category": "evidence", "problem": "missing receipt",
+            "triage": {"reach": "secondary", "repro": "replayed on the delivery"}
         })).unwrap();
         cases.push(("missing_triage", vec![missing_triage], false));
 

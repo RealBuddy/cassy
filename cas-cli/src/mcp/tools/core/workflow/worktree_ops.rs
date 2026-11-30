@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-mod frozen_train_ci;
 mod epic_ci;
 
 /// A bounded response from the `gh api` invocation used by the merge receipt.
@@ -162,7 +161,7 @@ impl BranchCiState {
 /// workflow completing, an empty response or an unavailable forge.
 pub(crate) fn retry_ci_status(root: Option<&Path>, sha: &str, target: &str, cwd: &Path, ci_sha: &str) -> crate::factory_ci_retry::CiStatus {
     use crate::factory_ci_retry::CiStatus;
-    let lookup = frozen_train_ci::lookup(root, sha, target, cwd);
+    let lookup = lookup_branch_ci(sha, target, cwd);
     // GH #1899: a timed-out or failed gh api call is no CI answer. Stay armed
     // for the next watch pass; the two-hour cap still bounds the wait.
     if lookup.gh_failed {
@@ -429,7 +428,7 @@ fn require_code_validation(state: BranchCiState) -> BranchCiState {
 /// supervisor-stall relay does not call it a ready merge (cas-6c13).
 pub(crate) fn delivery_ci_pending(root: Option<&Path>, branch: &str, target: &str, cwd: &Path) -> bool {
     matches!(
-        frozen_train_ci::lookup(root, branch, target, cwd).state,
+        lookup_branch_ci(branch, target, cwd).state,
         BranchCiState::Pending { .. } | BranchCiState::CodePending { .. }
     )
 }
@@ -3925,10 +3924,7 @@ impl CasCore {
         task.deliverables.factory_branch_start.as_ref().is_some_and(|start| start.branch == branch)
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_started_task_merge_source(&self, repo: &Path, task: &cas_types::Task, branch: &str) -> Result<bool, McpError> {
-        self.started_task_merge_source(repo, Some(task), branch).map(|source| source.is_some())
-    }
+
 
     fn started_task_merge_source(
         &self,
@@ -4370,17 +4366,10 @@ impl CasCore {
     ) -> Result<CallToolResult, McpError> {
         crate::async_runtime::heap_future(|| self.worktree_merge_admitted(
             id, force, task_id, allow_trunk, cleanup, supervisor_override, reason,
-            expected_delivery, None,
+            expected_delivery,
         )).await
     }
 
-    pub(crate) async fn worktree_merge_queued(
-        &self, expected: &crate::factory_ci_retry::Retry, queue: &str,
-    ) -> Result<CallToolResult, McpError> {
-        crate::async_runtime::heap_future(|| self.worktree_merge_admitted(
-            &expected.branch, false, Some(&expected.task), false, Some(false), false, None, Some(expected), Some(queue),
-        )).await
-    }
 
     // gate-audit[force]: bypass G-138 Consents to dirty source worktree handling; shared-target residue is still refused.
     // gate-audit[supervisor_override]: bypass G-108 Admits red/unvalidated lane CI with a durable supervisor decision.
@@ -4394,11 +4383,11 @@ impl CasCore {
         supervisor_override: bool,
         reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
-        train_queue: Option<&str>,
+
     ) -> Result<CallToolResult, McpError> {
         let mut accepted_override_codes = Vec::new();
         let mut result = crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
-            id, force, task_id, allow_trunk, cleanup, supervisor_override, reason, expected_delivery, train_queue,
+            id, force, task_id, allow_trunk, cleanup, supervisor_override, reason, expected_delivery,
             &mut accepted_override_codes,
         )).await?;
         crate::gates::append_override_tags(&mut result, &accepted_override_codes);
@@ -4420,7 +4409,7 @@ impl CasCore {
         supervisor_override: bool,
         reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
-        train_queue: Option<&str>,
+
         accepted_override_codes: &mut Vec<&'static str>,
     ) -> Result<CallToolResult, McpError> {
         use crate::config::Config;
@@ -4790,11 +4779,6 @@ impl CasCore {
         worktree.parent_branch = crate::mcp::tools::core::task::repo_context::effective_epic_ref(
             &self.cas_root, &worktree.parent_branch,
         );
-        crate::mcp::tools::core::task::release_train::check_cut_merge(
-            &cas_root, &worktree.parent_branch, task_id,
-        ).map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
-        super::train_merge::admit(self, &cwd, &worktree.parent_branch, task_id, train_queue)
-            .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
 
         // Bind this mutation to the task's declared work repository before
         // merge/reachability checks. A cleaned-up source is the sole
@@ -4910,15 +4894,7 @@ impl CasCore {
             });
         }
 
-        // Return conflicting deliveries before candidate preparation can hide
-        // merge-tree's exit 1 behind a verification refusal (cas-225b). A
-        // train reservation keeps its strict probe. A single task-scoped merge
-        // probes advisorily (cas-e1db). Both use the cached origin ref; a
-        // missing target, an unresolvable source or a diverged origin leave
-        // the ordinary merge path to report them.
-        let strict = train_queue.is_some();
-        // gate[G-103 train-merge integrity]: Queued train conflict preflight and target diverged
-        if strict || scoped_task.is_some() {
+        if scoped_task.is_some() {
             let probe = (|| -> Result<Option<(String, Vec<String>)>, McpError> {
                 let remote = if scoped_task.as_deref().is_some_and(|task| task.delivery_mode == cas_types::DeliveryMode::LocalMerge) {
                     None
@@ -4926,20 +4902,17 @@ impl CasCore {
                     manager.git().resolve_commit(&format!("refs/remotes/origin/{}", worktree.parent_branch))
                 };
                 let Some(local) = manager.git().resolve_commit(&worktree.parent_branch) else {
-                    return if strict { Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-103", "merge target missing"))) } else { Ok(None) };
+                    return Ok(None);
                 };
                 let target_tip = match remote {
                     Some(remote) if manager.git().is_ancestor(&local, &remote) => remote,
                     Some(remote) if !manager.git().is_ancestor(&remote, &local) => {
-                        return if strict {
-                            Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-103", "merge target diverged from origin; reconcile before retrying the merge")))
-                        } else { Ok(None) };
+                        return Ok(None);
                     }
                     _ => local,
                 };
                 match manager.git().preflight_merge_conflicts(&target_tip, &worktree.branch) {
                     Ok(paths) => Ok(Some((target_tip, paths))),
-                    Err(error) if strict => Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-103", error.to_string()))),
                     Err(_) => Ok(None),
                 }
             })()?;
@@ -4951,6 +4924,7 @@ impl CasCore {
                 let mut error = worktree_merge_mcp_error(
                     error, &worktree.branch, &worktree.parent_branch,
                 );
+                // gate[G-103 merge-admission integrity]: Queued delivery conflict preflight
                 error.message = Cow::Owned(crate::gates::tag("G-103", format!("{}{recovery}", error.message)));
                 return Err(error);
             }
@@ -5013,11 +4987,6 @@ impl CasCore {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Could not acquire merge target lock: {error}")), data: None,
         })?;
-        crate::mcp::tools::core::task::release_train::check_cut_merge(
-            &cas_root, &worktree.parent_branch, task_id,
-        ).map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
-        super::train_merge::admit(self, &cwd, &worktree.parent_branch, task_id, train_queue)
-            .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
 
         let pending_observation_recovery = {
             has_pending_delivery_observation_recovery(
@@ -5139,9 +5108,8 @@ impl CasCore {
         let fast_lane_notice = fast_lane.as_ref()
             .map(|(_, _, _, note)| format!("{note}\n\n"))
             .unwrap_or_default();
-        let (branch_ci_lookup, frozen_shortcut) = fast_lane_lookup
-            .map(|lookup| (lookup, false))
-            .unwrap_or_else(|| frozen_train_ci::lookup_with_shortcut(Some(&cas_root), ci_source, &worktree.parent_branch, &cwd));
+        let branch_ci_lookup = fast_lane_lookup
+            .unwrap_or_else(|| lookup_branch_ci(ci_source, &worktree.parent_branch, &cwd));
         let unparked_notice = scoped_task.as_deref()
             .filter(|task| task.status == cas_types::TaskStatus::InProgress
                 && task.task_type != cas_types::TaskType::Epic)
@@ -5180,8 +5148,7 @@ impl CasCore {
                 // An already-merged reconciliation must never be downgraded.
 
                 let mut retry_notice = String::new();
-                if train_queue.is_none()
-                    && matches!(branch_ci_state, BranchCiState::CodePending { .. })
+                if matches!(branch_ci_state, BranchCiState::CodePending { .. })
                     && let Some(task) = scoped_task.as_deref()
                     && task.status == cas_types::TaskStatus::AwaitingMerge
                     && let Some(source_sha) = parked_source_tip.as_deref()
@@ -5698,12 +5665,6 @@ impl CasCore {
             &worktree.branch, &push_branch, &push_outcome, task_id,
         );
         record_published_merge(manager.git(), merge_commit.as_deref(), &push_branch, &push_outcome);
-        frozen_train_ci::cancel_after_merge(
-            &cas_root, &push_branch, &cwd, branch_ci_lookup.repo.as_deref(), branch_ci_state.sha(),
-            matches!(push_outcome, crate::worktree::git::TargetPushOutcome::Pushed { .. }
-                | crate::worktree::git::TargetPushOutcome::AlreadyCurrent { .. }),
-            frozen_shortcut,
-        );
         if let (Some(approval), Some(attempted)) = (premerge_approval.as_ref(), reviewed_attempt.as_deref()) {
             if let Some(held) = approval.finish_publication(manager.git(), &push_outcome, attempted)
                 .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?

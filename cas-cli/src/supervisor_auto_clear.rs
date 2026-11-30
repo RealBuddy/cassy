@@ -178,7 +178,6 @@ pub(crate) fn idle_blockers(
     agent: &Agent,
     factory_session: &str,
 ) -> Vec<String> {
-    use crate::mcp::tools::core::workflow::release_freeze;
     let mut blockers = Vec::new();
     if let Ok(entries) = std::fs::read_dir(root.join("locks").join("delivery-target")) {
         for entry in entries.flatten() {
@@ -189,21 +188,6 @@ pub(crate) fn idle_blockers(
             }
             let _ = fs2::FileExt::unlock(&file);
         }
-    }
-    match crate::store::open_task_store(root).and_then(|store| Ok(store.list(None)?)) {
-        Ok(tasks) => {
-            for task in &tasks {
-                if crate::train_guardrails::repair_cycle_open(task, &tasks) {
-                    blockers.push(format!("release train {} has a repair cycle open", task.id));
-                }
-                if !task.is_terminal()
-                    && task.labels.iter().any(|label| label == release_freeze::REPAIR_LABEL)
-                {
-                    blockers.push(format!("release repair {} is open", task.id));
-                }
-            }
-        }
-        Err(error) => blockers.push(format!("tasks unreadable: {error}")),
     }
     match crate::store::open_reminder_store(root).and_then(|store| Ok(store.list_pending(&agent.id)?)) {
         Ok(reminders) => {

@@ -15,7 +15,7 @@ import {
   type FleetAgent,
   type FleetTask,
 } from "./fleet-ops";
-import { phoneFleetNotice, agentControls, headerControls, taskControls, trainControls, undoBar, type FleetOpsHandlers, type FleetOpsViewContext } from "./fleet-ops-view";
+import { phoneFleetNotice, agentControls, headerControls, taskControls, undoBar, type FleetOpsHandlers, type FleetOpsViewContext } from "./fleet-ops-view";
 import { releaseHeader } from "./progress-view";
 import type { Scope } from "./types";
 import type { WriteAccessContext } from "./write-grant-view";
@@ -180,28 +180,6 @@ describe("the rail's controls draw that state (cas-a474)", () => {
       }
     }
   });
-  it("shows a frozen train's measured ETA and offers the operator one-tap Lift, Freeze otherwise (cas-2f4d)", () => {
-    const choose = vi.fn();
-    const frozen = { id: "cas-tr", title: "Release train vNEXT", freeze: { frozen_at: "2026-11-07T19:05:00Z", eta: "2026-11-07T19:50:00Z", summary: "Frozen 2:05 PM ET · ETA 2:50 PM ET" } };
-    expect(releaseHeader(document, frozen).querySelector(".release-freeze")?.textContent).toBe("Frozen 2:05 PM ET · ETA 2:50 PM ET");
-    // cas-16c0a: release decisions work with a default read-only pairing.
-    const readOnly: Scope[] = ["machine-read", "session-read", "pane-read"];
-    const lift = trainControls(document, context(readOnly, new FleetOpsState(), { choose }), frozen).querySelector("button")!;
-    expect(lift.disabled).toBe(false);
-    expect(lift.getAttribute("aria-disabled")).not.toBe("true");
-    lift.click();
-    expect(choose.mock.calls[0]![1].request.op).toEqual({ kind: "lift_train_freeze", epic_id: "cas-tr" });
-    const freeze = trainControls(document, context(readOnly, new FleetOpsState(), { choose }), { id: "cas-tr" }).querySelector("button")!;
-    freeze.click();
-    expect(choose.mock.calls[1]![1].request.op).toEqual({ kind: "freeze_train", epic_id: "cas-tr" });
-    // cas-e060: a train row offers the operator Pause, and Resume once paused.
-    for (const [paused, call] of [[false, 2], [true, 3]] as const) {
-      const toggle = trainControls(document, context([...CONTROL, "factory-operate"], new FleetOpsState(), { choose }), { id: "cas-tr", auto_cut_paused: paused }).querySelectorAll("button")[1]!;
-      toggle.click();
-      expect(choose.mock.calls[call]![1].request.op).toEqual({ kind: "set_auto_cut_paused", epic_id: "cas-tr", paused: !paused });
-    }
-  });
-
   it("gates each menu item: a control pairing can pause but sees Stop disabled with the command that adds factory:manage", () => {
     const state = new FleetOpsState();
     state.menuFor = "agent:swift-lark-3";
@@ -266,15 +244,15 @@ describe("the rail's controls draw that state (cas-a474)", () => {
       { id: "closed", title: "Old release", status: "closed", assignee: "lead", priority: 0 },
       { id: "cancelled", title: "Abandoned", status: "cancelled", assignee: "lead", priority: 0 },
       { id: "high", title: "Launch repair", status: "in_progress", assignee: "lead", priority: 0 },
-      { id: "train", title: "Release train next", status: "open", assignee: "lead", priority: 1, auto_cut_paused: false },
+      { id: "train", title: "Release train next", status: "open", assignee: "lead", priority: 1 },
     ];
     const choose = vi.fn();
     const header = headerControls(document, { ...context([...CONTROL, "factory-operate"], state, { choose }), epics: catalog, currentEpic: "current", supervisors: ["lead", "lead-id"] }, "focus");
     const items = [...header.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
     for (const item of items) item.click();
     const actions = choose.mock.calls.map(call => call[1]);
-    expect(actions.map(action => action.request.op.epic_id)).toEqual(["train", "high", "low"]);
-    for (const [index, id] of ["train", "high", "low"].entries()) {
+    expect(actions.map(action => action.request.op.epic_id)).toEqual(["high", "train", "low"]);
+    for (const [index, id] of ["high", "train", "low"].entries()) {
       const title = catalog.find(epic => epic.id === id)!.title;
       expect(items[index]!.textContent).toContain(title);
       expect(actions[index].progress).toContain(title);
