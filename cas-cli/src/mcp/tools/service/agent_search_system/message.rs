@@ -2318,6 +2318,14 @@ impl CasService {
         if role == "supervisor" && req.kind.as_deref() == Some("ask") {
             message = crate::supervisor_message_wakes::attach_waking_kind(&message, "ask");
         }
+        if role == "supervisor"
+            && matches!(req.kind.as_deref(), None | Some("answer"))
+            && resolved_target_agent
+                .as_ref()
+                .is_some_and(|agent| agent.role == cas_types::AgentRole::Worker)
+        {
+            message = crate::supervisor_message_wakes::attach_waking_kind(&message, "answer");
+        }
         let linked_worker_reply = worker_to_own_supervisor && explicit_reply_to.is_some();
         if role == "worker"
             && let Some(kind @ ("ask" | "answer")) = req.kind.as_deref()

@@ -753,9 +753,6 @@ pub(crate) fn teams_body_fallback_text(queued: &cas_store::QueuedPrompt) -> Stri
     )
 }
 
-/// Sender-visible details for a message whose recipient never read it. Keep
-/// this as one rendered envelope so a sender can switch channels without
-/// separately polling `message_status` during an incident.
 pub(crate) fn delivery_stalled_notice(
     queued: &cas_store::QueuedPrompt,
     recipient_harness: cas_mux::SupervisorCli,
@@ -782,7 +779,7 @@ pub(crate) fn delivery_stalled_notice(
         },
     );
     format!(
-        "<system-notice>Delivery stalled: notification_id={}; recipient='{}'; recipient_harness={}; age_secs={}; summary='{}'; delivery_state={}. The recipient has not acknowledged or read this message. Switch to another channel if this is time-critical.</system-notice>",
+        "<system-notice>Delivery confirmation missing: notification_id={}; recipient='{}'; recipient_harness={}; age_secs={}; summary='{}'; delivery_state={}. Cassy has no acknowledgement or observed rendering of this message. Check for a reply or completed action before resending. Use another channel only if the request is still pending and time-critical.</system-notice>",
         queued.id,
         queued.target,
         recipient_harness,
@@ -16060,7 +16057,6 @@ mod tests {
                 "{text}"
             );
             assert!(text.contains("stage=delivered"), "{text}");
-            assert!(text.contains("has not acknowledged or read"), "{text}");
         }
     }
 
