@@ -1057,7 +1057,7 @@ fn shutdown_worker_snapshot(
                 }) {
                     format!("worktree {} kept (shared checkout)", path.display())
                 } else {
-                    shutdown_worktree_cleanup_verdict(&path, !assigned.is_empty())
+                    shutdown_worktree_cleanup_verdict(cas_root, &path, !assigned.is_empty())
                 };
                 (state, verdict, unsafe_worktree, Some(path))
             }
@@ -1091,9 +1091,18 @@ pub(crate) fn worker_shutdown_state(cas_root: &std::path::Path, worker: &cas_typ
     snapshot.render_state()
 }
 
-fn shutdown_worktree_cleanup_verdict(path: &std::path::Path, has_open_tasks: bool) -> String {
+fn shutdown_worktree_cleanup_verdict(
+    cas_root: &std::path::Path,
+    path: &std::path::Path,
+    has_open_tasks: bool,
+) -> String {
     if !crate::worktree::should_finalize_worker_worktree(false, has_open_tasks) {
         return format!("worktree {} kept (nonterminal tasks)", path.display());
+    }
+    if let Err(error) =
+        crate::ui::factory::server_registry::ensure_worktree_unused_by_shared_servers(cas_root, path)
+    {
+        return format!("worktree {} kept ({error})", path.display());
     }
     match dirty_file_count(path) {
         Ok(0) => format!("worktree {} will be removed at shutdown", path.display()),
@@ -15458,6 +15467,7 @@ mod tests {
     #[test]
     fn shutdown_snapshot_renders_worker_specific_cleanup_verdict_gh_1035() {
         let repo = tempfile::tempdir().expect("test repo");
+        let cas_root = repo.path().join(".cas");
         assert!(std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(repo.path())
@@ -15470,16 +15480,16 @@ mod tests {
             task_states: vec![],
             has_in_progress_task: false,
             worktree_state: "worktree=/repo/.cas/worktrees/calm-hawk-84 (dirty_files=0)".to_string(),
-            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(repo.path(), false),
+            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false),
             unsafe_worktree: false,
             clone_path: None,
         };
         assert!(snapshot.render().contains("will be removed at shutdown"));
         std::fs::write(repo.path().join("unfinished.txt"), "work").expect("write dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), false);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false);
         assert!(snapshot.render().contains("kept (dirty)"));
         std::fs::remove_file(repo.path().join("unfinished.txt")).expect("remove dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), true);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), true);
         assert!(snapshot.render().contains("kept (nonterminal tasks)"));
     }
 
