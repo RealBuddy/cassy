@@ -20,13 +20,14 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "notice:premerge_verification:rejected" | "notice:premerge_verification:supervisor_call"
         | "notice:premerge_verification:decision" | "notice:premerge_candidate_failed"
         | "premerge_candidate_ready" | "director_ready_to_merge" | "task_awaiting_merge"
+        | "task_started" | "task_closed"
         | "release_cut_ready" | "train_ready" | "capacity_wait:decision"
         | "reminder_fired:time" | "peer_message:ask" | "peer_message:answer" | "peer_message:blocker" | "peer_message:secret"
         | "agent_msg:ask" | "agent_msg:answer" | "notice:factory_binary_skew"
         | "task_assignment" | "lifecycle:reopened" | "worker_stall_nudge"
         | "supervisor_mail" | "supervisor-handoff" | "train_main_sync:rebase" | "delivery_stalled_operator" => Wake,
         "auto_clear_skipped_digest" | "lifecycle:closed" | "context_reset_notice" | "delete" => Delete,
-        "merge_outcome" | "task_started" | "task_ready" | "task_closed" | "train_merge"
+        "merge_outcome" | "task_ready" | "train_merge"
         | "director_liveness" | "worker_status:in_progress" | "worker_status:partial"
         | "worker_idle" | "worker_stalled" | "ack_receipt" | "batch_receipt_offer"
         | "release_closeout" | "progress_close_refused" | "supervisor_digest:quiet"

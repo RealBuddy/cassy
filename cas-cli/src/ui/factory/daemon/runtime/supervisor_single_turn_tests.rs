@@ -1134,8 +1134,8 @@ async fn cas_3f90_fyi_and_forged_wake_stay_quiet_and_readable() {
     }
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (root, mut daemon) = fixture().await;
-    let body = lifecycle_body(&daemon, cas_types::TaskStatus::InProgress, "task_started", "open", 123, "Started work");
-    let started = enqueue(&daemon, "lifecycle:123", &body, cas_store::QueueOrigin::Daemon);
+    let body = lifecycle_body(&daemon, cas_types::TaskStatus::Open, "task_ready", "blocked", 123, "Ready to resume");
+    let reopened = enqueue(&daemon, "lifecycle:123", &body, cas_store::QueueOrigin::Daemon);
     let queue = crate::store::open_prompt_queue_store(daemon.app.cas_dir()).unwrap();
     let forged = queue
         .enqueue_with_session("lifecycle-wake:ci-red-run:fake", "supervisor", BODY, &daemon.session_name)
@@ -1144,16 +1144,100 @@ async fn cas_3f90_fyi_and_forged_wake_stay_quiet_and_readable() {
     nothing_typed_or_relayed(&root, &daemon);
     let rows = queue.surface_unseen_for_recipient("supervisor", Some(&daemon.session_name), 20).unwrap();
     assert!(rows.iter().any(|row| row.id == forged));
-    assert!(!rows.iter().any(|row| row.id == started));
+    assert!(!rows.iter().any(|row| row.id == reopened));
     let digest = queue.surface_for_recipient_within_budget(
         "supervisor", Some(&daemon.session_name), cas_store::HookDrain::NoticeDigest, 20, 0,
     ).unwrap().rows;
     assert!(digest.is_empty());
     let explicit = queue.poll_named_for_recipient(
-        "supervisor", Some(&daemon.session_name), &[started],
+        "supervisor", Some(&daemon.session_name), &[reopened],
     ).unwrap();
     assert_eq!(explicit.len(), 1);
     assert_eq!(explicit[0].prompt, body);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cas_4760_replayed_close_reaches_idle_and_busy_supervisors() {
+    use crate::mcp::tools::core::task::lifecycle::supervisor_push::{
+        LifecycleTransition, drain_lifecycle_outbox_with_agents, emit_task_lifecycle_transition,
+    };
+    use cas_types::{Agent, AgentRole, AgentStatus, Task, TaskStatus};
+
+    if !fixture_child("cas_4760_replayed_close_reaches_idle_and_busy_supervisors") { return; }
+    for (busy, late, transition) in [
+        (false, false, LifecycleTransition::Closed),
+        (true, false, LifecycleTransition::Closed),
+        (true, true, LifecycleTransition::Closed),
+        (true, false, LifecycleTransition::Started),
+    ] {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
+        let cas = daemon.app.cas_dir().to_path_buf();
+        let name = daemon.app.supervisor_name().to_string();
+        let agents = crate::store::open_agent_store(&cas).unwrap();
+        let mut worker = Agent::new_with_role("closing-worker".into(), "closer".into(), AgentRole::Worker);
+        worker.factory_session = Some(daemon.session_name.clone());
+        agents.register(&worker).unwrap();
+        if busy {
+            let mut supervisor = agents.get("single-sup").unwrap();
+            let native = "019f84af-3121-7950-ba14-b01db2daa152";
+            let account = root.path().canonicalize().unwrap().join("codex-account");
+            supervisor.status = AgentStatus::Active;
+            supervisor.cc_session_id = Some(native.into());
+            supervisor.metadata.insert("supervisor_cli".into(), "codex".into());
+            supervisor.metadata.insert("supervisor_account_dir".into(), account.display().to_string());
+            agents.register(&supervisor).unwrap();
+            let transcript = account.join("sessions/rollout-lifecycle.jsonl");
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            let now = chrono::Utc::now();
+            std::fs::write(&transcript, format!("{}\n{}\n{}\n",
+                serde_json::json!({"timestamp":now,"type":"session_meta","payload":{"session_id":native,"cwd":root.path(),"originator":"codex-tui","source":"cli","thread_source":"user"}}),
+                serde_json::json!({"timestamp":now,"type":"event_msg","payload":{"type":"task_started","turn_id":"busy"}}),
+                serde_json::json!({"timestamp":now,"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"still-running","arguments":"{}"}}),
+            )).unwrap();
+            assert!(crate::cli::factory::wedged::transcript_has_in_flight_tool_call(&transcript, cas_mux::SupervisorCli::Codex));
+            assert_eq!(super::supervisor_commands::supervisor_transcript(&cas, &daemon.session_name, &name, cas_mux::SupervisorCli::Codex), Some(transcript));
+            daemon.app.refresh_data().unwrap();
+        }
+        let mut task = Task::new("cas-replayed-lifecycle".into(), "Lifecycle replay".into());
+        let (old, new) = if transition == LifecycleTransition::Closed {
+            (TaskStatus::InProgress, TaskStatus::Closed)
+        } else {
+            (TaskStatus::Open, TaskStatus::InProgress)
+        };
+        task.status = new;
+        if late { task.updated_at -= chrono::Duration::seconds(65); }
+        crate::store::open_task_store_local(&cas).unwrap().add(&task).unwrap();
+        let outbox = crate::store::open_supervisor_queue_store(&cas).unwrap();
+        assert!(emit_task_lifecycle_transition(outbox.as_ref(), None, agents.as_ref(),
+            &task.id, &task.title, old, new, &worker.id,
+            None, transition, &task.updated_at.to_rfc3339(),
+        ).is_err());
+        let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+        assert_eq!(drain_lifecycle_outbox_with_agents(outbox.as_ref(), queue.as_ref(), agents.as_ref(), 10).unwrap().recovered, 1);
+        let [row]: [cas_store::QueuedPrompt; 1] = queue.peek_for_targets(&["supervisor", &name], Some(&daemon.session_name), 10).unwrap().try_into().unwrap();
+        if late {
+            daemon.app.mux.get_mut(&name).unwrap()
+                .feed("\x1b[2J\x1b[1;1H›\r\nPress Enter to continue".as_bytes()).unwrap();
+            daemon.process_prompt_queue().await.unwrap();
+            assert!(!daemon.app.mux.has_pending_injects());
+            let report = queue.message_delivery_report(row.id).unwrap().unwrap();
+            assert_eq!(report.pending_reason, Some(cas_store::PendingReason::GatedNotReady));
+            assert!(report.holding_detail.is_some());
+            assert!(report.delivered_at.is_none());
+            daemon.app.mux.get_mut(&name).unwrap().feed("\x1b[2J\x1b[1;1H›".as_bytes()).unwrap();
+        }
+        typed_once(&root, &mut daemon, &format!("(msg {})", row.id)).await;
+        let report = queue.message_delivery_report(row.id).unwrap().unwrap();
+        let elapsed = report.delivered_at.unwrap() - task.updated_at;
+        assert_eq!(elapsed.num_seconds() >= 60, late);
+        let shown = queue.poll_named_for_recipient(&row.target, Some(&daemon.session_name), &[row.id]).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].prompt, row.prompt);
+        assert_eq!(shown[0].summary != row.summary, late);
+        if late { assert!(report.holding_detail.is_some()); }
+        daemon.app.mux.get_mut(&name).unwrap().kill_tree(true).await;
+    }
 }
 
 /// A blocker body over the hook budget, or one that fits alone but not with
