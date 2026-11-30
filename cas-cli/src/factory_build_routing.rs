@@ -1826,6 +1826,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn cas_d1fe_only_spawn_routes_and_receiver_preserves_spawn_recipe_gh_2419() {
         use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
         if std::env::var_os("ROUTED_RECIPE_CHILD").is_none() {
             let bin = tempfile::tempdir().unwrap();
             let claude = bin.path().join("claude");
@@ -1901,11 +1902,17 @@ mod tests {
         .unwrap();
         let linux = peer_on_platform("best", 3, 4.0, 0, Some("linux"));
         let unknown = peer("unknown", 2, 3.0, 0);
+        let mac_available = Arc::new(AtomicBool::new(false));
+        let directory_has_mac = mac_available.clone();
         Mock::given(method("GET"))
             .and(path("/api/agents"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(directory(vec![linux.clone(), unknown.clone()])),
-            )
+            .respond_with(move |_: &wiremock::Request| {
+                let mut peers = vec![linux.clone(), unknown.clone()];
+                if directory_has_mac.load(Ordering::Relaxed) {
+                    peers.push(peer_on_platform("mac", 1, 6.0, 0, Some("macos")));
+                }
+                ResponseTemplate::new(200).set_body_json(directory(peers))
+            })
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -1934,14 +1941,7 @@ mod tests {
         core.set_agent_id_for_testing(sender.id.clone());
         let tasks = core.open_task_store().unwrap();
         for action in ["update", "create", "mac-unavailable", "wrong-local", "mac-peer", "spawn"] {
-            let _matching_peer = if action == "mac-peer" {
-                Some(Mock::given(method("GET")).and(path("/api/agents"))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![
-                        linux.clone(), unknown.clone(), peer_on_platform("mac", 1, 6.0, 0, Some("macos")),
-                    ])))
-                    .with_priority(1)
-                    .mount_as_scoped(&server).await)
-            } else { None };
+            mac_available.store(action == "mac-peer", Ordering::Relaxed);
             let id = format!("cas-{action}");
             let title = match action {
                 "mac-unavailable" | "mac-peer" => "macOS: peer mailbox test fails (/var vs /private/var)".to_string(),
