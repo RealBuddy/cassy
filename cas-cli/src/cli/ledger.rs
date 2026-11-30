@@ -2267,6 +2267,7 @@ mod tests {
     fn spend(harness: &str, model: &str, effort: &str, cached: u64) -> Option<cas_store::TurnSpend> {
         Some(cas_store::TurnSpend {
             harness: Some(harness.into()), model: Some(model.into()), effort: Some(effort.into()), cached_input_tokens: Some(cached),
+            ..Default::default()
         })
     }
 

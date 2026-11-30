@@ -1237,6 +1237,8 @@ mod tests {
                             cached_input_tokens: Some(100),
                             ..Default::default()
                         }
+                    } else if key == "worker-detail" {
+                        TurnSpend { tool_windows_ms: Some(vec![(60_000, 120_000)]), ..Default::default() }
                     } else {
                         TurnSpend::default()
                     }),
@@ -1501,17 +1503,24 @@ mod tests {
             &task.id,
             at + Duration::minutes(5),
             json!({"local":"soundwave","peers":[
-                {"machine":"prowl","free_slots":2,"live_workers":1,"max_workers":3},
+                {"machine":"prowl","free_slots":1,"live_workers":1,"max_workers":3},
                 {"machine":"idle-mac","free_slots":null,"live_workers":null,"max_workers":null}]}),
         );
         crate::efficiency_facts::issue_closed(&root, "org/repo#44", at + Duration::minutes(55));
         let finding = {
             let mut t = Task::new("cas-finding".into(), "Theoretical finding".into());
-            t.labels = vec!["from-finding".into(), "reach:theoretical".into()];
+            t.labels = vec!["from-finding".into(), "reach:secondary".into()];
             t.notes = format!("Finding origin: qa:{}\nRepro: none", task.id);
             t
         };
         tasks.add(&finding).unwrap();
+        let theoretical = ["from-finding".into(), "reach:theoretical".into()];
+        crate::efficiency_facts::finding_reclassified(
+            &root, &finding.id, &finding.labels, &theoretical, at + Duration::minutes(54),
+        );
+        crate::efficiency_facts::finding_reclassified(
+            &root, &finding.id, &theoretical, &finding.labels, at + Duration::minutes(55),
+        );
         let mut lane = NewQualityEvent::new(
             "lane-fixture",
             QualityPayload::CheckRun {
@@ -1713,7 +1722,9 @@ mod tests {
         assert!(phases["assigned_to_first_turn"]["completed_minutes"]["samples"].as_u64() >= Some(1));
         let states = &s["worker_states"]["by_worker"][&worker.id];
         near(&states["compiling"], 6.0);
-        near(&states["thinking_or_tool_unsplit"], 16.0);
+        near(&states["thinking"], 6.0);
+        near(&states["tool_running"], 1.0);
+        near(&states["thinking_or_tool_unsplit"], 9.0);
         near(&states["waiting_on_supervisor"], 14.0);
         near(&states["waiting_on_review"], 3.0);
         near(&states["waiting_on_ci"], 5.0);
@@ -1737,12 +1748,15 @@ mod tests {
         assert_eq!(s["review_deliveries"]["rounds_by_delivery"][0]["round_minutes"], json!([5.0]));
         near(&s["review_deliveries"]["minutes_per_round"]["total"], 5.0);
         assert_eq!(s["review_deliveries"]["findings"]["judged_theoretical"], 1);
+        assert_eq!(s["review_deliveries"]["findings"]["by_reach"]["secondary"], 1);
         assert_eq!(s["review_deliveries"]["findings"]["by_delivery_task"][&task.id], 1);
         assert_eq!(s["peer_action"]["acted"], 1);
         near(&s["peer_action"]["admitted_to_action_minutes"]["total"], 16.0);
         near(&s["peer_action"]["created_to_action_minutes"]["total"], 20.0);
         assert_eq!(s["peer_action"]["capped_capacity"]["samples_with_free_peer_slots"], 1);
         assert_eq!(s["peer_action"]["capped_capacity"]["peer_observations_without_sample"], 1);
+        near(&s["peer_action"]["capped_capacity"]["idle_worker_slots_by_machine"]["prowl"]["median"], 2.0);
+        assert_eq!(s["peer_action"]["capped_capacity"]["peer_observations_without_worker_census"], 1);
         assert_eq!(s["model_cost"]["by_model"]["claude/opus"]["turns"], 1);
         near(&s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["minutes"], 4.0);
         near(&s["model_cost"]["by_shipped_fix"][&fixed.id]["claude/opus"]["minutes"], 4.0);

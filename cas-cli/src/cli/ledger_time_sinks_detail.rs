@@ -417,8 +417,8 @@ fn boundaries(
 struct StateMinutes {
     observed_alive: f64,
     compiling: f64,
-    /// In a completed turn and not compiling. Turn rows keep one duration, so thinking and
-    /// tool-running time are not separable.
+    thinking: f64,
+    tool_running: f64,
     thinking_or_tool_unsplit: f64,
     waiting_on_ci: f64,
     waiting_on_review: f64,
@@ -432,6 +432,8 @@ impl StateMinutes {
     fn add(&mut self, other: &Self) {
         self.observed_alive += other.observed_alive;
         self.compiling += other.compiling;
+        self.thinking += other.thinking;
+        self.tool_running += other.tool_running;
         self.thinking_or_tool_unsplit += other.thinking_or_tool_unsplit;
         self.waiting_on_ci += other.waiting_on_ci;
         self.waiting_on_review += other.waiting_on_review;
@@ -562,18 +564,27 @@ fn worker_states(
         by_worker: BTreeMap::new(),
         fleet: StateMinutes::default(),
         checks_without_duration,
-        coverage: "Partition of alive minutes, first match wins: compiling (retained capped-run spans, which start at queue admission), completed turn, blocked (waiting on review when parked, else on the supervisor), recorded review or lane CI span, leased with no cause, idle. Ready work is rebuilt from creation, requires-start closure, first claim or start and close; a reopened task is not re-added. Turn rows keep one duration, so thinking and tool time stay unsplit.",
+        coverage: "Partition of alive minutes: capped run, recorded tool call, unsplit turn, thinking (a timed turn outside paired calls), blocker, review or CI, lease without a cause, then idle. Incomplete call records and older turns stay unsplit. Ready work is rebuilt from creation, requires-start closure, first claim or start and close; a reopened task is not re-added.",
     };
     for agent in agents.iter().filter(|a| a.role == AgentRole::Worker) {
         let Some(alive) = clipped((agent.registered_at, agent.last_heartbeat), window) else {
             continue;
         };
         let held: Vec<&Lease> = held_all.iter().filter(|l| l.agent == agent.id).collect();
-        let turns: Vec<Span> = events
-            .iter()
-            .filter(|e| e.actor.as_ref() == Some(&agent.id))
-            .filter_map(|e| turn_span(e).and_then(|span| clipped(span, alive)))
-            .collect();
+        let (mut timed, mut tools, mut unsplit) = (Vec::new(), Vec::new(), Vec::new());
+        for event in events.iter().filter(|e| e.actor.as_ref() == Some(&agent.id)) {
+            let Some(span) = turn_span(event) else { continue };
+            let Some(visible) = clipped(span, alive) else { continue };
+            if let QualityPayload::Turn { spend: Some(spend), .. } = &event.payload
+                && let Some(windows) = &spend.tool_windows_ms
+            {
+                timed.push(visible);
+                let at = |ms: u64| span.0 + chrono::Duration::milliseconds(ms as i64);
+                tools.extend(windows.iter().filter_map(|&(start, end)| clipped((at(start), at(end)), visible)));
+            } else {
+                unsplit.push(visible);
+            }
+        }
         let compiling: Vec<Span> = runs
             .iter()
             .filter(|(id, name, _, _)| *id == agent.id || *name == agent.name)
@@ -585,7 +596,7 @@ fn worker_states(
                 cuts.extend([a, b]);
             }
         };
-        for span in turns.iter().chain(&compiling).chain(&ready) {
+        for span in timed.iter().chain(&tools).chain(&unsplit).chain(&compiling).chain(&ready) {
             cut(*span);
         }
         for lease in &held {
@@ -626,8 +637,12 @@ fn worker_states(
             };
             if covers(&compiling, a, b) {
                 row.compiling += n;
-            } else if covers(&turns, a, b) {
+            } else if covers(&tools, a, b) {
+                row.tool_running += n;
+            } else if covers(&unsplit, a, b) {
                 row.thinking_or_tool_unsplit += n;
+            } else if covers(&timed, a, b) {
+                row.thinking += n;
             } else if blocked && current.iter().any(|t| parked.get(*t).is_some_and(|p| *p <= a)) {
                 row.waiting_on_review += n;
             } else if blocked {
@@ -850,8 +865,7 @@ fn occupancy(jobs: &[&sensors::JobTiming], window: Span) -> Occupancy {
 struct Findings {
     total: usize,
     by_reach: BTreeMap<String, usize>,
-    /// Currently labelled reach:theoretical; label history is not retained.
-    judged_theoretical: usize,
+    judged_theoretical: Option<usize>,
     by_delivery_task: BTreeMap<String, usize>,
     unattributed: usize,
 }
@@ -888,7 +902,7 @@ fn review_deliveries(db: &Connection, events: &[QualityEvent], window: Span) -> 
         outcomes: BTreeMap::new(),
         provenance: BTreeMap::new(),
         findings: Findings::default(),
-        coverage: "A delivery is one task and review cycle; rounds without a cycle id group by task. Findings are follow-up tasks created in the window from a review, attributed through their recorded origin; theoretical is the label at read time.",
+        coverage: "A delivery is one task and review cycle; rounds without a cycle id group by task. New findings use their recorded origin and current reach. Later judgments count distinct findings reclassified to theoretical by a recorded update in the window; legacy changes are not inferred.",
     };
     let mut rounds = vec![];
     for event in events.iter().filter(|e| within(e.occurred_at, window)) {
@@ -920,6 +934,11 @@ fn review_deliveries(db: &Connection, events: &[QualityEvent], window: Span) -> 
         task, cycle, round_minutes,
     }).collect();
     out.minutes_per_round = Distribution::from(rounds);
+    out.findings.judged_theoretical = recorded(db, "finding_judged_theoretical").ok().map(|rows| {
+        rows.iter().filter(|(_, at, _)| within(*at, window))
+            .filter_map(|(_, _, payload)| payload["task_id"].as_str())
+            .collect::<BTreeSet<_>>().len()
+    });
     let mut stmt = db.prepare("SELECT labels,notes,created_at FROM tasks WHERE labels LIKE '%from-finding%'")?;
     let mut verification = db.prepare("SELECT task_id FROM verifications WHERE id=?1")?;
     for row in stmt.query_map([], |r| {
@@ -944,7 +963,6 @@ fn review_deliveries(db: &Connection, events: &[QualityEvent], window: Span) -> 
             .find_map(|l| l.strip_prefix("reach:"))
             .unwrap_or("unlabelled");
         *findings.by_reach.entry(reach.into()).or_default() += 1;
-        findings.judged_theoretical += usize::from(reach == "theoretical");
         let origin = notes
             .lines()
             .find_map(|line| line.strip_prefix("Finding origin: "))
@@ -974,6 +992,8 @@ struct PeerCapacity {
     /// Peer observations without a fresh capacity sample.
     peer_observations_without_sample: usize,
     free_slot_samples_by_machine: BTreeMap<String, usize>,
+    idle_worker_slots_by_machine: BTreeMap<String, Distribution>,
+    peer_observations_without_worker_census: usize,
     coverage: &'static str,
 }
 #[derive(Serialize)]
@@ -1007,7 +1027,7 @@ fn peer_action(db: &Connection, events: &[QualityEvent], window: Span) -> Result
         admitted_to_action_minutes: Distribution::default(),
         created_to_action_minutes: Distribution::default(),
         capped_capacity: PeerCapacity {
-            coverage: "Sampled only when a supervisor attempted a build route with this machine at capacity and automatic routing on; zero samples means unobserved, not idle. Free slots are a peer's advertised slots, not proven idle time.",
+            coverage: "Samples are routing attempts with this machine capped. Idle worker slots use the peer's recorded worker census (machine limit minus live workers); routable slots also require build headroom. No duration is inferred between samples.",
             ..Default::default()
         },
     };
@@ -1035,6 +1055,7 @@ fn peer_action(db: &Connection, events: &[QualityEvent], window: Span) -> Result
     out.admitted_to_action_minutes = Distribution::from(latency);
     out.created_to_action_minutes = Distribution::from(end_to_end);
     let capacity = &mut out.capped_capacity;
+    let mut idle = BTreeMap::<String, Vec<f64>>::new();
     for (_, _, payload) in recorded(db, "capped_capacity")?
         .into_iter()
         .filter(|(_, at, _)| within(*at, window))
@@ -1042,13 +1063,18 @@ fn peer_action(db: &Connection, events: &[QualityEvent], window: Span) -> Result
         capacity.samples += 1;
         let mut free = false;
         for peer in payload["peers"].as_array().into_iter().flatten() {
+            let machine = peer["machine"].as_str().unwrap_or("unknown");
+            match peer["max_workers"].as_u64().zip(peer["live_workers"].as_u64()) {
+                Some((limit, running)) => idle.entry(machine.into()).or_default().push(limit.saturating_sub(running) as f64),
+                None => capacity.peer_observations_without_worker_census += 1,
+            }
             match peer["free_slots"].as_u64() {
                 None => capacity.peer_observations_without_sample += 1,
                 Some(n) if n > 0 => {
                     free = true;
                     *capacity
                         .free_slot_samples_by_machine
-                        .entry(peer["machine"].as_str().unwrap_or("unknown").into())
+                        .entry(machine.into())
                         .or_default() += 1;
                 }
                 Some(_) => {}
@@ -1056,6 +1082,9 @@ fn peer_action(db: &Connection, events: &[QualityEvent], window: Span) -> Result
         }
         capacity.samples_with_free_peer_slots += usize::from(free);
     }
+    capacity.idle_worker_slots_by_machine = idle.into_iter()
+        .map(|(machine, samples)| (machine, Distribution::from(samples)))
+        .collect();
     Ok(out)
 }
 
@@ -1207,9 +1236,11 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
     );
     let state = |s: &StateMinutes| {
         format!(
-            "alive {:.2}; compiling {:.2}; turn (thinking/tool unsplit) {:.2}; CI {:.2}; review {:.2}; supervisor {:.2}; leased, no cause {:.2}; idle with ready work {:.2}; idle, nothing ready {:.2}",
+            "alive {:.2}; compiling {:.2}; thinking {:.2}; tool running {:.2}; unsplit turn {:.2}; CI {:.2}; review {:.2}; supervisor {:.2}; leased, no cause {:.2}; idle with ready work {:.2}; idle, nothing ready {:.2}",
             s.observed_alive,
             s.compiling,
+            s.thinking,
+            s.tool_running,
             s.thinking_or_tool_unsplit,
             s.waiting_on_ci,
             s.waiting_on_review,
@@ -1270,7 +1301,7 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
         out,
         "  Review per delivery: {}",
         detail.review_deliveries.render(|r| format!(
-            "{} deliveries; rounds {}; minutes per round {}; {} missing durations; {} rounds without a cycle; outcomes {:?}; provenance {:?}; {} findings (reach {:?}, {} judged theoretical, {} unattributed, by delivery {:?})",
+            "{} deliveries; rounds {}; minutes per round {}; {} missing durations; {} rounds without a cycle; outcomes {:?}; provenance {:?}; {} new findings (current reach {:?}, {} unattributed, by delivery {:?}); later judged theoretical: {}",
             r.deliveries,
             dist(&r.rounds_per_delivery),
             dist(&r.minutes_per_round),
@@ -1280,16 +1311,16 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
             r.provenance,
             r.findings.total,
             r.findings.by_reach,
-            r.findings.judged_theoretical,
             r.findings.unattributed,
-            r.findings.by_delivery_task
+            r.findings.by_delivery_task,
+            r.findings.judged_theoretical.map_or_else(|| "unavailable".into(), |n| n.to_string())
         ))
     );
     let _ = writeln!(
         out,
         "  Peer message to action: {}",
         detail.peer_action.render(|p| format!(
-            "{} admitted; {} acted, {} no-op only, {} no turn; admitted to action {}; created to action {}; while capped: {} samples, {} with free peer slots {:?}, {} peers unsampled. {}",
+            "{} admitted; {} acted, {} no-op only, {} no turn; admitted to action {}; created to action {}; while capped: {} samples, {} with routable slots {:?}, {} peers unsampled. Idle slots: {}; {} samples without census. {}",
             p.admitted,
             p.acted,
             p.no_op_only,
@@ -1300,6 +1331,8 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
             p.capped_capacity.samples_with_free_peer_slots,
             p.capped_capacity.free_slot_samples_by_machine,
             p.capped_capacity.peer_observations_without_sample,
+            p.capped_capacity.idle_worker_slots_by_machine.iter().map(|(machine, slots)| format!("{machine}: {}", dist(slots))).collect::<Vec<_>>().join("; "),
+            p.capped_capacity.peer_observations_without_worker_census,
             p.capped_capacity.coverage
         ))
     );

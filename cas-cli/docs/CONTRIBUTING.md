@@ -5458,8 +5458,9 @@ keeps is a stated reason or count, never a zero.
   window, a missing-boundary count, tasks that ended there, censored tasks and
   order violations; a boundary source that errors is named in
   `unavailable_sources`.
-- `worker_states`: alive minutes partitioned into compiling (worker-runs spans),
-  thinking/tool use (one Turn duration, so unsplit), waiting on CI, review or
+- `worker_states`: alive minutes partitioned into compiling (worker-run spans),
+  paired tool-call time and time in the turn outside those calls, unsplit
+  turns when call timings are incomplete or unavailable, waiting on CI, review or
   supervisor, leased-unattributed, idle with ready work and idle with nothing
   ready. Ready spans are rebuilt from tasks, requires-start dependencies,
   claims and starts.
@@ -5470,10 +5471,11 @@ keeps is a stated reason or count, never a zero.
   at peak, both overall and by runner pool. Pool capacity is not recorded;
   queue pressure is not proof the pool was full.
 - `review_deliveries`: rounds per task and cycle, minutes per round, outcomes,
-  provenance, and findings (`from-finding`, `reach:*` labels) attributed to the
-  delivery task. Label history is absent, so a label is read as of the report.
+  provenance, and new findings (`from-finding`, `reach:*` labels) attributed to the
+  delivery task. Later judgments use recorded reach transitions rather than a
+  finding's current labels.
 - `peer_action`: admitted and end-to-end latency to a peer-woken action, plus
-  capped-capacity samples. Retained turns identify a peer wake, not the exact
+  routable slots and idle worker slots in capped-capacity samples. Retained turns identify a peer wake, not the exact
   message, so matching uses recipient and time without reusing a turn.
 - `model_cost`: turns, minutes and input, output and cached-input tokens by
   harness/model, by phase and for shipped fixes.
@@ -5483,7 +5485,8 @@ from the first queue run. `capped_capacity` is sampled when routing a build
 with `auto_route_builds` on; nothing is recorded between attempts.
 
 `efficiency_observations` is a local, idempotent telemetry table populated by
-successful MCP retries, accepted peer messages and successful issue closes.
+successful MCP retries, accepted peer messages, successful issue closes, and
+finding reclassifications.
 It does not change action admission. The top-five ranking compares recorded
 worker, task, message, recovery and job minutes; categories overlap and must
 not be added together. Missing sources are excluded from that ranking.

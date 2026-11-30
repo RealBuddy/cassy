@@ -91,6 +91,28 @@ pub(crate) fn issue_closed(root: &Path, issue: &str, at: DateTime<Utc>) {
     }
 }
 
+pub(crate) fn finding_reclassified(
+    root: &Path,
+    task: &str,
+    before: &[String],
+    after: &[String],
+    at: DateTime<Utc>,
+) {
+    let labelled = |labels: &[String], label: &str| labels.iter().any(|item| item == label);
+    if !labelled(before, "from-finding") || labelled(before, "reach:theoretical")
+        || !labelled(after, "reach:theoretical")
+    {
+        return;
+    }
+    let result = connection(root).and_then(|db| {
+        record(&db, "finding_judged_theoretical", &format!("{task}|{}", at.timestamp_micros()),
+            at, json!({"task_id":task}))
+    });
+    if let Err(error) = result {
+        tracing::warn!(%error, "cannot record finding reclassification");
+    }
+}
+
 /// One routing attempt while this machine had no build capacity: what each peer machine
 /// advertised then. A peer without a fresh sample carries null slots.
 pub(crate) fn capped_capacity(root: &Path, task: &str, at: DateTime<Utc>, payload: Value) {
