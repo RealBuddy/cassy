@@ -267,7 +267,7 @@ pub(crate) struct Approval {
     target_advance: TargetAdvancePolicy,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TargetAdvancePolicy {
     ExistingProof,
     RequireDisjoint,
