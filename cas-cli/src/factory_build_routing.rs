@@ -545,13 +545,6 @@ fn prepare(
     Ok(Some(plan))
 }
 
-fn dead_assignee(agents: &dyn cas_store::AgentStore, assignee: &str) -> Result<bool, String> {
-    let agents = agents.list(None).map_err(|error| error.to_string())?;
-    let mut rows = agents.iter().filter(|agent| agent.id == assignee || agent.name == assignee).peekable();
-    Ok(rows.peek().is_some()
-        && rows.all(|agent| !crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live()))
-}
-
 pub(crate) fn route(
     root: &Path,
     sender: &cas_types::Agent,
@@ -576,7 +569,9 @@ pub(crate) fn route(
         if let Some(plan) = original.as_mut()
             && task.status == cas_types::TaskStatus::Open
             && let agents = crate::store::open_agent_store(root).map_err(|error| error.to_string())?
-            && task.assignee.as_deref().map_or(Ok(true), |assignee| dead_assignee(agents.as_ref(), assignee))?
+            && task.assignee.as_deref().map_or(Ok(true), |assignee| agents.list(None).map(|rows|
+                !crate::mcp::tools::service::agent_liveness::has_live_agent_named(&rows, assignee)))
+                .map_err(|error| error.to_string())?
             && agents.get_lease(task_id).map_err(|error| error.to_string())?.is_none_or(|lease| !lease.is_valid())
             && let Ok(PeerDiscovery::Found { peers, .. }) = discover_peers(root, Some(&sender.id))
         {
@@ -807,11 +802,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn accepted_route_releases_local_dispatch_when_peer_departs() {
-        for (peers, in_flight, retained) in [
-            (vec![], false, false),
-            (vec![peer("best", 1, 4.0, 1372)], false, false),
-            (vec![peer("best", 0, 4.0, 0)], false, true),
-            (vec![], true, true),
+        for (peers, in_flight, retained, assignee) in [
+            (vec![], false, false, None),
+            (vec![peer("best", 1, 4.0, 1372)], false, false, None),
+            (vec![peer("best", 0, 4.0, 0)], false, true, None),
+            (vec![], true, true, None),
+            (vec![], false, false, Some("clever-eagle-88")),
         ] {
             let server = MockServer::start().await;
             let env = crate::test_support::TestEnvGuard::temp_home();
@@ -825,6 +821,12 @@ mod tests {
             if in_flight {
                 let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
                 conn.execute("UPDATE peer_message_outbox SET cloud_id=NULL,state='retrying',last_error=NULL,next_attempt_at=?1", [Utc::now().timestamp() + 120]).unwrap();
+            }
+            if let Some(assignee) = assignee {
+                let tasks = crate::store::open_task_store(&root).unwrap();
+                let mut task = tasks.get("cas-retry").unwrap();
+                task.assignee = Some(assignee.into());
+                tasks.update(&task).unwrap();
             }
             server.reset().await;
             Mock::given(method("GET")).and(path("/api/agents"))

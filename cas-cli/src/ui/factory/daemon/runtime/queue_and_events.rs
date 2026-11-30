@@ -23680,7 +23680,7 @@ mod supervisor_notice_wake_tests {
 
     #[test]
     fn owner_notices_wake_only_with_daemon_authority() {
-        for kind in ["epic_orphaned", "premerge_verification"] {
+        for kind in ["epic_orphaned", "premerge_verification", "retired_epic_target"] {
             let body = format!("<cas-supervisor-notice kind=\"{kind}\" notification_id=\"42\">\nOwner action required.\n</cas-supervisor-notice>");
             let body = body.as_str();
             assert_eq!(

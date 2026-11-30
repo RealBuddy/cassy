@@ -630,6 +630,7 @@ async fn branch_only_target_update_defaults_legacy_task_to_project_cas_4ae1() {
     let service = registered_target_supervisor(&cas_root);
     for (repair, bound) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut task = Task::new(format!("cas-legacy1107-{repair}-{bound}"), "Legacy target".into());
+        task.risk = vec![cas::types::TaskRisk::BlastRadius];
         if bound {
             task.deliverables.work_target = Some(WorkTarget {
                 repo_selector: "remote:github.com/org/updated-target".into(),
