@@ -1659,7 +1659,8 @@ fn shutdown_receipt_lines(
 /// Record a terminal lifecycle state on a queue row. Tried on the loop
 /// thread, then deferred to the store worker when this pass's store budget is
 /// spent, so a processed request never stays at `provisioning` (cas-00d5,
-/// cas-981e).
+/// cas-981e). A failed request refuses each routed task it carried back to
+/// its requester, whose daemon re-routes or staffs it.
 fn record_terminal_spawn_state(
     cas_dir: &std::path::Path,
     request_id: i64,
@@ -1671,6 +1672,12 @@ fn record_terminal_spawn_state(
     let cas_dir = cas_dir.to_path_buf();
     let worker = worker.map(str::to_owned);
     let detail = detail.to_owned();
+    if state == cas_store::SpawnLifecycleState::Failed {
+        let (cas_dir, detail) = (cas_dir.clone(), detail.clone());
+        super::store_worker::persist_or_defer("refuse failed build routes", move || {
+            crate::cloud::peer_mailbox::build_routes::refuse_failed_request(&cas_dir, request_id, &detail)
+        });
+    }
     super::store_worker::persist_or_defer("record lifecycle outcome", move || {
         let queue = crate::store::open_spawn_queue_store(&cas_dir)?;
         if unnamed_slot {
@@ -1685,7 +1692,7 @@ fn record_terminal_spawn_state(
 /// cas-d741: a spawn that fails in provisioning ends its request row
 /// `failed` with the reason, so worker_status names it FAILED instead of
 /// leaving it "queued — UNCONFIRMED" with the cause only in the session log.
-pub(super) fn report_provision_failure(
+pub(crate) fn report_provision_failure(
     cas_dir: &std::path::Path,
     factory_session: &str,
     supervisor_name: &str,
@@ -1711,13 +1718,6 @@ pub(super) fn report_provision_failure(
     let worker = worker_name.to_owned();
     let task = task_id.map(str::to_owned);
     let detail = detail.to_owned();
-    if let Some(task) = task.clone() {
-        // A routed task that cannot be staffed here goes back to its requester.
-        let (cas_dir, detail) = (cas_dir.clone(), detail.clone());
-        super::store_worker::persist_or_defer("refuse failed build route", move || {
-            crate::cloud::peer_mailbox::build_routes::refuse_failed_spawn(&cas_dir, &task, &detail).map(drop)
-        });
-    }
     super::store_worker::persist_or_defer("notify supervisor of provision failure", move || {
         enqueue_spawn_outcome_notice(
             &cas_dir,
@@ -7105,6 +7105,12 @@ impl FactoryDaemon {
                     "failed",
                     &detail,
                 );
+                // A preassign failure ends no spawn request, so the failed
+                // request refusal never sees it; refuse a routed task here.
+                let (cas_dir, task, refusal) = (self.app.cas_dir().to_path_buf(), task_id.to_owned(), detail.clone());
+                super::store_worker::persist_or_defer("refuse failed build route", move || {
+                    crate::cloud::peer_mailbox::build_routes::refuse_failed_spawn(&cas_dir, &task, &refusal).map(drop)
+                });
                 self.app.set_error(detail.clone());
                 let _ = enqueue_preassign_failure_lifecycle_relay(
                     self.app.cas_dir(),

@@ -125,3 +125,26 @@ pub(crate) fn refuse_failed_spawn(root: &Path, task_id: &str, reason: &str) -> R
     ask.refuse(root, &refuser.id, reason)?;
     Ok(Some(ask.requester))
 }
+
+/// Spawn request `request_id` failed here: refuse each routed task it carried
+/// (its pre-assigned task and its ordered backlog) back to the requester.
+pub(crate) fn refuse_failed_request(root: &Path, request_id: i64, reason: &str) -> Result<(), String> {
+    let tasks: Vec<String> = {
+        let conn = cas_store::shared_db::shared_connection(&root.join("cas.db")).map_err(|error| error.to_string())?;
+        let conn = conn.lock().map_err(|_| "spawn queue lock poisoned".to_string())?;
+        let mut query = conn.prepare(
+            "SELECT task_id FROM spawn_queue WHERE id=?1 AND task_id IS NOT NULL
+             UNION SELECT value FROM spawn_task_queues, json_each(task_ids) WHERE request_id=?1",
+        ).map_err(|error| error.to_string())?;
+        query.query_map([request_id], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|error| error.to_string())?
+    };
+    let mut result = Ok(());
+    for task in tasks {
+        if let Err(error) = refuse_failed_spawn(root, &task, reason) {
+            result = Err(error);
+        }
+    }
+    result
+}

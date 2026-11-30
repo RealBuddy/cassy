@@ -1298,7 +1298,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn receiver_that_cannot_staff_refuses_and_sender_staffs_the_routed_recipe_locally() {
         use crate::cloud::peer_mailbox::{PeerAckOutcome, PeerSend, PeerScope, ClaimedPeerMessage, build_routes};
-        for synced_here in [false, true] {
+        for case in ["unsynced", "spawn_refused", "provision_failed"] {
             let server = MockServer::start().await;
             let mut env = crate::test_support::TestEnvGuard::temp_home();
             env.set("CAS_FACTORY_BUILD_GUARD", "off");
@@ -1320,8 +1320,8 @@ mod tests {
                 body, summary: None, in_reply_to: in_reply_to.map(Into::into), created_at: Utc::now().to_rfc3339(),
                 attempts: 0, sender_label: None, scope: PeerScope::Project,
             };
-            if synced_here {
-                // The receiver holds the task, but its spawn fails on the routed recipe.
+            if case != "unsynced" {
+                // The receiver holds the task, but staffing it fails here.
                 let task = crate::store::open_task_store(&root).unwrap().get("cas-retry").unwrap();
                 crate::store::open_task_store(&receiver_root).unwrap().add(&task).unwrap();
                 crate::store::open_prompt_queue_store(&receiver_root).unwrap().enqueue_idempotent(
@@ -1330,6 +1330,16 @@ mod tests {
                     Some("receiver-factory"), None, None, "peer:original-42950a15",
                     Some(&cas_store::QueueOrigin::Daemon),
                 ).unwrap();
+            }
+            if case == "provision_failed" {
+                // The daemon accepted the spawn, then provisioning failed.
+                let request = crate::store::open_spawn_queue_store(&receiver_root).unwrap()
+                    .enqueue_spawn(1, &[], true, None, Some("receiver-factory"), Some("cas-retry")).unwrap();
+                crate::ui::factory::daemon::runtime::queue_and_events::report_provision_failure(
+                    &receiver_root, "receiver-factory", "best", Some(request), "quiet-otter-7", None, "worktree base missing",
+                );
+            } else if case == "spawn_refused" {
+                // The spawn itself fails on the routed recipe.
                 let core = crate::mcp::CasCore::with_daemon(receiver_root.clone(), None, None);
                 #[cfg(feature = "mcp-proxy")]
                 let service = crate::mcp::CasService::new(core, None);
@@ -1352,7 +1362,7 @@ mod tests {
             assert_eq!(
                 (refusal.recipient_agent_id.as_str(), refusal.in_reply_to.as_deref()),
                 (sender.id.as_str(), Some("original-42950a15")),
-                "synced_here={synced_here}",
+                "{case}",
             );
 
             // A refusal from anyone but the routed peer is ignored.
