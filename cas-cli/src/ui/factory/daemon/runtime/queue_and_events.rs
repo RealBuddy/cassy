@@ -3297,10 +3297,12 @@ pub(crate) fn run_queue_select(
         selection.facts = facts;
     }
     // cas-7aca: a Codex supervisor has no turn-start hook, so its typed wake
-    // carries the snapshot. Rendered here, off the control lane.
+    // carries the snapshot. Rendered here, off the control lane, and only
+    // when a supervisor row can become a wake (cas-7a05): whole rows carry none.
     if request.supervisor_cli == cas_mux::SupervisorCli::Codex
         && selection.rows.iter().any(|row| {
-            row.target == "supervisor" || row.target == request.supervisor_name
+            (row.target == "supervisor" || row.target == request.supervisor_name)
+                && !crate::state_snapshot::shown_whole(row)
         })
     {
         let cli = cas_mux::SupervisorCli::Codex;

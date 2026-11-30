@@ -1136,26 +1136,29 @@ fn already_shown_note(ids: &[i64]) -> Option<String> {
 /// below`, see [`crate::state_snapshot::wake_line`]).
 /// A named id only selects among rows already addressed to this recipient.
 pub(crate) fn wake_named_ids(prompt: &str) -> Vec<i64> {
-    const MARKER: &str = "CAS wake: message ";
     let mut ids = Vec::new();
-    for line in prompt.lines() {
-        let line = line.trim();
-        // A pasted wake line can share its line with the paste wrapper.
-        let Some(rest) = line.strip_prefix(MARKER).or_else(|| {
-            let (_, wake) = line.split_once("wake: ")?;
-            let (wake, _) = wake.split_once(") · state below")?;
-            wake.rsplit_once(" (msg ").map(|(_, id)| id)
-        }) else {
-            continue;
-        };
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(id) = digits.parse::<i64>()
-            && !ids.contains(&id)
-        {
+    for id in prompt.lines().filter_map(wake_line_id) {
+        if !ids.contains(&id) {
             ids.push(id);
         }
     }
     ids
+}
+
+/// cas-7a05: the one anchored wake-line parse. A wake starts its line, after
+/// any paste wrapper; a handle quoted mid-sentence names no wake.
+pub(crate) fn wake_line_id(line: &str) -> Option<i64> {
+    let line = line.trim_start().trim_start_matches("\x1b[200~");
+    let line = line
+        .strip_prefix("<pasted_content")
+        .and_then(|rest| rest.split_once('>'))
+        .map_or(line, |(_, body)| body.trim_start());
+    let rest = line.strip_prefix("CAS wake: message ").or_else(|| {
+        let (wake, _) = line.strip_prefix("wake: ")?.split_once(") · state below")?;
+        wake.rsplit_once(" (msg ").map(|(_, id)| id)
+    })?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// Render surfaced rows for injection into the turn.
@@ -1303,6 +1306,8 @@ mod tests {
         // cas-7aca: a typed wake line, as Claude wraps a pasted turn.
         let pasted = "<pasted_content id=\"1\">wake: status from w (msg 77) · state below</pasted_content>";
         assert_eq!(wake_named_ids(pasted), vec![77]);
+        // cas-7a05: an operator quoting a handle mid-sentence names no wake.
+        assert!(wake_named_ids("it said wake: status from w (msg 9) · state below").is_empty());
     }
 
     #[test]
