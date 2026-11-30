@@ -88,7 +88,10 @@ case "$*" in
     printf '%s\n' '{"jobs":[{"status":"queued","runner_name":null,"labels":["ubuntu-latest"]}]}' ;;
   *'actions/runs/109/jobs?filter=latest&per_page=100'*)
     printf '%s\n' '{"jobs":[{"status":"completed","runner_name":"soundwave-cas-lane-4","labels":["self-hosted"]},{"status":"queued","runner_name":null,"labels":["Self-Hosted","CAS-Lane-Light"]}]}' ;;
-  *'actions/runs/201/jobs?filter=latest&per_page=100'*|*'actions/runs/204/jobs?filter=latest&per_page=100'*)
+  # cas-dab7: queue runs name the job through full-validation.yml's caller.
+  *'actions/runs/201/jobs?filter=latest&per_page=100'*)
+    printf '%s\n' '{"jobs":[{"name":"Fast Validation — suite archive build (heavy slot)","status":"completed","started_at":"1970-01-01T00:31:00Z","created_at":"1970-01-01T00:31:00Z"},{"name":"Merge queue proof / Fast Validation — suite archive build","status":"in_progress","started_at":"1970-01-01T00:00:00Z","created_at":"1970-01-01T00:00:00Z"}]}' ;;
+  *'actions/runs/204/jobs?filter=latest&per_page=100'*)
     printf '%s\n' '{"jobs":[{"name":"Fast Validation — suite archive build","status":"in_progress","started_at":"1970-01-01T00:00:00Z","created_at":"1970-01-01T00:00:00Z"}]}' ;;
   *'actions/runs/202/jobs?filter=latest&per_page=100'*)
     printf '%s\n' '{"jobs":[{"name":"Fast Validation — suite archive build","status":"in_progress","started_at":"1970-01-01T00:31:00Z","created_at":"1970-01-01T00:31:00Z"}]}' ;;
