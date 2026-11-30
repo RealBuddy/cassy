@@ -7,7 +7,7 @@ use std::path::Path;
 pub(crate) const CAPACITY_META: &str = "build_capacity_v1";
 const ROUTE_MARKER: &str = "BUILD_ROUTE: ";
 const FRESH_SECS: i64 = 90;
-const ROUTE_LIFETIME_SECS: i64 = 15 * 60;
+pub(crate) const ROUTE_LIFETIME_SECS: i64 = 15 * 60;
 const EXPIRED_MARKER: &str = "BUILD_ROUTE_EXPIRED: ";
 const UNSTAFFED_CAUSE: &str = "unstaffed_delivery";
 const SPAWN_BRIEF_MARKER: &str = "📌 SPAWN BRIEF ";
@@ -24,6 +24,9 @@ pub(crate) struct BuildCapacity {
     pub cpu_count: usize,
     pub cpu_psi_avg10: Option<f64>,
     pub memory_psi_avg10: Option<f64>,
+    /// This store's newest Cloud pull: a routed task must be older (cas-58bd).
+    #[serde(default)]
+    pub pulled_at: Option<DateTime<Utc>>,
 }
 
 /// Presence samples the existing guard; pressured hosts advertise no capacity.
@@ -36,6 +39,11 @@ pub(crate) fn publish_capacity(root: &Path, agent: &mut cas_types::Agent) {
     let guard = crate::factory_build_guard::inspect_capacity(root, &config.factory());
     let mut sample = guard.build_capacity(Utc::now());
     sample.max_workers = Some(config.machine_max_workers());
+    sample.pulled_at = crate::cloud::SyncQueue::open_read_only(root).ok().and_then(|queue| {
+        let team = crate::cloud::CloudConfig::load_from_cas_dir(root).ok().and_then(|cloud| cloud.active_team_id());
+        let project = crate::cloud::resolve_canonical_id_for_sync(root).ok();
+        queue.newest_pull_at(team.as_deref(), project.as_deref())
+    });
     match live_workers(root) {
         Ok(workers) => {
             sample.live_workers = Some(workers.total());
@@ -230,8 +238,12 @@ impl RoutePlan {
     ) -> Result<String, crate::cloud::peer_mailbox::PeerSendError> {
         let project_id = crate::cloud::resolve_canonical_id(root)
             .ok_or_else(|| send_error("build routing needs a canonical repository identity"))?;
-        let body = crate::cloud::peer_mailbox::attach_message_intent(&route_brief(task, &self.recipe), Some("ask"), false)
-            .map_err(send_error)?;
+        let body = format!(
+            "{}\n{}",
+            crate::cloud::peer_mailbox::build_routes::ask_tag(&self.key, &task.id),
+            route_brief(task, &self.recipe),
+        );
+        let body = crate::cloud::peer_mailbox::attach_message_intent(&body, Some("ask"), false).map_err(send_error)?;
         let message = crate::cloud::peer_mailbox::PeerSend {
             project_id,
             sender_agent_id: self.sender_agent_id.clone(),
@@ -532,6 +544,90 @@ pub(crate) fn reconcile_retry(root: &Path, sender: &str, key: &str, send_failed:
     Ok(true)
 }
 
+/// Retire an accepted ask whose task is still Open, unassigned and unleased
+/// (cas-8731). False: it is staffed, or another retirement won the race.
+fn retire_unstaffed(
+    root: &Path,
+    tasks: &dyn crate::store::TaskStore,
+    task: &mut cas_types::Task,
+    key: &str,
+    owned: &crate::cloud::peer_mailbox::BuildRouteOwnership,
+) -> Result<bool, String> {
+    if task.status != cas_types::TaskStatus::Open || task.assignee.is_some() { return Ok(false); }
+    let agents = crate::store::open_agent_store(root).map_err(|error| error.to_string())?;
+    if agents.get_lease(&task.id).map_err(|error| error.to_string())?.is_some_and(|lease| lease.is_valid())
+        || !crate::cloud::peer_mailbox::cancel_build_route(root, &owned.sender_agent_id, key, Some(owned.row_id))?
+    {
+        return Ok(false);
+    }
+    let before = task.clone();
+    mark_expired(task, key, &owned.recipient, UNSTAFFED_CAUSE);
+    task.updated_at = tasks.update_if_current(task, &before).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// Worker slots a new spawn may take now: the same machine/project limit and
+/// host-pressure guard `spawn_workers` admits against. Unknown is full.
+pub(crate) fn free_worker_slots(root: &Path) -> usize {
+    let config = crate::config::Config::load(root).unwrap_or_default();
+    if !crate::factory_build_guard::inspect_capacity(root, &config.factory()).violations().is_empty() {
+        return 0;
+    }
+    live_workers(root).map(|workers| workers.remaining(&config)).unwrap_or(0)
+}
+
+/// cas-58bd: settle an accepted ask nobody staffed, at its lifetime or on the
+/// receiver's refusal (`refused_by` = refusing agent and the ask it answers).
+/// Retire it, then re-route or queue a local worker; with no slot the task
+/// waits for local admission. False: retry later (project hold).
+pub(crate) fn reclaim(
+    root: &Path,
+    session: &str,
+    key: &str,
+    refused_by: Option<(&str, Option<&str>)>,
+) -> Result<bool, String> {
+    if cas_store::project_hold::is_held(root) { return Ok(false); }
+    let task_id = key.rsplit(':').next().unwrap_or_default();
+    let Some(owned) = crate::cloud::peer_mailbox::build_route_ownership(root, key)? else { return Ok(true) };
+    if refused_by.is_some_and(|(agent, ask)| owned.recipient_agent_id != agent || ask != Some(owned.delivery.as_str())) {
+        return Ok(true);
+    }
+    let tasks = crate::store::open_task_store(root).map_err(|error| error.to_string())?;
+    let mut task = match tasks.get(task_id) {
+        Ok(task) => task,
+        Err(crate::store::StoreError::TaskNotFound(_) | crate::store::StoreError::NotFound(_)) => return Ok(true),
+        Err(error) => return Err(error.to_string()),
+    };
+    // Retirement drops the ROUTE line; keep its recipe for the next route.
+    let recipe = task.notes.lines().find_map(|line| {
+        serde_json::from_str::<RoutePlan>(line.strip_prefix(ROUTE_MARKER)?).ok().filter(|plan| plan.key == key)
+    }).map(|plan| plan.recipe).unwrap_or_default();
+    if !retire_unstaffed(root, tasks.as_ref(), &mut task, key, &owned)? { return Ok(true); }
+    let agents = crate::store::open_agent_store(root).map_err(|error| error.to_string())?;
+    let sender = agents.list(None).map_err(|error| error.to_string())?.into_iter()
+        .find(|agent| agent.role == cas_types::AgentRole::Supervisor
+            && agent.factory_session.as_deref() == Some(session)
+            && matches!(agent.status, cas_types::AgentStatus::Active | cas_types::AgentStatus::Idle))
+        .or_else(|| agents.get(&owned.sender_agent_id).ok());
+    let config = crate::config::Config::load(root).map_err(|error| error.to_string())?.factory();
+    let guard = crate::factory_build_guard::inspect_capacity(root, &config);
+    match sender.map(|sender| route(root, &sender, task_id, None, &recipe, &config, &guard)) {
+        Some(Ok(Some(_))) => return Ok(true),
+        Some(Err(error)) => tracing::warn!(task = task_id, %error, "build re-route refused; staffing locally"),
+        _ => {}
+    }
+    // A retained route (send queued for retry) still owns the task.
+    let task = tasks.get(task_id).map_err(|error| error.to_string())?;
+    if task.status == cas_types::TaskStatus::Open && task.assignee.is_none()
+        && !task.notes.lines().any(|line| line.starts_with(ROUTE_MARKER))
+    {
+        crate::store::open_spawn_queue_store(root).map_err(|error| error.to_string())?
+            .enqueue_ready_workers(&[task.id], free_worker_slots(root), Some(session))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(true)
+}
+
 fn prepare(
     root: &Path,
     sender: &cas_types::Agent,
@@ -639,6 +735,11 @@ fn prepare(
         peer.own == Some(true)
             && peer.machine_id.as_deref().is_some_and(|id| id != local_machine)
     };
+    // A receiver can staff only a task its store holds: route only to a peer
+    // whose newest pull follows Cloud's acceptance of this task (cas-58bd).
+    let accepted = crate::cloud::SyncQueue::open_read_only(root).ok()
+        .and_then(|queue| queue.revision_observed_at(crate::cloud::EntityType::Task, &task.id).ok().flatten());
+    let mut unsynced = false;
     let mut candidates = peers
         .iter()
         .filter_map(|peer| {
@@ -646,6 +747,10 @@ fn prepare(
                 return None;
             }
             let capacity = live_capacity(peer, now)?;
+            if capacity.pulled_at.zip(accepted).is_none_or(|(pulled, accepted)| pulled < accepted) {
+                unsynced = true;
+                return None;
+            }
             let ratio = capacity
                 .load_1m
                 .filter(|load| load.is_finite() && *load >= 0.0)
@@ -663,6 +768,7 @@ fn prepare(
             .then_with(|| a.0.agent_id.cmp(&b.0.agent_id))
     });
     let Some((peer, capacity, ratio)) = candidates.into_iter().next() else {
+        if unsynced { return Ok(None); }
         if let Some(peer) = peers
             .iter()
             .filter(|peer| remote(peer) && presence_stale(peer, now))
@@ -725,17 +831,9 @@ pub(crate) fn route(
             return Ok(None);
         };
         if Utc::now().timestamp().saturating_sub(owned.created_at) >= ROUTE_LIFETIME_SECS
-            && task.status == cas_types::TaskStatus::Open && task.assignee.is_none()
+            && retire_unstaffed(root, tasks.as_ref(), task, &key, &owned)?
         {
-            let agents = crate::store::open_agent_store(root).map_err(|error| error.to_string())?;
-            if agents.get_lease(task_id).map_err(|error| error.to_string())?.is_none_or(|lease| !lease.is_valid())
-                && crate::cloud::peer_mailbox::cancel_build_route(root, &sender.id, &key, Some(owned.row_id))?
-            {
-                let before = task.clone();
-                mark_expired(task, &key, &owned.recipient, UNSTAFFED_CAUSE);
-                task.updated_at = tasks.update_if_current(task, &before).map_err(|error| error.to_string())?;
-                return Ok(None);
-            }
+            return Ok(None);
         }
         let mut original = task.notes.lines().find_map(|line| {
             serde_json::from_str::<RoutePlan>(line.strip_prefix(ROUTE_MARKER)?).ok()
@@ -882,10 +980,22 @@ mod tests {
                     "observed_at": (Utc::now() - Duration::seconds(age)).to_rfc3339(),
                     "free_slots": slots, "load_1m": load, "cpu_count": 8,
                     "live_workers": 0, "max_workers": 8,
-                    "cpu_psi_avg10": null, "memory_psi_avg10": null
+                    "cpu_psi_avg10": null, "memory_psi_avg10": null,
+                    "pulled_at": (Utc::now() - Duration::seconds(age)).to_rfc3339()
                 }).to_string()
             }
         })
+    }
+
+    /// Cloud accepted the task an hour ago.
+    fn synced(root: &Path, id: &str) {
+        let queue = crate::cloud::SyncQueue::open(root).unwrap();
+        queue.init().unwrap();
+        queue.record_revision(crate::cloud::EntityType::Task, id, 1).unwrap();
+        rusqlite::Connection::open(root.join("cas.db")).unwrap().execute(
+            "UPDATE sync_revisions SET updated_at=?2 WHERE entity_id=?1",
+            rusqlite::params![id, (Utc::now() - Duration::hours(1)).to_rfc3339()],
+        ).unwrap();
     }
 
     fn directory(mut peers: Vec<serde_json::Value>) -> serde_json::Value {
@@ -906,6 +1016,7 @@ mod tests {
         crate::store::open_task_store(&root).unwrap().add(&cas_types::Task::new(
             "cas-retry".into(), "Failed build route".into(),
         )).unwrap();
+        synced(&root, "cas-retry");
         Mock::given(method("GET")).and(path("/api/agents"))
             .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 3, 4.0, 0)])))
             .mount(server).await;
@@ -1079,6 +1190,122 @@ mod tests {
         assert_ne!(replacement.dedupe_key, original.dedupe_key);
         let previous: String = conn.query_row("SELECT state FROM peer_message_outbox WHERE cloud_id='original-42950a15'", [], |row| row.get(0)).unwrap();
         assert_eq!(previous, "abandoned");
+    }
+
+    async fn accept_route(server: &MockServer, root: &Path, sender: &cas_types::Agent, id: &str) -> crate::cloud::peer_mailbox::PeerSend {
+        server.reset().await;
+        Mock::given(method("GET")).and(path("/api/agents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 1, 4.0, 0)])))
+            .mount(server).await;
+        Mock::given(method("POST")).and(path("/api/peer-messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": id, "status": "queued"})))
+            .mount(server).await;
+        assert!(retry_route(root, sender).await.unwrap().is_some());
+        let post = server.received_requests().await.unwrap().into_iter()
+            .find(|request| request.method == "POST").unwrap();
+        serde_json::from_slice(&post.body).unwrap()
+    }
+
+    fn spawn_session(root: &Path, task: &str) -> Option<String> {
+        use rusqlite::OptionalExtension;
+        rusqlite::Connection::open(root.join("cas.db")).unwrap()
+            .query_row("SELECT factory_session FROM spawn_queue WHERE task_id=?1", [task], |row| row.get(0))
+            .optional().unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cas_58bd_daemon_reroutes_then_staffs_an_unstaffed_route_at_its_lifetime() {
+        let server = MockServer::start().await;
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_BUILD_GUARD", "off");
+        let (root, sender) = failed_route_fixture(&server, env.home()).await;
+        let original = accept_route(&server, &root, &sender, "original-42950a15").await;
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        for index in 0..8 {
+            let mut worker = cas_types::Agent::new(format!("worker-{index}"), format!("worker-{index}"));
+            worker.role = cas_types::AgentRole::Worker;
+            agents.register(&worker).unwrap();
+        }
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        let age = |conn: &rusqlite::Connection| conn.execute("UPDATE peer_message_outbox SET created_at=?1 WHERE state='sent'",
+            [Utc::now().timestamp() - Duration::hours(17).num_seconds()]).unwrap();
+        age(&conn);
+        let tick = |root: std::path::PathBuf| tokio::task::spawn_blocking(move || {
+            crate::cloud::peer_mailbox::PeerMailboxRuntime::start(&root, "local").unwrap().tick_blocking();
+        });
+
+        // Local capacity is full: the daemon retires the ask and re-routes it.
+        server.reset().await;
+        Mock::given(method("GET")).and(path("/api/agents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 1, 4.0, 0)])))
+            .mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/peer-messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "replacement-ask", "status": "queued"})))
+            .mount(&server).await;
+        tick(root.clone()).await.unwrap();
+        let state: String = conn.query_row("SELECT state FROM peer_message_outbox WHERE cloud_id='original-42950a15'", [], |row| row.get(0)).unwrap();
+        assert_eq!(state, "abandoned");
+        let posts: Vec<_> = server.received_requests().await.unwrap().into_iter()
+            .filter(|request| request.method == "POST" && request.url.path() == "/api/peer-messages").collect();
+        assert_eq!(posts.len(), 1);
+        let replacement: crate::cloud::peer_mailbox::PeerSend = serde_json::from_slice(&posts[0].body).unwrap();
+        assert_eq!(replacement.recipient_agent_id, original.recipient_agent_id);
+        assert_eq!(spawn_session(&root, "cas-retry"), None);
+
+        // A slot frees up: the next expired ask is staffed locally instead.
+        for index in 0..8 {
+            let mut worker = agents.get(&format!("worker-{index}")).unwrap();
+            worker.status = cas_types::AgentStatus::Shutdown;
+            agents.update(&worker).unwrap();
+        }
+        age(&conn);
+        tick(root.clone()).await.unwrap();
+        let state: String = conn.query_row("SELECT state FROM peer_message_outbox WHERE cloud_id='replacement-ask'", [], |row| row.get(0)).unwrap();
+        assert_eq!(state, "abandoned");
+        assert_eq!(spawn_session(&root, "cas-retry").as_deref(), Some("local"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cas_58bd_receiver_without_the_task_refuses_and_sender_staffs_locally() {
+        let server = MockServer::start().await;
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_BUILD_GUARD", "off");
+        let project = env.home().join("sender");
+        std::fs::create_dir_all(&project).unwrap();
+        let (root, sender) = failed_route_fixture(&server, &project).await;
+        let ask = accept_route(&server, &root, &sender, "original-42950a15").await;
+
+        // The receiver has not synced cas-retry: it refuses instead of chatting.
+        let receiver_project = env.home().join("receiver");
+        std::fs::create_dir_all(&receiver_project).unwrap();
+        let receiver_root = crate::store::init_cas_dir(&receiver_project).unwrap();
+        let mut receiver = cas_types::Agent::new("best".into(), "best".into());
+        receiver.role = cas_types::AgentRole::Supervisor;
+        crate::store::open_agent_store(&receiver_root).unwrap().register(&receiver).unwrap();
+        let claimed = |body: String, sender: &str, in_reply_to: Option<&str>| crate::cloud::peer_mailbox::ClaimedPeerMessage {
+            id: "original-42950a15".into(), project_id: REPO.into(), recipient_agent_id: String::new(),
+            sender_agent_id: sender.into(), sender_name: sender.into(), sender_machine_id: None, sender_session: None,
+            body, summary: None, in_reply_to: in_reply_to.map(Into::into), created_at: Utc::now().to_rfc3339(),
+            attempts: 0, sender_label: None, scope: crate::cloud::peer_mailbox::PeerScope::Project,
+        };
+        let outcome = crate::cloud::peer_mailbox::build_routes::ingest(
+            &receiver_root, "receiver", &receiver, &claimed(ask.body.clone(), &sender.id, None)).unwrap();
+        assert_eq!(outcome, Some(crate::cloud::peer_mailbox::PeerAckOutcome::Rejected));
+        let refusal: String = rusqlite::Connection::open(receiver_root.join("cas.db")).unwrap()
+            .query_row("SELECT payload FROM peer_message_outbox", [], |row| row.get(0)).unwrap();
+        let refusal: crate::cloud::peer_mailbox::PeerSend = serde_json::from_str(&refusal).unwrap();
+        assert_eq!((refusal.recipient_agent_id.as_str(), refusal.in_reply_to.as_deref()), (sender.id.as_str(), Some("original-42950a15")));
+
+        // A refusal from anyone but the routed peer is ignored.
+        let ingest = |from: &str| crate::cloud::peer_mailbox::build_routes::ingest(
+            &root, "local", &sender, &claimed(refusal.body.clone(), from, refusal.in_reply_to.as_deref())).unwrap();
+        assert_eq!(ingest("impostor"), Some(crate::cloud::peer_mailbox::PeerAckOutcome::Delivered));
+        assert_eq!(spawn_session(&root, "cas-retry"), None);
+        assert!(crate::cloud::peer_mailbox::build_route_ownership(&root, &ask.dedupe_key).unwrap().is_some());
+        // The sender settles the routed peer's refusal mechanically.
+        assert_eq!(ingest("best"), Some(crate::cloud::peer_mailbox::PeerAckOutcome::Delivered));
+        assert!(crate::cloud::peer_mailbox::build_route_ownership(&root, &ask.dedupe_key).unwrap().is_none());
+        assert_eq!(spawn_session(&root, "cas-retry").as_deref(), Some("local"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1289,6 +1516,12 @@ mod tests {
         teammate["user_id"] = "other-owner".into();
         let mut unknown_owner = peer("best", 3, 4.0, 0);
         unknown_owner.as_object_mut().unwrap().remove("user_id");
+        // cas-58bd: the peer's newest pull predates Cloud's acceptance of the task.
+        let mut behind = peer("lagging", 3, 4.0, 0);
+        let mut capacity: serde_json::Value =
+            serde_json::from_str(behind["metadata"][CAPACITY_META].as_str().unwrap()).unwrap();
+        capacity["pulled_at"] = (Utc::now() - Duration::hours(2)).to_rfc3339().into();
+        behind["metadata"][CAPACITY_META] = capacity.to_string().into();
         // cas-23a6: the routed task's notes alone exceed Cloud's body cap.
         let long_notes = "qa impact row\n".repeat(5_000);
         for (case, peers, off, note, expect_route) in [
@@ -1320,6 +1553,8 @@ mod tests {
             ("off", vec![peer("best", 3, 4.0, 0)], true, "", false),
             ("teammate", vec![teammate], false, "", false),
             ("unknown-owner", vec![unknown_owner], false, "", false),
+            ("behind", vec![behind], false, "", false),
+            ("unpushed", vec![peer("caught-up", 3, 4.0, 0)], false, "", false),
             (
                 "pingpong",
                 vec![peer("best", 3, 4.0, 0)],
@@ -1345,6 +1580,7 @@ mod tests {
             task.description = "Full task description".into();
             task.notes = note.into();
             tasks.add(&task).unwrap();
+            if case != "unpushed" { synced(&root, &task.id); }
             let config: crate::config::Config =
                 toml::from_str(&format!("[factory]\nauto_route_builds = {}\n", !off)).unwrap();
             let config = config.factory();
@@ -1568,6 +1804,7 @@ mod tests {
                     target_branch: "main".into(),
                 });
                 tasks.add(&task).unwrap();
+                synced(&root, &id);
             }
             let result = match action {
                 "update" => {
@@ -1746,6 +1983,7 @@ mod tests {
                     "Release expired route".into(),
                 ))
                 .unwrap();
+            synced(&root, "cas-release");
             let invoke = |root: std::path::PathBuf, sender: cas_types::Agent, off: bool| {
                 tokio::task::spawn_blocking(move || {
                     let config = crate::config::FactoryConfig {
@@ -1860,6 +2098,7 @@ mod tests {
                 .unwrap()
                 .add(&cas_types::Task::new(id.into(), "Burst task".into()))
                 .unwrap();
+            synced(&root, id);
             let (root, sender) = (root.clone(), sender.clone());
             let result = tokio::task::spawn_blocking(move || {
                 route(

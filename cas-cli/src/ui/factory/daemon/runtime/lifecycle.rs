@@ -318,21 +318,6 @@ pub(super) fn escalate_expired_verification_dispatches(
         .count()
 }
 
-/// Worker slots a new spawn may take now: the same machine/project limit and
-/// host-pressure guard `spawn_workers` admits against. Unknown is full.
-fn free_worker_slots(cas_dir: &std::path::Path) -> usize {
-    let config = crate::config::Config::load(cas_dir).unwrap_or_default();
-    if !crate::factory_build_guard::inspect_capacity(cas_dir, &config.factory())
-        .violations()
-        .is_empty()
-    {
-        return 0;
-    }
-    crate::factory_build_routing::live_workers(cas_dir)
-        .map(|workers| workers.remaining(&config))
-        .unwrap_or(0)
-}
-
 /// cas-f65c: the supervisor left repeated ready-work wakes unanswered, so the
 /// daemon queues one fresh worker per top ready task itself, within `slots`.
 /// Each task is re-read: only open, unassigned, start-eligible work is
@@ -408,7 +393,7 @@ fn enqueue_worker_attention_relay_for_episode(
             crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
                 task_ids, idle_workers,
             } if *daemon_staff || idle_workers.is_empty() => {
-                let slots = free_worker_slots(cas_dir);
+                let slots = crate::factory_build_routing::free_worker_slots(cas_dir);
                 if slots == 0 && idle_workers.is_empty() {
                     return WorkerAttentionRelayOutcome::NotApplicable;
                 }

@@ -39,6 +39,8 @@ pub(crate) struct BuildRouteOwnership {
     pub recipient: String,
     pub delivery: String,
     pub created_at: i64,
+    pub sender_agent_id: String,
+    pub recipient_agent_id: String,
 }
 
 pub(crate) fn build_route_ownership(root: &Path, key: &str) -> Result<Option<BuildRouteOwnership>, String> {
@@ -50,12 +52,14 @@ pub(crate) fn build_route_ownership(root: &Path, key: &str) -> Result<Option<Bui
 
 fn route_ownership(conn: &Connection, key: &str) -> anyhow::Result<Option<BuildRouteOwnership>> {
     Ok(conn.query_row(
-        "SELECT id,recipient,COALESCE(cloud_id,'peer-outbox:' || id),created_at FROM peer_message_outbox
+        "SELECT id,recipient,COALESCE(cloud_id,'peer-outbox:' || id),created_at,sender_agent_id,
+         COALESCE(json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.recipient_agent_id'),'') FROM peer_message_outbox
          WHERE json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.dedupe_key')=?1
          AND state!='abandoned' AND (cloud_id IS NOT NULL OR state='sent' OR
               (state='retrying' AND last_error IS NULL AND next_attempt_at>?2)) LIMIT 1",
         params![key, chrono::Utc::now().timestamp()], |row| Ok(BuildRouteOwnership {
             row_id: row.get(0)?, recipient: row.get(1)?, delivery: row.get(2)?, created_at: row.get(3)?,
+            sender_agent_id: row.get(4)?, recipient_agent_id: row.get(5)?,
         }),
     ).optional()?)
 }
@@ -356,7 +360,7 @@ pub(super) fn tick(root: &Path, session: &str) -> Result<(), String> {
     tick_at(root, session, chrono::Utc::now().timestamp()).map_err(|e| e.to_string())
 }
 
-fn tick_at(root: &Path, _session: &str, now: i64) -> anyhow::Result<()> {
+fn tick_at(root: &Path, session: &str, now: i64) -> anyhow::Result<()> {
     let conn = connection(root)?;
     conn.execute("UPDATE peer_message_outbox SET state='abandoned',last_error=COALESCE(last_error,'mailbox unavailable') || '; retry TTL expired' WHERE state IN ('pending','retrying') AND created_at<=?1 AND next_attempt_at<=?2", params![now-OUTBOX_TTL_SECS,now])?;
     // Cancellation must not wait for next_attempt_at or another spawn. Also
@@ -374,6 +378,22 @@ fn tick_at(root: &Path, _session: &str, now: i64) -> anyhow::Result<()> {
         {
             tracing::warn!(outbox_id = id, %error, "build-route revalidation failed; leaving ask pending");
             failed_routes.insert(id);
+        }
+    }
+    // cas-58bd: an accepted ask still unstaffed at its lifetime is retired and
+    // re-routed or staffed locally, with no supervisor or re-spawn needed.
+    let lifetimes = {
+        let mut stmt = conn.prepare("SELECT id,json_extract(payload,'$.dedupe_key') FROM peer_message_outbox WHERE state='sent' AND cloud_id IS NOT NULL AND created_at<=?1 AND json_valid(payload) AND json_extract(payload,'$.dedupe_key') LIKE 'build-route:%' AND json_extract(payload,'$.lifetime_checked') IS NULL")?;
+        stmt.query_map([now - crate::factory_build_routing::ROUTE_LIFETIME_SECS], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id, key) in lifetimes {
+        match crate::factory_build_routing::reclaim(root, session, &key, None) {
+            Ok(true) => {
+                conn.execute("UPDATE peer_message_outbox SET payload=json_set(payload,'$.lifetime_checked',1) WHERE id=?1", [id])?;
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(outbox_id = id, %error, "build-route lifetime re-check failed; retrying next tick"),
         }
     }
     let notices = {
