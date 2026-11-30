@@ -1213,10 +1213,10 @@ mod tests {
                 QualityPayload::Turn {
                     woken_by: WakeChannel::Unknown,
                     notice_kind: Some(
-                        if key == "reminder-wake" {
-                            "reminder_fired"
-                        } else {
-                            "task_lifecycle"
+                        match key {
+                            "reminder-wake" => "reminder_fired",
+                            "lead-action" => "peer_message",
+                            _ => "task_lifecycle",
                         }
                         .into(),
                     ),
@@ -1586,7 +1586,8 @@ mod tests {
         );
         assert_eq!(s["supervisor"]["turns"], 2);
         assert_eq!(s["supervisor"]["no_op_rate"], 0.5);
-        assert_eq!(s["supervisor"]["by_wake_reason"]["task_lifecycle"], 2);
+        assert_eq!(s["supervisor"]["by_wake_reason"]["task_lifecycle"], 1);
+        assert_eq!(s["supervisor"]["by_wake_reason"]["peer_message"], 1);
         assert_eq!(s["reviews"]["rounds_by_task"][&task.id], 1);
         assert_eq!(s["reviews"]["minutes"]["total"], 5.0);
         assert_eq!(
@@ -1672,8 +1673,8 @@ mod tests {
                     job(1, 10, "lane", 1, 0, 1, 3, 13),
                     job(2, 10, "lane", 2, 0, 20, 21, 25),
                     job(3, 10, "web", 1, 0, 2, 3, 8),
-                    job(4, 11, "lane", 1, 20, 26, 27, 29)],
-                "workflows":[
+                    job(4, 11, "lane", 1, 20, 26, 27, 29)]},
+                "workflows":{"from":window.0,"rows":[
                     workflow(10, (-1, 5), ".github/workflows/lane.yml", "push", "factory/worker", "abc"),
                     workflow(11, (0, 7), ".github/workflows/lane.yml", "push", "factory/worker", "old"),
                     workflow(12, (11, 22), ".github/workflows/full-validation.yml", "merge_group", "gh-readonly-queue/main/pr-41-first", "queue1"),
@@ -1726,15 +1727,18 @@ mod tests {
         assert_eq!(s["ci_load"]["peak_queued"], 2);
         near(&s["ci_load"]["minutes_with_queue"], 4.0);
         assert_eq!(s["review_deliveries"]["deliveries"], 1);
+        assert_eq!(s["review_deliveries"]["rounds_by_delivery"][0]["round_minutes"], json!([5.0]));
         near(&s["review_deliveries"]["minutes_per_round"]["total"], 5.0);
         assert_eq!(s["review_deliveries"]["findings"]["judged_theoretical"], 1);
         assert_eq!(s["review_deliveries"]["findings"]["by_delivery_task"][&task.id], 1);
         assert_eq!(s["peer_action"]["acted"], 1);
         near(&s["peer_action"]["admitted_to_action_minutes"]["total"], 16.0);
+        near(&s["peer_action"]["created_to_action_minutes"]["total"], 20.0);
         assert_eq!(s["peer_action"]["capped_capacity"]["samples_with_free_peer_slots"], 1);
         assert_eq!(s["peer_action"]["capped_capacity"]["peer_observations_without_sample"], 1);
         assert_eq!(s["model_cost"]["by_model"]["claude/opus"]["turns"], 1);
         near(&s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["minutes"], 4.0);
+        near(&s["model_cost"]["by_shipped_fix"][&fixed.id]["claude/opus"]["minutes"], 4.0);
         assert_eq!(s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["cached_input"], 100);
         std::fs::remove_file(root.join("ledger-sensors").join("fixture.json")).unwrap();
         db.execute_batch("DROP TABLE efficiency_observations; DROP TABLE task_lease_history")

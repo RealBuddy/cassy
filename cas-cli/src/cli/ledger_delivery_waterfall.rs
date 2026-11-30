@@ -41,7 +41,7 @@ struct Delivery {
     head: String,
     first_park: Option<Time>,
     final_park: Option<Time>,
-    park_count: usize,
+    park_count: Option<usize>,
     lane_run: Option<u64>,
     lane_created: Option<Time>,
     lane_green: Option<Time>,
@@ -104,7 +104,7 @@ fn review(db: &Connection, task: &str, head: &str, (park, opened): Span) -> Resu
     let Some(row) = rows.next()? else {
         return Ok(Review::default());
     };
-    let at = |column| -> Result<Option<Time>> {
+    let at = |column: usize| -> Result<Option<Time>> {
         Ok(row
             .get::<_, Option<String>>(column)?
             .as_deref()
@@ -193,6 +193,7 @@ pub(super) fn build(root: &Path, db: &Connection, window: Span) -> Result<Delive
             Measure::Unknown { .. } => None,
         };
         let first_enqueue = entries.as_ref().and_then(|rows| rows.first().copied());
+        let last_enqueue = entries.as_ref().and_then(|rows| rows.last().copied());
         let queue_prefix = format!("gh-readonly-queue/main/pr-{}-", pull.number);
         let queue = capture
             .workflows
@@ -205,7 +206,7 @@ pub(super) fn build(root: &Path, db: &Connection, window: Span) -> Result<Delive
                         run.path.as_str(),
                         ".github/workflows/full-validation.yml" | ".github/workflows/ci.yml"
                     )
-                    && run.created >= first_enqueue.unwrap_or(pull.opened)
+                    && run.created >= last_enqueue.unwrap_or(pull.opened)
                     && run
                         .finished
                         .is_some_and(|at| run.created <= at && at <= pull.merged)
@@ -243,7 +244,7 @@ pub(super) fn build(root: &Path, db: &Connection, window: Span) -> Result<Delive
             head: pull.head,
             first_park,
             final_park,
-            park_count: parks.len(),
+            park_count: first_park.map(|_| parks.len()),
             lane_run: lane.map(|run| run.id),
             lane_created: lane.map(|run| run.created),
             lane_green: lane.and_then(|run| run.finished),
@@ -254,7 +255,7 @@ pub(super) fn build(root: &Path, db: &Connection, window: Span) -> Result<Delive
             verdict_recorded: review.recorded,
             pr_opened: pull.opened,
             first_enqueue,
-            last_enqueue: entries.as_ref().and_then(|rows| rows.last().copied()),
+            last_enqueue,
             enqueue_count: entries.as_ref().map(BTreeSet::len),
             queue_run: queue.map(|run| run.id),
             queue_created: queue.map(|run| run.created),

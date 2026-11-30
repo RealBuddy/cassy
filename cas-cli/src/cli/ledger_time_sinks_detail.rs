@@ -851,6 +851,7 @@ struct Findings {
 #[derive(Serialize)]
 struct ReviewDeliveries {
     deliveries: usize,
+    rounds_by_delivery: Vec<DeliveryRounds>,
     rounds_per_delivery: Distribution,
     minutes_per_round: Distribution,
     missing_duration: usize,
@@ -861,10 +862,18 @@ struct ReviewDeliveries {
     coverage: &'static str,
 }
 
+#[derive(Serialize)]
+struct DeliveryRounds {
+    task: Option<String>,
+    cycle: Option<String>,
+    round_minutes: Vec<Option<f64>>,
+}
+
 fn review_deliveries(db: &Connection, events: &[QualityEvent], window: Span) -> Result<ReviewDeliveries> {
-    let mut deliveries = BTreeMap::<(String, String), usize>::new();
+    let mut deliveries = BTreeMap::<_, Vec<_>>::new();
     let mut out = ReviewDeliveries {
         deliveries: 0,
+        rounds_by_delivery: vec![],
         rounds_per_delivery: Distribution::default(),
         minutes_per_round: Distribution::default(),
         missing_duration: 0,
@@ -888,12 +897,7 @@ fn review_deliveries(db: &Connection, events: &[QualityEvent], window: Span) -> 
         };
         let cycle = review.as_ref().and_then(|r| r.cycle_id.clone());
         out.rounds_without_cycle += usize::from(cycle.is_none());
-        *deliveries
-            .entry((
-                event.task_id.clone().unwrap_or_else(|| "unknown".into()),
-                cycle.unwrap_or_else(|| "unknown".into()),
-            ))
-            .or_default() += 1;
+        deliveries.entry((event.task_id.clone(), cycle)).or_default().push(*minutes);
         *out.outcomes.entry(format!("{outcome:?}").to_lowercase()).or_default() += 1;
         *out.provenance
             .entry(review.as_ref().map_or("unknown", |r| r.provenance.as_str()).into())
@@ -904,7 +908,10 @@ fn review_deliveries(db: &Connection, events: &[QualityEvent], window: Span) -> 
         }
     }
     out.deliveries = deliveries.len();
-    out.rounds_per_delivery = Distribution::from(deliveries.values().map(|n| *n as f64).collect());
+    out.rounds_per_delivery = Distribution::from(deliveries.values().map(|rounds| rounds.len() as f64).collect());
+    out.rounds_by_delivery = deliveries.into_iter().map(|((task, cycle), round_minutes)| DeliveryRounds {
+        task, cycle, round_minutes,
+    }).collect();
     out.minutes_per_round = Distribution::from(rounds);
     let mut stmt = db.prepare("SELECT labels,notes,created_at FROM tasks WHERE labels LIKE '%from-finding%'")?;
     let mut verification = db.prepare("SELECT task_id FROM verifications WHERE id=?1")?;
@@ -969,15 +976,21 @@ struct PeerAction {
     no_op_only: usize,
     no_turn: usize,
     admitted_to_action_minutes: Distribution,
+    created_to_action_minutes: Distribution,
     capped_capacity: PeerCapacity,
 }
 
 fn peer_action(db: &Connection, events: &[QualityEvent], window: Span) -> Result<PeerAction> {
     let mut turns = BTreeMap::<&String, Vec<(Time, bool)>>::new();
-    for event in events {
-        if let (QualityPayload::Turn { no_op, .. }, Some(actor)) = (&event.payload, &event.actor) {
+    for event in events.iter().filter(|e| within(e.occurred_at, window)) {
+        if let (QualityPayload::Turn { notice_kind: Some(kind), no_op, .. }, Some(actor)) = (&event.payload, &event.actor)
+            && kind == "peer_message"
+        {
             turns.entry(actor).or_default().push((event.occurred_at, *no_op));
         }
+    }
+    for rows in turns.values_mut() {
+        rows.sort();
     }
     let mut out = PeerAction {
         admitted: 0,
@@ -985,34 +998,35 @@ fn peer_action(db: &Connection, events: &[QualityEvent], window: Span) -> Result
         no_op_only: 0,
         no_turn: 0,
         admitted_to_action_minutes: Distribution::default(),
+        created_to_action_minutes: Distribution::default(),
         capped_capacity: PeerCapacity {
             coverage: "Sampled only when a supervisor attempted a build route with this machine at capacity and automatic routing on; zero samples means unobserved, not idle. Free slots are a peer's advertised slots, not proven idle time.",
             ..Default::default()
         },
     };
-    let mut latency = vec![];
-    for (_, admitted, payload) in recorded(db, "peer_admitted")?
-        .into_iter()
-        .filter(|(_, at, _)| within(*at, window))
-    {
+    let (mut latency, mut end_to_end) = (vec![], vec![]);
+    let mut admissions = recorded(db, "peer_admitted")?;
+    admissions.sort_by_key(|(_, at, _)| *at);
+    for (_, admitted, payload) in admissions.into_iter().filter(|(_, at, _)| within(*at, window)) {
         out.admitted += 1;
-        let after: Vec<_> = payload["recipient"]
+        let matched = payload["recipient"]
             .as_str()
-            .and_then(|recipient| turns.get(&recipient.to_string()))
-            .into_iter()
-            .flatten()
-            .filter(|(at, _)| *at >= admitted)
-            .collect();
-        match after.iter().filter(|(_, no_op)| !no_op).map(|(at, _)| *at).min() {
-            Some(at) => {
+            .and_then(|recipient| turns.get_mut(&recipient.to_string()))
+            .and_then(|rows| rows.iter().position(|(at, _)| *at >= admitted).map(|idx| rows.remove(idx)));
+        match matched {
+            Some((at, false)) => {
                 out.acted += 1;
                 latency.push(minutes((admitted, at)));
+                if let Some(created) = payload["created_at"].as_str().and_then(time).filter(|at| *at <= admitted) {
+                    end_to_end.push(minutes((created, at)));
+                }
             }
-            None if after.is_empty() => out.no_turn += 1,
-            None => out.no_op_only += 1,
+            Some((_, true)) => out.no_op_only += 1,
+            None => out.no_turn += 1,
         }
     }
     out.admitted_to_action_minutes = Distribution::from(latency);
+    out.created_to_action_minutes = Distribution::from(end_to_end);
     let capacity = &mut out.capped_capacity;
     for (_, _, payload) in recorded(db, "capped_capacity")?
         .into_iter()
@@ -1079,6 +1093,7 @@ struct ModelCost {
     by_phase: BTreeMap<String, BTreeMap<String, Spend>>,
     shipped_fix_tasks: usize,
     shipped_fixes_by_model: BTreeMap<String, Spend>,
+    by_shipped_fix: BTreeMap<String, BTreeMap<String, Spend>>,
     turns_without_model_identity: usize,
     coverage: &'static str,
 }
@@ -1101,6 +1116,7 @@ fn model_cost(
         by_phase: BTreeMap::new(),
         shipped_fix_tasks: fixed.len(),
         shipped_fixes_by_model: BTreeMap::new(),
+        by_shipped_fix: fixed.iter().cloned().map(|task| (task, BTreeMap::new())).collect(),
         turns_without_model_identity: 0,
         coverage: "Model-minutes are completed-turn minutes; a turn is attributed to the phase that fully contains it, and shipped fixes count every retained turn of a bug that reached main or a release in the window. Costs are lower bounds when turns lack task attribution.",
     };
@@ -1135,7 +1151,8 @@ fn model_cost(
                 .or_default()
                 .add(event);
         }
-        if event.task_id.as_ref().is_some_and(|task| fixed.contains(task)) {
+        if let Some(models) = event.task_id.as_ref().and_then(|task| out.by_shipped_fix.get_mut(task)) {
+            models.entry(key.clone()).or_default().add(event);
             out.shipped_fixes_by_model.entry(key).or_default().add(event);
         }
     }
@@ -1263,12 +1280,13 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
         out,
         "  Peer message to action: {}",
         detail.peer_action.render(|p| format!(
-            "{} admitted; {} acted, {} no-op only, {} no turn; latency {}; while capped: {} samples, {} with free peer slots {:?}, {} peers unsampled. {}",
+            "{} admitted; {} acted, {} no-op only, {} no turn; admitted to action {}; created to action {}; while capped: {} samples, {} with free peer slots {:?}, {} peers unsampled. {}",
             p.admitted,
             p.acted,
             p.no_op_only,
             p.no_turn,
             dist(&p.admitted_to_action_minutes),
+            dist(&p.created_to_action_minutes),
             p.capped_capacity.samples,
             p.capped_capacity.samples_with_free_peer_slots,
             p.capped_capacity.free_slot_samples_by_machine,

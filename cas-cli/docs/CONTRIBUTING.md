@@ -5418,8 +5418,8 @@ The window's `efficiency.time_sinks` object and text output report:
   includes requeues. Overlapping completed stages contribute zero rather than
   double counting; missing timestamps leave adjacent durations unknown. Text
   shows the per-delivery table and median/p90 by phase. JSON also keeps source
-  timestamps and run IDs. PR and Actions capture coverage is separate; a run
-  created before the window requires an overlapping earlier capture.
+  timestamps and run IDs. PR and Actions capture coverage is separate; a
+  capture checks workflow starts up to two days before the window.
 - Per-task first-lifecycle phases: creation to start, implementation to first
   review/park, review to park, park to train, train to main, and main to
   publication. Intervals are clipped to the requested window. Median/p90 use
@@ -5471,8 +5471,9 @@ keeps is a stated reason or count, never a zero.
 - `review_deliveries`: rounds per task and cycle, minutes per round, outcomes,
   provenance, and findings (`from-finding`, `reach:*` labels) attributed to the
   delivery task. Label history is absent, so a label is read as of the report.
-- `peer_action`: peer admission to the recipient's first non-no-op turn, plus
-  capped-capacity samples.
+- `peer_action`: admitted and end-to-end latency to a peer-woken action, plus
+  capped-capacity samples. Retained turns identify a peer wake, not the exact
+  message, so matching uses recipient and time without reusing a turn.
 - `model_cost`: turns, minutes and input, output and cached-input tokens by
   harness/model, by phase and for shipped fixes.
 

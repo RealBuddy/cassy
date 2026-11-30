@@ -50,8 +50,6 @@ pub(super) struct RunnerLosses {
     pub(super) missing: Vec<String>,
     #[serde(default)]
     timings: Option<Vec<JobTiming>>,
-    #[serde(default)]
-    workflows: Option<Vec<WorkflowTiming>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -463,12 +461,12 @@ fn loss_evidence(text: &str) -> Vec<String> {
     }
     evidence
 }
-fn runners(
+fn actions_runs(
     root: &Path,
     repo: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
-) -> Result<RunnerLosses> {
+) -> Result<Vec<Value>> {
     // Subdivide busy release intervals instead of silently dropping runs at
     // GitHub's 1000-result Actions search limit.
     let mut windows = vec![(from, to)];
@@ -492,9 +490,43 @@ fn runners(
             runs.extend(pages(root, &path, Some("workflow_runs"))?);
         }
     }
-    let mut workflows = BTreeMap::new();
+    Ok(runs)
+}
+
+fn workflow_timings(runs: &[Value], from: DateTime<Utc>, to: DateTime<Utc>) -> WorkflowCapture {
+    let rows = runs.iter().filter_map(|run| {
+        let created = time(run["created_at"].as_str()?)?;
+        if !in_window(created, from, to) {
+            return None;
+        }
+        let path = run["path"].as_str()?;
+        let event = run["event"].as_str()?;
+        if !matches!((path, event),
+            (".github/workflows/lane.yml", "push") |
+            (".github/workflows/full-validation.yml" | ".github/workflows/ci.yml", "merge_group")) {
+            return None;
+        }
+        Some(WorkflowTiming {
+            id: run["id"].as_u64()?, path: path.into(), event: event.into(),
+            branch: run["head_branch"].as_str()?.into(), head: run["head_sha"].as_str()?.into(),
+            created,
+            finished: (run["status"] == "completed")
+                .then(|| run["updated_at"].as_str().and_then(time)).flatten(),
+            success: run["conclusion"] == "success",
+        })
+    }).collect();
+    WorkflowCapture { from, rows }
+}
+
+fn runners(
+    root: &Path,
+    repo: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    runs: &[Value],
+) -> Result<RunnerLosses> {
     let mut out = RunnerLosses { timings: Some(vec![]), ..Default::default() };
-    let mut seen = BTreeSet::new();
+    let (mut seen_runs, mut seen) = (BTreeSet::new(), BTreeSet::new());
     for run in runs {
         let created = run["created_at"]
             .as_str()
@@ -504,19 +536,8 @@ fn runners(
             continue;
         }
         let id = run["id"].as_u64().context("run ID missing")?;
-        if let (Some(path), Some(event), Some(branch), Some(head)) = (
-            run["path"].as_str(),
-            run["event"].as_str(),
-            run["head_branch"].as_str(),
-            run["head_sha"].as_str(),
-        ) {
-            workflows.insert(id, WorkflowTiming {
-                id, path: path.into(), event: event.into(), branch: branch.into(),
-                head: head.into(), created,
-                finished: (run["status"] == "completed")
-                    .then(|| run["updated_at"].as_str().and_then(time)).flatten(),
-                success: run["conclusion"] == "success",
-            });
+        if !seen_runs.insert(id) {
+            continue;
         }
         let jobs = pages(
             root,
@@ -618,7 +639,6 @@ fn runners(
             }
         }
     }
-    out.workflows = Some(workflows.into_values().collect());
     Ok(out)
 }
 
@@ -722,6 +742,14 @@ struct Capture {
     issues: Measure<IssueDays>,
     #[serde(default)]
     pulls: Option<Measure<Vec<PullTiming>>>,
+    #[serde(default)]
+    workflows: Option<Measure<WorkflowCapture>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WorkflowCapture {
+    from: DateTime<Utc>,
+    rows: Vec<WorkflowTiming>,
 }
 pub(super) struct RecordedCi {
     pub jobs: Vec<JobTiming>,
@@ -775,7 +803,7 @@ pub(super) fn recorded_deliveries(root: &Path, from: DateTime<Utc>, to: DateTime
         if capture.to > from {
             match capture.pulls {
                 Some(Measure::Known(rows)) => {
-                    pull_coverage.push((capture.from.max(from), capture.to.min(to)));
+                    pull_coverage.push((capture.from.max(from), capture.to.min(to).min(capture.captured_at)));
                     for pull in rows.into_iter().filter(|pull| in_window(pull.merged, from, to)) {
                         pulls.insert(pull.number, pull);
                     }
@@ -784,9 +812,9 @@ pub(super) fn recorded_deliveries(root: &Path, from: DateTime<Utc>, to: DateTime
                 None => {}
             }
         }
-        if let Measure::Known(runners) = capture.runners && let Some(rows) = runners.workflows {
-            workflow_coverage.push((capture.from, capture.to));
-            for run in rows {
+        if let Some(Measure::Known(workflow)) = capture.workflows {
+            workflow_coverage.push((workflow.from, capture.to.min(capture.captured_at)));
+            for run in workflow.rows {
                 workflows.insert(run.id, run);
             }
         }
@@ -848,12 +876,17 @@ pub(super) fn external(
         }
         return;
     }
-    let measured =
-        |result: Result<_>| result.map_or_else(|e| unknown(e.to_string()), Measure::Known);
-    let runners = actions_repo.as_deref().map_or_else(
-        || unknown("Actions repository not configured"),
-        |repo| measured(runners(root, repo, from, end)),
-    );
+    let workflow_from = from - Duration::days(2);
+    let (runners, workflows) = match actions_repo.as_deref() {
+        Some(repo) => match actions_runs(root, repo, workflow_from, end) {
+            Ok(runs) => (
+                runners(root, repo, from, end, &runs).map_or_else(|e| unknown(e.to_string()), Measure::Known),
+                Some(Measure::Known(workflow_timings(&runs, workflow_from, end))),
+            ),
+            Err(e) => (unknown(e.to_string()), Some(unknown(e.to_string()))),
+        },
+        None => (unknown("Actions repository not configured"), None),
+    };
     let pulls = actions_repo.as_deref().map(|repo| {
         pulls(root, repo, from, end).map_or_else(|error| unknown(error.to_string()), Measure::Known)
     });
@@ -872,6 +905,7 @@ pub(super) fn external(
         runners,
         issues,
         pulls,
+        workflows,
     };
     if let Ok(bytes) = serde_json::to_vec_pretty(&capture) {
         let write = || -> std::io::Result<()> {
