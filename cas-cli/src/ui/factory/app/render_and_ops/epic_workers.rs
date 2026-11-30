@@ -8170,7 +8170,7 @@ mod tests {
         let project = env.home().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let git = |root: &std::path::Path, args: &[&str]| {
-            let output = Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+            let output = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
             assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
             String::from_utf8_lossy(&output.stdout).trim().to_string()
         };
