@@ -2010,7 +2010,8 @@ fn cas_6ccb_a_repeat_named_by_the_turn_pointer_gets_one_note() {
 }
 
 /// cas-bf890 (GH #1215 §3): write one CAS-stamped digest notice for the
-/// supervisor, as the abandonment producer does for an ended recipient.
+/// supervisor, as the abandonment producer did for an ended recipient before
+/// cas-7aca made those notices state. Stored rows keep this kind.
 fn insert_digest_notice(temp: &TempDir, n: usize) -> i64 {
     let conn = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
     conn.execute(

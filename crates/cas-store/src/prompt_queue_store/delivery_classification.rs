@@ -85,10 +85,15 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
         "agent_msg:answer".into()
     } else if daemon && prompt.starts_with("<cas-peer-message ") {
         let tag = prompt.lines().next().unwrap_or_default();
-        if attribute(tag, "in_reply_to").is_some_and(|id| !id.is_empty()) {
+        let kind = attribute(tag, "kind");
+        // cas-7aca: a reply id makes an answer of an ask, never of a
+        // receipt or status (worker-peer copies keep the original's id).
+        if !matches!(kind, Some("status" | "receipt" | "quiet"))
+            && attribute(tag, "in_reply_to").is_some_and(|id| !id.is_empty())
+        {
             "peer_message:answer".into()
         } else {
-            format!("peer_message:{}", attribute(tag, "kind").unwrap_or("ask"))
+            format!("peer_message:{}", kind.unwrap_or("ask"))
         }
     } else if daemon && (prompt.contains("<cas-assignment ")
         || cas_types::parse_verification_dispatch_envelope(prompt).is_some()
@@ -243,6 +248,10 @@ mod tests {
         let peer = |kind| format!(
             "<cas-peer-message v=\"1\" id=\"pm-{kind}\" from=\"remote\" from_agent=\"remote-sup\" machine=\"box\" session=\"remote-session\" repo=\"github.com/acme/widgets\" kind=\"{kind}\"/>\nPlease coordinate."
         );
+        // cas-7aca: a worker-peer receipt copy keeps the original's reply id.
+        for (kind, class) in [("receipt", DeliveryClass::State), ("ask", DeliveryClass::Wake)] {
+            cases.push(("peer:remote@box", peer(kind).replacen(" kind=", " in_reply_to=\"pm-ask\" kind=", 1), None, class));
+        }
         let mut defaults = vec![
             ("train_ci_red", "The train CI is red; inspect the failed run.".into(), "train_ci_red"),
             ("task-assignment", "You are assigned cas-x. Run task start id=cas-x.".into(), "task-assignment"),

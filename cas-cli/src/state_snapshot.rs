@@ -104,6 +104,26 @@ pub(crate) fn state_snapshot(
     recipient: &str,
     input: &HookInput,
 ) -> anyhow::Result<Snapshot> {
+    render(
+        root,
+        session,
+        recipient,
+        input.transcript_path.as_deref().map(Path::new),
+        cas_mux::SupervisorCli::Claude,
+        &input.session_id,
+    )
+}
+
+/// cas-7aca: the snapshot for any harness; `transcript` and `harness_session`
+/// feed only the context line.
+pub(crate) fn render(
+    root: &Path,
+    session: &str,
+    recipient: &str,
+    transcript: Option<&Path>,
+    cli: cas_mux::SupervisorCli,
+    harness_session: &str,
+) -> anyhow::Result<Snapshot> {
     let db = Connection::open_with_flags(root.join("cas.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_millis(50))?;
     let queue = crate::store::open_prompt_queue_store(root)?;
@@ -323,19 +343,14 @@ pub(crate) fn state_snapshot(
         .into_iter()
         .collect();
     let config = crate::config::Config::load(root).unwrap_or_default();
-    let context = input
-        .transcript_path
-        .as_deref()
+    let context = transcript
         .and_then(|path| {
-            crate::mcp::tools::service::factory_ops::read_context_usage_from_tail_for_cli(
-                Path::new(path),
-                cas_mux::SupervisorCli::Claude,
-            )
+            crate::mcp::tools::service::factory_ops::read_context_usage_from_tail_for_cli(path, cli)
         })
         .map(|usage| {
             let window = usage
                 .model_context_window
-                .or_else(|| crate::supervisor_auto_clear::harness_window(root, &input.session_id));
+                .or_else(|| crate::supervisor_auto_clear::harness_window(root, harness_session));
             let cap = config.factory().supervisor_wake_input_budget;
             let threshold = window
                 .map(|window| window * 80 / 100)
@@ -374,6 +389,19 @@ fn reset_path(root: &Path, receipt: &Path) -> PathBuf {
 
 fn unavailable(error: anyhow::Error) -> String {
     format!("state: unavailable ({})", short(&error.to_string(), 140))
+}
+
+/// cas-7aca: the snapshot text a pane wake carries, or why it is unavailable.
+pub(crate) fn for_pane(
+    root: &Path,
+    session: &str,
+    recipient: &str,
+    transcript: Option<&Path>,
+    cli: cas_mux::SupervisorCli,
+    harness_session: &str,
+) -> String {
+    render(root, session, recipient, transcript, cli, harness_session)
+        .map_or_else(unavailable, |snapshot| snapshot.text)
 }
 
 pub(crate) fn reset(root: &Path, input: &HookInput) -> Option<String> {
@@ -438,11 +466,8 @@ fn surface_result(root: &Path, input: &HookInput) -> anyhow::Result<Option<Strin
     Ok(Some(snapshot.text))
 }
 
-pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
-    if matches!(
-        row.origin,
-        Some(cas_store::QueueOrigin::PairedDevice { .. })
-    ) || matches!(
+fn blocker(row: &cas_store::QueuedPrompt) -> bool {
+    matches!(
         row.kind.as_deref(),
         Some(
             "blocker" | "notice:blocker" | "worker_status:blocked" | "lifecycle_relay:task_blocked"
@@ -456,27 +481,63 @@ pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
         || crate::cloud::peer_mailbox::parse_envelope(&row.prompt).is_some_and(|peer| {
             peer.kind == Some(crate::cloud::peer_mailbox::PeerMessageKind::Blocker)
         })
-    {
-        return None;
-    }
+}
+
+/// cas-7aca: rows a supervisor pane always receives whole, with provenance:
+/// urgent control payloads, CAS's session briefs (startup, context clear and
+/// resume), the operator's own messages, anything CAS cannot attribute to
+/// itself or a registered agent, and blockers.
+pub(crate) fn shown_whole(row: &cas_store::QueuedPrompt) -> bool {
+    let session_brief = [
+        crate::ui::factory::daemon::runtime::queue_and_events::SUPERVISOR_STARTUP_SOURCE,
+        crate::supervisor_auto_clear::SOURCE,
+    ]
+    .contains(&row.source.as_str());
+    row.urgent
+        || row.operator.is_some()
+        || match &row.origin {
+            Some(cas_store::QueueOrigin::Daemon) => session_brief,
+            Some(cas_store::QueueOrigin::RegisteredAgent { .. }) => false,
+            _ => true,
+        }
+        || blocker(row)
+}
+
+/// cas-7aca: the one-line wake (at most 120 chars) that replaces a row's body
+/// in a supervisor pane; the body stays readable by its handle.
+pub(crate) fn wake_line(row: &cas_store::QueuedPrompt) -> String {
     let worker_action = crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt);
-    if row.kind.is_none()
-        && !crate::supervisor_message_wakes::is_ask(&row.prompt)
-        && worker_action.is_none()
-    {
-        return None;
-    }
-    let kind = row.kind.as_deref().unwrap_or(if worker_action.is_some() {
-        "status"
-    } else {
-        "ask"
-    });
-    Some(format!(
+    let kind = match row.kind.as_deref() {
+        Some(kind) => kind.split_once(":[").map_or(kind, |(kind, _)| kind),
+        None if worker_action.is_some() => "status",
+        None if crate::supervisor_message_wakes::is_ask(&row.prompt) => "ask",
+        None => "message",
+    };
+    format!(
         "wake: {} from {} (msg {}) · state below",
         short(kind, 25),
         short(&row.source, 35),
         row.id
-    ))
+    )
+}
+
+/// The hook's compact rendering: typed wakes become their wake line; legacy
+/// untyped mail keeps its body.
+pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
+    if matches!(
+        row.origin,
+        Some(cas_store::QueueOrigin::PairedDevice { .. })
+    ) || blocker(row)
+    {
+        return None;
+    }
+    if row.kind.is_none()
+        && !crate::supervisor_message_wakes::is_ask(&row.prompt)
+        && crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt).is_none()
+    {
+        return None;
+    }
+    Some(wake_line(row))
 }
 
 #[cfg(test)]

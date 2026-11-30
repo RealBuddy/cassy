@@ -1,0 +1,4 @@
+### Changed — Factory
+
+- **Supervisor panes get one wake line per message** — Claude and Codex supervisor panes no longer receive the inline body of a routine message from an agent or CAS. Each message arrives as one line of at most 120 characters, naming its kind, sender and message handle. On Codex the current state snapshot follows the line; on Claude the turn-start hook adds it. The full body is still available by handle. Operator messages, blockers, urgent control payloads, session briefs, unattributed mail and any message whose text is refreshed at delivery still arrive whole, with provenance.
+- **Fewer routine wakes** — A worker peer's status or receipt is now state for its recipient as well as for the supervisor copy. A reply id on a receipt or status no longer turns it into an answer. Notices about ended recipients are state and are left out of the turn digest.

@@ -525,6 +525,7 @@ fn surface_factory_inbox_with_transport_delivery(
     let mut over_budget: Vec<(i64, usize)> = Vec::new();
     let mut withheld: Vec<i64> = Vec::new();
     let mut polled_unacked: Vec<i64> = Vec::new();
+    let mut carried: Vec<QueuedPrompt> = Vec::new();
     // cas-6ccb: a turn-start hook runs as its turn begins.
     let turn_started = chrono::Utc::now();
     let mut drain_failed = false;
@@ -636,6 +637,11 @@ fn surface_factory_inbox_with_transport_delivery(
                 {
                     continue;
                 }
+                // cas-7aca: so is a row whose typed wake line started it.
+                if turn_prompt.is_some_and(|prompt| prompt.contains(&crate::state_snapshot::wake_line(&row))) {
+                    carried.push(row);
+                    continue;
+                }
                 *budget = budget.saturating_sub(cas_store::hook_surface_cost(&row.prompt));
                 if repeat_of_poll {
                     polled_unacked.push(row.id);
@@ -724,7 +730,7 @@ fn surface_factory_inbox_with_transport_delivery(
             .iter()
             .copied()
             .filter(|id| {
-                !rows.iter().any(|row| row.id == *id)
+                !rows.iter().chain(&carried).any(|row| row.id == *id)
                     && !already_shown.contains(id)
                     && aliases.iter().any(|alias| {
                         queue
@@ -734,6 +740,14 @@ fn surface_factory_inbox_with_transport_delivery(
             })
             .collect();
         block_notes.extend(sent_in_full_note(&sent_in_full));
+    }
+    if !carried.is_empty() {
+        crate::harness_policy::mirror_receipts_across_aliases_with_source(
+            &*queue,
+            &carried,
+            &aliases,
+            cas_store::SurfacingSource::HookSurfaced,
+        );
     }
     if !rows.is_empty() {
         // cas-3bf1 (GH #176): a surfacing retires the row for the WHOLE
@@ -1118,12 +1132,20 @@ fn already_shown_note(ids: &[i64]) -> Option<String> {
 
 /// cas-ad92: the message ids named by daemon pointer wakes in a submitted
 /// prompt (`CAS wake: message {id} from …`, see `pointer_wake_payload`).
+/// cas-7aca: also a typed supervisor wake line (`wake: … (msg {id}) · state
+/// below`, see [`crate::state_snapshot::wake_line`]).
 /// A named id only selects among rows already addressed to this recipient.
 pub(crate) fn wake_named_ids(prompt: &str) -> Vec<i64> {
     const MARKER: &str = "CAS wake: message ";
     let mut ids = Vec::new();
     for line in prompt.lines() {
-        let Some(rest) = line.trim_start().strip_prefix(MARKER) else {
+        let line = line.trim();
+        // A pasted wake line can share its line with the paste wrapper.
+        let Some(rest) = line.strip_prefix(MARKER).or_else(|| {
+            let (_, wake) = line.split_once("wake: ")?;
+            let (wake, _) = wake.split_once(") · state below")?;
+            wake.rsplit_once(" (msg ").map(|(_, id)| id)
+        }) else {
             continue;
         };
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -1278,6 +1300,9 @@ mod tests {
             crate::ui::factory::daemon::runtime::delivery::pointer_wake_payload("supervisor", None);
         assert!(wake_named_ids(&anonymous).is_empty());
         assert!(wake_named_ids("please read CAS wake: message 7 later").is_empty());
+        // cas-7aca: a typed wake line, as Claude wraps a pasted turn.
+        let pasted = "<pasted_content id=\"1\">wake: status from w (msg 77) · state below</pasted_content>";
+        assert_eq!(wake_named_ids(pasted), vec![77]);
     }
 
     #[test]

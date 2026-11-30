@@ -906,6 +906,8 @@ async fn cas_91bab_merge_after_batch_check_never_reaches_teammate_inbox() {
             let id = rows[0].id;
             assert!(rows[0].prompt.contains(&expected_text));
             assert!(teams_messages(&daemon).is_empty(), "green readiness uses the queue");
+            // cas-7aca: the live demand is typed as its one-line wake.
+            let wake = format!("(msg {id})");
 
             let completed = tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
@@ -913,7 +915,7 @@ async fn cas_91bab_merge_after_batch_check_never_reaches_teammate_inbox() {
                     let report = queue.message_delivery_report(id).unwrap().unwrap();
                     let written = std::fs::read_to_string(root.join("input")).unwrap();
                     if outcome == "live" {
-                        if report.delivered_at.is_some() && written.contains(&expected_text)
+                        if report.delivered_at.is_some() && written.contains(&wake)
                             && written.ends_with('\r') && !daemon.app.mux.has_pending_injects()
                         {
                             break (report, written);
@@ -927,7 +929,7 @@ async fn cas_91bab_merge_after_batch_check_never_reaches_teammate_inbox() {
                 queue.message_delivery_report(id).unwrap()));
             let (report, written) = completed;
             assert_eq!(report.delivered_at.is_some(), outcome == "live", "{cli:?}/{outcome}: {report:?}");
-            assert_eq!(written.matches(&expected_text).count(), usize::from(outcome == "live"),
+            assert_eq!(written.matches(&wake).count(), usize::from(outcome == "live"),
                 "only the live merge demand may reach the actual supervisor consumer: {cli:?}/{outcome}: {written:?}");
             assert!(report.confirmed_at.is_none(), "transport is not an observed model turn");
             assert!(teams_messages(&daemon).is_empty(), "no duplicate teammate body");
@@ -1151,7 +1153,9 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
                 loop {
                     let written = std::fs::read_to_string(&capture).unwrap();
                     // pin: delayed request_changes must render the informational superseded label.
-                    let expected = if scenario == "superseded_queued" { "Superseded delivery" } else { &prompt.text };
+                    // cas-7aca: re-rendered there, it stays whole; an unchanged body is its one-line wake.
+                    let wake = format!("(msg {})", row.id);
+                    let expected = if scenario == "superseded_queued" { "Superseded delivery" } else { &wake };
                     if written.contains(expected) && written.ends_with('\r') {
                         if scenario.starts_with("superseded") {
                             // pin: a delivery withdrawn during queue delay must not ask for a merge.

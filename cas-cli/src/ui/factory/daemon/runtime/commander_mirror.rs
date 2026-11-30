@@ -3074,8 +3074,9 @@ mod tests {
         ] {
             let now = Utc::now();
             // cas-7cd1: a real typed message that pastes harness-shaped text
-            // after its own words is still the operator's.
-            let question = "Message from lifecycle team: please check this capture\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
+            // after its own words is still the operator's (cas-7aca: so is
+            // one quoting a wake line mid-sentence).
+            let question = "Message from lifecycle team: please check this capture, it said wake: status from w (msg 9) · state below\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
             let input = |id: &str, text: &str, at: DateTime<Utc>| match cli {
                 cas_mux::SupervisorCli::Claude if queued => vec![serde_json::json!({
                     "timestamp":at.to_rfc3339(),"type":"attachment","uuid":id,"userType":"external",
@@ -3128,6 +3129,8 @@ mod tests {
                 "<environment_context>\n  <current_date>2026-10-30</current_date>\n</environment_context>",
                 "Message from director: [cas #2 agent-authored 5s first]\n\nCodex supervisor startup: 0 current workers.",
                 "Message from lifecycle-wake:delivery-watchdog: Cassy delivery watchdog: a normal supervisor message may be waiting",
+                // cas-7aca: a typed supervisor wake line plus its snapshot.
+                "wake: status from w (msg 78) · state below\n<cas-state>\nworkers: 1\n</cas-state>",
             ].into_iter().enumerate() {
                 values.extend(input(&format!("envelope-{index}"), text, now));
             }

@@ -501,6 +501,9 @@ fn machine_turn_names(text: &str, id: i64) -> bool {
         text = body.trim_start();
     }
     text.starts_with(&format!("[cas #{id} "))
+        // cas-7aca: a typed supervisor wake line names its message by handle.
+        || crate::hooks::handlers::handlers_middle::factory_inbox::wake_named_ids(text).first()
+            == Some(&id)
 }
 
 /// Bounded tail, read once per status call; unknown/truncated records stay
@@ -756,6 +759,7 @@ mod tests {
                 cas_dir: cas.into(),
                 session_name: "wake-session".into(),
                 supervisor_name: "wake-sup".into(),
+                supervisor_cli: cas_mux::SupervisorCli::Claude,
                 worker_names: vec![],
                 dead_workers: Default::default(),
                 replacement_workers: Default::default(),
@@ -1127,6 +1131,17 @@ mod tests {
                     {"type":"event_msg","payload":{"type":"task_complete"}},
                     {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"unrelated"}]}},
                     {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":999,"output_tokens":999}}}}
+                ]),
+                (200, 40),
+            ),
+            (
+                // cas-7aca: a typed wake line plus the snapshot.
+                "codex-wake",
+                serde_json::json!([
+                    {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":500,"output_tokens":100}}}},
+                    {"type":"response_item","timestamp":"2026-10-20T17:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"wake: status from peer (msg 42) · state below\n<cas-state>\nworkers: 1\n</cas-state>"}]}},
+                    {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":700,"output_tokens":140}}}},
+                    {"type":"event_msg","payload":{"type":"task_complete"}}
                 ]),
                 (200, 40),
             ),

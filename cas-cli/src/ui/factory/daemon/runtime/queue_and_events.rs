@@ -3295,6 +3295,30 @@ pub(crate) fn run_queue_select(
         selection.rows = rows;
         selection.facts = facts;
     }
+    // cas-7aca: a Codex supervisor has no turn-start hook, so its typed wake
+    // carries the snapshot. Rendered here, off the control lane.
+    if request.supervisor_cli == cas_mux::SupervisorCli::Codex
+        && selection.rows.iter().any(|row| {
+            row.target == "supervisor" || row.target == request.supervisor_name
+        })
+    {
+        let cli = cas_mux::SupervisorCli::Codex;
+        let transcript = super::supervisor_commands::supervisor_transcript(
+            &request.cas_dir, session, &request.supervisor_name, cli,
+        );
+        let harness_session = registered_agents
+            .iter()
+            .find(|agent| {
+                agent.name == request.supervisor_name
+                    && agent.factory_session.as_deref() == Some(session)
+            })
+            .and_then(|agent| agent.cc_session_id.clone())
+            .unwrap_or_default();
+        selection.supervisor_state = Some(crate::state_snapshot::for_pane(
+            &request.cas_dir, session, &request.supervisor_name,
+            transcript.as_deref(), cli, &harness_session,
+        ));
+    }
     selection.native_agents = native_agents;
     selection.registered_agents = registered_agents;
     // Wake the loop so the batch is delivered now, not after its idle sleep
@@ -9413,6 +9437,7 @@ impl FactoryDaemon {
             cas_dir,
             session_name: self.session_name.clone(),
             supervisor_name: self.app.supervisor_name().to_string(),
+            supervisor_cli: self.app.harness_for(self.app.supervisor_name()),
             worker_names: self.app.worker_names().to_vec(),
             dead_workers: self.dead_workers.clone(),
             replacement_workers: self.pending_worker_replacements(),
@@ -9454,6 +9479,7 @@ impl FactoryDaemon {
             rows: prompts,
             facts: row_facts,
             operator_replies,
+            supervisor_state,
         } = selection;
         replacement_workers.extend(self.pending_worker_replacements());
         // cas-062b: a cleared or submitted draft ends the pane's hold notice.
@@ -9709,6 +9735,9 @@ impl FactoryDaemon {
             // but replace the envelope's enqueue-time target tip with the
             // ref resolved at this pop/injection point.
             let mut prompt_with_instructions = queued.prompt.clone();
+            // cas-7aca: a body re-rendered below no longer matches the stored
+            // copy a wake line points at, so it is delivered whole.
+            let mut body_rerendered = false;
 
             if let Some(ready) = facts.director_ready.as_ref() {
                 if let Err(error) = ready {
@@ -9728,6 +9757,9 @@ impl FactoryDaemon {
                     continue;
                 };
                 merge_request_task = ready.retract_task.clone();
+                body_rerendered = super::delivery::parse_director_prompt(&queued.target, &queued.prompt)
+                    .or_else(|| super::delivery::parse_merge_ready_prompt(&queued.target, &queued.prompt))
+                    .is_none_or(|stored| stored.text != ready.text);
                 prompt_with_instructions = ready.text.clone();
             }
 
@@ -9761,6 +9793,7 @@ impl FactoryDaemon {
                                         target_tip,
                                     )
                             {
+                                body_rerendered |= refreshed != queued.prompt;
                                 prompt_with_instructions = refreshed;
                             }
                             merge_request_task = Some(envelope.task_id.clone());
@@ -10102,17 +10135,6 @@ impl FactoryDaemon {
                         &queued, &supervisor_senders, &supervisor_aliases,
                     )
                 });
-            // cas-8cbe: a pane-typed supervisor sees routine relays and peer
-            // copies as a compact card naming the read-in-full command.
-            if supervisor_lane == Some(crate::hooks::handlers::handlers_middle::factory_inbox::InboxLane::Ordinary)
-                && super::delivery::choose_channel(
-                    self.app.harness_for(self.app.supervisor_name()),
-                    self.teams.is_some(),
-                ) == super::delivery::DeliveryChannel::Pty
-                && let Some(card) = super::delivery::compact_routine_supervisor_body(&queued)
-            {
-                prompt_with_instructions = card;
-            }
             prompt_with_instructions = format!(
                 "{}\n{}{}\n{}",
                 crate::mcp::tools::service::agent_search_system::message::first_message_provenance(
@@ -10165,9 +10187,22 @@ impl FactoryDaemon {
                 body.push_str(&batch_member_body(member));
                 body
             });
+            // cas-7aca: a Claude or Codex supervisor pane gets one wake line
+            // per row (Codex: plus the snapshot) in place of non-operator,
+            // non-blocker bodies, which stay readable by handle.
+            let supervisor_wake = supervisor_lane.is_some()
+                && matches!(
+                    self.app.harness_for(pane_target),
+                    cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex
+                )
+                && !body_rerendered
+                && !crate::state_snapshot::shown_whole(&queued)
+                && !facts.message_batch.iter().any(crate::state_snapshot::shown_whole);
             let inline_supervisor_body = (!facts.message_senders.is_empty() || claude_inbox_target)
                 && (target == "supervisor" || target == self.app.supervisor_name())
-                && (wake_sender == WakeSender::Operator || cas_store::fits_hook_surface(&batch_body))
+                && (wake_sender == WakeSender::Operator
+                    || supervisor_wake
+                    || cas_store::fits_hook_surface(&batch_body))
                 && facts.deferred_inbox.is_none()
                 && !self.inbox_deferred_writes.contains_key(&queued.id);
             // cas-aa152: a PTY body starts/submits harness input even when it
@@ -11448,10 +11483,30 @@ impl FactoryDaemon {
                     if inline_supervisor_body || super::delivery::choose_channel(
                         self.app.harness_for(&pane_target), self.teams.is_some(),
                     ) == super::delivery::DeliveryChannel::Pty {
-                        let payload = super::delivery::prepare_pty_machine_delivery(
-                            self.app.cas_dir(), &pane_target, self.app.harness_for(&pane_target),
-                            &inbox_source, &prompt_with_instructions, Some(queued.id),
-                        );
+                        let harness = self.app.harness_for(&pane_target);
+                        let payload = if supervisor_wake {
+                            // The wake line names its sender, so it is typed
+                            // unframed; provenance is still registered.
+                            let mut text = std::iter::once(&queued)
+                                .chain(message_batch.iter().map(|(member, _)| member))
+                                .map(crate::state_snapshot::wake_line)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if harness == cas_mux::SupervisorCli::Codex
+                                && let Some(state) = &supervisor_state
+                            {
+                                text = format!("{text}\n{state}");
+                            }
+                            super::delivery::register_pty_machine_payload(
+                                self.app.cas_dir(), &pane_target, &text, &inbox_source, Some(queued.id),
+                            );
+                            text
+                        } else {
+                            super::delivery::prepare_pty_machine_delivery(
+                                self.app.cas_dir(), &pane_target, harness,
+                                &inbox_source, &prompt_with_instructions, Some(queued.id),
+                            )
+                        };
                         match self.app.mux.begin_inject(&pane_target, &payload) {
                             Ok(cas_mux::InjectStart::Started(ticket)) => {
                                 self.urgent_injects.owners.insert(ticket,

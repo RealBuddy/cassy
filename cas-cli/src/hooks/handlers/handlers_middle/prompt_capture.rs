@@ -49,7 +49,15 @@ pub(crate) fn is_harness_prompt(prompt: &str) -> bool {
     ];
     prompt.lines().any(|line| {
         let line = line.trim_start();
+        // cas-7aca: a typed supervisor wake line (`wake: … (msg N) · state
+        // below`) starts its line, after any paste wrapper.
+        let wake = line
+            .strip_prefix("<pasted_content")
+            .and_then(|rest| rest.split_once('>'))
+            .map_or(line, |(_, body)| body.trim_start());
         MACHINE_PREFIXES.iter().any(|prefix| line.starts_with(prefix))
+            || (wake.starts_with("wake: ")
+                && !super::factory_inbox::wake_named_ids(wake).is_empty())
     }) || is_harness_whole_message(prompt.trim())
 }
 
