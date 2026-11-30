@@ -3286,8 +3286,10 @@ else:
     let supervisor = CasCore::with_daemon(root.clone(), None, None);
     supervisor.set_agent_id_for_testing("supervisor-session".into());
     for route in ["request_changes", "merge_conflict", "verifier_rejection"] {
-        for case in ["queued", "dequeue_failure", "disable_failure", "moved", "unarmed", "absent"] {
-            tasks.update(&parked).unwrap();
+        for case in ["queued", "dequeue_failure", "disable_failure", "moved", "unarmed", "absent", "in_progress"] {
+            let mut current = parked.clone();
+            if case == "in_progress" { current.status = TaskStatus::InProgress; }
+            tasks.update(&current).unwrap();
             let state_path = root.join("pr-state.json");
             let head = if case == "moved" { &f.predecessor } else { &f.final_tip };
             let fail = match case {
@@ -3318,16 +3320,16 @@ else:
             let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
             let returned = tasks.get(TASK).unwrap();
             let failed = matches!(case, "dequeue_failure" | "disable_failure" | "moved");
-            assert_eq!(returned.status, if failed { TaskStatus::AwaitingMerge } else { TaskStatus::Open }, "{route}/{case}");
+            assert_eq!(returned.status, if case == "in_progress" { TaskStatus::InProgress } else if failed { TaskStatus::AwaitingMerge } else { TaskStatus::Open }, "{route}/{case}");
             assert_eq!(returned.assignee, parked.assignee);
-            if !failed && case != "absent" {
+            if !failed && !matches!(case, "absent" | "in_progress") {
                 assert_eq!(state["queued"], false, "{route}/{case}");
                 assert_eq!(state["armed"], false, "{route}/{case}");
             }
             if case == "queued" {
                 assert_eq!(state["operations"], serde_json::json!(["dequeuePullRequest", "disablePullRequestAutoMerge"]));
             }
-            if matches!(case, "moved" | "unarmed" | "absent") {
+            if matches!(case, "moved" | "unarmed" | "absent" | "in_progress") {
                 assert_eq!(state["operations"], serde_json::json!([]));
             }
         }

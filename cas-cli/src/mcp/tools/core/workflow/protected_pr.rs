@@ -213,6 +213,9 @@ pub(crate) fn release_for_repair(root: &Path, task_id: &str) -> Result<(), Strin
     use crate::mcp::tools::core::task::repo_context;
     let store = crate::store::open_task_store_cached(root).map_err(|error| error.to_string())?;
     let task = store.get(task_id).map_err(|error| error.to_string())?;
+    if !matches!(task.status, cas_types::TaskStatus::AwaitingMerge | cas_types::TaskStatus::Blocked) {
+        return Ok(());
+    }
     let delivery = cas_store::get_latest_worker_delivery(root, task_id).map_err(|error| error.to_string())?;
     let source = task.deliverables.parked_branch.as_deref()
         .or_else(|| delivery.as_ref().map(|(receipt, _)| receipt.source_branch.as_str()));
