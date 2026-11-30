@@ -2947,6 +2947,14 @@ async fn approved_no_code_dispatch_closes_and_releases_claim_gh1930() {
         }
         f.put(&task);
         claim(&f, id);
+        let cloud = fixture_cloud(&f).await;
+        let artifact = if case == "approved" {
+            let artifact = publish_report(&f, &cloud, id, "QA report approved for closure\n").await;
+            let mut task = f.task(id);
+            task.external_ref = Some(format!("artifact:{}", artifact.id));
+            f.put(&task);
+            Some(artifact)
+        } else { None };
         let mut request = serde_json::json!({
             "action":"close", "id":id, "reason":"Portable investigation report published",
         });
@@ -2957,6 +2965,12 @@ async fn approved_no_code_dispatch_closes_and_releases_claim_gh1930() {
         let pending = call(&f.worker, request.clone()).await;
         let dispatch = cas_store::get_latest_verification_dispatch(&f.cas_dir(), id)
             .unwrap().unwrap_or_else(|| panic!("{case}: {pending}"));
+        if let Some(artifact) = artifact {
+            let proof = super::super::report_proof::ReportProof::recorded(&f.cas_dir(), &dispatch.id)
+                .unwrap().unwrap();
+            assert_eq!(proof.external_ref, f.task(id).external_ref);
+            assert_eq!(proof.artifacts, vec![(artifact.id, artifact.sha256)]);
+        }
         assert_eq!(f.task(id).status, TaskStatus::InProgress, "{case}: {pending}");
         let agents = open_agent_store(&f.cas_dir()).unwrap();
         assert!(agents.get_lease(id).unwrap().is_some());
@@ -3005,6 +3019,7 @@ async fn approved_no_code_dispatch_closes_and_releases_claim_gh1930() {
             assert!(closed.deliverables.no_delivery_close_intent.is_none());
             let history = agents.get_lease_history(id, None).unwrap();
             let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
+            assert!(queue.peek_for_targets(&[WORKER], None, 50).unwrap().is_empty());
             let notices = queue.peek_all(50).unwrap().len();
             f.supervisor.verification(Parameters(serde_json::from_value(approval).unwrap())).await.unwrap();
             assert_eq!(f.task(id).closed_at, closed.closed_at);
