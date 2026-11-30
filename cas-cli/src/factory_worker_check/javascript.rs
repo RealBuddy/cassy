@@ -2489,6 +2489,7 @@ fn execute_selection(
                         .arg(&report);
                 }
                 "playwright" => {
+                    let output = reports.path().join("playwright-output");
                     command
                         .arg("test")
                         .args(&config)
@@ -2504,7 +2505,9 @@ fn execute_selection(
                             "--reporter=json",
                             "--output",
                         ])
-                        .arg(reports.path().join("playwright-output"))
+                        .arg(&output)
+                        .env("JOURNEY_OUTPUT", &output)
+                        .env_remove("JOURNEY_RECEIPTS")
                         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", &report);
                 }
                 "node" => {
@@ -5097,7 +5100,7 @@ esac
                 String::from_utf8(output.stdout).unwrap().trim().to_string()
             };
             git(&["init", "--quiet"]);
-            std::fs::write(repo.path().join(".gitignore"), "node_modules/\nsource-report.txt\n").unwrap();
+            std::fs::write(repo.path().join(".gitignore"), "node_modules/\nsource-report.txt\ne2e/.results/\n").unwrap();
             std::fs::write(repo.path().join("package.json"), "{}").unwrap();
             let file = "e2e/retry.spec.ts";
             std::fs::create_dir_all(repo.path().join("e2e")).unwrap();
@@ -5115,7 +5118,12 @@ esac
             }]});
             std::fs::write(repo.path().join("failure.json"), payload.to_string()).unwrap();
             let script = if runner == "playwright" {
+                let stale = repo.path().join("e2e/.results/journeys");
+                std::fs::create_dir_all(&stale).unwrap();
+                std::fs::write(stale.join("receipt-owner.json"), b"desktop-light").unwrap();
                 "#!/bin/sh\nout=; prev=\nfor arg in \"$@\"; do [ \"$prev\" = --output ] && out=$arg; prev=$arg; done\n\
+                receipts=${JOURNEY_RECEIPTS:-${JOURNEY_OUTPUT:-e2e/.results}/journeys}\n\
+                mkdir -p \"$receipts\" && (set -C; printf journeys > \"$receipts/receipt-owner.json\")\n\
                 mkdir -p \"$out/retry-fails-chromium\" && printf trace > \"$out/retry-fails-chromium/trace.zip\"\n\
                 printf '{\"errors\":[],\"suites\":[]}' > \"$PLAYWRIGHT_JSON_OUTPUT_FILE\"\nexit 1\n"
             } else {
@@ -5142,6 +5150,8 @@ esac
             assert!(message.contains(&kept[0].display().to_string()), "{message}");
             if runner == "playwright" {
                 assert_eq!(std::fs::read(kept[0].join("playwright-output/retry-fails-chromium/trace.zip")).unwrap(), b"trace");
+                assert_eq!(std::fs::read(kept[0].join("playwright-output/journeys/receipt-owner.json")).unwrap(), b"journeys");
+                assert_eq!(std::fs::read(repo.path().join("e2e/.results/journeys/receipt-owner.json")).unwrap(), b"desktop-light");
             } else {
                 let temporary = std::fs::read_to_string(repo.path().join("source-report.txt")).unwrap();
                 assert!(!Path::new(temporary.trim()).exists());
