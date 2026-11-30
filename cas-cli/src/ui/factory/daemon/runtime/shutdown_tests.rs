@@ -599,10 +599,10 @@ fn processed_but_unexecuted_shutdown() -> Fixture {
 }
 
 fn processed_but_unexecuted_shutdown_with_dead_worker(include_dead: bool) -> Fixture {
-    processed_shutdown_fixture(include_dead, false)
+    processed_shutdown_fixture(include_dead, false, false)
 }
 
-fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool) -> Fixture {
+fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool, force: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let cas_dir = crate::store::init_cas_dir(dir.path()).unwrap();
     let mut daemon = daemon(&cas_dir);
@@ -647,7 +647,7 @@ fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool) -> Fixture
         }
         queue.peek(10).unwrap()[0].id
     } else {
-        queue.enqueue_shutdown(None, &names, false, Some(SESSION)).unwrap()
+        queue.enqueue_shutdown(None, &names, force, Some(SESSION)).unwrap()
     };
     daemon.enqueue_spawn_requests().unwrap();
     assert!(
@@ -786,7 +786,7 @@ async fn processed_shutdown_stops_idle_claude_and_codex_workers_under_a_spent_bu
         mut daemon,
         request_id,
         pids,
-    } = processed_shutdown_fixture(false, true);
+    } = processed_shutdown_fixture(false, true, false);
     let cas_dir = daemon.app.cas_dir().to_path_buf();
 
     let lock = hold_write_lock(&cas_dir, Duration::from_millis(300));
@@ -822,6 +822,79 @@ async fn processed_shutdown_stops_idle_claude_and_codex_workers_under_a_spent_bu
         Some(SpawnLifecycleState::Stopped.as_str()),
         "the processed row reaches a terminal state: {detail:?}"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn forced_shutdown_releases_its_cloud_claim_but_not_a_successors_cas_936a() {
+    use std::sync::Mutex;
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+    let Fixture { _dir, mut daemon, pids, request_id } = processed_shutdown_fixture(false, false, true);
+    let cas_dir = daemon.app.cas_dir().to_path_buf();
+    let agents = open_agent_store(&cas_dir).unwrap();
+    let tasks = crate::store::open_task_store_cached(&cas_dir).unwrap();
+    let worker = "agent-idle-codex";
+    let successor = "agent-successor";
+    register_idle_worker(&cas_dir, "successor");
+    let project = crate::cloud::resolve_canonical_id(&cas_dir).unwrap();
+    let claim_key = |id| crate::cloud::peer_claims::claim_key(&project, id);
+    let mut locks = HashMap::new();
+    for (id, cloud_owner) in [("cas-released", worker), ("cas-successor", successor)] {
+        let mut task = cas_types::Task::new(id.into(), id.into());
+        task.status = cas_types::TaskStatus::InProgress;
+        task.assignee = Some("idle-codex".into());
+        tasks.add(&task).unwrap();
+        assert!(agents.try_claim(id, worker, 1800, None).unwrap().is_success());
+
+        let key = claim_key(id);
+        let mut lease = serde_json::to_value(cas_types::TaskLease::new(key.clone(), cloud_owner.into(), 1800)).unwrap();
+        lease["id"] = serde_json::json!(key);
+        locks.insert(key, lease);
+    }
+    let locks = Arc::new(Mutex::new(locks));
+    let server = MockServer::start().await;
+    crate::cloud::CloudConfig {
+        endpoint: server.uri(),
+        token: Some("sandbox-token".into()),
+        ..Default::default()
+    }.save_to_cas_dir(&cas_dir).unwrap();
+
+    let read = Arc::clone(&locks);
+    Mock::given(method("GET")).and(path_regex(r"^/api/agents/tasks/[^/]+/lock$"))
+        .respond_with(move |request: &Request| {
+            let key = request.url.path().split('/').nth(4).unwrap();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"lock": read.lock().unwrap().get(key)}))
+        }).mount(&server).await;
+    let release = Arc::clone(&locks);
+    Mock::given(method("POST")).and(path_regex(r"^/api/agents/tasks/[^/]+/release$"))
+        .respond_with(move |request: &Request| {
+            let key = request.url.path().split('/').nth(4).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let mut locks = release.lock().unwrap();
+            if locks.get(key).is_some_and(|lock| {
+                lock["agent_id"] == body["agent_id"] && lock["epoch"] == body["expected_epoch"]
+                    && lock["renewal_count"] == body["expected_renewal_count"]
+            }) {
+                locks.remove(key);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"status":"success"}))
+            } else {
+                ResponseTemplate::new(409).set_body_json(serde_json::json!({"error":"lock_snapshot_changed"}))
+            }
+        }).mount(&server).await;
+
+    daemon.process_pending_spawns().await;
+
+    assert_eq!(shutdown_row_state(&cas_dir, request_id).0.as_deref(), Some(SpawnLifecycleState::Stopped.as_str()));
+    for (_, pid) in pids {
+        assert!(wait_until(Duration::from_secs(5), || !alive(pid)));
+    }
+    assert!(agents.get_lease("cas-released").unwrap().is_none());
+    assert!(agents.get_lease("cas-successor").unwrap().is_none());
+    let locks = locks.lock().unwrap();
+    assert!(!locks.contains_key(&claim_key("cas-released")));
+    assert_eq!(locks[&claim_key("cas-successor")]["agent_id"], successor);
 }
 
 /// cas-94a0: standby stops a worker through the ordinary shutdown consumer, but

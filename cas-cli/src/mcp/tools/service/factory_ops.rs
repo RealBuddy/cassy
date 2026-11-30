@@ -4259,6 +4259,11 @@ impl CasService {
                 &held,
                 "adopted worker shutdown",
             );
+            if !held.is_empty() {
+                crate::cloud::peer_claims::release_retired_worker_claims_off_runtime(
+                    &self.inner.cas_root, vec![(worker.id.clone(), held)],
+                ).await;
+            }
             retire_dead_worker_for_shutdown(
                 &self.inner.cas_root,
                 &worker.name,
@@ -4313,11 +4318,14 @@ impl CasService {
         // Do this only after selector and force validation, and re-read all
         // same-name identities so a recycled live worker cannot lose its mail.
         for worker in &selected {
-            retire_dead_worker_for_shutdown(
-                &self.inner.cas_root,
-                &worker.name,
-                factory_session.as_deref(),
-            )
+            let (root, name, session) = (
+                self.inner.cas_root.clone(), worker.name.clone(), factory_session.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                retire_dead_worker_for_shutdown(&root, &name, session.as_deref())
+            })
+            .await
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
             .map_err(|error| {
                 Self::error(
                     ErrorCode::INTERNAL_ERROR,
@@ -10017,6 +10025,7 @@ pub(crate) fn retire_dead_worker_for_shutdown(
     let detail =
         format!("Cancelled: shutdown requested for dead worker {name}; its recipient is retired");
     let mut recipients = std::collections::BTreeSet::from([name.to_string()]);
+    let mut retired = Vec::new();
     for agent in &matching {
         let held_task_ids = agents.graceful_shutdown(&agent.id)?;
         if agent.status != cas_types::AgentStatus::Shutdown {
@@ -10033,11 +10042,15 @@ pub(crate) fn retire_dead_worker_for_shutdown(
         if let Some(session_id) = &agent.cc_session_id {
             recipients.insert(session_id.clone());
         }
+        if !held_task_ids.is_empty() {
+            retired.push((agent.id.clone(), held_task_ids));
+        }
     }
     let mut cancelled = 0;
     for recipient in recipients {
         cancelled += queue.cancel_unread_for_shutdown(&recipient, factory_session, &detail)?;
     }
+    crate::cloud::peer_claims::release_retired_worker_claims(cas_root, &retired);
     Ok(Some(cancelled))
 }
 
