@@ -225,10 +225,91 @@ async fn c4491f_usage_limit_relay_reads_nothing_on_the_loop() {
     daemon.app.add_worker_name_for_test(relay_worker());
     {
         let pass = LoopPass::start();
-        daemon.relay_usage_limited_workers();
+        daemon.relay_worker_availability();
         pass.assert_no_io("the usage-limit relay");
     }
     settle_relays(&mut daemon).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disconnected_worker_mcp_relays_once_per_lost_channel_cas_3c8a1() {
+    use crate::factory_tools_ready::{FRONT_PID_ENV, await_launch_listing, note_tools_listed};
+    use std::process::Stdio;
+
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let (_dir, cas_dir) = project_with_worker();
+    let mut daemon = daemon_on_lanes(&cas_dir);
+    let worker = relay_worker();
+    let session = daemon.session_name.clone();
+    let launch = "claude-worker-launch";
+    env.set("CAS_FACTORY_SESSION", &session);
+    env.set("CAS_AGENT_ROLE", "worker");
+    env.set("CAS_AGENT_NAME", worker);
+    env.set("CAS_SESSION_ID", launch);
+    let agents = crate::store::open_agent_store(&cas_dir).unwrap();
+    let mut supervisor = cas_types::Agent::new("mcp-supervisor-id".into(), "mcp-supervisor".into());
+    supervisor.role = cas_types::AgentRole::Supervisor;
+    supervisor.factory_session = Some(session.clone());
+    agents.register(&supervisor).unwrap();
+
+    let pty = cas_mux::Pty::spawn(worker, cas_mux::PtyConfig {
+        command: "/bin/sleep".into(),
+        args: vec!["300".into()],
+        cwd: Some(cas_dir.parent().unwrap().to_path_buf()),
+        env: vec![],
+        env_remove: vec![],
+        rows: 24,
+        cols: 80,
+    }).unwrap();
+    let pane = cas_mux::Pane::with_pty(
+        worker, cas_mux::PaneKind::Worker, pty, 24, 80, cas_mux::SupervisorCli::Claude,
+    ).unwrap();
+    pane.set_harness_session_id(launch);
+    daemon.app.adopt_worker_pane_for_test(pane);
+    await_launch_listing(&cas_dir, &session, worker, launch).unwrap();
+    let count_notices = || {
+        crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(100).unwrap()
+            .iter().filter(|row| row.target == supervisor.name
+                && row.prompt.starts_with("<worker-attention kind=\"worker_unavailable\"")).count()
+    };
+    async fn scan(daemon: &mut FactoryDaemon) {
+        daemon.last_usage_limit_scan = None;
+        {
+            let pass = LoopPass::start();
+            daemon.relay_worker_availability();
+            pass.assert_no_io("worker availability scan");
+        }
+        settle_relays(daemon).await;
+    }
+    let spawn_front = || tokio::process::Command::new("/bin/cat")
+        .stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+    scan(&mut daemon).await;
+    assert_eq!(count_notices(), 0, "startup is still awaiting its first catalog");
+    let mut first = spawn_front();
+    env.set(FRONT_PID_ENV, first.id().unwrap().to_string());
+    note_tools_listed(&cas_dir, "1");
+    let mut second = spawn_front();
+    env.set(FRONT_PID_ENV, second.id().unwrap().to_string());
+    note_tools_listed(&cas_dir, "2");
+    first.kill().await.unwrap();
+    scan(&mut daemon).await;
+    assert_eq!(count_notices(), 0, "a listed sibling still serves");
+    second.kill().await.unwrap();
+    scan(&mut daemon).await;
+    assert_eq!(count_notices(), 1);
+    daemon.reported_unavailable_workers.clear();
+    scan(&mut daemon).await;
+    assert_eq!(count_notices(), 1, "durable dedupe survives a fresh scan");
+
+    let mut reconnected = spawn_front();
+    env.set(FRONT_PID_ENV, reconnected.id().unwrap().to_string());
+    note_tools_listed(&cas_dir, "3");
+    scan(&mut daemon).await;
+    assert_eq!(count_notices(), 1);
+    reconnected.kill().await.unwrap();
+    scan(&mut daemon).await;
+    assert_eq!(count_notices(), 2, "a new transport can have a new outage");
 }
 
 #[tokio::test]
@@ -425,14 +506,20 @@ async fn c4491f_late_relay_read_is_ignored_and_its_rerun_reports() {
     relays.timeout_override = Some(Duration::ZERO);
     assert!(relays.submit_read(&mut daemon.queue_jobs, Relay::UsageLimit, move || {
         let _ = wait.recv();
-        RelayOutput::UsageLimitRead(vec![("late".into(), "late".into(), crate::mcp::tools::service::factory_ops::UsageLimitEvidence::Unavailable)])
+        RelayOutput::WorkerAvailabilityRead {
+            usage_limits: vec![("late".into(), "late".into(), crate::mcp::tools::service::factory_ops::UsageLimitEvidence::Unavailable)],
+            disconnected: vec![],
+        }
     }));
     assert!(relays.take(&mut daemon.queue_jobs).is_empty());
     assert!(!relays.reading(Relay::UsageLimit), "the timed-out read freed its key");
     relays.timeout_override = Some(Duration::from_secs(30));
     assert!(
         relays.submit_read(&mut daemon.queue_jobs, Relay::UsageLimit, || {
-            RelayOutput::UsageLimitRead(vec![("rerun".into(), "rerun".into(), crate::mcp::tools::service::factory_ops::UsageLimitEvidence::Unavailable)])
+            RelayOutput::WorkerAvailabilityRead {
+                usage_limits: vec![("rerun".into(), "rerun".into(), crate::mcp::tools::service::factory_ops::UsageLimitEvidence::Unavailable)],
+                disconnected: vec![],
+            }
         }),
         "a submit coalesced behind the running read is in flight"
     );
@@ -441,8 +528,8 @@ async fn c4491f_late_relay_read_is_ignored_and_its_rerun_reports() {
     let mut applied = Vec::new();
     while relays.reading(Relay::UsageLimit) {
         for done in relays.take(&mut daemon.queue_jobs) {
-            if let RelayOutput::UsageLimitRead(observed) = done.output {
-                applied.extend(observed.into_iter().map(|(id, _, _)| id));
+            if let RelayOutput::WorkerAvailabilityRead { usage_limits, .. } = done.output {
+                applied.extend(usage_limits.into_iter().map(|(id, _, _)| id));
             }
         }
         assert!(Instant::now() < deadline, "the rerun never reported");
@@ -879,7 +966,7 @@ async fn c4491f_refused_relay_scans_are_retried() {
     let (_dir, cas_dir) = project_with_worker();
     let mut daemon = daemon_on_lanes(&cas_dir);
     daemon.queue_jobs.close_lanes_for_test();
-    daemon.relay_usage_limited_workers();
+    daemon.relay_worker_availability();
     daemon.relay_auth_failed_workers();
     daemon.relay_worker_permission_requests();
     assert!(daemon.last_usage_limit_scan.is_none());
