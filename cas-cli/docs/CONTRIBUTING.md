@@ -5279,6 +5279,14 @@ project's evidence. New writes, issue attachments, QA rounds, message spills,
 search discovery and cleanup use the scoped namespace. No automatic file move
 or ownership guess is made for legacy directories.
 
+To preview files in a generated subdirectory, first run
+`mktemp -d '/absolute/assigned/task/artifact/directory/preview.XXXXXX'` as its
+own tool call. In the next call from your worktree, bind `scratch` to the
+printed absolute path as a quoted literal. You can then write Git extracts to
+`"$scratch/file"` and preview them in a subshell with `cd "$scratch" && …`.
+Do not combine the calls with `scratch=$(mktemp -d …)`: the hook checks the
+command before it runs and cannot resolve the substitution's output.
+
 
 ### Factory delivery scope and reference admission
 
