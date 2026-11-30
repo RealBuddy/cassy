@@ -8318,6 +8318,73 @@ mod tests {
                 assert!(start.is_none_or(|start| start.assignee == "exited-worker"), "{id}: {start:?}");
             }
         }
+
+        let id = "cas-b038";
+        let worker = "retargeted-worker";
+        let retired = "epic/retired";
+        let source = "factory/exited-worker-cas-b038";
+        let hooks = |matcher: &str| serde_json::json!({"hooks": {"PreToolUse": [{
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": "CAS_HOOK_HARNESS=codex cas hook PreToolUse", "timeout": 120}]
+        }]}}).to_string();
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        git(&project, &["switch", "-qc", retired]);
+        commit_file(&project, ".codex/hooks.json", &hooks("^Bash$"));
+        commit_file(&project, "epic-only.txt", "retired epic work");
+        let retired_base = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["switch", "-qc", source]);
+        commit_file(&project, "delivery.txt", "retargeted delivery");
+        let old_tip = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", source]);
+
+        let mut task = task_with(id, None, TaskStatus::AwaitingMerge);
+        let old_target = cas_types::WorkTarget { target_branch: retired.into(), ..target.clone() };
+        task.deliverables.work_target = Some(old_target.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: old_target, assignee: "exited-worker".into(),
+            branch: source.into(), base_sha: retired_base,
+        });
+        task.deliverables.parked_branch = Some(source.into());
+        task.deliverables.mint_or_append(&old_tip);
+        let store = crate::store::open_task_store(&cas_dir).unwrap();
+        store.add(&task).unwrap();
+
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["branch", "-qD", retired, source]);
+        let current_hooks = hooks("^mcp__cs__");
+        commit_file(&project, ".codex/hooks.json", &current_hooks);
+        git(&project, &["push", "-q", "origin", "main"]);
+        let main = git(&project, &["rev-parse", "origin/main"]);
+        assert_eq!(git(&project, &["rev-parse", "main"]), main);
+        let previous_update = task.updated_at;
+        task.updated_at = chrono::Utc::now();
+        task.deliverables.work_target = Some(target.clone());
+        task.deliverables.work_target_pinned = true;
+        cas_store::correct_parked_delivery_proof_scope(
+            &cas_dir, &task, previous_update, "supervisor", "Retired epic lane",
+        ).unwrap();
+
+        without_spawn_disk_floor(&project);
+        app.set_worktree_manager_for_test(manager);
+        let result = app.prepare_worker_spawn(Some(worker), true, Some(id)).unwrap()
+            .run_for_task(Some(id)).unwrap();
+        let checkout = result.cwd.clone();
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), main);
+        app.finish_worker_spawn(result, None, Some(cas_mux::WorkerSpec::codex_default(worker)), Some(id.into()))
+            .unwrap();
+
+        let adopted = store.get(id).unwrap();
+        let start = adopted.deliverables.factory_branch_start.unwrap();
+        assert_eq!(start.work_target, target);
+        assert_eq!(start.base_sha, main);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), start.branch);
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD^1"]), main);
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        assert_eq!(adopted.deliverables.factory_branch_anchor.as_deref(), Some(head.as_str()));
+        assert!(adopted.deliverables.historical_factory_branch_anchors.contains(&old_tip));
+        assert_eq!(git(&checkout, &["diff", "--name-only", &main, "HEAD"]), "delivery.txt");
+        assert_eq!(git(&checkout, &["show", "HEAD:delivery.txt"]), git(&project, &["show", &format!("{old_tip}:delivery.txt")]));
+        assert_eq!(git(&checkout, &["rev-parse", &format!("origin/{source}")]), old_tip);
     }
 
     /// The row a same-name predecessor received must not swallow the
