@@ -1,4 +1,4 @@
-## Factory
+## Core Concepts
 
 ### Stranded parked deliveries
 
