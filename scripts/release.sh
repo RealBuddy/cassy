@@ -470,15 +470,35 @@ fi
 fetch_base
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
 main_sha="$(git rev-parse "$remote/main")"
-checks="$(head_checks "$main_sha")" \
+checks="$("$gh_bin" api "repos/$repo_slug/commits/$main_sha/check-runs?filter=all&per_page=100" --paginate --slurp)" \
     || die "cannot read main CI"
-jq -e --arg sha "$main_sha" '
-    [.[].check_runs[]] as $checks |
-    ($checks | length) > 0 and
-    all($checks[]; .head_sha == $sha and .status == "completed" and
-        (.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")) and
-    any($checks[]; (.name == "Fast Validation" or .name == "Full-set gate" or (.name | endswith(" / Full-set gate"))) and .conclusion == "success")
-' <<<"$checks" >/dev/null || die "main CI is not green at $main_sha; no release was prepared"
+main_ci_green() {
+    printf '%s\n%s\n' "$checks" "$1" | jq -se --arg sha "$main_sha" '
+        def green: .status == "completed" and (.conclusion | IN("success", "skipped", "neutral"));
+        def gate: .status == "completed" and .conclusion == "success" and
+            (.name == "Fast Validation" or .name == "Full-set gate" or (.name | endswith(" / Full-set gate")));
+        def incomplete_or_cancelled:
+            ((.status | IN("queued", "in_progress", "requested", "waiting", "pending")) and .conclusion == null) or
+            (.status == "completed" and .conclusion == "cancelled");
+        def suite_in($suites): .check_suite.id as $id | ($suites | index($id)) != null;
+
+        [.[0][].check_runs[]] as $checks |
+        [.[1][].workflow_runs[] | select(.head_sha == $sha)] as $runs |
+        [$runs[] | select(.event == "merge_group" and .status == "completed" and .conclusion == "success" and
+            (.path | IN(".github/workflows/full-validation.yml", ".github/workflows/ci.yml"))) | .check_suite_id | numbers] as $queue |
+        [$runs[] | select(.event == "push" and incomplete_or_cancelled) | .check_suite_id | numbers] as $push |
+        all($checks[]; .head_sha == $sha and .conclusion != "failure") and
+        any($checks[]; gate) and
+        (all($checks[]; green) or
+            (any($checks[]; gate and suite_in($queue)) and
+             all($checks[]; green or (incomplete_or_cancelled and suite_in($push)))))
+    ' >/dev/null
+}
+if ! main_ci_green '[]'; then
+    main_runs="$("$gh_bin" api "repos/$repo_slug/actions/runs?head_sha=$main_sha&per_page=100" --paginate --slurp)" \
+        || die "cannot read main CI workflow runs"
+    main_ci_green "$main_runs" || die "main CI is not green at $main_sha; no release was prepared"
+fi
 case "$branch" in
     main)
         [[ "$(git rev-parse HEAD)" == "$main_sha" ]] || die "update main to $remote/main before releasing"
