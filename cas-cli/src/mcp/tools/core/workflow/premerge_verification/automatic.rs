@@ -116,86 +116,69 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
 
 /// The account spawn_workers would launch (cas-c386). With no eligible home,
 /// refuse with each home's state rather than blame the default home.
-fn launch_account(cli: cas_mux::SupervisorCli, root: &Path) -> Result<Option<String>, String> {
-    let provider = match cli {
-        cas_mux::SupervisorCli::Claude => crate::accounts::Provider::Claude,
-        cas_mux::SupervisorCli::Codex => crate::accounts::Provider::Codex,
-        _ => return Ok(None),
-    };
+fn launch_account(
+    provider: crate::accounts::Provider,
+    root: &Path,
+) -> Result<crate::account_registry::Account, (String, bool)> {
     let Some(accounts) = dirs::home_dir()
         .and_then(|home| crate::account_registry::collect_for(provider, &home, false).ok())
     else {
-        return Ok(None);
+        return Err((format!("{} accounts could not be read", provider.name()), false));
     };
     let policy = crate::account_selection::load_policy(Some(root));
-    let selection =
-        crate::account_selection::launch_choice(&accounts, provider, chrono::Utc::now(), &policy);
+    let now = chrono::Utc::now();
+    let selection = crate::account_selection::launch_choice(&accounts, provider, now, &policy);
     if let Some(choice) = selection.recommended {
-        return Ok(Some(choice.account.name.clone()));
+        return Ok(choice.account.clone());
     }
     let homes = selection
         .excluded
         .iter()
-        .map(|(account, why)| format!("{}: {why}", account.folder.display()))
+        .map(|(account, why)| {
+            let alias = account.folder.file_name().unwrap_or_default().to_string_lossy();
+            format!("{alias}: {why}")
+        })
         .collect::<Vec<_>>()
         .join("; ");
-    Err(format!(
+    Err((format!(
         "no eligible {} account ({})",
         provider.name(),
         if homes.is_empty() { "no accounts found" } else { &homes }
-    ))
+    ), !selection.exhausted.is_empty()))
 }
 
-/// The verifier command, plus a notice when it fell back to Claude.
-fn command(root: &Path, output: &Path) -> Result<(Command, Option<String>), String> {
+fn launch_accounts(root: &Path) -> Result<(cas_mux::SupervisorCli, crate::account_registry::Account, Option<String>), (String, bool)> {
+    use crate::accounts::Provider;
+    use cas_mux::SupervisorCli;
+    match launch_account(Provider::Codex, root) {
+        Ok(account) => Ok((SupervisorCli::Codex, account, None)),
+        Err((codex, codex_exhausted)) => match launch_account(Provider::Claude, root) {
+            Ok(account) => Ok((SupervisorCli::Claude, account, Some(codex))),
+            Err((claude, claude_exhausted)) => Err((format!("{codex}; {claude}"), codex_exhausted || claude_exhausted)),
+        },
+    }
+}
+
+fn command(
+    root: &Path,
+    output: &Path,
+    cli: cas_mux::SupervisorCli,
+    account: &str,
+) -> Result<Command, String> {
+    let recipe_name = match cli {
+        cas_mux::SupervisorCli::Codex => "codex_sol_6_1",
+        cas_mux::SupervisorCli::Claude => "claude_opus_5_5",
+        other => return Err(format!("unsupported verifier harness: {other:?}")),
+    };
     let recipe = cas_factory::registry()
         .map_err(|e| e.to_string())?
         .recipes
-        .get("codex_sol_6_1")
-        .ok_or("verifier Codex recipe missing")?;
-    let mut cli = recipe.harness;
-    let mut model = recipe.model.clone();
-    let mut effort = recipe.default_effort;
-    // A daemon may have no provider account selector, even when the host has
-    // authenticated named accounts. Choose the account spawn_workers would
-    // (cas-c386), then use the checked launch environment supervisors use,
-    // rather than inheriting the daemon's default home. With no eligible
-    // Codex home, the same verifier runs on an eligible Claude account
-    // (cas-bdde); only when neither has one is the supervisor asked.
-    let mut notice = None;
-    let account = match launch_account(cli, root) {
-        Ok(account) => account,
-        Err(codex) if cli == cas_mux::SupervisorCli::Codex => {
-            match launch_account(cas_mux::SupervisorCli::Claude, root) {
-                Ok(Some(account)) => {
-                    let recipe = cas_factory::routing::registry()
-                        .map_err(|e| e.to_string())?
-                        .recipes
-                        .get("claude_opus_5_5")
-                        .ok_or("verifier Claude recipe missing")?;
-                    cli = cas_mux::SupervisorCli::Claude;
-                    model = recipe.model.clone();
-                    effort = recipe.default_effort;
-                    notice = Some(format!(
-                        "Automatic verifier started on Claude account {account} ({model}, {}): {codex}.",
-                        effort.as_str()
-                    ));
-                    Some(account)
-                }
-                Ok(None) => {
-                    return Err(format!(
-                        "{codex}; Claude accounts could not be read"
-                    ));
-                }
-                Err(claude) => {
-                    return Err(format!("{codex}; {claude}"));
-                }
-            }
-        }
-        Err(_) => None,
-    };
+        .get(recipe_name)
+        .ok_or_else(|| format!("verifier recipe {recipe_name} missing"))?;
+    let model = &recipe.model;
+    let effort = recipe.default_effort;
     let environment =
-        crate::hub::launch_env::resolve_for_project(cli, account.as_deref(), Some(root))
+        crate::hub::launch_env::resolve_for_project(cli, Some(account), Some(root))
             .map_err(|e| e.to_string())?;
     let mut command = Command::new(environment.executable);
     for key in environment.remove {
@@ -205,7 +188,7 @@ fn command(root: &Path, output: &Path) -> Result<(Command, Option<String>), Stri
     match cli {
         cas_mux::SupervisorCli::Codex => {
             sandbox_preflight()?;
-            command.args(codex_exec_args(&model, effort.as_str(), output));
+            command.args(codex_exec_args(model, effort.as_str(), output));
         }
         cas_mux::SupervisorCli::Claude => {
             command.args(["-p", "--model"]).arg(model).args([
@@ -220,13 +203,13 @@ fn command(root: &Path, output: &Path) -> Result<(Command, Option<String>), Stri
                 r#"{"autoMemoryEnabled":false,"claudeMdExcludes":["**/skills/exa-search/**"]}"#,
             ]);
         }
-        other => return Err(format!("unsupported verifier harness: {other:?}")),
+        _ => unreachable!(),
     }
     crate::internal_llm::isolate_command(&mut command);
     for key in ["CAS_AGENT_ID", "CLAUDECODE", "CODEX_THREAD_ID"] {
         command.env_remove(key);
     }
-    Ok((command, notice))
+    Ok(command)
 }
 
 /// The Codex verifier's `exec` arguments, after the sandbox preflight.
@@ -525,24 +508,41 @@ pub(super) fn launch_local(
     };
     // A replacement must not read an earlier attempt's verdict or overwrite
     // its stderr. The exact dispatch and candidate remain unchanged.
-    let directory = core.cas_root.join("verification-runs").join(&dispatch.id)
-        .join(format!("attempt-{:032x}", rand::random::<u128>()));
-    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    let output = directory.join("verdict.json");
+    let output = attempt_output(&core.cas_root, dispatch)?;
     let root = core.cas_root.clone();
-    launch_with_preparation(core, task, dispatch, output, move |output| {
-        let (mut command, notice) = command(&root, output)?;
-        command.current_dir(worktree);
-        Ok((command, notice))
+    launch_with_runner(core, task, dispatch, output, move |dispatch, input, output| {
+        run_with_failover(&root, &worktree, dispatch, input, output)
     })
 }
 
+fn attempt_output(root: &Path, dispatch: &VerificationDispatch) -> Result<PathBuf, String> {
+    let directory = root.join("verification-runs").join(&dispatch.id)
+        .join(format!("attempt-{:032x}", rand::random::<u128>()));
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    Ok(directory.join("verdict.json"))
+}
+
+#[cfg(test)]
 pub(crate) fn launch_with_preparation(
     core: &CasCore,
     task: &Task,
     dispatch: &VerificationDispatch,
     output: PathBuf,
     prepare: impl FnOnce(&Path) -> Result<(Command, Option<String>), String> + Send + 'static,
+) -> Result<Option<std::thread::JoinHandle<()>>, String> {
+    launch_with_runner(core, task, dispatch, output, move |dispatch, input, output| {
+        let (mut command, notice) = prepare(output)?;
+        let result = run_harness(dispatch, &mut command, input, output)?;
+        Ok((HarnessRun::Exited(result), notice))
+    })
+}
+
+fn launch_with_runner(
+    core: &CasCore,
+    task: &Task,
+    dispatch: &VerificationDispatch,
+    mut output: PathBuf,
+    run: impl FnOnce(&VerificationDispatch, &Path, &mut PathBuf) -> Result<(HarnessRun, Option<String>), String> + Send + 'static,
 ) -> Result<Option<std::thread::JoinHandle<()>>, String> {
     let live = cas_store::get_verification_dispatch(&core.cas_root, &dispatch.id)
         .map_err(|e| store_refusal(&e))?;
@@ -590,13 +590,13 @@ pub(crate) fn launch_with_preparation(
             let body = prompt(&worker, &task, &live)?;
             let input = output.with_file_name("prompt.txt");
             std::fs::write(&input, body).map_err(|e| e.to_string())?;
-            let (mut command, notice) = prepare(&output)?;
+            let (result, notice) = run(&live, &input, &mut output)?;
             if let Some(notice) = notice
                 && let Err(error) = attention(&worker, &live, &notice)
             {
                 tracing::warn!(dispatch_id = %live.id, %error, "Verifier startup notice failed");
             }
-            review(&worker, &live, &child.id, &mut command, &input, &output)
+            review(&worker, &live, &child.id, result, &output)
         })();
         // The existing daemon expiry sweep owns timeout escalation and its
         // durable dedupe key; do not emit a second timeout wake here.
@@ -693,14 +693,73 @@ fn resolved(core: &CasCore, dispatch: &VerificationDispatch) -> bool {
         .is_some_and(|t| t.is_terminal())
 }
 
-fn review(
-    core: &CasCore,
+enum HarnessRun {
+    Exited(std::process::Output),
+    AccountsExhausted(String),
+}
+
+fn run_with_failover(
+    root: &Path,
+    worktree: &Path,
     dispatch: &VerificationDispatch,
-    child: &str,
+    input: &Path,
+    output: &mut PathBuf,
+) -> Result<(HarnessRun, Option<String>), String> {
+    let mut attempted = std::collections::HashSet::new();
+    loop {
+        let (cli, account, fallback) = match launch_accounts(root) {
+            Ok(candidate) => candidate,
+            Err((detail, exhausted)) if exhausted || !attempted.is_empty() => {
+                return Ok((HarnessRun::AccountsExhausted(detail), None));
+            }
+            Err((detail, _)) => return Err(detail),
+        };
+        if !attempted.insert(account.folder.clone()) {
+            return Ok((HarnessRun::AccountsExhausted(format!(
+                "{} account {} reported exhausted credits or usage and was selected again",
+                account.provider.name(), account.name,
+            )), None));
+        }
+        if attempted.len() > 1 {
+            *output = attempt_output(root, dispatch)?;
+            std::fs::copy(input, output.with_file_name("prompt.txt")).map_err(|e| e.to_string())?;
+        }
+        let mut command = command(root, output, cli, &account.name)?;
+        command.current_dir(worktree);
+        let result = run_harness(dispatch, &mut command, input, output)?;
+        if !result.status.success()
+            && [result.stderr.as_slice(), result.stdout.as_slice()].into_iter().any(quota_refusal)
+        {
+            if let Err(error) = crate::account_selection::mark_exhausted(&account.folder, chrono::Utc::now()) {
+                return Ok((HarnessRun::AccountsExhausted(format!(
+                    "{} account {} reported exhausted credits or usage, but could not be marked unavailable: {error}",
+                    account.provider.name(), account.name,
+                )), None));
+            }
+            continue;
+        }
+        let notice = fallback.map(|reason| format!(
+            "Automatic verifier ran on Claude account {}: {reason}.", account.name,
+        ));
+        return Ok((HarnessRun::Exited(result), notice));
+    }
+}
+
+fn quota_refusal(output: &[u8]) -> bool {
+    String::from_utf8_lossy(output).lines().any(|line| {
+        let line = line.trim_start().to_ascii_lowercase();
+        let detail = line.strip_prefix("error: ").unwrap_or(&line);
+        ["your workspace is out of credits", "you've hit your usage limit", "you've hit your limit", "usage_limit_reached"]
+            .into_iter().any(|prefix| detail.starts_with(prefix))
+    })
+}
+
+fn run_harness(
+    dispatch: &VerificationDispatch,
     command: &mut Command,
     input: &Path,
     output: &Path,
-) -> Result<(), String> {
+) -> Result<std::process::Output, String> {
     let remaining = (dispatch.deadline_at - chrono::Utc::now())
         .to_std()
         .map_err(|_| "dispatch expired")?;
@@ -712,33 +771,51 @@ fn review(
         Stdio::from(stdin),
     )
     .map_err(|e| format!("harness failed or timed out: {e:?}"))?;
-    let stderr_log = output.with_file_name("harness.log");
-    let stdout_log = output.with_file_name("harness.stdout");
-    std::fs::write(&stderr_log, &result.stderr).map_err(|e| e.to_string())?;
+    std::fs::write(output.with_file_name("harness.log"), &result.stderr).map_err(|e| e.to_string())?;
     // cas-2b80b: keep what the harness printed, so a refused response can be
     // diagnosed from the dispatch audit instead of rerunning the review.
-    std::fs::write(&stdout_log, &result.stdout).map_err(|e| e.to_string())?;
+    std::fs::write(output.with_file_name("harness.stdout"), &result.stdout).map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+fn review(
+    core: &CasCore,
+    dispatch: &VerificationDispatch,
+    child: &str,
+    run: HarnessRun,
+    output: &Path,
+) -> Result<(), String> {
+    let stderr_log = output.with_file_name("harness.log");
+    let stdout_log = output.with_file_name("harness.stdout");
     // GH #2141: a provider safety refusal is this dispatch's infrastructure
     // ERROR, never a code verdict; the refused output stays in the logs.
-    let refused = !result.status.success()
-        && (provider_policy_refusal(&result.stderr) || provider_policy_refusal(&result.stdout));
-    if !result.status.success() && !refused {
-        return Err(format!(
-            "harness exited {}; stderr tail ({}):\n{}",
-            result.status,
-            stderr_log.display(),
-            tail(&result.stderr),
-        ));
-    }
-    let bytes = if refused {
-        serde_json::json!({"status": "error", "summary": format!(
-            "{PROVIDER_POLICY_CODE}: the provider's safety filter refused this review before any verdict; refused output kept at {}",
-            stderr_log.display(),
-        )}).to_string().into_bytes()
-    } else if output.exists() {
-        std::fs::read(output).map_err(|e| e.to_string())?
-    } else {
-        result.stdout
+    let (bytes, stderr, refused) = match run {
+        HarnessRun::AccountsExhausted(detail) => {
+            let detail = crate::mcp::tools::service::agent_search_system::system::redact_known_credentials(&detail);
+            (serde_json::json!({
+                "status": "supervisor_call", "summary": format!(
+                    "{ACCOUNTS_EXHAUSTED_CODE}: No verifier account is available. {detail}. {}",
+                    direct_verdict(dispatch),
+                ),
+            }).to_string().into_bytes(), Vec::new(), false)
+        }
+        HarnessRun::Exited(result) => {
+            let refused = !result.status.success()
+                && (provider_policy_refusal(&result.stderr) || provider_policy_refusal(&result.stdout));
+            let bytes = if refused {
+                serde_json::json!({"status": "error", "summary": format!(
+                    "{PROVIDER_POLICY_CODE}: the provider's safety filter refused this review before any verdict; refused output kept at {}",
+                    stderr_log.display(),
+                )}).to_string().into_bytes()
+            } else if !result.status.success() {
+                return Err(format!("harness exited {}; stderr tail ({}):\n{}", result.status, stderr_log.display(), tail(&result.stderr)));
+            } else if output.exists() {
+                std::fs::read(output).map_err(|e| e.to_string())?
+            } else {
+                result.stdout
+            };
+            (bytes, result.stderr, refused)
+        }
     };
     let mut arguments = final_json_object(&bytes).ok_or_else(|| {
         format!(
@@ -747,7 +824,7 @@ fn review(
             stdout_log.display(),
             tail(&bytes),
             stderr_log.display(),
-            tail(&result.stderr),
+            tail(&stderr),
         )
     })?;
     arguments.insert("task_id".into(), serde_json::json!(dispatch.task_id));
@@ -810,6 +887,12 @@ fn review(
 /// decides that the run is infrastructure; it never becomes a code verdict.
 const PROVIDER_POLICY_REFUSAL: &str = "flagged for possible cybersecurity risk";
 const PROVIDER_POLICY_CODE: &str = "verifier_provider_policy";
+const ACCOUNTS_EXHAUSTED_CODE: &str = "verifier_accounts_exhausted";
+
+pub(crate) fn waiting_on_exhausted_accounts(verdict: &Verification) -> bool {
+    verdict.status == VerificationStatus::SupervisorCall
+        && refusal_code(&verdict.summary) == ACCOUNTS_EXHAUSTED_CODE
+}
 
 fn provider_policy_refusal(output: &[u8]) -> bool {
     String::from_utf8_lossy(output).lines()
@@ -1901,10 +1984,18 @@ mod tests {
         std::fs::write(
             &script,
             r#"#!/bin/sh
+codex_home=${CODEX_HOME:-"$HOME/.codex"}
 if [ "$1" = login ]; then
-    [ -f "$CODEX_HOME/auth.json" ] || exit 1
+    [ -f "$codex_home/auth.json" ] || exit 1
     echo 'Logged in using ChatGPT'
     exit 0
+fi
+if [ "$1" = exec ] && [ -n "$CAS_TEST_VERIFIER_ACCOUNTS" ]; then
+    printf '%s\n' "${codex_home##*/}" >> "$CAS_TEST_VERIFIER_ACCOUNTS"
+    if [ "${codex_home##*/}" = .codex ] || [ "$CAS_TEST_VERIFIER_STATUS" = all_exhausted ]; then
+        echo 'ERROR: Your workspace is out of credits. Add credits to continue.' >&2
+        exit 1
+    fi
 fi
 if [ "$CAS_TEST_VERIFIER_STATUS" = late_error ] || [ "$CAS_TEST_VERIFIER_STATUS" = harness_failed ] || [ "$CAS_TEST_VERIFIER_STATUS" = malformed ] || [ "$CAS_TEST_VERIFIER_STATUS" = target_move ] || [ "$CAS_TEST_VERIFIER_STATUS" = no_code ]; then
     while [ ! -f "$CAS_TEST_VERIFIER_GATE" ]; do sleep 0.05; done
@@ -1937,10 +2028,15 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         // cas-bdde: a logged-in Claude CLI, written before any child runs.
         let claude = bin.join("claude");
-        std::fs::write(
-            &claude,
-            "#!/bin/sh\n[ \"$1\" = --version ] && { echo '9.9.9 (Claude Code)'; exit 0; }\necho '{\"loggedIn\":true}'\n",
-        )
+        std::fs::write(&claude, r#"#!/bin/sh
+[ "$1" = --version ] && { echo '9.9.9 (Claude Code)'; exit 0; }
+if [ "$1" = -p ] && [ -n "$CAS_TEST_VERIFIER_ACCOUNTS" ]; then
+    printf '%s\n' "${CLAUDE_CONFIG_DIR##*/}" >> "$CAS_TEST_VERIFIER_ACCOUNTS"
+    echo "You've hit your limit"
+    exit 1
+fi
+echo '{"loggedIn":true}'
+"#)
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         // cas-40040: the read-only sandbox preflight probes `bwrap` on PATH.
@@ -2478,25 +2574,6 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             eprintln!("NO_CODE_CLOSE case={case} status={status} dispatch={} verifier={:?} verdict={}",
                 dispatch.id, verdict.agent_id, verdict.id);
         }
-        // With no eligible home left, the refusal names each home's state
-        // instead of blaming only the logged-out default home.
-        std::fs::write(
-            account.join("sessions/usage.jsonl"),
-            serde_json::json!({
-                "timestamp": chrono::Utc::now(), "payload": {"rate_limits": {
-                    "primary": {"used_percent": 100.0, "window_minutes": 10080,
-                        "resets_at": (chrono::Utc::now() + chrono::Duration::days(2)).timestamp()}
-                }}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let refused = command(env.home(), &env.home().join("verdict.json")).unwrap_err();
-        for needle in [".codex-review", "100%", " ET", "not logged in"] {
-            assert!(refused.contains(needle), "{needle}: {refused}");
-        }
-        // cas-bdde: with every Codex home ineligible, an eligible Claude home
-        // runs the same verifier, and the notice names harness and account.
         let claude_home = env.home().join(".claude-review");
         std::fs::create_dir_all(&claude_home).unwrap();
         let reset = (chrono::Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
@@ -2509,15 +2586,40 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             .to_string(),
         )
         .unwrap();
-        let (fallback, notice) = command(env.home(), &env.home().join("verdict.json")).unwrap();
-        assert!(fallback.get_args().any(|arg| arg == "-p"), "{fallback:?}");
-        assert!(
-            // HOME is the short socket alias (cas-3f0a); compare the directories.
-            fallback.get_envs().any(|(key, value)| key == "CLAUDE_CONFIG_DIR"
-                && value.is_some_and(|dir| std::fs::canonicalize(dir).ok() == std::fs::canonicalize(&claude_home).ok())),
-            "{fallback:?}"
-        );
-        let notice = notice.expect("fallback notice");
-        assert!(notice.contains("Claude") && notice.contains("review"), "{notice}");
+        std::fs::write(env.home().join(".codex/auth.json"), "{}").unwrap();
+        let launches = env.home().join("verifier-accounts");
+        let response = env.home().join("quota-response.json");
+        std::fs::write(&response, r#"{"status":"rejected","summary":"Fixture verdict"}"#).unwrap();
+        env.set("CAS_TEST_VERIFIER_ACCOUNTS", &launches);
+        env.set("CAS_TEST_VERIFIER_RESPONSE", &response);
+        let (_dir, core, _, dispatches) = contention_fixture(&["cas-credit-retry", "cas-credit-exhausted"]);
+        env.set("CAS_ROOT", &core.cas_root);
+        for ((task, dispatch), mode, attempts, status) in [
+            (&dispatches[0], "one_exhausted", vec![".codex", ".codex-review"], VerificationStatus::Rejected),
+            (&dispatches[1], "all_exhausted", vec![".codex-review", ".claude-review"], VerificationStatus::SupervisorCall),
+        ] {
+            env.set("CAS_TEST_VERIFIER_STATUS", mode);
+            std::fs::write(&launches, "").unwrap();
+            launch_local(&core, task, dispatch).unwrap().unwrap().join().unwrap();
+            assert_eq!(std::fs::read_to_string(&launches).unwrap().lines().collect::<Vec<_>>(), attempts);
+            let verdict = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id).unwrap().unwrap();
+            assert_eq!(verdict.status, status);
+            assert!(launch_local(&core, task, dispatch).unwrap().is_none());
+            let prompts = crate::store::open_prompt_queue_store(&core.cas_root).unwrap().peek_all(10).unwrap();
+            assert_eq!(prompts.iter().filter(|row| row.prompt.contains(&dispatch.id)).count(), 1);
+            if status == VerificationStatus::SupervisorCall {
+                assert!(waiting_on_exhausted_accounts(&verdict));
+                for name in attempts {
+                    assert!(verdict.summary.contains(name));
+                }
+            }
+        }
+        let provider = crate::accounts::Provider::Codex;
+        let accounts = crate::account_registry::collect_for(provider, env.home(), false).unwrap();
+        let policy = crate::account_selection::load_policy(Some(&core.cas_root));
+        let now = chrono::Utc::now();
+        assert!(crate::account_selection::launch_choice(&accounts, provider, now, &policy).recommended.is_none());
+        let eligible = crate::account_selection::launch_choice(&accounts, provider, now + chrono::Duration::hours(1), &policy);
+        assert_eq!(eligible.recommended.unwrap().account.name, "main");
     }
 }
