@@ -8325,13 +8325,12 @@ mod tests {
         let worker = "retargeted-worker";
         let retired = "epic/retired";
         let source = "factory/exited-worker-cas-b038";
-        let hooks = |matcher: &str| serde_json::json!({"hooks": {"PreToolUse": [{
-            "matcher": matcher,
-            "hooks": [{"type": "command", "command": "CAS_HOOK_HARNESS=codex cas hook PreToolUse", "timeout": 120}]
-        }]}}).to_string();
+        let current_hooks = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.codex/hooks.json"));
+        let mut stale_hooks: serde_json::Value = serde_json::from_str(current_hooks).unwrap();
+        stale_hooks["hooks"]["PostToolUse"][0]["matcher"] = serde_json::json!("^Bash$");
         std::fs::create_dir_all(project.join(".codex")).unwrap();
         git(&project, &["switch", "-qc", retired]);
-        commit_file(&project, ".codex/hooks.json", &hooks("^Bash$"));
+        commit_file(&project, ".codex/hooks.json", &stale_hooks.to_string());
         commit_file(&project, "epic-only.txt", "retired epic work");
         let retired_base = git(&project, &["rev-parse", "HEAD"]);
         git(&project, &["switch", "-qc", source]);
@@ -8354,11 +8353,19 @@ mod tests {
         git(&project, &["switch", "-q", "main"]);
         git(&project, &["branch", "-qD", retired, source]);
         std::fs::create_dir_all(project.join(".codex")).unwrap();
-        let current_hooks = hooks("^mcp__cs__");
-        commit_file(&project, ".codex/hooks.json", &current_hooks);
+        commit_file(&project, ".codex/hooks.json", current_hooks);
         git(&project, &["push", "-q", "origin", "main"]);
         let main = git(&project, &["rev-parse", "origin/main"]);
         assert_eq!(git(&project, &["rev-parse", "main"]), main);
+        let stale_checkout = env.home().join("stale-hooks-control");
+        let stale_checkout = stale_checkout.to_str().unwrap();
+        git(&project, &["worktree", "add", "--detach", stale_checkout, &old_tip]);
+        let refused = cas_pty::prepare_codex_project_hooks_in(
+            &env.home().join("probe.toml"), std::path::Path::new(stale_checkout),
+        ).unwrap_err().to_string();
+        assert_eq!(refused.split_once(':').map(|(code, _)| code), Some("codex_main_checkout_hooks_stale"));
+        git(&project, &["worktree", "remove", stale_checkout]);
+
         let previous_update = task.updated_at;
         task.updated_at = chrono::Utc::now();
         task.deliverables.work_target = Some(target.clone());
