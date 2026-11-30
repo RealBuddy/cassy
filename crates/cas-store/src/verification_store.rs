@@ -2645,11 +2645,16 @@ fn correct_parked_delivery_proof_scope_inner(
     // GH #2045: clearing methodology changes no reviewed code. Retain only
     // the resolved approval for this unchanged delivery/scope; close still
     // checks the live source and exact candidate landing independently.
+    // cas-ed55: risk on a merged delivery is likewise close-gate evidence,
+    // not reviewed code or review tier.
     let execution_note_only = allow_merged_delivery && !require_merged_delivery
         && original.execution_note.is_some() && corrected_task.execution_note.is_none()
+        && original.risk == corrected_task.risk;
+    let risk_only = require_merged_delivery && original.risk != corrected_task.risk
+        && original.execution_note == corrected_task.execution_note;
+    let preserves_delivery = (execution_note_only || risk_only)
         && original.assignee == corrected_task.assignee
         && original.external_ref == corrected_task.external_ref
-        && original.risk == corrected_task.risk
         && original.proof_targets == corrected_task.proof_targets
         && original.deliverables.work_target == corrected_task.deliverables.work_target
         && original.deliverables.factory_branch_start == corrected_task.deliverables.factory_branch_start
@@ -2658,7 +2663,7 @@ fn correct_parked_delivery_proof_scope_inner(
         && original.deliverables.parked_branch == corrected_task.deliverables.parked_branch
         && original.deliverables.commit_hash == corrected_task.deliverables.commit_hash
         && original.deliverables.files_changed == corrected_task.deliverables.files_changed;
-    let preserve_approval = if execution_note_only
+    let preserve_approval = if preserves_delivery
         && let Some(active) = dispatch.as_ref()
         && active.state == VerificationDispatchState::Resolved
         // Synthetic candidates carry source identity in their manifest, not
