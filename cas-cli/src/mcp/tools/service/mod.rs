@@ -1308,12 +1308,8 @@ impl CasService {
                 }
                 "worktree_merge" => {
                     // `task_id` binds a delivery merge to its immutable task
-                    // receipt and is consumed by target resolution. It is not
-                    // an incidental task-domain field. cas-4150: the red-CI
-                    // refusal tells a supervisor to retry with
-                    // `supervisor_override` and `reason`; worktree_merge
-                    // consumes both (live-supervisor check, required reason,
-                    // decision note on `task_id`), so they belong here.
+                    // receipt. Legacy override fields are accepted so old
+                    // clients get the usual CI refusal and recovery guidance.
                     Some(&[
                         "action",
                         "id",
@@ -1325,7 +1321,7 @@ impl CasService {
                         "reason",
                     ])
                 }
-                "train_merge" => Some(&["action", "id", "task_ids", "supervisor_override", "reason"]),
+                "train_merge" => Some(&["action", "id", "task_ids"]),
                 "train_freeze" => Some(&["action", "id", "reason", "decision"]),
                 "claim" => Some(&["action", "external_ref", "request_id"]),
                 "claim_status" => Some(&["action", "request_id"]),
@@ -1429,7 +1425,7 @@ impl CasService {
                 "train_merge" => {
                     let train = req.id.ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "train_merge requires id=<epic>"))?;
                     let inner = this.inner.clone();
-                    tokio::task::spawn_blocking(move || inner.train_merge(&train, req.task_ids.as_deref(), req.supervisor_override.unwrap_or(false), req.reason.as_deref()))
+                    tokio::task::spawn_blocking(move || inner.train_merge(&train, req.task_ids.as_deref()))
                         .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
                         .map(Self::success)
                         .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))

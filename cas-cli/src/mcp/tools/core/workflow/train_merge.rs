@@ -31,8 +31,6 @@ struct Queue {
     outcomes: Vec<String>,
     waiting: Option<String>,
     #[serde(default)]
-    ci_override: Option<String>,
-    #[serde(default)]
     revision: u64,
     #[serde(default)]
     advancement: Option<Advancement>,
@@ -265,14 +263,10 @@ impl Drop for AdvancementGuard {
 
 impl CasCore {
     // gate[G-113 train-merge integrity]: Train merge preconditions (supervisor, epic target, queue, entries)
-    // gate-audit[ci_override]: selector Derived newly accepted G-114 token; final receipt records it.
-    // gate-audit[prior_override]: selector Replayed stored decision token; reuse does not mint another override.
     pub(crate) fn train_merge(
         &self,
         train: &str,
         ordered: Option<&[String]>,
-        supervisor_override: bool,
-        reason: Option<&str>,
     ) -> Result<String> {
         let actor = self
             .resolve_live_supervisor_authority()
@@ -319,7 +313,6 @@ impl CasCore {
             queue.supervisor = actor.id.clone();
             // GH #1819: entries already merged or closed need no daemon pass.
             settle(&self.cas_root, &path, &mut queue, &*tasks)?;
-            let prior_override = queue.ci_override.clone();
             if let Some(ordered) = ordered {
                 let existing = queue
                     .entries
@@ -352,14 +345,7 @@ impl CasCore {
                 }
             }
             if queue.active() {
-                queue.ci_override = crate::train_ci::guard(
-                    self,
-                    train,
-                    &target,
-                    queue.ci_override.as_deref(),
-                    supervisor_override,
-                    reason,
-                )?;
+                crate::train_ci::guard(&self.cas_root, train, &target)?;
                 queue.session = session.into();
             }
             save(&path, &mut queue)?;
@@ -373,12 +359,9 @@ impl CasCore {
             let receipt = format!("{} Committed revision {}. Queued positions: [{}].{}",
                 queue.render(), queue.revision, positions,
                 crate::ops::fleet::auto_focus_epic(&self.cas_root, session, train));
-            return Ok(if queue.ci_override.is_some() && queue.ci_override != prior_override {
-                crate::gates::override_tag("G-114", receipt)
-            } else { receipt });
+            return Ok(receipt);
         }
-        let ci_override =
-            crate::train_ci::guard(self, train, &target, None, supervisor_override, reason)?;
+        crate::train_ci::guard(&self.cas_root, train, &target)?;
         let mut candidates = tasks.list(Some(TaskStatus::AwaitingMerge))?;
         candidates.sort_by(|a, b| (a.updated_at, &a.id).cmp(&(b.updated_at, &b.id)));
         let ids = match ordered {
@@ -423,7 +406,6 @@ impl CasCore {
             next: 0,
             outcomes: vec![],
             waiting: None,
-            ci_override,
             revision: 0,
             advancement: None,
             advancement_reclaims: vec![],
@@ -435,8 +417,7 @@ impl CasCore {
         // GH #2169: every queued delivery's review starts now, outside the publication lock.
         drop(target_lock);
         start_queued_reviews(self, &queue, &*tasks, 0, || true);
-        let receipt = format!("{}{}", queue.render(), crate::ops::fleet::auto_focus_epic(&self.cas_root, session, train));
-        Ok(if queue.ci_override.is_some() { crate::gates::override_tag("G-114", receipt) } else { receipt })
+        Ok(format!("{}{}", queue.render(), crate::ops::fleet::auto_focus_epic(&self.cas_root, session, train)))
     }
 }
 
@@ -608,7 +589,6 @@ fn start_queued_reviews(
 
 /// Existing daemon scan, off its control loop. No additional CI stage or
 /// model turn is needed to consume an approved candidate.
-// gate-audit[ci_override]: selector Derived accepted G-114 token forwarded in response; not another request flag.
 pub(crate) async fn resume_pending(root: &Path, session: &str) -> Result<()> {
     let unchecked = crate::mcp::tools::core::task::lifecycle::parked_conflicts::scan(root)?;
     let paths = match std::fs::read_dir(directory(root)) {
@@ -669,14 +649,7 @@ pub(crate) async fn resume_pending(root: &Path, session: &str) -> Result<()> {
             if !queue.active() {
                 break;
             }
-            if let Err(error) = crate::train_ci::guard(
-                &core,
-                &queue.train,
-                &queue.target,
-                queue.ci_override.as_deref(),
-                false,
-                None,
-            ) {
+            if let Err(error) = crate::train_ci::guard(root, &queue.train, &queue.target) {
                 queue.waiting = Some(error.to_string());
                 save(&path, &mut queue)?;
                 break;
@@ -1350,6 +1323,11 @@ mod tests {
             "red_since":"bad-tip", "run_id":"17", "run_attempt":1, "outcome":"FAIL", "failures":["fixture::regression"],
             "complete_log":"complete-workflow-logs.zip"});
         std::fs::write(ci_dir.join("state.json"), red.to_string()).unwrap();
+        let queue_path = path(&fixture.root, fixture._repo.path(), "epic/train").unwrap();
+        let mut legacy_queue: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&queue_path).unwrap()).unwrap();
+        legacy_queue["ci_override"] = "17:1:bad-tip".into();
+        std::fs::write(&queue_path, legacy_queue.to_string()).unwrap();
         resume_pending(&fixture.root, "queue-session")
             .await
             .unwrap();
@@ -1359,34 +1337,15 @@ mod tests {
             "a running queue must hold on red CI"
         );
         let service = crate::mcp::CasService::new(fixture.core.clone(), None);
-        let request = |override_ci, reason| {
-            serde_json::from_value(serde_json::json!({
-            "action":"train_merge", "id":"cas-train", "supervisor_override":override_ci, "reason":reason,
-        })).unwrap()
-        };
-        let _ = service
-                .factory(Parameters(request(false, None::<&str>)))
-                .await
-                .unwrap_err()
-                .message;
-        let _ = service
-                .factory(Parameters(request(true, None)))
-                .await
-                .unwrap_err()
-                .message;
-        service
-            .factory(Parameters(request(true, Some("merge the reviewed repair"))))
-            .await
-            .unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "action":"train_merge", "id":"cas-train",
+        })).unwrap();
+        let refusal = service.factory(Parameters(request)).await.unwrap_err();
+        assert!(refusal.message.contains("[G-114]"), "{refusal}");
         assert!(
-            fixture
-                .core
-                .open_task_store()
-                .unwrap()
-                .get("cas-train")
-                .unwrap()
-                .notes
-                .contains("TRAIN SUITE OVERRIDE")
+            read(&queue_path).unwrap().unwrap().waiting
+                .is_some_and(|message| message.contains("[G-114]")),
+            "the stored override must not release the queue"
         );
         // Exercise the ordinary merge entry, rather than just the reservation
         // helper. Singles cannot overtake the queued first delivery.
@@ -1430,12 +1389,6 @@ mod tests {
             "pending verdict must retain the first position"
         );
         assert!(!operations.is_ancestor(&fixture.shas[0], "epic/train"));
-        assert!(
-            held.waiting
-                .as_deref()
-                .is_some_and(|message| message.contains(&dispatch.id)),
-            "the exact red override must allow the queue to reach review"
-        );
         let service = crate::mcp::CasService::new(fixture.core.clone(), None);
         let request = serde_json::from_value(serde_json::json!({
             "action": "add", "task_id": fixture.ids[0], "dispatch_id": dispatch.id,
@@ -1444,10 +1397,6 @@ mod tests {
         .unwrap();
         let approval = service.verification(Parameters(request)).await.unwrap();
         assert_ne!(approval.is_error, Some(true), "{approval:?}");
-        // A rerun attempt is not covered by the earlier override. Green then
-        // releases the same durable position without another override.
-        red["run_attempt"] = 2.into();
-        std::fs::write(ci_dir.join("state.json"), red.to_string()).unwrap();
         resume_pending(&fixture.root, "queue-session")
             .await
             .unwrap();

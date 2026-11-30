@@ -168,7 +168,7 @@ fn cas_bfa1_focus_publishes_missing_epic_and_advances_stale_local() {
             let core = crate::mcp::CasCore::with_daemon(root.to_path_buf(), None, None);
             core.set_agent_id_for_testing(owner.id.clone());
             focus_epic(root, "publication-test", FocusEpic::Clear).unwrap();
-            core.train_merge(&epic.id, Some(&[]), false, None).unwrap();
+            core.train_merge(&epic.id, Some(&[])).unwrap();
             assert_eq!(super::pinned_epic("publication-test").as_deref(), Some(epic.id.as_str()));
 
             crate::mcp::tools::core::task::release_train::mark_cut_trains(

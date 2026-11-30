@@ -424,8 +424,6 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             Some(&request.task),
             request.allow_trunk,
             request.cleanup,
-            false,
-            None,
             Some(request),
         )
         .await;
