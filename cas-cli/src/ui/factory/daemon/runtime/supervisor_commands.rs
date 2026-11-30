@@ -225,7 +225,9 @@ impl FactoryDaemon {
             }
             return;
         }
-        if let Err(detail) = self.begin_supervisor_restart(&request.requester) {
+        if let Err(detail) = self.begin_supervisor_restart(&request.requester)
+            && request.requester != crate::supervisor_auto_clear::SOURCE
+        {
             let name = self.app.supervisor_name().to_string();
             let (root, session) = (self.app.cas_dir().to_path_buf(), self.session_name.clone());
             super::store_worker::submit_write("supervisor restart refusal", move || {
