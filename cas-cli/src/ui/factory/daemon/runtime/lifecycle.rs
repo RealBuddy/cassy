@@ -352,7 +352,7 @@ pub(super) fn staff_ready_work(
         .collect::<Vec<_>>();
     ready.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.id.cmp(&right.id)));
     let ready = ready.into_iter().map(|task| task.id).collect::<Vec<_>>();
-    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref()) {
+    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref(), None) {
         Ok(staffed) => staffed,
         Err(error) => {
             tracing::warn!(%error, "daemon staffing spawn enqueue failed");

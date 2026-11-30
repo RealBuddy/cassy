@@ -622,7 +622,7 @@ pub(crate) fn reclaim(
         && !task.notes.lines().any(|line| line.starts_with(ROUTE_MARKER))
     {
         crate::store::open_spawn_queue_store(root).map_err(|error| error.to_string())?
-            .enqueue_ready_workers(&[task.id], free_worker_slots(root), Some(session))
+            .enqueue_ready_workers(&[task.id], free_worker_slots(root), Some(session), None)
             .map_err(|error| error.to_string())?;
     }
     Ok(true)

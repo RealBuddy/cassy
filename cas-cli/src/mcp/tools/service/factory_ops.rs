@@ -1332,7 +1332,7 @@ pub(crate) fn build_spawn_spec_json_with_project_config(
 /// not smuggle in a partial explicit recipe through `workers=[...]`. Reject
 /// those fields before queueing so the lane's fallback policy remains
 /// unambiguous and explicit recipes retain their fail-closed behavior.
-fn build_lane_spawn_specs(
+pub(crate) fn build_lane_spawn_specs(
     slots: usize,
     lane: &str,
     config_dir: Option<&str>,
@@ -1417,7 +1417,7 @@ fn build_lane_spawn_specs(
 /// defaults and the optional `workers=[{...}]` entries as the final cascade
 /// layer. This deliberately reuses `cas_factory::resolve_specs` rather than
 /// introducing an MCP-only interpretation of worker configuration.
-fn build_spawn_specs_with_project_config(
+pub(crate) fn build_spawn_specs_with_project_config(
     slots: usize,
     cli: Option<&str>,
     model: Option<&str>,
