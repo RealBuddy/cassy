@@ -5,6 +5,8 @@
 //! cas-dab7: the one exception is an exit the PR's code did not cause (the
 //! runner was lost or the queue's check timed out); it is requeued once per
 //! head, and a second exit on that head reaches a person as before.
+//! cas-e722: a job timeout, or failing tests that are all known flakes,
+//! qualify too.
 
 use std::path::Path;
 
@@ -78,6 +80,7 @@ pub(crate) struct FailedRunLookups {
     named: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, String>>>,
     tests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
     annotations: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
+    flakes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
 }
 
 impl FailedRunLookups {
@@ -138,23 +141,30 @@ impl FailedRunLookups {
         run_id.and_then(|id| self.tests.lock().ok()?.get(&id).cloned()).unwrap_or_default()
     }
 
-    /// cas-dab7: why a queue exit is the runner's fault rather than the PR's,
-    /// or `None`. Only a queue exit of a known head whose run names no
-    /// failing test qualifies: GitHub removed it for `checks_timed_out`, or
-    /// its first failed job carries a runner-infrastructure annotation.
+    /// cas-dab7: why a queue exit is not the PR's fault, or `None`. Only a
+    /// queue exit of a known head qualifies. With failing tests named, every
+    /// one must be a known flake (cas-e722). With none, GitHub removed it for
+    /// `checks_timed_out`, or its run carries a runner-infrastructure or job
+    /// timeout annotation.
     pub(crate) fn infra_cause(&self, transport: &dyn CiTransport, ejection: &MergeQueueEjection) -> Option<String> {
         /// Runner loss or cancellation, in GitHub's annotation wording.
         const INFRA: [&str; 4] = [
             "lost communication with the server",
             "received a shutdown signal",
-            "exceeded the maximum execution time",
+            super::ci_watch::JOB_TIMEOUT,
             "exit code 143",
         ];
-        if !ejection.occurrence.starts_with("queue-exit:")
-            || ejection.head_sha.is_empty()
-            || !self.failing_test_names(ejection.failed_run_id).is_empty()
-        {
+        if !ejection.occurrence.starts_with("queue-exit:") || ejection.head_sha.is_empty() {
             return None;
+        }
+        let tests = self.failing_test_names(ejection.failed_run_id);
+        if !tests.is_empty() {
+            let run_id = ejection.failed_run_id?;
+            let known = Self::remember(&self.flakes, run_id, || {
+                transport.known_flaky_tests(run_id, ejection.pr_number, &tests).ok()
+            })?;
+            return tests.iter().all(|test| known.contains(test))
+                .then(|| format!("known flaky test(s) {}", tests.join(", ")));
         }
         if ejection.removal_reason.as_deref() == Some("checks_timed_out") {
             return Some("the merge queue's check timed out".to_string());
@@ -214,7 +224,7 @@ pub(crate) fn requeue_infra_exits(
                 return true;
             }
             let _ = store.append_note(&ejection.task_id, &format!(
-                "PR #{} re-entered the merge queue automatically after an infra-only exit ({cause}); a second exit at this head will be relayed. {marker}",
+                "PR #{} re-entered the merge queue automatically after an exit its diff did not cause ({cause}); a second exit at this head will be relayed. {marker}",
                 ejection.pr_number,
             ));
             tracing::info!(task_id = %ejection.task_id, pr = ejection.pr_number, %cause, "cas-dab7: requeued infra-only queue exit");
