@@ -202,37 +202,34 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(json.loads(included.stdout.split("=", 1)[1]), ["cas-a111", "cas-a222", "cas-a444", "cas-e3041"])
         self.assertNotIn("no_code_members", json.loads(report.read_text()))
 
-    def test_orphan_attempt_on_landed_fragment_passes_while_dropped_fix_refuses(self):
+    def test_unlanded_claim_refuses_until_the_release_retires_it_with_a_reason(self):
         # Replays cas-1a8e: fe7d2d9a1a landed the fragment without a task
-        # suffix; ae5dd5b9 "(cas-1a8e)" was a later attempt that never merged.
+        # suffix; ae5dd5b9 "(cas-1a8e)" built on it and never merged.
         f = self.f
         base = f.git("rev-parse", "HEAD")
         (f.worktree / "changelog.d").mkdir()
         (f.worktree / "wake.rs").write_text("landed wake fix\n")
         (f.worktree / "changelog.d/cas-b111.md").write_text("### Fixed\n\n- **Wake** — landed.\n")
         f.commit("classify wakes and add their fragment")
-        f.git("checkout", "-b", "orphan")
-        (f.worktree / "wake.rs").write_text("landed wake fix\n// repair comment\n")
-        f.commit("fix: repair attempt (cas-b111)")
-        f.git("checkout", "-b", "dropped", base)
-        (f.worktree / "peer.rs").write_text("peer fix\n")
-        dropped = f.commit("fix: peer wake (cas-b222)")
+        f.git("checkout", "-b", "repair")
+        (f.worktree / "wake.rs").write_text("landed wake fix\nrepair\n")
+        repair = f.commit("fix: repair attempt (cas-b111)")
         f.git("checkout", "main")
-        (f.worktree / "changelog.d/cas-b222.md").write_text("### Fixed\n\n- **Peer** — claimed.\n")
-        f.commit("notes kept after a rebase dropped the fix")
+        draft = f.root / "draft.md"
 
-        def audit():
-            return subprocess.run([sys.executable, str(ROOT / "release_changelog.py"), "verify-deliveries", base],
-                                  cwd=f.worktree, env={**f.env, "CAS_ROOT": str(f.root / "no-store")},
-                                  capture_output=True, text=True)
-        refused = audit()
+        def audit(retired):
+            draft.write_text("<!-- CAS_RELEASE_INPUTS " + json.dumps({"retired_commits": retired}) + " -->\n")
+            return subprocess.run([sys.executable, str(ROOT / "release_changelog.py"), "verify-deliveries", base,
+                                   "--notes", str(draft)], cwd=f.worktree,
+                                  env={**f.env, "CAS_ROOT": str(f.root / "no-store")}, capture_output=True, text=True)
+        refused = audit({})
         self.assertNotEqual(refused.returncode, 0, refused.stdout)
-        self.assertIn("cas-b222", refused.stderr)
-        self.assertIn(dropped, refused.stderr)
-        self.assertNotIn("cas-b111", refused.stderr)
-        f.git("merge", "--no-ff", "dropped", "-m", "land the dropped fix")
-        landed = audit()
-        self.assertEqual(landed.returncode, 0, landed.stderr)
+        self.assertIn("cas-b111", refused.stderr)
+        self.assertIn(repair, refused.stderr)
+        self.assertNotEqual(audit({repair: " "}).returncode, 0, "retiring a commit requires a reason")
+        retired = audit({repair: "matches the landed fix apart from a comment"})
+        self.assertEqual(retired.returncode, 0, retired.stderr)
+        self.assertIn("cas-b111", json.loads(retired.stdout.split("=", 1)[1]))
 
     def test_complete_contains_both_session_changes_and_clean_installed_build(self):
         result = self.f.gate()
