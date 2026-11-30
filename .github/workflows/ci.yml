@@ -1234,6 +1234,10 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    # cas-dab7: at most 10 min awaiting the heavy slot plus a cold hosted
+    # build (15 min max). A hung build fails here with GitHub's "exceeded
+    # the maximum execution time" annotation, which the daemon requeues.
+    timeout-minutes: 30
     # Profile inputs must be visible when rust-cache computes its key, not
     # only at compile time. The advisory main producer reuses this mapping.
     env: &suite-archive-profile

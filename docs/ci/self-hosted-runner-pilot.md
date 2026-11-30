@@ -1,10 +1,15 @@
 # Self-hosted Fast Validation pilot
 
-> **Retired workflow.** cas-f95b deleted
+> **Current route (cas-dab7).** cas-f95b deleted
 > `.github/workflows/self-hosted-fast-validation.yml` and the release lanes'
-> self-hosted routing (`CASSY_RELEASE_SELF_HOSTED`); the merge queue runs
-> hosted (`CASSY_MERGE_QUEUE_SELF_HOSTED=disabled`). This page records the
-> pilot's design and measurements; it no longer describes a running lane.
+> self-hosted routing. With `CASSY_MERGE_QUEUE_SELF_HOSTED=enabled`, a
+> `merge_group` run sends only the suite archive build to the two
+> `cas-ci-32core` slots, as `full-validation.yml`'s
+> `suite-archive-heavy` job. Preflight and doctests stay hosted. The hosted
+> archive job adopts the slot's upload, or builds the archive itself when the
+> slot job is still queued at 5 minutes or unfinished at 10
+> (`scripts/heavy-suite-archive.sh`). The sections below record the pilot's
+> original design and measurements.
 
 The push-triggered pilot is an advisory duplicate of the required hosted Fast
 Validation archive producer. Separately, the CI workflow may route the required
