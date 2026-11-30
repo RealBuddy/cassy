@@ -51,6 +51,8 @@ pub(crate) fn is_harness_prompt(prompt: &str) -> bool {
         let line = line.trim_start();
         MACHINE_PREFIXES.iter().any(|prefix| line.starts_with(prefix))
     }) || is_harness_whole_message(prompt.trim())
+        // cas-7aca: a typed supervisor wake line (`wake: … (msg N) · state below`).
+        || !super::factory_inbox::wake_named_ids(prompt).is_empty()
 }
 
 /// cas-7cd1: Codex records its launch context as user turns of their own

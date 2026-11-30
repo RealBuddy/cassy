@@ -3128,6 +3128,8 @@ mod tests {
                 "<environment_context>\n  <current_date>2026-10-30</current_date>\n</environment_context>",
                 "Message from director: [cas #2 agent-authored 5s first]\n\nCodex supervisor startup: 0 current workers.",
                 "Message from lifecycle-wake:delivery-watchdog: Cassy delivery watchdog: a normal supervisor message may be waiting",
+                // cas-7aca: a typed supervisor wake line plus its snapshot.
+                "wake: status from w (msg 78) · state below\n<cas-state>\nworkers: 1\n</cas-state>",
             ].into_iter().enumerate() {
                 values.extend(input(&format!("envelope-{index}"), text, now));
             }
