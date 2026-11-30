@@ -1146,7 +1146,7 @@ pub enum FactoryCommands {
         #[arg(long)]
         no_wrap: bool,
 
-        /// Wait until the factory daemon records an injection event for this message ID
+        /// Report whether a transport event is observed before the timeout
         #[arg(long)]
         wait_ack: bool,
 
