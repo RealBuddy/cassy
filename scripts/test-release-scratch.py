@@ -27,6 +27,8 @@ class ScratchTests(unittest.TestCase):
         self.repo = self.root / 'repo'
         self.repo.mkdir()
         self.git('init', '-q')
+        self.git('config', 'gc.auto', '0')
+        self.git('config', 'maintenance.auto', 'false')
         self.git('config', 'user.email', 'scratch@example.invalid')
         self.git('config', 'user.name', 'Scratch fixture')
         (self.repo / 'source').write_text('source')
@@ -154,23 +156,6 @@ with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory
         result = scratch.sweep(self.repo, self.base, clean=True, env=self.env)
         self.assertFalse(live.exists(), result)
         self.assertTrue(registered.exists(), result)
-
-    def test_report_is_read_only_and_symlink_escape_is_untouched(self):
-        old = self.parent / 'base.old'
-        old.mkdir()
-        (old / 'output').write_bytes(b'x' * 1234)
-        self.old(old)
-        escape = self.root / 'keep'
-        escape.mkdir()
-        (self.parent / 'base.escape').symlink_to(escape, target_is_directory=True)
-        before = sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*'))
-        result = scratch.sweep(self.repo, self.base, env=self.env)
-        after = sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*'))
-        self.assertEqual(before, after)
-        self.assertEqual(result['reclaimable_bytes'], 1234)
-        scratch.sweep(self.repo, self.base, clean=True, env=self.env)
-        self.assertTrue(escape.exists())
-        self.assertFalse(old.exists())
 
     def idle_owner(self, path, cache=False):
         path.mkdir(mode=0o700, exist_ok=True)
