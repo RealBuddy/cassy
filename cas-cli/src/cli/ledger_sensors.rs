@@ -62,6 +62,8 @@ pub(super) struct JobTiming {
     #[serde(default)]
     pub run_attempt: Option<u64>,
     #[serde(default)]
+    pub runner_pool: Option<String>,
+    #[serde(default)]
     pub run_created_at: Option<DateTime<Utc>>,
     pub created_at: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
@@ -518,6 +520,29 @@ fn workflow_timings(runs: &[Value], from: DateTime<Utc>, to: DateTime<Utc>) -> W
     WorkflowCapture { from, rows }
 }
 
+fn runner_pool(job: &Value) -> Option<String> {
+    let labels: BTreeSet<_> = job["labels"].as_array()?.iter().filter_map(Value::as_str).collect();
+    let group = job["runner_group_name"].as_str().filter(|group| !group.is_empty());
+    if labels.contains("self-hosted") {
+        let selectors: Vec<_> = labels.iter().copied().filter(|label| !matches!(
+            label.to_ascii_lowercase().as_str(), "self-hosted" | "linux" | "windows" | "macos" | "x64" | "arm" | "arm64"
+        )).collect();
+        return if selectors.is_empty() {
+            group.map(|group| format!("self-hosted:{group}"))
+        } else {
+            Some(format!("self-hosted:{}", selectors.join("+")))
+        };
+    }
+    if labels.iter().any(|label| label.starts_with("macos-")) {
+        Some("github-hosted:macos".into())
+    } else if group == Some("GitHub Actions")
+        || labels.iter().any(|label| label.starts_with("ubuntu-") || label.starts_with("windows-")) {
+        Some("github-hosted".into())
+    } else {
+        group.map(str::to_owned)
+    }
+}
+
 fn runners(
     root: &Path,
     repo: &str,
@@ -554,6 +579,7 @@ fn runners(
                 job_id, run_id: id, run_created_at: Some(created), head_sha: job["head_sha"].as_str().or_else(|| run["head_sha"].as_str()).map(str::to_owned),
                 name: job["name"].as_str().map(str::to_owned),
                 run_attempt: job["run_attempt"].as_u64().or_else(|| (run["run_attempt"] == 1).then_some(1)),
+                runner_pool: runner_pool(&job),
                 created_at: job["created_at"].as_str().and_then(time),
                 started_at: job["started_at"].as_str().and_then(time),
                 completed_at: job["completed_at"].as_str().and_then(time),

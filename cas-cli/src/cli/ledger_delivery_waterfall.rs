@@ -131,7 +131,10 @@ fn identify(db: &Connection, pull: &sensors::PullTiming) -> Result<Option<String
              AND EXISTS (SELECT 1 FROM json_each(c.anchors) WHERE value=?3)",
     )?;
     let tasks = stmt
-        .query_map((pull.number, &pull.branch, &pull.head), |row| row.get(0))?
+        .query_map(
+            (i64::try_from(pull.number)?, &pull.branch, &pull.head),
+            |row| row.get(0),
+        )?
         .collect::<rusqlite::Result<BTreeSet<String>>>()?;
     Ok((tasks.len() == 1)
         .then(|| tasks.into_iter().next())
@@ -295,6 +298,12 @@ impl DeliveryWaterfall {
         self.deliveries
             .iter()
             .filter_map(|row| Some((row.task.clone()?, row.first_enqueue?)))
+    }
+
+    pub(super) fn landings(&self) -> impl Iterator<Item = (String, Time)> + '_ {
+        self.deliveries
+            .iter()
+            .filter_map(|row| Some((row.task.clone()?, row.merged)))
     }
 
     pub(super) fn render(&self, out: &mut String) {

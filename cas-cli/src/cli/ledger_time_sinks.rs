@@ -1655,7 +1655,8 @@ mod tests {
         let job = |id: u64, run: u64, name: &str, attempt: u64, c: i64, q: i64, s: i64, e: i64| {
             let t = |m: i64| (at + Duration::minutes(m)).to_rfc3339();
             json!({"job_id":id,"run_id":run,"head_sha":"abc","name":name,"run_attempt":attempt,
-                "run_created_at":t(c),"created_at":t(q),"started_at":t(s),"completed_at":t(e)})
+                "run_created_at":t(c),"created_at":t(q),"started_at":t(s),"completed_at":t(e),
+                "runner_pool":if name == "web" { "github-hosted" } else { "self-hosted:lane" }})
         };
         let workflow = |id: u64, t: (i64, i64), path: &str, event: &str, branch: &str, head: &str| {
             json!({"id":id,"path":path,"event":event,"branch":branch,"head":head,"created":timestamp(t.0),
@@ -1725,6 +1726,8 @@ mod tests {
         near(&s["ci_load"]["rerun_run_minutes"], 4.0);
         assert_eq!(s["ci_load"]["peak_running"], 2);
         assert_eq!(s["ci_load"]["peak_queued"], 2);
+        assert_eq!(s["ci_load"]["by_runner_pool"]["self-hosted:lane"]["peak_queued"], 1);
+        assert_eq!(s["ci_load"]["by_runner_pool"]["github-hosted"]["peak_running"], 1);
         near(&s["ci_load"]["minutes_with_queue"], 4.0);
         assert_eq!(s["review_deliveries"]["deliveries"], 1);
         assert_eq!(s["review_deliveries"]["rounds_by_delivery"][0]["round_minutes"], json!([5.0]));

@@ -254,7 +254,7 @@ fn boundaries(
     fill(4, parks);
     // A verifier or QA run recorded after the park is the delivery's review; the verdict that
     // admits it is the last pass.
-    let mut runs = BTreeMap::<&String, Vec<(Time, Time, bool)>>::new();
+    let mut runs = BTreeMap::<&String, Vec<(Option<Time>, Time, bool)>>::new();
     for event in events {
         if let (
             QualityPayload::CheckRun {
@@ -266,10 +266,8 @@ fn boundaries(
             Some(task),
         ) = (&event.payload, &event.task_id)
         {
-            let start = minutes.filter(|n| n.is_finite() && *n >= 0.0).map_or(
-                event.occurred_at,
-                |n| event.occurred_at - chrono::Duration::milliseconds((n * 60_000.0) as i64),
-            );
+            let start = minutes.filter(|n| n.is_finite() && *n >= 0.0)
+                .map(|n| event.occurred_at - chrono::Duration::milliseconds((n * 60_000.0) as i64));
             runs.entry(task).or_default().push((
                 start,
                 event.occurred_at,
@@ -283,7 +281,9 @@ fn boundaries(
             .into_iter()
             .filter(|(_, verdict, _)| parked.get(task).is_none_or(|park| verdict >= park))
         {
-            earliest(&mut review_start, task.clone(), start);
+            if let Some(start) = start {
+                earliest(&mut review_start, task.clone(), start);
+            }
             if pass {
                 review_verdict
                     .entry(task.clone())
@@ -317,15 +317,15 @@ fn boundaries(
         Ok((_, false)) => Err(anyhow::anyhow!("{basis}: release membership not retained")),
         Ok(_) => Ok(()),
     };
-    fill(
-        8,
-        reason("main").map(|()| {
-            published
-                .iter()
-                .filter_map(|(task, p)| Some((task.clone(), p.main?)))
-                .collect()
-        }),
-    );
+    let mut main: BTreeMap<_, _> = published.iter().filter_map(|(task, p)| Some((task.clone(), p.main?))).collect();
+    if let Measure::Known(rows) = deliveries {
+        for (task, at) in rows.landings() {
+            earliest(&mut main, task, at);
+        }
+    }
+    fill(8, if main.is_empty() && matches!(deliveries, Measure::Unknown { .. }) {
+        reason("main").map(|()| main)
+    } else { Ok(main) });
     fill(
         9,
         reason("tag").map(|()| {
@@ -359,7 +359,7 @@ fn boundaries(
         tasks_with_boundary: BTreeMap::new(),
         phases: BTreeMap::new(),
         unavailable_sources: unavailable,
-        coverage: "Phase = adjacent recorded boundaries; first_turn starts a worker turn, review uses recorded verifier/QA runs, queue_enter uses the first retained GitHub queue entry for that delivery, and main/tag/issue_closed come from release membership. Samples count when their end falls in the window.",
+        coverage: "Phase = adjacent recorded boundaries. Queue entry and landing use retained GitHub evidence; release membership supplies earlier landing and tag/issue evidence. Samples count when their end falls in the window.",
     };
     let mut samples = BTreeMap::<String, Vec<f64>>::new();
     for (task, at) in &tasks {
@@ -744,14 +744,22 @@ struct CiLoad {
     rerun_jobs: usize,
     rerun_run_minutes: f64,
     missing_identity: usize,
+    jobs_without_runner_pool: usize,
+    by_runner_pool: BTreeMap<String, Occupancy>,
+    #[serde(flatten)]
+    overall: Occupancy,
+    pool_size_recorded: bool,
+    coverage: &'static str,
+}
+
+#[derive(Serialize)]
+struct Occupancy {
     jobs_without_queue_or_run_span: usize,
     peak_running: usize,
     peak_queued: usize,
     minutes_with_queue: f64,
     /// Minutes with a queue while running jobs equalled the observed peak.
     minutes_queued_at_peak_running: f64,
-    pool_size_recorded: bool,
-    coverage: &'static str,
 }
 
 fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
@@ -768,8 +776,15 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
             .map(minutes)
     };
     let mut reruns = BTreeSet::new();
+    let mut pools = BTreeMap::<String, Vec<&sensors::JobTiming>>::new();
+    let mut jobs_without_runner_pool = 0;
     let (mut missing_identity, mut rerun_jobs, mut rerun_run_minutes) = (0, 0, 0.0);
     for job in jobs.iter().copied() {
+        if let Some(pool) = &job.runner_pool {
+            pools.entry(pool.clone()).or_default().push(job);
+        } else {
+            jobs_without_runner_pool += 1;
+        }
         match job.run_attempt {
             Some(attempt) if attempt > 1 => {
                 reruns.insert((job.run_id, attempt));
@@ -780,29 +795,28 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
             _ => missing_identity += 1,
         }
     }
+    Ok(CiLoad {
+        jobs: jobs.len(), rerun_attempts: reruns.len(), rerun_jobs, rerun_run_minutes,
+        missing_identity, jobs_without_runner_pool,
+        by_runner_pool: pools.into_iter().map(|(pool, jobs)| (pool, occupancy(&jobs, window))).collect(),
+        overall: occupancy(&jobs, window), pool_size_recorded: false,
+        coverage: "Reruns are later attempts of the same workflow run ID. Occupancy is grouped by observed runner routing; pool size is unknown, so queued time at the observed peak measures pressure, not confirmed capacity exhaustion.",
+    })
+}
+
+fn occupancy(jobs: &[&sensors::JobTiming], window: Span) -> Occupancy {
     let mut edges: Vec<(Time, i64, i64)> = vec![];
     let mut missing_span = 0;
-    for job in &jobs {
-        let mut spans = 0;
-        if let Some(span) = job
-            .created_at
-            .zip(job.started_at)
-            .filter(|(a, b)| b >= a)
-            .and_then(|span| clipped(span, window))
-        {
+    for job in jobs {
+        let queued = job.created_at.zip(job.started_at).filter(|(a, b)| a <= b);
+        let running = job.started_at.zip(job.completed_at).filter(|(a, b)| a <= b);
+        if let Some(span) = queued.and_then(|span| clipped(span, window)) {
             edges.extend([(span.0, 1, 0), (span.1, -1, 0)]);
-            spans += 1;
         }
-        if let Some(span) = job
-            .started_at
-            .zip(job.completed_at)
-            .filter(|(a, b)| b >= a)
-            .and_then(|span| clipped(span, window))
-        {
+        if let Some(span) = running.and_then(|span| clipped(span, window)) {
             edges.extend([(span.0, 0, 1), (span.1, 0, -1)]);
-            spans += 1;
         }
-        missing_span += usize::from(spans < 2);
+        missing_span += usize::from(queued.is_none() || running.is_none());
     }
     edges.sort();
     let (mut queued, mut running) = (0_i64, 0_i64);
@@ -817,12 +831,7 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
         }
     }
     let peak_running = segments.iter().map(|s| s.2).max().unwrap_or(0);
-    Ok(CiLoad {
-        jobs: jobs.len(),
-        rerun_attempts: reruns.len(),
-        rerun_jobs,
-        rerun_run_minutes,
-        missing_identity,
+    Occupancy {
         jobs_without_queue_or_run_span: missing_span,
         peak_running: peak_running as usize,
         peak_queued: segments.iter().map(|s| s.1).max().unwrap_or(0) as usize,
@@ -832,9 +841,7 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
             .filter(|s| s.1 > 0 && s.2 == peak_running)
             .map(|s| s.0)
             .sum(),
-        pool_size_recorded: false,
-        coverage: "Reruns are later attempts of the same workflow run ID. Pool capacity is not recorded; saturation uses the observed peak of concurrently running jobs.",
-    })
+    }
 }
 
 // 5. Per-delivery review ---------------------------------------------------------------------
@@ -1243,18 +1250,20 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
         out,
         "  CI reruns and saturation: {}",
         detail.ci_load.render(|c| format!(
-            "{} jobs; {} rerun attempts ({} jobs, {:.2} run minutes); {} without attempt identity; {} without full spans; peak running {}, peak queued {}; {:.2} min with a queue, {:.2} of them at peak running; pool size recorded: {}",
+            "{} jobs; {} rerun attempts ({} jobs, {:.2} run minutes); {} without attempt identity; {} without full spans; peak running {}, peak queued {}; {:.2} min with a queue, {:.2} of them at peak running. Pools: {}; {} jobs without pool identity. {}",
             c.jobs,
             c.rerun_attempts,
             c.rerun_jobs,
             c.rerun_run_minutes,
             c.missing_identity,
-            c.jobs_without_queue_or_run_span,
-            c.peak_running,
-            c.peak_queued,
-            c.minutes_with_queue,
-            c.minutes_queued_at_peak_running,
-            c.pool_size_recorded
+            c.overall.jobs_without_queue_or_run_span,
+            c.overall.peak_running,
+            c.overall.peak_queued,
+            c.overall.minutes_with_queue,
+            c.overall.minutes_queued_at_peak_running,
+            c.by_runner_pool.iter().map(|(pool, row)| format!("{pool}: peak running {}, queued {}; {:.2} min queued at peak", row.peak_running, row.peak_queued, row.minutes_queued_at_peak_running)).collect::<Vec<_>>().join("; "),
+            c.jobs_without_runner_pool,
+            c.coverage
         ))
     );
     let _ = writeln!(

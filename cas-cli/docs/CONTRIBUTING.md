@@ -5465,9 +5465,10 @@ keeps is a stated reason or count, never a zero.
   claims and starts.
 - `reminders`: fired reminders against the turns they woke, per recipient role,
   as acted, no-op or no turn, with latency.
-- `ci_load`: reruns (attempt greater than one within a workflow run ID), jobs missing
-  identity, peak running and queued jobs, and minutes with a queue or at peak.
-  Runner pool size is not recorded and is reported as such.
+- `ci_load`: reruns (attempt greater than one within a workflow run ID), jobs
+  missing identity, peak running and queued jobs, and minutes with a queue or
+  at peak, both overall and by runner pool. Pool capacity is not recorded;
+  queue pressure is not proof the pool was full.
 - `review_deliveries`: rounds per task and cycle, minutes per round, outcomes,
   provenance, and findings (`from-finding`, `reach:*` labels) attributed to the
   delivery task. Label history is absent, so a label is read as of the report.
