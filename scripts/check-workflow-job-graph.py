@@ -214,7 +214,7 @@ def main():
     # A root commit or unknown base compares against nothing: no job was removed.
     base = git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}") and base or EMPTY_TREE
     base = (git("merge-base", base, "HEAD") or base).strip()
-    changed = (git("diff", "--name-only", "--no-renames", base, "--", WORKFLOWS) or "").split()
+    changed = (git("diff", "--name-only", "-z", "--no-renames", base, "--", WORKFLOWS) or "").split("\0")[:-1]
     if not changed and not git("diff", "--name-only", base, "--", ACTIONLINT_CONFIG):
         print("workflow-job-graph: no workflow change")
         return 0

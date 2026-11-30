@@ -29,7 +29,7 @@ DEPLOY_TEXT = "on: push\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps
 
 def findings(result):
     """(code, job, target job) of each finding line: `<path>: CODE job[ -> job | -> file:job]...`."""
-    lines = (re.match(r"\S+: ([A-Z_]+) (\S+?)(?: -> ([^\s:]+(?::[^\s:]+)?))?(?::|\s|$)", line) for line in result.stdout.splitlines())
+    lines = (re.match(r".+?: ([A-Z_]+) (\S+?)(?: -> ([^\s:]+(?::[^\s:]+)?))?(?::|\s|$)", line) for line in result.stdout.splitlines())
     return [match.groups() for match in lines if match]
 
 
@@ -75,9 +75,15 @@ class JobGraph(unittest.TestCase):
         return self.check()
 
     def test_deleted_job_header_fails_naming_the_job(self):
-        result = self.deliver(DELETED)
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertEqual(findings(result), [("JOB_REMOVED", "docs-lint", None), ("STEPS_MOVED", "docs-lint", "ci-diff")])
+        spaced_workflow = ".github/workflows/quality checks.yml"
+        self.write(spaced_workflow, PRESENT)
+        self.commit("spaced workflow")
+        for path in (WORKFLOW, spaced_workflow):
+            with self.subTest(path=path):
+                result = self.deliver_files({path: DELETED})
+                self.git("reset", "-q", "--hard", "HEAD^")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(findings(result), [("JOB_REMOVED", "docs-lint", None), ("STEPS_MOVED", "docs-lint", "ci-diff")])
 
     def test_declared_removal_passes_but_does_not_cover_absorbed_steps(self):
         removal = "<!-- ci-jobs-removed: docs-lint -->"
