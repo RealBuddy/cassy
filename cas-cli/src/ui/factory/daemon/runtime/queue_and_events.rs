@@ -9735,6 +9735,9 @@ impl FactoryDaemon {
             // but replace the envelope's enqueue-time target tip with the
             // ref resolved at this pop/injection point.
             let mut prompt_with_instructions = queued.prompt.clone();
+            // cas-7aca: a body re-rendered below no longer matches the stored
+            // copy a wake line points at, so it is delivered whole.
+            let mut body_rerendered = false;
 
             if let Some(ready) = facts.director_ready.as_ref() {
                 if let Err(error) = ready {
@@ -9754,6 +9757,9 @@ impl FactoryDaemon {
                     continue;
                 };
                 merge_request_task = ready.retract_task.clone();
+                body_rerendered = super::delivery::parse_director_prompt(&queued.target, &queued.prompt)
+                    .or_else(|| super::delivery::parse_merge_ready_prompt(&queued.target, &queued.prompt))
+                    .is_none_or(|stored| stored.text != ready.text);
                 prompt_with_instructions = ready.text.clone();
             }
 
@@ -9787,6 +9793,7 @@ impl FactoryDaemon {
                                         target_tip,
                                     )
                             {
+                                body_rerendered |= refreshed != queued.prompt;
                                 prompt_with_instructions = refreshed;
                             }
                             merge_request_task = Some(envelope.task_id.clone());
@@ -10188,6 +10195,7 @@ impl FactoryDaemon {
                     self.app.harness_for(pane_target),
                     cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex
                 )
+                && !body_rerendered
                 && !crate::state_snapshot::shown_whole(&queued)
                 && !facts.message_batch.iter().any(crate::state_snapshot::shown_whole);
             let inline_supervisor_body = (!facts.message_senders.is_empty() || claude_inbox_target)
