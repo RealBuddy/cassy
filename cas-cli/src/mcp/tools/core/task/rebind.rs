@@ -449,6 +449,8 @@ impl CasCore {
             let live_delivery = delivery.as_ref().is_some_and(|(_, transaction)|
                 !transaction.state.is_recoverable_failure());
             let retained_park = expected.deliverables.parked_close_reason.is_some()
+                && (expected.deliverables.parked_branch.is_some()
+                    || expected.deliverables.no_delivery_close_intent.is_some())
                 && previous.work_target == *target
                 && !delivery.as_ref().is_some_and(|(_, transaction)| transaction.state.is_recoverable_failure());
             if expected.pending_verification || expected.pending_worktree_merge
