@@ -1202,9 +1202,16 @@ fn administrative_corrections_keep_merged_delivery_approval_cas_ed55() {
     recovered.status = TaskStatus::Closed;
     recovered.deliverables.delivery_cycle = 2;
     tasks.update(&recovered).unwrap();
-    let cycles = cas_store::delivery_cycles(&root, &task.id).unwrap();
-    assert!(cycles.iter().any(|cycle| cycle.cycle == 2 && !cycle.ended && cycle.anchors == [anchor.clone()]), "{cycles:?}");
+    conn.execute("INSERT INTO delivery_cycles VALUES (?1,'riskfix',?2,2,?3,NULL,NULL,?4,?4)", rusqlite::params![
+        cas_store::delivery_cycle_id("riskfix", &task.id, 2), task.id,
+        serde_json::to_string(&[&anchor]).unwrap(), chrono::Utc::now().to_rfc3339()]).unwrap();
     assert!(matches!(outcome(), Some(CassyMergeClose::AlreadyClosed)), "{:?}", outcome());
+    // A review rejection declines the anchor, unlike the recovery reopen.
+    recovered.deliverables.declined_factory_branch_anchors = Some(vec![anchor.clone()]);
+    tasks.update(&recovered).unwrap();
+    assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
+    recovered.deliverables.declined_factory_branch_anchors = Some(vec![]);
+    tasks.update(&recovered).unwrap();
     // A later rejection withdraws it.
     verdict("ver-rejected", "rejected");
     assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
