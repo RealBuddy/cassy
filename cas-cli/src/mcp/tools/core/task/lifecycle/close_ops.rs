@@ -2584,7 +2584,7 @@ fn epic_build_proof_basis(
             ))
         })();
         return proof.map(Some).map_err(|reason| format!(
-            "EPIC CI REQUIRED: refusing close of {}: {reason}. A GitHub repository confirmed to have no merge queue needs successful CI on its exact SHA, or an ASSEMBLY_PROOF for that SHA recorded on the epic. Read the existing receipt; do not rerun a passing check. A registered supervisor may retry with supervisor_override=true and a non-empty reason.", task.id
+            "EPIC CI REQUIRED: refusing close of {}: {reason}. A GitHub repository confirmed to have no merge queue needs successful CI on its exact SHA, or an ASSEMBLY_PROOF for that SHA recorded on the epic. Rerun failed infrastructure checks or repair the failure; do not rerun a passing check.", task.id
         ));
     }
     Ok(matching_assembly_proof(&task.notes, repo, Some(tip))
@@ -6618,7 +6618,7 @@ impl CasCore {
         result
     }
 
-    // gate-audit[supervisor_override]: bypass G-33,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-78,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
+    // gate-audit[supervisor_override]: bypass G-33,G-51,G-53,G-64,G-68,G-74,G-61,G-78,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
     // gate-audit[stranded_branch_override]: bypass G-125 A live supervisor accepts measured stranded children; malformed waiver authority still refuses.
     // gate-audit[skip_verification]: selector Derived waiver outcome; the external supervisor_override acceptor supplies G-68 exactly once.
     // gate-audit[bypass_close_gates]: selector A measured non-delivery disposition selects applicable checks; it does not waive a delivered-code check.
@@ -10463,12 +10463,6 @@ impl CasCore {
             } else if task.task_type == TaskType::Epic {
                 match epic_build_proof_basis(&task, delivered_tip.as_deref(), proof_repo) {
                     Ok(basis) => basis,
-                    Err(message) if supervisor_override => {
-                        accepted_override_codes.push("G-71");
-                        let audit = format!("decision: epic tip already contained in the default branch; supervisor overrode {message} Reason: {}", req.reason.as_deref().unwrap_or_default());
-                        close_notes.record(&mut task, &audit);
-                        Some(audit)
-                    }
                     Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-71", message))),
                 }
             } else { None };
@@ -32729,12 +32723,7 @@ esac
             .await;
             assert!(run.is_error, "untested main must be refused: {}", run.text);
             assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
-            assert!(
-                run.text.contains("EPIC CI REQUIRED")
-                    && run.text.contains("supervisor_override=true"),
-                "{}",
-                run.text
-            );
+            assert!(run.text.contains("EPIC CI REQUIRED"), "{}", run.text);
         }
     }
 
@@ -32855,19 +32844,15 @@ esac
             queued.text
         );
 
-        let overridden = landed_epic_ci_close_cas_7e91e(
+        let override_refused = landed_epic_ci_close_cas_7e91e(
             r#"{"data":{"repository":{"mergeQueue":null}}}"#,
-            r#"{"check_runs":[]}"#,
+            r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"failure"}]}"#,
             true,
         )
         .await;
-        assert!(!overridden.is_error, "{}", overridden.text);
-        assert_eq!(overridden.task.status, TaskStatus::Closed);
-        assert!(
-            overridden.task.notes.contains("EPIC CI REQUIRED"),
-            "override must audit refusal: {}",
-            overridden.task.notes
-        );
+        assert!(override_refused.is_error, "{}", override_refused.text);
+        assert!(override_refused.text.contains("[G-71]"), "{}", override_refused.text);
+        assert_eq!(override_refused.task.status, TaskStatus::Open);
     }
 
     #[cfg(unix)]

@@ -82,22 +82,12 @@ struct BranchCiLookup {
 const BRANCH_CI_ENDPOINT: &str = "repos/<unresolved-repository>/commits/{sha}/check-runs";
 const BRANCH_CI_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 const CI_ADVISORY_POLICY_NOTICE: &str = "Merge policy: merge proceeded because CI is advisory.\n\n";
-const CI_OVERRIDE_POLICY_NOTICE: &str =
-    "Merge policy: red CI was explicitly overridden by a registered supervisor.\n\n[override G-108]\n\n";
-const CI_CODE_OVERRIDE_POLICY_NOTICE: &str =
-    "Merge policy: unconfirmed code CI was explicitly overridden by a registered supervisor.\n\n[override G-108]\n\n";
 const CI_VALIDATED_POLICY_NOTICE: &str =
     "Merge policy: merge proceeded on successful validation.\n\n";
 
 /// Decide admission from bounded evidence; never poll for pending CI.
-// gate[G-108 merge-admission as-of]: Lane CI admission (code CI required, CI red, CI pending, override)
-// gate-audit[override_requested]: bypass G-108 Producer tags only accepted red/unvalidated CI waivers; pending/unpushed sources remain refused.
-// gate-audit[accepted_by]: worktree_merge_attempt
-fn admit_branch_ci(
-    state: &BranchCiState,
-    override_requested: bool,
-    reason: Option<&str>,
-) -> Result<bool, String> {
+// gate[G-108 merge-admission as-of]: Lane CI admission (code CI required, CI red, CI pending)
+fn admit_branch_ci(state: &BranchCiState) -> Result<(), String> {
     // Missing remote commits are not absent checks or a transport outage.
     // No override can turn an unpublished source into a CI-reviewed delivery.
     // gate[G-107 merge-admission integrity]: Push first (missing remote commit)
@@ -106,27 +96,16 @@ fn admit_branch_ci(
             "PUSH FIRST: refusing worktree_merge for {sha}: {reason}. Push this commit first, confirm the origin repository and access, then retry after CI finishes. Missing-commit CI cannot be overridden. No merge was attempted."
         )));
     }
-    if override_requested && reason.is_none_or(|reason| reason.trim().is_empty()) {
-        return Err(crate::gates::tag("G-108",
-            "SUPERVISOR OVERRIDE REJECTED: supervisor_override=true requires a non-empty reason.",
-        ));
-    }
     if let BranchCiState::UnvalidatedCode { sha, reason } = state {
-        if !override_requested {
-            return Err(crate::gates::tag("G-108", format!(
-                "CODE CI REQUIRED: refusing worktree_merge for {sha}: {reason}. Require code CI or a local validation receipt for this code delivery. A registered supervisor may retry with supervisor_override=true, task_id=<task>, and a non-empty reason. No merge was attempted."
-            )));
-        }
-        return Ok(true);
+        return Err(crate::gates::tag("G-108", format!(
+            "CODE CI REQUIRED: refusing worktree_merge for {sha}: {reason}. Require code CI or a local validation receipt for this code delivery. No merge was attempted."
+        )));
     }
     if let BranchCiState::Red { sha, url } = state {
-        if !override_requested {
-            return Err(crate::gates::tag("G-108", format!(
-                "CI RED: refusing worktree_merge for {sha}. Failing run: {}. A registered supervisor may retry with supervisor_override=true, task_id=<task>, and a non-empty reason. No merge was attempted.",
-                url.as_deref().unwrap_or("unavailable")
-            )));
-        }
-        return Ok(true);
+        return Err(crate::gates::tag("G-108", format!(
+            "CI RED: refusing worktree_merge for {sha}. Failing run: {}. Rerun CI if infrastructure failed, or repair the failure and wait for green CI. No merge was attempted.",
+            url.as_deref().unwrap_or("unavailable")
+        )));
     }
     // cas-6c13: never merge code on pending lane CI. A pending run can still
     // fail (cas-38e7 went red 7 min after a merge on pending); no override.
@@ -136,7 +115,7 @@ fn admit_branch_ci(
             url.as_deref().unwrap_or("run URL unavailable")
         )));
     }
-    Ok(false)
+    Ok(())
 }
 
 impl BranchCiState {
@@ -197,29 +176,6 @@ pub(crate) fn retry_ci_status(root: Option<&Path>, sha: &str, target: &str, cwd:
         | BranchCiState::MissingCommit { reason, .. } => CiStatus::Stopped(reason),
         BranchCiState::GhFailure { .. } => CiStatus::Pending,
     }
-}
-
-fn ci_override_note(
-    supervisor_id: &str,
-    branch: &str,
-    state: &BranchCiState,
-    reason: &str,
-) -> String {
-    let evidence = match state {
-        BranchCiState::Red { sha, url } => format!(
-            "red lane CI for {branch} (sha {sha}, failing run {})",
-            url.as_deref().unwrap_or("unavailable"),
-        ),
-        BranchCiState::UnvalidatedCode { sha, reason } => {
-            format!("unconfirmed lane code CI for {branch} (sha {sha}, {reason})")
-        }
-        _ => unreachable!("override note requires gated CI"),
-    };
-    format!(
-        "[{}] ✅ DECISION Supervisor {supervisor_id} overrode {evidence} before worktree_merge: {}",
-        chrono::Utc::now().format("%Y-%m-%d %H:%M"),
-        reason.trim(),
-    )
 }
 
 /// Match the docs-only policy in scripts/classify-ci-diff.sh. Embedded source
@@ -1253,7 +1209,7 @@ fn describe_branch_ci_state(branch: &str, state: &BranchCiState) -> String {
         BranchCiState::UnvalidatedCode { sha, reason } => (
             sha,
             format!("CI state: unconfirmed code validation for {sha}: {reason}."),
-            "unconfirmed code CI (merge gated; supervisor override available)",
+            "unconfirmed code CI (merge requires validation)",
             "unavailable",
         ),
         BranchCiState::CodeValidationUnconfirmed { sha, reason } => (
@@ -1272,7 +1228,7 @@ fn describe_branch_ci_state(branch: &str, state: &BranchCiState) -> String {
     format!(
         "gh endpoint queried: GET {}\nCI SHA: {sha}\n{detail}\n\
          Branch: {branch}\nAdmission path: {admission_path}\nReceipt id: {receipt_id}\n\
-         Merge policy: missing commits must be pushed first and cannot be overridden; a code delivery is refused while its CI is pending; red CI and unexecuted validation for code deliveries require an explicit supervisor override; unavailable and no-checks receipts remain advisory.\n\n",
+         Merge policy: missing commits must be pushed first; pending code CI must finish; rerun or repair red CI; unvalidated code requires validation. Unavailable and no-checks receipts remain advisory.\n\n",
         BRANCH_CI_ENDPOINT.replace("{sha}", sha)
     )
 }
@@ -4344,11 +4300,11 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
+        _supervisor_override: bool,
+        _reason: Option<&str>,
     ) -> Result<CallToolResult, McpError> {
         crate::async_runtime::heap_future(|| {
-            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, supervisor_override, reason, None)
+            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, None)
         })
         .await
     }
@@ -4360,19 +4316,14 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
     ) -> Result<CallToolResult, McpError> {
         crate::async_runtime::heap_future(|| self.worktree_merge_admitted(
-            id, force, task_id, allow_trunk, cleanup, supervisor_override, reason,
-            expected_delivery,
+            id, force, task_id, allow_trunk, cleanup, expected_delivery,
         )).await
     }
 
-
     // gate-audit[force]: bypass G-138 Consents to dirty source worktree handling; shared-target residue is still refused.
-    // gate-audit[supervisor_override]: bypass G-108 Admits red/unvalidated lane CI with a durable supervisor decision.
     async fn worktree_merge_admitted(
         &self,
         id: &str,
@@ -4380,14 +4331,11 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
-
     ) -> Result<CallToolResult, McpError> {
         let mut accepted_override_codes = Vec::new();
         let mut result = crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
-            id, force, task_id, allow_trunk, cleanup, supervisor_override, reason, expected_delivery,
+            id, force, task_id, allow_trunk, cleanup, expected_delivery,
             &mut accepted_override_codes,
         )).await?;
         crate::gates::append_override_tags(&mut result, &accepted_override_codes);
@@ -4395,8 +4343,6 @@ impl CasCore {
     }
 
     // gate-audit[force]: bypass G-138 Accepts dirty source handling while preserving shared-target safety.
-    // gate-audit[supervisor_override]: bypass G-108 Accepts a measured red/unvalidated lane CI result with an audited reason.
-    // gate-audit[ci_override]: selector Derived accepted CI decision; external supervisor_override owns G-108.
     // gate-audit[dirty_override]: selector Derived accepted dirty handling; external force owns G-138.
     // gate-audit[allow_trunk]: input Passed to the G-140 resolver, which owns the bypass; read here only to name the trunk notice's authorization (cas-7305).
     async fn worktree_merge_attempt(
@@ -4406,10 +4352,7 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
-
         accepted_override_codes: &mut Vec<&'static str>,
     ) -> Result<CallToolResult, McpError> {
         use crate::config::Config;
@@ -4422,15 +4365,6 @@ impl CasCore {
                 ErrorCode::INVALID_REQUEST,
                 crate::gates::tag("G-92", hold),
             ));
-        }
-        if let Some(message) = reason
-            .and_then(crate::mcp::tools::core::task::caller_note_marker_rejection)
-        {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: std::borrow::Cow::from(message),
-                data: None,
-            });
         }
         let cas_root = self.cas_root.clone();
         let inferred_task_id = if task_id.is_none() {
@@ -5123,108 +5057,61 @@ impl CasCore {
         let branch_ci_state = branch_ci_lookup.state;
         // cas-fd0a: CI state alone admits the merge; the daemon's red-epic
         // integration gate (cas-6f48) is retired with the rolling sweep.
-        let admission = admit_branch_ci(&branch_ci_state, supervisor_override, reason);
-        let ci_override = match admission {
-            Ok(accepted) => accepted,
-            Err(message) => {
-                crate::quality_ledger::check_run(&cas_root, crate::quality_ledger::Check {
-                    natural_key: format!(
-                        "merge_gate|{}|{}|refused",
-                        worktree.branch,
-                        branch_ci_state.sha()
-                    ),
-                    check_id: crate::quality_ledger::MERGE_GATE_CHECK,
-                    stage: cas_store::CheckStage::Lane,
-                    outcome: cas_store::CheckOutcome::Fail,
-                    task_id,
-                    sha: Some(branch_ci_state.sha()),
-                    minutes: None,
-                    link: None,
-                    actor: None,
-                });
-                // cas-d1eb: CI refuses before Git runs. Withdraw the durable
-                // intent, including one stranded by an earlier attempt, while
-                // retaining the approved receipt for a supervisor retry.
-                // An already-merged reconciliation must never be downgraded.
+        if let Err(message) = admit_branch_ci(&branch_ci_state) {
+            crate::quality_ledger::check_run(&cas_root, crate::quality_ledger::Check {
+                natural_key: format!(
+                    "merge_gate|{}|{}|refused",
+                    worktree.branch,
+                    branch_ci_state.sha()
+                ),
+                check_id: crate::quality_ledger::MERGE_GATE_CHECK,
+                stage: cas_store::CheckStage::Lane,
+                outcome: cas_store::CheckOutcome::Fail,
+                task_id,
+                sha: Some(branch_ci_state.sha()),
+                minutes: None,
+                link: None,
+                actor: None,
+            });
+            // cas-d1eb: CI refuses before Git runs. Withdraw the durable
+            // intent, including one stranded by an earlier attempt, while
+            // retaining the approved receipt for a supervisor retry.
+            // An already-merged reconciliation must never be downgraded.
 
-                let mut retry_notice = String::new();
-                if matches!(branch_ci_state, BranchCiState::CodePending { .. })
-                    && let Some(task) = scoped_task.as_deref()
-                    && task.status == cas_types::TaskStatus::AwaitingMerge
-                    && let Some(source_sha) = parked_source_tip.as_deref()
-                    && let Ok(supervisor) = self.resolve_live_supervisor_authority()
-                    && self.has_server_internal_identity(&supervisor.id)
-                    && let Some(session) = supervisor.factory_session.as_deref()
-                {
-                    let request = crate::factory_ci_retry::Retry {
-                        task: task.id.clone(), worktree: id.to_string(),
-                        branch: worktree.branch.clone(), sha: source_sha.to_string(),
-                        ci_sha: branch_ci_state.sha().to_string(),
-                        target: worktree.parent_branch.clone(), repo: cwd.clone(),
-                        supervisor: supervisor.id.clone(), session: session.to_string(),
-                        force, allow_trunk, cleanup,
-                        // A Green → Pending race must not renew the wait's age.
-                        armed_at: Some(expected_delivery.and_then(|retry| retry.armed_at)
-                            .unwrap_or_else(chrono::Utc::now)),
-                        ci_rerun: expected_delivery.map(|retry| retry.ci_rerun.clone()).unwrap_or_default(),
-                    };
-                    match crate::factory_ci_retry::arm(&cas_root, &request) {
-                        Ok(()) => retry_notice = format!("\nAutomatic retry armed for {source_sha}; green CI retries this merge, red CI or a moved lane sends one notice."),
-                        Err(error) => retry_notice = format!("\nAutomatic retry could not be saved: {error}. Retry this merge manually."),
-                    }
+            let mut retry_notice = String::new();
+            if
+                && matches!(branch_ci_state, BranchCiState::CodePending { .. })
+                && let Some(task) = scoped_task.as_deref()
+                && task.status == cas_types::TaskStatus::AwaitingMerge
+                && let Some(source_sha) = parked_source_tip.as_deref()
+                && let Ok(supervisor) = self.resolve_live_supervisor_authority()
+                && self.has_server_internal_identity(&supervisor.id)
+                && let Some(session) = supervisor.factory_session.as_deref()
+            {
+                let request = crate::factory_ci_retry::Retry {
+                    task: task.id.clone(), worktree: id.to_string(),
+                    branch: worktree.branch.clone(), sha: source_sha.to_string(),
+                    ci_sha: branch_ci_state.sha().to_string(),
+                    target: worktree.parent_branch.clone(), repo: cwd.clone(),
+                    supervisor: supervisor.id.clone(), session: session.to_string(),
+                    force, allow_trunk, cleanup,
+                    // A Green → Pending race must not renew the wait's age.
+                    armed_at: Some(expected_delivery.and_then(|retry| retry.armed_at)
+                        .unwrap_or_else(chrono::Utc::now)),
+                    ci_rerun: expected_delivery.map(|retry| retry.ci_rerun.clone()).unwrap_or_default(),
+                };
+                match crate::factory_ci_retry::arm(&cas_root, &request) {
+                    Ok(()) => retry_notice = format!("\nAutomatic retry armed for {source_sha}; green CI retries this merge, red CI or a moved lane sends one notice."),
+                    Err(error) => retry_notice = format!("\nAutomatic retry could not be saved: {error}. Retry this merge manually."),
                 }
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
-                    data: None,
-                });
             }
-        };
-        let override_authority = if supervisor_override {
-            Some(self.resolve_live_supervisor_authority().map_err(|error| McpError {
+            return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-108", format!("SUPERVISOR OVERRIDE REJECTED: a live registered supervisor is required ({error:?})."))),
+                message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
                 data: None,
-            })?)
-        } else {
-            None
-        };
-        let ci_policy_notice = if ci_override {
-            let supervisor = override_authority
-                .as_ref()
-                .expect("CI override has authority");
-            let task_id = task_id.ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-108",
-                    "SUPERVISOR OVERRIDE REJECTED: task_id is required to log the CI decision.",
-                )),
-                data: None,
-            })?;
-            let task_store = self.open_task_store()?;
-            task_store.get(task_id).map_err(|error| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-108", format!(
-                    "SUPERVISOR OVERRIDE REJECTED: task {task_id} not found: {error}"
-                ))),
-                data: None,
-            })?;
-            let note = ci_override_note(
-                &supervisor.id,
-                &worktree.branch,
-                &branch_ci_state,
-                reason.unwrap_or_default(),
-            );
-            task_store.append_note(task_id, &note).map_err(|error| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(crate::gates::tag("G-108", format!("SUPERVISOR OVERRIDE REJECTED: failed to log decision on task {task_id}: {error}"))),
-                data: None,
-            })?;
-            if matches!(branch_ci_state, BranchCiState::Red { .. }) {
-                CI_OVERRIDE_POLICY_NOTICE
-            } else {
-                CI_CODE_OVERRIDE_POLICY_NOTICE
-            }
-        } else if matches!(branch_ci_state, BranchCiState::Green { .. }) {
+            });
+        }
+        let ci_policy_notice = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
             CI_VALIDATED_POLICY_NOTICE
         } else {
             CI_ADVISORY_POLICY_NOTICE
@@ -5825,26 +5712,13 @@ impl CasCore {
                 link: None,
                 actor: None,
             });
-            if ci_override {
-                crate::quality_ledger::intervention(
-                    &self.cas_root,
-                    cas_store::InterventionKind::OverrideMerge,
-                    format!("override_merge|{}|{merge_sha}", worktree.branch),
-                    task_id,
-                    None,
-                    reason,
-                );
-            }
         }
 
-        // A parked delivery merged and published without a CI override is
-        // closed by Cassy, including when CI was advisory. The ordinary close
+        // Cassy closes a parked delivery after publication, including when
+        // CI was advisory. The ordinary close
         // keeps every gate and dispatches a verdict still owed.
-        let auto_close_expected = !ci_override
-            && push_outcome.is_published();
-        let ci_admission = if ci_override {
-            cas_types::MergeCiAdmission::Override
-        } else if matches!(branch_ci_state, BranchCiState::Green { .. }) {
+        let auto_close_expected = push_outcome.is_published();
+        let ci_admission = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
             cas_types::MergeCiAdmission::Green
         } else {
             cas_types::MergeCiAdmission::Advisory
@@ -5889,8 +5763,7 @@ impl CasCore {
         if let Some((task_id, source_branch, target_branch, source_tip, _)) =
             pending_observation.as_ref()
         {
-            // Override merges have no automatic close follow-up. Other
-            // published merges retain recovery intent until close or dispatch.
+            // Published merges retain recovery intent until close or dispatch.
             let followup_complete = if auto_close_expected {
                 let task_closed = self
                     .open_task_store()
@@ -5987,7 +5860,6 @@ impl CasCore {
         // their complete actionable diagnostics.
         if let Some(task_id) = task_id
             && trunk_notice.is_empty()
-            && !ci_override
             && unparked_notice.is_empty()
             && push_outcome.is_published()
             && !close_gate_held
@@ -6011,7 +5883,6 @@ impl CasCore {
             detail.push('\n');
             detail.push_str(&notice);
         }
-        if ci_override { detail = crate::gates::override_tag("G-108", detail); }
         if dirty_override { detail = crate::gates::override_tag("G-138", detail); }
         if trunk_fallback { detail = crate::gates::override_tag("G-140", detail); }
         detail.push_str(&focus_note);
@@ -6133,7 +6004,7 @@ mod tests {
     use super::{
         BranchCiState, CI_ADVISORY_POLICY_NOTICE, GhApiOutput,
         admit_branch_ci, require_code_validation,
-        authorize_explicit_task_for_system_b_worker, ci_override_note,
+        authorize_explicit_task_for_system_b_worker,
         declared_system_b_merge_target,
         derive_delivery_supervisor_authority, describe_branch_ci_state, describe_target_push_state,
         describe_target_reconcile, delivery_observation_failure_message,
@@ -6307,10 +6178,10 @@ mod tests {
                     matches!(&state, BranchCiState::Green { test_checks, .. } if test_checks == &["PR gate".to_string()]),
                     "{state:?}"
                 );
-                assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                assert_eq!(admit_branch_ci(&state), Ok(()));
             } else {
                 assert!(matches!(state, BranchCiState::Red { .. }), "{state:?}");
-                assert!(admit_branch_ci(&state, false, None).is_err());
+                assert!(admit_branch_ci(&state).is_err());
             }
         }
     }
@@ -6348,15 +6219,15 @@ mod tests {
             match expected {
                 "green" => {
                     assert!(matches!(&state, BranchCiState::Green { sha, .. } if *sha == code_sha), "{state:?}");
-                    assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                    assert_eq!(admit_branch_ci(&state), Ok(()));
                 }
                 "unvalidated" => {
-                    let refusal = admit_branch_ci(&state, false, None).unwrap_err();
-
-                    assert_eq!(admit_branch_ci(&state, true, Some("reviewed")), Ok(true));
+                    assert!(matches!(state, BranchCiState::UnvalidatedCode { .. }));
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 _ => {
-                    let refusal = admit_branch_ci(&state, true, Some("ship it")).unwrap_err();
+                    assert!(matches!(state, BranchCiState::CodePending { .. }));
+                    assert!(admit_branch_ci(&state).is_err());
                 }
             }
         }
@@ -6421,7 +6292,7 @@ mod tests {
         env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
         let before = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
         assert!(matches!(before, BranchCiState::Red { ref sha, .. } if sha == &red_tip), "{before:?}");
-        assert!(admit_branch_ci(&before, false, None).is_err());
+        assert!(admit_branch_ci(&before).is_err());
 
         std::fs::write(repo.path().join("README.md"), "fixed release announcement\n").unwrap();
         git(&["add", "README.md"]);
@@ -6437,7 +6308,7 @@ mod tests {
         let after = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
         assert!(matches!(&after, BranchCiState::Green { sha, .. } if sha == &fixed_tip),
             "a superseded target-sync failure must not gate the fixed docs tip: {after:?}");
-        assert_eq!(admit_branch_ci(&after, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&after), Ok(()));
         let requests = std::fs::read_to_string(repo.path().join("fixed-requests.log")).unwrap();
         assert_eq!(requests.lines().count(), 1, "{requests}");
         assert!(requests.contains(&fixed_tip), "{requests}");
@@ -6524,19 +6395,14 @@ mod tests {
                 "unconfirmed" => {
                     assert!(matches!(&state, BranchCiState::UnvalidatedCode { sha, .. } if sha == &sync_tip), "{state:?}");
                     let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
-                    let refusal = admit_branch_ci(&state, false, None).unwrap_err();
-                    let note = ci_override_note("supervisor", "factory/ci-fixture", &state, "local code validation reviewed");
-                    for text in [&receipt, &refusal, &note] {
-                        assert!(text.contains("lane code never ran code CI"), "{text}");
+                    let refusal = admit_branch_ci(&state).unwrap_err();
+                    for text in [&receipt, &refusal] {
                         assert!(text.contains(classifier_url), "{text}");
-                        assert!(!text.contains("CI RED") && !text.contains("red lane CI"), "{text}");
                     }
-                    assert!(receipt.contains("unconfirmed"), "{receipt}");
-
-                    assert_eq!(admit_branch_ci(&state, true, Some("local code validation reviewed")), Ok(true));
                 }
                 "pending" => {
-                    let refusal = admit_branch_ci(&state, true, Some("ship it")).unwrap_err();
+                    assert!(matches!(state, BranchCiState::CodePending { .. }));
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 _ => assert!(matches!(state, BranchCiState::Red { .. }), "{state:?}"),
             }
@@ -6554,18 +6420,8 @@ mod tests {
                 repo.path().join("gh-fixture"),
             );
             let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-            if conclusion.is_some() {
-                assert!(admit_branch_ci(&state, false, None).is_err(), "{state:?}");
-            } else {
-                // cas-6c13: pending code CI is refused, even with an override.
-                for (override_requested, reason) in [(false, None), (true, Some("ship it"))] {
-                    let refusal = admit_branch_ci(&state, override_requested, reason).unwrap_err();
-                }
-                assert!(
-                    describe_branch_ci_state("factory/ci-fixture", &state)
-                        .contains("pending code; merge refused")
-                );
-            }
+            assert!(admit_branch_ci(&state).is_err(), "{state:?}");
+            assert_eq!(matches!(state, BranchCiState::Red { .. }), conclusion.is_some());
             let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
             assert!(
                 receipt.contains(&format!("CI SHA: {code_sha}")),
@@ -6585,7 +6441,7 @@ mod tests {
             repo.path().join("gh-fixture"),
         );
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&state), Ok(()));
         let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
         assert!(receipt.contains("CI state: green"), "{receipt}");
         assert!(receipt.contains("passed: Docs Lint"), "{receipt}");
@@ -6602,7 +6458,7 @@ mod tests {
             repo.path().join("gh-fixture"),
         );
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&state), Ok(()));
         let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
         assert!(
             receipt.contains(&format!("CI SHA: {code_sha}")),
@@ -6625,11 +6481,11 @@ mod tests {
             env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
             let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
             if response.contains("Docs Lint") {
-                let refusal = admit_branch_ci(&state, false, None).unwrap_err();
+                let refusal = admit_branch_ci(&state).unwrap_err();
 
                 assert!(refusal.contains(&code_sha), "{refusal}");
             } else {
-                assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                assert_eq!(admit_branch_ci(&state), Ok(()));
                 let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
                 assert!(
                     receipt.contains(&format!("code validation not confirmed for {code_sha}")),
@@ -6693,15 +6549,15 @@ mod tests {
             match expected {
                 "pending" => {
                     assert!(matches!(state, BranchCiState::Pending { .. } | BranchCiState::CodePending { .. }), "{state:?}");
-                    assert!(admit_branch_ci(&state, false, None).is_err());
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 "unvalidated" => {
                     assert!(matches!(state, BranchCiState::UnvalidatedCode { .. }), "{state:?}");
-                    assert!(admit_branch_ci(&state, false, None).is_err());
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 "advisory" => {
                     assert!(matches!(state, BranchCiState::CodeValidationUnconfirmed { .. }), "{state:?}");
-                    assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                    assert_eq!(admit_branch_ci(&state), Ok(()));
                     let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
                     assert!(receipt.contains(&code_sha), "{receipt}");
                 }
@@ -6721,7 +6577,7 @@ mod tests {
         ));
         env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&state), Ok(()));
         let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
         assert!(receipt.contains("CI state: green"), "{receipt}");
         assert!(receipt.contains(&format!("CI SHA: {tip}")), "{receipt}");
@@ -6739,7 +6595,7 @@ mod tests {
         crate::test_paths::warm_stub(&fake_gh, "#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '%s\\n' '{\"nameWithOwner\":\"acme/cas\"}'; exit 0; fi\nprintf '%s\\n' '{\"check_runs\":[{\"name\":\"Docs Lint\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"Scoped Validation\",\"status\":\"completed\",\"conclusion\":\"skipped\"}]}'\n");
         env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        let refusal = admit_branch_ci(&state, false, None).unwrap_err();
+        let refusal = admit_branch_ci(&state).unwrap_err();
 
         assert!(refusal.contains(&code_sha), "{refusal}");
     }
@@ -6756,12 +6612,8 @@ mod tests {
             ));
             env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
             let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-            for override_requested in [false, true] {
-                let refusal = admit_branch_ci(&state, override_requested, Some("operator reason"))
-                    .expect_err("an unpushed tip cannot use an older green code receipt or an override");
-
-                assert!(refusal.contains(&tip), "{refusal}");
-            }
+            let refusal = admit_branch_ci(&state).expect_err("an unpushed tip cannot use an older green code receipt");
+            assert!(refusal.contains("[G-107]") && refusal.contains(&tip), "{refusal}");
         }
     }
 
@@ -6805,8 +6657,8 @@ mod tests {
             "{receipt}"
         );
         let state = lookup.state;
-        let refusal = admit_branch_ci(&state, false, None).unwrap_err();
-
+        let refusal = admit_branch_ci(&state).unwrap_err();
+        assert!(refusal.contains("[G-108]"), "{refusal}");
         let requests = std::fs::read_to_string(repo.path().join("canonical-requests.log")).unwrap();
         assert_eq!(
             requests
@@ -6836,7 +6688,7 @@ mod tests {
         ));
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path());
-        let _ = admit_branch_ci(&lookup.state, false, None)
+        let _ = admit_branch_ci(&lookup.state)
                 .unwrap_err();
         let receipt = super::describe_branch_ci_lookup("factory/ci-fixture", &lookup);
         assert!(
@@ -6904,7 +6756,7 @@ mod tests {
         );
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/alice", "main", &worker);
-        assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
         let receipt = super::describe_branch_ci_lookup("factory/alice", &lookup);
         assert!(
             receipt.contains(&format!(
@@ -6929,7 +6781,7 @@ mod tests {
         crate::test_paths::warm_stub(&gh, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> canonical-requests.log\nexit 7\n");
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path());
-        assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
         let receipt = super::describe_branch_ci_lookup("factory/ci-fixture", &lookup);
         assert!(
             receipt.contains(&format!("code validation not confirmed for {code_sha}")),
@@ -6948,7 +6800,7 @@ mod tests {
         crate::test_paths::warm_stub(&gh, "#!/bin/sh\nexit 1\n");
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/ci-fixture", "main", docs.path());
-        assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
         let receipt = super::describe_branch_ci_lookup("factory/ci-fixture", &lookup);
         assert!(receipt.contains(&format!("CI SHA: {tip}")), "{receipt}");
         assert!(receipt.contains("CI state unknown"), "{receipt}");
@@ -6984,7 +6836,7 @@ mod tests {
             ("missing-branch", "main", "rev-parse"),
         ] {
             let lookup = super::lookup_branch_ci(branch, target, repo.path());
-            assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+            assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
             let receipt = super::describe_branch_ci_lookup(branch, &lookup);
             assert!(!receipt.contains("CI state: green"), "{receipt}");
             assert!(receipt.contains("gh endpoint not queried: delivery Git inspection failed"), "{receipt}");
@@ -7067,7 +6919,7 @@ mod tests {
             no_checks_receipt.contains("Receipt id: none"),
             "{no_checks_receipt}"
         );
-        assert_eq!(admit_branch_ci(&no_checks, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&no_checks), Ok(()));
         assert!(
             format!("{no_checks_receipt}{CI_ADVISORY_POLICY_NOTICE}")
                 .contains("Merge policy: merge proceeded because CI is advisory."),
@@ -7218,7 +7070,7 @@ mod tests {
         assert!(!receipt.contains("CI state: green"), "{receipt}");
         assert!(receipt.contains("no test check-runs found"), "{receipt}");
         assert!(receipt.contains("Vercel Preview Comments"), "{receipt}");
-        assert_eq!(admit_branch_ci(&preview_only, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&preview_only), Ok(()));
 
         let with_tests = lookup_branch_ci_with("factory/fox", "80ce2914d", |_, _| {
             gh_output(
@@ -7249,18 +7101,6 @@ mod tests {
     }
 
     #[test]
-    fn red_ci_refuses_merge_with_failing_run_and_override_instruction() {
-        let red = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
-            gh_output(true, "exit status: 0", br#"{"check_runs":[{"status":"completed","conclusion":"failure","html_url":"https://github.com/acme/cas/actions/runs/42"}]}"#, "")
-        });
-        let refusal = admit_branch_ci(&red, false, None).unwrap_err();
-        assert!(
-            refusal.contains("https://github.com/acme/cas/actions/runs/42"),
-            "{refusal}"
-        );
-    }
-
-    #[test]
     fn pending_green_and_no_receipt_remain_admitted_without_wait() {
         for response in [
             br#"{"check_runs":[{"status":"in_progress","conclusion":null}]}"#.as_slice(),
@@ -7270,38 +7110,12 @@ mod tests {
             let state = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
                 gh_output(true, "exit status: 0", response, "")
             });
-            assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+            assert_eq!(admit_branch_ci(&state), Ok(()));
         }
         let unavailable = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
             gh_output(false, "timed out", b"", "gh api timed out")
         });
-        assert_eq!(admit_branch_ci(&unavailable, false, None), Ok(false));
-    }
-
-    #[test]
-    fn red_ci_override_requires_nonempty_reason() {
-        let red = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
-            gh_output(
-                true,
-                "exit status: 0",
-                br#"{"check_runs":[{"status":"completed","conclusion":"failure"}]}"#,
-                "",
-            )
-        });
-        assert_eq!(
-            admit_branch_ci(&red, true, Some("incident reviewed")),
-            Ok(true)
-        );
-        let note = ci_override_note("supervisor-1", "factory/fox", &red, " incident reviewed ");
-        assert!(
-            note.contains("✅ DECISION Supervisor supervisor-1"),
-            "{note}"
-        );
-        assert!(note.contains("sha abc123"), "{note}");
-        assert!(note.ends_with("incident reviewed"), "{note}");
-        for reason in [None, Some(" ")] {
-            let refusal = admit_branch_ci(&red, true, reason).unwrap_err();
-        }
+        assert_eq!(admit_branch_ci(&unavailable), Ok(()));
     }
 
     #[test]
