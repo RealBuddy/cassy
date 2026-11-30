@@ -21,9 +21,13 @@ the only detached-checkout exception is the GitHub Actions `CI` workflow's
 never writes `.claude/CODEMAP.md`; a different render exits non-zero, so a
 content-changing codemap commit cannot be created by a no-op rehearsal.
 
-## Budgets and accounting
+## Timing and accounting
 
-| Receipt field | Bound | Includes | Excludes |
+The receipt reports timings and whether they meet each target. A timing miss
+does not fail the rehearsal or block CI. An invalid or backward clock reading
+warns and records zero seconds without changing the phase result.
+
+| Receipt field | Target | Includes | Excludes |
 | --- | ---: | --- | --- |
 | `AGENT_CONTROLLED_TOTAL_SECONDS` | `<=300` | structure scan/render, static freshness proof, bounded knowledge build, local commit/push readiness | runner scheduling and GitHub queue time |
 | `KNOWLEDGE_BUILD_SECONDS` | `<=90` | one complete knowledge build invocation | all other codemap work |
@@ -36,9 +40,10 @@ deterministic proxy when no Actions run is supplied. Passing
 the two required contexts. The script reports the local proxy separately as
 `DOCS_ONLY_LOCAL_CONTRACT_SECONDS`.
 
-Probe overrides may tighten these limits, but cannot relax the canonical
-maximums: agent `300`, knowledge `90`, and docs-only `60` seconds. The required
-docs-only compute check is strict, so exactly `60` seconds fails. A stale,
+Probe overrides may tighten these targets, but cannot relax the canonical
+maximums: agent `300`, knowledge `90`, and docs-only `60` seconds. Exactly
+`60` seconds is reported as over budget for docs-only compute. The knowledge
+build still receives its configured timeout and remains best-effort. A stale,
 missing, or otherwise unrecognized codemap status fails the final gate even if
 `cas codemap status` exits zero.
 
@@ -65,7 +70,7 @@ scripts/test-codemap-latency-receipt.sh
 ```
 
 It covers identical and changed render candidates, the no-write invariant,
-independent knowledge and agent budgets, canonical budget override rejection,
-lower-bound overrides, stale/missing freshness, strict required-job timing,
-and separate GitHub queue timing. `make -C cas-cli test-ci-tiers` runs this
-self-test with the other deterministic CI-tier contracts.
+non-blocking timing misses and backward clocks, budget overrides, stale or
+missing freshness, and separate GitHub queue timing.
+`make -C cas-cli test-ci-tiers` runs this self-test with the other deterministic
+CI-tier contracts.

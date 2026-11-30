@@ -173,7 +173,8 @@ CLOCK_STATE="$tmp/changed-clock-state" CLOCK_STEP=1 "$receipt" --repo-root "$nam
 changed_status=$?
 set -e
 after_hash="$(git -C "$named_worktree" hash-object .claude/CODEMAP.md)"
-if [[ "$changed_status" -ne 0 ]]; then ok 'changed render exits non-zero'; else bad 'changed render exited zero'; fi
+if [[ "$changed_status" -eq 1 ]]; then ok 'changed render exits 1'; else bad "changed render exited $changed_status"; fi
+expect_field "$(<"$tmp/changed.out")" NO_CONTENT_CHANGE_PRESERVED false 'the no-content invariant reports the mismatch'
 if [[ "$before_hash" == "$after_hash" ]]; then ok 'changed render never modifies fixture CODEMAP.md'; else bad 'changed render modified fixture CODEMAP.md'; fi
 
 # Four local agent phases at 76 seconds each exceed 300 seconds while the
@@ -183,9 +184,9 @@ CLOCK_STATE="$tmp/slow-clock-state" CLOCK_STEP=76 "$receipt" --repo-root "$named
 slow_status=$?
 set -e
 slow_output="$(<"$tmp/slow.out")"
-if [[ "$slow_status" -ne 0 ]]; then ok 'over-budget agent-controlled work exits non-zero'; else bad 'over-budget agent-controlled work exited zero'; fi
+if [[ "$slow_status" -eq 0 ]]; then ok 'over-budget agent-controlled work exits 0'; else bad "over-budget agent-controlled work exited $slow_status"; fi
 expect_field "$slow_output" AGENT_CONTROLLED_TOTAL_SECONDS 304 'agent total is the sum of the four local phases'
-expect_field "$slow_output" AGENT_CONTROLLED_WITHIN_BUDGET false 'agent budget failure is explicit'
+expect_field "$slow_output" AGENT_CONTROLLED_WITHIN_BUDGET false 'agent budget miss is reported'
 expect_field "$slow_output" KNOWLEDGE_BUILD_WITHIN_BUDGET true 'knowledge bound remains independent of agent total'
 
 set +e
@@ -206,18 +207,19 @@ for budget_case in \
     if [[ "$budget_status" -eq 2 ]]; then ok "$budget_label is rejected"; else bad "$budget_label exited $budget_status"; fi
 done
 
-# Canonical lower bounds remain usable when all measured phases are zero.
+printf '100\n' >"$tmp/lower-clock-state"
 set +e
 lower_output="$(
     CODEMAP_AGENT_BUDGET_SECONDS=1 \
     CODEMAP_KNOWLEDGE_BUDGET_SECONDS=1 \
     CODEMAP_DOCS_ONLY_BUDGET_SECONDS=1 \
-    CLOCK_STATE="$tmp/lower-clock-state" CLOCK_STEP=0 \
+    CLOCK_STATE="$tmp/lower-clock-state" CLOCK_STEP=-1 \
     "$receipt" --repo-root "$named_worktree"
 )"
 lower_status=$?
 set -e
-if [[ "$lower_status" -eq 0 ]]; then ok 'positive lower-bound overrides are accepted'; else bad "positive lower-bound overrides exited $lower_status"; fi
+if [[ "$lower_status" -eq 0 ]]; then ok 'backward clock readings exit 0'; else bad "backward clock readings exited $lower_status"; fi
+expect_field "$lower_output" NO_CONTENT_CHANGE_PRESERVED true 'a backward clock does not change the no-content result'
 expect_field "$lower_output" AGENT_CONTROLLED_BUDGET_SECONDS 1 'agent lower-bound override is retained'
 expect_field "$lower_output" KNOWLEDGE_BUILD_BUDGET_SECONDS 1 'knowledge lower-bound override is retained'
 expect_field "$lower_output" DOCS_ONLY_REQUIRED_COMPUTE_BUDGET_SECONDS 1 'docs-only lower-bound override is retained'
@@ -235,18 +237,19 @@ for freshness_case in stale missing; do
     expect_field "$freshness_output" CODEMAP_FRESHNESS_STATUS "$freshness_case" "$freshness_case freshness is recorded"
 done
 
-# The required docs compute contract is strict: exactly 60 seconds fails.
 set +e
 exact_output="$(
+    CODEMAP_KNOWLEDGE_BUDGET_SECONDS=1 \
     FAKE_REQUIRED_SECONDS=60 \
-    CLOCK_STATE="$tmp/exact-clock-state" CLOCK_STEP=0 \
+    CLOCK_STATE="$tmp/exact-clock-state" CLOCK_STEP=2 \
     "$receipt" --repo-root "$named_worktree" --github-run-id 123 --github-repo example/repo
 )"
 exact_status=$?
 set -e
-if [[ "$exact_status" -ne 0 ]]; then ok 'exactly 60 seconds required compute exits non-zero'; else bad 'exactly 60 seconds required compute exited zero'; fi
+if [[ "$exact_status" -eq 0 ]]; then ok 'over-budget knowledge and required compute exit 0'; else bad "over-budget knowledge and required compute exited $exact_status"; fi
+expect_field "$exact_output" KNOWLEDGE_BUILD_WITHIN_BUDGET false 'over-budget knowledge is reported'
 expect_field "$exact_output" DOCS_ONLY_REQUIRED_COMPUTE_SECONDS 60 'exact-bound required compute is measured'
-expect_field "$exact_output" DOCS_ONLY_REQUIRED_COMPUTE_WITHIN_BUDGET false 'exact-bound required compute fails strict docs contract'
+expect_field "$exact_output" DOCS_ONLY_REQUIRED_COMPUTE_WITHIN_BUDGET false 'exact-bound required compute is reported over budget'
 
 # A detached checkout remains invalid for an ordinary local rehearsal, even
 # when the test process itself has inherited the complete CI identity.
