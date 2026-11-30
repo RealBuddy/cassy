@@ -349,9 +349,6 @@ pub(super) fn staff_ready_work(
     ) else {
         return Vec::new();
     };
-    // A spawn still in the queue may already carry one of these tasks.
-    let pending = queue.pending_count().unwrap_or(usize::MAX);
-    let slots = slots.saturating_sub(pending);
     if slots == 0 {
         return Vec::new();
     }
@@ -369,26 +366,24 @@ pub(super) fn staff_ready_work(
         })
         .collect::<Vec<_>>();
     ready.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.id.cmp(&right.id)));
-    let mut staffed = Vec::new();
-    for task in ready.into_iter().take(slots) {
-        match queue.enqueue_spawn(1, &[], true, None, session.as_deref(), Some(&task.id)) {
-            Ok(request_id) => {
-                let request_id = request_id.to_string();
-                let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
-                    cas_dir,
-                    "workers_spawn_queued",
-                    &[("request_id", &request_id), ("count", "1"), ("task_id", &task.id),
-                        ("isolate", "true"), ("origin", "daemon_unanswered_stall")],
-                );
-                staffed.push(task.id);
-            }
-            Err(error) => {
-                tracing::warn!(task_id = %task.id, %error, "daemon staffing spawn enqueue failed");
-                break;
-            }
+    let ready = ready.into_iter().map(|task| task.id).collect::<Vec<_>>();
+    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref()) {
+        Ok(staffed) => staffed,
+        Err(error) => {
+            tracing::warn!(%error, "daemon staffing spawn enqueue failed");
+            return Vec::new();
         }
+    };
+    for (task_id, request_id) in &staffed {
+        let request_id = request_id.to_string();
+        let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
+            cas_dir,
+            "workers_spawn_queued",
+            &[("request_id", &request_id), ("count", "1"), ("task_id", task_id),
+                ("isolate", "true"), ("origin", "daemon_unanswered_stall")],
+        );
     }
-    staffed
+    staffed.into_iter().map(|(task_id, _)| task_id).collect()
 }
 
 fn enqueue_worker_attention_relay_for_episode(
@@ -2316,7 +2311,8 @@ pub(super) mod worker_attention_tests {
     /// `task start` would accept, never past the free slots or a queued spawn.
     #[test]
     fn unanswered_stall_staffs_top_ready_tasks_one_worker_each_within_slots_cas_f65c() {
-        use cas_store::{SpawnQueueStore, TaskStore};
+        use super::super::queue_and_events::append_spawn_audit;
+        use cas_store::TaskStore;
         let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "overnight")]);
         let temp = tempfile::TempDir::new().unwrap();
         let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
@@ -2343,26 +2339,30 @@ pub(super) mod worker_attention_tests {
         let named: Vec<String> = ["cas-done", "cas-gated", "cas-high", "cas-low", "cas-mid", "cas-taken"]
             .map(String::from).to_vec();
 
-        assert_eq!(staff_ready_work(&cas_dir, &named, 0), Vec::<String>::new());
-        assert_eq!(staff_ready_work(&cas_dir, &named, 2), vec!["cas-high", "cas-mid"]);
         let queue = crate::store::open_spawn_queue_store(&cas_dir).unwrap();
+        let bulk = queue.enqueue_spawn(2, &[], true, None, Some("overnight"), None).unwrap();
+        assert_eq!(staff_ready_work(&cas_dir, &named, 0), Vec::<String>::new());
+        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
+        assert_eq!(queue.poll("overnight", 10).unwrap()[0].id, bulk);
+        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "launch", "started", "");
+        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "register", "accepted", "");
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "register", "accepted", "");
+        assert!(staff_ready_work(&cas_dir, &named, 1).is_empty());
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), None, "prepare", "failed", "");
+
+        assert_eq!(staff_ready_work(&cas_dir, &named, 2), vec!["cas-high", "cas-mid"]);
         let queued = queue.peek(10).unwrap();
         assert_eq!(
             queued.iter().map(|row| (row.count, row.task_id.as_deref(), row.factory_session.as_deref()))
                 .collect::<Vec<_>>(),
             vec![(Some(1), Some("cas-high"), Some("overnight")), (Some(1), Some("cas-mid"), Some("overnight"))],
         );
-        // Queued spawns hold their slots until they are consumed.
-        assert_eq!(staff_ready_work(&cas_dir, &named, 2), Vec::<String>::new());
-        for row in queued {
-            queue.mark_processed(row.id).unwrap();
-        }
-        for id in ["cas-high", "cas-mid"] {
-            let mut task = tasks.get(id).unwrap();
-            task.assignee = Some(format!("worker-{id}"));
-            tasks.update(&task).unwrap();
-        }
-        assert_eq!(staff_ready_work(&cas_dir, &named, 5), vec!["cas-low"]);
+        assert_eq!(staff_ready_work(&cas_dir, &named, 3), vec!["cas-low"]);
+        assert!(staff_ready_work(&cas_dir, &named, 5).is_empty());
+        assert_eq!(queue.poll("overnight", 10).unwrap().len(), 3);
+        assert!(staff_ready_work(&cas_dir, &named, 5).is_empty());
     }
 
     /// cas-207e: ready work waiting on an actionable-idle supervisor wakes it

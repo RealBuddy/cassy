@@ -4,7 +4,7 @@
 //! Factory TUI polls this queue and processes the requests.
 
 use chrono::{DateTime, TimeZone, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -241,7 +241,8 @@ CREATE TABLE IF NOT EXISTS spawn_queue (
     spawn_state TEXT,
     spawn_worker TEXT,
     spawn_detail TEXT,
-    spawn_state_at TEXT
+    spawn_state_at TEXT,
+    spawn_completed_workers TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_spawn_queue_pending ON spawn_queue(action) WHERE processed_at IS NULL;
@@ -424,6 +425,15 @@ pub trait SpawnQueueStore: Send + Sync {
         detail: Option<&str>,
     ) -> Result<()>;
 
+    fn record_unnamed_spawn_failure(&self, request_id: i64, detail: &str) -> Result<()>;
+
+    fn enqueue_ready_workers(
+        &self,
+        task_ids: &[String],
+        slots: usize,
+        factory_session: Option<&str>,
+    ) -> Result<Vec<(String, i64)>>;
+
     /// Most recent spawn requests for a session with their lifecycle state,
     /// newest first. Powers the supervisor-visible post-spawn liveness check.
     fn recent_spawn_lifecycle(
@@ -601,6 +611,107 @@ impl SqliteSpawnQueueStore {
             Ok(id)
         }) // with_write_retry
     }
+
+    fn spawn_worker_count(count: Option<i32>, names: Option<String>) -> usize {
+        let named = Self::parse_worker_names(names).len();
+        if named == 0 {
+            count.unwrap_or(1).max(0) as usize
+        } else {
+            named
+        }
+    }
+
+    fn record_lifecycle(
+        &self,
+        request_id: i64,
+        state: SpawnLifecycleState,
+        worker_name: Option<&str>,
+        detail: Option<&str>,
+        worker_outcome: bool,
+    ) -> Result<()> {
+        if !state.is_terminal() {
+            let conn = crate::shared_db::lock_connection(&self.conn)?;
+            return Self::write_spawn_state(&conn, request_id, state, worker_name, detail);
+        }
+        crate::shared_db::with_write_retry(|| {
+            let mut conn = crate::shared_db::lock_connection(&self.conn)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if worker_outcome {
+                Self::complete_spawn_slot(&tx, request_id, worker_name)?;
+            } else {
+                tx.execute("UPDATE spawn_queue SET spawn_completed_workers = NULL WHERE id = ? AND spawn_completed_workers IS NOT NULL", [request_id])?;
+            }
+            Self::write_spawn_state(&tx, request_id, state, worker_name, detail)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    fn complete_spawn_slot(
+        conn: &Connection,
+        request_id: i64,
+        worker_name: Option<&str>,
+    ) -> Result<()> {
+        let spawn = conn.query_row(
+            "SELECT count, worker_names, spawn_completed_workers
+             FROM spawn_queue WHERE id = ? AND action = 'spawn'
+               AND (COALESCE(spawn_state, 'queued') IN ('queued', 'provisioning', 'launched') OR spawn_completed_workers IS NOT NULL)",
+            [request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?)),
+        ).optional()?;
+        let Some((count, names, completed)) = spawn else {
+            return Ok(());
+        };
+        let total = Self::spawn_worker_count(count, names);
+        if total > 1 {
+            let mut workers: Vec<Option<String>> = completed.as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|error| crate::StoreError::Other(error.to_string()))?
+                .unwrap_or_default();
+            if worker_name.is_none() || !workers.iter().flatten().any(|name| Some(name.as_str()) == worker_name) {
+                workers.push(worker_name.map(str::to_owned));
+                let partial = (workers.len() < total)
+                    .then(|| serde_json::to_string(&workers))
+                    .transpose()
+                    .map_err(|error| crate::StoreError::Other(error.to_string()))?;
+                conn.execute(
+                    "UPDATE spawn_queue SET spawn_completed_workers = ? WHERE id = ?",
+                    params![partial, request_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_spawn_state(
+        conn: &Connection,
+        request_id: i64,
+        state: SpawnLifecycleState,
+        worker_name: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        conn.execute(
+            "UPDATE spawn_queue
+             SET spawn_state = ?,
+                 spawn_worker = COALESCE(spawn_worker, ?),
+                 spawn_detail = COALESCE(?, spawn_detail),
+                 spawn_state_at = ?
+             WHERE id = ?
+               AND (spawn_state IS NULL
+                    OR CASE spawn_state
+                         WHEN 'queued' THEN 0
+                         WHEN 'provisioning' THEN 1
+                         WHEN 'launched' THEN 2
+                         WHEN 'registered' THEN 3
+                         WHEN 'failed' THEN 4
+                         WHEN 'stopped' THEN 4
+                         ELSE 0
+                       END < ?)",
+            params![state.as_str(), worker_name, detail, Utc::now().to_rfc3339(), request_id, state.rank()],
+        )?;
+        Ok(())
+    }
 }
 
 impl SpawnQueueStore for SqliteSpawnQueueStore {
@@ -608,6 +719,7 @@ impl SpawnQueueStore for SqliteSpawnQueueStore {
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         conn.execute_batch(SPAWN_QUEUE_SCHEMA)?;
         conn.execute_batch(USAGE_LIMIT_EPISODE_SCHEMA)?;
+        conn.execute_batch(crate::worker_task_queue_store::SPAWN_TASK_QUEUE_SCHEMA)?;
         // Note: force/isolate columns are now in SPAWN_QUEUE_SCHEMA inline.
         // Old DBs are upgraded via migration m193_spawn_queue_force_isolate.
         Ok(())
@@ -844,7 +956,7 @@ impl SpawnQueueStore for SqliteSpawnQueueStore {
              FROM spawn_queue
              WHERE processed_at IS NULL
                AND (factory_session = ? OR factory_session IS NULL)
-             ORDER BY created_at ASC
+             ORDER BY created_at ASC, id ASC
              LIMIT ?",
         )?;
 
@@ -860,7 +972,9 @@ impl SpawnQueueStore for SqliteSpawnQueueStore {
             let ids: Vec<i64> = requests.iter().map(|r| r.id).collect();
             let placeholders: Vec<String> = ids.iter().map(|_| "?".to_string()).collect();
             let sql = format!(
-                "UPDATE spawn_queue SET processed_at = ? WHERE id IN ({})",
+                "UPDATE spawn_queue SET processed_at = ?,
+                    spawn_state = CASE WHEN action = 'spawn' AND spawn_state = 'failed' THEN 'provisioning' ELSE spawn_state END
+                 WHERE id IN ({})",
                 placeholders.join(", ")
             );
 
@@ -896,7 +1010,7 @@ impl SpawnQueueStore for SqliteSpawnQueueStore {
             "SELECT id, action, count, worker_names, force, isolate, worker_spec, factory_session, task_id, requester_config_dir, requester_secure_storage_dir, created_at, processed_at
              FROM spawn_queue
              WHERE processed_at IS NULL
-             ORDER BY created_at ASC
+             ORDER BY created_at ASC, id ASC
              LIMIT ?",
         )?;
 
@@ -926,44 +1040,67 @@ impl SpawnQueueStore for SqliteSpawnQueueStore {
         worker_name: Option<&str>,
         detail: Option<&str>,
     ) -> Result<()> {
-        let conn = crate::shared_db::lock_connection(&self.conn)?;
-        let now = Utc::now().to_rfc3339();
+        self.record_lifecycle(request_id, state, worker_name, detail, worker_name.is_some())
+    }
 
-        // Monotonic guard lives in SQL so concurrent daemon writes cannot
-        // interleave a stale state between a read and a write.
-        //
-        // The worker name is bound on FIRST sighting and then pinned
-        // (`COALESCE(spawn_worker, ?)`): provisioning names an anonymous
-        // spawn, and no later line may re-point that request at a different
-        // worker. That pinning is the fix for cross-request mis-attribution.
-        conn.execute(
-            "UPDATE spawn_queue
-             SET spawn_state = ?,
-                 spawn_worker = COALESCE(spawn_worker, ?),
-                 spawn_detail = COALESCE(?, spawn_detail),
-                 spawn_state_at = ?
-             WHERE id = ?
-               AND (spawn_state IS NULL
-                    OR CASE spawn_state
-                         WHEN 'queued' THEN 0
-                         WHEN 'provisioning' THEN 1
-                         WHEN 'launched' THEN 2
-                         WHEN 'registered' THEN 3
-                         WHEN 'failed' THEN 4
-                         WHEN 'stopped' THEN 4
-                         ELSE 0
-                       END < ?)",
-            params![
-                state.as_str(),
-                worker_name,
-                detail,
-                now,
-                request_id,
-                state.rank() as i64
-            ],
-        )?;
+    fn record_unnamed_spawn_failure(&self, request_id: i64, detail: &str) -> Result<()> {
+        self.record_lifecycle(request_id, SpawnLifecycleState::Failed, None, Some(detail), true)
+    }
 
-        Ok(())
+    fn enqueue_ready_workers(
+        &self,
+        task_ids: &[String],
+        slots: usize,
+        factory_session: Option<&str>,
+    ) -> Result<Vec<(String, i64)>> {
+        if slots == 0 || task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        crate::shared_db::with_write_retry(|| {
+            let mut conn = crate::shared_db::lock_connection(&self.conn)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut available = slots;
+            let mut reserved_tasks = std::collections::HashSet::new();
+            {
+                let mut query = tx.prepare_cached(
+                    "SELECT count, worker_names, task_id, task_ids, COALESCE(json_array_length(spawn_completed_workers), 0)
+                     FROM spawn_queue LEFT JOIN spawn_task_queues ON request_id = spawn_queue.id
+                     WHERE action = 'spawn'
+                       AND (processed_at IS NULL OR COALESCE(spawn_state, 'queued') IN ('queued', 'provisioning', 'launched') OR spawn_completed_workers IS NOT NULL)",
+                )?;
+                let mut rows = query.query([])?;
+                while let Some(row) = rows.next()? {
+                    let count = Self::spawn_worker_count(row.get(0)?, row.get(1)?);
+                    let completed = row.get::<_, i64>(4)? as usize;
+                    let outstanding = count.saturating_sub(completed);
+                    if outstanding != 0 {
+                        available = available.saturating_sub(outstanding);
+                        reserved_tasks.extend(row.get::<_, Option<String>>(2)?);
+                        if let Some(tasks) = row.get::<_, Option<String>>(3)? {
+                            reserved_tasks.extend(serde_json::from_str::<Vec<String>>(&tasks)
+                                .map_err(|error| crate::StoreError::Other(error.to_string()))?);
+                        }
+                    }
+                }
+            }
+            let now = Utc::now().to_rfc3339();
+            let mut enqueued = Vec::new();
+            for task_id in task_ids {
+                if enqueued.len() == available {
+                    break;
+                }
+                if reserved_tasks.insert(task_id.clone()) {
+                    tx.execute(
+                        "INSERT INTO spawn_queue (action, count, isolate, factory_session, task_id, created_at)
+                         VALUES ('spawn', 1, 1, ?, ?, ?)",
+                        params![factory_session, task_id, now],
+                    )?;
+                    enqueued.push((task_id.clone(), tx.last_insert_rowid()));
+                }
+            }
+            tx.commit()?;
+            Ok(enqueued)
+        })
     }
 
     fn recent_spawn_lifecycle(
