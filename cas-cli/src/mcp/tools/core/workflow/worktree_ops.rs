@@ -138,9 +138,10 @@ impl BranchCiState {
 
 /// Reuse admission's exact commit/check classifier, never infer green from a
 /// workflow completing, an empty response or an unavailable forge.
-pub(crate) fn retry_ci_status(root: Option<&Path>, sha: &str, target: &str, cwd: &Path, ci_sha: &str) -> crate::factory_ci_retry::CiStatus {
+pub(crate) fn retry_ci_status(lane: Option<&crate::fast_lane::FastLaneConfig>, sha: &str, target: &str, cwd: &Path, ci_sha: &str) -> crate::factory_ci_retry::CiStatus {
     use crate::factory_ci_retry::CiStatus;
-    let lookup = lookup_branch_ci(sha, target, cwd);
+    let lookup = lane.and_then(|lane| fast_lane_ci(lane, sha, cwd))
+        .unwrap_or_else(|| lookup_branch_ci(sha, target, cwd));
     // GH #1899: a timed-out or failed gh api call is no CI answer. Stay armed
     // for the next watch pass; the two-hour cap still bounds the wait.
     if lookup.gh_failed {
@@ -5080,7 +5081,9 @@ impl CasCore {
 
             let mut retry_notice = String::new();
             let mut data = None;
-            if matches!(branch_ci_state, BranchCiState::CodePending { .. })
+            if expected_delivery.is_some() && matches!(branch_ci_state, BranchCiState::CodePending { .. }) {
+                data = Some(serde_json::json!({ "reason": crate::factory_ci_retry::CI_PENDING_RETRY_ARMED }));
+            } else if matches!(branch_ci_state, BranchCiState::CodePending { .. })
                 && let Some(task) = scoped_task.as_deref()
                 && task.status == cas_types::TaskStatus::AwaitingMerge
                 && let Some(source_sha) = parked_source_tip.as_deref()
@@ -5095,15 +5098,14 @@ impl CasCore {
                     target: worktree.parent_branch.clone(), repo: cwd.clone(),
                     supervisor: supervisor.id.clone(), session: session.to_string(),
                     force, allow_trunk, cleanup,
-                    // A Green → Pending race must not renew the wait's age.
-                    armed_at: Some(expected_delivery.and_then(|retry| retry.armed_at)
-                        .unwrap_or_else(chrono::Utc::now)),
-                    ci_rerun: expected_delivery.map(|retry| retry.ci_rerun.clone()).unwrap_or_default(),
+                    armed_at: Some(chrono::Utc::now()),
+                    ci_rerun: Vec::new(),
+                    fast_lane: fast_lane_head.is_some(),
                 };
                 match crate::factory_ci_retry::arm(&cas_root, &request) {
                     Ok(()) => {
                         retry_notice = format!("\nAutomatic retry armed for {source_sha}; green CI retries this merge, red CI or a moved lane sends one notice.");
-                        data = Some(serde_json::json!({"reason": "ci_pending_retry_armed"}));
+                        data = Some(serde_json::json!({"reason": crate::factory_ci_retry::CI_PENDING_RETRY_ARMED}));
                     }
                     Err(error) => retry_notice = format!("\nAutomatic retry could not be saved: {error}. Retry this merge manually."),
                 }
@@ -5321,10 +5323,16 @@ impl CasCore {
                     }
                     super::protected_pr::arm(self, &cwd, &pr, task_id, accepted_override_codes)
                         .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
-                    return Ok(Self::success(format!(
+                    let mut result = Self::success(format!(
                         "{ci_prefix}PR queued: {} (source {} at {source}, target {}). Auto-merge enabled for this exact head; no local merge or default-branch push was attempted. Source worktree retained. The merge queue owns landing; Cassy reconciles the task after publication.",
                         pr.url, worktree.branch, worktree.parent_branch,
-                    )));
+                    ));
+                    if expected_delivery.is_some() {
+                        result.structured_content = Some(serde_json::json!({
+                            "reason": crate::factory_ci_retry::PR_MERGE_QUEUED,
+                        }));
+                    }
+                    return Ok(result);
                 }
             }
             if let Some((task_id, source_branch, target_branch, source_tip, actor)) =
