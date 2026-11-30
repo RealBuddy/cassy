@@ -6,9 +6,8 @@
 #
 # Jobs run as the hidden service account _cassyci. It is outside the staff
 # group, so it cannot enter the login user's 750 home: no agent state, harness
-# logins, ssh keys or keychain. Each slot is a LaunchDaemon at nice 10 with
-# throttled I/O, so the Mac's own agents get the CPU first. Background QoS is
-# avoided: it ran single-threaded work 2-2.6x slower. Run once with sudo from
+# logins, ssh keys or keychain. Each slot is a LaunchDaemon at background
+# priority, so the Mac's own agents get the CPU first. Run once with sudo from
 # the trusted checkout; the registration token comes from a file, which is
 # deleted after use, and never reaches output or sudo's command log. Re-running
 # is safe: finished steps are skipped. --dry-run (no sudo) prints each
@@ -168,7 +167,7 @@ ENV
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Standard</string>
+  <key>ProcessType</key><string>Background</string>
   <key>Nice</key><integer>10</integer>
   <key>LowPriorityIO</key><true/>
   <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>
