@@ -39,7 +39,7 @@ outputs:
     description: Whether the Commander web build and tests must run.
     value: ${{ steps.classify.outputs.web-check-needed }}
   journeys-check-needed:
-    description: Whether Commander inputs changed since the cumulative base.
+    description: Whether Commander inputs changed since the comparison base.
     value: ${{ steps.classify.outputs.journeys-check-needed }}
   main-baseline:
     description: Main commit against which this tree was validated.
