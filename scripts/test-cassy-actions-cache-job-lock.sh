@@ -105,7 +105,9 @@ while True:
         request.unlink()
         with (root / "hook-output").open("w") as output:
             result = subprocess.run([hook], stdout=output, stderr=subprocess.STDOUT)
-        (root / "response").write_text(str(result.returncode))
+        response_tmp = root / "response.tmp"
+        response_tmp.write_text(str(result.returncode))
+        response_tmp.replace(root / "response")
     time.sleep(0.01)
 PYWORKER
 
