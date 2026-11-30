@@ -134,7 +134,23 @@ done
 # payload is the complete du result. Recalculate after fixtures change shape.
 measure_fixture_sccache_budget
 
-TEST_DUPLICATE_ROWS=1 TEST_PADDED_ROWS=1 run_pruner --now >/dev/null
+mkdir -p "$fixture_root/bin" "$proc_root/104"
+printf '104\n' >>"$cgroup_root/slot1/cgroup.procs"
+printf 'transient\n' >"$proc_root/104/comm"
+cat >"$fixture_root/bin/tr" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$(readlink "/proc/$$/fd/0")" == "$CASSY_ACTIONS_PROC_ROOT/104/comm" ]]; then
+    rm -r -- "$CASSY_ACTIONS_PROC_ROOT/104"
+    exit 1
+fi
+exec /usr/bin/tr "$@"
+EOF
+chmod +x "$fixture_root/bin/tr"
+prune_output="$(PATH="$fixture_root/bin:$PATH" TEST_DUPLICATE_ROWS=1 TEST_PADDED_ROWS=1 run_pruner --scheduled)"
+test ! -e "$proc_root/104"
+sed -i '/104/d' "$cgroup_root/slot1/cgroup.procs"
+[[ "$prune_output" =~ bytes_freed=([0-9]+)[[:space:]]entries_removed=4 ]]
+(( BASH_REMATCH[1] >= 16384 ))
 for slot in '' '-2'; do
     test ! -e "$cache_root/cargo-target$slot/debug/incremental/stale-session"
     test ! -e "$cache_root/cargo-target$slot/debug/deps/libstale.rlib"
@@ -142,6 +158,7 @@ for slot in '' '-2'; do
 done
 printf 'ok   idle pruning removes stale incremental/deps data from both slots\n'
 printf 'ok   pruning tolerates duplicate mount rows from a service namespace\n'
+printf 'ok   a PID exiting during comm read does not stop pruning\n'
 
 mkdir -p "$proc_root/103"
 printf '103\n' >>"$cgroup_root/slot1/cgroup.procs"
