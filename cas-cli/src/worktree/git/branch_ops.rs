@@ -180,8 +180,7 @@ pub enum TargetReconcile {
     NoRemote,
     /// Local and remote already name the same commit.
     AlreadyCurrent { sha: String },
-    /// Origin resolved, but a missing local target could not be created or
-    /// configured. The caller must refuse before merge preflight.
+    /// The local target could not be prepared for the merge.
     PreparationFailed { reason: String },
     /// The local target was strictly behind and has been advanced.
     FastForwarded {
@@ -946,8 +945,17 @@ impl GitOperations {
             return TargetReconcile::AlreadyCurrent { sha: local };
         }
 
-        let behind = self.commits_behind(&local, &remote).unwrap_or(0);
-        let ahead = self.commits_behind(&remote, &local).unwrap_or(0);
+        let counts = self.commits_behind(&local, &remote).and_then(|behind| {
+            self.commits_behind(&remote, &local).map(|ahead| (behind, ahead))
+        });
+        let (behind, ahead) = match counts {
+            Ok(counts) => counts,
+            Err(error) => {
+                return TargetReconcile::PreparationFailed {
+                    reason: error.to_string(),
+                };
+            }
+        };
         // cas-26c7: divergence requires BOTH sides to hold commits the other
         // lacks. Testing `ahead > 0` alone reported a target that is merely
         // unpublished as diverged, and the caller then printed a recovery
@@ -980,22 +988,9 @@ impl GitOperations {
         // checked out decides how it moves — the same venue split the merge
         // itself uses, so the shared checkout's working tree stays in sync and
         // is never silently left behind its own branch ref.
-        let advanced = if self.branch_is_checked_out_here(target) {
-            self.run_git_ok(&["merge", "--ff-only", &remote_ref])
-        } else {
-            self.run_git_ok(&[
-                "update-ref",
-                &format!("refs/heads/{target}"),
-                &remote,
-                &local,
-            ])
-        };
-        if !advanced {
-            return TargetReconcile::Diverged {
-                local,
-                remote,
-                ahead,
-                behind,
+        if let Err(error) = self.fast_forward_target(&local_ref, target, &local, &remote) {
+            return TargetReconcile::PreparationFailed {
+                reason: error.to_string(),
             };
         }
         TargetReconcile::FastForwarded {
@@ -1158,25 +1153,62 @@ impl GitOperations {
         })
     }
 
-    /// Whether the repository root currently has `branch` checked out.
-    fn branch_is_checked_out_here(&self, branch: &str) -> bool {
-        Command::new("git")
-            .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .current_dir(&self.repo_root)
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim() == branch)
-            .unwrap_or(false)
-    }
-
-    fn run_git_ok(&self, args: &[&str]) -> bool {
-        Command::new("git")
-            .args(args)
-            .current_dir(&self.repo_root)
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
+    fn fast_forward_target(
+        &self,
+        target_ref: &str,
+        target: &str,
+        local: &str,
+        remote: &str,
+    ) -> Result<()> {
+        let checkouts = self.linked_checkouts_of(target)?;
+        let checkout = match checkouts.as_slice() {
+            [] => return self.compare_and_swap_ref(target_ref, remote, local),
+            [checkout] => &checkout.path,
+            _ => {
+                return Err(GitError::CommandFailed(format!(
+                    "{target} is checked out in multiple worktrees",
+                )));
+            }
+        };
+        let run = |args: &[&str]| -> Result<Output> {
+            let output = Command::new("git").args(args).current_dir(checkout).output()?;
+            if !output.status.success() {
+                return Err(GitError::CommandFailed(
+                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                ));
+            }
+            Ok(output)
+        };
+        let status = run(&[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=no",
+            "--ignore-submodules=none",
+        ])?;
+        if !status.stdout.is_empty() {
+            return Err(GitError::CommandFailed(format!(
+                "Tracked changes in {} block the fast-forward:\n{}",
+                checkout.display(),
+                String::from_utf8_lossy(&status.stdout).trim_end(),
+            )));
+        }
+        self.clear_clean_codemap_skip_worktree(checkout)?;
+        if String::from_utf8_lossy(&run(&["symbolic-ref", "--quiet", "HEAD"])?.stdout).trim()
+            != target_ref
+        {
+            return Err(GitError::CommandFailed(format!(
+                "{} no longer has {target} checked out",
+                checkout.display(),
+            )));
+        }
+        run(&[
+            "merge",
+            "--ff-only",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            remote,
+        ])?;
+        Ok(())
     }
 
     pub fn publish_branch_to_origin(&self, branch: &str) -> TargetPushOutcome {
