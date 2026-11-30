@@ -390,8 +390,8 @@ opt-in.
 GitHub Free runs at most 20 hosted jobs at once across the organization, and
 one merge-queue run takes about 15 of them. cas-e870 adds four runner slots on
 prowl, the operator's Apple Silicon Mac (18 cores, 48 GB). They carry the
-`cas-mac-runner` label and run the macOS Check, plus the queue jobs listed
-below that passed on macOS in a branch run. The Rust suite stays on Linux.
+`cas-mac-runner` label and run the macOS Check and the Commander journeys. The
+Rust suite stays on Linux.
 
 | Slot | Runner | LaunchDaemon | Work directory | sccache port |
 | --- | --- | --- | --- | ---: |
@@ -422,18 +422,32 @@ runs `/opt/cassy-ci/bin/job-started.sh` before every job. It accepts only
 `push`, `merge_group`, `schedule` and `workflow_dispatch` from
 `Richards-LLC/cassy` and fails any other job before checkout.
 
-**Routing.** Repository variable `CASSY_MAC_RUNNERS` is a readiness lease. A
-routed job's `runs-on` selects `[self-hosted, macOS, ARM64, cas-mac-runner]`
-only while it is exactly `enabled`; anything else runs hosted (`macos-26` for
-the macOS Check, `ubuntu-latest` for queue jobs). GitHub cannot move a queued
-job off an offline label, so a soundwave user timer,
-`ops/systemd/cassy-mac-ci-lease.timer`, runs `scripts/mac-ci-runner-lease.sh`
-every minute. It sets `enabled` to `offline` when no `cas-mac-runner` listener
-is online, and back to `enabled` when one returns. It never touches `disabled`
-or an unset variable, so `disabled` is the operator's off switch. A job already
-queued when prowl drops stays queued until the stale queue-run watchdog cancels
-it at 40 minutes. The daemon then requeues the entry, and the new run goes
-hosted.
+**Routing.** `ci-diff` runs `scripts/mac-ci-route.sh` when repository variable
+`CASSY_MAC_RUNNERS` is exactly `enabled` and the event is a merge-queue run of
+`main`, a push to `main`, the schedule or a manual dispatch. The script
+dispatches `mac-ci-runner-probe.yml`, a no-op job on the `cas-mac-runner`
+label, and waits 60 seconds. If a slot starts the probe, the macOS Check and
+the journeys shards run on `[self-hosted, macOS, ARM64, cas-mac-runner]`.
+Otherwise the script cancels the probe and they run hosted (`macos-26` and
+`ubuntu-latest`). GitHub never moves a queued job off an offline self-hosted
+label, so the probe decides before any lane is queued. A busy, asleep or
+offline Mac costs one minute, not a stranded check. Any other variable value
+keeps both lanes hosted without probing. The release runner's route
+(`release-prebuild.yml`, `cas-mac-release`) works the same way.
+
+Which lanes moved, from branch run 46528754519 (every candidate on the slots):
+
+| Lane | On the slots | Hosted | Route |
+| --- | ---: | ---: | --- |
+| macOS Check | 1,124 s, pass | 24–31 min | slots |
+| Commander journeys (6 shards) | 172–577 s each, pass | 149 s each | slots |
+| CI tiers | 2,232 s, fail | 345 s | hosted: suites assume Linux (`/proc`, `/var` realpaths, a mold stub) |
+| Commander web | 1,000 s, pass | 264 s | hosted: it would become the queue's critical path |
+| Slack bridge | 190 s, pass | — | hosted: it shares one job with CI tiers and web |
+
+Background priority costs speed. On prowl a single-thread loop takes 1.4 s at
+`nice 10` and 2.8–3.6 s under `taskpolicy -b`. The slots keep it, because
+prowl's agents come first.
 
 ### Install
 
@@ -451,20 +465,19 @@ gh api -X POST repos/Richards-LLC/cassy/actions/runners/registration-token --jq 
 gh api repos/Richards-LLC/cassy/actions/runners --jq '.runners[] | [.name, .status] | @tsv'
 ```
 
-Install the lease timer on soundwave (no sudo), then open the route:
+Then open the route:
 
 ```bash
-install -Dm755 scripts/mac-ci-runner-lease.sh ~/.local/libexec/cassy/mac-ci-runner-lease.sh
-install -Dm644 -t ~/.config/systemd/user ops/systemd/cassy-mac-ci-lease.service ops/systemd/cassy-mac-ci-lease.timer
-systemctl --user daemon-reload && systemctl --user enable --now cassy-mac-ci-lease.timer
 gh variable set CASSY_MAC_RUNNERS --repo Richards-LLC/cassy --body enabled
 ```
 
 ### Maintenance
 
-Set the variable to `disabled` first. Wait until no job is running on a
-`cas-mac-runner` slot. Then stop the daemons. Set it back to `enabled` only
-after the slots report online.
+Set the variable to `disabled` first, so no new run probes the slots. Wait
+until no job is running on a `cas-mac-runner` slot, then stop the daemons.
+Stopped slots are safe even with the variable left `enabled`: the probe goes
+unstarted and the lanes run hosted. Only a job already running on a slot is
+lost.
 
 ```bash
 gh variable set CASSY_MAC_RUNNERS --repo Richards-LLC/cassy --body disabled
