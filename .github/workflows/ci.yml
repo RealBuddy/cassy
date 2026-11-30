@@ -1971,7 +1971,8 @@ jobs:
     # Zig 0.15.2 cannot link its build runner with the Xcode 26.6 / macOS 26.5
     # SDK that macos-latest selected in 2026-07. Keep the known-good Xcode 26.3
     # / macOS 26.2 SDK explicit until Zig is upgraded and verified against it.
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-26' }}
+    # cas-e870: prowl's cas-mac-runner slots while CASSY_MAC_RUNNERS=enabled.
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || (vars.CASSY_MAC_RUNNERS == 'enabled' && fromJSON('["self-hosted","macOS","ARM64","cas-mac-runner"]') || 'macos-26') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
