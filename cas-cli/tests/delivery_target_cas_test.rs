@@ -420,8 +420,15 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     // cas-bebc scopes worktree_merge to the caller's CAS_FACTORY_SESSION; the
     // test must not inherit the session of the shell that runs it (cas-31a3).
     let mut env = TestEnvGuard::temp_home();
-    for shape in ["ahead", "equal", "behind"] {
+    for shape in ["ahead", "equal", "behind", "diverged", "tracked", "untracked", "ignored"] {
     let repo = GitRepo::new();
+    let codemap = ".claude/CODEMAP.md";
+    if shape == "behind" {
+        std::fs::create_dir(repo.root.join(".claude")).unwrap();
+        std::fs::write(repo.root.join(codemap), "old navigation\n").unwrap();
+        run_git(&["add", codemap], &repo.root);
+        run_git(&["commit", "-m", "navigation base"], &repo.root);
+    }
     run_git(&["branch", "integration"], &repo.root);
     run_git(
         &["remote", "add", "origin", "git@github.com:org/cas8d38-observed.git"],
@@ -473,7 +480,7 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     // GH #2209: refused release work on the local train must not ride out
     // with the worker's independent delivery. Equal/behind remain supported.
     let mut unpublished = Vec::new();
-    if shape == "ahead" {
+    if matches!(shape, "ahead" | "diverged") {
         run_git(&["switch", "integration"], &repo.root);
         for path in ["release.md", "release-note.md"] {
             std::fs::write(repo.root.join(path), "unpublished release work\n").unwrap();
@@ -482,13 +489,37 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
             unpublished.push(git_stdout(&repo.root, &["rev-parse", "HEAD"]));
         }
         run_git(&["switch", "main"], &repo.root);
-    } else if shape == "behind" {
-        run_git(&["switch", "-c", "remote-progress", "integration"], &repo.root);
-        std::fs::write(repo.root.join("remote.txt"), "published target progress\n").unwrap();
-        run_git(&["add", "remote.txt"], &repo.root);
+    }
+    let incoming = "remote-only-file.txt";
+    let operator_contents = "unsaved operator work\n";
+    let blocked_path = match shape {
+        "tracked" => Some("README.md"),
+        "untracked" | "ignored" => Some(incoming),
+        _ => None,
+    };
+    if !matches!(shape, "ahead" | "equal") {
+        run_git(&["switch", "-c", "remote-progress", "origin/integration"], &repo.root);
+        std::fs::write(repo.root.join(incoming), "published target progress\n").unwrap();
+        run_git(&["add", incoming], &repo.root);
         run_git(&["commit", "-m", "published target progress"], &repo.root);
+        if shape == "behind" {
+            std::fs::write(repo.root.join(codemap), "new navigation\n").unwrap();
+            run_git(&["commit", "-am", "refresh navigation"], &repo.root);
+        }
         run_git(&["push", "origin", "HEAD:refs/heads/integration"], &repo.root);
-        run_git(&["switch", "main"], &repo.root);
+        run_git(&["switch", "integration"], &repo.root);
+        if shape == "behind" {
+            run_git(&["update-index", "--skip-worktree", codemap], &repo.root);
+            std::fs::write(repo.root.join(codemap), "old navigation\n").unwrap();
+            filetime::set_file_mtime(&repo.root.join(codemap), filetime::FileTime::from_unix_time(1_000_000_000, 0)).unwrap();
+            std::fs::write(repo.root.join("unrelated-untracked.txt"), operator_contents).unwrap();
+        }
+        if shape == "ignored" {
+            std::fs::write(repo.root.join(".git/info/exclude"), format!("{incoming}\n")).unwrap();
+        }
+        if let Some(path) = blocked_path {
+            std::fs::write(repo.root.join(path), operator_contents).unwrap();
+        }
     }
     let local_before = git_stdout(&repo.root, &["rev-parse", "integration"]);
     let remote_before = git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]);
@@ -500,10 +531,16 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     merge.cleanup = Some(false);
     let merged = service.factory(Parameters(merge)).await;
     let output = match &merged { Ok(result) => get_text(result), Err(error) => error.to_string() };
-    if shape == "ahead" {
-        assert!(output.contains("[G-110]"), "{output}");
-        for commit in unpublished.iter().chain([&local_before, &remote_before]) {
-            assert!(output.contains(commit), "missing commit identity {commit}: {output}");
+    if matches!(shape, "ahead" | "diverged") || blocked_path.is_some() {
+        assert!(output.contains("[G-110]"), "{shape}: {output}");
+        if shape == "ahead" {
+            for commit in unpublished.iter().chain([&local_before, &remote_before]) {
+                assert!(output.contains(commit), "missing commit identity {commit}: {output}");
+            }
+        }
+        if let Some(path) = blocked_path {
+            assert!(output.contains(path), "{shape}: {output}");
+            assert_eq!(std::fs::read_to_string(repo.root.join(path)).unwrap(), operator_contents);
         }
         assert_eq!(git_stdout(&repo.root, &["rev-parse", "integration"]), local_before);
         assert_eq!(git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]), remote_before);
@@ -515,6 +552,13 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     assert!(cas_git_is_ancestor(&repo.root, &remote_before, "integration"), "{output}");
     assert_eq!(git_stdout(&repo.root, &["rev-parse", "integration"]),
         git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]), "{output}");
+    if shape == "behind" {
+        assert_eq!(
+            git_stdout(&repo.root, &["hash-object", codemap]),
+            git_stdout(&repo.root, &["rev-parse", &format!("{remote_before}:{codemap}")]),
+        );
+        assert_eq!(std::fs::read_to_string(repo.root.join("unrelated-untracked.txt")).unwrap(), operator_contents);
+    }
     assert!(cas_store::get_latest_worker_delivery(&cas_root, &task.id)
         .unwrap()
         .is_none(), "observation must not fabricate a worker receipt");
