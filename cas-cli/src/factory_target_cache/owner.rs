@@ -351,6 +351,7 @@ pub(crate) fn release_unlaunched_slot(worktree: &Path) -> io::Result<()> {
     let Some(root) = cas_types::factory_scratch::managed_worktree_store(worktree) else { return Ok(()) };
     if slot_key(&crate::factory_scratch::worker_target_dir(worktree)).is_some()
         && let Some(mut lease) = for_retirement(root, worktree)?
+        && !super::retirement::registered_live_owner(root, &lease.record.worktree)?
     {
         lease.release_slot(None)?;
     }
@@ -426,7 +427,7 @@ fn open(cas_root: &Path, worktree: &Path, create: bool) -> io::Result<Option<Lea
     open_target(cas_root, &worktree, &target, create)
 }
 
-fn open_target(
+pub(super) fn open_target(
     cas_root: &Path,
     worktree: &Path,
     target: &Path,
