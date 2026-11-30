@@ -1,6 +1,0 @@
-title: Completed worker cleanups before daemon reexec
-statement: Daemon reexec applies finished shutdown and crash cleanup results, and keeps reservations and locks for live cleanup even if the checkout is gone.
-found: After a manual worktree removal succeeded, unapplied cleanup results could still prevent daemon reexec.
-tasks: [cas-7e09]
-fixed_by: [cas-7e09]
-journeys: [FACTORY-SUPERVISE]

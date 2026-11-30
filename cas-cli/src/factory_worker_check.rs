@@ -1169,6 +1169,14 @@ fn clean_head(repo: &Path) -> Result<String> {
     git(repo, &["rev-parse", "HEAD"])
 }
 
+fn require_unchanged_head(repo: &Path, head: &str) -> Result<()> {
+    let current = clean_head(repo)?;
+    if current != head {
+        bail!("Worker checkout moved from {head} to {current}; rerun from the intended commit");
+    }
+    Ok(())
+}
+
 fn receipt_path(cas_root: &Path, repo: &Path, head: &str) -> PathBuf {
     let key = hex::encode(Sha256::digest(repo.as_os_str().as_encoded_bytes()));
     cas_root
@@ -2951,12 +2959,28 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         command.env(key, &temporary);
     }
     #[cfg(unix)]
-    if crate::factory_target_cache::owner::slot_key(&target_dir).is_some()
-        && let Some(cache) = worker_sccache()
     {
-        command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(&slots)?)
-            .env("CAS_WORKER_SCCACHE", cache)
-            .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
+        use cas_mux::worker_sandbox::{SANDBOX_ENV, SCCACHE_DIR_ENV, SHADOW, sccache_dir};
+        let sandboxed = cfg!(target_os = "macos") && std::env::var(SANDBOX_ENV).as_deref() == Ok(SHADOW);
+        let private_cache = sandboxed.then(|| sccache_dir(&temporary)).flatten().filter(|dir| {
+            std::env::var_os(SCCACHE_DIR_ENV).as_deref() == Some(dir.as_os_str())
+        });
+        command.env_remove(SCCACHE_DIR_ENV);
+        if (!sandboxed || private_cache.is_some())
+            && crate::factory_target_cache::owner::slot_key(&target_dir).is_some()
+            && let Some(cache) = worker_sccache()
+        {
+            let wrapper_dir = if let Some(dir) = private_cache.as_deref() {
+                std::fs::create_dir_all(dir)?;
+                command.env(SCCACHE_DIR_ENV, dir);
+                dir
+            } else {
+                &slots
+            };
+            command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(wrapper_dir)?)
+                .env("CAS_WORKER_SCCACHE", cache)
+                .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
+        }
     }
     for spec in test_env {
         let (key, value) = test_environment_spec(spec).expect("validated test environment");
@@ -3000,6 +3024,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     }
     #[cfg(unix)]
     let worker_signals = WorkerWaitSignals::install()?;
+    require_unchanged_head(&repo, &head)?;
     let started = std::time::Instant::now();
     let mut child = command
         .spawn()
@@ -3013,15 +3038,17 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     #[cfg(unix)]
     drop(worker_signals);
     drop(slot);
-    if !status.success() {
+    let inputs = require_unchanged_head(&repo, &head);
+    if inputs.is_err() || !status.success() {
         if let Some(log) = selected_log {
             if test.is_some() {
-                stability::rust::restore_passing(&cas_root, &repo, &head, &owned_tests, prior_stability, log.path())?;
-            }
-            if test.is_some() {
+                if inputs.is_ok() {
+                    stability::rust::restore_passing(&cas_root, &repo, &head, &owned_tests, prior_stability, log.path())?;
+                }
                 log.keep()?;
             }
         }
+        inputs?;
         if test.is_some() && !crate_run && status.code() == Some(ZERO_SELECTION_STATUS) {
             bail!(ZeroSelection(crate::gates::tag("G-61", format!("test: ZERO {head}: the selection ran no test"))));
         }
@@ -3029,9 +3056,6 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
             "{}: FAIL {head} ({status})",
             if test.is_some() { "test" } else { "check" }
         )));
-    }
-    if clean_head(&repo)? != head {
-        bail!("Worker tree changed during check; no PASS receipt recorded");
     }
     let test_record = match test {
         Some(test) => {
@@ -5722,7 +5746,7 @@ PY"#);
         let tasks = open_task_store(&root).unwrap();
         tasks.init().unwrap();
         let release = root.join("release");
-        let workers = ["first", "second", "killed"];
+        let workers = ["first", "second", "changed", "killed"];
         for name in workers {
             let repo = root.join("worktrees").join(name);
             fixture_commit(&repo);
@@ -5743,6 +5767,8 @@ PY"#);
         // Building before the first run frees its slot is the failure.
         fake_cargo(&root.join("cargo-second"), &format!("[ -f '{}' ] || exit 9", release.display()));
         fake_cargo(&root.join("cargo-killed"), "exit 0");
+        let changed_started = root.join("changed-started");
+        fake_cargo(&root.join("cargo-changed"), &format!("touch '{}'", changed_started.display()));
         let exe = std::env::current_exe().unwrap();
         let shim = root.join("cas-stand-in");
         fake_cargo(&shim, &format!(
@@ -5777,8 +5803,15 @@ PY"#);
         // Queue in a known order: an earlier equal-priority waiter goes first.
         launch("second");
         wait_for("second run queues", &|| queued("second"));
+        launch("changed");
+        wait_for("changed run queues", &|| queued("changed"));
+        let changed_repo = root.join("worktrees/changed");
+        let submitted_head = fixture_head(&changed_repo);
+        std::fs::write(changed_repo.join("lib.rs"), "pub fn later_input() {}\n").unwrap();
+        fixture_commit_as(&changed_repo, "source changed after submit");
+        let later_head = fixture_head(&changed_repo);
         launch("killed");
-        wait_for("third run queues", &|| queued("killed"));
+        wait_for("killed run queues", &|| queued("killed"));
         for name in ["second", "killed"] {
             assert!(run(name).running && run(name).completion.is_none(), "{name} waits instead of exiting");
             assert_eq!(wakes(name), 0, "{name}: waiting sends no wake");
@@ -5798,7 +5831,7 @@ PY"#);
         assert_eq!(wakes("killed"), 1, "a run lost while queued is reported once");
 
         std::fs::write(&release, "").unwrap();
-        wait_for("both runs finish", &|| ["first", "second"].iter().all(|name| run(name).completion.is_some()));
+        wait_for("live runs finish", &|| ["first", "second", "changed"].iter().all(|name| run(name).completion.is_some()));
         crate::factory_worker_runs::reconcile(&root, Some("fa0f-session"), chrono::Utc::now()).unwrap();
         for name in ["first", "second"] {
             assert_eq!(run(name).completion.unwrap().exit_code, Some(0), "{name} ran after admission");
@@ -5808,6 +5841,11 @@ PY"#);
             assert!(rows[0].prompt.contains("check: PASS "), "{name}: the wake carries the receipt");
         }
         assert!(!queued("second"), "admission ends the wait");
+        assert_eq!(run("changed").completion.unwrap().exit_code, Some(1));
+        assert!(!changed_started.exists(), "a queued run must not start Cargo on changed inputs");
+        for head in [submitted_head, later_head] {
+            assert!(passing_receipt(&root, &changed_repo, &head).is_none());
+        }
     }
 
     /// Capacity is waiting for local resources, not a yielded task.

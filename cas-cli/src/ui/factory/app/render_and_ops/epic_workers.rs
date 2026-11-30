@@ -1705,9 +1705,14 @@ impl DeferredWorkerCleanup {
         let Some((worktree, repo_root)) = &self.worktree else {
             return Ok(CrashCleanupOutcome { worktree: None });
         };
-        let outcome = crate::worktree::remove_worker_worktree_io(&crate::worktree::WorkerRemovalPlan {
-            worker_name: self.agent.name.clone(), worktree: worktree.clone(), repo_root: repo_root.clone(),
-        });
+        let outcome = crate::worktree::remove_worker_worktree_io(
+            root,
+            &crate::worktree::WorkerRemovalPlan {
+                worker_name: self.agent.name.clone(),
+                worktree: worktree.clone(),
+                repo_root: repo_root.clone(),
+            },
+        );
         if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome {
             if let Err(error) = (|| -> anyhow::Result<()> {
                 let agents = open_agent_store(root)?;
@@ -1773,7 +1778,7 @@ pub fn crash_cleanup_io(cleanup: &CrashCleanup) -> CrashCleanupOutcome {
     {
         return CrashCleanupOutcome { worktree: None };
     }
-    let outcome = crate::worktree::remove_worker_worktree_io(plan);
+    let outcome = crate::worktree::remove_worker_worktree_io(&cleanup.cas_dir, plan);
     if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome
         && let Err(e) = flag_agent_dirty_on_shutdown(
             agent_store.as_ref(),
@@ -3415,6 +3420,30 @@ impl FactoryApp {
     /// agent will bootstrap with native Teams inbox polling. The daemon builds this
     /// from `TeamsManager::spawn_config_for()` for each worker individually.
     pub fn finish_worker_spawn(
+        &mut self,
+        result: WorkerSpawnResult,
+        teams: Option<cas_mux::TeamsSpawnConfig>,
+        spec: Option<cas_mux::WorkerSpec>,
+        task_id: Option<String>,
+    ) -> anyhow::Result<String> {
+        #[cfg(unix)]
+        let slot = result
+            .worktree
+            .as_ref()
+            .map(|worktree| (worktree.path.clone(), result.worker_name.clone()));
+        let launch = self.launch_provisioned_worker(result, teams, spec, task_id);
+        #[cfg(unix)]
+        if launch.is_err()
+            && let Some((path, name)) = slot
+            && !self.mux.get(&name).is_some_and(|pane| !pane.has_exited())
+            && let Err(error) = crate::factory_target_cache::owner::release_unlaunched_slot(&path)
+        {
+            tracing::warn!(path = %path.display(), %error, "could not release unlaunched build slot");
+        }
+        launch
+    }
+
+    fn launch_provisioned_worker(
         &mut self,
         result: WorkerSpawnResult,
         teams: Option<cas_mux::TeamsSpawnConfig>,
@@ -8209,6 +8238,79 @@ mod tests {
         assert_eq!((task.assignee, task.status), (None, TaskStatus::Open));
         let next = app.mux.build_add_worker_config("ghost", temp.path().into(), None, "supervisor", None, None);
         assert!(!next.args.iter().any(|arg| arg.contains("cas-fail")), "stale prompt: {:?}", next.args);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provisioning_reuses_deleted_predecessor_slot_and_failed_launch_releases_it() {
+        use crate::factory_scratch::worker_target_dir;
+        use crate::ui::factory::app::{WorkerSpawnPrep, WorktreePrep};
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_DISABLE_TARGET_SEED", "1");
+        let (temp, cas_dir) = seeded_cas_dir();
+        let repo = temp.path().canonicalize().unwrap();
+        let cas_dir = cas_dir.canonicalize().unwrap();
+        let artifacts = env.home().join("artifacts");
+        std::fs::write(
+            cas_dir.join("config.toml"),
+            format!("[factory]\nartifacts_root = {:?}\n", artifacts),
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        git(&["add", "Cargo.toml"]);
+        git(&[
+            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture",
+        ]);
+
+        let task_id = "cas-repair";
+        let provision = |name: &str| {
+            WorkerSpawnPrep {
+                worker_name: name.into(),
+                worktree_info: Some(WorktreePrep {
+                    worktree_path: cas_dir.join("worktrees").join(name),
+                    branch_name: format!("factory/{name}"),
+                    parent_branch: "main".into(),
+                    base_ref: None,
+                    repo_root: repo.clone(),
+                    cas_dir: cas_dir.clone(),
+                }),
+                warnings: Vec::new(),
+                base_provenance: None,
+            }
+            .run_for_task(Some(task_id))
+            .unwrap()
+        };
+        let predecessor = provision("predecessor").cwd;
+        let slot = worker_target_dir(&predecessor);
+        std::fs::write(slot.join("build.log"), b"predecessor evidence").unwrap();
+        git(&["worktree", "remove", predecessor.to_str().unwrap()]);
+        assert!(!predecessor.exists());
+        assert_eq!(worker_target_dir(&predecessor), slot);
+
+        let mut replacement = provision("replacement");
+        let checkout = replacement.cwd.clone();
+        assert_eq!(worker_target_dir(&checkout), slot);
+        assert!(!slot.join("build.log").exists());
+        let evidence = crate::config::project_factory_artifacts_root(&cas_dir, &artifacts).join(task_id);
+        assert!(walkdir::WalkDir::new(evidence).into_iter().flatten().any(|entry| {
+            entry.file_name() == "build.log" && std::fs::read(entry.path()).unwrap() == b"predecessor evidence"
+        }));
+
+        replacement.worktree.as_mut().unwrap().branch = "factory/misbound".into();
+        let mut app = FactoryApp::for_test_at(cas_dir);
+        assert!(app.finish_worker_spawn(replacement, None, None, Some(task_id.into())).is_err());
+        assert!(checkout.join("Cargo.toml").is_file());
+        assert_ne!(worker_target_dir(&checkout), slot);
     }
 
     /// cas-0299 (Nov 29: five spawns onto rejected deliveries each needed a

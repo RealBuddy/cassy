@@ -2208,26 +2208,44 @@ fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
         .collect()
 }
 
+fn imported_runner(path: &str, source: &str) -> Option<&'static str> {
+    let tree = source_tree(path, source).ok()?;
+    let mut pending = vec![tree.root_node()];
+    let mut modules = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        let specifier = match node.kind() {
+            "import_statement" => node.child_by_field_name("source"),
+            "call_expression" if node.child_by_field_name("function").is_some_and(|callee| {
+                callee.kind() == "import"
+                    || (callee.kind() == "identifier" && text(callee, source) == "require")
+            }) => node.child_by_field_name("arguments").and_then(|args| args.named_child(0)),
+            _ => None,
+        };
+        if let Some(module) = specifier.and_then(|node| title(node, source)) {
+            modules.insert(module);
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+    }
+    [
+        ("vitest", "vitest"),
+        ("@jest/globals", "jest"),
+        ("node:test", "node --test"),
+        ("@playwright/test", "playwright"),
+    ]
+    .into_iter()
+    .find_map(|(module, runner)| modules.contains(module).then_some(runner))
+}
+
 /// The runner a G-61 refusal names for a changed test file: its runner
 /// import, else the nearest directory with runner evidence. Conflicting or
 /// absent evidence leaves the runner unknown.
 pub(crate) fn runner_hint(repo: &Path, path: &str) -> Option<&'static str> {
-    // A package manifest's dependencies are not a test API import.
-    let source = if package_manifest(path) { String::new() } else { std::fs::read_to_string(repo.join(path)).unwrap_or_default() };
-    // GH #2380: a unit test may drive a browser through `@playwright/test`'s
-    // library (`chromium`); its test API import names the runner.
-    if source.contains("'vitest'") || source.contains("\"vitest\"") {
-        return Some("vitest");
-    }
-    if source.contains("@jest/globals") {
-        return Some("jest");
-    }
-    // GH #2055: a node:test file beside a Jest config is Node's own runner.
-    if source.contains("'node:test'") || source.contains("\"node:test\"") {
-        return Some("node --test");
-    }
-    if source.contains("@playwright/test") {
-        return Some("playwright");
+    if !package_manifest(path)
+        && let Ok(source) = std::fs::read_to_string(repo.join(path))
+        && let Some(runner) = imported_runner(path, &source)
+    {
+        return Some(runner);
     }
     let mut current = repo.join(path);
     while current.pop() && current.starts_with(repo) {

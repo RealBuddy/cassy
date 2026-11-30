@@ -1,3 +1,0 @@
-### Fixed — Factory
-
-- **Routed build tasks no longer sit unstaffed** — A build task is routed only to a peer whose store has pulled it since Cloud accepted it; otherwise it stays local. At the 15-minute route lifetime the daemon retires an ask that nobody staffed and re-routes it or queues a local worker, without a supervisor or re-spawn. A peer that cannot staff a routed task refuses it back: when the task is missing from its store, or when its spawn fails at any stage (request, provisioning, launch, registration, cancellation or pre-assignment). The sender then re-routes the task or staffs it locally with the routed worker recipe, never the session default.

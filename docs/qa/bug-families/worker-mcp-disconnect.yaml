@@ -1,6 +1,0 @@
-title: A live worker loses its Cassy MCP channel
-statement: When the last listed Cassy MCP front for the current live worker exits, the supervisor gets one recovery notice. A new connection in the same harness retains the existing worker and task lease.
-found: A Claude worker could still use shell tools but could no longer park its pushed task or contact its supervisor through Cassy MCP. The supervisor saw idle notices.
-tasks: [cas-3c8a1]
-fixed_by: [cas-3c8a1]
-journeys: [FACTORY-SUPERVISE, FACTORY-CLOSE]

@@ -1,6 +1,0 @@
-title: Exhausted factory accounts
-statement: Automatic review retries the exact dispatch on an eligible account or asks the supervisor once; automatic worker spawn never falls back to a known exhausted login.
-found: An exhausted Codex workspace still appeared eligible with unknown usage, and heavy-lane admission could inherit a login already excluded by capacity policy.
-tasks: [cas-0ece, cas-d39b]
-fixed_by: [cas-0ece]
-journeys: [FACTORY-MERGE, FACTORY-SPAWN]
