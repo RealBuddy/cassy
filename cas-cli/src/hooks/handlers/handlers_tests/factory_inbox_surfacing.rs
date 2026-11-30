@@ -184,7 +184,9 @@ fn cas_0660_a_withdrawn_director_merge_alert_is_not_surfaced() {
             } else {
                 crate::hooks::handlers::handlers_middle::factory_inbox::surface_factory_inbox(Some(temp.path()), &hook)
             };
-            let shown = surfaced.as_deref().is_some_and(|text| text.contains(token));
+            // A stamped alert is an unclassified wake: the supervisor gets the
+            // one-line pointer naming its handle, not the body (cas-1a8e).
+            let shown = surfaced.as_deref().is_some_and(|text| text.contains(token) || text.contains(&format!("msg {id})")));
             assert_eq!(shown, !(withdrawn && stamped), "withdrawn={withdrawn} stamped={stamped} boundary={tool_boundary}: {surfaced:?}");
             if withdrawn && stamped {
                 // Receipted, so the next turn does not surface it again.

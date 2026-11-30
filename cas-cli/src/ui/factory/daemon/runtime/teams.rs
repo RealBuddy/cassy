@@ -1962,6 +1962,18 @@ own_task_branch() {
     *) return 1 ;;
   esac
 }
+# cas-c08d: the worker assigned the release cut may commit and push the one
+# release/v<x.y.z> branch the project's release script recorded for this
+# checkout; any other release/* or foreign branch stays refused.
+release_cut_branch() {
+  case \"$1\" in release/v*) ;; *) return 1 ;; esac
+  record=$(git rev-parse --path-format=absolute --git-path cas/release-branch 2>/dev/null) || return 1
+  [ \"$(cat \"$record\" 2>/dev/null)\" = \"$1\" ] || return 1
+  cas hook WorkerReleaseCut >/dev/null
+}
+if [ -n \"$CAS_AGENT_NAME\" ] && release_cut_branch \"$branch\"; then
+  exit 0
+fi
 if [ -n \"$CAS_AGENT_NAME\" ] && [ \"$branch\" != \"$expected\" ] && ! own_task_branch \"$branch\"; then
   echo \"Cassy COMMIT GUARD: worker '$CAS_AGENT_NAME' cannot commit from '$branch'.\" >&2
   echo \"Expected the exact worker branch '$expected', or your per-task branch '$expected-<task-id>'. The checkout may belong to another worker. [H-39]\" >&2
@@ -2011,6 +2023,15 @@ own_task_branch() {
     *) return 1 ;;
   esac
 }
+# cas-c08d: the worker assigned the release cut may commit and push the one
+# release/v<x.y.z> branch the project's release script recorded for this
+# checkout; any other release/* or foreign branch stays refused.
+release_cut_branch() {
+  case \"$1\" in release/v*) ;; *) return 1 ;; esac
+  record=$(git rev-parse --path-format=absolute --git-path cas/release-branch 2>/dev/null) || return 1
+  [ \"$(cat \"$record\" 2>/dev/null)\" = \"$1\" ] || return 1
+  cas hook WorkerReleaseCut >/dev/null
+}
 record_push_rejection() {
   CAS_PUSH_GUARD_BRANCH=\"$branch\" CAS_PUSH_GUARD_REMOTE_REF=\"$1\" \\
     cas hook WorkerPushRejected >/dev/null 2>&1 || true
@@ -2019,7 +2040,7 @@ if [ -z \"$CAS_AGENT_NAME\" ]; then
   echo \"Cassy PUSH GUARD: CAS_AGENT_NAME is missing; cannot prove which factory branch this worker owns. [H-40]\" >&2
   exit 1
 fi
-if [ \"$branch\" != \"$expected\" ] && ! own_task_branch \"$branch\"; then
+if [ \"$branch\" != \"$expected\" ] && ! own_task_branch \"$branch\" && ! release_cut_branch \"$branch\"; then
   record_push_rejection \"<head:$branch>\"
   echo \"Cassy PUSH GUARD: worker '$CAS_AGENT_NAME' cannot push from '$branch' — this is not your branch.\" >&2
   echo \"Expected the exact worker branch '$expected' or your per-task branch '$expected-<task-id>'. Refusing to graft the current HEAD onto another branch. [H-40]\" >&2
@@ -2290,12 +2311,6 @@ exit 0
     /// override disappears automatically when the worktree itself is removed
     /// (`git worktree remove` deletes `$GIT_DIR/worktrees/<name>` outright).
     ///
-    /// Idempotent: if the guard marker is already present in the private
-    /// hook, no-ops (aside from re-affirming the config, which is itself
-    /// idempotent). If a project-level pre-commit hook already existed at the
-    /// previously-effective (shared) location, its content is preserved via
-    /// [`Self::write_guard_alongside`].
-    ///
     /// # Migration for already-leaked guards
     ///
     /// Scoping alone only stops *future* installs from leaking — it does
@@ -2335,13 +2350,22 @@ exit 0
         std::fs::create_dir_all(&private_hooks_dir)?;
 
         let hook_path = private_hooks_dir.join("pre-commit");
+        let installed_hook = std::fs::read_to_string(&hook_path).unwrap_or_default();
 
-        if hook_path.exists()
-            && std::fs::read_to_string(&hook_path)
-                .unwrap_or_default()
-                .contains(Self::GUARD_MARKER)
-        {
-            tracing::debug!("Cassy pre-commit guard already installed at {:?}", hook_path);
+        if installed_hook.contains(Self::GUARD_MARKER) {
+            let (guard_path, installed_guard) =
+                if installed_hook.contains(Self::GUARD_SOURCING_HEADER) {
+                    let guard_path = private_hooks_dir.join("pre-commit-cas-guard");
+                    let installed_guard = std::fs::read_to_string(&guard_path).unwrap_or_default();
+                    (guard_path, installed_guard)
+                } else {
+                    (hook_path, installed_hook)
+                };
+            if installed_guard != Self::WORKER_PRE_COMMIT_HOOK {
+                std::fs::write(&guard_path, Self::WORKER_PRE_COMMIT_HOOK)?;
+                std::fs::set_permissions(&guard_path, std::fs::Permissions::from_mode(0o755))?;
+                tracing::info!("Refreshed Cassy worker pre-commit guard at {:?}", guard_path);
+            }
         } else {
             let preexisting_project_hook = effective_hooks_dir.join("pre-commit");
             if preexisting_project_hook != hook_path && preexisting_project_hook.exists() {
@@ -5255,6 +5279,95 @@ mod tests {
             assert_eq!(result.status.success(), allow, "{case}: {}", String::from_utf8_lossy(&result.stderr));
             assert_eq!(git(&remote, &["rev-parse", &format!("refs/heads/{branch}")]), if allow { rewritten } else { checkpoint });
         }
+    }
+
+    /// cas-c08d: the last release worker was refused committing on and
+    /// pushing its release/v<version> branch. Through Git, the installed H-39/H-40 hooks and
+    /// the compiled CLI handler: only the worker assigned the release cut may
+    /// use the one release branch release.sh recorded.
+    #[test]
+    fn worker_hooks_admit_only_the_release_cut_workers_recorded_branch_cas_c08d() {
+        use clap::Parser;
+        if std::env::var_os("CAS_TEST_RELEASE_CUT_HOOK_CHILD").is_some() {
+            let cli = crate::cli::Cli::try_parse_from(["cas", "hook", "WorkerReleaseCut"]).unwrap();
+            let Some(crate::cli::Commands::Hook(args)) = &cli.command else { unreachable!() };
+            let result = crate::cli::hook::execute(args, &cli);
+            if let Err(error) = &result { eprintln!("{error:#}"); }
+            std::process::exit(if result.is_ok() { 0 } else { 1 });
+        }
+        let _home = crate::test_support::TestEnvGuard::temp_home();
+        let (_repo_tmp, worker_tmp, remote_tmp, cas_root) = make_parked_delivery_push_fixture();
+        let repo = worker_tmp.path().join("worker");
+        let remote = remote_tmp.path().join("origin.git");
+        let store = crate::store::open_task_store(cas_root.path()).unwrap();
+        for (id, assignee, labels) in [("cas-c0de", "w", vec!["release-cut".to_string()]), ("cas-c0df", "x", vec![])] {
+            let mut task = cas_types::Task::new(id.into(), "fixture".into());
+            task.status = cas_types::TaskStatus::InProgress;
+            task.assignee = Some(assignee.into());
+            task.labels = labels;
+            store.add(&task).unwrap();
+        }
+        let bin = worker_tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let exe = std::env::current_exe().unwrap().to_string_lossy().replace('\'', "'\"'\"'");
+        crate::test_paths::warm_stub(&bin.join("cas"), &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = \"hook WorkerReleaseCut\" ]; then\nCAS_TEST_RELEASE_CUT_HOOK_CHILD=1 exec '{exe}' --exact ui::factory::daemon::runtime::teams::tests::worker_hooks_admit_only_the_release_cut_workers_recorded_branch_cas_c08d --nocapture\nfi\nexit 0\n"
+        ));
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+        let git = |worker: &str, args: &[&str]| std::process::Command::new("git").args(args)
+            .env("CAS_AGENT_NAME", worker).env("CAS_ROOT", cas_root.path()).env("PATH", &path)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env_remove("CAS_SESSION_ID").env_remove("CAS_FACTORY_SESSION")
+            .current_dir(&repo).output().unwrap();
+        let record = git("w", &["rev-parse", "--path-format=absolute", "--git-path", "cas/release-branch"]);
+        let record = std::path::PathBuf::from(String::from_utf8(record.stdout).unwrap().trim());
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let release_branch = "release/v9.99.0";
+        std::fs::write(&record, format!("{release_branch}\n")).unwrap();
+        let hooks_dir =
+            TeamsManager::run_git_path(&repo, &["rev-parse", "--git-path", "hooks"]).unwrap();
+        let hook_path = hooks_dir.join("pre-commit");
+        let stale_guard = format!(
+            "#!/bin/sh\n# {}\n[ \"$(git symbolic-ref --short HEAD)\" = \"factory/$CAS_AGENT_NAME\" ]\n",
+            TeamsManager::GUARD_MARKER
+        );
+        std::fs::write(&hook_path, &stale_guard).unwrap();
+        TeamsManager::install_worker_pre_commit_hook(&repo).unwrap();
+        assert!(
+            git("w", &["switch", "-q", "-C", release_branch, "origin/main"])
+                .status
+                .success()
+        );
+        let commit = git("w", &["commit", "-q", "--allow-empty", "-m", "standalone guard"]);
+        assert!(commit.status.success(), "{}", String::from_utf8_lossy(&commit.stderr));
+
+        TeamsManager::write_guard_alongside(
+            &hooks_dir,
+            &hook_path,
+            "#!/bin/sh\ntouch project-hook-ran\n",
+        )
+        .unwrap();
+        std::fs::write(hooks_dir.join("pre-commit-cas-guard"), stale_guard).unwrap();
+        TeamsManager::install_worker_pre_commit_hook(&repo).unwrap();
+        for (case, worker, branch, allow) in [
+            ("another worker", "x", release_branch, false),
+            ("unrecorded release branch", "w", "release/v9.99.1", false),
+            ("release-cut worker", "w", release_branch, true),
+        ] {
+            assert!(git(worker, &["switch", "-q", "-C", branch, "origin/main"]).status.success(), "{case}");
+            std::fs::write(repo.join("release.txt"), case).unwrap();
+            assert!(git(worker, &["add", "release.txt"]).status.success(), "{case}");
+            let commit = git(worker, &["commit", "-q", "-m", case]);
+            assert_eq!(commit.status.success(), allow, "{case}: {}", String::from_utf8_lossy(&commit.stderr));
+            let push = git(worker, &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")]);
+            assert_eq!(push.status.success(), allow, "{case}: {}", String::from_utf8_lossy(&push.stderr));
+            let published = std::process::Command::new("git").args(["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")])
+                .current_dir(&remote).output().unwrap();
+            assert_eq!(published.status.success(), allow, "{case}");
+        }
+        assert!(repo.join("project-hook-ran").is_file());
+        // The admitted release branch still cannot graft HEAD onto main.
+        assert!(!git("w", &["push", "-q", "origin", "HEAD:refs/heads/main"]).status.success());
     }
 
     #[test]

@@ -7259,7 +7259,7 @@ mod cas_89e1_post_merge_message_type_tests {
             );
             if rows.len() != 1
                 || crate::supervisor_message_wakes::quiet(&row.prompt) != quiet
-                || transports.len() != usize::from(!quiet)
+                || !transports.is_empty()
                 || messages
                     .iter()
                     .any(|(body, _)| !row.prompt.contains(body) || !full.contains(body))

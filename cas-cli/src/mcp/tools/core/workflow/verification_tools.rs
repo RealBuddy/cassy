@@ -158,6 +158,13 @@ fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -
     } else {
         status
     };
+    if normalized == VerificationStatus::Approved {
+        // A finding that does not block is stored as a warning, so an approved
+        // verdict never reports blocking issues.
+        for issue in content.issues.iter_mut().filter(|issue| issue.is_blocking()) {
+            issue.severity = IssueSeverity::Warning;
+        }
+    }
     if normalized != status {
         content.summary = format!("{} (finding impact policy).\n{}", normalized, content.summary);
     }
@@ -175,7 +182,9 @@ impl CasCore {
                 let json = serde_json::to_string(issue).map_err(|e| fail(e.to_string()))?;
                 if issue.impact == Some(cas_types::ReviewImpact::Improvement) {
                     findings.insert(json);
-                } else if verdict.status == VerificationStatus::Approved && issue.is_blocking() && !blocks_today(issue) {
+                } else if verdict.status == VerificationStatus::Approved && !blocks_today(issue)
+                    && (issue.is_blocking() || issue.impact.is_some())
+                {
                     theoretical.insert(json, issue.clone());
                 }
             }
@@ -1887,7 +1896,8 @@ mod lifecycle_friction_tests {
             let verdict = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id).unwrap().unwrap();
             assert_eq!(verdict.status, expected, "{impact}");
             assert!(!verdict.issues[0].is_blocking());
-            assert_eq!(verdict.issues[1].is_blocking(), impact != "improvement");
+            // cas-3492: ver-fdc890b0f96c stored approved with "N blocking".
+            assert_eq!(verdict.blocking_count() == 0, expected == VerificationStatus::Approved, "{impact}");
             let tasks = core.open_task_store().unwrap().list(None).unwrap();
             let followups: Vec<_> = tasks.iter().filter(|row| row.id == format!("{}-improvements", task.id)).collect();
             assert_eq!(followups.len(), 1);

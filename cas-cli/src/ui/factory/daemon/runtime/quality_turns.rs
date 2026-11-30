@@ -232,7 +232,9 @@ fn wake(
         Some(payload.get("kind").or_else(|| payload.get("transition")).and_then(Value::as_str)
             .unwrap_or(&event.event_type).to_string())
     });
-    let stamped = row.kind.as_deref().and_then(|kind| kind.split(':').next()).map(str::to_string);
+    let stamped = row.kind.as_deref()
+        .filter(|kind| *kind != row.source && !kind.starts_with("notice:") && !kind.starts_with("reminder_fired:"))
+        .and_then(|kind| kind.split(':').next()).map(str::to_string);
     let notice = stamped.filter(|kind| !matches!(kind.as_str(), "worker-attention" | "task_lifecycle" | "unknown"))
         .or(durable)
         .or_else(|| match &row.origin {
@@ -970,7 +972,7 @@ fn auto_clear(root: &Path, session: &str, queue: &dyn PromptQueueStore, agent: &
         tracing::warn!(%error, "automatic supervisor clear confirmation deferred");
     }
     let recorded = std::mem::take(&mut cursor.recorded);
-    let Some((wake_input_tokens, at)) = recorded.into_iter().max_by_key(|(_, at)| *at) else { return };
+    let Some((_, at)) = recorded.into_iter().max_by_key(|(_, at)| *at) else { return };
     let turn = auto::TurnEnd {
         agent,
         cli: cursor.source.cli,
@@ -978,7 +980,6 @@ fn auto_clear(root: &Path, session: &str, queue: &dyn PromptQueueStore, agent: &
         harness_session: &cursor.source.harness_session,
         transcript: &cursor.path,
         at,
-        wake_input_tokens,
         mid_turn: cursor.pending.is_some(),
     };
     if let Err(error) = auto::on_turn_end(root, queue, &turn) {

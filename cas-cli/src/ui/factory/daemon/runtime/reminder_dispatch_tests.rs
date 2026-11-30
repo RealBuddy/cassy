@@ -89,7 +89,7 @@ fn dispatch(daemon: &mut FactoryDaemon, ci: bool, takeover: bool) -> (i64, Strin
         let reminder = reminders.list_pending(owner).unwrap().pop().unwrap();
         let run = serde_json::from_value(serde_json::json!({"id": 42, "name": "CI", "head_branch": "factory/test",
             "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "html_url": "https://github.test/runs/42",
-            "status": "completed", "conclusion": "success", "event": "push"})).unwrap();
+            "status": "completed", "conclusion": "failure", "event": "push"})).unwrap();
         daemon
             .pending_ci_wakes
             .push(super::super::ci_watch::CiWake {
