@@ -755,7 +755,8 @@ mod tests {
             &QueueSelectRequest {
                 cas_dir: cas.into(),
                 session_name: "wake-session".into(),
-                supervisor_name: "wake-sup".into(), supervisor_cli: cas_mux::SupervisorCli::Claude,
+                supervisor_name: "wake-sup".into(),
+                supervisor_cli: cas_mux::SupervisorCli::Claude,
                 worker_names: vec![],
                 dead_workers: Default::default(),
                 replacement_workers: Default::default(),

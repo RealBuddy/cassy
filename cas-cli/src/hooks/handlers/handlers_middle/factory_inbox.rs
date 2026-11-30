@@ -1300,6 +1300,9 @@ mod tests {
             crate::ui::factory::daemon::runtime::delivery::pointer_wake_payload("supervisor", None);
         assert!(wake_named_ids(&anonymous).is_empty());
         assert!(wake_named_ids("please read CAS wake: message 7 later").is_empty());
+        // cas-7aca: a typed wake line, as Claude wraps a pasted turn.
+        let pasted = "<pasted_content id=\"1\">wake: status from w (msg 77) · state below</pasted_content>";
+        assert_eq!(wake_named_ids(pasted), vec![77]);
     }
 
     #[test]

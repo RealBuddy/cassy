@@ -817,7 +817,8 @@ async fn cas_cc89_stopped_worker_does_not_starve_pointer_or_bounce() {
     let request = prompt_queue_jobs::QueueSelectRequest {
         cas_dir: root.clone(),
         session_name: daemon.session_name.clone(),
-        supervisor_name: daemon.app.supervisor_name().into(), supervisor_cli: cas_mux::SupervisorCli::Claude,
+        supervisor_name: daemon.app.supervisor_name().into(),
+        supervisor_cli: cas_mux::SupervisorCli::Claude,
         worker_names: daemon.app.worker_names().to_vec(),
         dead_workers: daemon.dead_workers.clone(),
         replacement_workers: Default::default(),

@@ -160,7 +160,8 @@ fn request(cas_dir: &Path) -> QueueSelectRequest {
     QueueSelectRequest {
         cas_dir: cas_dir.to_path_buf(),
         session_name: "s".into(),
-        supervisor_name: "lead".into(), supervisor_cli: cas_mux::SupervisorCli::Claude,
+        supervisor_name: "lead".into(),
+        supervisor_cli: cas_mux::SupervisorCli::Claude,
         worker_names: vec!["worker-a".into()],
         dead_workers: Default::default(),
         replacement_workers: Default::default(),
