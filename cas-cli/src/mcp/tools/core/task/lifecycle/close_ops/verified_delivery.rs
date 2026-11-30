@@ -166,10 +166,21 @@ pub(super) fn landed_takeover(
         .map_err(|error| format!("Cannot read takeover dispatch: {error}"))?;
     let Some(candidate) = premerge_verification::candidate_for_dispatch(root, &dispatch)?
     else { return Ok(None) };
-    Ok((candidate.task_id == task.id
-        && candidate.source_sha != anchor
-        && task.deliverables.historical_factory_branch_anchors.contains(&candidate.source_sha)
-        && commit_is_merged_into_parent(repo, anchor, target))
+    if candidate.task_id != task.id
+        || candidate.source_sha == anchor
+        || !task.deliverables.historical_factory_branch_anchors.contains(&candidate.source_sha)
+    {
+        return Ok(None);
+    }
+    if task.delivery_mode != cas_types::DeliveryMode::LocalMerge && origin_remote_configured(repo) {
+        fetch_parent_branch_best_effort(repo, remote_branch_name(target));
+    }
+    let reference = if origin_remote_configured(repo) {
+        preferred_live_target_ref_for_delivery(repo, target, task.delivery_mode).0
+    } else {
+        target.to_string()
+    };
+    Ok(git_commit_is_ancestor(repo, anchor, &reference)
         .then(|| (dispatch.id, anchor.to_string())))
 }
 
