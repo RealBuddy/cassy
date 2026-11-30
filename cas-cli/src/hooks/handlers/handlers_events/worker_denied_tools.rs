@@ -99,7 +99,7 @@ pub(super) fn credential_store_access_denial(input: &HookInput, tool: &str) -> O
         return None;
     }
     if tool.eq_ignore_ascii_case("Bash") && super::operator_credentials::bash_store_reference_needs_unresolved_directory(input) {
-        return Some("🚫 UNRESOLVED WORKING DIRECTORY (credential guard, GH #1293): a statement runs in a directory Cassy cannot resolve, so its relative and `$VAR` operands could name an operator credential store. Use a literal path for `cd` or bind it with a literal assignment. For a generated task artifact directory, run `mktemp -d` under your assigned artifact directory in a separate tool call, then use its printed absolute path as a quoted literal in the next call.".to_string());
+        return Some("🚫 UNRESOLVED WORKING DIRECTORY (credential guard, GH #1293): a statement runs in a directory Cassy cannot resolve, so its relative and `$VAR` operands could name an operator credential store. No credential access is needed: `cd` to a literal directory, or bind it with a literal assignment, then run the command.".to_string());
     }
     Some(operator_credential_refusal())
 }

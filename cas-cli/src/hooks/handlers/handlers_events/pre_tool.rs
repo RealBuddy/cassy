@@ -8183,7 +8183,7 @@ fn factory_workspace_contract_denial(
             format!("${name}")
         };
         return format!(
-            "{WORKSPACE_CONTRACT_DENIAL}: cannot establish the write root because of unexpanded shell variable `{variable}` in `{}`. Use a literal sanctioned root before the variable suffix, or bind the variable with a simple earlier assignment. For a generated task artifact directory, run `mktemp -d` under your assigned artifact directory in a separate tool call, then use its printed absolute path as a quoted literal in the next call. Assigned worktree: `{}`.",
+            "{WORKSPACE_CONTRACT_DENIAL}: cannot establish the write root because of unexpanded shell variable `{variable}` in `{}`. Use a literal sanctioned root before the variable suffix, or bind the variable with a simple earlier assignment. Assigned worktree: `{}`.",
             violation.evaluated_path, worktree.display(),
         );
     }

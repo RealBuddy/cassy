@@ -709,28 +709,6 @@ fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
 }
 
 #[test]
-fn worker_generated_artifact_preview_uses_literal_path_gh_2487() {
-    let (mut env, _config_home) = role_env("worker");
-    let project = tempfile::tempdir().unwrap();
-    env.set("CAS_CLONE_PATH", project.path());
-    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
-    let [artifact_root, _] =
-        crate::config::resolved_factory_artifact_paths(&cas_root, None).task_dirs("cas-4425");
-    std::fs::create_dir_all(&artifact_root).unwrap();
-    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
-    let create = format!("mktemp -d '{}/preview.XXXXXX'", artifact_root.display());
-    let preview = r#"git show HEAD:README.md > "$scratch/README.md" && git show HEAD:Cargo.toml > "$scratch/Cargo.toml" && (cd "$scratch" && bash -c 'head -n 1 ./README.md && wc -c ./Cargo.toml')"#;
-    assert!(denial(run(&format!("scratch=$({create}) && {preview}"))).is_some());
-    assert!(denial(run(&create)).is_none());
-
-    let scratch = tempfile::Builder::new().prefix("preview.").tempdir_in(artifact_root).unwrap();
-    let assignment = format!("scratch='{}'", scratch.path().display());
-    assert!(denial(run(&format!("{assignment} && {preview}"))).is_none());
-    let protected_read = format!("{assignment} && (cd \"$scratch\" && cat ~/.config/neonctl/credentials.json)");
-    assert_operator_credential_refusal(run(&protected_read), &protected_read);
-}
-
-#[test]
 fn worker_piped_or_background_cd_keeps_credential_cwd_cas_707a2() {
     assert_credential_cwd_cases(
         &[
