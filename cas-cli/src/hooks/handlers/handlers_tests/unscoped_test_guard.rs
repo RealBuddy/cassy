@@ -200,7 +200,10 @@ fn binary_producing_cargo_refusal_names_the_candidate_route_gh_2597() {
         let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
         assert!(reason.contains("H-03") && reason.contains("candidate_request"), "{command}: {reason}");
     }
-    for command in ["cargo test -p cas", "cargo clippy -p cas", "cargo nextest run -p cas -E 'all()'"] {
+    for command in ["cargo test -p cas", "cargo clippy -p cas", "cargo nextest run -p cas -E 'all()'",
+        "cargo check -p cas --lib --manifest-path ../Cargo.toml",
+        "cargo nextest run -p cas -E 'test(one)' --manifest-path /tmp/Cargo.toml",
+    ] {
         let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
         let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
         assert!(reason.contains("H-03") && !reason.contains("candidate_request"), "{command}: {reason}");
@@ -224,6 +227,7 @@ fn literal_worker_check_is_rewritten_to_the_capped_runner_for_both_harnesses() {
             "cargo check --lib -p cas > target/worker-check.log 2>&1 &",
             "cargo check --lib -p cas >> target/worker-check.log 2>&1 &",
             "cargo check -p cas --tests",
+            "cargo check -p cas --tests --manifest-path app/Cargo.toml",
             "cargo check -p cas -p cas-pty --tests",
             "cargo check --tests -p cas > target/worker-check.log 2>&1 &",
         ] {
@@ -294,6 +298,7 @@ fn targeted_nextest_rewrite_preserves_filter_literals_and_workspace_guard() {
             "cargo nextest run -p cas -E 'test(hooks::handlers)'",
             "cargo nextest run -p cas --lib -E 'test(=module::name)'",
             "cargo nextest run -p cas --test integration_factory -E 'test(worker)'",
+            "cargo nextest run -p cas --test integration_factory -E 'test(worker)' --manifest-path app/Cargo.toml > target/tests.log 2>&1 &",
             "cargo nextest run -p crossterm@0.25.0 --lib -E 'test(take_buffered)'",
             "cargo nextest run -p crate-name@1.0.0-rc.1+build.5 --test harness -E 'test(worker)'",
             "cargo nextest run -p cas --lib -E 'test(one) | test(two)' > target/tests.log 2>&1 &",

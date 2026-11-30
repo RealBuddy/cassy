@@ -1,0 +1,4 @@
+title: Capped Rust proof uses the selected Cargo workspace
+statement: A nested-workspace invocation and an equivalent root manifest selection prove the same workspace at the assigned checkout tip. An escaping manifest cannot produce a receipt.
+tasks: [cas-1702]
+journeys: [FACTORY-CLOSE]
