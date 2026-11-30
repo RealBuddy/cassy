@@ -164,6 +164,40 @@ fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -
     normalized
 }
 
+pub(crate) fn review_content(core: &CasCore, req: &VerificationAddRequest) -> Result<Verification, String> {
+    let mut issues: Vec<VerificationIssue> = if let Some(issues_json) = &req.issues {
+        parse_verification_issues(issues_json)?
+    } else {
+        Vec::new()
+    };
+    let files_reviewed: Vec<String> = req
+        .files_reviewed
+        .as_deref()
+        .map(|files| {
+            files
+                .split(',')
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    for issue in &mut issues {
+        crate::finding_triage::normalize_finding(&core.cas_root, &mut issue.triage);
+    }
+    let mut authored_content = Verification::new(String::new(), req.task_id.clone());
+    authored_content.summary = req.summary.clone();
+    authored_content.issues = issues;
+    authored_content.files_reviewed = files_reviewed;
+    authored_content.sanitize_verifier_authored_content();
+    let review_status = apply_review_policy(
+        VerificationStatus::from_storage(&req.status, None), &mut authored_content,
+    );
+    authored_content.sanitize_verifier_authored_content();
+
+    authored_content.status = review_status;
+    Ok(authored_content)
+}
+
 impl CasCore {
     fn record_review_improvements(&self, source: &Task) -> Result<(), McpError> {
         let fail = |error| Self::error(ErrorCode::INTERNAL_ERROR, format!("Review follow-up: {error}"));
@@ -258,39 +292,14 @@ impl CasCore {
         // inspecting one-time authority, or applying expiry transitions.
         // This makes malformed issues failure-atomic even when the named
         // capability or dispatch is expired.
-        let mut issues: Vec<VerificationIssue> = if let Some(issues_json) = &req.issues {
-            parse_verification_issues(issues_json).map_err(|message| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(message),
-                data: None,
-            })?
-        } else {
-            Vec::new()
+        let submitted_summary = {
+            let mut content = Verification::new(String::new(), req.task_id.clone());
+            content.summary = req.summary.clone();
+            content.sanitize_verifier_authored_content();
+            content.summary
         };
-        let files_reviewed: Vec<String> = req
-            .files_reviewed
-            .as_deref()
-            .map(|files| {
-                files
-                    .split(',')
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for issue in &mut issues {
-            crate::finding_triage::normalize_finding(&self.cas_root, &mut issue.triage);
-        }
-        let mut authored_content = Verification::new(String::new(), req.task_id.clone());
-        authored_content.summary = req.summary.clone();
-        authored_content.issues = issues;
-        authored_content.files_reviewed = files_reviewed;
-        authored_content.sanitize_verifier_authored_content();
-        let submitted_summary = authored_content.summary.clone();
-        let review_status = apply_review_policy(
-            VerificationStatus::from_storage(&req.status, None), &mut authored_content,
-        );
-        authored_content.sanitize_verifier_authored_content();
+        let authored_content = review_content(self, &req).map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+        let review_status = authored_content.status;
 
         let verification_store = self.open_verification_store()?;
         let task_store = self.open_task_store()?;
@@ -763,6 +772,9 @@ impl CasCore {
                     data: None,
                 },
             )?;
+        if super::premerge_verification::self_review::is_dispatch(&self.cas_root, &proof_dispatch.id)
+            .map_err(|e| Self::error(ErrorCode::INVALID_PARAMS, e))?
+        { return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-170", "worker_self_review_not_merge_authority"))); }
         let proof_receipt = proof_dispatch.receipt()
             .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
         // cas-5c33: the boundary that matters is the delivered commit

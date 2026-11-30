@@ -71,6 +71,25 @@ with `content`. Omitted fields retain their stored values. A successful edit
 returns `structured_content` with `id` and `changes` (the updated field names),
 alongside the existing text receipt.
 
+## Worker review before park
+
+The MCP-only `verification action=self_review task_id=<id> head_sha=<tip>
+summary="<planned close reason>"` lets the live assigned worker review its own
+InProgress code delivery. The source must be clean and match the live pushed branch;
+`local_merge` uses its committed local tip. It reuses the pre-merge candidate builder,
+verifier prompt, model/account routing and daemon launch. Omit `head_sha` to read the
+status and findings. Correct blockers, commit and push the correction, then review again.
+
+G-170 requires an approved receipt when a registered factory worker closes its own
+code delivery, bound to the exact source and review
+context, including the planned close reason. The park audit records the self-verdict.
+Self-review dispatches cannot accept `verification action=add`, write authoritative
+verifications, continue a merge or issue portable approvals. The supervisor's independent
+pre-merge review still runs after park. No-code, evidence-only, supervisor recovery,
+redelivery/rebind and low-level helper parks retain their existing admission. A requested
+review still must pass at its source and cycle. The `verification.enabled=false` setting
+skips the requirement.
+
 ## Native Codex verifier identity
 
 Independent review tasks declare `review_dispatch_id` on task create/update.
