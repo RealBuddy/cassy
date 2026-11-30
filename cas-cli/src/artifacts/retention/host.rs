@@ -107,6 +107,9 @@ pub(crate) fn automatic_due(last: Option<&SweepReport>, percent: u8, idle: bool,
 /// Called on the daemon's heartbeat as well as idle maintenance. The host lock
 /// serializes different projects; the persisted timestamp prevents scan storms.
 pub(crate) fn automatic(cas: &Path, idle: bool) {
+    if !matches!(crate::mcp::qa_sandbox(cas), Ok(None)) {
+        return;
+    }
     let percent = disk_percent(cas).unwrap_or(0).max(disk_percent(&crate::store::known_repos::host_cas_dir()).unwrap_or(0));
     if automatic_due(last_report().as_ref(), percent, idle, Utc::now().timestamp()) {
         let _ = sweep(cas, true);

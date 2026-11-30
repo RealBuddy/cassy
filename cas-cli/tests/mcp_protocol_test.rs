@@ -872,13 +872,23 @@ fn long_sandbox_serve_discovers_hook_session_for_reminders_and_handoff() {
 
 #[test]
 fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
+    let run_maintenance = |client: &mut McpTestClient| {
+        let response = client.call_tool("system", json!({"action": "maintenance_run"}));
+        assert!(
+            response.error.is_none()
+                && response.result.as_ref().is_some_and(|result| result["isError"] != true),
+            "{response:?}"
+        );
+    };
     let protected_home = std::env::var_os("CAS_TEST_PROTECTED_HOME")
         .or_else(|| std::env::var_os("HOME")).unwrap();
     let inherited = tempfile::tempdir().expect("create inherited host sentinel");
     let host_home = inherited.path().join("home");
+    let empty_home = inherited.path().join("empty-home");
     let host_xdg = inherited.path().join("xdg-config");
     let host_cas = host_home.join(".cas");
     std::fs::create_dir_all(&host_cas).unwrap();
+    std::fs::create_dir(&empty_home).unwrap();
     std::fs::create_dir_all(&host_xdg).unwrap();
     let host_config_sentinel = host_xdg.join("sentinel.toml");
     std::fs::write(&host_config_sentinel, b"host-config-must-not-change").unwrap();
@@ -952,6 +962,24 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
         "sandbox serve initialization failed: {:?}",
         initialized.error
     );
+    run_maintenance(&mut client);
+    let sandbox_host_cas = sandbox.home_dir().join(".cas");
+    let report: Value = serde_json::from_slice(
+        &std::fs::read(sandbox_host_cas.join("retention/last-sweep.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["applied"], true);
+    let deadline = std::time::Instant::now() + RESPONSE_TIMEOUT;
+    while !(sandbox_host_cas.join("last_global_sweep").is_file()
+        && std::fs::metadata(sandbox_host_cas.join("logs/global-sweep.log"))
+            .is_ok_and(|log| log.len() > 0))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup worktree sweep did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     drop(client);
 
     let touches_after_serve: i64 = rusqlite::Connection::open(&sandbox_host_db)
@@ -987,22 +1015,25 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
         .unwrap();
     assert_eq!(host_row, ("HOST-BEFORE".into(), "HOST-BEFORE".into(), 41));
 
-
-    let mut serve = sandbox.command();
-    assert_command_is_sandboxed(&serve, &sandbox);
-    let child = serve
-        .env("CAS_TEST_PROTECTED_HOME", &protected_home)
-        .env("HOME", &host_home)
-        .env("XDG_CONFIG_HOME", &host_xdg)
-        .arg("serve").arg("--sandbox").arg(sandbox.path())
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().unwrap();
-    let mut client = McpTestClient::from_child(child, false, None);
-    let initialized = client.initialize();
-    assert!(initialized.error.is_none(), "{initialized:?}");
-    client.child.kill().unwrap();
-    client.child.wait().unwrap();
-    assert!(std::fs::read(&host_db).unwrap() == host_db_before, "QA startup changed inherited registry bytes");
+    for home in [&host_home, &empty_home] {
+        let mut serve = sandbox.command();
+        assert_command_is_sandboxed(&serve, &sandbox);
+        serve
+            .env("CAS_TEST_PROTECTED_HOME", &protected_home)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", &host_xdg)
+            .env("CAS_QA_SANDBOX", sandbox.path());
+        let mut client = McpTestClient::spawn_command(serve);
+        let initialized = client.initialize();
+        assert!(initialized.error.is_none(), "{initialized:?}");
+        run_maintenance(&mut client);
+        assert!(!home.join(".cas/retention").exists());
+    }
+    assert!(!empty_home.join(".cas/cas.db").exists());
+    assert!(
+        std::fs::read(&host_db).unwrap() == host_db_before,
+        "QA serve or maintenance changed inherited registry bytes"
+    );
     assert!(!host_cas.join("last_global_sweep").exists());
     assert!(!host_cas.join("logs/global-sweep.log").exists());
     assert_eq!(std::fs::read(&host_config_sentinel).unwrap(), host_config_before);
@@ -1022,8 +1053,6 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
         .query_row("SELECT touch_count FROM known_repos", [], |row| row.get(0)).unwrap();
     assert!(touches_after_daemon > touches_after_serve);
     assert!(std::fs::read(&host_db).unwrap() == host_db_before);
-    assert!(!host_cas.join("last_global_sweep").exists());
-    assert!(!host_cas.join("logs/global-sweep.log").exists());
 
     let project = sandbox.path().join("qa-init");
     std::fs::create_dir(&project).unwrap();
@@ -1039,8 +1068,6 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
     assert!(project.join(".cas/cas.db").is_file());
     assert!(std::fs::read(&host_db).unwrap() == host_db_before, "QA startup changed inherited registry bytes");
-    assert!(!host_cas.join("last_global_sweep").exists());
-    assert!(!host_cas.join("logs/global-sweep.log").exists());
 }
 
 #[test]
