@@ -2034,14 +2034,19 @@ release_cut_branch() {
 }
 record_push_rejection() {
   CAS_PUSH_GUARD_BRANCH=\"$branch\" CAS_PUSH_GUARD_REMOTE_REF=\"$1\" \\
-    cas hook WorkerPushRejected >/dev/null 2>&1 || true
+    cas hook WorkerPushRejected 2>/dev/null || true
 }
 if [ -z \"$CAS_AGENT_NAME\" ]; then
   echo \"Cassy PUSH GUARD: CAS_AGENT_NAME is missing; cannot prove which factory branch this worker owns. [H-40]\" >&2
   exit 1
 fi
 if [ \"$branch\" != \"$expected\" ] && ! own_task_branch \"$branch\" && ! release_cut_branch \"$branch\"; then
-  record_push_rejection \"<head:$branch>\"
+  if record_push_rejection \"<head:$branch>\" | grep -qx 'supervisor-proof-route'; then
+    echo \"Cassy PUSH GUARD: have the assigned worker publish '$branch' from its own session. [H-40]\" >&2
+    echo 'If the worker sandbox blocks fast rows, run bash scripts/release-gate.sh --fast-rows --base <push-base> as the registered supervisor at the exact clean tip in the same Git common directory.' >&2
+    echo 'Confirm the matching receipt and any required web proof, then have the worker run git push origin <owned-branch>. See the macOS sandbox instructions in cas-cli/docs/CONTRIBUTING.md.' >&2
+    exit 1
+  fi
   echo \"Cassy PUSH GUARD: worker '$CAS_AGENT_NAME' cannot push from '$branch' — this is not your branch.\" >&2
   echo \"Expected the exact worker branch '$expected' or your per-task branch '$expected-<task-id>'. Refusing to graft the current HEAD onto another branch. [H-40]\" >&2
   exit 1
@@ -2057,7 +2062,7 @@ while read local_ref local_sha remote_ref remote_sha; do
     [ \"$local_ref\" = \"$remote_ref\" ] &&
     own_task_branch \"${remote_ref#refs/heads/}\";
   }; then
-    record_push_rejection \"$remote_ref\"
+    record_push_rejection \"$remote_ref\" >/dev/null
     echo \"Cassy PUSH GUARD: worker '$CAS_AGENT_NAME' on '$branch' may push only to 'refs/heads/$branch', not '$remote_ref' — this is not your branch. [H-40]\" >&2
     exit 1
   fi
@@ -2071,7 +2076,7 @@ while read local_ref local_sha remote_ref remote_sha; do
       cas hook WorkerCheckpointPush; then
       :
     else
-      record_push_rejection \"$remote_ref\"
+      record_push_rejection \"$remote_ref\" >/dev/null
       if [ \"$local_sha\" = \"$zero_sha\" ]; then
         echo \"Cassy PUSH GUARD: deletion refused; only an unbound owned diagnostic ref may be removed. [H-40]\" >&2
       else
@@ -5166,6 +5171,90 @@ mod tests {
             .args(["worktree", "remove", "--force", &wt_path.to_string_lossy()])
             .current_dir(repo)
             .output();
+    }
+
+    #[test]
+    fn worker_pre_push_hook_routes_registered_supervisor_to_worker_publication() {
+        use cas_store::{EventStore, SqliteEventStore};
+        use cas_types::{Agent, AgentRole, EventType};
+        use clap::Parser;
+
+        if std::env::var_os("CAS_TEST_PUSH_REFUSAL_HOOK_CHILD").is_some() {
+            let cli = crate::cli::Cli::try_parse_from(["cas", "hook", "WorkerPushRejected"]).unwrap();
+            let Some(crate::cli::Commands::Hook(args)) = &cli.command else {
+                unreachable!();
+            };
+            crate::cli::hook::execute(args, &cli).unwrap();
+            std::process::exit(0);
+        }
+        let _home = crate::test_support::TestEnvGuard::temp_home();
+        let (_repo_tmp, worker_tmp, remote_tmp, cas_root) = make_parked_delivery_push_fixture();
+        let repo = worker_tmp.path().join("worker");
+        let remote = remote_tmp.path().join("origin.git");
+        let agents = crate::store::open_agent_store(cas_root.path()).unwrap();
+        let events = SqliteEventStore::open(cas_root.path()).unwrap();
+        let register = |name: &str, role| {
+            let mut agent = Agent::new(format!("{name}-session"), name.into());
+            agent.role = role;
+            agents.register(&agent).unwrap();
+            agent
+        };
+        let supervisor = register("proof-supervisor", AgentRole::Supervisor);
+        let foreign_worker = register("foreign-worker", AgentRole::Worker);
+        let owner = register("w", AgentRole::Worker);
+        let bin = worker_tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let exe = std::env::current_exe().unwrap().to_string_lossy().replace('\'', "'\"'\"'");
+        crate::test_paths::warm_stub(&bin.join("cas"), &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = \"hook WorkerPushRejected\" ]; then\nCAS_TEST_PUSH_REFUSAL_HOOK_CHILD=1 exec '{exe}' --exact ui::factory::daemon::runtime::teams::tests::worker_pre_push_hook_routes_registered_supervisor_to_worker_publication --nocapture\nfi\nexit 0\n"
+        ));
+        let path = std::env::join_paths(
+            std::iter::once(bin)
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let mut command = std::process::Command::new("git");
+            command
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null");
+            command
+        };
+        let branch = "factory/w-cas-a0a0";
+        assert!(git(&repo, &["branch", "-m", branch]).status().unwrap().success());
+        assert!(git(&repo, &["status", "--porcelain"]).output().unwrap().stdout.is_empty());
+        let push = |agent: &Agent, role_hint| {
+            git(&repo, &["push", "origin", branch])
+                .env("CAS_AGENT_NAME", &agent.name)
+                .env("CAS_SESSION_ID", &agent.id)
+                .env("CAS_AGENT_ROLE", role_hint)
+                .env_remove("CAS_FACTORY_SESSION")
+                .env("CAS_ROOT", cas_root.path())
+                .env("PATH", &path)
+                .output()
+                .unwrap()
+        };
+        let remote_tip = || {
+            git(&remote, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")])
+                .output()
+                .unwrap()
+        };
+        for caller in [&supervisor, &foreign_worker] {
+            let refusal = push(caller, "supervisor");
+            assert!(!refusal.status.success(), "{}", caller.name);
+            assert!(String::from_utf8_lossy(&refusal.stderr).contains("[H-40]"));
+            assert!(!remote_tip().status.success());
+        }
+        let blocked = events.list_by_type(EventType::WorkerPushBlocked, 10).unwrap();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].session_id.as_deref(), Some(foreign_worker.id.as_str()));
+
+        let published = push(&owner, "worker");
+        assert!(published.status.success(), "{}", String::from_utf8_lossy(&published.stderr));
+        let local_tip = git(&repo, &["rev-parse", "HEAD"]).output().unwrap();
+        assert_eq!(remote_tip().stdout, local_tip.stdout);
     }
 
     /// cas-ddde / GH #1894: ef33's checkpoint existed on origin before the
