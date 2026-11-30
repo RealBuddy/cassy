@@ -929,6 +929,7 @@ mod tests {
             None,
             None,
             super::super::BuildProofs::DeferredToAssembly,
+            "macOS",
             &mut cache,
         )
     }
