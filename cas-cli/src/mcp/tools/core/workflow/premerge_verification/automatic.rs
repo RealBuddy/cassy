@@ -921,16 +921,11 @@ pub(super) async fn approved(
         }
         other => {
             let detail = format!("Approved; automatic merge held: {other:?}");
-            // cas-7a05: an armed CI retry continues this merge and reports
-            // red CI or the landing itself, so the hold is state. A
-            // candidate-prep hold wakes once per approved candidate.
             let reason = other.as_ref().err().and_then(|error| error.data.as_ref())
                 .and_then(|data| data["reason"].as_str());
             let sent = match reason {
-                Some("ci_pending_retry_armed") =>
+                Some("ci_pending_retry_armed" | "candidate_preparation_pending" | "automatic_verifier_scheduled") =>
                     notice(core, dispatch, &detail, &format!("{}:{detail}", dispatch.id), "approved"),
-                Some("candidate_preparation_pending") =>
-                    notice(core, dispatch, &detail, &approved_candidate_occurrence(&candidate), "decision"),
                 _ => attention(core, dispatch, &detail),
             };
             sent.map_err(fail)?;

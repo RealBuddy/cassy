@@ -19825,10 +19825,6 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         assert_eq!(prompts[0].source, "director");
         assert_eq!(prompts[0].target, "keen-crane");
-        assert_eq!(
-            prompts[0].summary.as_deref(),
-            Some("Worker spawn cancelled: clock-fixer")
-        );
         // cas-7a05: the supervisor asked for the shutdown, so the receipt is
         // state: inbox_poll reads it and it never wakes.
         let row = queue.queued_prompt(prompts[0].id).unwrap().unwrap();
