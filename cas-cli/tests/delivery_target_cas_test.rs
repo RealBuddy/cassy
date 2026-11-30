@@ -747,7 +747,7 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(original.deliverables.factory_branch_start.as_ref().unwrap().branch, delivery_branch);
             run_git(&["push", "origin", &delivery_branch], &worker_path);
             delivery_branch = format!("factory/{worker}-{}-reviewed", task.id);
-            run_git(&["switch", "-c", &delivery_branch, "main"], &worker_path);
+            run_git(&["switch", "-c", &delivery_branch, &original_tip], &worker_path);
             std::fs::write(worker_path.join(delivered_path), "fresh branch delivery\n").unwrap();
             run_git(&["add", delivered_path], &worker_path);
             run_git(&["commit", "-m", &format!("{}: fresh delivery", task.id)], &worker_path);
@@ -780,22 +780,45 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(serde_json::to_value(task_store.get(&task.id).unwrap()).unwrap(), blocked_snapshot,
                 "refusing a parked delivery must not mutate its recorded evidence");
             cas_store::timeout_verification_dispatch(&cas_root, &task.id, review.deadline_at).unwrap();
-            cas_store::invalidate_verification_dispatch_for_new_cycle(&cas_root, &task.id).unwrap();
-            task_store.update(&original).unwrap();
+            let mut parked = task_store.get(&task.id).unwrap();
+            parked.deliverables.parked_close_reason = Some("Proof for the original delivery".into());
+            task_store.update(&parked).unwrap();
+            let refused = supervisor.task(Parameters(rebind())).await
+                .expect_err("a recorded park still owns the branch after review times out");
+            assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            supervisor.task(Parameters(task_req(serde_json::json!({
+                "action": "request_changes", "id": task.id, "reason": "Correct the original delivery",
+            })))).await.expect("decline the original park and its review");
+            assert_eq!(task_store.get(&task.id).unwrap().status, TaskStatus::Open);
+            supervisor.task(Parameters(task_req(serde_json::json!({
+                "action": "update", "id": task.id, "status": "blocked", "reason": "Awaiting branch approval",
+            })))).await.expect("hold the corrective delivery pending rebind");
+            let held = task_store.get(&task.id).unwrap();
+            assert_eq!(held.status, TaskStatus::Blocked);
+            assert!(held.deliverables.parked_branch.is_none());
+            assert_eq!(held.deliverables.parked_close_reason, parked.deliverables.parked_close_reason);
+            assert_eq!(cas_store::get_verification_dispatch(&cas_root, &review.id).unwrap().state,
+                cas::types::VerificationDispatchState::Invalidated);
             run_git(&["commit", "--allow-empty", "-m", "cas-dead: foreign task work"], &worker_path);
             let refused = supervisor.task(Parameters(rebind())).await.expect_err("foreign work cannot be hidden by a new base");
 
             run_git(&["reset", "--hard", "HEAD^"], &worker_path);
-            supervisor.task(Parameters(rebind())).await.expect("supervisor rebinds fresh delivery");
+            supervisor.task(Parameters(rebind())).await.expect("supervisor rebinds the unparked hold");
             let rebound = task_store.get(&task.id).unwrap();
             let start = rebound.deliverables.factory_branch_start.as_ref().unwrap();
             assert_eq!(start.branch, delivery_branch);
             assert_eq!(start.base_sha, git_stdout(&repo.root, &["rev-parse", "main"]));
+            assert_eq!(rebound.status, TaskStatus::Blocked);
             assert_eq!(rebound.assignee, original.assignee);
             assert_eq!(rebound.deliverables.work_target, original.deliverables.work_target);
+            assert!(rebound.deliverables.declined_factory_anchors().contains(&original_tip));
             assert!(rebound.notes.contains(&original_tip), "old checkpoint tip must remain auditable");
             supervisor.task(Parameters(rebind())).await.expect("same binding is idempotent");
             assert_eq!(task_store.get(&task.id).unwrap().notes, rebound.notes);
+            env.set("CAS_AGENT_ROLE", "worker");
+            delivery_service(&cas_root, &worker_id).task(Parameters(task_req(serde_json::json!({
+                "action": "start", "id": task.id,
+            })))).await.expect("resume on the approved branch");
         }
 
         // The worker's own close parks the delivery and keeps its reason.

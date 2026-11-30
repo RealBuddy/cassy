@@ -1,0 +1,6 @@
+title: Declined delivery keeps stale park authority on a blocked task
+statement: A supervisor can rebind a blocked task after declining its park, without changing its status. A still-parked or actively reviewed delivery refuses rebind.
+found: The old close reason survived request_changes and prevented rebind until the task was manually moved to in_progress.
+tasks: [cas-d1f1]
+fixed_by: [cas-d1f1]
+journeys: [FACTORY-CLOSE]
