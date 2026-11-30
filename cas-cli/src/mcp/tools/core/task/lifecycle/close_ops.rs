@@ -8518,6 +8518,21 @@ impl CasCore {
                     if !gate_refusals.is_empty() {
                         return Ok(Self::tool_error(gate_preflight::park_reply(gate_refusals)));
                     }
+                    if task.status == TaskStatus::AwaitingMerge
+                        && is_merge_handoff(&msg)
+                        && let Some(branch) = task.deliverables.parked_branch.as_deref().or(measured_branch.as_deref())
+                        && self.resolve_live_supervisor_authority().is_ok()
+                        && !cas_store::has_active_verification_dispatch(&self.cas_root, &task.id)
+                            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
+                    {
+                        let prefix = crate::mcp::tools::core::guidance::caller_prefix();
+                        let command = format!("{prefix}factory action=worktree_merge id={branch} task_id={}", task.id);
+                        return Ok(close_refusal::gate(
+                            "worktree_merge_required",
+                            &command,
+                            format!("Task {} is already parked. To start merge admission, run `{command}`.", task.id),
+                        ));
+                    }
                     drop(_phase);
                     // cas-289b: carry this machine's passing receipts at the
                     // parked tip, so a close on another machine can count them.
@@ -32434,6 +32449,23 @@ esac
         let rounds = cas_store::list_qa_passes(&cas_dir, &task.id).unwrap();
         assert_eq!(rounds.len(), 1, "{text}");
         assert_eq!(rounds[0].bound_head, source_tip, "{text}");
+
+        assert!(!cas_store::has_active_verification_dispatch(&cas_dir, &task.id).unwrap());
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "close", "id": task.id,
+        }))
+        .unwrap();
+        let refusal = service.task(Parameters(request)).await.unwrap();
+        assert_eq!(refusal.is_error, Some(true), "{refusal:?}");
+        let data = refusal.structured_content.as_ref().unwrap();
+        assert_eq!(data["code"], "worktree_merge_required", "{refusal:?}");
+        assert_ne!(data["mutation_outcome"], "COMMITTED", "{refusal:?}");
+        assert!(data["next_action"].as_str().unwrap().ends_with(
+            "factory action=worktree_merge id=factory/watchful-dolphin-12 task_id=cas-f1f4-a"
+        ));
+        let unchanged = store.get(&task.id).unwrap();
+        assert_eq!(unchanged.status, parked.status);
+        assert_eq!(unchanged.deliverables.factory_branch_anchor, parked.deliverables.factory_branch_anchor);
     }
 
     /// What one cas-74cb handler close of a fixture epic produced.

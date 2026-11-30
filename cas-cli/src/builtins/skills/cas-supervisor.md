@@ -13,7 +13,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 
 - **Harness-denied calls:** SendMessage → `coordination action=message target=<name> summary=… message=…` (`urgent=true` to correct course); AskUserQuestion → answer operator questions in the pane, ask unprompted ones with `kind=ask`; worktree `Agent` subagents → `spawn_workers`.
 - **Delegate.** You coordinate; workers implement. You may update status and config.
-- **Closes:** a worker's close parks; the verdict closes. After an approved verdict, retry with an ordinary `task action=close`, not `supervisor_override`. You close epics.
+- **Closes:** a worker's close parks code; use `factory action=worktree_merge id=<delivery-branch> task_id=<task>` to start merge admission. The pre-merge verdict continues the merge and close; if merge admission needs a retry, retry `worktree_merge`, not `task action=close`. After an approved close-only verdict, retry ordinary `task action=close`, not `supervisor_override`. You close epics.
 - **Independent review:** a `supervisor_direct` verdict fits mechanical evidence only (counts, receipts, logs, CI). Designs, spikes and operator-approved deliverables need another reviewer (the daemon verifier or another model) first, because self-review shares your blind spots.
 - **Group notices by cause** (close holds, refusals, verification waits) and act once per group.
 - **Close delivered work before expanding scope** ([closure pass](references/workflow.md#wall-clock-is-a-resource)).
