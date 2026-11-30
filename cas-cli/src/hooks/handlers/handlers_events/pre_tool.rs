@@ -700,15 +700,32 @@ fn handle_pre_tool_use_checked(
     // The credential gate refuses a shell command it cannot project. With a
     // Cassy root, the workspace contract below refuses one the shell-effects
     // recognizer cannot resolve, with that specific reason.
+    let artifact_projection = (|| {
+        if tool_name != "Bash" || !crate::harness_policy::is_factory_agent(input)
+            || !crate::harness_policy::is_worker(input)
+        {
+            return None;
+        }
+        let root = cas_root?;
+        let command = input.tool_input.as_ref()?.get("command")?.as_str()?;
+        let projected = shell_effects::project_generated_artifact_preview(command, || {
+            let config = Config::load(root).ok()?;
+            Some(crate::config::resolved_factory_artifact_paths(root, config.factory().artifacts_root.as_deref()).project_root)
+        })?;
+        let mut projection = input.clone();
+        projection.tool_input.as_mut()?.as_object_mut()?.insert("command".into(), projected.into());
+        Some(projection)
+    })();
+    let path_input = artifact_projection.as_ref().unwrap_or(input);
     let workspace_refuses_unresolved = cas_root.is_some()
         && tool_name == "Bash"
         && crate::harness_policy::is_factory_agent(input)
-        && input.tool_input.as_ref().and_then(|tool_input| tool_input.get("command"))
+        && path_input.tool_input.as_ref().and_then(|tool_input| tool_input.get("command"))
             .and_then(|command| command.as_str())
             .is_some_and(|command| shell_effects::collect(command, Path::new(&input.cwd)).is_err());
     if !workspace_refuses_unresolved
         && let Some(reason) =
-            super::worker_denied_tools::credential_store_access_denial(input, tool_name)
+            super::worker_denied_tools::credential_store_access_denial(path_input, tool_name)
     {
         return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-09", reason)));
     }
@@ -1253,7 +1270,7 @@ fn handle_pre_tool_use_checked(
             operator_write_policy_for(cas_root, &mut stores, input, is_supervisor);
         // gate[H-29 pre-tool]: Factory workspace contract / write roots
         match factory_write_decision(
-            input,
+            path_input,
             &artifacts_root,
             scratch_root.as_deref(),
             is_supervisor,
