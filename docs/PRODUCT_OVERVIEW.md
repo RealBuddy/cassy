@@ -1150,6 +1150,26 @@ CI reds stay listed until a recorded later green on their branch or train, or cl
 
 Factory delivery identity comes from the task's pushed branch tip. Stored anchors retain history, and legacy completion receipts are informational. A takeover worker can push the continued delivery and park it without a supervisor rebind. G-59 rejects empty deliveries and local changes absent from the pushed branch. Independent review and protection of unsaved local work continue to apply.
 
+- **Only reproduced findings block a merge** — A blocking review finding holds the delivery only when it records a reproduction (`triage.repro`) and reaches a main or secondary journey. A theoretical finding approves the merge; Cassy files one triaged follow-up task per theoretical finding, linked to the delivery as discovered-from work, and repeated verdicts do not duplicate it.
+
+- **Workers live until their task closes** — A factory worker that parks a delivery stays live and idle until the task merges, closes or is cancelled. A merge conflict or the supervisor’s `request_changes` wakes the same worker on its own branch so it can fix the delivery and park again. A verifier rejection reaches the worker through the supervisor’s `request_changes`. The worker takes no other task while parked.
+
+- Prepared-release admission on a frozen train uses the recorded delivery commit when present. The source branch supplies the delivery only when no current or historical commit is recorded.
+
+### Deliveries and releases
+
+New standalone tasks target main. Lane CI and pre-merge verification protect each delivery; the GitHub merge queue proves the landing tree with the full suite. Release preparation creates a version-bump PR from green main, and the publication workflow tags and publishes its landing. A supervisor migration retargets open legacy train children to main with an audit note and supersedes the train epics. Release freezes, successor trains and automatic train cuts are retired.
+
+### Factory stall watchdog
+
+The watchdog uses the same refresh snapshot for reminders, delivered child counts and task start gates. A covering reminder suppresses a stall wake; an epic with delivered children and no active children can prompt assembly; tasks awaiting a start prerequisite are excluded from assignment nudges.
+
+- **Release prep gets its binary from a candidate** — A worker preparing a release at the train tip requests a candidate at that full SHA with `factory action=candidate_request`, checks the reported revision and runs `cas update --sync` from it; a supervisor supplies `cas qa candidate build` output when the daemon cannot build. A worker's refused `cargo build`, `install` or `run` names this route, and its other Rust build limits are unchanged.
+
+- Repeated review rejection may remove a task from release-train membership while preserving its delivery target and recorded source boundary. Correction rounds, branch transfers and blocked/open resumes retain that target until a supervisor explicitly changes it.
+
+- **Kept rails deny at the hook, quoted or not** — The role-spoof, operator-only, config-write, build-cap and verifier-build guards judge every statement a Bash command can run, including quoted `$(…)` and backtick bodies, `eval`, `sh -c`, `env -S` and expanding heredocs. In worker sandbox shadow mode only the write-containment guards (H-22, H-28, H-29 and H-33 for denied secret names) log a would-deny and proceed; H-11, H-12, H-14 and H-16 deny as they do without the sandbox.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1357,6 +1377,8 @@ Release train readiness from cut polling, green CI and the progress watchdog use
 ### Factory reliability and managed updates
 
 The next train carries the retired train’s runtime fixes: durable spawn admission, launch-specific readiness across sibling MCP fronts, compatible mux spawning, linked-hook configuration and protected-branch update deferral, isolated preflight downloads, link metadata discovery, stale blocker suppression, replicated rollover decisions, collision-free standalone task allocation, origin-only parked delivery admission, and affected locale registration discovery. Release-content proof and frozen QA binding changes from the retired train are excluded.
+
+The Rust hub exports checked-in wire schemas for session catalogs, leases, session endings, supervisor command receipts and machine events. A focused Commander test checks the journey double at its HTTP, SSE and WebSocket output boundaries.
 
 ## Authoritative Sources
 
