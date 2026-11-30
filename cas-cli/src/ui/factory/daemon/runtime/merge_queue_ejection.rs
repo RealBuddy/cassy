@@ -7,10 +7,12 @@
 //! head, and a second exit on that head reaches a person as before.
 //! cas-e722: a job timeout, or failing tests that are all known flakes,
 //! qualify too.
+//! cas-503b: a test that passed only on its merge-queue retry is filed for
+//! deletion.
 
 use std::path::Path;
 
-use super::ci_watch::{AwaitingMergeDelivery, CiTransport, CiWatchError, MergeQueueEjection, SupervisorPr};
+use super::ci_watch::{AwaitingMergeDelivery, CiTransport, CiWatchError, MergeQueueEjection, RetryFlake, SupervisorPr};
 
 /// Parked deliveries whose PR GitHub has not yet been seen merging.
 /// cas-c24e: a recorded merge is final, and in batch QA a merged delivery
@@ -81,6 +83,7 @@ pub(crate) struct FailedRunLookups {
     tests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
     annotations: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
     flakes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
+    retries_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, ()>>>,
 }
 
 impl FailedRunLookups {
@@ -175,6 +178,26 @@ impl FailedRunLookups {
             .map(|message| message.split(". ").next().unwrap_or_default().trim_end_matches('.').to_string())
     }
 
+    /// cas-503b: tests that passed only on their retry in completed `CI`
+    /// merge_group runs, each run read once, newest first and a few a poll;
+    /// a failed read is retried next poll.
+    pub(crate) fn retry_flakes(&self, transport: &dyn CiTransport) -> Vec<RetryFlake> {
+        const RUNS_PER_POLL: usize = 5;
+        let Ok(runs) = transport.completed_runs() else { return Vec::new() };
+        let Ok(read) = self.retries_read.lock().map(|read| read.clone()) else { return Vec::new() };
+        let mut flakes = Vec::new();
+        for run in runs.iter().filter(|run| run.event == "merge_group" && run.name == "CI" && !read.contains_key(&run.id))
+            .take(RUNS_PER_POLL)
+        {
+            let Ok(tests) = transport.retry_passed_tests(run.id) else { continue };
+            Self::remember(&self.retries_read, run.id, || Some(()));
+            flakes.extend(tests.into_iter().map(|(test, log)| RetryFlake {
+                test, log, run_url: run.html_url.clone(), run_created: run.created_at,
+            }));
+        }
+        flakes
+    }
+
     /// cas-25ce/cas-f2ea: whether the merge-group entry ahead may have caused
     /// this failure, so it must not spend the task's repair cycle: it failed
     /// the same job, or it is still running or unreadable. Only an entry
@@ -231,6 +254,49 @@ pub(crate) fn requeue_infra_exits(
             false
         })
         .collect()
+}
+
+/// cas-503b: one P0 chore "Delete flaky test <id>" per test that passed only
+/// on its merge-queue retry; the Nov 17 rule deletes a flaky test, never
+/// quarantines it. An open task for the test, or one filed after the run,
+/// covers it already.
+pub(crate) fn file_retry_flakes(cas_dir: &Path, flakes: &[RetryFlake]) {
+    use cas_types::{Priority, Task, TaskStatus, TaskType};
+    if flakes.is_empty() {
+        return;
+    }
+    let Ok(store) = crate::store::open_task_store_cached(cas_dir) else { return };
+    let Ok(mut tasks) = store.list(None) else { return };
+    for flake in flakes {
+        let external_ref = format!("flaky-test:{}", flake.test);
+        if tasks.iter().any(|task| task.external_ref.as_deref() == Some(external_ref.as_str())
+            && (!matches!(task.status, TaskStatus::Closed | TaskStatus::Cancelled)
+                || flake.run_created.is_none_or(|run| task.created_at >= run)))
+        {
+            continue;
+        }
+        let Ok(id) = store.generate_id() else { return };
+        let mut task = Task::new(id, format!("Delete flaky test {}", flake.test));
+        task.task_type = TaskType::Chore;
+        task.priority = Priority::CRITICAL;
+        task.origin_project = store.project_id().map(str::to_owned);
+        task.external_ref = Some(external_ref);
+        let log: String = flake.log.chars().take(4000).collect();
+        task.description = format!(
+            "{} failed, then passed on its one retry in merge-queue run {}. Operator rule (Nov 17): a flaky \
+             test is deleted, never quarantined. Delete it; if it is the only cover for a real behaviour, \
+             name that behaviour in the close note so a deterministic replacement can be filed. No other change.\n\n\
+             Failed attempt:\n{log}",
+            flake.test, flake.run_url,
+        );
+        match store.create_atomic(&task, &[], None, Some("merge-queue-retry")) {
+            Ok(()) => {
+                tracing::info!(task_id = %task.id, test = %flake.test, "cas-503b: filed flaky test deletion");
+                tasks.push(task);
+            }
+            Err(error) => tracing::warn!(test = %flake.test, %error, "cas-503b: flaky test deletion not filed"),
+        }
+    }
 }
 
 #[cfg(test)]

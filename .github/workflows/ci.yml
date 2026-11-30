@@ -1452,7 +1452,9 @@ jobs:
       # their own required lane because nextest cannot run them. Remap the
       # self-hosted producer workspace to this hosted checkout (cas-c4a5).
       # Insta also resolves snapshots at runtime from its producer path, so
-      # pin its workspace root to this hosted checkout.
+      # pin its workspace root to this hosted checkout. In merge_group runs a
+      # failing test retries once (cas-503b): a pass on retry passes the shard
+      # and writes the record the Cassy daemon files a deletion task from.
       - name: Test full suite shard ${{ matrix.shard }}/3
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         env:
@@ -1513,6 +1515,17 @@ jobs:
           path: target/queue-flakes/rust-${{ matrix.shard }}/
           include-hidden-files: true
           if-no-files-found: warn
+          retention-days: 14
+
+      # cas-503b: tests that passed only on their retry. The name stays outside
+      # the reconcile job's queue-flakes-* pattern.
+      - name: Publish queue rust retry-passed record
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && github.event_name == 'merge_group') }}"
+        uses: actions/upload-artifact@v6
+        with:
+          name: retry-passed-rust-${{ matrix.shard }}
+          path: target/queue-flakes/rust-${{ matrix.shard }}/retry-passed.json
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Publish exact-tree job receipt

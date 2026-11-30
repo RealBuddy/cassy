@@ -111,6 +111,32 @@ fn failing_job_names_the_job_and_its_failed_step() {
     );
 }
 
+/// cas-503b: with one queue retry, a test that fails twice still fails its
+/// shard and is named, by its libtest line or by nextest's `TRY 2 FAIL`
+/// alone. A test that passed on its retry printed its first failure too; it
+/// is not named.
+#[test]
+fn queue_retry_names_only_tests_that_failed_twice_cas_503b() {
+    const RED: &str = "gates::registry_tests::every_registered_refusal_site_emits_its_code";
+    const LOG: &str = "  TRY 1 FAIL [   0.473s] ( 587/2079) cas hub_clean_home_test::keeps_its_pid
+--- TRY 1 STDOUT:        cas hub_clean_home_test::keeps_its_pid ---
+test hub_clean_home_test::keeps_its_pid ... FAILED
+  TRY 1 FAIL [  26.806s] ( 224/2079) cas gates::registry_tests::every_registered_refusal_site_emits_its_code
+test gates::registry_tests::every_registered_refusal_site_emits_its_code ... FAILED
+  TRY 2 PASS [   0.401s] ( 587/2079) cas hub_clean_home_test::keeps_its_pid
+  TRY 2 FAIL [  27.001s] ( 224/2079) cas gates::registry_tests::every_registered_refusal_site_emits_its_code
+     Summary [ 300.000s] 2079 tests run: 2078 passed (1 flaky), 1 failed, 0 skipped
+   FLAKY 2/2 [   0.401s] ( 587/2079) cas hub_clean_home_test::keeps_its_pid
+  TRY 2 FAIL [  27.001s] ( 224/2079) cas gates::registry_tests::every_registered_refusal_site_emits_its_code
+";
+    let shard = Fake { job: Some("Fast Validation — suite shard 2/3"), log: Some(LOG), ..Fake::default() };
+    let lookups = FailedRunLookups::default();
+    lookups.failing_job(&shard, Some(9));
+    assert_eq!(lookups.failing_test_names(Some(9)), [RED]);
+    let status_only: String = LOG.lines().filter(|line| !line.starts_with("test ")).map(|line| format!("{line}\n")).collect();
+    assert_eq!(crate::ui::factory::daemon::runtime::ci_watch::failing_tests(&status_only).collect::<Vec<_>>(), [RED]);
+}
+
 #[test]
 fn failing_job_degrades_to_none_without_a_run_or_a_readable_job() {
     let job = Fake {
