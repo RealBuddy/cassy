@@ -390,7 +390,7 @@ pub(crate) fn filter_matches(filter: &str, name: &str) -> bool {
     }))
 }
 
-pub(crate) fn selected_inputs(repo: &Path, base: &str, head: &str, test: &TargetedTest) -> Result<(Vec<Test>, bool)> {
+pub(crate) fn selected_inputs(repo: &Path, base: &str, head: &str, test: &TargetedTest, package_dir: Option<&Path>) -> Result<(Vec<Test>, bool)> {
     #[cfg(test)]
     CLASSIFICATIONS.set(CLASSIFICATIONS.get() + 1);
     let (package, _) = package_selector(&test.package).context("test package")?;
@@ -398,7 +398,7 @@ pub(crate) fn selected_inputs(repo: &Path, base: &str, head: &str, test: &Target
         .context("STABILITY_DIFF_READ")?;
     let mut selected = Vec::new();
     let mut uncertain = false;
-    for path in paths.into_iter().filter(|path| path.ends_with(".rs")) {
+    for path in paths.into_iter().filter(|path| path.ends_with(".rs") && package_dir.is_none_or(|directory| Path::new(path).starts_with(directory))) {
         if let Some(crate::factory_worker_check::widened::Scope::Crate(owner)) = super::super::widened::scope(repo, &path)
             && owner != package { continue; }
         match changed(repo, base, head, std::slice::from_ref(&path)) {
@@ -412,10 +412,6 @@ pub(crate) fn selected_inputs(repo: &Path, base: &str, head: &str, test: &Target
         }
     }
     Ok((selected, uncertain))
-}
-
-pub(crate) fn selected(repo: &Path, base: &str, head: &str, test: &TargetedTest) -> Result<Vec<Test>> {
-    Ok(selected_inputs(repo, base, head, test)?.0)
 }
 
 /// A broader selection can fail without breaking an owned test's existing
