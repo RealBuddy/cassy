@@ -167,6 +167,7 @@ impl BuildGuardSnapshot {
     pub(crate) fn build_capacity(&self, observed_at: chrono::DateTime<chrono::Utc>) -> crate::factory_build_routing::BuildCapacity {
         crate::factory_build_routing::BuildCapacity {
             observed_at,
+            platform: Some(std::env::consts::OS.into()),
             free_slots: if self.violations().is_empty() {
                 self.max_concurrent_builders.saturating_sub(self.live_cargo_workers)
             } else { 0 },

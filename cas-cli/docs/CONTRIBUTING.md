@@ -3142,6 +3142,12 @@ the builder cap would refuse the next build; heartbeat sampling never runs GC.
 a single-task `spawn_workers task_id=...` request can instead ask a live
 supervisor of the same account and repository on another machine to staff it.
 Teammates and peers whose account cannot be confirmed are never selected.
+Prefix a task title with `macOS:` or `Linux:` (or `macOS-only:` or `Linux-only:`)
+to require that operating system. `risk=platform` alone is not a host requirement.
+Automatic routing checks the OS in the peer's capacity sample before ranking;
+an older peer with no OS is eligible only for unpinned work. If no matching host
+has capacity, retry from a supervisor on the required OS when a slot frees up.
+`force=true` does not override the OS requirement for a local spawn.
 Task creation and assignment retain their existing local behavior. Both the
 heartbeat and capacity sample must be at most 90 seconds old, with no future timestamps. Unknown or unavailable capacity retains local
 behaviour. Selection prefers the most free slots, then the lowest load per CPU;
