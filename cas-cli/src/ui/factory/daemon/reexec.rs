@@ -159,7 +159,12 @@ impl FactoryDaemon {
                 blockers.push(reexec_job_blocker(kind, worker, &occurrence, None, now));
             }
         }
-        self.app.ensure_reexec_jobs_idle(blockers)?;
+        if !self.relay_jobs.crash_cleanups.is_empty() {
+            self.reconcile_crash_cleanup_completions();
+        }
+        let crash_occurrences = self.relay_jobs.crash_cleanups.iter()
+            .map(|(key, pending)| (pending.worker.as_str(), key.as_str()));
+        self.app.ensure_reexec_jobs_idle(blockers, crash_occurrences)?;
         ensure!(
             self.app.mux.handoff_ready(),
             "Pane injection is still active; retry reexec"

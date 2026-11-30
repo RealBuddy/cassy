@@ -6435,6 +6435,14 @@ impl FactoryDaemon {
         }
     }
 
+    pub(in crate::ui::factory::daemon) fn reconcile_crash_cleanup_completions(&mut self) {
+        for done in self.relay_jobs.take_crash_completions(&mut self.queue_jobs) {
+            if let super::relay_jobs::RelayOutput::WorkerCrashCleaned { cleanup_key, outcome } = done.output {
+                self.crash_cleaned(cleanup_key, outcome);
+            }
+        }
+    }
+
     /// cas-58a3: the crashed worker's cleanup reported; apply it (which
     /// releases the name), and let its exit be relayed.
     fn crash_cleaned(
