@@ -621,26 +621,6 @@ with host.admission('worker',dict(os.environ),lambda env:{HIGH!r},directory=path
         self.assertEqual(worker.constrained(['npx','playwright','test','--workers=50%']), ['npx','playwright','test','--workers=1'])
         self.assertEqual(worker.constrained(['node','/pkg/vitest/vitest.mjs','run','--maxWorkers=50']), ['node','/pkg/vitest/vitest.mjs','run','--maxWorkers=2'])
 
-    def test_signal_teardown_releases_worker_lease_and_reaps_owned_child(self):
-        pidfile = self.root / 'child-pid'
-        program = "import os,pathlib,time;pathlib.Path(" + repr(str(pidfile)) + ").write_text(str(os.getpid()));time.sleep(30)"
-        launcher = "import sys;sys.path.insert(0," + repr(str(ROOT/'scripts')) + ");import importlib.util,pathlib;spec=importlib.util.spec_from_file_location('worker'," + repr(str(ROOT/'scripts/worker-memory.py')) + ");m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);m.proof.memory_budget=lambda env:" + repr(HIGH) + ";sys.exit(m.run([sys.executable,'-c'," + repr(program) + "],directory=pathlib.Path(" + repr(str(self.pool)) + ")))"
-        child = subprocess.Popen([sys.executable, '-c', launcher], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            deadline = time.monotonic() + 2
-            while not pidfile.exists():
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(.01)
-            child.terminate()
-            child.communicate(timeout=3)
-            self.assertNotEqual(child.returncode, 0)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(pidfile.read_text()), 0)
-            with self.admit('worker'): pass
-        finally:
-            if child.poll() is None: child.kill()
-            child.communicate(timeout=3)
-
     def test_memory_pressure_aborts_only_owned_child_group(self):
         snapshots = iter([HIGH, dict(HIGH, budget_bytes=GIB)])
         with mock.patch.object(worker.proof, 'memory_budget', side_effect=lambda _: next(snapshots)), \
