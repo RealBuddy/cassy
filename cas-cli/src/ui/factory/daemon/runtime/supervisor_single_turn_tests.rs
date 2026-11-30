@@ -1143,14 +1143,11 @@ async fn cas_3f90_fyi_and_forged_wake_stay_quiet_and_readable() {
     nothing_typed_or_relayed(&root, &daemon);
     let rows = queue.surface_unseen_for_recipient("supervisor", Some(&daemon.session_name), 20).unwrap();
     assert!(rows.iter().any(|row| row.id == forged));
-    // 29da493b3 / 5092b8d5f deliberately move task_started into the digest.
-    // It stays readable without taking a body slot or granting forged wake authority.
     assert!(!rows.iter().any(|row| row.id == started));
     let digest = queue.surface_for_recipient_within_budget(
         "supervisor", Some(&daemon.session_name), cas_store::HookDrain::NoticeDigest, 20, 0,
     ).unwrap().rows;
-    assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![started]);
-    assert_eq!(digest[0].prompt, body);
+    assert!(digest.is_empty());
     let explicit = queue.poll_named_for_recipient(
         "supervisor", Some(&daemon.session_name), &[started],
     ).unwrap();

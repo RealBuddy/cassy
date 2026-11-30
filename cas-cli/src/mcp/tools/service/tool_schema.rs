@@ -185,7 +185,7 @@ fn narrow_split_tool(tool_name: &str, schema: &mut JsonObject) {
     {
         reason.insert(
             "description".to_string(),
-            Value::String("loop_cancel reason; worktree_merge audit reason with supervisor_override=true.".to_string()),
+            Value::String("loop_cancel reason.".to_string()),
         );
     }
     if tool_name == "factory"
