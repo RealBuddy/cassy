@@ -1891,17 +1891,17 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn isolated_spawn_deadline_reconciles_one_queue_admission_cas_b5f3() {
-        use crate::mcp::{CasCore, CasService};
-        use rmcp::model::ErrorCode;
-        use serde_json::{Value, json};
-        use std::time::Duration;
+    const SPAWN_FIXTURE_SESSION: &str = "spawn-receipt-fixture";
 
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
+    fn task_scoped_spawn_fixture(
+        env: &mut crate::test_support::TestEnvGuard,
+        task_id: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf, crate::mcp::CasService) {
+        use crate::mcp::{CasCore, CasService};
+
         env.set("CAS_AGENT_ROLE", "supervisor");
-        env.set("CAS_AGENT_NAME", "spawn-receipt-fixture");
-        env.set("CAS_FACTORY_SESSION", "spawn-receipt-fixture");
+        env.set("CAS_AGENT_NAME", SPAWN_FIXTURE_SESSION);
+        env.set("CAS_FACTORY_SESSION", SPAWN_FIXTURE_SESSION);
         env.set("CAS_FACTORY_BUILD_GUARD", "off");
         let temp = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
@@ -1914,11 +1914,23 @@ mod tests {
             "commit", "--allow-empty", "-m", "fixture"]);
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
         let tasks = crate::store::open_task_store(&root).unwrap();
-        let task_id = "cas-spawn-receipt";
         tasks.add(&cas_types::Task::new(task_id.into(), "Spawn receipt fixture".into())).unwrap();
-        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
         let service = CasService::new(CasCore::with_daemon(root.clone(), None, None),
             #[cfg(feature = "mcp-proxy")] None);
+        (temp, root, service)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn isolated_spawn_deadline_reconciles_one_queue_admission_cas_b5f3() {
+        use rmcp::model::ErrorCode;
+        use serde_json::{Value, json};
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let task_id = "cas-spawn-receipt";
+        let (_temp, root, service) = task_scoped_spawn_fixture(&mut env, task_id);
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
         let request = |count| serde_json::from_value(json!({
             "action": "spawn_workers", "count": count, "isolate": true,
             "task_id": task_id, "cli": "grok"
@@ -2014,6 +2026,51 @@ mod tests {
             deliberate, Duration::from_secs(5), Duration::ZERO).await.unwrap_err();
         assert_eq!(refused.code, ErrorCode::INVALID_REQUEST);
         assert_eq!(queue.peek(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn task_scoped_spawn_can_restaff_after_shutdown_cas_3a51() {
+        use crate::ui::factory::app::render_and_ops::epic_workers::{
+            WorkerRetirement, assign_task_to_new_worker_with_review, settle_retired_worker_bindings,
+        };
+        use cas_store::{SpawnLifecycleState, SpawnRequest};
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let task_id = "cas-restaff";
+        let (_temp, root, service) = task_scoped_spawn_fixture(&mut env, task_id);
+        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
+        let spawn = async || {
+            let request = serde_json::from_value(serde_json::json!({
+                "action":"spawn_workers", "isolate":true, "task_id":task_id, "cli":"grok"
+            })).unwrap();
+            service.factory_with_budget_for_testing(request, Duration::from_secs(5), Duration::ZERO)
+                .await.unwrap().structured_content.unwrap()
+        };
+
+        let original = spawn().await;
+        let [admitted]: [SpawnRequest; 1] = queue.poll(SPAWN_FIXTURE_SESSION, 10).unwrap().try_into().unwrap();
+        assert_eq!(original["request_id"], admitted.id);
+        let worker = &admitted.worker_names[0];
+        queue.record_spawn_state(admitted.id, SpawnLifecycleState::Launched, Some(worker), None).unwrap();
+        assert_eq!(spawn().await["request_id"], original["request_id"]);
+
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        let mut agent = cas_types::Agent::new_with_role("registered-worker".into(), worker.clone(), cas_types::AgentRole::Worker);
+        agent.agent_type = cas_types::AgentType::Worker;
+        agent.factory_session = Some(SPAWN_FIXTURE_SESSION.into());
+        agents.register(&agent).unwrap();
+        assign_task_to_new_worker_with_review(&root, task_id, worker).unwrap();
+        queue.record_spawn_state(admitted.id, SpawnLifecycleState::Registered, Some(worker), None).unwrap();
+
+        agents.unregister(&agent.id).unwrap();
+        assert_eq!(settle_retired_worker_bindings(&root, agents.as_ref(), &agent, &[], WorkerRetirement::Shutdown), 1);
+
+        let replacement = spawn().await;
+        let [queued]: [SpawnRequest; 1] = queue.peek(10).unwrap().try_into().unwrap();
+        assert_ne!(queued.id, admitted.id);
+        assert_eq!(replacement["request_id"], queued.id);
+        assert_eq!(queued.task_id.as_deref(), Some(task_id));
     }
 
     #[tokio::test]

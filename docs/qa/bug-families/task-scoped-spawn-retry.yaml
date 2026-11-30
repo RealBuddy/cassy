@@ -1,5 +1,5 @@
 title: Task-scoped worker spawn retries
-statement: Repeating a worker spawn with an uncertain outcome returns the original receipt and never queues another worker for that dispatch. A separate dispatch still passes normal assignment admission.
+statement: Repeating an unsettled worker spawn returns the original receipt and does not queue a second worker. Once the worker registers and shuts down, an identical unkeyed spawn can admit its replacement under normal assignment rules.
 found: Retrying a timed-out spawn could queue two workers before either registered and claimed the task.
 tasks: [cas-3a51]
 fixed_by: [cas-3a51]
