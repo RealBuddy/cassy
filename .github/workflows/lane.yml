@@ -416,8 +416,12 @@ jobs:
           shared-key: fast-validation-suite-build
           cache-save-if: "false"
 
+      # Lane slots share HOME; install-action downloads into $HOME/.install-action/tmp,
+      # so concurrent jobs corrupt each other's download (checksum mismatch).
       - name: Install nextest
         uses: taiki-e/install-action@nextest
+        env:
+          HOME: ${{ runner.temp }}
 
       # After the cache restore, which replaces target/.
       - id: plan
@@ -532,8 +536,12 @@ jobs:
           shared-key: fast-validation-suite-build
           cache-save-if: "false"
 
+      # Lane slots share HOME; install-action downloads into $HOME/.install-action/tmp,
+      # so concurrent jobs corrupt each other's download (checksum mismatch).
       - name: Install nextest
         uses: taiki-e/install-action@nextest
+        env:
+          HOME: ${{ runner.temp }}
 
       - name: Download the selection archive
         uses: actions/download-artifact@v7
