@@ -1806,7 +1806,7 @@ jobs:
   fast-validation:
     name: ${{ inputs.full-set && 'Full-set gate' || 'Fast Validation' }}
     if: >-
-      always() && (needs.ci-diff.outputs.class != 'docs-only'
+      always() && (github.event_name == 'pull_request' || needs.ci-diff.outputs.class != 'docs-only'
       || needs.ci-diff.outputs.script-tests-needed == 'true' || needs.ci-diff.result != 'success')
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
@@ -1897,6 +1897,12 @@ jobs:
         run: |
           test "$CI_DIFF" = success
           echo "Fast Validation is deferred to the canonical merge-queue tree."
+
+      - name: Reject failed docs-only PR dependencies
+        if: >-
+          github.event_name == 'pull_request' && needs.ci-diff.outputs.class == 'docs-only'
+          && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+        run: exit 1
 
       - name: Require durable test repair publication
         if: github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.full-set)
