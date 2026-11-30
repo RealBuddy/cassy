@@ -2619,44 +2619,65 @@ fn retire_worker_identities(
     cas_dir: &std::path::Path,
     agent_store: &dyn cas_store::AgentStore,
     name: &str,
-    agents: &[&cas_types::Agent],
-) -> Option<String> {
+    agents: &[(&cas_types::Agent, Vec<String>)],
+    release_claims: bool,
+) -> (Option<String>, Vec<(String, Vec<String>)>) {
     let mut failures = Vec::new();
-    for agent in agents {
-        if let Err(error) = agent_store.graceful_shutdown(&agent.id) {
-            let fallback = agent_store.mark_stale(&agent.id);
-            failures.push(format!(
-                "{}: {error} (fallback: {})",
-                agent.id,
-                match fallback {
-                    Ok(()) => "marked stale".to_string(),
-                    Err(mark_error) => format!("failed: {mark_error}"),
-                }
-            ));
-            defer_worker_retirement(cas_dir, &agent.id, &error.to_string());
+    let mut retired = Vec::new();
+    for (agent, known_leases) in agents {
+        match agent_store.graceful_shutdown(&agent.id) {
+            Ok(mut held) if release_claims && !(held.is_empty() && known_leases.is_empty()) => {
+                held.extend(known_leases.iter().cloned());
+                retired.push((agent.id.clone(), held));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let fallback = agent_store.mark_stale(&agent.id);
+                failures.push(format!(
+                    "{}: {error} (fallback: {})",
+                    agent.id,
+                    match fallback {
+                        Ok(()) => "marked stale".to_string(),
+                        Err(mark_error) => format!("failed: {mark_error}"),
+                    }
+                ));
+                defer_worker_retirement(
+                    cas_dir, &agent.id, &error.to_string(),
+                    release_claims.then(|| known_leases.clone()),
+                );
+            }
         }
     }
-    (!failures.is_empty()).then(|| format!(
+    let detail = (!failures.is_empty()).then(|| format!(
         "Worker '{name}' is being stopped, but retiring its Cassy identity is deferred until the store frees up: {}",
         failures.join("; ")
-    ))
+    ));
+    (detail, retired)
 }
 
 /// Retire a stopped worker's identity on the daemon's store worker, which
 /// retries without the loop's wait budget (cas-00d5). `graceful_shutdown` is
 /// idempotent, so a retry after a partial failure is safe.
-fn defer_worker_retirement(cas_dir: &std::path::Path, agent_id: &str, first_error: &str) {
+fn defer_worker_retirement(
+    cas_dir: &std::path::Path, agent_id: &str, first_error: &str, known_leases: Option<Vec<String>>,
+) {
     let cas_dir = cas_dir.to_path_buf();
     let agent_id = agent_id.to_string();
     crate::ui::factory::daemon::runtime::store_worker::defer(
         "retire shut-down worker",
         first_error,
         move || {
-            open_agent_store(&cas_dir)
+            let mut held = open_agent_store(&cas_dir)
                 .map_err(|error| error.to_string())?
                 .graceful_shutdown(&agent_id)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            if let Some(known_leases) = &known_leases
+                && !(held.is_empty() && known_leases.is_empty())
+            {
+                held.extend(known_leases.iter().cloned());
+                crate::cloud::peer_claims::release_retired_worker_claims(&cas_dir, &[(agent_id.clone(), held)]);
+            }
+            Ok::<(), String>(())
         },
     );
 }
@@ -3738,7 +3759,8 @@ impl FactoryApp {
                     // task bindings and unread mail belong to the replacement.
                     let group: Vec<_> = matching.iter().map(|agent| (**agent).clone()).collect();
                     let tasks = crate::factory_target_cache::retirement::snapshot_workers_tasks(self.cas_dir(), &group);
-                    if let Some(detail) = retire_worker_identities(self.cas_dir(), agent_store.as_ref(), name, &matching) {
+                    let identities: Vec<_> = matching.iter().map(|agent| (*agent, Vec::new())).collect();
+                    if let (Some(detail), _) = retire_worker_identities(self.cas_dir(), agent_store.as_ref(), name, &identities, false) {
                         tracing::warn!(worker = name, "{detail}");
                         self.set_error(detail);
                     }
@@ -3810,15 +3832,21 @@ impl FactoryApp {
         // `graceful_shutdown` revokes leases. Preserve this snapshot so the
         // death relay can enumerate and park leased tasks even if no assignee
         // column was populated for them.
-        let held_task_ids = matching_agents
+        let identities: Vec<_> = matching_agents
             .iter()
-            .flat_map(|matching| {
-                agent_store
+            .map(|matching| {
+                let held = agent_store
                     .list_agent_leases(&matching.id)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|lease| lease.task_id)
+                    .collect::<Vec<_>>();
+                (*matching, held)
             })
+            .collect();
+        let held_task_ids = identities
+            .iter()
+            .flat_map(|(_, held)| held.iter().cloned())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -3846,14 +3874,11 @@ impl FactoryApp {
         // GH #1363: this runs on the daemon loop. A teardown that never
         // returned here silenced the whole factory, so it runs off the loop
         // and a stall is named instead.
-        if let cas_mux::WorkerTeardown::Stalled {
-            stage,
-            process_group,
-        } = self
+        let teardown = self
             .mux
             .kill_worker_within(name, force, WORKER_TEARDOWN_DEADLINE)
-            .await?
-        {
+            .await?;
+        if let cas_mux::WorkerTeardown::Stalled { stage, process_group } = teardown {
             let detail = format!(
                 "Worker '{name}' teardown stalled in {stage} (process group {}) for {}s; \
                  the daemon continues and the teardown thread finishes when the call returns",
@@ -3874,7 +3899,10 @@ impl FactoryApp {
         // can still claim while the old process is handling SIGTERM. Retiring
         // before the kill leaves that later lease blocking its replacement.
         // Retire every captured same-name row, including nested sessions.
-        if let Some(detail) = retire_worker_identities(&cas_dir, agent_store.as_ref(), name, &matching_agents) {
+        let release_claims = !preserve_worktree && teardown == cas_mux::WorkerTeardown::Completed;
+        let (retirement_detail, retired_claims) =
+            retire_worker_identities(&cas_dir, agent_store.as_ref(), name, &identities, release_claims);
+        if let Some(detail) = retirement_detail {
             tracing::warn!(worker = name, "{detail}");
             self.set_error(detail);
         }
@@ -3929,6 +3957,7 @@ impl FactoryApp {
         // Sync pane sizes to adjust layout
         let _ = self.sync_pane_sizes();
 
+        crate::cloud::peer_claims::release_retired_worker_claims_off_runtime(&cas_dir, retired_claims).await;
         Ok(released_task_ids)
     }
 
