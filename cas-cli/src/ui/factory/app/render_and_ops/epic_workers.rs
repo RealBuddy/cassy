@@ -4769,7 +4769,7 @@ mod spawn_base_tests {
 
     /// Base-selection fixtures exercise real provisioning without depending on
     /// the host's free disk. Disk-floor refusal has its own spawn-isolation test.
-    fn without_spawn_disk_floor(repo: &std::path::Path) {
+    pub(super) fn without_spawn_disk_floor(repo: &std::path::Path) {
         let cas_dir = repo.join(".cas");
         let mut config = crate::config::Config::load(&cas_dir).unwrap();
         config.factory.get_or_insert_with(Default::default).spawn_min_free_gib = 0;
@@ -4808,7 +4808,7 @@ mod spawn_base_tests {
 
     /// cas-7587 (GH #122) fixtures: two epics with real branches, plus a task
     /// store where a child task hangs off the *second* epic.
-    fn commit_file(repo: &std::path::Path, name: &str, body: &str) {
+    pub(super) fn commit_file(repo: &std::path::Path, name: &str, body: &str) {
         std::fs::write(repo.join(name), body).unwrap();
         Command::new("git")
             .args(["add", name])
@@ -8217,6 +8217,8 @@ mod tests {
     /// delivery, or one whose branch is gone, keeps the fresh lane.
     #[test]
     fn spawn_onto_declined_delivery_starts_on_its_tip_cas_0299() {
+        use super::spawn_base_tests::{commit_file, without_spawn_disk_floor};
+
         // Launch preflight reads ambient PATH: re-exec with a private harness.
         const CHILD: &str = "CAS_0299_SPAWN_ADOPT_CHILD";
         if std::env::var_os(CHILD).is_none() {
