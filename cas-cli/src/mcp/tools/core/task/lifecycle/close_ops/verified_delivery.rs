@@ -154,7 +154,8 @@ pub(super) fn landed_takeover(
         return Ok(None);
     };
     let verdict = crate::store::open_verification_store(root)
-        .and_then(|store| store.get_latest_for_task(&task.id))
+        .map_err(|error| format!("Cannot open takeover verification store: {error}"))?
+        .get_latest_for_task(&task.id)
         .map_err(|error| format!("Cannot read takeover verification: {error}"))?;
     let Some(verdict) = verdict.filter(|verdict|
         verdict.verification_type == VerificationType::Task
