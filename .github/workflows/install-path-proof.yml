@@ -86,7 +86,7 @@ jobs:
           echo 'Checking the installer success contract.'
           grep -qF 'Verified SHA-256 against the published GitHub release receipt.' <<<"$installer_output"
           grep -qF 'Cassy installed successfully!' <<<"$installer_output"
-          grep -qF 'A new terminal can run `cas`.' <<<"$installer_output"
+          grep -qF "A new terminal can run \`cas\`." <<<"$installer_output"
 
           echo 'Checking a fresh zsh login shell from the pre-install PATH.'
           fresh_login_output="$(
@@ -110,7 +110,7 @@ jobs:
               /bin/zsh -lc 'set -e; cas; cas doctor'
           )"
           printf '%s\n' "$fresh_commands_output"
-          grep -qF 'Welcome to Cassy. Run `cas setup` in a project directory to get started.' \
+          grep -qF "Welcome to Cassy. Run \`cas setup\` in a project directory to get started." \
             <<<"$fresh_commands_output"
           grep -qF "Not found. Run 'cas init'" <<<"$fresh_commands_output"
 
@@ -211,7 +211,7 @@ jobs:
           echo 'Checking the installer success contract.'
           grep -qF 'Verified SHA-256 against the published GitHub release receipt.' <<<"$installer_output"
           grep -qF 'Cassy installed successfully!' <<<"$installer_output"
-          grep -qF 'A new terminal can run `cas`.' <<<"$installer_output"
+          grep -qF "A new terminal can run \`cas\`." <<<"$installer_output"
 
           echo 'Checking a fresh bash login shell from the pre-install PATH.'
           fresh_login_output="$(
@@ -228,7 +228,7 @@ jobs:
               /bin/bash -lc 'set -e; cas; cas doctor'
           )"
           printf '%s\n' "$fresh_commands_output"
-          grep -qF 'Welcome to Cassy. Run `cas setup` in a project directory to get started.' \
+          grep -qF "Welcome to Cassy. Run \`cas setup\` in a project directory to get started." \
             <<<"$fresh_commands_output"
           grep -qF "Not found. Run 'cas init'" <<<"$fresh_commands_output"
 

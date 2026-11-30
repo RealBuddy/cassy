@@ -484,10 +484,8 @@ pub enum Commands {
 
 #[derive(Subcommand)]
 pub enum ReleaseCommands {
-    /// Resolve the canonical train, or read a previous cut receipt
-    Context(release_automation::ContextArgs),
-    /// Arm durable release landing and publication reminders
-    Track(release_automation::TrackArgs),
+    /// Migrate open legacy train children to main once; run after retirement lands
+    RetireTrains,
     /// Resolve shipped deliveries and portable proof references at an exact SHA
     Inventory(release_automation::InventoryArgs),
     /// Preview per-member close decisions without changing existing release-store data
@@ -500,8 +498,6 @@ pub enum ReleaseCommands {
     Installed(release_automation::InstalledArgs),
     /// Backfill shipped release trains from their published tags
     Backfill(release_automation::BackfillArgs),
-    /// Record a cut refused on a green train tip, so a release-repair may merge
-    Refused(release_automation::RefusedArgs),
     /// Validate any commit with the merge queue job set on hosted CI
     Precheck(release_precheck::ReleasePrecheckArgs),
     /// Assemble a Markdown, standalone HTML, and optional PDF release report
@@ -1077,15 +1073,19 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Whoami => auth::execute(&AuthCommands::Whoami, cli),
         Commands::Update(args) => update::execute(args, cli, cas_root),
         Commands::Changelog(args) => changelog::execute(args, cli),
-        Commands::Release(ReleaseCommands::Context(args)) => release_automation::context(args, require_cas_root(cas_root)?),
+        Commands::Release(ReleaseCommands::RetireTrains) => {
+            let root = require_cas_root(cas_root)?;
+            let core = crate::mcp::CasCore::for_cli(root.to_path_buf());
+            let actor = core.resolve_live_supervisor_authority().map_err(|e| anyhow::anyhow!("retiring trains requires a live registered supervisor: {e:?}"))?;
+            println!("{}", crate::mcp::tools::core::task::retired_trains::retire(root, &actor.id)?);
+            Ok(())
+        }
         Commands::Release(ReleaseCommands::Inventory(args)) => release_automation::inventory(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Preview(args)) => release_automation::preview(args, require_cas_root(cas_root)?),
-        Commands::Release(ReleaseCommands::Track(args)) => release_automation::track(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Published(args)) => release_adapters::published(args, cas_root),
         Commands::Release(ReleaseCommands::Promoted(args)) => release_adapters::promoted(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Installed(args)) => release_automation::installed(args, cas_root),
         Commands::Release(ReleaseCommands::Backfill(args)) => release_automation::backfill(args, require_cas_root(cas_root)?),
-        Commands::Release(ReleaseCommands::Refused(args)) => release_automation::refused(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Precheck(args)) => release_precheck::execute(args, cli),
         Commands::Release(ReleaseCommands::Report(args)) => release_report::execute(args, cli),
         Commands::ReleaseReport(args) => release_report::execute(args, cli),
