@@ -1,0 +1,7 @@
+title: Audited release preview proves a reviewed single-source assembly
+statement: An audited preview binds receipts to the exact reviewed candidate and recognizes the authorized import after fragment folding without accepting a source revert.
+found: Release preview selected an unrelated ancestor's review and held the unchanged assembly because its first-parent range contained only a merge.
+tasks: [cas-ae1f]
+fixed_by: [cas-ae1f]
+journeys: [CLI-RELEASE]
+invariants: [FACTORY-RELEASE-CLOSEOUT]
