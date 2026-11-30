@@ -120,7 +120,10 @@ async fn cas_7806_stall_assignment_respects_peer_splits_and_live_claims() {
             "binding peer split and live peer claim cannot be assigned here; expired/local claims stay available");
         for held in ["local", "id-local"] {
             assert_eq!(app.supervisor_actionable_from_evidence(&app.unfiltered_director_data,
-                &Default::default(), &HashSet::from([held.to_string()]), now), None,
+                &Default::default(), &HashSet::from([held.to_string()]), now),
+                Some(super::super::director::SupervisorActionableState::AssignReadyWork {
+                    task_ids: ["cas-expired", "cas-free", "cas-own"].map(String::from).to_vec(), idle_workers: Vec::new(),
+                }),
                 "a held worker cannot receive an assignment by either identity");
         }
         // cas-f497: unreadable holds refuse an assignment, and only an assignment.
@@ -149,7 +152,7 @@ async fn cas_7806_stall_assignment_respects_peer_splits_and_live_claims() {
             &Default::default(), &HashSet::new(), now).unwrap();
         let event = DirectorEvent::SupervisorStalled {
             next_step: detected, occurrence: now.to_rfc3339(), actionable_idle_secs: 600,
-            operator_page_episode: None,
+            operator_page_episode: None, daemon_staff: false,
         };
         let mut later = cas_store::open_epic_splits(&cas).unwrap().remove(0);
         later.id = "split-after-detection".into();
@@ -286,7 +289,10 @@ fn operator_ask_does_not_count_workers_holding_blocked_tasks_as_idle() {
             now,
             &assignment,
         ),
-        None,
+        Some(super::super::director::SupervisorActionableState::AssignReadyWork {
+            task_ids: vec!["cas-ready".into()],
+            idle_workers: Vec::new(),
+        }),
         "the live operator ask leaves neither supervisor- nor operator-blocked workers as assignment capacity"
     );
 
@@ -357,6 +363,9 @@ fn failed_harness_is_not_idle_staffing_capacity_cas_8f40() {
         let data = DirectorData::load_fast(&cas).unwrap();
         let evidence = assignment_evidence::AssignmentRequest::new(cas.clone(), &data, "failed-staffing", "supervisor").unwrap().read();
         let action = app.supervisor_actionable_from_ownership(&data, &Default::default(), Some(&HashSet::new()), now, &evidence);
-        assert_eq!(action.is_some(), eligible, "{terminal}");
+        let Some(super::super::director::SupervisorActionableState::AssignReadyWork { idle_workers, .. }) = action else {
+            panic!("ready work stays actionable: {action:?}");
+        };
+        assert_eq!(idle_workers.contains(&"failed-worker".to_string()), eligible, "{terminal}");
     }
 }
