@@ -812,12 +812,20 @@ fn worker_mcp_reconnect_keeps_the_same_active_lease_cas_3c8a1() {
 
     let sandbox = CasSandbox::new();
     let root = sandbox.cas_root();
-    // The supervisor keeps the daemon socket alive when the worker's MCP
-    // transport exits, just as it does in a running factory.
-    let mut supervisor = McpTestClient::spawn(&sandbox);
-    assert!(supervisor.initialize().error.is_none());
     let session = "claude-worker-reconnect-session";
     let worker = "reconnect-worker";
+    let mut supervisor = McpTestClient::spawn(&sandbox);
+    assert!(supervisor.initialize().error.is_none());
+    let harness_pid = std::process::id();
+    let hook = send_event(root, &DaemonEvent::SessionStart {
+        session_id: session.into(),
+        agent_name: Some(worker.into()),
+        agent_role: Some("worker".into()),
+        cc_pid: harness_pid,
+        clone_path: None,
+    });
+    assert!(matches!(hook, Ok(DaemonResponse::Ok)), "{hook:?}");
+
     let connect = || {
         let mut command = sandbox.command();
         command
@@ -832,21 +840,18 @@ fn worker_mcp_reconnect_keeps_the_same_active_lease_cas_3c8a1() {
         client
     };
     let mut first = connect();
-    let hook = send_event(root, &DaemonEvent::SessionStart {
-        session_id: session.into(),
-        agent_name: Some(worker.into()),
-        agent_role: Some("worker".into()),
-        cc_pid: std::process::id(),
-        clone_path: None,
-    });
-    assert!(matches!(hook, Ok(DaemonResponse::Ok)), "{hook:?}");
     let whoami = |client: &mut McpTestClient| {
         let response = client.call_tool("coordination", json!({"action":"whoami"}));
-        assert!(response.error.is_none() && response.result.unwrap()["isError"] != true);
+        assert!(
+            response.error.is_none()
+                && response.result.as_ref().is_some_and(|result| result["isError"] != true),
+            "{response:?}"
+        );
     };
     whoami(&mut first);
 
     let agents = SqliteAgentStore::open(root).unwrap();
+    assert_eq!(agents.get(session).unwrap().name, worker);
     let mut task = cas_types::Task::new("cas-reconnect".into(), "Park after reconnect".into());
     task.assignee = Some(session.into());
     task.status = cas_types::TaskStatus::InProgress;
@@ -855,8 +860,8 @@ fn worker_mcp_reconnect_keeps_the_same_active_lease_cas_3c8a1() {
     let claim = agents.try_claim(&task.id, session, 1800, None).unwrap();
     let epoch = claim.lease().unwrap().epoch;
 
-    // A terminal framing error ends the initialized stdio server while its
-    // harness (this process) stays alive.
+    let mapping = send_event(root, &DaemonEvent::GetSession { cc_pid: harness_pid });
+    assert!(matches!(mapping, Ok(DaemonResponse::Session { session_id }) if session_id == session));
     first.stdin.write_all(b"{invalid}\n").unwrap();
     let deadline = std::time::Instant::now() + RESPONSE_TIMEOUT;
     loop {
@@ -874,6 +879,12 @@ fn worker_mcp_reconnect_keeps_the_same_active_lease_cas_3c8a1() {
 
     let mut reconnected = connect();
     whoami(&mut reconnected);
+    let mine = reconnected.call_tool("task", json!({"action":"mine"}));
+    assert!(
+        mine.error.is_none()
+            && mine.result.as_ref().is_some_and(|result| result["isError"] != true),
+        "{mine:?}"
+    );
     assert_eq!(agents.list(None).unwrap().iter().filter(|agent| agent.name == worker).count(), 1);
     assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::InProgress);
     let lease = agents.get_lease(&task.id).unwrap().unwrap();
