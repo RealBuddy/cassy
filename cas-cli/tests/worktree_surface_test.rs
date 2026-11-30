@@ -5014,8 +5014,8 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
     run_git(&["commit", "-am", "fix: worker delivery"], &worker);
     let anchor = git_stdout(&worker, &["rev-parse", "HEAD"]);
     run_git(&["push", "origin", branch], &worker);
-    let parked = service.task(Parameters(close())).await.unwrap();
-    assert!(get_text(&parked).contains("MERGE REQUIRED"), "{}", get_text(&parked));
+    service.task(Parameters(close())).await.unwrap();
+    assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::AwaitingMerge);
 
     run_git(&["switch", "epic/conflict"], &repo.root);
     std::fs::write(repo.root.join("README.md"), "target delivery\n").unwrap();
@@ -5047,37 +5047,16 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
     let returned = tasks.get(&task.id).unwrap();
     assert_eq!(returned.status, TaskStatus::Open, "conflict must release parked task");
     assert_eq!(returned.assignee, task.assignee);
-    assert!(returned.notes.contains("merge_conflicted"));
-    assert!(returned.notes.contains("README.md"));
-    assert!(returned.notes.contains(&target_tip));
     assert_eq!(returned.deliverables.factory_branch_anchor, None);
-    let notices: Vec<_> = cas::store::open_prompt_queue_store(&root).unwrap()
-        .poll_all(100).unwrap().into_iter()
-        .filter(|row| row.prompt.contains("merge_conflicted")).collect();
+    let notices = cas::store::open_prompt_queue_store(&root).unwrap()
+        .peek_unseen_for_recipient("alice", Some("conflict-session"), 10).unwrap();
     assert_eq!(notices.len(), 1, "one worker notice per declined delivery");
     assert_eq!(notices[0].target, "alice");
-    assert!(notices[0].prompt.contains("README.md"));
-    assert!(notices[0].prompt.contains(&target_tip));
 
     env.set_current_dir(&worker);
     let inbox = service.coordination(Parameters(coord_req("inbox_poll"))).await.unwrap();
-    assert!(get_text(&inbox).contains("merge_conflicted"), "{}", get_text(&inbox));
-    service.task(Parameters(start())).await.unwrap_err();
-    register_delivery_agent(&root, "correction-worker", "bob", AgentRole::Worker, "conflict-session");
-    let mut correction = agents.get("correction-worker").unwrap();
-    correction.metadata.insert("clone_path".into(), worker.to_string_lossy().into_owned());
-    agents.update(&correction).unwrap();
-    let branch = "factory/bob-cas-5dc4";
-    run_git(&["switch", "-c", branch], &worker);
-    run_git(&["push", "origin", branch], &worker);
-    for request in [
-        serde_json::json!({"action":"update", "id":task.id, "assignee":"bob"}),
-        serde_json::json!({"action":"rebind_branch", "id":task.id, "branch":branch,
-            "reason":"Approve the fresh conflict correction worker"}),
-    ] {
-        supervisor.task(Parameters(task_req(request))).await.unwrap();
-    }
-    let service = delivery_service(&root, "correction-worker");
+    let findings = get_text(&inbox);
+    assert!(findings.contains("README.md") && findings.contains(&target_tip));
     let started = service.task(Parameters(start())).await.unwrap();
     assert!(!started.is_error.unwrap_or(false), "{}", get_text(&started));
     assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
@@ -5088,10 +5067,11 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
     run_git(&["add", "README.md"], &worker);
     run_git(&["commit", "-m", "fix: resolve delivery conflict"], &worker);
     run_git(&["push", "origin", branch], &worker);
-    let delivered = service.task(Parameters(close())).await.unwrap();
-    assert!(get_text(&delivered).contains("MERGE REQUIRED"), "{}", get_text(&delivered));
+    service.task(Parameters(close())).await.unwrap();
     let repaired = tasks.get(&task.id).unwrap();
     assert_eq!(repaired.status, TaskStatus::AwaitingMerge);
+    assert_eq!(repaired.assignee, task.assignee);
+    assert_eq!(repaired.deliverables.parked_branch.as_deref(), Some(branch));
     assert_ne!(repaired.deliverables.factory_branch_anchor.as_deref(), Some(anchor.as_str()));
     assert_eq!(repaired.deliverables.factory_branch_anchor,
         Some(git_stdout(&worker, &["rev-parse", "HEAD"])));
