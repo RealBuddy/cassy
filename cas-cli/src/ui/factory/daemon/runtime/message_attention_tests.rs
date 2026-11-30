@@ -681,7 +681,7 @@ fn registered_recycle_retries_lost_state_before_later_shutdown_cas_f501() {
     let id = f.aged("supervisor", "worker", "Please handle this after shutdown");
     assert!(f.scan().is_empty(), "completed recycle must not leave a shutdown recipient alarming");
     let selection = super::run_queue_select(&super::super::prompt_queue_jobs::QueueSelectRequest {
-        cas_dir: f.cas_dir.clone(), session_name: SESSION.into(), supervisor_name: SUPERVISOR.into(),
+        cas_dir: f.cas_dir.clone(), session_name: SESSION.into(), supervisor_name: SUPERVISOR.into(), supervisor_cli: cas_mux::SupervisorCli::Claude,
         worker_names: Vec::new(), dead_workers: f.daemon.dead_workers.clone(), replacement_workers: Default::default(),
         limit: 10, operator_replies: false, deferred_operator_replies: Default::default(), adopt_operator_notices: false,
     }, 1).unwrap();
