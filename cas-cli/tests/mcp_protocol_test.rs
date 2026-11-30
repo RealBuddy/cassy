@@ -1333,7 +1333,22 @@ fn test_mcp_context() {
 fn test_mcp_doctor() {
     let sandbox = CasSandbox::new();
 
-    let mut client = McpTestClient::spawn(&sandbox);
+    let command = sandbox.command();
+    #[cfg(unix)]
+    let command = {
+        use std::os::unix::fs::PermissionsExt;
+        let ps = sandbox.path().join("ps");
+        std::fs::write(&ps, "#!/bin/sh\nexit 126\n").unwrap();
+        std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(sandbox.path().to_path_buf()).chain(std::env::split_paths(&path)),
+        ).unwrap();
+        let mut command = command;
+        command.env("PATH", path);
+        command
+    };
+    let mut client = McpTestClient::spawn_command(command);
     client.initialize();
 
     // Doctor is accessed via system with action: doctor
