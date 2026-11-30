@@ -3247,7 +3247,8 @@ async fn returned_delivery_releases_queued_pr_before_worker_handback_cas_646dc()
     parked.deliverables.factory_branch_anchor = Some(f.final_tip.clone());
     tasks.update(&parked).unwrap();
     let gh = root.join("gh");
-    crate::test_paths::warm_stub(&gh, &format!(r#"#!/usr/bin/env python3
+    crate::test_paths::warm_stub(&gh, &format!(r#"#!/bin/sh
+exec python3 - "$@" <<'PYTHON'
 import json, pathlib, sqlite3, sys
 root = pathlib.Path({root:?})
 path = root / 'pr-state.json'
@@ -3280,6 +3281,7 @@ elif args[:2] == ['api', 'graphql']:
         print(json.dumps({{'data': {{operation: {{'clientMutationId': None}}}}}}))
 else:
     sys.exit(97)
+PYTHON
 "#, root=root.to_str().unwrap(), branch=BRANCH, task=TASK));
     env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
     env.set("CAS_AGENT_ROLE", "supervisor");
