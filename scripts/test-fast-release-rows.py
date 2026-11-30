@@ -979,12 +979,11 @@ esac
         root.mkdir()
         with (self.repo / ".git/info/exclude").open("a") as exclude:
             exclude.write("\n/.cas/\n")
+        task = {"work_target": {"target_branch": "epic/train"},
+                "factory_branch_start": {"branch": "factory/lane"}}
         with sqlite3.connect(root / "cas.db") as db:
             db.execute("CREATE TABLE tasks (status TEXT, deliverables TEXT)")
-            db.execute("INSERT INTO tasks VALUES (?, ?)", ("in_progress", json.dumps({
-                "work_target": {"target_branch": "epic/train"},
-                "factory_branch_start": {"branch": "factory/lane"},
-            })))
+            db.execute("INSERT INTO tasks VALUES (?, ?)", ("in_progress", json.dumps(task)))
         validator = self.repo / ".git/receipt-validator"
         validator.write_text('#!/bin/sh\ncase "$*" in\n'
                              "'qa journeys --help') echo --base;;\n"
@@ -999,18 +998,53 @@ esac
         self.commit()
         first = self.push(**env)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        published = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
         command(self.repo, "git", "checkout", "-qb", "epic/train", "origin/epic/train")
+        for manifest in [self.repo / "cas-cli/Cargo.toml", *self.repo.glob("crates/*/Cargo.toml")]:
+            manifest.write_text(manifest.read_text().replace('version = "9.99.7"', 'version = "9.99.8"'))
+        changelog = self.repo / "CHANGELOG.md"
+        changelog.write_text(changelog.read_text().replace(
+            "## [9.99.7]", "## [9.99.8] - 2026-10-01\n\n- Fixture release sync.\n\n## [9.99.7]"))
         self.write("hub-web/dist/app.js", "release prep rebuilt\n")
         self.commit()
+        target = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
         command(self.repo, "git", "update-ref", "refs/remotes/origin/epic/train", "HEAD")
+        command(self.repo, "git", "update-ref", "refs/remotes/origin/main", "HEAD")
         command(self.repo, "git", "checkout", "-q", "factory/lane")
         merged = command(self.repo, "git", "merge", "-q", "--no-ff", "epic/train", "-m", "merge train")
         self.assertEqual(merged.returncode, 0, merged.stderr)
+        npm_calls = self.repo / ".git/npm-calls"
+        with sqlite3.connect(root / "cas.db") as db:
+            db.execute("UPDATE tasks SET status = 'awaiting_merge'")
         again = self.push(**env)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-        self.assertFalse((self.repo / ".git/npm-calls").exists(), "a source-only lane owes no dist build")
-        self.assertEqual(command(self.repo, "git", "ls-remote", "origin", "refs/heads/factory/lane").stdout.split()[0],
-                         command(self.repo, "git", "rev-parse", "HEAD").stdout.strip())
+        self.assertFalse(npm_calls.exists(), "a source-only lane owes no dist build")
+        head = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
+        self.assertIn(f"base={target}", (self.repo / f".git/cas/fast-rows/{head}.pass").read_text().split())
+        branch = "refs/heads/factory/lane"
+        self.assertEqual(command(self.repo, "git", "ls-remote", "origin", branch).stdout.split()[0], head)
+
+        competing_task = dict(task, work_target={"target_branch": "main"})
+        for case, tasks in (("unowned", [("closed", task)]),
+                            ("ambiguous", [("awaiting_merge", task), ("in_progress", competing_task)])):
+            with self.subTest(case=case), sqlite3.connect(root / "cas.db") as db:
+                db.execute("DELETE FROM tasks")
+                db.executemany("INSERT INTO tasks VALUES (?, ?)", [(state, json.dumps(data)) for state, data in tasks])
+                db.commit()
+                refused = command(self.repo, "bash", "scripts/fast-rows-pre-push.sh", "origin", str(remote),
+                                  input=f"{branch} {head} {branch} {published}\n",
+                                  env=dict(os.environ, CAS_ROOT=str(root), **env))
+                self.assertNotEqual(refused.returncode, 0, refused.stderr)
+                self.assertIn("FAIL hub-web-dist-drift", refused.stderr)
+
+        with sqlite3.connect(root / "cas.db") as db:
+            db.execute("DELETE FROM tasks WHERE status != 'awaiting_merge'")
+        self.write("hub-web/dist/app.js", "lane edited the bundle\n")
+        self.commit()
+        refused = self.push(**env)
+        self.assertNotEqual(refused.returncode, 0, refused.stderr)
+        self.assertIn("FAIL hub-web-dist-drift", refused.stderr)
+        self.assertEqual(command(self.repo, "git", "ls-remote", "origin", branch).stdout.split()[0], head)
 
     def non_head_push_fixture(self, web_change=False):
         remote = Path(self.scratch.name) / "remote.git"
