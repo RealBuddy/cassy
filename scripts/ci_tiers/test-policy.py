@@ -427,10 +427,15 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
             body = body[3:-2]
         elif not any(op in body for op in ('==', '!=', '&&', '||', '(')):
             return body  # a literal such as runs-on: ubuntu-latest
+        # `needs.*.result` lists every needs result the context names; a
+        # `cancelled()` key marks a run cancelled before the job was evaluated.
+        results = [value for key, value in context.items() if re.fullmatch(r'needs\.[\w-]+\.result', key)]
+        body = body.replace('needs.*.result', repr(results))
         body = re.sub(r'\b(?:github|needs|steps|vars|inputs|env|runner)\.[\w.-]+', lambda m: repr(context.get(m.group(0), '')), body)
-        body = body.replace('always()', 'True').replace('cancelled()', 'False').replace('success()', 'True').replace('&&', ' and ').replace('||', ' or ')
+        body = body.replace('always()', 'True').replace('cancelled()', repr(bool(context.get('cancelled()')))).replace('success()', 'True').replace('&&', ' and ').replace('||', ' or ')
         body = re.sub(r'!(?!=)', ' not ', body)
         return eval(body, {'__builtins__': {}, 'true': True, 'false': False, 'startsWith': lambda a, b: str(a).startswith(b), 'fromJSON': json.loads,
+                           'contains': lambda haystack, needle: needle in haystack,
                            'format': lambda template, *args: template.format(*args)})
 
     @classmethod
@@ -1423,6 +1428,74 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
             label = step.get('name', step.get('uses'))
             self.assertTrue(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'false'}), label)
             self.assertFalse(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'true'}), label)
+
+    def test_queue_run_fails_fast_on_its_first_red_lane_cas_e722(self):
+        """cas-e722: #2680's first lane failed at 10 min but its run held the
+        queue head for 52. A red or timed-out lane fails the required context
+        and cancels its run at once; no companion runs tree code."""
+        jobs = self.ci()['jobs']
+        gate = next(s for s in jobs['fast-validation']['steps'] if 'test "$PREFLIGHT" = success' in s.get('run', ''))
+        lanes = {re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', value)[1] for value in gate['env'].values()}
+        queue = {'github.event_name': 'merge_group', 'github.ref': 'refs/heads/gh-readonly-queue/main/pr-1'}
+        companions = {}
+        for lane in sorted(lanes):
+            with self.subTest(lane=lane):
+                found = [name for name, job in jobs.items() if job.get('needs') in (lane, [lane])]
+                self.assertEqual(len(found), 1)
+                job = companions[lane] = jobs[found[0]]
+                fires = lambda result, **extra: self.gh_expr(job['if'], {**queue, f'needs.{lane}.result': result, **extra})
+                self.assertTrue(fires('failure'))
+                self.assertTrue(fires('cancelled'), 'GitHub reports a job timeout as cancelled')
+                self.assertFalse(fires('success'))
+                self.assertFalse(fires('skipped'))
+                self.assertFalse(fires('failure', **{'cancelled()': True}), 'a cancelled run starts no companion')
+                self.assertFalse(fires('failure', **{'github.event_name': 'push'}))
+                self.assertEqual(job['permissions'], {'actions': 'write', 'statuses': 'write'})
+                self.assertFalse([step for step in job['steps'] if 'uses' in step], 'no checkout beside the write token')
+                strategy = jobs[lane].get('strategy')
+                if strategy:  # one red shard must settle the matrix result at once
+                    self.assertTrue(self.gh_value(strategy['fail-fast'], queue))
+                    self.assertFalse(self.gh_value(strategy['fail-fast'], {**queue, 'github.event_name': 'push'}))
+        commands = self.root / 'bin'; commands.mkdir()
+        (commands / 'gh').write_text('#!/bin/bash\necho "$*" >> "$CALLS"\n[[ "$*" != *"${REFUSE:-none}"* ]]\n')
+        (commands / 'gh').chmod(0o755)
+        calls = self.root / 'calls'
+        values = {'PATH': f'{commands}:/usr/bin:/bin', 'CALLS': str(calls), 'GITHUB_REPOSITORY': 'o/r',
+                  'GITHUB_SHA': 'a' * 40, 'GITHUB_RUN_ID': '7', 'GITHUB_SERVER_URL': 'https://github.test',
+                  'NEEDS': json.dumps({'fast-validation-docs': {'result': 'failure', 'outputs': {}}})}
+        required = policy.load(self.root / 'docs/branch-protection/main-ruleset.json')['rules'][0]['parameters']['required_status_checks'][0]['context']
+        body = companions['fast-validation-docs']['steps'][0]['run']
+        for refuse in ('none', '/statuses/'):
+            with self.subTest(refuse=refuse):
+                calls.write_text('')
+                result = self.run_body(body, {**values, 'REFUSE': refuse})
+                self.assertEqual(result.returncode == 0, refuse == 'none', result.stderr)
+                status, cancel = calls.read_text().splitlines()
+                self.assertIn(f'repos/o/r/statuses/{"a" * 40}', status)
+                self.assertIn('state=failure', status)
+                self.assertIn(f'context={required}', status)
+                self.assertIn('repos/o/r/actions/runs/7/cancel', cancel)
+
+    def test_every_queue_job_has_a_timeout_cas_e722(self):
+        jobs = self.ci()['jobs']
+        selected = set()
+        for diff_class, result in itertools.product(['rust-touched', 'docs-only'], ['success', 'failure']):
+            context = {'inputs.full-set': True, 'needs.ci-diff.outputs.class': diff_class,
+                       'needs.ci-diff.outputs.rust-unaffected': 'false',
+                       'needs.ci-diff.outputs.web-check-needed': 'true',
+                       'needs.ci-diff.outputs.journeys-check-needed': 'true',
+                       'needs.ci-diff.outputs.bridge-check-needed': 'true',
+                       'needs.ci-diff.outputs.run-fast-validation': 'true',
+                       'github.event_name': 'merge_group', 'github.ref': 'refs/heads/gh-readonly-queue/main/pr-1',
+                       **{f'needs.{name}.result': result for name in jobs}}
+            selected |= {name for name, job in jobs.items() if self.gh_expr(job.get('if', 'true'), context)}
+        self.assertTrue({'docs-lint', 'fast-validation-suite-shards', 'fail-fast-docs'} <= selected)
+        caller = policy.load(self.root / '.github/workflows/full-validation.yml')['jobs']
+        missing = [name for name in sorted(selected) if 'timeout-minutes' not in jobs[name]]
+        missing += [name for name, job in caller.items() if 'uses' not in job and 'timeout-minutes' not in job]
+        self.assertEqual(missing, [])
+        archive = jobs['fast-validation-suite-build']['timeout-minutes']
+        self.assertEqual(self.gh_value(archive, {'needs.ci-diff.outputs.archive-mode': 'hosted'}), 15)
 
     def mac_route(self, values):
         # Fake gh: the dispatch prints a run id (or fails), the jobs query

@@ -85,6 +85,7 @@ jobs:
   ci-diff:
     name: Classify CI diff
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       comparison-base: ${{ steps.classify-diff.outputs.comparison-base }}
       class: ${{ steps.classify-diff.outputs.class }}
@@ -179,6 +180,7 @@ jobs:
       || github.event_name == 'push')
     needs: ci-diff
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -752,6 +754,7 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -922,6 +925,7 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       CI_TIERS_NEEDED: ${{ needs.ci-diff.outputs.rust-unaffected != 'true' }}
       WEB_NEEDED: ${{ needs.ci-diff.outputs.web-check-needed == 'true' }}
@@ -1076,8 +1080,11 @@ jobs:
       issues: read
       actions: read
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
-      fail-fast: false
+      # cas-e722: in the queue a red shard cancels its sibling, so the
+      # fail-fast job below sees the result at once.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2]
     steps:
@@ -1163,10 +1170,11 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
-    # cas-dab7: at most 10 min awaiting the heavy slot plus a cold hosted
-    # build (15 min max). A hung build fails here with GitHub's "exceeded
-    # the maximum execution time" annotation, which the daemon requeues.
-    timeout-minutes: 30
+    # cas-dab7/cas-e722: a hosted build is 15 min (p99 14.8). The heavy-slot
+    # route adds at most 10 min awaiting the slot before a takeover. A hung
+    # build stops with GitHub's "exceeded the maximum execution time"
+    # annotation, which the daemon requeues.
+    timeout-minutes: ${{ needs.ci-diff.outputs.archive-mode == 'self-hosted' && 25 || 15 }}
     # Profile inputs must be visible when rust-cache computes its key, not
     # only at compile time. The advisory main producer reuses this mapping.
     env: &suite-archive-profile
@@ -1377,7 +1385,7 @@ jobs:
     # cas-9037: three shards, not six, so a queue run fits GitHub Free's 20
     # concurrent hosted jobs; each pays one archive download for twice the tests.
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2, 3]
     permissions:
@@ -1385,6 +1393,7 @@ jobs:
       issues: read
       actions: read
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1533,6 +1542,7 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1651,6 +1661,7 @@ jobs:
       actions: read
       statuses: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Collection and repair publication share this hosted rollup. Writable
       # credentials never enter the shard/test jobs or checkout's Git config.
@@ -1808,6 +1819,88 @@ jobs:
           path: target/full-gate/
           if-no-files-found: error
           retention-days: 90
+
+  # cas-e722: merge-queue fail-fast. The rollups above wait for every lane, so a
+  # queue entry whose first lane failed at minute 10 held the head until its
+  # slowest sibling finished (#2680: 52 min). Each lane gets one companion that
+  # runs only when that lane failed or hit its timeout (GitHub reports a
+  # timeout as cancelled). It sets the required `Fast Validation` context to
+  # failure on the queue commit, which ejects the entry now, then cancels the
+  # rest of the run. A run already cancelled skips every companion. Companions
+  # check out nothing and run no tree code, so the write token never reaches a
+  # test process; the daemon requeues an infra or known-flake exit.
+  fail-fast-preflight:
+    name: Fail fast — preflight
+    needs: fast-validation-preflight
+    if: &fail-fast-when >-
+      !cancelled() && github.event_name == 'merge_group'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions: &fail-fast-permissions
+      actions: write
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: &fail-fast-steps
+      - name: Fail Fast Validation and cancel the queue run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          lane="$(jq -r 'to_entries[0] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "::error title=Fail fast::$lane; failing Fast Validation and cancelling the queue run"
+          status=0
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=failure -f context='Fast Validation' \
+            -f description="$lane (queue run cancelled)" -f target_url="$run_url" || status=1
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel" || status=1
+          exit "$status"
+
+  fail-fast-light:
+    name: Fail fast — light
+    needs: fast-validation-light
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-journeys:
+    name: Fail fast — journeys
+    needs: fast-validation-journeys
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-suite-build:
+    name: Fail fast — suite-build
+    needs: fast-validation-suite-build
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-suite-shards:
+    name: Fail fast — suite-shards
+    needs: fast-validation-suite-shards
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-docs:
+    name: Fail fast — docs
+    needs: fast-validation-docs
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
   # Advisory lint, split out of Fast Validation so a lint pass never sits on the
   # critical path of the job that answers "do the tests pass?" (GH #142).
   # It compiles its own --all-targets artifacts; it executes no tests.
