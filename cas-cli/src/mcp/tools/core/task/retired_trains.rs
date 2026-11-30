@@ -28,35 +28,33 @@ fn unlanded_commit_count(root: &Path, train: &Task) -> anyhow::Result<u32> {
         .ok_or_else(|| anyhow::anyhow!("{} has no train branch", train.id))?;
     super::repo_context::validate_target_branch(&repo.repo_root, branch)
         .map_err(anyhow::Error::msg)?;
-    let git = crate::worktree::git::GitOperations::new(repo.repo_root.clone());
-    let main = git
-        .resolve_commit("refs/remotes/origin/main")
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "{}: cannot resolve origin/main; retirement refused",
-                train.id
-            )
-        })?;
-    let tips: Vec<_> = [
-        format!("refs/heads/{branch}"),
-        format!("refs/remotes/origin/{branch}"),
-    ]
-    .iter()
-    .filter_map(|reference| git.resolve_commit(reference))
-    .collect();
-    anyhow::ensure!(
-        !tips.is_empty(),
-        "{}: cannot resolve train branch {branch}; retirement refused",
-        train.id
-    );
-    let mut args = vec!["rev-list", "--count"];
-    args.extend(tips.iter().map(String::as_str));
-    args.extend(["--not", main.as_str(), "--"]);
     let probe = super::repo_context::BoundedRepoProbe::new(
         crate::bounded_process::Deadline::after(Duration::from_secs(10)),
         Duration::from_secs(5),
         2,
     );
+    let local = format!("refs/heads/{branch}");
+    let remote = format!("refs/remotes/origin/{branch}");
+    probe
+        .fetch_origin(
+            &repo.repo_root,
+            &[
+                "+refs/heads/main:refs/remotes/origin/main",
+                &format!("+{local}:{remote}"),
+            ],
+        )
+        .with_context(|| format!("could not refresh origin/main and origin/{branch}"))?;
+    let refs = probe
+        .output(
+            &repo.repo_root,
+            &["for-each-ref", "--format=%(refname)", &local, &remote],
+        )
+        .map_err(|error| anyhow::anyhow!("could not list train refs ({error:?})"))?;
+    let mut args = vec!["rev-list", "--count", &remote];
+    if refs.lines().any(|reference| reference == local) {
+        args.push(&local);
+    }
+    args.extend(["--not", "refs/remotes/origin/main", "--"]);
     probe
         .output(&repo.repo_root, &args)
         .map_err(|error| {
@@ -73,22 +71,31 @@ pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Val
         .into_iter()
         .filter(|task| is_release_train(task) && !task.is_terminal())
         .collect();
-    let mut moved = Vec::new();
-    let mut retired = Vec::new();
+    let mut eligible = Vec::new();
     let mut refused = Vec::new();
     for train in trains {
         let children = store.get_subtasks(&train.id)?;
-        let ahead = unlanded_commit_count(root, &train)?;
-        if ahead > 0 {
-            let mut task_ids: Vec<_> = children.iter().map(|task| task.id.clone()).collect();
-            task_ids.sort();
-            refused.push(serde_json::json!({
+        match unlanded_commit_count(root, &train) {
+            Ok(0) => eligible.push((train, children)),
+            Ok(ahead) => {
+                let mut task_ids: Vec<_> = children.iter().map(|task| &task.id).collect();
+                task_ids.sort();
+                refused.push(serde_json::json!({
+                    "train_id": train.id, "branch": train.effective_epic_branch(),
+                    "ahead_count": ahead, "stranded_task_ids": task_ids,
+                    "next_action": "Land the train to main through the merge queue first, then retry retirement."
+                }));
+            }
+            Err(error) => refused.push(serde_json::json!({
                 "train_id": train.id, "branch": train.effective_epic_branch(),
-                "ahead_count": ahead, "stranded_task_ids": task_ids,
-                "next_action": "Land the train to main through the merge queue first, then retry retirement."
-            }));
-            continue;
+                "error": format!("{error:#}"),
+                "next_action": "Resolve the repository or Git error, then retry retirement."
+            })),
         }
+    }
+    let mut moved = Vec::new();
+    let mut retired = Vec::new();
+    for (train, children) in eligible {
         for current in children.into_iter().filter(|task| !task.is_terminal()) {
             let mut task = current.clone();
             let mut target = task
@@ -207,14 +214,19 @@ mod tests {
         git(repo, &["config", "user.name", "Fixture"]);
         git(repo, &["config", "user.email", "fixture@example.test"]);
         git(repo, &["commit", "--allow-empty", "-m", "landed"]);
-        git(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     }
 
     #[test]
     fn retirement_preserves_unlanded_train_until_main_contains_it() {
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let temp = tempfile::tempdir().unwrap();
+        let origin = tempfile::tempdir().unwrap();
         init_repo(temp.path());
+        git(origin.path(), &["init", "--bare", "-b", "main"]);
+        git(
+            temp.path(),
+            &["remote", "add", "origin", origin.path().to_str().unwrap()],
+        );
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
         std::fs::write(
             root.join("config.toml"),
@@ -287,23 +299,15 @@ mod tests {
                 cas_store::create_worker_delivery(&root, &receipt, state, "supervisor").unwrap();
             }
         }
-        git(
-            temp.path(),
-            &[
-                "update-ref",
-                "refs/remotes/origin/epic/release-train-0",
-                "HEAD",
-            ],
-        );
-        git(
-            temp.path(),
-            &[
-                "update-ref",
-                "refs/remotes/origin/epic/release-train-1",
-                "HEAD",
-            ],
-        );
+        git(temp.path(), &["push", "origin", "--all"]);
+        let landed = git(temp.path(), &["rev-parse", "origin/main"]);
         git(temp.path(), &["branch", "-D", "epic/release-train-1"]);
+        git(
+            origin.path(),
+            &["update-ref", "-d", "refs/heads/epic/release-train-2"],
+        );
+        let missing_train = serde_json::to_value(store.get("cas-tr2").unwrap()).unwrap();
+        let missing_child = serde_json::to_value(store.get("cas-child2").unwrap()).unwrap();
         let mut shipped = Task::new("cas-shipped".into(), "Merged delivery".into());
         shipped.status = TaskStatus::Closed;
         store
@@ -325,14 +329,36 @@ mod tests {
             "1"
         );
         let first = retire(&root, "supervisor").unwrap();
-        assert_eq!(first["migrated"].as_array().unwrap().len(), 4);
-        assert_eq!(first["superseded"].as_array().unwrap().len(), 4);
-        assert_eq!(first["refused"].as_array().unwrap().len(), 1);
-        assert_eq!(first["refused"][0]["train_id"], "cas-tr0");
-        assert_eq!(first["refused"][0]["ahead_count"], 1);
+        assert_eq!(first["migrated"].as_array().unwrap().len(), 3);
+        assert_eq!(first["superseded"].as_array().unwrap().len(), 3);
+        let refused = first["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 2);
+        let unlanded_train = refused
+            .iter()
+            .find(|row| row["train_id"] == "cas-tr0")
+            .unwrap();
+        let failed_fetch = refused
+            .iter()
+            .find(|row| row["train_id"] == "cas-tr2")
+            .unwrap();
+        assert_eq!(unlanded_train["ahead_count"], 1);
         assert_eq!(
-            first["refused"][0]["stranded_task_ids"],
+            unlanded_train["stranded_task_ids"],
             serde_json::json!(["cas-child0", "cas-shipped"])
+        );
+        assert!(failed_fetch["error"].is_string());
+        assert!(failed_fetch["next_action"].is_string());
+        assert_eq!(
+            serde_json::to_value(store.get("cas-tr2").unwrap()).unwrap(),
+            missing_train
+        );
+        assert_eq!(
+            serde_json::to_value(store.get("cas-child2").unwrap()).unwrap(),
+            missing_child
+        );
+        assert_eq!(
+            store.get_parent_epic("cas-child2").unwrap().unwrap().id,
+            "cas-tr2"
         );
         assert_eq!(
             serde_json::to_value(store.get("cas-tr0").unwrap()).unwrap(),
@@ -357,6 +383,10 @@ mod tests {
         git(temp.path(), &["checkout", "main"]);
         git(
             temp.path(),
+            &["push", "origin", "HEAD:refs/heads/epic/release-train-0"],
+        );
+        git(
+            temp.path(),
             &[
                 "update-ref",
                 "refs/heads/epic/release-train-0",
@@ -368,11 +398,14 @@ mod tests {
             &[
                 "update-ref",
                 "refs/remotes/origin/epic/release-train-0",
-                &unlanded,
+                &landed,
             ],
         );
         let remote_ahead = retire(&root, "supervisor").unwrap();
-        assert_eq!(remote_ahead["refused"], first["refused"]);
+        let remote_refusals = remote_ahead["refused"].as_array().unwrap();
+        assert_eq!(remote_refusals.len(), 2);
+        assert!(remote_refusals.contains(unlanded_train));
+        assert!(remote_refusals.contains(failed_fetch));
         assert!(remote_ahead["migrated"].as_array().unwrap().is_empty());
         assert_eq!(
             serde_json::to_value(store.get("cas-tr0").unwrap()).unwrap(),
@@ -386,13 +419,14 @@ mod tests {
             std::fs::read(root.join("config.toml")).unwrap(),
             config_before
         );
+        git(origin.path(), &["update-ref", "refs/heads/main", &unlanded]);
         git(
-            temp.path(),
-            &["update-ref", "refs/remotes/origin/main", &unlanded],
+            origin.path(),
+            &["update-ref", "refs/heads/epic/release-train-2", &landed],
         );
         let second = retire(&root, "supervisor").unwrap();
-        assert_eq!(second["migrated"], serde_json::json!(["cas-child0"]));
-        assert_eq!(second["superseded"], serde_json::json!(["cas-tr0"]));
+        assert_eq!(second["migrated"].as_array().unwrap().len(), 2);
+        assert_eq!(second["superseded"].as_array().unwrap().len(), 2);
         assert!(second["refused"].as_array().unwrap().is_empty());
         assert_eq!(
             serde_json::to_value(store.get("cas-shipped").unwrap()).unwrap(),
