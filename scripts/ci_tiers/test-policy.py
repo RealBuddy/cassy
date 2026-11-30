@@ -1373,8 +1373,9 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
         output, calls = self.root / 'route.output', self.root / 'calls'
         output.write_text(''); calls.write_text('')
         job = policy.load(self.root / '.github/workflows/release-prebuild.yml')['jobs']['macos-route']
+        # Bash SECONDS ticks on wall-clock seconds: a 1 s deadline can expire before the first poll.
         environment = dict(PATH=f'{commands}:/usr/bin:/bin', CALLS=str(calls), GITHUB_OUTPUT=str(output), REPO='Richards-LLC/cassy',
-                           REF_NAME='main', PLATFORM='', PROBE='queued:null', PROBE_WAIT_SECONDS='1', PROBE_POLL_SECONDS='0.1')
+                           REF_NAME='main', PLATFORM='', PROBE='queued:null', PROBE_WAIT_SECONDS='2', PROBE_POLL_SECONDS='0.1')
         environment.update(values)
         result = self.run_body(job['steps'][0]['run'], environment)
         self.assertEqual(result.returncode, 0, result.stderr)

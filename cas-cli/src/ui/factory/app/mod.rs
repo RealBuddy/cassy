@@ -3546,8 +3546,33 @@ pub(crate) fn queue_worker_target_seed_notice(
         "Factory startup target-seed state (provenance, not a task): {receipt}"
     );
     if let Ok(queue) = open_prompt_queue_store(cas_dir) {
-        let _ = queue.enqueue("cas", worker_name, &prompt);
+        let _ = enqueue_state_notice(queue.as_ref(), "cas", worker_name, None, None, &prompt);
     }
+}
+
+/// cas-7a05: a routine director receipt is state. `inbox_poll` reads it; it
+/// spends no recipient turn. Daemon origin plus the quiet marker is the
+/// classification (`supervisor_digest:quiet`), shared with the CI-retry landing.
+pub(crate) fn enqueue_state_notice(
+    queue: &dyn cas_store::PromptQueueStore,
+    source: &str,
+    target: &str,
+    factory_session: Option<&str>,
+    summary: Option<&str>,
+    message: &str,
+) -> cas_store::Result<i64> {
+    Ok(queue
+        .enqueue_urgent_with_outcome(
+            source,
+            target,
+            &format!("{}\n{message}", cas_store::QUIET_MESSAGE_MARKER),
+            factory_session,
+            summary,
+            None,
+            false,
+            Some(&cas_store::QueueOrigin::Daemon),
+        )?
+        .id())
 }
 
 /// A change in epic state

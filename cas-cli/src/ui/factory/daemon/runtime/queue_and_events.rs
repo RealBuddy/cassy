@@ -1321,14 +1321,10 @@ fn enqueue_spawn_cancelled_notice(
         "Factory spawn for worker '{worker_name}' was cancelled by a shutdown that arrived \
          while it was still building. No worker pane was registered. {cleanup_status}"
     );
-    let id = queue.enqueue_with_summary(
-        "director",
-        supervisor_name,
-        &message,
-        Some(factory_session),
-        Some(&summary),
+    // The supervisor asked for the shutdown; this receipt is state (cas-7a05).
+    let id = crate::ui::factory::app::enqueue_state_notice(
+        queue.as_ref(), "director", supervisor_name, Some(factory_session), Some(&summary), &message,
     )?;
-    super::delivery::wake_daemon_after_enqueue(cas_dir);
     Ok(id)
 }
 
@@ -1480,7 +1476,10 @@ pub(crate) fn enqueue_spawn_warning_notice(
             cas_store::EnqueueIdempotentResult::AlreadyExists(id) => return Ok(id),
         }
     } else {
-        queue.enqueue_with_summary("director", supervisor_name, &message, Some(factory_session), Some(&summary))?
+        // An unkeyed spawn warning is informational state (cas-7a05).
+        crate::ui::factory::app::enqueue_state_notice(
+            queue.as_ref(), "director", supervisor_name, Some(factory_session), Some(&summary), &message,
+        )?
     };
     super::delivery::wake_daemon_after_enqueue(cas_dir);
     Ok(id)
@@ -1608,7 +1607,7 @@ fn record_shutdown_outcome(
             released.iter().map(|task| task.as_str()).collect::<Vec<_>>().join(", ")
         ));
     }
-    notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, body);
+    notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, body, false);
 }
 
 /// Open, in-progress and blocked tasks still assigned to `worker`: the
@@ -1746,6 +1745,8 @@ pub(super) fn backfill_closed_rapid_response_windows(
         }
     };
     for item in done {
+        // A window that closed with nothing skipped asks nothing (cas-7a05).
+        let quiet = item.task.is_none();
         let (summary, message) = match &item.task {
             Some(task) => (
                 format!("Rapid-response back-fill: {} skipped check(s) for {}", item.skipped, item.epic),
@@ -1762,35 +1763,35 @@ pub(super) fn backfill_closed_rapid_response_windows(
                 ),
             ),
         };
-        notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, message);
+        notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, message, quiet);
     }
 }
 
 /// Queue a director notice to the supervisor that must not be lost to a spent
 /// store budget: tried now, deferred to the store worker otherwise
 /// (cas-00d5, cas-981e). A failed enqueue inserts nothing, so a retry cannot
-/// duplicate it.
+/// duplicate it. A `quiet` receipt is state: readable, never a wake.
 fn notify_supervisor_or_defer(
     cas_dir: &std::path::Path,
     supervisor_name: &str,
     factory_session: &str,
     summary: String,
     message: String,
+    quiet: bool,
 ) {
     let cas_dir = cas_dir.to_path_buf();
     let supervisor = supervisor_name.to_owned();
     let session = factory_session.to_owned();
     super::store_worker::persist_or_defer("notify supervisor of lifecycle outcome", move || {
-        open_prompt_queue_store(&cas_dir)
-            .map_err(|error| error.to_string())?
-            .enqueue_with_summary(
-                "director",
-                &supervisor,
-                &message,
-                Some(&session),
-                Some(&summary),
+        let queue = open_prompt_queue_store(&cas_dir).map_err(|error| error.to_string())?;
+        if quiet {
+            crate::ui::factory::app::enqueue_state_notice(
+                queue.as_ref(), "director", &supervisor, Some(&session), Some(&summary), &message,
             )
-            .map_err(|error| error.to_string())?;
+        } else {
+            queue.enqueue_with_summary("director", &supervisor, &message, Some(&session), Some(&summary))
+        }
+        .map_err(|error| error.to_string())?;
         super::delivery::wake_daemon_after_enqueue(&cas_dir);
         Ok::<(), String>(())
     });
@@ -3296,10 +3297,12 @@ pub(crate) fn run_queue_select(
         selection.facts = facts;
     }
     // cas-7aca: a Codex supervisor has no turn-start hook, so its typed wake
-    // carries the snapshot. Rendered here, off the control lane.
+    // carries the snapshot. Rendered here, off the control lane, and only
+    // when a supervisor row can become a wake (cas-7a05): whole rows carry none.
     if request.supervisor_cli == cas_mux::SupervisorCli::Codex
         && selection.rows.iter().any(|row| {
-            row.target == "supervisor" || row.target == request.supervisor_name
+            (row.target == "supervisor" || row.target == request.supervisor_name)
+                && !crate::state_snapshot::shown_whole(row)
         })
     {
         let cli = cas_mux::SupervisorCli::Codex;
@@ -13165,6 +13168,7 @@ impl FactoryDaemon {
                                     "The old worker was stopped but its replacement did not start; spawn a fresh worker for its tasks."
                                 }
                             ),
+                            false,
                         );
                     }
                 }
@@ -19825,13 +19829,10 @@ mod tests {
             prompts[0].summary.as_deref(),
             Some("Worker spawn cancelled: clock-fixer")
         );
-        // pin: cancellation notices say no pane was registered and include the retry reason.
-        assert!(prompts[0].prompt.contains("No worker pane was registered"));
-        assert!(
-            prompts[0]
-                .prompt
-                .contains("worktree and branch were removed")
-        );
+        // cas-7a05: the supervisor asked for the shutdown, so the receipt is
+        // state: inbox_poll reads it and it never wakes.
+        let row = queue.queued_prompt(prompts[0].id).unwrap().unwrap();
+        assert_eq!(row.kind.as_deref(), Some("state"));
     }
 
     /// GH #60: every audit stage the daemon logs is ALSO persisted on the

@@ -5079,6 +5079,7 @@ impl CasCore {
             // An already-merged reconciliation must never be downgraded.
 
             let mut retry_notice = String::new();
+            let mut data = None;
             if matches!(branch_ci_state, BranchCiState::CodePending { .. })
                 && let Some(task) = scoped_task.as_deref()
                 && task.status == cas_types::TaskStatus::AwaitingMerge
@@ -5100,14 +5101,17 @@ impl CasCore {
                     ci_rerun: expected_delivery.map(|retry| retry.ci_rerun.clone()).unwrap_or_default(),
                 };
                 match crate::factory_ci_retry::arm(&cas_root, &request) {
-                    Ok(()) => retry_notice = format!("\nAutomatic retry armed for {source_sha}; green CI retries this merge, red CI or a moved lane sends one notice."),
+                    Ok(()) => {
+                        retry_notice = format!("\nAutomatic retry armed for {source_sha}; green CI retries this merge, red CI or a moved lane sends one notice.");
+                        data = Some(serde_json::json!({"reason": "ci_pending_retry_armed"}));
+                    }
                     Err(error) => retry_notice = format!("\nAutomatic retry could not be saved: {error}. Retry this merge manually."),
                 }
             }
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
-                data: None,
+                data,
             });
         }
         let ci_policy_notice = if matches!(branch_ci_state, BranchCiState::Green { .. }) {

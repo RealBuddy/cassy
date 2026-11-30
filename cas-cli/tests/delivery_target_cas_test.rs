@@ -1613,6 +1613,8 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         assert_eq!(delivery_state(&fixture), TaskStatus::AwaitingMerge);
         let request = fixture.cas_root.join("merge-ci-retries").join(format!("{}.json", fixture.task_id));
         assert!(request.exists(), "pending CI refusal must survive a daemon restart: {refusal}");
+        // cas-7a05: the machine reason an automatic merge reads to hold quietly.
+        assert!(refusal.contains("ci_pending_retry_armed"), "{outcome}: {refusal}");
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&request).unwrap()).unwrap();
         assert_eq!(saved["sha"],fixture.receipt.commit_sha);
         assert_eq!(saved["ci_sha"],fixture.receipt.commit_sha);
