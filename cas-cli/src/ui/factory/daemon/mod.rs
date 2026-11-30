@@ -419,6 +419,7 @@ pub struct FactoryDaemon {
 #[derive(Debug)]
 enum ControlEvent {
     Detach,
+    RecoverSupervisor,
     Resize(u16, u16),
     SetMode(ClientViewMode),
     MouseScrollUp,

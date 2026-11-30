@@ -389,10 +389,29 @@ async fn recovered_close_counts_supervisor_module_receipts_cas_231c() {
     assert_eq!(f.task().proof_targets, ["unrelated"], "receipts must not rewrite the declaration");
 }
 
-#[tokio::test]
-async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::{body_partial_json, method, path}};
+
     let mut env = TestEnvGuard::temp_home();
     let f = fixture(&mut env);
+    let cloud = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/api/artifacts/begin"))
+        .and(body_partial_json(serde_json::json!({"task_id": ID, "name": "review.log"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "artifact_id": "cloud-review", "upload_url": format!("{}/review", cloud.uri()),
+        }))).expect(1).mount(&cloud).await;
+    Mock::given(method("PUT")).and(path("/review"))
+        .respond_with(ResponseTemplate::new(200)).expect(1).mount(&cloud).await;
+    Mock::given(method("POST")).and(path("/api/artifacts/cloud-review/complete"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1).mount(&cloud).await;
+    Mock::given(method("POST")).and(path("/api/artifacts/begin"))
+        .and(body_partial_json(serde_json::json!({"task_id": ID, "name": "receipt.log"})))
+        .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({"error": "task_not_found"})))
+        .expect(1).mount(&cloud).await;
+    let cloud_config = f.cas_dir().join("cloud.json");
+    std::fs::write(&cloud_config, serde_json::json!({"endpoint": cloud.uri(), "token": "test-token"}).to_string()).unwrap();
     std::fs::write(
         f.cas_dir().join("config.toml"),
         format!("[project]\ncanonical_id=\"{PROJECT}\"\n[qa]\nmode=\"batch\"\nevidence_gate=true\n"),
@@ -403,8 +422,46 @@ async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
         &f.cas_dir(), &f.worker_path, &tip, "widget", "test(gear)",
     );
     record();
-    let parked = call(&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "gear turns"})).await;
+    std::fs::write(f.dir.path().join(".git/info/exclude"), "/target/\n").unwrap();
+    let review = f.worker_path.join("target/review.log");
+    std::fs::create_dir_all(review.parent().unwrap()).unwrap();
+    std::fs::write(&review, "reviewed gear delivery\n").unwrap();
+    let request = serde_json::from_value(serde_json::json!({
+        "action": "publish", "task_id": ID, "path": review,
+    })).unwrap();
+    f.worker.artifact(Parameters(request)).await.unwrap();
+    let artifacts = cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap();
+    let publications = artifacts.list_for_task(ID).unwrap();
+    let [proof] = publications.as_slice() else { panic!("expected one publication: {publications:?}") };
+    assert_eq!(proof.status, "committed");
+    artifacts.record_local(&cas_store::NewArtifact {
+        id: "art-00000001".into(), task_id: "cas-other".into(), name: "foreign.log".into(),
+        mime: "text/plain".into(), size_bytes: 1, sha256: "a".repeat(64),
+    }).unwrap();
+    for id in ["art-00000001", "art-00000002"] {
+        let refused = call(&f.worker, serde_json::json!({
+            "action": "close", "id": ID, "reason": format!("Reviewer reports tests passed {id}"),
+        })).await;
+        assert!(crate::gates::codes_in(&refused).contains(&"G-31"), "{refused}");
+        assert_eq!(f.task().status, TaskStatus::InProgress);
+    }
+    let receipt = f.worker_path.join("target/receipt.log");
+    std::fs::write(&receipt, "local gear evidence\n").unwrap();
+    let parked = call(&f.worker, serde_json::json!({
+        "action": "close", "id": ID, "reason": format!("Reviewer reports tests passed {}. Worker receipt `target/receipt.log`", proof.id),
+    })).await;
     assert!(parked.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{parked}");
+    assert_eq!(f.task().status, TaskStatus::AwaitingMerge);
+    let local = artifacts.list_for_task(ID).unwrap().into_iter().find(|row| row.name == "receipt.log").unwrap();
+    assert_eq!(local.status, "local");
+    assert!(local.cloud_artifact_id.is_none());
+    assert_eq!(std::fs::read_to_string(&receipt).unwrap(), "local gear evidence\n");
+    assert!(crate::artifacts::proof::from_notes(&f.task().notes, &local.id, ID).unwrap().is_none());
+    let mut peer_task = f.task();
+    let machine = serde_json::json!(Agent::get_or_generate_machine_id());
+    peer_task.notes = peer_task.notes.replace(&format!("\"machine_id\":{machine}"), "\"machine_id\":\"different-fixture-host\"");
+    assert!(crate::artifacts::proof::materialize_peer_evidence(&f.cas_dir(), &peer_task).is_err());
+    std::fs::remove_file(cloud_config).unwrap();
 
     let repo = f.dir.path();
     git(repo, &["config", "user.name", "CAS Test"]);
@@ -437,6 +494,10 @@ async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
     let mut unproven = f.task();
     unproven.deliverables.test_receipts.clear();
     tasks.update(&unproven).unwrap();
+    rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap()
+        .execute("DELETE FROM artifacts WHERE id = ?1", [&proof.id]).unwrap();
+    assert!(artifacts.get(&proof.id).unwrap().is_none());
+    assert_eq!(crate::artifacts::lookup_metadata(&f.cas_dir(), None, &proof.id).unwrap().cloud_artifact_id, proof.cloud_artifact_id);
     let closed = cassy.close_green_merged_delivery_after_verdict(ID, Some(&verification.id)).await;
     assert!(matches!(closed, super::super::merge_close::CassyMergeClose::Closed { .. }), "{}", closed.receipt(ID));
     let closed = f.task();

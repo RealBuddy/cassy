@@ -734,7 +734,15 @@ fn account_dir_harness(dir: &str) -> Option<cas_mux::SupervisorCli> {
     .map(|(_, cli)| cli)
 }
 
-pub(crate) fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
+fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
+    if let Some(mut spec) = agent
+        .metadata
+        .get(crate::mcp::daemon::WORKER_LAUNCH_SPEC)
+        .and_then(|recipe| serde_json::from_str::<cas_mux::WorkerSpec>(recipe).ok())
+    {
+        spec.name = Some(agent.name.clone());
+        return spec;
+    }
     let cli = recycle_worker_cli(agent);
     cas_mux::WorkerSpec {
         name: Some(agent.name.clone()),
@@ -752,6 +760,29 @@ pub(crate) fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::Worke
         requester_config_dir: None,
         requester_secure_storage_dir: None,
     }
+}
+
+pub(crate) fn resolve_worker_relaunch_spec(
+    agent: &cas_types::Agent,
+) -> Result<cas_mux::WorkerSpec, cas_factory::RoutingError> {
+    let mut spec = worker_spec_from_agent(agent);
+    resolve_worker_recipe(&mut spec, false)?;
+    Ok(spec)
+}
+
+fn resolve_worker_recipe(
+    spec: &mut cas_mux::WorkerSpec,
+    effort_omitted: bool,
+) -> Result<(), cas_factory::RoutingError> {
+    if effort_omitted {
+        spec.effort = (spec.cli != cas_mux::SupervisorCli::OpenCode).then(|| {
+            spec.model
+                .as_deref()
+                .and_then(|model| cas_factory::default_effort_for_model(spec.cli, model))
+                .unwrap_or_else(|| default_worker_effort_for_cli(spec.cli))
+        });
+    }
+    cas_factory::validate_explicit(spec, &cas_factory::CapabilitySnapshot::default())
 }
 
 fn parse_spawn_cli(cli: Option<&str>) -> Result<Option<cas_mux::SupervisorCli>, String> {
@@ -1057,7 +1088,7 @@ fn shutdown_worker_snapshot(
                 }) {
                     format!("worktree {} kept (shared checkout)", path.display())
                 } else {
-                    shutdown_worktree_cleanup_verdict(&path, !assigned.is_empty())
+                    shutdown_worktree_cleanup_verdict(cas_root, &path, !assigned.is_empty())
                 };
                 (state, verdict, unsafe_worktree, Some(path))
             }
@@ -1091,9 +1122,18 @@ pub(crate) fn worker_shutdown_state(cas_root: &std::path::Path, worker: &cas_typ
     snapshot.render_state()
 }
 
-fn shutdown_worktree_cleanup_verdict(path: &std::path::Path, has_open_tasks: bool) -> String {
+fn shutdown_worktree_cleanup_verdict(
+    cas_root: &std::path::Path,
+    path: &std::path::Path,
+    has_open_tasks: bool,
+) -> String {
     if !crate::worktree::should_finalize_worker_worktree(false, has_open_tasks) {
         return format!("worktree {} kept (nonterminal tasks)", path.display());
+    }
+    if let Err(error) =
+        crate::ui::factory::server_registry::ensure_worktree_unused_by_shared_servers(cas_root, path)
+    {
+        return format!("worktree {} kept ({error})", path.display());
     }
     match dirty_file_count(path) {
         Ok(0) => format!("worktree {} will be removed at shutdown", path.display()),
@@ -1332,7 +1372,7 @@ pub(crate) fn build_spawn_spec_json_with_project_config(
 /// not smuggle in a partial explicit recipe through `workers=[...]`. Reject
 /// those fields before queueing so the lane's fallback policy remains
 /// unambiguous and explicit recipes retain their fail-closed behavior.
-fn build_lane_spawn_specs(
+pub(crate) fn build_lane_spawn_specs(
     slots: usize,
     lane: &str,
     config_dir: Option<&str>,
@@ -1555,13 +1595,11 @@ fn resolve_spawn_specs_with_project_config(
         // Codex role default must not supply model/effort to OpenCode (or
         // another harness) selected by explicit input or factory config.
         let llm_applies = llm.cli.is_none_or(|cli| cli == spec.cli);
-        let mut llm_effort = llm.effort.filter(|_| llm_applies);
         let mut model_source = source(
             model_explicit,
             configured_model,
             llm_applies && llm.model.is_some(),
         );
-        let mut effort_source = source(effort_explicit, configured_effort, llm_effort.is_some());
         if !model_explicit
             && !configured_model
             && llm_applies
@@ -1569,14 +1607,6 @@ fn resolve_spawn_specs_with_project_config(
         {
             spec.model = Some(model.clone());
         }
-        if !effort_explicit
-            && !configured_effort
-            && let Some(effort) = llm_effort
-        {
-            spec.effort = Some(effort);
-        }
-        // A role default belongs to its configured harness. An explicit
-        // harness/model switch must not inherit an incompatible role recipe.
         if !model_explicit
             && !configured_model
             && spec
@@ -1587,40 +1617,33 @@ fn resolve_spawn_specs_with_project_config(
         {
             spec.model = None;
             model_source = "registry";
-            if !effort_explicit && !configured_effort {
-                llm_effort = None;
-                spec.effort = Some(default_worker_effort_for_cli(spec.cli));
-                effort_source = "registry";
-            }
         }
         if !model_explicit && spec.model.is_none() {
             spec.model = Some(default_worker_model_for_cli(spec.cli).to_string());
         }
+        let llm_effort = llm.effort.filter(|_| {
+            llm_applies
+                && llm.model.as_deref().is_none_or(|model| {
+                    spec.model.as_deref().is_some_and(|chosen| model.eq_ignore_ascii_case(chosen))
+                })
+        });
+        let effort_source = source(effort_explicit, configured_effort, llm_effort.is_some());
         if !effort_explicit
             && !configured_effort
-            && llm_effort.is_none()
-            && spec.cli == cas_mux::SupervisorCli::OpenCode
+            && let Some(effort) = llm_effort
         {
-            // The shared resolver's High placeholder is not an OpenCode
-            // endpoint contract. Omitted effort means let the configured
-            // local provider choose its own default; only explicit/configured
-            // effort values go through model-aware validation below.
-            spec.effort = None;
-        } else if !effort_explicit
-            && !configured_effort
-            && llm_effort.is_none()
-            && spec.effort == Some(cas_mux::Effort::High)
-            && spec.cli != cas_mux::SupervisorCli::OpenCode
-        {
-            spec.effort = Some(default_worker_effort_for_cli(spec.cli));
+            spec.effort = Some(effort);
         }
 
         // Static registry policy is authoritative and always runs before the
         // route-specific OpenCode support/receipt checks below. This makes a
         // malformed recipe fail with one stable policy reason while keeping
         // the hosted pre-queue gate authoritative for otherwise valid routes.
-        cas_factory::validate_explicit(spec, &cas_factory::CapabilitySnapshot::default())
-            .map_err(|error| error.to_string())?;
+        resolve_worker_recipe(
+            spec,
+            !effort_explicit && !configured_effort && llm_effort.is_none(),
+        )
+        .map_err(|error| error.to_string())?;
         if spec.cli == cas_mux::SupervisorCli::OpenCode {
             let model = spec.model.as_deref().ok_or_else(|| {
                 "cli=opencode requires a configured provider/model selector".to_string()
@@ -1645,9 +1668,6 @@ fn resolve_spawn_specs_with_project_config(
                     );
                 }
             }
-        }
-        if let Some(model) = spec.model.as_deref() {
-            validate_model_matches_cli(spec.cli, model)?;
         }
         source_notices.push(format!(
             "slot {}: cli={cli_source}, model={model_source}, effort={effort_source}",
@@ -2731,6 +2751,31 @@ impl CasService {
     pub(crate) async fn factory_spawn_workers_in(
         &self,
         ctx: &crate::ops::fleet::FleetContext,
+        req: FactoryRequest,
+    ) -> Result<CallToolResult, McpError> {
+        let task = match req.task_ids.as_deref() {
+            Some([id]) => Some(id.clone()),
+            Some(_) => None,
+            None => req.task_id.clone(),
+        };
+        let mut result = self.factory_spawn_task_worker(ctx, req).await;
+        // A routed task that cannot be staffed here goes back to its requester.
+        if let (Err(error), Some(task)) = (&mut result, task) {
+            match crate::cloud::peer_mailbox::build_routes::refuse_failed_spawn(&self.inner.cas_root, &task, &error.message) {
+                Ok(Some(requester)) => error.message = format!(
+                    "{}\nBuild route refused back to {requester}: it re-routes or staffs {task}; do not retry here.",
+                    error.message,
+                ).into(),
+                Ok(None) => {}
+                Err(refusal) => tracing::warn!(%task, %refusal, "build route refusal failed"),
+            }
+        }
+        result
+    }
+
+    async fn factory_spawn_task_worker(
+        &self,
+        ctx: &crate::ops::fleet::FleetContext,
         mut req: FactoryRequest,
     ) -> Result<CallToolResult, McpError> {
         if req.task_ids.as_ref().is_some_and(|ids| ids.len() != 1) {
@@ -3571,7 +3616,7 @@ impl CasService {
             crate::factory_session_scope::foreign_owner_in_store(
                 &self.inner.cas_root,
                 |agents, caller, now| {
-                    crate::factory_session_scope::foreign_owner_of_worker(agents, caller, name, now)
+                    crate::factory_session_scope::foreign_owner_of_worker(Some(&self.inner.cas_root), agents, caller, name, now)
                 },
             )
             .map(|(owner, caller)| {
@@ -3580,7 +3625,7 @@ impl CasService {
         }) {
             return Err(Self::error(
                 ErrorCode::INVALID_PARAMS,
-                format!("{refusal} Pick a different worker name."),
+                crate::gates::tag("G-93", format!("{refusal} Pick a different worker name.")),
             ));
         }
 
@@ -4275,6 +4320,11 @@ impl CasService {
                 &held,
                 "adopted worker shutdown",
             );
+            if !held.is_empty() {
+                crate::cloud::peer_claims::release_retired_worker_claims_off_runtime(
+                    &self.inner.cas_root, vec![(worker.id.clone(), held)],
+                ).await;
+            }
             retire_dead_worker_for_shutdown(
                 &self.inner.cas_root,
                 &worker.name,
@@ -4329,11 +4379,14 @@ impl CasService {
         // Do this only after selector and force validation, and re-read all
         // same-name identities so a recycled live worker cannot lose its mail.
         for worker in &selected {
-            retire_dead_worker_for_shutdown(
-                &self.inner.cas_root,
-                &worker.name,
-                factory_session.as_deref(),
-            )
+            let (root, name, session) = (
+                self.inner.cas_root.clone(), worker.name.clone(), factory_session.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                retire_dead_worker_for_shutdown(&root, &name, session.as_deref())
+            })
+            .await
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
             .map_err(|error| {
                 Self::error(
                     ErrorCode::INTERNAL_ERROR,
@@ -4547,26 +4600,20 @@ impl CasService {
             ));
         }
 
-        let spec = worker_spec_from_agent(&worker);
         // cas-033a: the daemon stops the worker before it relaunches it, so a
         // recipe the routing policy refuses must be refused here, while the
         // worker is still running, not after it is gone.
-        if let Err(error) =
-            cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default())
-        {
-            return Err(Self::error(
+        let spec = resolve_worker_relaunch_spec(&worker).map_err(|error| {
+            Self::error(
                 ErrorCode::INVALID_PARAMS,
                 format!(
-                    "recycle_worker refused: {worker_name}'s recorded recipe (cli={}, model={}, \
-                     effort={}) would not relaunch: {error}. Nothing was stopped or queued. \
+                    "recycle_worker refused: {worker_name}'s recorded recipe would not relaunch: \
+                     {error}. Nothing was stopped or queued. \
                      Respawn it explicitly with spawn_workers cli=<harness> model=<model> \
-                     effort=<effort> once it is idle.",
-                    spec.cli.backend().name(),
-                    spec.model.as_deref().unwrap_or("default"),
-                    spec.effort.map(|effort| effort.to_string()).unwrap_or_else(|| "default".into()),
+                     effort=<effort> once it is idle."
                 ),
-            ));
-        }
+            )
+        })?;
         // GH #1870: a relaunch on an account or Codex install that cannot run
         // commands only advertises another dead worker; refuse it like a spawn.
         // Unlike a spawn, the recorded account is not re-selected: only an
@@ -4717,8 +4764,7 @@ impl CasService {
         )))
     }
 
-    /// Ask the daemon to replace only this supervisor's pane (cas-b492). Its
-    /// workers keep running; a plain supervisor exit still stops the factory.
+    /// Ask the daemon to replace only this supervisor's pane (cas-b492).
     pub(super) async fn factory_restart_supervisor(
         &self,
         _req: FactoryRequest,
@@ -10049,6 +10095,7 @@ pub(crate) fn retire_dead_worker_for_shutdown(
     let detail =
         format!("Cancelled: shutdown requested for dead worker {name}; its recipient is retired");
     let mut recipients = std::collections::BTreeSet::from([name.to_string()]);
+    let mut retired = Vec::new();
     for agent in &matching {
         let held_task_ids = agents.graceful_shutdown(&agent.id)?;
         if agent.status != cas_types::AgentStatus::Shutdown {
@@ -10065,11 +10112,15 @@ pub(crate) fn retire_dead_worker_for_shutdown(
         if let Some(session_id) = &agent.cc_session_id {
             recipients.insert(session_id.clone());
         }
+        if !held_task_ids.is_empty() {
+            retired.push((agent.id.clone(), held_task_ids));
+        }
     }
     let mut cancelled = 0;
     for recipient in recipients {
         cancelled += queue.cancel_unread_for_shutdown(&recipient, factory_session, &detail)?;
     }
+    crate::cloud::peer_claims::release_retired_worker_claims(cas_root, &retired);
     Ok(Some(cancelled))
 }
 
@@ -15437,6 +15488,7 @@ mod tests {
     #[test]
     fn shutdown_snapshot_renders_worker_specific_cleanup_verdict_gh_1035() {
         let repo = tempfile::tempdir().expect("test repo");
+        let cas_root = repo.path().join(".cas");
         assert!(std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(repo.path())
@@ -15449,16 +15501,16 @@ mod tests {
             task_states: vec![],
             has_in_progress_task: false,
             worktree_state: "worktree=/repo/.cas/worktrees/calm-hawk-84 (dirty_files=0)".to_string(),
-            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(repo.path(), false),
+            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false),
             unsafe_worktree: false,
             clone_path: None,
         };
         assert!(snapshot.render().contains("will be removed at shutdown"));
         std::fs::write(repo.path().join("unfinished.txt"), "work").expect("write dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), false);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false);
         assert!(snapshot.render().contains("kept (dirty)"));
         std::fs::remove_file(repo.path().join("unfinished.txt")).expect("remove dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), true);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), true);
         assert!(snapshot.render().contains("kept (nonterminal tasks)"));
     }
 
@@ -17124,6 +17176,23 @@ mod tests {
         assert_eq!(spec.cli, cas_mux::SupervisorCli::Claude);
         assert_eq!(spec.model.as_deref(), Some("opus"));
         assert_eq!(spec.effort, Some(cas_mux::Effort::High));
+    }
+
+    #[test]
+    fn spawn_uses_selected_sonnet_recipe_when_effort_is_omitted_gh_2513() {
+        let home = TestEnvGuard::temp_home();
+        std::fs::write(
+            home.home().join(".cas/config.toml"),
+            "[llm.worker]\nharness = \"claude\"\nmodel = \"claude-opus-5-5\"\nreasoning_effort = \"xhigh\"\n",
+        )
+        .unwrap();
+        let model = "claude-sonnet-5-5";
+        let spec =
+            decoded_spawn_spec(&build_spawn_spec_json(Some("claude"), Some(model), None).unwrap());
+        assert_eq!(spec.cli, cas_mux::SupervisorCli::Claude);
+        assert_eq!(spec.model.as_deref(), Some(model));
+        assert_eq!(spec.effort, Some(cas_mux::Effort::High));
+        assert!(build_spawn_spec_json(Some("claude"), Some(model), Some("minimal")).is_err());
     }
 
     /// cas-7eed: connect request resolution, queue serialization, receipt,

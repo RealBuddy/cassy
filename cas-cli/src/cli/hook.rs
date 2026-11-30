@@ -256,6 +256,15 @@ fn execute_worker_push_rejected() -> anyhow::Result<()> {
     let branch = std::env::var("CAS_PUSH_GUARD_BRANCH").unwrap_or_else(|_| "<unknown>".into());
     let remote_ref =
         std::env::var("CAS_PUSH_GUARD_REMOTE_REF").unwrap_or_else(|_| "<unknown>".into());
+    if branch.starts_with("factory/")
+        && remote_ref == format!("<head:{branch}>")
+        && crate::mcp::CasCore::for_cli(cas_root.clone())
+            .resolve_live_supervisor_authority()
+            .is_ok()
+    {
+        println!("supervisor-proof-route");
+        return Ok(());
+    }
     record_worker_push_rejection(&cas_root, &worker_name, &branch, &remote_ref);
     Ok(())
 }

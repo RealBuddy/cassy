@@ -1,6 +1,0 @@
-title: Worker stall alarms while an approved artifact-only close waits on its supervisor
-statement: A completed Codex turn with only a persistent Node REPL reports waiting. A current approved verdict with a held no-delivery close sends a single actionable recovery notice to its supervisor without waking its worker or changing the verdict.
-found: A completed artifact-only turn with no outstanding tool call generated two worker-stall relays while the approved close was still held.
-tasks: [cas-a09b]
-fixed_by: [cas-a09b]
-journeys: [FACTORY-SUPERVISE, FACTORY-CLOSE]

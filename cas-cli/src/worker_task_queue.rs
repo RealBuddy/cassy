@@ -682,8 +682,8 @@ impl CasCore {
                 return Ok(Some(format!("Task queue waiting for worker lifecycle before {id}")));
             }
             if queue.context_reset_request.is_none() && !spawns.has_pending_spawn(&worker.name, Some(session)).map_err(error)? {
-                let spec = crate::mcp::tools::service::factory_ops::worker_spec_from_agent(&worker);
-                cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default()).map_err(error)?;
+                let spec = crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(&worker)
+                    .map_err(error)?;
                 let recipe = serde_json::to_string(&spec).map_err(error)?;
                 queue.context_reset_request = Some(spawns.enqueue_recycle(&worker.name, Some(&recipe), Some(session)).map_err(error)?);
                 queues.save(session, &worker.name, &mut queue).map_err(error)?;

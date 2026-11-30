@@ -156,9 +156,7 @@ pub(crate) fn relaunch_for_started_task(cas_root: &Path, worker: &Agent, task_id
     if spawns.has_pending_spawn(&worker.name, Some(session))? {
         return Ok(true);
     }
-    let spec = crate::mcp::tools::service::factory_ops::worker_spec_from_agent(worker);
-    cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default())
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let spec = crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(worker)?;
     spawns.enqueue_recycle(&worker.name, Some(&serde_json::to_string(&spec)?), Some(session))?;
     let _ = cas_factory::notify_daemon(cas_root);
     Ok(true)

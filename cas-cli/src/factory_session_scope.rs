@@ -16,10 +16,9 @@
 //! - the caller runs inside a factory session (`CAS_FACTORY_SESSION`);
 //! - the target resolves to a live worker whose factory session differs, and
 //!   no live worker of the caller's own session answers to the same name;
-//! - that other session still has a live supervisor.
+//! - that other session still has a live supervisor or a live native daemon.
 //!
-//! This heartbeat predicate remains the legacy spawn/merge check. Reset and
-//! adopted-worker control require proof of the original daemon's death plus
+//! Reset and adopted-worker control require proof of the original daemon's death plus
 //! the current registered epic owner; a missing supervisor alone is insufficient.
 //!
 //! Reads (`worker_status`, `epic_status`, `qa_status`) are never checked.
@@ -102,7 +101,7 @@ pub struct ForeignOwner {
     pub worker: String,
     /// Its factory session.
     pub session: String,
-    /// That session's live supervisor.
+    /// That session's supervisor pane name.
     pub supervisor: String,
 }
 
@@ -144,6 +143,7 @@ fn answers_to(agent: &Agent, target: &str) -> bool {
 
 /// The foreign owner of the worker named (or identified) by `target`.
 pub fn foreign_owner_of_worker(
+    cas_root: Option<&Path>,
     agents: &[Agent],
     caller_session: Option<&str>,
     target: &str,
@@ -176,26 +176,24 @@ pub fn foreign_owner_of_worker(
             }
             let supervisor = supervisors
                 .iter()
-                .find(|live| live.session.as_deref() == Some(session))?;
+                .find(|live| live.session.as_deref() == Some(session))
+                .map(|live| live.name.clone())
+                .or_else(|| {
+                    let metadata = project_session_metadata(cas_root?, session)?;
+                    crate::ui::factory::daemon_identity_is_live(&metadata)
+                        .then_some(metadata.supervisor.name)
+                })?;
             Some(ForeignOwner {
                 worker: agent.name.clone(),
                 session: session.to_string(),
-                supervisor: supervisor.name.clone(),
+                supervisor,
             })
         })
         .max_by(|a, b| a.worker.cmp(&b.worker))
 }
 
-/// Resolve the successor of a worker stranded by a dead native daemon (GH #1362).
-/// Heartbeats and a transferred epic alone are insufficient: the original
-/// daemon's local, project-scoped PID/start fingerprint must prove it is gone.
-/// Keep the worker's original session intact for its surviving team inbox/hooks.
-pub(crate) fn adopted_worker_supervisor(cas_root: &Path, worker: &Agent) -> Option<Agent> {
-    let session = session_of(worker)?;
-    if worker.role != AgentRole::Worker
-        || session.contains(['/', '\\'])
-        || matches!(session, "." | "..")
-    {
+fn project_session_metadata(cas_root: &Path, session: &str) -> Option<crate::ui::factory::SessionMetadata> {
+    if !crate::ui::factory::valid_session_name(session) {
         return None;
     }
     let metadata: crate::ui::factory::SessionMetadata =
@@ -207,10 +205,22 @@ pub(crate) fn adopted_worker_supervisor(cas_root: &Path, worker: &Agent) -> Opti
     if metadata.name != session
         || metadata.daemon_pid <= 1
         || metadata.daemon_pid > i32::MAX as u32
-        || metadata.daemon_pid_starttime.is_none()
         || project != cas_root.parent()?.canonicalize().ok()?
-        || crate::ui::factory::daemon_identity_is_live(&metadata)
     {
+        return None;
+    }
+    Some(metadata)
+}
+
+/// Resolve the successor of a worker stranded by a dead native daemon (GH #1362).
+/// Heartbeats and a transferred epic alone are insufficient: the original
+/// daemon's local, project-scoped PID/start fingerprint must prove it is gone.
+/// Keep the worker's original session intact for its surviving team inbox/hooks.
+pub(crate) fn adopted_worker_supervisor(cas_root: &Path, worker: &Agent) -> Option<Agent> {
+    if worker.role != AgentRole::Worker { return None; }
+    let session = session_of(worker)?;
+    let metadata = project_session_metadata(cas_root, session)?;
+    if metadata.daemon_pid_starttime.is_none() || crate::ui::factory::daemon_identity_is_live(&metadata) {
         return None;
     }
     let agents = crate::store::open_agent_store(cas_root).ok()?;
@@ -287,6 +297,7 @@ pub fn worker_for_branch<'a>(agents: &'a [Agent], branch: &str) -> Option<&'a st
 /// The foreign owner of a merge target: the worker or branch `id` names, or
 /// the task's assignee or parked branch.
 pub fn foreign_owner_of_merge(
+    cas_root: Option<&Path>,
     agents: &[Agent],
     caller_session: Option<&str>,
     id: &str,
@@ -312,7 +323,7 @@ pub fn foreign_owner_of_merge(
     }
     targets
         .iter()
-        .find_map(|target| foreign_owner_of_worker(agents, caller_session, target, now))
+        .find_map(|target| foreign_owner_of_worker(cas_root, agents, caller_session, target, now))
 }
 
 /// Store-reading form for the MCP handlers: the caller's session comes from
@@ -358,7 +369,7 @@ mod tests {
     #[test]
     fn another_sessions_live_worker_is_foreign_and_named() {
         let agents = clone_with_two_sessions();
-        let owner = foreign_owner_of_worker(&agents, Some(A), "mib-hotfix", Utc::now())
+        let owner = foreign_owner_of_worker(None, &agents, Some(A), "mib-hotfix", Utc::now())
             .expect("session B's worker is foreign to session A");
         assert_eq!(
             owner,
@@ -372,9 +383,9 @@ mod tests {
         assert!(refusal.contains(B) && refusal.contains(A), "{refusal}");
         assert!(refusal.contains("sharp-koala-25"), "{refusal}");
         // By agent id too, and symmetric from session B.
-        assert!(foreign_owner_of_worker(&agents, Some(A), "id-mib-hotfix", Utc::now()).is_some());
+        assert!(foreign_owner_of_worker(None, &agents, Some(A), "id-mib-hotfix", Utc::now()).is_some());
         let reverse =
-            foreign_owner_of_worker(&agents, Some(B), "path-delivery", Utc::now()).unwrap();
+            foreign_owner_of_worker(None, &agents, Some(B), "path-delivery", Utc::now()).unwrap();
         assert_eq!(reverse.session, A);
         assert_eq!(reverse.supervisor, "clever-lion-53");
     }
@@ -384,22 +395,22 @@ mod tests {
         let mut agents = clone_with_two_sessions();
         let now = Utc::now();
         assert_eq!(
-            foreign_owner_of_worker(&agents, Some(A), "path-delivery", now),
+            foreign_owner_of_worker(None, &agents, Some(A), "path-delivery", now),
             None
         );
         assert_eq!(
-            foreign_owner_of_worker(&agents, Some(A), "nobody", now),
+            foreign_owner_of_worker(None, &agents, Some(A), "nobody", now),
             None
         );
         // No caller session: operator CLI, not a factory supervisor.
         assert_eq!(
-            foreign_owner_of_worker(&agents, None, "mib-hotfix", now),
+            foreign_owner_of_worker(None, &agents, None, "mib-hotfix", now),
             None
         );
         // A shut-down worker is no longer anyone's live worker.
         agents[3].status = AgentStatus::Shutdown;
         assert_eq!(
-            foreign_owner_of_worker(&agents, Some(A), "mib-hotfix", now),
+            foreign_owner_of_worker(None, &agents, Some(A), "mib-hotfix", now),
             None
         );
         agents[3].status = AgentStatus::Active;
@@ -409,7 +420,7 @@ mod tests {
                 crate::factory_supervisor_overlap::SUPERVISOR_LIVE_SECS + 60,
             );
         assert_eq!(
-            foreign_owner_of_worker(&agents, Some(A), "mib-hotfix", now),
+            foreign_owner_of_worker(None, &agents, Some(A), "mib-hotfix", now),
             None
         );
         // A legacy worker with no session is not claimed by anyone.
@@ -418,7 +429,7 @@ mod tests {
             agent("old-worker", AgentRole::Worker, None),
         ];
         assert_eq!(
-            foreign_owner_of_worker(&legacy, Some(A), "old-worker", now),
+            foreign_owner_of_worker(None, &legacy, Some(A), "old-worker", now),
             None
         );
     }
@@ -428,7 +439,7 @@ mod tests {
         let mut agents = clone_with_two_sessions();
         agents.push(agent("mib-hotfix", AgentRole::Worker, Some(A)));
         assert_eq!(
-            foreign_owner_of_worker(&agents, Some(A), "mib-hotfix", Utc::now()),
+            foreign_owner_of_worker(None, &agents, Some(A), "mib-hotfix", Utc::now()),
             None
         );
     }
@@ -450,17 +461,17 @@ mod tests {
 
         let now = Utc::now();
         let by_branch =
-            foreign_owner_of_merge(&agents, Some(A), "factory/mib-hotfix-cas-7fc5", None, now)
+            foreign_owner_of_merge(None, &agents, Some(A), "factory/mib-hotfix-cas-7fc5", None, now)
                 .expect("session B's per-task branch");
         assert_eq!(by_branch.worker, "mib-hotfix");
         assert_eq!(
-            foreign_owner_of_merge(&agents, Some(A), "path-delivery", None, now),
+            foreign_owner_of_merge(None, &agents, Some(A), "path-delivery", None, now),
             None
         );
 
         let mut task = Task::new("cas-7fc5".to_string(), "MIB hotfix".to_string());
         task.assignee = Some("mib-hotfix".to_string());
-        let by_task = foreign_owner_of_merge(&agents, Some(A), "epic-lane", Some(&task), now)
+        let by_task = foreign_owner_of_merge(None, &agents, Some(A), "epic-lane", Some(&task), now)
             .expect("the task's assignee belongs to session B");
         assert_eq!(by_task.session, B);
     }

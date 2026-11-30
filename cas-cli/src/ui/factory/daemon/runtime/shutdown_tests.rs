@@ -599,10 +599,10 @@ fn processed_but_unexecuted_shutdown() -> Fixture {
 }
 
 fn processed_but_unexecuted_shutdown_with_dead_worker(include_dead: bool) -> Fixture {
-    processed_shutdown_fixture(include_dead, false)
+    processed_shutdown_fixture(include_dead, false, false)
 }
 
-fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool) -> Fixture {
+fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool, force: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let cas_dir = crate::store::init_cas_dir(dir.path()).unwrap();
     let mut daemon = daemon(&cas_dir);
@@ -647,7 +647,7 @@ fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool) -> Fixture
         }
         queue.peek(10).unwrap()[0].id
     } else {
-        queue.enqueue_shutdown(None, &names, false, Some(SESSION)).unwrap()
+        queue.enqueue_shutdown(None, &names, force, Some(SESSION)).unwrap()
     };
     daemon.enqueue_spawn_requests().unwrap();
     assert!(
@@ -786,7 +786,7 @@ async fn processed_shutdown_stops_idle_claude_and_codex_workers_under_a_spent_bu
         mut daemon,
         request_id,
         pids,
-    } = processed_shutdown_fixture(false, true);
+    } = processed_shutdown_fixture(false, true, false);
     let cas_dir = daemon.app.cas_dir().to_path_buf();
 
     let lock = hold_write_lock(&cas_dir, Duration::from_millis(300));
@@ -822,6 +822,79 @@ async fn processed_shutdown_stops_idle_claude_and_codex_workers_under_a_spent_bu
         Some(SpawnLifecycleState::Stopped.as_str()),
         "the processed row reaches a terminal state: {detail:?}"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn forced_shutdown_releases_its_cloud_claim_but_not_a_successors_cas_936a() {
+    use std::sync::Mutex;
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+    let Fixture { _dir, mut daemon, pids, request_id } = processed_shutdown_fixture(false, false, true);
+    let cas_dir = daemon.app.cas_dir().to_path_buf();
+    let agents = open_agent_store(&cas_dir).unwrap();
+    let tasks = crate::store::open_task_store_cached(&cas_dir).unwrap();
+    let worker = "agent-idle-codex";
+    let successor = "agent-successor";
+    register_idle_worker(&cas_dir, "successor");
+    let project = crate::cloud::resolve_canonical_id(&cas_dir).unwrap();
+    let claim_key = |id| crate::cloud::peer_claims::claim_key(&project, id);
+    let mut locks = HashMap::new();
+    for (id, cloud_owner) in [("cas-released", worker), ("cas-successor", successor)] {
+        let mut task = cas_types::Task::new(id.into(), id.into());
+        task.status = cas_types::TaskStatus::InProgress;
+        task.assignee = Some("idle-codex".into());
+        tasks.add(&task).unwrap();
+        assert!(agents.try_claim(id, worker, 1800, None).unwrap().is_success());
+
+        let key = claim_key(id);
+        let mut lease = serde_json::to_value(cas_types::TaskLease::new(key.clone(), cloud_owner.into(), 1800)).unwrap();
+        lease["id"] = serde_json::json!(key);
+        locks.insert(key, lease);
+    }
+    let locks = Arc::new(Mutex::new(locks));
+    let server = MockServer::start().await;
+    crate::cloud::CloudConfig {
+        endpoint: server.uri(),
+        token: Some("sandbox-token".into()),
+        ..Default::default()
+    }.save_to_cas_dir(&cas_dir).unwrap();
+
+    let read = Arc::clone(&locks);
+    Mock::given(method("GET")).and(path_regex(r"^/api/agents/tasks/[^/]+/lock$"))
+        .respond_with(move |request: &Request| {
+            let key = request.url.path().split('/').nth(4).unwrap();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"lock": read.lock().unwrap().get(key)}))
+        }).mount(&server).await;
+    let release = Arc::clone(&locks);
+    Mock::given(method("POST")).and(path_regex(r"^/api/agents/tasks/[^/]+/release$"))
+        .respond_with(move |request: &Request| {
+            let key = request.url.path().split('/').nth(4).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let mut locks = release.lock().unwrap();
+            if locks.get(key).is_some_and(|lock| {
+                lock["agent_id"] == body["agent_id"] && lock["epoch"] == body["expected_epoch"]
+                    && lock["renewal_count"] == body["expected_renewal_count"]
+            }) {
+                locks.remove(key);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"status":"success"}))
+            } else {
+                ResponseTemplate::new(409).set_body_json(serde_json::json!({"error":"lock_snapshot_changed"}))
+            }
+        }).mount(&server).await;
+
+    daemon.process_pending_spawns().await;
+
+    assert_eq!(shutdown_row_state(&cas_dir, request_id).0.as_deref(), Some(SpawnLifecycleState::Stopped.as_str()));
+    for (_, pid) in pids {
+        assert!(wait_until(Duration::from_secs(5), || !alive(pid)));
+    }
+    assert!(agents.get_lease("cas-released").unwrap().is_none());
+    assert!(agents.get_lease("cas-successor").unwrap().is_none());
+    let locks = locks.lock().unwrap();
+    assert!(!locks.contains_key(&claim_key("cas-released")));
+    assert_eq!(locks[&claim_key("cas-successor")]["agent_id"], successor);
 }
 
 /// cas-94a0: standby stops a worker through the ordinary shutdown consumer, but
@@ -1791,7 +1864,7 @@ fn run_hermetic_recycle_child(test_name: &str) -> bool {
             ),
         ),
         ("codex-code-mode-host", "#!/bin/sh\nexit 0\n".into()),
-        ("claude", format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.316 (Claude Code)'; exit 0; fi\nif [ \"$1\" = --help ]; then echo '--mcp-config --strict-mcp-config --effort'; exit 0; fi\nprintf '%s\\n' \"$CAS_ROOT\" > \"$CAS_ROOT/replacement-root\"\nprintf '{REPLACEMENT_STARTUP}\\n'\nexec /bin/sleep 300\n")),
+        ("claude", format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.316 (Claude Code)'; exit 0; fi\nif [ \"$1\" = --help ]; then echo '--mcp-config --strict-mcp-config --effort'; exit 0; fi\nprintf '%s\\n' \"$CAS_ROOT\" > \"$CAS_ROOT/replacement-root\"\nprintf '{REPLACEMENT_STARTUP}\\n'\nif [ -f \"$CAS_ROOT/exit-on-input\" ]; then read -r input; exit 0; fi\nexec /bin/sleep 300\n")),
         ("cas", "#!/bin/sh\nexit 0\n".into()),
     ] {
         let executable = bin.join(name);
@@ -1824,10 +1897,10 @@ fn run_hermetic_recycle_child(test_name: &str) -> bool {
 
 /// cas-b492: `factory action=restart_supervisor` replaces only the supervisor
 /// pane, through the real request file, exit event and PTYs. The worker keeps its
-/// process, row and lease. Once replaced, a plain exit still stops the factory.
+/// process, row and lease across either requested restart or native exit (cas-382b).
 #[tokio::test(flavor = "current_thread")]
-async fn restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_factory_cas_b492() {
-    const TEST: &str = "restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_factory_cas_b492";
+async fn supervisor_exit_and_restart_keep_live_worker_ownership_cas_382b() {
+    const TEST: &str = "supervisor_exit_and_restart_keep_live_worker_ownership_cas_382b";
     if run_hermetic_recycle_child(TEST) {
         return;
     }
@@ -1865,6 +1938,10 @@ async fn restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_facto
     daemon.teams = Some(team);
 
     let worker = "kept-worker";
+    let metadata = crate::ui::factory::session::create_metadata(
+        SESSION, std::process::id(), &supervisor, &[worker.into()], None, dir.path().to_str(), None,
+    );
+    daemon.session_manager.save_daemon_metadata(metadata, &cas_dir).unwrap();
     register_idle_worker(&cas_dir, worker);
     let agents = open_agent_store(&cas_dir).unwrap();
     let mut registration = agents.get(&format!("agent-{worker}")).unwrap();
@@ -1876,14 +1953,24 @@ async fn restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_facto
     task.status = cas_types::TaskStatus::InProgress;
     tasks.add(&task).unwrap();
     agents.try_claim(&task.id, &registration.id, 1800, None).unwrap();
-    let pane = idle_worker_pane(worker, cas_mux::SupervisorCli::Codex);
+    let writes = dir.path().join("writes");
+    let pty = cas_mux::Pty::spawn(worker, cas_mux::PtyConfig {
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), "printf 'before\\n' > \"$1\"; read -r row; printf '%s\\n' \"$row\" >> \"$1\"; exec /bin/sleep 300".into(),
+            worker.into(), writes.display().to_string()],
+        cwd: Some(dir.path().to_path_buf()), env: vec![], env_remove: vec![], rows: 24, cols: 80,
+    }).unwrap();
+    let pane = cas_mux::Pane::with_pty(worker, cas_mux::PaneKind::Worker, pty, 24, 80, cas_mux::SupervisorCli::Codex).unwrap();
     let worker_pid = pane.process_group_id().unwrap();
     daemon.app.adopt_worker_pane_for_test(pane);
+    assert!(wait_until(Duration::from_secs(5), || std::fs::read_to_string(&writes).is_ok_and(|rows| rows == "before\n")));
     let register_supervisor = |id: &str| {
         let mut row = cas_types::Agent::new(id.into(), supervisor.clone());
         row.role = cas_types::AgentRole::Supervisor;
         row.factory_session = Some(SESSION.into());
+        row.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
         agents.register(&row).unwrap();
+        agents.get(id).unwrap()
     };
     register_supervisor("supervisor-before");
 
@@ -1899,6 +1986,8 @@ async fn restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_facto
     assert!(alive(first_pid), "a refused restart must not stop the supervisor");
     daemon.app.mux.set_supervisor_launch(launch);
 
+    let exit_on_input = cas_dir.join("exit-on-input");
+    std::fs::File::create(&exit_on_input).unwrap();
     crate::factory_daemon_health::request_supervisor_restart(&cas_dir, SESSION, "supervisor-before").unwrap();
     daemon.take_supervisor_restart_request();
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -1926,9 +2015,7 @@ async fn restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_facto
     let prompts = open_prompt_queue_store(&cas_dir).unwrap();
     assert!(
         wait_until(Duration::from_secs(15), || prompts.peek_all(50).unwrap().iter().any(|row| {
-            row.target == supervisor
-                && row.prompt.starts_with(crate::ui::factory::app::SUPERVISOR_RESTART_PREFACE)
-                && row.prompt.contains(worker)
+            row.target == supervisor && row.factory_session.as_deref() == Some(SESSION)
         })),
         "the new session is told its workers are still running"
     );
@@ -1942,11 +2029,12 @@ async fn restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_facto
     assert_eq!(agents.get_lease(&task.id).unwrap().unwrap().agent_id, registration.id);
     assert_eq!(tasks.get(&task.id).unwrap().assignee.as_deref(), Some(worker));
 
-    // Nothing is armed any more, so this exit is the factory's shutdown signal.
-    daemon.app.mux.get_mut(&supervisor).unwrap().kill_tree_force();
+    crate::supervisor_continuity::record_end(&cas_dir, "supervisor-after", Some("prompt_input_exit")).unwrap();
+    agents.unregister("supervisor-after").unwrap();
+    daemon.app.mux.send_input_to(&supervisor, b"exit\r").await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !daemon.shutdown.load(Ordering::Relaxed) {
-        assert!(Instant::now() < deadline, "a plain supervisor exit must stop the factory");
+    while !daemon.app.mux.supervisor().unwrap().has_exited() {
+        assert!(Instant::now() < deadline, "the native supervisor did not exit");
         let (_, events) = daemon.app.mux.poll_batch();
         for event in events {
             daemon.handle_mux_event(event).await;
@@ -1954,7 +2042,37 @@ async fn restart_supervisor_keeps_workers_and_a_plain_exit_still_stops_the_facto
         daemon.advance_supervisor_restart().await;
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(daemon.app.mux.pane_process_group_id(&supervisor), Some(second_pid), "no relaunch");
+    assert!(!daemon.shutdown.load(Ordering::Relaxed));
+    assert_eq!(daemon.app.mux.supervisor().unwrap().exit_code(), Some(0));
+    assert!(alive(worker_pid));
+    assert!(crate::factory_session_scope::foreign_owner_of_worker(
+        Some(&cas_dir), &agents.list(None).unwrap(), Some("another-factory"), worker, chrono::Utc::now(),
+    ).is_some());
+    daemon.app.mux.send_input_to(worker, b"after\r").await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || std::fs::read_to_string(&writes).is_ok_and(|rows| rows == "before\nafter\n")));
+
+    std::fs::remove_file(exit_on_input).unwrap();
+    daemon.listener.set_nonblocking(true).unwrap();
+    let mut client = UnixStream::connect(cas_dir.join("test.sock")).unwrap();
+    daemon.accept_clients().unwrap();
+    client.write_all(b"\x1b]777;recover-supervisor\x07").unwrap();
+    daemon.process_client_input().await.unwrap();
+    daemon.advance_supervisor_restart().await;
+    let successor_pid = daemon.app.mux.pane_process_group_id(&supervisor).unwrap();
+    assert_ne!(successor_pid, second_pid);
+    assert!(alive(successor_pid));
+    let successor = register_supervisor("supervisor-reattached");
+    crate::supervisor_continuity::resume(&cas_dir, &successor).unwrap();
+    let handoffs = cas_store::SqliteAgentStore::open(&cas_dir).unwrap().supervisor_handoffs_claimed_by(&successor).unwrap();
+    let fresh = handoffs.iter().find(|handoff| handoff.agent_id == "supervisor-after").unwrap();
+    assert_eq!(fresh.reason, "prompt_input_exit");
+    assert!(fresh.workers.iter().any(|row| row["id"] == registration.id));
+    assert!(fresh.tasks.iter().any(|row| row["id"] == task.id));
+    assert_eq!(daemon.app.mux.pane_process_group_id(worker), Some(worker_pid));
+    assert_eq!(agents.get_lease(&task.id).unwrap().unwrap().agent_id, registration.id);
+    let owned = tasks.get(&task.id).unwrap();
+    assert_eq!(owned.status, cas_types::TaskStatus::InProgress);
+    assert_eq!(owned.assignee.as_deref(), Some(worker));
     daemon.app.mux.kill_all();
 }
 

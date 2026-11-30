@@ -1271,6 +1271,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn park_recommends_imported_runners_not_embedded_fixtures_cas_83d8() {
+        use crate::factory_worker_check::javascript::invocation;
+
+        let repo = changelog_fixture();
+        let root = tempfile::tempdir().unwrap();
+        let node_path = "e2e/serve.test.mjs";
+        let playwright_path = "e2e/browser.spec.ts";
+        std::fs::create_dir(repo.path().join("e2e")).unwrap();
+        std::fs::write(repo.path().join("playwright.config.ts"), "export default {};\n").unwrap();
+        std::fs::write(repo.path().join(node_path), r#"
+import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import test from 'node:test';
+test('launches a journey', async () => {
+    await writeFile('e2e/fixture.spec.ts', `
+        import { test } from '@playwright/test';
+        test('fixture', async () => {});
+    `);
+    spawn(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', 'e2e/fixture.spec.ts']);
+});
+"#).unwrap();
+        std::fs::write(repo.path().join(playwright_path), r#"
+import { test } from '@playwright/test';
+test('renders an example', async ({ page }) => {
+    await page.setContent(`<pre>import test from 'node:test';</pre>`);
+});
+"#).unwrap();
+        let head = commit_changelog_fixture(repo.path(), "add startup test and browser spec");
+        let task = Task::new("cas-83d8".into(), "stability runner fixture".into());
+        let paths = [node_path.into(), playwright_path.into()];
+        let refusals = park_refusals(root.path(), repo.path(), &task, &paths, &head, "main", None);
+        let refusal = refusals.iter().find(|item| item.contains("CHANGED_TEST_STABILITY_REQUIRED"))
+            .expect("missing stability proof");
+        let mut runs: Vec<_> = refusal.split('`').skip(1).step_by(2).map(|command| {
+            let (_, args) = command.split_once(" -- ").unwrap();
+            let args = args.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let invocation = invocation(&args).unwrap();
+            (invocation.runner, invocation.files)
+        }).collect();
+        runs.sort();
+        assert_eq!(runs, [
+            ("node", vec![node_path.to_owned()]),
+            ("playwright", vec![playwright_path.to_owned()]),
+        ]);
+    }
+
     /// GH #2320 (cas-2e53 at 6e0b5d82ed): park demanded five local capped
     /// passes for a changed `#[cfg(target_os = "linux")]` test on a macOS
     /// worker, where the capped runner selects 0 tests. Replayed for that

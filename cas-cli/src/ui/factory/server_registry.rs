@@ -267,6 +267,41 @@ pub(crate) fn list(cas_root: &Path) -> io::Result<Vec<RegisteredServer>> {
     Ok(records)
 }
 
+pub(crate) fn ensure_worktree_unused_by_shared_servers(
+    cas_root: &Path,
+    worktree: &Path,
+) -> io::Result<()> {
+    let canonical_worktree = worktree.canonicalize()?;
+    for record in list(cas_root)? {
+        if !record.shared
+            || record.state == ServerState::Stopped
+            || !(record.cwd.starts_with(worktree)
+                || record
+                    .cwd
+                    .canonicalize()
+                    .is_ok_and(|cwd| cwd.starts_with(&canonical_worktree)))
+        {
+            continue;
+        }
+        let liveness = liveness(&record);
+        if matches!(liveness, ServerLiveness::Live | ServerLiveness::Unverifiable)
+            || record
+                .docker
+                .as_ref()
+                .is_some_and(|docker| docker.is_running(&record.cwd).unwrap_or(true))
+            || (liveness == ServerLiveness::Gone
+                && record.process_group_scope.is_some()
+                && !scope_survivors(&record).is_empty())
+        {
+            return Err(io::Error::other(format!(
+                "shared server '{}' uses this worktree; stop it with `server_stop id={}` before removal",
+                record.name, record.id,
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Reconcile every record against reality and persist the result.
 ///
 /// This is the only thing that moves an entry out of `Running`, and it moves
