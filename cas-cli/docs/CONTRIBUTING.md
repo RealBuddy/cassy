@@ -3107,7 +3107,8 @@ run's log, without separate guard-run summaries. Ordinary capped runs print
 passing receipt (`test.selected_log` in its JSON). This is the untouched selected
 Cargo output, including ANSI bytes; automatic guards remain in the original
 producer log. Each attempt keeps a separate capture beside the redirected
-producer log, or under the receipt directory's `logs/` for foreground runs.
+producer log only when it is outside the checkout. Otherwise the capture goes
+under the receipt directory's `logs/`, keeping the checkout clean.
 Use that selected path as `log_path`; no extraction or filtering is needed.
 Optional `repeat_log_paths` records additional independent runs; no repeat
 count is required. Each supplied log must be a distinct passing run of the
@@ -5109,6 +5110,21 @@ outside these:
   recorded as a DECISION note on the task. `cas config revoke-write --task
   <id> [--path <dir>]` removes it. Grants are stored in
   `.cas/operator/write-policy.toml`.
+
+For an assigned environment-template edit, the operator can grant the exact
+existing `.env.example`, `.env.sample` or `.env.template` file, including one
+inside the worker's checkout:
+
+```bash
+cas config grant-write --task <id> --path /absolute/worker/apps/backend/.env.example --mode edit --reason "Document the assigned feature flag"
+```
+
+H-33 then permits the assigned worker's file reads and edits while its task is
+in progress and its lease is valid. Directory grants and project write roots
+do not exempt templates. Grant only a sanitized template: `.env`, `.env.local`,
+`.env.production`, credential-pattern matches and symlink operands remain
+protected even with a grant. Without readable task, lease and grant state,
+the hook keeps refusing the template. Revoke the grant to end access early.
 
 Root paths are resolved to canonical absolute directories when set: `~`
 expands to `$HOME`, symlinks resolve to their target, and an entry with a `..`

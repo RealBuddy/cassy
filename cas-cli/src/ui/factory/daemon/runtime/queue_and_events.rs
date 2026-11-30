@@ -2249,6 +2249,7 @@ pub enum SupervisorWakeClass {
     /// A CAS-emitted `<task-lifecycle …>` / `<worker-died …>` / spawn / CI /
     /// worker-attention envelope (cas-f02b, cas-3dcb).
     Lifecycle,
+    LifecycleProgress,
     /// Another registered supervisor on this clone (cas-15f2).
     PeerSupervisor,
     /// An authenticated ordinary directed message; debounce and cap run in QueueSelect.
@@ -7364,7 +7365,7 @@ impl FactoryDaemon {
     fn standby_wake_denied(sender: &WakeSender, supervisor_name: &str, source: &str, prompt: &str) -> bool {
         !matches!(
             Self::supervisor_wake_class(sender, supervisor_name, source, prompt),
-            Some(SupervisorWakeClass::Operator | SupervisorWakeClass::Lifecycle)
+            Some(SupervisorWakeClass::Operator | SupervisorWakeClass::Lifecycle | SupervisorWakeClass::LifecycleProgress)
         )
     }
 
@@ -7387,7 +7388,9 @@ impl FactoryDaemon {
         source: &str,
         prompt: &str,
     ) -> Option<SupervisorWakeClass> {
-        use crate::mcp::tools::core::task::lifecycle::supervisor_push::is_lifecycle_wake_source;
+        use crate::mcp::tools::core::task::lifecycle::supervisor_push::{
+            LIFECYCLE_SOURCE_PREFIX, is_lifecycle_wake_source,
+        };
         // cas-bf20: checked before the acknowledgement filter because the
         // operator's "ok" is usually an approval, not a receipt.
         if *sender == WakeSender::Operator { return Some(SupervisorWakeClass::Operator); }
@@ -7456,6 +7459,12 @@ impl FactoryDaemon {
                 }
                 if source == SUPERVISOR_STARTUP_SOURCE {
                     return Some(SupervisorWakeClass::Startup);
+                }
+                if source.starts_with(LIFECYCLE_SOURCE_PREFIX)
+                    && let Some(event) = cas_types::parse_lifecycle_envelope(prompt)
+                    && matches!(event.transition.as_deref(), Some("task_started" | "task_closed"))
+                {
+                    return Some(SupervisorWakeClass::LifecycleProgress);
                 }
                 (is_lifecycle_wake_source(source)
                     && crate::prompt_revalidation::is_supervisor_wake_envelope(prompt))
@@ -7677,11 +7686,14 @@ impl FactoryDaemon {
         // Verified human text is terminal input, including while the harness
         // is working. Its own input queue handles mid-turn submission. Only
         // an unsubmitted human draft or an unfinished input boundary holds it.
-        if class == SupervisorWakeClass::Operator {
+        if matches!(class, SupervisorWakeClass::Operator | SupervisorWakeClass::LifecycleProgress) {
             if let Some(reason) = pane.pane_typing_veto() {
                 return WakeDecision::deny(reason);
             }
-            return WakeDecision::allow("verified Commander text enters the supervisor's harness input");
+            return WakeDecision::allow(match class {
+                SupervisorWakeClass::Operator => "verified Commander text enters the supervisor's harness input",
+                _ => "task progress enters the supervisor's harness input without interrupting the turn",
+            });
         }
         if let Some(reason) = pane.veto_for_idle_recipient() {
             return WakeDecision::deny(reason);
@@ -7699,6 +7711,7 @@ impl FactoryDaemon {
             SupervisorWakeClass::Lifecycle => {
                 "supervisor pane is quiet and the row is a lifecycle wake from CAS"
             }
+            SupervisorWakeClass::LifecycleProgress => unreachable!(),
             SupervisorWakeClass::DirectedMessage => "supervisor pane is quiet and the row is an authenticated directed message",
             SupervisorWakeClass::PeerSupervisor => {
                 "supervisor pane is quiet and the row is from an authenticated peer supervisor"
@@ -8094,7 +8107,7 @@ impl FactoryDaemon {
     /// is not a composer: require its ruled input. Codex can queue operator
     /// text mid-tool; other harnesses retain their tool-call veto. Inspect the live
     /// screen even when a viewer is scrolled into history.
-    fn commander_native_input_ready(&self, pane_id: &str) -> bool {
+    fn native_input_ready(&self, pane_id: &str) -> bool {
         let cli = self.app.harness_for(pane_id);
         let Some(pane) = self.app.mux.get(pane_id) else { return false };
         let rows: Vec<_> = (0..pane.rows())
@@ -9773,6 +9786,9 @@ impl FactoryDaemon {
             // from this value, never from `queued.source`, which the caller
             // sets.
             let wake_sender = self.wake_sender_for(queued.origin.as_ref());
+            let lifecycle_progress = (queued.target == "supervisor" || queued.target == supervisor_name)
+                && Self::supervisor_wake_class(&wake_sender, &supervisor_name, &queued.source, &queued.prompt)
+                    == Some(SupervisorWakeClass::LifecycleProgress);
 
             // cas-dffe (GH #145): a context-reset control command is not a
             // message and must never enter message routing — that is precisely
@@ -10774,7 +10790,7 @@ impl FactoryDaemon {
                     &wake_sender, self.app.supervisor_name(), &queued.source, &queued.prompt,
                 )
             {
-                // FYI (including task_started) is read on the recipient's
+                // FYI is read on the recipient's
                 // next tool/turn boundary. Park it out of daemon selection so
                 // a full batch of quiet rows cannot starve later action rows.
                 self.queue_jobs.stamp(
@@ -10839,14 +10855,14 @@ impl FactoryDaemon {
                 // including in Teams mode and on the urgent path. Setup must
                 // receive neither the body nor the submit CR. Keep the original
                 // durable row pending without spending transport retries.
-                if wake_sender == WakeSender::Operator
-                    && !self.commander_native_input_ready(pane_target)
+                if (wake_sender == WakeSender::Operator || lifecycle_progress)
+                    && !self.native_input_ready(pane_target)
                 {
                     self.queue_jobs.stamp(
                         self.app.cas_dir(), queued.id, &queued.target,
                         super::prompt_queue_jobs::QueueStamp::PendingReason {
                             reason: cas_store::PendingReason::GatedNotReady,
-                            detail: Some("The harness is awaiting a safe input prompt; your message is kept".into()),
+                            detail: Some("harness has no safe native input boundary yet".into()),
                         },
                     );
                     continue;
@@ -17852,8 +17868,7 @@ mod tests {
             "a caller-settable source must not by itself buy a PTY write into the supervisor pane"
         );
 
-        // Progress-FYI lifecycle row (task closed): durable, but not a wake.
-        let fyi = lifecycle_prompt_source(LifecycleTransition::Closed, 42);
+        let fyi = lifecycle_prompt_source(LifecycleTransition::ReadyReopened, 42);
         assert!(
             !FactoryDaemon::delivery_should_nudge_pane(
                 &data,

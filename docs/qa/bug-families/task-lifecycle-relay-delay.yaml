@@ -1,0 +1,6 @@
+title: Task start and close relays wait for an unrelated supervisor turn
+statement: Cassy relays task starts and closes to idle or working supervisors without interrupting them. An unsafe input boundary keeps the relay pending and records why.
+found: Task closes and starts entered the local queue immediately but waited 21 to 53 minutes for a hook or inbox drain.
+tasks: [cas-4760]
+fixed_by: [cas-4760]
+journeys: [FACTORY-CLOSE]

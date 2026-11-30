@@ -1623,7 +1623,7 @@ async fn recycle_recovers_dead_worker_with_unpushed_commits_cas_35f6() {
 #[tokio::test(flavor = "current_thread")]
 async fn recycle_keeps_a_live_workers_local_commits_gh_2185() {
     if !run_hermetic_recycle_child("recycle_keeps_a_live_workers_local_commits_gh_2185") {
-        recover_worker(true, None, "none").await;
+        recover_worker(true, None, "lost-package-run").await;
     }
 }
 
@@ -1701,14 +1701,27 @@ async fn recover_worker(recycle: bool, death: Option<cas_types::AgentStatus>, ow
     daemon.app.adopt_worker_pane_for_test(pane);
     assert!(daemon.app.prepare_worker_spawn(Some(name), true, None).is_err(),
         "a live same-name worker is never replaced by spawn");
+    let package = worker.join("apps/backend");
+    std::fs::create_dir_all(&package).unwrap();
+    if ownership == "lost-package-run" {
+        let log = cas.join("lost-run.log");
+        std::fs::write(&log, "").unwrap();
+        let now = chrono::Utc::now();
+        assert!(crate::factory_worker_runs::register(&cas, &package, &log, now - chrono::Duration::minutes(3))
+            .unwrap().is_some());
+        crate::factory_worker_runs::reconcile(&cas, Some(SESSION), now).unwrap();
+        let run = crate::factory_worker_runs::snapshot(&cas, name, None, now).unwrap();
+        assert!(!run.running);
+        assert_eq!(run.completion.unwrap().exit_code, None);
+    }
     struct Build(std::process::Child);
     impl Drop for Build {
         fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
     }
-    let mut build = if recycle && ownership != "none" {
+    let mut build = if recycle && !matches!(ownership, "none" | "lost-package-run") {
         let log = cas.join("build.log");
         std::fs::write(&log, "").unwrap();
-        let run = crate::factory_worker_runs::register(&cas, &worker, &log, chrono::Utc::now()).unwrap().unwrap();
+        let run = crate::factory_worker_runs::register(&cas, &package, &log, chrono::Utc::now()).unwrap().unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "ui::factory::daemon::runtime::shutdown_tests::recycle_recovers_dead_worker_with_unpushed_commits_cas_35f6", "--test-threads=1"])
             .env("CAS_63ED_BUILD", &cas).env("CAS_63ED_WORKTREE", &worker).env("CAS_63ED_RUN", &run)
@@ -1766,7 +1779,8 @@ async fn recover_worker(recycle: bool, death: Option<cas_types::AgentStatus>, ow
         let service = CasService::new(core, None);
         #[cfg(not(feature = "mcp-proxy"))]
         let service = CasService::new(core);
-        let req = serde_json::from_value(serde_json::json!({"action":"recycle_worker", "target":name})).unwrap();
+        let action = if ownership == "lost-package-run" { "clear_context" } else { "recycle_worker" };
+        let req = serde_json::from_value(serde_json::json!({"action":action, "target":name})).unwrap();
         service.factory_request(rmcp::handler::server::wrapper::Parameters(req))
             .await.expect("supervisor can recycle a worker whose unpublished work is committed");
         daemon.enqueue_spawn_requests().unwrap();
@@ -1779,14 +1793,13 @@ async fn recover_worker(recycle: bool, death: Option<cas_types::AgentStatus>, ow
             .into_iter().filter(|row| row.target == supervisor).map(|row| row.id).collect::<Vec<_>>();
         let before = supervisor_rows();
         daemon.process_pending_spawns().await;
-        if ownership != "own" && ownership != "none" {
+        if let Some(child) = build.as_mut().filter(|_| ownership != "own") {
             assert!(!daemon.pending_spawns.iter().any(|pending| matches!(pending,
                 super::super::PendingSpawn::Recycle { request_id: id, .. } if *id == request_id)));
             assert!(wait_until(Duration::from_secs(15), || shutdown_row_state(&cas, request_id).0.as_deref() == Some(SpawnLifecycleState::Failed.as_str())));
             assert!(!daemon.spawn_verifications.contains_key(name));
             assert!(wait_until(Duration::from_secs(15), || supervisor_rows().len() == before.len() + 1));
             use std::io::Write;
-            let child = build.as_mut().unwrap();
             child.0.stdin.as_mut().unwrap().write_all(&[1]).unwrap();
             assert!(child.0.wait().unwrap().success());
             assert_eq!(git(&worker, &["rev-parse", "HEAD"]), tip);
