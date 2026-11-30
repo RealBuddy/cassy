@@ -70,9 +70,8 @@ impl LifecycleTransition {
     /// parked in `awaiting_merge` idling silently until a cron sweep, with
     /// every drain discovered by poll and never by push.
     ///
-    /// `Started` / `ReadyReopened` / `Closed` stay false — they are progress
-    /// FYI, and waking a supervisor for them would re-create the noise the
-    /// idle-nudge exclusion (cas-dab2) was added to stop.
+    /// Started and closed notices use the ordinary lifecycle source and a
+    /// separate native-input path, not the action wake marker.
     pub fn wakes_idle_supervisor(self) -> bool {
         match self {
             Self::CloseRejected
@@ -2232,10 +2231,9 @@ mod tests {
     }
 
     /// cas-f02b (GH #101): the transitions that park a worker behind supervisor
-    /// action are exactly the ones allowed to wake an idle supervisor. Progress
-    /// FYI must not — that noise is what cas-dab2's exclusion stopped.
+    /// action are exactly the ones marked as action wakes by the producer.
     #[test]
-    fn only_parked_transitions_wake_an_idle_supervisor() {
+    fn only_parked_transitions_use_the_action_wake_marker() {
         assert!(LifecycleTransition::AwaitingMerge.wakes_idle_supervisor());
         assert!(LifecycleTransition::CloseRejected.wakes_idle_supervisor());
         assert!(LifecycleTransition::Blocked.wakes_idle_supervisor());
