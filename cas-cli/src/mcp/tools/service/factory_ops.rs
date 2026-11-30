@@ -3321,6 +3321,11 @@ impl CasService {
                 if let Some(receipt) = routed { return Ok(Self::success(receipt)) }
             }
         }
+        for id in &source_ids {
+            let task = task_store.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
+            crate::factory_build_routing::ensure_local_platform(&task)
+                .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
+        }
         // gate[G-135 spawn]: Local builder capacity admission
         if !build_guard.violations().is_empty() && !force_build_guard {
             return Err(Self::error(
