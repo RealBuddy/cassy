@@ -2932,11 +2932,8 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     if crate::factory_target_cache::owner::slot_key(&target_dir).is_some()
         && let Some(cache) = worker_sccache()
     {
-        let cache_tmp = slots.join("sccache-tmp");
-        std::fs::create_dir_all(&cache_tmp)?;
         command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(&slots)?)
             .env("CAS_WORKER_SCCACHE", cache)
-            .env("CAS_WORKER_SCCACHE_TMPDIR", cache_tmp)
             .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
     }
     for spec in test_env {

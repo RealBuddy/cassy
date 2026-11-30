@@ -115,8 +115,6 @@ pub fn target_slot_records(cas_dir: &Path) -> impl Iterator<Item = (String, Path
         })
 }
 
-/// Private Cargo target for a worker checkout. Existing checkouts without a
-/// slot keep their legacy path until they are reprovisioned.
 pub fn worker_target_dir(scratch_root: Option<&Path>, worktree: &Path) -> PathBuf {
     if let Some(cas_dir) = managed_worktree_store(worktree) {
         let canonical = worktree.canonicalize().ok();

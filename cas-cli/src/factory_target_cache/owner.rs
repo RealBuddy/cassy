@@ -607,7 +607,7 @@ pub(crate) fn write_release_runner(dir: &Path) -> io::Result<PathBuf> {
 
 pub(crate) fn write_sccache_wrapper(dir: &Path) -> io::Result<PathBuf> {
     let entry = r#"if [[ ! -x "$CAS_WORKER_SCCACHE" ]]; then exec "$@"; fi
-export TMPDIR="$CAS_WORKER_SCCACHE_TMPDIR"
+export TMPDIR=/tmp
 set -- "$CAS_WORKER_SCCACHE" "$@"
 "#;
     write_executable(dir, "worker-sccache-wrapper.sh", &RELEASE_RUNNER.replacen("#!/bin/bash\n", &format!("#!/bin/bash\n{entry}"), 1))
