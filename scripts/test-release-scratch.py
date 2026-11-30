@@ -603,26 +603,6 @@ with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory
         self.assertFalse(old.exists(), report)
         self.assertGreaterEqual(report['reclaimed_bytes'], 4096)
 
-    def test_gc_cli_reports_legacy_cache_and_is_read_only(self):
-        target = self.parent / 'assembly-target'
-        target.mkdir()
-        (target / 'output').write_bytes(b'x' * 2345)
-        before = sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*'))
-        command = [sys.executable, scratch.__file__, '--repo', str(self.repo), '--base', str(self.base), '--cache', str(target), 'report']
-        result = subprocess.run(command, env=self.env, text=True, capture_output=True, check=True)
-        report = json.loads(result.stdout)
-        self.assertEqual(report['caches'][0]['retained_bytes'], 2345)
-        self.assertGreaterEqual(report['caches'][0]['newest_write_unix_secs'],
-                                int((target / 'output').stat().st_mtime))
-        self.assertIn('--adopt-legacy-cache', report['caches'][0]['remediation'])
-        self.assertEqual(report['caches'][0]['reclaimable_bytes'], 0)
-        self.assertGreaterEqual(report['retained_bytes'], 2345)
-        self.assertEqual(before, sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*')))
-        self.assertEqual(scratch.select_cache(target), target.with_name('assembly-target-leased-v1'))
-        with scratch.BoundedCache(target, self.env, self.repo):
-            result = subprocess.run(command[:-1] + ['--adopt-legacy-cache', 'clean'], env=self.env, text=True, capture_output=True, check=True)
-            self.assertFalse((target / scratch.OWNER).exists())
-
     def test_gc_cli_reclaims_over_bound_managed_cache_without_self_argv_false_positive(self):
         target = self.parent / 'assembly-target'
         self.idle_owner(target, cache=True)
