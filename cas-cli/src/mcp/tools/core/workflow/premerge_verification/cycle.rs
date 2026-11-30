@@ -109,6 +109,24 @@ pub(crate) struct Stamp {
     pub verdict_id: String,
     #[serde(default)]
     pub registry_version: Option<crate::gates::RegistryVersion>,
+    /// Proof scope the approving review saw; absent on older stamps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_scope: Option<ReviewedScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReviewedScope {
+    pub proof_targets: Vec<String>,
+    pub work_target: Option<cas_types::WorkTarget>,
+}
+
+impl ReviewedScope {
+    fn of(task: &Task) -> Self {
+        Self {
+            proof_targets: task.proof_targets.clone(),
+            work_target: task.deliverables.work_target.clone(),
+        }
+    }
 }
 
 pub(crate) fn stamp(conn: &Connection, verdict: &str) -> Result<Option<Stamp>, String> {
@@ -190,6 +208,7 @@ pub(crate) fn event(
                 } else {
                     Some(crate::gates::registry_version_in_force())
                 },
+                reviewed_scope: Some(ReviewedScope::of(task)),
             };
             metadata.as_object_mut().unwrap().extend(
                 serde_json::to_value(stamp)
@@ -366,7 +385,10 @@ pub(crate) fn approved(
 }
 
 /// The newest stamped approval of `anchor` in its dispatch's own cycle. Any
-/// later task verdict that is not an approval withdraws it.
+/// later task verdict that is not an approval withdraws it, and so does any
+/// proof-scope change since that review: only a metadata correction (risk,
+/// execution_note) or a reopen keeps it. Older stamps record no scope; they
+/// count only while proof_targets are empty, since widening only adds.
 fn retained(conn: &Connection, task: &Task, anchor: &str) -> Result<Option<Stamp>, String> {
     let verdicts = conn
         .prepare(
@@ -390,9 +412,14 @@ fn retained(conn: &Connection, task: &Task, anchor: &str) -> Result<Option<Stamp
         };
         let dispatch = cas_store::get_verification_dispatch_with_conn(conn, &dispatch)
             .map_err(|e| e.to_string())?;
+        let unchanged_scope = match &stamp.reviewed_scope {
+            Some(scope) => *scope == ReviewedScope::of(task),
+            None => task.proof_targets.is_empty(),
+        };
         if stamp.approved_anchor == anchor
             && stamp.dispatch_id == dispatch.id
             && stamp.verdict_id == verdict
+            && unchanged_scope
             && receipt_cycle(conn, &dispatch)?.as_deref() == Some(stamp.cycle_id.as_str())
         {
             return Ok(Some(stamp));

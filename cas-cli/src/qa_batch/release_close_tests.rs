@@ -846,6 +846,7 @@ fn published_train_closes_members_independently_cas_734b() {
                 .with_metadata(serde_json::to_value(cycle::Stamp {
                     cycle_id, approved_anchor: anchor.clone(), dispatch_id: dispatch.id,
                     verdict_id: verdict, registry_version: Some(crate::gates::registry_version_in_force()),
+                    reviewed_scope: None,
                 }).unwrap());
             cas_store::record_event_with_conn(&conn, &event).unwrap();
         }
@@ -1211,7 +1212,14 @@ fn administrative_corrections_keep_merged_delivery_approval_cas_ed55() {
     tasks.update(&recovered).unwrap();
     assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
     recovered.deliverables.declined_factory_branch_anchors = Some(vec![]);
+    // Widened proof targets were never reviewed, so they hold the member,
+    // unless the approval's stamp records that the review saw them.
+    recovered.proof_targets = vec!["cas --lib unreviewed".into()];
     tasks.update(&recovered).unwrap();
+    assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
+    conn.execute("UPDATE events SET metadata=json_set(metadata,'$.reviewed_scope',json(?1)) WHERE entity_id='ver-approved'",
+        [serde_json::json!({"proof_targets": recovered.proof_targets, "work_target": recovered.deliverables.work_target}).to_string()]).unwrap();
+    assert!(matches!(outcome(), Some(CassyMergeClose::AlreadyClosed)), "{:?}", outcome());
     // A later rejection withdraws it.
     verdict("ver-rejected", "rejected");
     assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
