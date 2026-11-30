@@ -264,17 +264,26 @@ async fn web_park_carries_source_test_receipt_over_dist_only_cas_15b6() {
     let mut env = TestEnvGuard::temp_home();
     let bundle = "hub-web/dist/app.js";
     let bundle_test = "hub-web/src/dist-manifest.test.ts";
+    let bundle_join_test = "hub-web/src/preview-isolation.test.ts";
+    let bundle_import_test = "hub-web/src/asset-import.test.ts";
     let source = "hub-web/src/pair.ts";
+    let source_title_test = "hub-web/src/toast-placement.test.ts";
     for source_changed in [false, true] {
         let fixture = fixture(&mut env, &[
             ("hub-web/package.json", "{}".into()),
             ("hub-web/vitest.config.ts", "export default {};\n".into()),
             (bundle, "// old build\n".into()),
             (source, "export const value = 1;\n".into()),
-            (bundle_test, "import { readFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('ships app', () => { readFileSync('../dist/app.js'); });\n".into()),
-        ], &[(UNIT, UNIT_BODY.into())], &[]);
+            (bundle_test, "import { readFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('ships app', () => readFileSync(new URL(process.env.DIST_URL ?? '../dist/app.js', import.meta.url)));\n".into()),
+            (bundle_join_test, "import { join } from 'node:path';\nimport { readFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('ships app', () => readFileSync(join(__dirname, '..', 'dist', 'app.js')));\n".into()),
+            (bundle_import_test, "import { it } from 'vitest';\nimport '../dist/app.js';\nit('ships app', () => {});\n".into()),
+        ], &[
+            (UNIT, UNIT_BODY.into()),
+            (source_title_test, "import { it } from 'vitest';\n// Historical comparison used '../dist/app.js'.\nit('toast stays below brand row (dist 3126b032)', () => {});\n".into()),
+        ], &[]);
         record_vitest(&fixture, UNIT, "pairs");
-        record_vitest(&fixture, bundle_test, "ships app");
+        record_vitest(&fixture, source_title_test, "toast stays below brand row (dist 3126b032)");
+        for reader in [bundle_test, bundle_join_test, bundle_import_test] { record_vitest(&fixture, reader, "ships app"); }
         let cas_root = fixture.project.join(".cas");
         let worker = cas_root.join("worktrees").join(WORKER);
         std::fs::write(worker.join(bundle), "// regenerated build\n").unwrap();
@@ -287,12 +296,14 @@ async fn web_park_carries_source_test_receipt_over_dist_only_cas_15b6() {
         assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{result}");
         assert_eq!(crate::gates::codes_in(&parked.notes).contains(&"G-61"), source_changed, "{}", parked.notes);
         let receipts = &parked.deliverables.test_receipts;
-        assert_eq!(receipts.len(), usize::from(!source_changed));
+        assert_eq!(receipts.len(), if source_changed { 0 } else { 2 });
         if !source_changed {
-            let receipt = &receipts[0];
-            assert_eq!(receipt.head, tip);
-            assert_eq!(receipt.tested_head, fixture.head);
-            assert_eq!(receipt.stability.as_ref().unwrap()["tests"][0]["path"], UNIT);
+            let paths = receipts.iter().map(|receipt| {
+                assert_eq!(receipt.head, tip);
+                assert_eq!(receipt.tested_head, fixture.head);
+                receipt.stability.as_ref().unwrap()["tests"][0]["path"].as_str().unwrap()
+            }).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(paths, std::collections::BTreeSet::from([UNIT, source_title_test]));
         }
     }
 }

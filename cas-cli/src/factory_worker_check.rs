@@ -1578,8 +1578,8 @@ fn invalidates_receipt(path: &str, inputs: &BTreeSet<String>, source_backed: boo
 
 fn source_backed_hub_web(repo: &Path, head: &str, stability: Option<&stability::Proof>, widened: Option<&widened::Proof>) -> bool {
     let source_spec = |path: &str| path.starts_with("hub-web/") && git(repo, &["show", &format!("{head}:{path}")])
-        .is_ok_and(|source| !source.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-            .any(|word| word.eq_ignore_ascii_case("dist")));
+        .and_then(|source| javascript::reads_committed_hub_bundle(path, &source))
+        .is_ok_and(|reads_bundle| !reads_bundle);
     stability.is_some_and(|proof| proof.runner == "vitest" && !proof.tests.is_empty()
         && proof.tests.iter().chain(&proof.inactive).map(|test| test.path.as_str()).collect::<BTreeSet<_>>()
             .into_iter().all(source_spec))
