@@ -52,6 +52,7 @@ journeys:
 
 EXAMPLE_SKILL = "---\nname: example\ndescription: Use when exercising the fixture contract.\n---\nfixture contract\n"
 VIOLET_SKILL = "---\nname: violet\ndescription: Use when posting to Slack.\n---\nShort body.\n"
+WORKFLOW_FIXTURE = "on: push\njobs:\n  fixture:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n"
 
 
 def catalog(name):
@@ -146,7 +147,7 @@ class FastRows(unittest.TestCase):
         self.write(skill + "SKILL.md", (ROOT / (skill + "SKILL.md")).read_text())
         self.write(skill + "references/failure-log.md", "- **version-literals** — fixture\n")
         self.write("scripts/release.sh", (ROOT / "scripts/release.sh").read_text())
-        self.write(".github/workflows/fixture.yml", "jobs:\n  fixture:\n    steps:\n      - run: echo safe\n")
+        self.write(".github/workflows/fixture.yml", WORKFLOW_FIXTURE)
         self.write("cargo-tripwire", '#!/bin/sh\necho called >> cargo-called\nexit 99\n')
         (self.repo / "cargo-tripwire").chmod(0o755)
         for args in (("init", "-q", "-b", "target"), ("config", "user.email", "test@example.invalid"),
@@ -540,7 +541,7 @@ esac
         unrelated = self.fast_from(base, POLICY_EXIT="17")
         self.assertEqual(unrelated.returncode, 0, unrelated.stdout + unrelated.stderr)
         self.assertFalse(marker.exists())
-        self.write(".github/workflows/fixture.yml", "jobs: {}\n")
+        self.write(".github/workflows/fixture.yml", WORKFLOW_FIXTURE.replace("echo safe", "echo policy-change"))
         self.commit()
         for status in (0, 17):
             with self.subTest(policy_exit=status):
