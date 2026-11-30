@@ -30,6 +30,10 @@ fn qa_rejection_quotes_never_grant_merge_sources_cas_09f7() {
     env.set("CAS_AGENT_ROLE", "worker");
     let (dir, service) = service("codex", AgentRole::Worker);
     let root = dir.path().join(".cas");
+    let git = std::process::Command::new("git")
+        .current_dir(dir.path()).args(["init", "-q", "-b", "main"]).output().unwrap();
+    assert!(git.status.success(), "{}", String::from_utf8_lossy(&git.stderr));
+    std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='qa-quoted-fixture'\n").unwrap();
     env.set("CAS_ROOT", &root);
     let tasks = service.inner.open_task_store().unwrap();
     for (index, marker) in ["a".repeat(40), "release/moving".into(), String::new()]

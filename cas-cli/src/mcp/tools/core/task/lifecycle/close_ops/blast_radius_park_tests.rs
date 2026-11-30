@@ -771,6 +771,7 @@ async fn a_missing_or_failed_fast_lane_receipt_holds_the_close_cas_5ea7() {
     let gh = state.join("gh");
     std::fs::write(&gh, format!(
         "#!/bin/sh\nS='{s}'\nif [ \"$1 $2\" = 'repo view' ]; then echo '{{\"nameWithOwner\":\"acme/cas\"}}'; exit 0; fi\n\
+         if [ \"$1 $2\" = 'pr list' ]; then echo '[]'; exit 0; fi\n\
          echo \"$*\" >> \"$S/calls\"\ncase \"$1 $4\" in\n\
          'api repos/acme/cas/commits/{merge}/check-runs') cat \"$S/checks.json\" ;;\n\
          'api repos/acme/cas/commits/{merge}/status') echo '{{\"statuses\":[{{\"context\":\"Vercel\",\"state\":\"success\"}}]}}' ;;\n\
