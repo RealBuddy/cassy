@@ -22521,15 +22521,9 @@ mod stalled_recipient_episode_tests_gh1119 {
             1,
             "three unread requests must cause one notice until recipient reads"
         );
-        let alerts = queue
-            .peek_for_targets(&["supervisor"], Some("session"), 10)
-            .unwrap();
-        assert_eq!(alerts.len(), 1);
-        assert!(
-            alerts[0]
-                .prompt
-                .contains("Further delivery-stalled notices are paused")
-        );
+        assert!(queue.peek_for_targets(&["supervisor"], Some("session"), 10).unwrap().is_empty());
+        let alerts = queue.poll_named_for_recipient("supervisor", Some("session"), &notices).unwrap();
+        assert_eq!(alerts.iter().map(|row| row.id).collect::<Vec<_>>(), notices);
         assert!(
             queue
                 .delivery_stalled_candidates("session", 0, 0, 20)

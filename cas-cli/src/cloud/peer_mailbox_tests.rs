@@ -1160,10 +1160,14 @@ async fn owner_and_worker_host_send_directly_and_lifecycle_notices_survive_park_
     let payloads = connection.prepare("SELECT payload FROM peer_message_outbox").unwrap()
         .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
     assert_eq!(payloads.len(), 3); // one explicit message, one result, one auto-unblock
+    let mut intents = Vec::new();
     for payload in payloads {
         let sent: PeerSend = serde_json::from_str(&payload).unwrap();
         assert_eq!((sent.sender_agent_id.as_str(), sent.recipient_agent_id.as_str()), ("owner", "worker"));
+        intents.push(split_message_intent(&sent.body).0);
     }
+    assert_eq!(intents.iter().filter(|kind| **kind == Some(PeerMessageKind::Ask)).count(), 1);
+    assert_eq!(intents.iter().filter(|kind| **kind == Some(PeerMessageKind::Status)).count(), 2);
     let root = host_machine.cas.clone();
     tokio::task::spawn_blocking(move || {
         use supervisor_push::{LifecycleTransition as Transition, LifecyclePushResult};
