@@ -2993,6 +2993,9 @@ async fn landed_takeover_reverifies_its_own_head_cas_15c2() {
         let mut env = TestEnvGuard::temp_home();
         let f = fixture_with_surface(&mut env, "note.txt", false);
         let repo = f.dir.path();
+        git(repo, &["config", "user.useConfigOnly", "true"]);
+        git(repo, &["config", "user.name", "CAS Test"]);
+        git(repo, &["config", "user.email", "cas@example.test"]);
         let root = repo.join(".cas");
         env.set("CAS_CLONE_PATH", repo);
         let tasks = open_task_store(&root).unwrap();
