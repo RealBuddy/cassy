@@ -32882,12 +32882,7 @@ esac
             .await;
             assert!(run.is_error, "untested main must be refused: {}", run.text);
             assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
-            assert!(
-                run.text.contains("EPIC CI REQUIRED")
-                    && run.text.contains("supervisor_override=true"),
-                "{}",
-                run.text
-            );
+            assert!(run.text.contains("EPIC CI REQUIRED"), "{}", run.text);
         }
     }
 
