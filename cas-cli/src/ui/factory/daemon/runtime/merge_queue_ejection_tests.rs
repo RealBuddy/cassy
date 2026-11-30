@@ -15,6 +15,7 @@ struct Fake {
     log: Option<&'static str>,
     ahead: Option<&'static str>,
     log_reads: std::cell::Cell<u32>,
+    annotations: &'static [&'static str],
 }
 
 fn failing_job(transport: &Fake, run_id: Option<u64>) -> Option<String> {
@@ -40,6 +41,9 @@ impl CiTransport for Fake {
     fn failed_log(&self, _: u64) -> Result<Option<String>, CiWatchError> {
         self.log_reads.set(self.log_reads.get() + 1);
         Ok(self.log.map(str::to_string))
+    }
+    fn failed_job_annotations(&self, _: u64) -> Result<Vec<String>, CiWatchError> {
+        Ok(self.annotations.iter().map(|a| a.to_string()).collect())
     }
     fn merge_queue_pull_requests(&self) -> Result<Vec<MergeQueuePullRequest>, CiWatchError> {
         Ok(Vec::new())
@@ -216,4 +220,67 @@ fn deliveries_skip_a_parked_task_whose_pr_merge_is_recorded_cas_c24e() {
     let mut polled: Vec<_> = awaiting_merge_deliveries(&cas_dir).into_iter().map(|d| d.task_id).collect();
     polled.sort();
     assert_eq!(polled, vec!["cas-develop-pr".to_string(), "cas-open-pr".to_string()], "a landed PR is not polled again");
+}
+
+/// cas-dab7: Nov 30's ejections. Run 46458709259 lost its hosted runner and
+/// PR #2673 was removed for `checks_timed_out`; each goes back in the queue
+/// once per head without waking anyone. A red test never does, and a second
+/// exit on the same head, or a requeue GitHub refuses, is relayed.
+#[test]
+fn infra_only_queue_exit_requeues_once_per_head_cas_dab7() {
+    use crate::ui::factory::daemon::runtime::ci_watch::{AheadEntry, MergeQueueEjection};
+    const LOST: &str = "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.";
+    let temp = tempfile::TempDir::new().unwrap();
+    let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+    let store = crate::store::open_task_store_cached(&cas_dir).unwrap();
+    store.add(&cas_types::Task::new("cas-pr".to_string(), "parked".to_string())).unwrap();
+    let exit = |run: Option<u64>, reason: Option<&str>, at: &str| MergeQueueEjection {
+        task_id: "cas-pr".to_string(),
+        worker: "w".to_string(),
+        pr_number: 2667,
+        failed_run_id: run,
+        occurrence: format!("queue-exit:{at}"),
+        head_sha: "b151f79b1".to_string(),
+        ahead: AheadEntry::Clear,
+        removal_reason: reason.map(str::to_string),
+        infra_cause: None,
+    };
+    let lost = Fake { job: Some("suite archive build"), annotations: &[LOST], ..Fake::default() };
+    let lookups = FailedRunLookups::default();
+    let mut runner_lost = exit(Some(46458709259), Some("failed_checks"), "17:06:56Z");
+    runner_lost.infra_cause = lookups.infra_cause(&lost, &runner_lost);
+    assert_eq!(runner_lost.infra_cause.as_deref(), Some("The hosted runner lost communication with the server"));
+
+    // A red test is the PR's own failure, whatever else the run reports.
+    const LOG: &str = include_str!("fixtures/gh-log-failed-44882742591.txt");
+    let red = Fake { job: Some("Rust Suite"), log: Some(LOG), annotations: &[LOST], ..Fake::default() };
+    let red_lookups = FailedRunLookups::default();
+    red_lookups.failing_job(&red, Some(7));
+    assert_eq!(red_lookups.infra_cause(&red, &exit(Some(7), Some("failed_checks"), "1")), None);
+    let plain = Fake { job: Some("Rust Suite"), annotations: &["Process completed with exit code 100."], ..Fake::default() };
+    assert_eq!(FailedRunLookups::default().infra_cause(&plain, &exit(Some(8), Some("failed_checks"), "1")), None);
+
+    let requeued = std::cell::RefCell::new(Vec::new());
+    let run = |ejections: Vec<MergeQueueEjection>, refuse: bool| {
+        let tagged = ejections.into_iter().map(|e| (e, None, false)).collect();
+        requeue_infra_exits(&cas_dir, tagged, |pr, head| {
+            requeued.borrow_mut().push((pr, head.to_string()));
+            if refuse { Err(CiWatchError::Unavailable("refused".to_string())) } else { Ok(()) }
+        }).len()
+    };
+    assert_eq!(run(vec![runner_lost.clone()], false), 0, "requeued, not relayed");
+    assert_eq!(run(vec![runner_lost.clone()], false), 0, "a repeat poll of that exit stays quiet");
+    let mut again = exit(Some(46482927938), Some("failed_checks"), "18:40:00Z");
+    again.infra_cause = runner_lost.infra_cause.clone();
+    assert_eq!(run(vec![again], false), 1, "a second exit on the head is relayed");
+    assert_eq!(*requeued.borrow(), vec![(2667, "b151f79b1".to_string())]);
+
+    // PR #2673: the check timed out and no run failed.
+    let mut timed_out = exit(None, Some("checks_timed_out"), "17:40:55Z");
+    timed_out.pr_number = 2673;
+    timed_out.infra_cause = FailedRunLookups::default().infra_cause(&plain, &timed_out);
+    assert!(timed_out.infra_cause.is_some());
+    assert_eq!(run(vec![timed_out.clone()], true), 1, "a refused requeue is relayed");
+    assert_eq!(run(vec![timed_out], false), 0);
+    assert_eq!(requeued.borrow().len(), 3);
 }

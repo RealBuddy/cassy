@@ -160,6 +160,11 @@ pub(crate) trait CiTransport {
     fn failed_job_detail(&self, run_id: u64) -> Result<Option<FailedJob>, CiWatchError> {
         Ok(self.failing_job(run_id)?.map(|name| FailedJob { name, step: None }))
     }
+    /// cas-dab7: annotation messages on the run's first failed job, where
+    /// GitHub says "The hosted runner lost communication with the server".
+    fn failed_job_annotations(&self, _run_id: u64) -> Result<Vec<String>, CiWatchError> {
+        Ok(Vec::new())
+    }
 }
 
 /// cas-e369: a failed job and the step inside it that failed.
@@ -455,6 +460,20 @@ pub(crate) struct MergeQueuePullRequest {
     pub auto_merge_request: Option<AutoMergeRequest>,
     #[serde(rename = "statusCheckRollup")]
     pub status_check_rollup: Option<StatusCheckRollup>,
+    /// cas-dab7: the PR's latest merge-queue removal.
+    #[serde(rename = "timelineItems", default)]
+    pub removals: Option<QueueRemovals>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct QueueRemovals {
+    pub nodes: Vec<QueueRemoval>,
+}
+
+/// GitHub's `RemovedFromMergeQueueEvent`; `reason` is e.g. `checks_timed_out`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct QueueRemoval {
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -492,6 +511,11 @@ pub(crate) struct MergeQueueEjection {
     /// cas-25ce: the merge-group entry this run was built on (GitHub names
     /// its commit in `pr-<n>-<base sha>`), which may be the real cause.
     pub ahead: AheadEntry,
+    /// cas-dab7: GitHub's reason for the PR's latest queue removal.
+    pub removal_reason: Option<String>,
+    /// cas-dab7: set when the exit was runner loss or a check timeout, not
+    /// the PR's code; the daemon requeues such an exit once per head.
+    pub infra_cause: Option<String>,
 }
 
 /// cas-f2ea: what the merge-group entry ahead of a failed run shows.
@@ -978,6 +1002,8 @@ struct JobsResponse {
 
 #[derive(Deserialize)]
 struct CiJob {
+    #[serde(default)]
+    id: u64,
     name: String,
     conclusion: Option<String>,
     #[serde(default)]
@@ -1203,7 +1229,7 @@ impl GhCiTransport {
                     "invalid GitHub repository for merge-queue watcher".to_string(),
                 )
             })?;
-        let query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequests(first: 100, states: OPEN) { nodes { number url headRefName headRefOid isInMergeQueue updatedAt autoMergeRequest { enabledAt } statusCheckRollup { state } } } } }";
+        let query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequests(first: 100, states: OPEN) { nodes { number url headRefName headRefOid isInMergeQueue updatedAt autoMergeRequest { enabledAt } statusCheckRollup { state } timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason } } } } } } }";
         let args = [
             "api".to_string(),
             "graphql".to_string(),
@@ -1224,6 +1250,13 @@ impl GhCiTransport {
         let response: MergeQueueGraphqlResponse = serde_json::from_slice(&bytes)
             .map_err(|e| CiWatchError::Malformed(format!("invalid merge-queue JSON: {e}")))?;
         Ok(response.data.repository.pull_requests.nodes)
+    }
+
+    /// cas-dab7: put a PR back in the merge queue at exactly `head`, as
+    /// delivery arms it.
+    pub(crate) fn requeue(&self, pr: u64, head: &str) -> Result<(), CiWatchError> {
+        let args = ["pr", "merge", &pr.to_string(), "--repo", &self.repo, "--auto", "--merge", "--match-head-commit", head];
+        self.gh_bytes(&args.map(str::to_string)).map(drop)
     }
 
     #[track_caller]
@@ -1483,6 +1516,17 @@ impl CiTransport for GhCiTransport {
             }))
     }
 
+    fn failed_job_annotations(&self, run_id: u64) -> Result<Vec<String>, CiWatchError> {
+        let failed = self.run_jobs(run_id)?.jobs.into_iter()
+            .find(|job| job_conclusion_is_failure(job.conclusion.as_deref()) && job.id != 0);
+        let Some(job) = failed else { return Ok(Vec::new()) };
+        let annotations: Vec<serde_json::Value> = self.gh_json(&[
+            "api".to_string(),
+            format!("repos/{}/check-runs/{}/annotations", self.repo, job.id),
+        ])?;
+        Ok(annotations.iter().filter_map(|a| a["message"].as_str().map(str::to_string)).collect())
+    }
+
     fn merge_queue_pull_requests(&self) -> Result<Vec<MergeQueuePullRequest>, CiWatchError> {
         self.merge_queue_listing(false)
     }
@@ -1702,12 +1746,13 @@ pub(crate) fn read_github(
     // cas-fd0a: name each ejection's failing job for the wake.
     let ejections = std::mem::take(&mut queue_poll.ejections)
         .into_iter()
-        .map(|ejection| {
+        .map(|mut ejection| {
             let job = lookups.failing_job(&transport, ejection.failed_run_id);
             // cas-bc25: keep the failing tests as data, so the repair verdict must name their class.
             crate::mcp::tools::core::task::repair_class::record_failing_tests(
                 cas_dir, &ejection.task_id, &lookups.failing_test_names(ejection.failed_run_id));
             let group_mate = lookups.ahead_may_be_cause(&transport, ejection.failed_run_id, ejection.ahead);
+            ejection.infra_cause = lookups.infra_cause(&transport, &ejection);
             (ejection, job, group_mate)
         })
         .collect();
@@ -1851,6 +1896,9 @@ pub(crate) fn collect_tracked_merge_queue_ejections(
             occurrence,
             head_sha: pr.head_sha.clone(),
             ahead,
+            removal_reason: pr.removals.as_ref()
+                .and_then(|removals| removals.nodes.last()?.reason.clone()),
+            infra_cause: None,
         });
     }
     poll.pr_lane_failures = collect_pr_lane_failures(transport, deliveries, &pulls, &runs)?;
@@ -2662,6 +2710,7 @@ mod tests {
             updated_at: updated_at.to_string(),
             auto_merge_request: None,
             status_check_rollup: None,
+            removals: None,
         }
     }
 
@@ -2683,6 +2732,7 @@ mod tests {
             status_check_rollup: Some(StatusCheckRollup {
                 state: "SUCCESS".to_string(),
             }),
+            removals: None,
         }
     }
 
