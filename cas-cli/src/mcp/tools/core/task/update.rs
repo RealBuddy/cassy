@@ -3228,6 +3228,17 @@ impl CasCore {
             }
         }
 
+        if task.status == TaskStatus::InProgress
+            && (task.assignee != prior_assignee || lifecycle_status_change.is_some())
+            && let Some(assignee) = task.assignee.as_deref()
+            && let Ok(agents) = self.open_agent_store().and_then(|store| store.list(None)
+                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string())))
+            && let Some((worker, _)) = assignment_agent(&agents, assignee)
+            && let Some(notice) = crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, worker, &task.id)
+        {
+            warnings.push(notice);
+        }
+
         if task.assignee.is_some() && task.assignee != prior_assignee {
             let publication = super::lifecycle::epic_lane::assignment_branch_note(&self.cas_root, task_store.as_ref(), &task);
             if !publication.is_empty() { warnings.push(publication.trim().to_string()); }

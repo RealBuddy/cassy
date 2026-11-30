@@ -78,26 +78,38 @@ pub(crate) fn retire_workers_with_snapshot(
 }
 
 #[cfg(unix)]
-pub(crate) fn release_repair_predecessor(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<()> {
+pub(crate) fn prepare_task_slot_for_launch(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<()> {
+    use super::owner;
     let cas_root = cas_root.canonicalize()?;
     let worktree = worktree.canonicalize()?;
-    let Some(previous) = super::owner::assigned_predecessor(&cas_root, &worktree, task_id) else {
-        return Ok(());
-    };
+    if !matches!(Path::new(task_id).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]) {
+        return Err(io::Error::other("invalid retirement artifact owner"));
+    }
+    let handoff = owner::task_slot_handoff_needed(&cas_root, &worktree, task_id)?;
+    if !handoff && owner::slot_key(&crate::factory_scratch::worker_target_dir(&worktree)).is_some() {
+        return owner::assign_slot(&cas_root, &worktree, Some(task_id));
+    }
+    let previous = owner::assigned_predecessor(&cas_root, &worktree, task_id);
+    if !handoff && previous.is_none() {
+        return owner::assign_slot(&cas_root, &worktree, Some(task_id));
+    }
     let config = crate::config::Config::load(&cas_root).map_err(io::Error::other)?;
     let artifacts = crate::config::project_factory_artifacts_root(
         &cas_root,
         &crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref()),
-    );
-    if Path::new(task_id).file_name().and_then(|name| name.to_str()) != Some(task_id) {
-        return Err(io::Error::other("invalid retirement artifact owner"));
-    }
-    if !retire(&cas_root, &previous, &artifacts.join(task_id), None, Some(task_id), retirement_process_uses, registered_live_owner)?
-        && super::owner::assigned_predecessor(&cas_root, &worktree, task_id).is_some()
+    ).join(task_id);
+    if let Some(previous) = previous
+        && !retire(&cas_root, &previous, &artifacts, None, Some(task_id), retirement_process_uses, registered_live_owner)?
+        && owner::assigned_predecessor(&cas_root, &worktree, task_id).is_some()
     {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "predecessor build slot is still in use"));
     }
-    Ok(())
+    if handoff
+        && !retire(&cas_root, &worktree, &artifacts, None, None, retirement_process_uses, registered_live_owner)?
+    {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "adopter build slot is still in use"));
+    }
+    owner::assign_slot(&cas_root, &worktree, Some(task_id))
 }
 
 fn task_owned_by(task: &cas_types::Task, agents: &[cas_types::Agent]) -> bool {

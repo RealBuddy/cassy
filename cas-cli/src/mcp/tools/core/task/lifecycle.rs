@@ -2635,24 +2635,10 @@ impl CasCore {
             None => self.get_agent_id().ok().and_then(|id| self.open_agent_store().ok()?.get(&id).ok()),
         };
         if result.is_error != Some(true)
-            && let Some(worker) = worker.filter(|worker| worker.role == cas_types::AgentRole::Worker)
+            && let Some(worker) = worker
+            && let Some(text) = crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, &worker, &task_id)
         {
-            #[cfg(unix)]
-            if let Some(path) = worker.metadata.get("clone_path")
-                && let Err(error) = crate::factory_target_cache::owner::bind_task(&self.cas_root, std::path::Path::new(path), &task_id)
-            {
-                tracing::warn!(%error, %task_id, "could not bind task to worker build slot");
-            }
-            let text = match crate::worker_sandbox_profile::relaunch_for_started_task(&self.cas_root, &worker, &task_id) {
-                Ok(false) => None,
-                Ok(true) => Some(format!(
-                    "\n\nSANDBOX RELAUNCH: this pane's OS sandbox was launched for other tasks, so Bash cannot write {task_id}'s artifact directory. Cassy is relaunching this worker with a profile for {task_id}; the task stays started and the relaunched pane is told to resume it. End your turn now and do not edit until the relaunch.")),
-                Err(error) => Some(format!(
-                    "\n\nSANDBOX RELAUNCH NOT QUEUED: {error}. Bash cannot write {task_id}'s artifact directory until this worker is relaunched; ask the supervisor to recycle it.")),
-            };
-            if let Some(text) = text {
-                result.content.push(rmcp::model::ContentBlock::text(text));
-            }
+            result.content.push(rmcp::model::ContentBlock::text(text));
         }
         Ok(result)
     }

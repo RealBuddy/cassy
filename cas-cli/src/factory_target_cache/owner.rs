@@ -291,13 +291,42 @@ pub(super) fn assigned_predecessor(cas_root: &Path, worktree: &Path, task_id: &s
         .map(|record| record.worktree)
 }
 
-pub(crate) fn bind_task(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<()> {
+pub(super) fn task_slot_handoff_needed(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<bool> {
+    let target = crate::factory_scratch::worker_target_dir(worktree);
+    if slot_key(&target).is_none() {
+        return Ok(false);
+    }
+    let worktree = worktree.canonicalize()?;
+    let (record, _) = paths(cas_root, &worktree, &target)?;
+    let current = read_record(&record)?;
+    if current.released || current.worktree != worktree {
+        return Err(io::Error::other("build slot assignment changed"));
+    }
+    if current.task_id.as_deref() == Some(task_id) {
+        return Ok(false);
+    }
+    let slots = slot_directory(cas_root);
+    Ok(target_slot_records(cas_root).any(|(name, path)| {
+        read_record(&path).is_ok_and(|record| {
+            record.worktree != worktree && record.task_id.as_deref() == Some(task_id)
+                && slots.join(name).is_dir()
+        })
+    }))
+}
+
+pub(crate) fn bind_task(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<bool> {
+    if task_slot_handoff_needed(cas_root, worktree, task_id)? {
+        return Ok(true);
+    }
     let target = crate::factory_scratch::worker_target_dir(worktree);
     if slot_key(&target).is_some() && let Some(mut lease) = for_retirement(cas_root, worktree)? {
+        if lease.record.task_id.as_deref() == Some(task_id) {
+            return Ok(false);
+        }
         lease.record.task_id = Some(task_id.to_owned());
         write_record(&lease.record_path, &lease.record)?;
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn release_unlaunched_slot(worktree: &Path) -> io::Result<()> {

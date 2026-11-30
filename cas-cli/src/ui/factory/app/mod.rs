@@ -1134,9 +1134,10 @@ fn prepare_worker_build_slot(wt: &WorktreePrep, task_id: Option<&str>) -> anyhow
         && root == wt.repo_root.join(".cas")
     {
         if let Some(task_id) = task_id {
-            crate::factory_target_cache::retirement::release_repair_predecessor(root, &wt.worktree_path, task_id)?;
+            crate::factory_target_cache::retirement::prepare_task_slot_for_launch(root, &wt.worktree_path, task_id)?;
+        } else {
+            crate::factory_target_cache::owner::assign_slot(root, &wt.worktree_path, None)?;
         }
-        crate::factory_target_cache::owner::assign_slot(root, &wt.worktree_path, task_id)?;
     }
     #[cfg(not(unix))]
     let _ = (wt, task_id);
