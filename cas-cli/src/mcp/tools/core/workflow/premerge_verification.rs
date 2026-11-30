@@ -805,16 +805,32 @@ impl Candidate {
         {
             self.verify_landing(&target)?;
             Ok(None)
-        } else if policy == TargetAdvancePolicy::RequireDisjoint && target != self.target_sha {
-            if !self.disjoint_target_advance(&target)? {
-                return Err("target moved into the reviewed delivery scope; review the new candidate".into());
-            }
-            let tree = regenerated_merge_tree(&self.repository, &target, &self.source_sha)?;
-            Ok(Some((target, tree)))
         } else {
-            self.tree_on(&target)?;
-            Ok(None)
+            let tree = self.tree_on_with_policy(&target, policy)?;
+            Ok((policy == TargetAdvancePolicy::RequireDisjoint && target != self.target_sha)
+                .then_some((target, tree)))
         }
+    }
+
+    fn delivery_diff(&self, base: &str) -> Result<Vec<u8>, String> {
+        git_bytes(&self.repository, &[
+            "diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv",
+            "-z", base, &self.source_sha, "--",
+        ])
+    }
+
+    fn target_touched_delivery(
+        &self, target: &str, base: &str, delivered: &[u8], ignore: impl Fn(&[u8]) -> bool,
+    ) -> Result<bool, String> {
+        let delivered_paths: std::collections::HashSet<_> = delivered.split(|byte| *byte == 0)
+            .skip(1).step_by(2).filter(|path| !ignore(path)).collect();
+        let incoming = git_bytes(&self.repository, &[
+            "log", "--format=", "--name-only", "-z", "--no-renames", "--no-notes", "--no-show-signature",
+            "--diff-merges=first-parent",
+            &format!("{}..{target}", self.target_sha), &format!("^{base}"), "--",
+        ])?;
+        Ok(incoming.split(|byte| *byte == 0).filter(|path| !path.is_empty())
+            .any(|path| delivered_paths.contains(path)))
     }
 
     fn disjoint_target_advance(&self, target: &str) -> Result<bool, String> {
@@ -823,28 +839,16 @@ impl Candidate {
             return Ok(false);
         }
         let merge_base = |target| git(repo, &["merge-base", "--all", target, &self.source_sha]);
-        let delivery = |base| git_bytes(repo, &[
-            "diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv",
-            "-z", base, &self.source_sha, "--",
-        ]);
         let original_base = merge_base(&self.target_sha)?;
         let current_base = merge_base(target)?;
         if original_base.lines().count() != 1 || current_base.lines().count() != 1 {
             return Ok(false);
         }
-        let reviewed = delivery(&original_base)?;
-        if current_base != original_base && delivery(&current_base)? != reviewed {
+        let reviewed = self.delivery_diff(&original_base)?;
+        if current_base != original_base && self.delivery_diff(&current_base)? != reviewed {
             return Ok(false);
         }
-        let delivered_paths: std::collections::HashSet<_> = reviewed.split(|byte| *byte == 0)
-            .skip(1).step_by(2).collect();
-        let incoming = git_bytes(repo, &[
-            "log", "--format=", "--name-only", "-z", "--no-renames", "--no-notes", "--no-show-signature",
-            "--diff-merges=first-parent",
-            &format!("{}..{target}", self.target_sha), "--",
-        ])?;
-        Ok(!incoming.split(|byte| *byte == 0).filter(|path| !path.is_empty())
-            .any(|path| delivered_paths.contains(path)))
+        Ok(!self.target_touched_delivery(target, &original_base, &reviewed, |_| false)?)
     }
 
     /// A late child may finish only the exact still-current reviewed candidate.
@@ -861,6 +865,10 @@ impl Candidate {
 
     /// Independently reviewed siblings cannot widen this delivery's approval.
     fn tree_on(&self, target: &str) -> Result<String, String> {
+        self.tree_on_with_policy(target, TargetAdvancePolicy::ExistingProof)
+    }
+
+    fn tree_on_with_policy(&self, target: &str, policy: TargetAdvancePolicy) -> Result<String, String> {
         // cas-4af9: the approval covers (source tip, candidate tree). A target
         // move that recomputes the exact reviewed tree, such as a ref fast-
         // forward or a queue merge of commits the source already carries,
@@ -869,7 +877,9 @@ impl Candidate {
             return Ok(self.tree.clone());
         }
         let tree = regenerated_merge_tree(&self.repository, target, &self.source_sha)?;
-        if tree == self.tree || self.disjoint_target_advance(target)? {
+        if (tree == self.tree && policy == TargetAdvancePolicy::ExistingProof)
+            || self.disjoint_target_advance(target)?
+        {
             return Ok(tree);
         }
         git(
@@ -898,6 +908,23 @@ impl Candidate {
         // are measured from the current merge base; target movement stays
         // measured from the reviewed target (cas-192b0).
         let delivered_base = git(&self.repository, &["merge-base", target, &self.source_sha])?;
+        if policy == TargetAdvancePolicy::RequireDisjoint {
+            let upkeep_changes = git_bytes(&self.repository, &[
+                "diff", "--name-only", "--no-renames", "-z", &self.target_sha, target, "--",
+                "docs/PRODUCT_OVERVIEW.md", "docs/qa/journeys.yaml",
+            ])?;
+            let ignore = |path: &[u8]| std::str::from_utf8(path).is_ok_and(|name| {
+                crate::factory_worker_check::append_only_or_generated(name)
+                    || (unchanged_upkeep.contains(&name)
+                        && upkeep_changes.split(|byte| *byte == 0).any(|changed| changed == path))
+            });
+            if self.target_touched_delivery(target, &delivered_base, &self.delivery_diff(&delivered_base)?, ignore)? {
+                return Err("target moved into the reviewed delivery scope; review the new candidate".into());
+            }
+            if tree == self.tree {
+                return Ok(tree);
+            }
+        }
         let changed = reviewed_changes(repository_proof::delivery_paths_changed(
             &self.repository,
             &delivered_base,
@@ -1125,12 +1152,23 @@ impl Approval {
         {
             return Err("rebuilt candidate does not match the clean merge".into());
         }
-        write_once(&candidate.directory()?.join(format!("advance-{target}.json")), &TargetAdvance {
+        let receipt = TargetAdvance {
             dispatch_id: self.dispatch_id.clone(),
             verdict_id: self.verdict_id.clone(),
             reviewed_candidate_sha: candidate.proof.head_commit.clone(),
             rebuilt_candidate_sha: rebuilt,
-        })
+        };
+        write_once(&candidate.directory()?.join(format!("advance-{target}.json")), &receipt)?;
+        let note = format!(
+            "Approval carried: dispatch={} verdict={} candidate={} -> {} (target {} -> {}).",
+            receipt.dispatch_id, receipt.verdict_id, receipt.reviewed_candidate_sha,
+            receipt.rebuilt_candidate_sha, candidate.target_sha, target,
+        );
+        let store = crate::store::open_task_store(&candidate.cas_root).map_err(|error| error.to_string())?;
+        if !store.get(&candidate.task_id).map_err(|error| error.to_string())?.notes.lines().any(|line| line == note) {
+            store.append_note(&candidate.task_id, &note).map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn verify_landing(&self, landed: &str) -> Result<(), String> {
@@ -1138,10 +1176,8 @@ impl Approval {
         if self.target_advance == TargetAdvancePolicy::RequireDisjoint {
             let target = candidate.landing_base(landed)?;
             if target != candidate.target_sha {
-                if !candidate.disjoint_target_advance(&target)? {
-                    return Err(crate::gates::tag("G-104", "landing target moved into the reviewed delivery scope"));
-                }
-                let tree = regenerated_merge_tree(&candidate.repository, &target, &candidate.source_sha)?;
+                let tree = candidate.tree_on_with_policy(&target, self.target_advance)
+                    .map_err(|error| crate::gates::tag("G-104", error))?;
                 candidate.verify_landed_tree(landed, &tree)?;
                 return self.record_target_advance(&target, &tree);
             }
