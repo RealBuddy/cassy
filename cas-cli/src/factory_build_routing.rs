@@ -1935,10 +1935,11 @@ mod tests {
         let tasks = core.open_task_store().unwrap();
         for action in ["update", "create", "mac-unavailable", "wrong-local", "mac-peer", "spawn"] {
             let _matching_peer = if action == "mac-peer" {
-                Some(Mock::given(method("GET")).and(path("/api/agents")).with_priority(1)
+                Some(Mock::given(method("GET")).and(path("/api/agents"))
                     .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![
                         linux.clone(), unknown.clone(), peer_on_platform("mac", 1, 6.0, 0, Some("macos")),
                     ])))
+                    .with_priority(1)
                     .mount_as_scoped(&server).await)
             } else { None };
             let id = format!("cas-{action}");
