@@ -42,6 +42,18 @@ pub(super) fn inputs(core: &CasCore, task: &Task, parent: Option<&Task>, dispatc
     let Some(prior) = history.iter().find(|verdict| matches!(verdict.status, VerificationStatus::Approved | VerificationStatus::Rejected)
         && verdict.dispatch_id.as_deref() != Some(&dispatch.id)) else { return Ok(full("first_review")); };
     let Some(prior_dispatch) = prior.dispatch_id.as_deref() else { return Ok(full("legacy_review")); };
+    if let Some(candidate) = original_candidate_for_dispatch(&core.cas_root, dispatch)? {
+        let prior = cas_store::get_verification_dispatch(&core.cas_root, prior_dispatch)
+            .map_err(|error| error.to_string())?;
+        if let Some(previous) = original_candidate_for_dispatch(&core.cas_root, &prior)?
+            && (previous.repository != candidate.repository
+                || previous.target_branch != candidate.target_branch
+                || (previous.target_sha != candidate.target_sha
+                    && !previous.disjoint_target_advance(&candidate.target_sha)?))
+        {
+            return Ok(full("target_scope_changed"));
+        }
+    }
     let previous: Scope = match std::fs::read(path(&core.cas_root, prior_dispatch)) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(full("legacy_review")),

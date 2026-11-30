@@ -264,6 +264,7 @@ pub(crate) struct Approval {
     pub candidate: Candidate,
     pub dispatch_id: String,
     pub verdict_id: String,
+    require_disjoint: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -274,6 +275,14 @@ struct Promotion {
     target_sha: String,
     candidate_tree: String,
     landed_sha: String,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct TargetAdvance {
+    dispatch_id: String,
+    verdict_id: String,
+    reviewed_candidate_sha: String,
+    rebuilt_candidate_sha: String,
 }
 
 mod peer;
@@ -313,6 +322,10 @@ fn proof_candidate_key(proof: &RepositoryProofBoundary) -> Result<Option<String>
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&git_bytes(repo, args)?).trim().to_string())
+}
+
+fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     if args.first() == Some(&"merge-tree") {
         // Candidate preparation precedes the manager's merge preflight.
         crate::worktree::git::ensure_merge_drivers(repo, args.get(2..).unwrap_or_default());
@@ -340,7 +353,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
         };
         return Err(format!("candidate `git {}`: {detail}", args.join(" ")));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(output.stdout)
 }
 
 /// Build the tree the merge will ship, including repository-owned regeneration.
@@ -764,6 +777,10 @@ impl Candidate {
     }
 
     pub(crate) fn validate(&self, root: &Path, task: &Task) -> Result<(), String> {
+        self.validate_on_target(root, task, false).map(|_| ())
+    }
+
+    fn validate_on_target(&self, root: &Path, task: &Task, require_disjoint: bool) -> Result<Option<(String, String)>, String> {
         if context_digest(root, task)? != self.context_digest
             || git(&self.repository, &["rev-parse", &self.source_branch])? != self.source_sha
         {
@@ -780,10 +797,48 @@ impl Candidate {
         )
         .is_ok()
         {
-            self.verify_landing(&target)
+            self.verify_landing(&target)?;
+            Ok(None)
+        } else if require_disjoint && target != self.target_sha {
+            if !self.disjoint_target_advance(&target)? {
+                return Err("target moved into the reviewed delivery scope; review the new candidate".into());
+            }
+            let tree = regenerated_merge_tree(&self.repository, &target, &self.source_sha)?;
+            Ok(Some((target, tree)))
         } else {
-            self.tree_on(&target).map(|_| ())
+            self.tree_on(&target)?;
+            Ok(None)
         }
+    }
+
+    fn disjoint_target_advance(&self, target: &str) -> Result<bool, String> {
+        let repo = &self.repository;
+        if git(repo, &["merge-base", "--is-ancestor", &self.target_sha, target]).is_err() {
+            return Ok(false);
+        }
+        let merge_base = |target| git(repo, &["merge-base", "--all", target, &self.source_sha]);
+        let delivery = |base| git_bytes(repo, &[
+            "diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv",
+            "-z", base, &self.source_sha, "--",
+        ]);
+        let original_base = merge_base(&self.target_sha)?;
+        let current_base = merge_base(target)?;
+        if original_base.lines().count() != 1 || current_base.lines().count() != 1 {
+            return Ok(false);
+        }
+        let reviewed = delivery(&original_base)?;
+        if current_base != original_base && delivery(&current_base)? != reviewed {
+            return Ok(false);
+        }
+        let delivered_paths: std::collections::HashSet<_> = reviewed.split(|byte| *byte == 0)
+            .skip(1).step_by(2).collect();
+        let incoming = git_bytes(repo, &[
+            "log", "--format=", "--name-only", "-z", "--no-renames", "--no-notes", "--no-show-signature",
+            "--diff-merges=first-parent",
+            &format!("{}..{target}", self.target_sha), "--",
+        ])?;
+        Ok(!incoming.split(|byte| *byte == 0).filter(|path| !path.is_empty())
+            .any(|path| delivered_paths.contains(path)))
     }
 
     /// A late child may finish only the exact still-current reviewed candidate.
@@ -808,8 +863,8 @@ impl Candidate {
             return Ok(self.tree.clone());
         }
         let tree = regenerated_merge_tree(&self.repository, target, &self.source_sha)?;
-        if tree == self.tree {
-            return Ok(self.tree.clone());
+        if tree == self.tree || self.disjoint_target_advance(target)? {
+            return Ok(tree);
         }
         git(
             &self.repository,
@@ -921,12 +976,16 @@ impl Candidate {
 
     pub(crate) fn verify_landing(&self, landed: &str) -> Result<(), String> {
         let expected = self.tree_on(&self.landing_base(landed)?)?;
+        self.verify_landed_tree(landed, &expected)
+    }
+
+    fn verify_landed_tree(&self, landed: &str, expected: &str) -> Result<(), String> {
         // Check the final bundle after regeneration, not the stale dist in
         // the merge commit below it. History/projection outputs retain their
         // existing regeneration exemption.
         let changed = git(
             &self.repository,
-            &["diff", "--name-only", "--no-renames", &expected, landed],
+            &["diff", "--name-only", "--no-renames", expected, landed],
         )?;
         if changed.lines().any(|path| {
             !crate::qa_pass::is_generated_artifact(path) || path.starts_with("hub-web/dist/")
@@ -1025,18 +1084,67 @@ impl Approval {
             return Err(crate::gates::tag("G-104", "the exact candidate approval is no longer current"));
         }
         let report = crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict(root, true, task, task);
-        if !report.is_ok_and(|report| !report.covered() || report.approves(&self.dispatch_id, &self.verdict_id)) {
+        let Ok(report) = report else {
+            return Err(crate::gates::tag("G-104", "the approved report proof is no longer current"));
+        };
+        if report.covered() && !report.approves(&self.dispatch_id, &self.verdict_id) {
             return Err(crate::gates::tag("G-104", "the approved report proof is no longer current"));
         }
-        self.candidate.validate(root, task).map_err(|error| crate::gates::tag("G-104", error))
+        if let Some((target, tree)) = self.candidate.validate_on_target(root, task, self.require_disjoint)
+            .map_err(|error| crate::gates::tag("G-104", error))?
+        {
+            self.record_target_advance(&target, &tree)?;
+        }
+        Ok(())
+    }
+
+    fn record_target_advance(&self, target: &str, tree: &str) -> Result<(), String> {
+        let candidate = &self.candidate;
+        let key = candidate_manifest_key(candidate)?;
+        let repo = &candidate.repository;
+        let reference = format!("refs/cas/verification-candidates/advance/{key}/{target}");
+        let _lock = crate::worktree::target_lock::lock_delivery_target(&candidate.cas_root, repo, &reference)
+            .map_err(|error| error.to_string())?;
+        let rebuilt = match git(repo, &["rev-parse", "--verify", "--quiet", &reference]) {
+            Ok(rebuilt) => rebuilt,
+            Err(_) => {
+                let rebuilt = git(repo, &["commit-tree", tree, "-p", target, "-p", &candidate.source_sha,
+                    "-m", "Rebuild approved premerge candidate"])?;
+                git(repo, &["update-ref", &reference, &rebuilt])?;
+                rebuilt
+            }
+        };
+        if git(repo, &["show", "-s", "--format=%T %P", &rebuilt])?
+            != format!("{tree} {target} {}", candidate.source_sha)
+        {
+            return Err("rebuilt candidate does not match the clean merge".into());
+        }
+        write_once(&candidate.directory()?.join(format!("advance-{target}.json")), &TargetAdvance {
+            dispatch_id: self.dispatch_id.clone(),
+            verdict_id: self.verdict_id.clone(),
+            reviewed_candidate_sha: candidate.proof.head_commit.clone(),
+            rebuilt_candidate_sha: rebuilt,
+        })
     }
 
     pub(crate) fn verify_landing(&self, landed: &str) -> Result<(), String> {
-        self.candidate.verify_landing(landed)
+        let candidate = &self.candidate;
+        if self.require_disjoint {
+            let target = candidate.landing_base(landed)?;
+            if target != candidate.target_sha {
+                if !candidate.disjoint_target_advance(&target)? {
+                    return Err(crate::gates::tag("G-104", "landing target moved into the reviewed delivery scope"));
+                }
+                let tree = regenerated_merge_tree(&candidate.repository, &target, &candidate.source_sha)?;
+                candidate.verify_landed_tree(landed, &tree)?;
+                return self.record_target_advance(&target, &tree);
+            }
+        }
+        candidate.verify_landing(landed)
     }
 
     pub(crate) fn promote(&self, landed: &str) -> Result<(), String> {
-        self.verify_landing(landed)?;
+        self.candidate.verify_landing(landed)?;
         let candidate = &self.candidate;
         let record = Promotion {
             dispatch_id: self.dispatch_id.clone(),
@@ -1137,6 +1245,7 @@ impl CasCore {
             candidate,
             dispatch_id: dispatch.id.clone(),
             verdict_id: verdict_id.into(),
+            require_disjoint: false,
         };
         if !approval.reconcile_promotion().map_err(fail)? {
             return Err(fail(
@@ -1427,6 +1536,7 @@ impl CasCore {
         }
         let mut inherited_supervisor_call = None;
         let mut drifted_dispatch = None;
+        let mut refreshed_target = false;
         if let Some(dispatch) = latest.as_ref()
             && let Some(candidate) =
                 candidate_for_dispatch(&self.cas_root, dispatch).map_err(fail)?
@@ -1438,6 +1548,9 @@ impl CasCore {
                 && verdict.as_ref().is_some_and(|verdict| {
                     verdict.status == VerificationStatus::Approved && !report.approves(&dispatch.id, &verdict.id)
                 });
+            let approved = dispatch.state == cas_types::VerificationDispatchState::Resolved
+                && verdict.as_ref().is_some_and(|verdict| verdict.status == VerificationStatus::Approved);
+            let require_disjoint = approved && !report.covered() && receipt.transaction().is_none();
             if dispatch.state == cas_types::VerificationDispatchState::Resolved
                 && !unbound_report_approval
                 && candidate.repository == repository
@@ -1453,18 +1566,24 @@ impl CasCore {
                     candidate: candidate.clone(),
                     dispatch_id: dispatch.id.clone(),
                     verdict_id: verdict.id.clone(),
+                    require_disjoint,
                 };
                 if approval.reconcile_promotion().map_err(fail)? {
                     return Ok(Some(approval));
                 }
             }
-            if candidate.context_digest == digest
-                && !unbound_report_approval
-                && dispatch.state != cas_types::VerificationDispatchState::Invalidated
+            let same_boundary = candidate.context_digest == digest
                 && candidate.repository == repository
                 && candidate.source_branch == source
-                && candidate.target_branch == target
-                && (candidate.validate(&self.cas_root, task).is_ok()
+                && candidate.target_branch == target;
+            if same_boundary && require_disjoint && task.delivery_mode != cas_types::DeliveryMode::LocalMerge {
+                refresh_review_target(repo, target).map_err(fail)?;
+                refreshed_target = true;
+            }
+            if same_boundary
+                && !unbound_report_approval
+                && dispatch.state != cas_types::VerificationDispatchState::Invalidated
+                && (candidate.validate_on_target(&self.cas_root, task, require_disjoint).is_ok()
                     || (receipt.transaction().is_some()
                         && repository_proof::verify_repository_proof(&candidate.proof).is_ok()))
             {
@@ -1472,28 +1591,11 @@ impl CasCore {
                     && let Some(verdict) =
                         verdict.filter(|verdict| verdict.status == VerificationStatus::Approved)
                 {
-                    let target_sha = review_target(repo, target).map_err(fail)?;
-                    if target_sha != candidate.target_sha {
-                        let base = git(repo, &["merge-base", &candidate.target_sha, &candidate.source_sha])
-                            .map_err(fail)?;
-                        if repository_proof::delivery_paths_changed(repo, &base,
-                            &candidate.source_sha, &candidate.target_sha, &target_sha)
-                            .map_err(fail)?.is_empty()
-                        {
-                            let receipt = format!(
-                                "approval carried: disjoint train delta; dispatch={} verdict={} target={} -> {}.",
-                                dispatch.id, verdict.id, candidate.target_sha, target_sha,
-                            );
-                            let store = self.open_task_store()?;
-                            if !store.get(&task.id).map_err(fail)?.notes.lines().any(|line| line == receipt) {
-                                store.append_note(&task.id, &receipt).map_err(fail)?;
-                            }
-                        }
-                    }
                     return Ok(Some(Approval {
                         candidate,
                         dispatch_id: dispatch.id.clone(),
                         verdict_id: verdict.id,
+                        require_disjoint,
                     }));
                 }
                 let dispatch = automatic::recover_expired_claim(self, dispatch).map_err(fail)?;
@@ -1553,8 +1655,9 @@ impl CasCore {
             true,
         )
         .map_err(fail)?;
-        // Only a new review reads origin before the merge lock.
-        refresh_review_target(repo, target).map_err(fail)?;
+        if !refreshed_target {
+            refresh_review_target(repo, target).map_err(fail)?;
+        }
         let candidate = self.build_verification_candidate(
             task,
             repo,
@@ -2988,11 +3091,11 @@ mod tests {
         format!("{heading}\n{}{body}\n{}footer\n", "filler\n".repeat(8), "filler\n".repeat(8))
     }
 
-    fn approved_train_delivery() -> ApprovedTrainDelivery {
+    fn approved_train_delivery(target: &str) -> ApprovedTrainDelivery {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        run(repo, &["init", "-q", "-b", "epic/train"]);
+        run(repo, &["init", "-q", "-b", target]);
         run(repo, &["config", "user.name", "Fixture"]);
         run(repo, &["config", "user.email", "fixture@example.invalid"]);
         let root = crate::store::init_cas_dir(repo).unwrap();
@@ -3015,15 +3118,15 @@ mod tests {
         task.deliverables.parked_branch = Some("factory/worker".into());
         let mut epic = Task::new("cas-f638-epic".into(), "Train".into());
         epic.task_type = cas_types::TaskType::Epic;
-        epic.branch = Some("epic/train".into());
+        epic.branch = Some(target.into());
         let tasks = core.open_task_store().unwrap();
         tasks.add(&epic).unwrap();
         tasks.add(&task).unwrap();
         tasks.add_dependency(&cas_types::Dependency::new(task.id.clone(), epic.id.clone(),
             cas_types::DependencyType::ParentChild)).unwrap();
         core.open_worktree_store().unwrap().add(&cas_types::Worktree::new("factory/worker".into(),
-            "factory/worker".into(), "epic/train".into(), lane)).unwrap();
-        let candidate = core.build_verification_candidate_sync(&task, repo, "factory/worker", "epic/train",
+            "factory/worker".into(), target.into(), lane)).unwrap();
+        let candidate = core.build_verification_candidate_sync(&task, repo, "factory/worker", target,
             context_digest(&root, &task).unwrap(), None).unwrap();
         let dispatch = cas_store::create_verification_dispatch_bound(&root, &task.id, &owner.id, &owner.id,
             &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()),
@@ -3039,9 +3142,60 @@ mod tests {
     }
 
     #[test]
+    fn approved_delivery_carries_only_across_disjoint_main_commits_cas_4045() {
+        for (overlap, revert) in [(false, false), (true, false), (true, true)] {
+            let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } =
+                approved_train_delivery("main");
+            let repo = dir.path();
+            let moved = if overlap {
+                let edit = commit_file(repo, "README.md", &train_readme("new heading", "base"), "edit delivered file");
+                if revert {
+                    run(repo, &["revert", "--no-edit", &edit]);
+                    run(repo, &["rev-parse", "HEAD"])
+                } else {
+                    edit
+                }
+            } else {
+                commit_file(repo, "sibling.txt", "unrelated\n", "land sibling delivery")
+            };
+            let tree = run(repo, &["merge-tree", "--write-tree", &moved, &source]);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let result = runtime.block_on(core.worktree_merge("factory/worker", false, Some(&task.id),
+                true, Some(false), false, None));
+            let latest = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+            let audit = candidate.directory().unwrap().join(format!("advance-{moved}.json"));
+            if overlap {
+                assert!(result.is_err(), "overlap={overlap} revert={revert}: {result:?}");
+                assert_ne!(latest.id, dispatch.id);
+                assert_eq!(run(repo, &["rev-parse", "main"]), moved);
+                assert!(!audit.exists());
+                let fresh = original_candidate_for_dispatch(&root, &latest).unwrap().unwrap();
+                assert_eq!(fresh.target_sha, moved);
+                let mut repaired = task.clone();
+                repaired.notes.push_str(cas_store::REQUEST_CHANGES_AUDIT_PREFIX);
+                let parent = core.open_task_store().unwrap().get_parent_epic(&task.id).unwrap();
+                let review = review_scope::inputs(&core, &repaired, parent.as_ref(), &latest).unwrap();
+                assert_eq!(review["mode"], "full");
+            } else {
+                let result = result.unwrap();
+                assert_ne!(result.is_error, Some(true), "{result:?}");
+                assert_eq!(latest.id, dispatch.id);
+                assert_eq!(run(repo, &["rev-parse", "main^{tree}"]), tree);
+                run(repo, &["merge-base", "--is-ancestor", &source, "main"]);
+                let receipt: TargetAdvance = serde_json::from_slice(&std::fs::read(audit).unwrap()).unwrap();
+                assert_eq!(receipt.dispatch_id, dispatch.id);
+                assert_eq!(receipt.reviewed_candidate_sha, candidate.proof.head_commit);
+                assert_ne!(receipt.rebuilt_candidate_sha, receipt.reviewed_candidate_sha);
+                assert_eq!(run(repo, &["show", "-s", "--format=%T %P", &receipt.rebuilt_candidate_sha]),
+                    format!("{tree} {moved} {source}"));
+            }
+        }
+    }
+
+    #[test]
     fn approved_merge_continues_when_candidate_preparation_finishes_cas_f638() {
         use std::time::Duration;
-        let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } = approved_train_delivery();
+        let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } = approved_train_delivery("epic/train");
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let (notice_core, notice_task) = (core.clone(), task.clone());
         let CandidatePreparation::Pending(Some(job)) = bounded_candidate_preparation(
@@ -3064,7 +3218,7 @@ mod tests {
 
     #[test]
     fn landed_approved_delivery_closes_without_another_review_cas_f638() {
-        let ApprovedTrainDelivery { _env, dir, root, core, task, dispatch, .. } = approved_train_delivery();
+        let ApprovedTrainDelivery { _env, dir, root, core, task, dispatch, .. } = approved_train_delivery("epic/train");
         let repo = dir.path();
         commit_file(repo, "README.md", &train_readme("new heading", "base"), "target edits a delivered file");
         run(repo, &["merge", "-q", "--no-ff", "factory/worker", "-m", "Merge pull request"]);
