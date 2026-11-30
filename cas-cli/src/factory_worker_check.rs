@@ -2258,6 +2258,17 @@ pub(crate) fn lane_is_busy(_cas_root: &Path, _repo: &Path) -> std::io::Result<bo
 }
 
 #[cfg(unix)]
+fn worker_sccache() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("CAS_FACTORY_DISABLE_SCCACHE").as_deref() == Ok("1") {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).filter(|dir| dir.is_absolute()).map(|dir| dir.join("sccache"))
+        .find(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(unix)]
 fn discard_shared_fingerprints(target: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
@@ -2910,13 +2921,23 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         .args(&cargo_args)
         .current_dir(&repo)
         .env("CARGO_TARGET_DIR", &target_dir)
-        // Never let a long-lived compiler cache retain the target lease.
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "");
     // A separate short namespace leaves room for Unix socket fixture names.
     let temporary = crate::factory_scratch::prepare_test_tmp(&cas_root, &repo)?;
     for key in ["TMPDIR", "TMP", "TEMP"] {
         command.env(key, &temporary);
+    }
+    #[cfg(unix)]
+    if crate::factory_target_cache::owner::slot_key(&target_dir).is_some()
+        && let Some(cache) = worker_sccache()
+    {
+        let cache_tmp = slots.join("sccache-tmp");
+        std::fs::create_dir_all(&cache_tmp)?;
+        command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(&slots)?)
+            .env("CAS_WORKER_SCCACHE", cache)
+            .env("CAS_WORKER_SCCACHE_TMPDIR", cache_tmp)
+            .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
     }
     for spec in test_env {
         let (key, value) = test_environment_spec(spec).expect("validated test environment");

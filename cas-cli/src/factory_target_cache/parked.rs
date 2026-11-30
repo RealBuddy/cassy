@@ -134,6 +134,10 @@ fn park_at(
             {
                 return None;
             }
+            #[cfg(unix)]
+            if super::owner::slot_key(&crate::factory_scratch::worker_target_dir(&record.worktree)).is_some() {
+                return None;
+            }
             Some((
                 entry.metadata().ok()?.modified().ok()?,
                 entry.path(),

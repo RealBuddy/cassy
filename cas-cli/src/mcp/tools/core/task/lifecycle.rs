@@ -2637,6 +2637,12 @@ impl CasCore {
         if result.is_error != Some(true)
             && let Some(worker) = worker.filter(|worker| worker.role == cas_types::AgentRole::Worker)
         {
+            #[cfg(unix)]
+            if let Some(path) = worker.metadata.get("clone_path")
+                && let Err(error) = crate::factory_target_cache::owner::bind_task(&self.cas_root, std::path::Path::new(path), &task_id)
+            {
+                tracing::warn!(%error, %task_id, "could not bind task to worker build slot");
+            }
             let text = match crate::worker_sandbox_profile::relaunch_for_started_task(&self.cas_root, &worker, &task_id) {
                 Ok(false) => None,
                 Ok(true) => Some(format!(

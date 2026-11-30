@@ -3967,12 +3967,13 @@ cannot evict main's dependencies from the shared 10 GB cache (`ci.yml`,
 `lane.yml`, `release-prebuild.yml`). A read-only branch run is expected, not a
 cache fault.
 
-Capped worker checks and named tests override both `RUSTC_WRAPPER` and
-`RUSTC_WORKSPACE_WRAPPER` with empty strings, including Cargo-config and
-`CARGO_BUILD_*` fallbacks. Their Cargo/rustc descendants inherit a private target
-lifetime lease; a compiler-cache daemon must not retain it after Cargo exits.
-Prestarting sccache cannot prevent its client from spawning another daemon if
-the server exits. Supervisor and CI builds keep their configured wrappers.
+Capped worker checks and named tests use sccache for leased build slots when
+it is available on PATH. They otherwise compile directly. The sccache launcher
+closes the inherited target lease before starting the client, including when
+the client starts a replacement server. Cargo holds the lease for the build.
+`CAS_FACTORY_DISABLE_SCCACHE=1` compiles directly. Capped runs clear inherited
+workspace wrappers and Cargo-config fallbacks. Supervisor and CI builds keep
+their configured wrappers.
 
 When a worker delivery parks awaiting merge or closes, Cassy keeps only
 `factory.target_cache_retention_count` warm parked check caches (default: 1).
@@ -3984,8 +3985,10 @@ The next check re-seeds missing debug outputs from the immutable baseline.
 Active builders and open test/output handles prevent reclamation. Source files,
 receipts and the baseline stay intact; concurrent workers keep independent targets.
 
-Actual worker shutdown also reclaims the complete `target/` after lane, Cargo
-lock, registered-checkout and process checks. Before deletion, non-build files
+Actual worker shutdown releases a managed build slot after lane, Cargo lock,
+registered-checkout and process checks. A replacement assigned to the same
+task can reuse that slot. Other workers reuse unreserved slots. Older in-tree
+targets are reclaimed by the same retirement checks. Before either operation, non-build files
 including check logs and `nextest` receipts are copied, synced and verified in
 `<project-artifacts>/<last-task>/retired-target/<worker>/<head>-<attempt>/`.
 A worker without an associated task uses the inventory-only `_retired-workers`
@@ -4220,8 +4223,9 @@ The value must be an absolute path. Once it is set, each project gets its own
 `<scratch_root>/<project-key>/` directory, where the key is the
 `<name>-<sha256>` label the durable artifacts root uses:
 
-- Each managed worker (`.cas/worktrees/<name>`) builds into
-  `<scratch_root>/<project-key>/targets/<name>`. The spawn environment's
+- Each managed Rust worker (`.cas/worktrees/<name>`) leases
+  `<scratch_root>/<project-key>/targets/slot-<id>` or `.cas/targets/slot-<id>`
+  when the scratch root is unset. The spawn environment's
   `CARGO_TARGET_DIR`, the capped worker check, target seeding, ownership
   leases, parking and retirement all resolve this same path. Sources stay in
   the checkout, and the main checkout and lane previews keep their in-tree
