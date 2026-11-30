@@ -5326,7 +5326,7 @@ impl FactoryDaemon {
         crate::ui::factory::record_daemon_lifecycle(
             &self.session_name,
             "stopping",
-            "shutdown requested (supervisor exit, quit or signal; the cause is in the runtime log); tearing down",
+            "shutdown requested (empty factory, confirmed Exit, quit or signal; the cause is in the runtime log); tearing down",
         );
 
         // End only this session's Violet watches before removing its liveness
@@ -6427,7 +6427,7 @@ async fn persist_communication_session_summary(cas_dir: std::path::PathBuf, sess
 #[cfg(test)]
 mod communication_summary_tests {
     #[tokio::test]
-    async fn supervisor_exit_reports_and_releases_unfinished_worker_cas_affc() {
+    async fn factory_teardown_reports_and_releases_unfinished_worker_cas_affc() {
         use std::io::Read;
         use std::os::unix::net::UnixStream;
         for owned in [true, false] {
@@ -6522,10 +6522,6 @@ done
                 WHEN new.key LIKE 'commander.command.v1.%' BEGIN SELECT RAISE(ABORT, 'forced receipt failure'); END;").unwrap();
         }
         let supervisor_name = supervisor.clone();
-        daemon.handle_mux_event(cas_mux::MuxEvent::PaneExited {
-            pane_id: supervisor, exit_code: Some(0), exit_signal: None,
-        }).await;
-        assert!(daemon.shutdown.load(std::sync::atomic::Ordering::Relaxed));
         daemon.cleanup().await.unwrap();
         let receipt = daemon.session_manager.ended_sessions().unwrap().remove(0);
         drop(daemon);

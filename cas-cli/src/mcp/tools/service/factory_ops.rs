@@ -3555,7 +3555,7 @@ impl CasService {
             crate::factory_session_scope::foreign_owner_in_store(
                 &self.inner.cas_root,
                 |agents, caller, now| {
-                    crate::factory_session_scope::foreign_owner_of_worker(agents, caller, name, now)
+                    crate::factory_session_scope::foreign_owner_of_worker(Some(&self.inner.cas_root), agents, caller, name, now)
                 },
             )
             .map(|(owner, caller)| {
@@ -3564,7 +3564,7 @@ impl CasService {
         }) {
             return Err(Self::error(
                 ErrorCode::INVALID_PARAMS,
-                format!("{refusal} Pick a different worker name."),
+                crate::gates::tag("G-93", format!("{refusal} Pick a different worker name.")),
             ));
         }
 
@@ -4701,8 +4701,7 @@ impl CasService {
         )))
     }
 
-    /// Ask the daemon to replace only this supervisor's pane (cas-b492). Its
-    /// workers keep running; a plain supervisor exit still stops the factory.
+    /// Ask the daemon to replace only this supervisor's pane (cas-b492).
     pub(super) async fn factory_restart_supervisor(
         &self,
         _req: FactoryRequest,
