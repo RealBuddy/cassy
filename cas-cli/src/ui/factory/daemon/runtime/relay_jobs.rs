@@ -571,6 +571,16 @@ impl RelayJobs {
         self.written_at.len()
     }
 
+    pub(super) fn take_crash_completions(&mut self, jobs: &mut QueueJobs) -> Vec<RelayDone> {
+        jobs.apply_completions();
+        jobs.take_external_completions_matching(|result| {
+            result.kind == RELAY_WRITE
+                && result.key.strip_prefix(RELAY_WRITE)
+                    .and_then(|key| key.strip_prefix(':'))
+                    .is_some_and(|key| self.crash_cleanups.contains_key(key))
+        }).into_iter().filter_map(|result| self.accept(result)).collect()
+    }
+
     fn accept(&mut self, result: JobResult<ExternalOutcome>) -> Option<RelayDone> {
         let JobResult {
             kind,

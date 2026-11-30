@@ -4128,15 +4128,19 @@ impl FactoryApp {
 
     /// Apply finished removals without waiting for Git or filesystem work.
     pub(crate) fn poll_worker_worktree_cleanups(&mut self) {
+        self.apply_finished_worker_cleanups();
+        // Apply completion before adopting the next same-name queue entry, so
+        // the fence transfers in this pass before any pending spawn runs.
+        self.adopt_worker_cleanup_intents(true);
+    }
+
+    pub(in crate::ui::factory::app) fn apply_finished_worker_cleanups(&mut self) {
         let mut pending = Vec::new();
         for job in std::mem::take(&mut self.worktree_cleanup_jobs) {
             if job.handle.is_finished() { self.apply_worker_cleanup(job); }
             else { pending.push(job); }
         }
         self.worktree_cleanup_jobs = pending;
-        // Apply completion before adopting the next same-name queue entry, so
-        // the fence transfers in this pass before any pending spawn runs.
-        self.adopt_worker_cleanup_intents(true);
     }
 
     fn apply_worker_cleanup(&mut self, job: WorkerCleanupJob) {
