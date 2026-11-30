@@ -1109,7 +1109,7 @@ pub(crate) fn worker_spawn_prompt(
         {
             let ids = crate::rule_refs::task_rule_ids(&task, &rules);
             if !ids.is_empty() {
-                message.push_str(&format!("\n\nRule references required for {}: put `cas-rule: <id> scope: <JSON-quoted verbatim scope>` comments beside rule-driven code and tests. Declare `Rule-driven sites: [{{\"rule_id\":\"<id>\",\"path\":\"src/file.rs\",\"anchor\":\"<exact source line>\"}}]` in the brief or close receipt. Close checks each declared anchor and coverage of every cited rule; the verifier checks omitted sites. Use `cas rules refs <id>` to inspect references.", ids.into_iter().collect::<Vec<_>>().join(", ")));
+                message.push_str(&format!("\n\nRule references required for {}. Declare causal code and test sites in the brief or close receipt:\n{}\nClose checks each anchor and scope; the verifier checks for omitted sites.", ids.into_iter().collect::<Vec<_>>().join(", "), crate::rule_refs::RULE_DRIVEN_SITES_EXAMPLE));
             }
         }
     }
@@ -16556,10 +16556,6 @@ mod tests {
         assert!(!prompt.contains("Old brief"), "{prompt}");
         // pin: a note after the brief is not part of it.
         assert!(!prompt.contains("a later note"), "{prompt}");
-        // pin: the machine marker and declaration contract must reach a worker
-        // before it implements a task that cites an existing rule.
-        assert!(prompt.contains("Rule references required for rule-177"), "{prompt}");
-        // pin: Rule-driven sites: is the machine-readable receipt field name.
         assert!(prompt.contains("Rule-driven sites:"), "{prompt}");
         emit_verification_dispatch_handoff(
             &cas_dir, queue.as_ref(), "vd-focus", &task.id, "supervisor",

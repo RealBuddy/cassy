@@ -28568,54 +28568,54 @@ mod merge_state_gate_tests {
 
 
     #[tokio::test]
-    async fn close_requires_every_declared_rule_site_before_park_cas_4f87() {
+    async fn close_parks_rule_198_sites_without_source_markers_cas_ec75() {
         let fixture = unpushed_anchor_fixture(TaskStatus::InProgress, AnchorChoice::Pushed);
         let root = fixture.dir.path();
         let rules = crate::store::open_rule_store(&root.join(".cas")).unwrap();
         rules.init().unwrap();
-        let mut rule = Rule::new("rule-177".into(), "Only the SMS send path".into());
+        let scope = "Do not add comments in source or tests";
+        let mut rule = Rule::new("rule-198".into(), scope.into());
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
-            name: "Ben".into(), quote: "Only the SMS send path".into(), scope: "Only the SMS send path".into(),
+            name: "Operator".into(),
+            quote: scope.into(),
+            scope: scope.into(),
         });
         rules.add(&rule).unwrap();
-        let declarations = concat!(
-            "Rule-driven sites: [",
-            "{\"rule_id\":\"rule-177\",\"path\":\"delivery.rs\",\"anchor\":\"fn send() {}\"},",
-            "{\"rule_id\":\"rule-177\",\"path\":\"delivery_test.rs\",\"anchor\":\"fn test_send() {}\"}]"
-        );
-        let marker = "// cas-rule: rule-177 scope: \"Only the SMS send path\"\n";
-        for marked in 0..=3 {
-            let production_marker = if marked == 2 { "// cas-rule: rule-177 scope: \"Every sending path\"\n" } else if marked > 0 { marker } else { "" };
-            std::fs::write(root.join("delivery.rs"), format!("{production_marker}fn send() {{}}\n")).unwrap();
-            std::fs::write(root.join("delivery_test.rs"), format!("{}fn test_send() {{}}\n", if marked > 1 { marker } else { "" })).unwrap();
-            git(root, &["add", "delivery.rs", "delivery_test.rs"]);
-            git(root, &["commit", "-q", "-m", "fix(cas-anchor): rule-driven sites"]);
-            git(root, &["push", "-q", "origin", &fixture.branch]);
-            let mut task = fixture.store.get(&fixture.task_id).unwrap();
-            task.description = "Apply rule-177 to the SMS path; rule-1770 is not this rule.".into();
-            task.notes = if marked < 2 {
-                format!("[2026-11-03 12:00] 📌 SPAWN BRIEF Apply rule-177.\n{declarations}")
-            } else { String::new() };
-            fixture.store.update(&task).unwrap();
-            // The worker can declare symbols in its receipt instead of the brief.
-            let reason = if marked >= 2 { format!("ready\n{declarations}") } else { "ready".into() };
+        std::fs::write(root.join("delivery.rs"), "fn send() {}\n").unwrap();
+        std::fs::write(root.join("delivery_test.rs"), "fn test_send() {}\n").unwrap();
+        git(root, &["add", "delivery.rs", "delivery_test.rs"]);
+        git(root, &["commit", "-q", "-m", "fix(cas-anchor): rule-driven sites"]);
+        git(root, &["push", "-q", "origin", &fixture.branch]);
+        let test_site = serde_json::json!({
+            "rule_id": rule.id, "path": "delivery_test.rs", "anchor": "fn test_send() {}",
+        });
+        let brief_sites = serde_json::json!([{
+            "rule_id": rule.id, "path": "delivery.rs", "anchor": "fn send() {}", "scope": scope,
+        }, test_site]);
+        let mut task = fixture.store.get(&fixture.task_id).unwrap();
+        task.description = "Apply rule-198 to the send path and its test.".into();
+        task.notes = format!("[2026-11-30 12:00] 📌 SPAWN BRIEF Apply rule-198.\nRule-driven sites: {brief_sites}");
+        fixture.store.update(&task).unwrap();
+
+        for (recorded_scope, accepted) in [(None, false), (Some("All code and documentation"), false), (Some(scope), true)] {
+            let reason = recorded_scope.map_or_else(|| "ready".into(), |recorded_scope| {
+                let mut site = test_site.clone();
+                site["scope"] = recorded_scope.into();
+                format!("ready\nRule-driven sites: [{}]", site)
+            });
             let response = fixture.service.task(Parameters(serde_json::from_value(serde_json::json!({
                 "action":"close", "id":fixture.task_id, "reason":reason,
             })).unwrap())).await.unwrap();
             let text = response.content.iter().filter_map(|item| match item {
                 rmcp::model::ContentBlock::Text(text) => Some(text.text.as_str()), _ => None,
             }).collect::<Vec<_>>().join("\n");
-            if marked < 3 {
-                assert!(text.contains("RULE REFERENCES REQUIRED"), "unmarked sites must refuse before park: {text}");
-                if marked < 2 {
-                    assert!(text.contains("delivery_test.rs"), "every declared site must be named: {text}");
-                } else {
-                    assert!(text.contains("stakeholder.scope"), "broadened stored scope must refuse: {text}");
-                }
-                assert_ne!(fixture.store.get(&fixture.task_id).unwrap().status, TaskStatus::AwaitingMerge);
+            let stored = fixture.store.get(&fixture.task_id).unwrap();
+            assert_eq!(!crate::gates::codes_in(&text).contains(&"G-48"), accepted, "{text}");
+            if accepted {
+                assert_eq!(stored.status, TaskStatus::AwaitingMerge, "{text}");
+                assert_eq!(stored.deliverables.parked_close_reason.as_deref(), Some(reason.as_str()));
             } else {
-                assert!(!text.contains("RULE REFERENCES REQUIRED"), "valid markers must pass: {text}");
-                assert!(text.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "the normal merge gate must still run: {text}");
+                assert_eq!(stored.status, TaskStatus::InProgress, "{text}");
             }
         }
     }
@@ -28634,15 +28634,13 @@ mod merge_state_gate_tests {
             name: "Ben".into(), quote: "Only the SMS send path".into(), scope: "Only the SMS send path".into(),
         });
         rules.add(&rule).unwrap();
-        let marker = "// cas-rule: rule-177 scope: \"Only the SMS send path\"\n";
-        std::fs::write(root.join("delivery.rs"), format!("{marker}fn send() {{}}\n")).unwrap();
         std::fs::write(root.join("delivery_test.rs"), "fn test_send() {}\n").unwrap();
-        git(root, &["add", "delivery.rs", "delivery_test.rs"]);
+        git(root, &["add", "delivery_test.rs"]);
         git(root, &["commit", "-q", "-m", "fix(cas-anchor): rule-driven sites"]);
         git(root, &["push", "-q", "origin", &fixture.branch]);
         let bulleted = concat!(
             "- Rule-driven sites: [",
-            "{\"rule_id\":\"rule-177\",\"path\":\"delivery_test.rs\",\"anchor\":\"fn test_send() {}\"}]"
+            "{\"rule_id\":\"rule-177\",\"path\":\"delivery_test.rs\",\"anchor\":\"fn stale_test() {}\",\"scope\":\"Only the SMS send path\"}]"
         );
         // A refused close stays open, so the parking process-rule case runs last.
         for (description, brief) in [("Apply rule-177.", bulleted), ("Repair the queue (one cycle, rule-176).", "")] {
@@ -28651,12 +28649,9 @@ mod merge_state_gate_tests {
             task.notes = format!("[2026-11-03 12:00] 📌 SPAWN BRIEF {description}\n{brief}");
             fixture.store.update(&task).unwrap();
             let (_, text) = close_text(&fixture).await;
-            if brief.is_empty() {
-                assert!(!text.contains("RULE REFERENCES REQUIRED"), "a process rule needs no marker: {text}");
-                assert!(text.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{text}");
-            } else {
-                assert!(text.contains("delivery_test.rs: fn test_send() {} needs its adjacent rule-177 marker"), "{text}");
-            }
+            assert_eq!(crate::gates::codes_in(&text).contains(&"G-48"), !brief.is_empty(), "{text}");
+            let expected = if brief.is_empty() { TaskStatus::AwaitingMerge } else { TaskStatus::InProgress };
+            assert_eq!(fixture.store.get(&fixture.task_id).unwrap().status, expected, "{text}");
         }
     }
 

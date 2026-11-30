@@ -1,0 +1,6 @@
+title: Rule provenance at close without source comments
+statement: A rule-driven delivery parks with exact source anchors and stakeholder scope declared in the brief or close receipt, without marker comments in the delivered files. Missing scope, broader scope and stale anchors still refuse.
+found: G-48 demanded source-marker comments for a delivery applying the no-comments rule, so adding the markers failed review and removing them failed close.
+tasks: [cas-ec75]
+fixed_by: [cas-ec75]
+journeys: [FACTORY-CLOSE]
