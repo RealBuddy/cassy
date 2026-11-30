@@ -4437,8 +4437,7 @@ async fn transferred_redo_on_fresh_branch_closes_after_merge_gh1437() {
 }
 
 /// GH #1437, #2312: worker A died mid-delivery and the supervisor moved the
-/// task to B with `adopt_branch`, which cut B's lane at the train tip CAS held
-/// as A's anchor. B's start cannot bind that lane yet (A's work is not on it).
+/// task to B. B's start cannot bind the fresh lane yet (A's work is not on it).
 /// B then merges A's lane, finishes and pushes. Park binds B's lane as the
 /// task source and anchors B's pushed tip, with no supervisor rebind.
 #[tokio::test]
@@ -4468,14 +4467,14 @@ async fn transfer_then_merged_prior_lane_rebinds_source_at_park_gh1437_gh2312() 
     task.deliverables.factory_branch_anchor = Some(train_tip.clone());
     f.put(&task);
 
-    let lane = format!("{LANE}-{id}");
-    git(&checkout, &["checkout", "-q", "-b", &lane, "main"]);
     env.set("CAS_AGENT_ROLE", "supervisor");
     let moved = call(&f.supervisor, serde_json::json!({
-        "action":"transfer", "id":id, "to_agent":WORKER, "adopt_branch":true,
+        "action":"transfer", "id":id, "to_agent":WORKER,
         "supervisor_override":true, "reason":"Worker A died",
     })).await;
     assert_eq!(f.task(id).deliverables.factory_branch_anchor.as_deref(), Some(train_tip.as_str()), "{moved}");
+    let lane = format!("{LANE}-{id}");
+    git(&checkout, &["checkout", "-q", "-b", &lane, "main"]);
     env.set("CAS_AGENT_ROLE", "worker");
     let started = call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
     assert_eq!(f.task(id).deliverables.factory_branch_start.unwrap().branch, old_lane, "{started}");
