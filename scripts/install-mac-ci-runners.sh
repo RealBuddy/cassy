@@ -49,6 +49,9 @@ fi
 RUNNER_TOKEN="$(<"$token_file")"
 export RUNNER_TOKEN
 $dry || /bin/rm -f "$token_file"
+# sudo keeps this directory for every command it runs as $user, who cannot
+# read the login home; macOS cp then fails with "current working directory".
+cd /
 stage=''
 if $dry; then
     stage="$(/usr/bin/mktemp -d)"
