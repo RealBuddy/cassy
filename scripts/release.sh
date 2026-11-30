@@ -367,13 +367,18 @@ open_or_update_pr() {
     fi
     "$gh_bin" pr edit "$pr_number" --add-label release >/dev/null 2>&1 || true
     rm -f "$body"
-    local state
+    local state head
     state="$(pr_state)"
     # cas-d637: batch landing can add another PR after this entry's prebuild.
     # Build concurrency stays independent; only landing must be a singleton.
     singleton_queue <<<"$state"
     if ! admitted <<<"$state"; then
-        "$gh_bin" pr merge "$pr_number" --auto --merge >/dev/null
+        if jq -e '.isDraft' <<<"$state" >/dev/null; then
+            "$gh_bin" pr ready "$pr_number" >/dev/null
+        fi
+        head="$(git rev-parse HEAD)"
+        wait_for_head_checks "$head"
+        "$gh_bin" pr merge "$pr_number" --auto --merge --match-head-commit "$head" >/dev/null
         state="$(pr_state)"
         singleton_queue <<<"$state"
     fi
@@ -384,8 +389,6 @@ open_or_update_pr() {
     if jq -e '.state == "MERGED" or .mergeQueueEntry != null' <<<"$state" >/dev/null; then
         say "PR #$pr_number admission verified; the merge queue proves this tree"
     else
-        # One snapshot of required checks distinguishes an auto-merge request
-        # from actual admission. This never watches or waits for PR CI.
         local checks
         checks="$("$gh_bin" pr checks "$pr_number" --required --json name,bucket 2>/dev/null || true)"
         if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<<"${checks:-[]}" >/dev/null; then
@@ -394,6 +397,30 @@ open_or_update_pr() {
         fi
         say "PR #$pr_number auto-merge requested; not admitted yet"
     fi
+}
+
+head_checks() {
+    "$gh_bin" api "repos/$repo_slug/commits/$1/check-runs?per_page=100" --paginate --slurp
+}
+
+wait_for_head_checks() {
+    local sha="$1" deadline=$((SECONDS + 600)) checks result
+    say "waiting for PR #$pr_number required checks at $sha"
+    while :; do
+        checks="$(head_checks "$sha")" || die "cannot read PR #$pr_number checks at $sha"
+        result="$(jq -r --arg sha "$sha" '
+            [.[].check_runs[] | select(.head_sha == $sha and .name == "Fast Validation")] as $required |
+            if any($required[]; .status == "completed" and .conclusion != "success") then "failed"
+            elif ($required | length) > 0 and all($required[]; .status == "completed" and .conclusion == "success") then "green"
+            else "pending" end
+        ' <<<"$checks")"
+        case "$result" in
+            green) return ;;
+            failed) die "PR #$pr_number required checks failed at $sha; repair and rerun" ;;
+        esac
+        (( SECONDS < deadline )) || die "PR #$pr_number required checks did not pass in 10 minutes; rerun once they pass"
+        sleep 10
+    done
 }
 
 singleton_queue() {
@@ -413,7 +440,7 @@ query($owner: String!, $name: String!, $number: Int!, $branch: String!) {
   repository(owner: $owner, name: $name) {
     mergeQueue(branch: $branch) { configuration { maximumEntriesToMerge mergingStrategy } }
     pullRequest(number: $number) {
-      state autoMergeRequest { enabledAt } mergeQueueEntry { state }
+      state isDraft autoMergeRequest { enabledAt } mergeQueueEntry { state }
     }
   }
 }' --jq '.data.repository | .pullRequest + {queueConfiguration: .mergeQueue.configuration}'
@@ -443,7 +470,7 @@ fi
 fetch_base
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
 main_sha="$(git rev-parse "$remote/main")"
-checks="$("$gh_bin" api "repos/$repo_slug/commits/$main_sha/check-runs?per_page=100" --paginate --slurp)" \
+checks="$(head_checks "$main_sha")" \
     || die "cannot read main CI"
 jq -e --arg sha "$main_sha" '
     [.[].check_runs[]] as $checks |
