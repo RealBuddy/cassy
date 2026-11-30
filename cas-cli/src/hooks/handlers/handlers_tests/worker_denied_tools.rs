@@ -709,6 +709,34 @@ fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
 }
 
 #[test]
+fn worker_generated_artifact_preview_preserves_credential_guard_gh_2487() {
+    let (mut env, config_home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    env.set("CAS_CLONE_PATH", project.path());
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let [artifact_root, _] =
+        crate::config::resolved_factory_artifact_paths(&cas_root, None).task_dirs("cas-4425");
+    std::fs::create_dir_all(&artifact_root).unwrap();
+    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
+    let init = format!("scratch=$(mktemp -d '{}/preview.XXXXXX')", artifact_root.display());
+    let extracts = r#"git show HEAD:README.md > "$scratch/README.md" && git show HEAD:Cargo.toml > "$scratch/Cargo.toml""#;
+    let preview = r#"(cd "$scratch" && bash -c 'head -n 1 ./README.md && wc -c ./Cargo.toml')"#;
+    for assignment in [init.clone(), format!("scratch=$(mktemp -d -p '{}' preview.XXXXXX)", artifact_root.display())] {
+        assert_eq!(denial(run(&format!("{assignment} && {extracts} && {preview}"))), None);
+    }
+
+    let outside = format!("scratch=$(mktemp -d '{}/preview.XXXXXX')", config_home.path().display());
+    for command in [
+        format!("{outside} && {extracts} && {preview}"),
+        format!("{init}; {extracts} && {preview}"),
+    ] {
+        assert!(denial(run(&command)).is_some(), "{command}");
+    }
+    let protected_read = format!("{init} && {extracts} && (cd \"$scratch\" && cat ~/.config/neonctl/credentials.json)");
+    assert_operator_credential_refusal(run(&protected_read), &protected_read);
+}
+
+#[test]
 fn worker_piped_or_background_cd_keeps_credential_cwd_cas_707a2() {
     assert_credential_cwd_cases(
         &[
