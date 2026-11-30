@@ -187,7 +187,7 @@ fn adopt_into(
         return Err("receiver worktree belongs to a different repository than the task".into());
     }
     if !git.run(&["status", "--porcelain"])?.is_empty() {
-        return Err("receiver worktree has uncommitted work; commit it before adopting".into());
+        return Err("receiver worktree has uncommitted work; the receiver saves it with `git stash push -u` (or commits it on its own branch) before adopting, then applies it on the adopted branch".into());
     }
     let mut candidates: Vec<String> = task
         .assignee
@@ -207,11 +207,23 @@ fn adopt_into(
     }
     candidates.extend(task.deliverables.parked_branch.iter().cloned());
     candidates.extend(task.deliverables.handoff_branches.iter().rev().cloned());
+    // cas-7e76a: a task already assigned to the receiver keeps its
+    // predecessor's lane as the recorded start.
+    candidates.extend(
+        task.deliverables
+            .factory_branch_start
+            .as_ref()
+            .filter(|start| task.assignee.is_some() && start.assignee != receiver)
+            .map(|start| start.branch.clone()),
+    );
     if let Some(prior) = task.assignee.as_deref() {
         candidates.push(crate::factory_isolation::expected_worker_branch(prior));
     }
     let mut resolved = Vec::new();
-    for branch in candidates.iter().filter(|branch| branch.starts_with("factory/")) {
+    // cas-7e76a: the receiver's own lanes are the destination, never the source.
+    for branch in candidates.iter().filter(|branch| branch.starts_with("factory/")
+        && classify_worker_binding(receiver, Some(branch)) != WorkerBinding::Own)
+    {
         for prefix in ["refs/heads", "refs/remotes/origin"] {
             let reference = format!("{prefix}/{branch}^{{commit}}");
             let output = git.output(&["rev-parse", "--verify", "--end-of-options", &reference])?;
