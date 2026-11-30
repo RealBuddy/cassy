@@ -806,6 +806,95 @@ fn test_mcp_task_create_cannot_escape_cas_sandbox() {
 
 #[test]
 #[cfg(unix)]
+fn worker_mcp_reconnect_keeps_the_same_active_lease_cas_3c8a1() {
+    use cas::mcp::socket::{DaemonEvent, DaemonResponse, send_event};
+    use cas_store::{AgentStore, SqliteAgentStore};
+
+    let sandbox = CasSandbox::new();
+    let root = sandbox.cas_root();
+    let session = "claude-worker-reconnect-session";
+    let worker = "reconnect-worker";
+    let mut supervisor = McpTestClient::spawn(&sandbox);
+    assert!(supervisor.initialize().error.is_none());
+    let harness_pid = std::process::id();
+    let hook = send_event(root, &DaemonEvent::SessionStart {
+        session_id: session.into(),
+        agent_name: Some(worker.into()),
+        agent_role: Some("worker".into()),
+        cc_pid: harness_pid,
+        clone_path: None,
+    });
+    assert!(matches!(hook, Ok(DaemonResponse::Ok)), "{hook:?}");
+
+    let connect = || {
+        let mut command = sandbox.command();
+        command
+            .env("CAS_AGENT_NAME", worker)
+            .env("CAS_AGENT_ROLE", "worker")
+            .env("CAS_FACTORY_MODE", "1")
+            .env("CAS_FACTORY_SESSION", "mcp-reconnect-factory")
+            .env("CAS_SESSION_ID", session);
+        let mut client = McpTestClient::spawn_command(command);
+        assert!(client.initialize().error.is_none());
+        assert!(client.list_tools().error.is_none());
+        client
+    };
+    let mut first = connect();
+    let whoami = |client: &mut McpTestClient| {
+        let response = client.call_tool("coordination", json!({"action":"whoami"}));
+        assert!(
+            response.error.is_none()
+                && response.result.as_ref().is_some_and(|result| result["isError"] != true),
+            "{response:?}"
+        );
+    };
+    whoami(&mut first);
+
+    let agents = SqliteAgentStore::open(root).unwrap();
+    assert_eq!(agents.get(session).unwrap().name, worker);
+    let mut task = cas_types::Task::new("cas-reconnect".into(), "Park after reconnect".into());
+    task.assignee = Some(session.into());
+    task.status = cas_types::TaskStatus::InProgress;
+    let tasks = cas::store::open_task_store_local(root).unwrap();
+    tasks.add(&task).unwrap();
+    let claim = agents.try_claim(&task.id, session, 1800, None).unwrap();
+    let epoch = claim.lease().unwrap().epoch;
+
+    let mapping = send_event(root, &DaemonEvent::GetSession { cc_pid: harness_pid });
+    assert!(matches!(mapping, Ok(DaemonResponse::Session { session_id }) if session_id == session));
+    first.stdin.write_all(b"{invalid}\n").unwrap();
+    let deadline = std::time::Instant::now() + RESPONSE_TIMEOUT;
+    loop {
+        if let Some(status) = first.child.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "MCP transport did not exit");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let lease = agents.get_lease(&task.id).unwrap().unwrap();
+    assert_eq!(lease.status, cas_types::LeaseStatus::Active);
+    assert_eq!(lease.agent_id, session);
+    assert_eq!(lease.epoch, epoch);
+
+    let mut reconnected = connect();
+    whoami(&mut reconnected);
+    let mine = reconnected.call_tool("task", json!({"action":"mine"}));
+    assert!(
+        mine.error.is_none()
+            && mine.result.as_ref().is_some_and(|result| result["isError"] != true),
+        "{mine:?}"
+    );
+    assert_eq!(agents.list(None).unwrap().iter().filter(|agent| agent.name == worker).count(), 1);
+    assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::InProgress);
+    let lease = agents.get_lease(&task.id).unwrap().unwrap();
+    assert_eq!(lease.status, cas_types::LeaseStatus::Active);
+    assert_eq!(lease.agent_id, session);
+    assert_eq!(lease.epoch, epoch);
+}
+
+#[test]
+#[cfg(unix)]
 fn long_sandbox_serve_discovers_hook_session_for_reminders_and_handoff() {
     use cas::mcp::socket::{DaemonEvent, DaemonResponse, send_event};
 

@@ -327,21 +327,6 @@ pub(super) fn escalate_expired_verification_dispatches(
         .count()
 }
 
-/// Worker slots a new spawn may take now: the same machine/project limit and
-/// host-pressure guard `spawn_workers` admits against. Unknown is full.
-fn free_worker_slots(cas_dir: &std::path::Path) -> usize {
-    let config = crate::config::Config::load(cas_dir).unwrap_or_default();
-    if !crate::factory_build_guard::inspect_capacity(cas_dir, &config.factory())
-        .violations()
-        .is_empty()
-    {
-        return 0;
-    }
-    crate::factory_build_routing::live_workers(cas_dir)
-        .map(|workers| workers.remaining(&config))
-        .unwrap_or(0)
-}
-
 /// cas-f65c: the supervisor left repeated ready-work wakes unanswered, so the
 /// daemon queues one fresh worker per top ready task itself, within `slots`.
 /// Each task is re-read: only open, unassigned, start-eligible work is
@@ -376,7 +361,7 @@ pub(super) fn staff_ready_work(
         .collect::<Vec<_>>();
     ready.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.id.cmp(&right.id)));
     let ready = ready.into_iter().map(|task| task.id).collect::<Vec<_>>();
-    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref()) {
+    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref(), None) {
         Ok(staffed) => staffed,
         Err(error) => {
             tracing::warn!(%error, "daemon staffing spawn enqueue failed");
@@ -417,7 +402,7 @@ fn enqueue_worker_attention_relay_for_episode(
             crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
                 task_ids, idle_workers,
             } if *daemon_staff || idle_workers.is_empty() => {
-                let slots = free_worker_slots(cas_dir);
+                let slots = crate::factory_build_routing::free_worker_slots(cas_dir);
                 if slots == 0 && idle_workers.is_empty() {
                     return WorkerAttentionRelayOutcome::NotApplicable;
                 }
@@ -601,6 +586,20 @@ pub(super) fn enqueue_usage_limit_relay(
 ) -> WorkerAttentionRelayOutcome {
     enqueue_worker_attention_relay_inner(cas_dir, "worker_unavailable", worker, None, None,
         |_| detail.to_owned(), occurrence, None, &[], true).0
+}
+
+pub(super) fn enqueue_worker_mcp_disconnect_relay(
+    cas_dir: &std::path::Path, worker: &str, front_pid: u32, occurrence: &str,
+) -> WorkerAttentionRelayOutcome {
+    enqueue_worker_attention_relay_inner(
+        cas_dir, "worker_unavailable", worker, None, None,
+        |prefix| format!(
+            "Worker {worker} lost its Cassy MCP channel (last listed front PID {front_pid} exited). \
+             Reconnect Cassy MCP in the worker pane if supported. To resume in a fresh pane, \
+             checkpoint any uncommitted work and run `{prefix}factory action=recycle_worker target={worker}`."
+        ),
+        occurrence, None, &[], false,
+    ).0
 }
 
 
@@ -5418,7 +5417,7 @@ impl FactoryDaemon {
         crate::ui::factory::record_daemon_lifecycle(
             &self.session_name,
             "stopping",
-            "shutdown requested (supervisor exit, quit or signal; the cause is in the runtime log); tearing down",
+            "shutdown requested (empty factory, confirmed Exit, quit or signal; the cause is in the runtime log); tearing down",
         );
 
         // End only this session's Violet watches before removing its liveness
@@ -5950,7 +5949,7 @@ impl FactoryDaemon {
 
         // Send notifications for detected events
         crate::ui::factory::app::timed_refresh_step("notify events", || self.app.notify_events(&delivery_events));
-        crate::ui::factory::app::timed_refresh_step("usage-limit relay", || self.relay_usage_limited_workers());
+        crate::ui::factory::app::timed_refresh_step("worker availability relay", || self.relay_worker_availability());
         // cas-8a55: an account failure kills the worker's first
         // turn while its process keeps heartbeating, so it has to
         // be read from the transcript on the same tick that reads
@@ -6519,7 +6518,7 @@ async fn persist_communication_session_summary(cas_dir: std::path::PathBuf, sess
 #[cfg(test)]
 mod communication_summary_tests {
     #[tokio::test]
-    async fn supervisor_exit_reports_and_releases_unfinished_worker_cas_affc() {
+    async fn factory_teardown_reports_and_releases_unfinished_worker_cas_affc() {
         use std::io::Read;
         use std::os::unix::net::UnixStream;
         for owned in [true, false] {
@@ -6614,10 +6613,6 @@ done
                 WHEN new.key LIKE 'commander.command.v1.%' BEGIN SELECT RAISE(ABORT, 'forced receipt failure'); END;").unwrap();
         }
         let supervisor_name = supervisor.clone();
-        daemon.handle_mux_event(cas_mux::MuxEvent::PaneExited {
-            pane_id: supervisor, exit_code: Some(0), exit_signal: None,
-        }).await;
-        assert!(daemon.shutdown.load(std::sync::atomic::Ordering::Relaxed));
         daemon.cleanup().await.unwrap();
         let receipt = daemon.session_manager.ended_sessions().unwrap().remove(0);
         drop(daemon);

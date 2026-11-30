@@ -160,6 +160,8 @@ fn startup_diagnostic(error: &anyhow::Error) -> String {
 pub(crate) async fn run(fd: i32, standby: bool) -> Result<()> {
     let mut control = control_socket(fd)?;
     let front_pid = std::os::unix::process::parent_id();
+    let harness_pid = crate::agent_id::get_cc_pid_for_mcp();
+    let harness_starttime = crate::mcp::daemon::read_pid_starttime(harness_pid);
     let root = super::runtime::resolve_mcp_serve_root()?;
     let watchdog = super::parent_watchdog::spawn();
     if !crate::store::detect::cas_store_present(&root) {
@@ -245,6 +247,7 @@ pub(crate) async fn run(fd: i32, standby: bool) -> Result<()> {
     // A rejected standby also never owned the session's task leases.
     if !retire && switchable.active.get().is_some()
         && !crate::mcp::daemon::pid_alive(front_pid)
+        && !super::runtime::live_factory_worker_harness(harness_pid, harness_starttime)
         && super::front::reported_state(&root, front_pid)
             .is_some_and(|state| state.backend_pid == std::process::id()) {
         if let Ok(id) = crate::agent_id::read_session_for_mcp(&root) {

@@ -64,6 +64,10 @@ pub use app::provisioning::run_internal_provisioner;
 #[doc(hidden)]
 pub use app::provisioning::launch_provisioner_for_test;
 pub(crate) use app::render_and_ops::epic_workers::{enqueue_context_resume_brief, preflight_spawn_base, spawn_worktree_repo_root};
+#[cfg(test)]
+pub(crate) use app::render_and_ops::epic_workers::{
+    WorkerRetirement, assign_task_to_new_worker_with_review, settle_retired_worker_bindings,
+};
 mod boot;
 mod buffer_backend;
 mod client;

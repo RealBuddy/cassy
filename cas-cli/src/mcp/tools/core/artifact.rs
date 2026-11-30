@@ -436,6 +436,7 @@ mod tests {
             artifact: artifact(),
             disposition: PublishDisposition::NotLoggedIn,
             source: PathBuf::from("/tmp/brief.pdf"),
+            cloud_task_missing: false,
         };
         let rendered = render_publish(&outcome);
         assert!(rendered.contains(&outcome.artifact.id), "{rendered}");
@@ -451,6 +452,7 @@ mod tests {
                 reason: "artifact upload failed: the object store answered 403".to_string(),
             },
             source: PathBuf::from("/tmp/brief.pdf"),
+            cloud_task_missing: false,
         };
         let rendered = render_publish(&outcome);
         assert!(rendered.contains("art-7f3a9c21"), "{rendered}");

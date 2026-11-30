@@ -65,6 +65,7 @@ pub(super) fn validate_claims(
     reason: &str,
     cas_root: &Path,
     receipt_root: &Path,
+    task_id: &str,
 ) -> Result<(), String> {
     let g = grammar();
     // Keep the original spelling for case-sensitive filesystem citations.
@@ -119,15 +120,10 @@ pub(super) fn validate_claims(
                 .map(|m| m.as_str())
                 .filter(|id| id.to_ascii_lowercase().starts_with("art-"))
             {
-                let found = cas_store::SqliteArtifactStore::open(cas_root)
-                    .and_then(|store| store.get(&id.to_ascii_lowercase()))
-                    .map_err(|error| with_claim(receipt_error(id, &error.to_string())))?;
-                if found.is_none() {
-                    return Err(with_claim(receipt_error(
-                        id,
-                        "no artifact record in this project",
-                    )));
-                }
+                let result = crate::artifacts::lookup_metadata(
+                    cas_root, Some(task_id), &id.to_ascii_lowercase(),
+                ).and_then(|artifact| crate::artifacts::require_available(&artifact).map_err(Into::into));
+                result.map_err(|error| with_claim(receipt_error(id, &error.to_string())))?;
             }
             for path in paths {
                 let expanded = crate::qa_evidence::expand_home(path);
@@ -225,11 +221,12 @@ mod tests {
             "Only journeys.yaml manually resolved: supervisor-handoff-machine-lineage, both complete blocks verbatim.",
             cas_root.path(),
             receipt_root.path(),
+            "cas-proof",
         )
         .expect("local documentation integrity is not an external completion claim");
 
         let reason = "CI reported 10312 tests passed / 1 failed";
-        let error = validate_claims(reason, cas_root.path(), receipt_root.path())
+        let error = validate_claims(reason, cas_root.path(), receipt_root.path(), "cas-proof")
             .expect_err("an unsupported CI claim still requires a receipt");
         assert!(error.contains("EXTERNAL_COMPLETION"), "{error}");
         assert!(error.contains(reason), "{error}");
@@ -238,6 +235,7 @@ mod tests {
             "CI tests passed ./receipt.log",
             cas_root.path(),
             receipt_root.path(),
+            "cas-proof",
         )
         .expect("path-shaped local receipts remain valid");
     }
@@ -250,7 +248,7 @@ mod tests {
         let cas_root = tempfile::tempdir().expect("temporary Cassy root");
         let receipt_root = tempfile::tempdir().expect("temporary receipt root");
         std::fs::write(receipt_root.path().join("receipt.log"), "proof").expect("receipt file");
-        let check = |reason: &str| validate_claims(reason, cas_root.path(), receipt_root.path());
+        let check = |reason: &str| validate_claims(reason, cas_root.path(), receipt_root.path(), "cas-proof");
 
         for citation in ["scripts/journeys-for-diff.py:743", "scripts/journeys-for-diff.py:743-760", "hub-web/DESIGN.md@3c25c3fb3"] {
             check(&format!("CI tests passed ./receipt.log; cause {citation}"))

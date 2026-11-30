@@ -896,6 +896,18 @@ fn resolve_unsandboxed_root() -> anyhow::Result<std::path::PathBuf> {
         .map_err(|_| anyhow::anyhow!("no Cassy store here; run `cas init`"))
 }
 
+/// A factory worker's harness owns its session across stdio reconnects.
+#[cfg(unix)]
+pub(super) fn live_factory_worker_harness(pid: u32, starttime: Option<u64>) -> bool {
+    std::env::var("CAS_AGENT_ROLE").as_deref() == Ok("worker")
+        && std::env::var("CAS_FACTORY_SESSION").is_ok_and(|session| !session.is_empty())
+        && pid > 1
+        && crate::mcp::daemon::pid_alive(pid)
+        && starttime.is_none_or(|expected| {
+            crate::mcp::daemon::read_pid_starttime(pid).is_none_or(|actual| actual == expected)
+        })
+}
+
 /// Release all tasks claimed by an agent on shutdown and unregister the agent
 pub(super) fn release_agent_tasks(cas_root: &std::path::Path, agent_id: &str, reason: &str) -> anyhow::Result<()> {
     crate::supervisor_continuity::record_end(cas_root, agent_id, Some(reason))?;

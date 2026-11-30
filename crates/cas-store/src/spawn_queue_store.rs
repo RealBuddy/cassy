@@ -427,11 +427,14 @@ pub trait SpawnQueueStore: Send + Sync {
 
     fn record_unnamed_spawn_failure(&self, request_id: i64, detail: &str) -> Result<()>;
 
+    /// `spec_json`: one resolved `WorkerSpec` for every queued worker;
+    /// `None` uses the session default.
     fn enqueue_ready_workers(
         &self,
         task_ids: &[String],
         slots: usize,
         factory_session: Option<&str>,
+        spec_json: Option<&str>,
     ) -> Result<Vec<(String, i64)>>;
 
     /// Most recent spawn requests for a session with their lifecycle state,
@@ -1052,6 +1055,7 @@ impl SpawnQueueStore for SqliteSpawnQueueStore {
         task_ids: &[String],
         slots: usize,
         factory_session: Option<&str>,
+        spec_json: Option<&str>,
     ) -> Result<Vec<(String, i64)>> {
         if slots == 0 || task_ids.is_empty() {
             return Ok(Vec::new());
@@ -1091,9 +1095,9 @@ impl SpawnQueueStore for SqliteSpawnQueueStore {
                 }
                 if reserved_tasks.insert(task_id.clone()) {
                     tx.execute(
-                        "INSERT INTO spawn_queue (action, count, isolate, factory_session, task_id, created_at)
-                         VALUES ('spawn', 1, 1, ?, ?, ?)",
-                        params![factory_session, task_id, now],
+                        "INSERT INTO spawn_queue (action, count, isolate, worker_spec, factory_session, task_id, created_at)
+                         VALUES ('spawn', 1, 1, ?, ?, ?, ?)",
+                        params![spec_json, factory_session, task_id, now],
                     )?;
                     enqueued.push((task_id.clone(), tx.last_insert_rowid()));
                 }

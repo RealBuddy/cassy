@@ -2949,6 +2949,90 @@ bug_families:
     tasks: [cas-15b6]
     fixed_by: [cas-15b6]
     journeys: [FACTORY-CLOSE]
+  armed-green-ci-merge-handoff:
+    title: An armed merge retry can stall after its CI checks pass
+    statement: After its merge checks pass, the retry lands the parked commit, hands that exact commit to the merge queue, or sends one actionable notice when the source or landing cannot be verified.
+    tasks: [cas-4f6e]
+    fixed_by: [cas-4f6e]
+    journeys: [FACTORY-MERGE]
+  artifact-close-worker-stall:
+    title: Worker stall alarms while an approved artifact-only close waits on its supervisor
+    statement: A completed Codex turn with only a persistent Node REPL reports waiting. A current approved verdict with a held no-delivery close sends a single actionable recovery notice to its supervisor without waking its worker or changing the verdict.
+    found: A completed artifact-only turn with no outstanding tool call generated two worker-stall relays while the approved close was still held.
+    tasks: [cas-a09b]
+    fixed_by: [cas-a09b]
+    journeys: [FACTORY-SUPERVISE, FACTORY-CLOSE]
+  build-route-unstaffed-handoff:
+    title: Routed build task left unstaffed after a peer hand-off
+    statement: A build route reaches only a peer that has synced the task. An ask that nobody staffs is retired at its lifetime and re-routed or staffed locally, and a receiver that cannot staff it (task missing, or a spawn that fails at any stage) refuses it back to the sender's daemon, which staffs the routed recipe.
+    found: A task routed before the peer had synced it failed to spawn there; the peer's promise to staff it lived only in chat, and the task sat open and unassigned for 17 hours.
+    tasks: [cas-58bd]
+    fixed_by: [cas-58bd]
+    journeys: [FACTORY-SPAWN]
+  deleted-predecessor-slot:
+    title: A removed predecessor checkout must not strand its build slot
+    statement: A replacement provisions successfully after its predecessor's checkout is removed, preserving evidence before reusing the slot. A refused harness launch releases the replacement's slot while retaining its checkout.
+    tasks: [cas-43cc]
+    fixed_by: [cas-43cc]
+    journeys: [FACTORY-SPAWN]
+  factory-account-exhaustion:
+    title: Exhausted factory accounts
+    statement: Automatic review retries the exact dispatch on an eligible account or asks the supervisor once; automatic worker spawn never falls back to a known exhausted login.
+    found: An exhausted Codex workspace still appeared eligible with unknown usage, and heavy-lane admission could inherit a login already excluded by capacity policy.
+    tasks: [cas-0ece, cas-d39b]
+    fixed_by: [cas-0ece]
+    journeys: [FACTORY-MERGE, FACTORY-SPAWN]
+  reexec-completed-worker-cleanup:
+    title: Completed worker cleanups before daemon reexec
+    statement: Daemon reexec applies finished shutdown and crash cleanup results, and keeps reservations and locks for live cleanup even if the checkout is gone.
+    found: After a manual worktree removal succeeded, unapplied cleanup results could still prevent daemon reexec.
+    tasks: [cas-7e09]
+    fixed_by: [cas-7e09]
+    journeys: [FACTORY-SUPERVISE]
+  task-close-artifact-ownership:
+    title: Task close resolves owned artifact evidence
+    statement: Automatic post-merge close resolves a synced publication for the task and refuses missing or foreign artifact IDs. A same-machine park retains cited local evidence when Cloud cannot find the task.
+    found: Automatic close looked only in the local artifact table. A separate close refused to park after Cloud rejected the upload of a required local receipt.
+    tasks: [cas-31cd, cas-bccc]
+    fixed_by: [cas-31cd]
+    journeys: [FACTORY-CLOSE, FACTORY-QA-RECEIPT]
+  task-scoped-spawn-retry:
+    title: Task-scoped worker spawn retries
+    statement: Repeating an unsettled worker spawn returns the original receipt and does not queue a second worker. Once the worker registers and shuts down, an identical unkeyed spawn can admit its replacement under normal assignment rules.
+    found: Retrying a timed-out spawn could queue two workers before either registered and claimed the task.
+    tasks: [cas-3a51]
+    fixed_by: [cas-3a51]
+    journeys: [FACTORY-SPAWN]
+  terminal-supervisor-exit:
+    title: Terminal supervisor exit preserves live worker ownership
+    statement: Workers keep their processes and leases when the supervisor harness exits. A replacement joins the same factory on reattach and receives the prior supervisor's handoff.
+    found: A provider usage limit ended the supervisor and killed a worker partway through a batch of external writes.
+    tasks: [cas-382b]
+    fixed_by: [cas-382b]
+    invariants: [HUB-J27-EXIT-WORKER-RECOVERY]
+    journeys: [HUB-J27]
+  worker-check-checkout-drift:
+    title: Queued worker checks must not build a changed checkout
+    statement: Change the worker checkout while a capped run waits for admission. The run must refuse before Cargo starts and leave no receipt on either commit. An unchanged queued run must still finish and produce a receipt.
+    tasks: [cas-22f6]
+    journeys: [FACTORY-CLOSE]
+  worker-launch-recipe:
+    title: Worker spawn and relaunch share the resolved recipe
+    statement: An omitted effort follows the selected model, and a native status observation cannot replace the recipe used by sandbox relaunch or recycle.
+    tasks: [cas-3206, cas-17e49]
+    journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]
+  worker-mcp-disconnect:
+    title: A live worker loses its Cassy MCP channel
+    statement: When the last listed Cassy MCP front for the current live worker exits, the supervisor gets one recovery notice. A new connection in the same harness retains the existing worker and task lease.
+    found: A Claude worker could still use shell tools but could no longer park its pushed task or contact its supervisor through Cassy MCP. The supervisor saw idle notices.
+    tasks: [cas-3c8a1]
+    fixed_by: [cas-3c8a1]
+    journeys: [FACTORY-SUPERVISE, FACTORY-CLOSE]
+  worker-status-historical-start-refusal:
+    title: Worker status separates refused starts from accepted work
+    statement: A queued start refusal remains actionable until the same worker starts that task and holds its active lease. Worker status then retains the task and gate IDs as history without the obsolete retry instructions.
+    tasks: [cas-736c]
+    journeys: [FACTORY-SPAWN]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts
@@ -3220,8 +3304,8 @@ invariants:
     check: Run supervisor-commands.test.ts with rejection, timeout, late-status and session-isolation cases, then the HUB-J27 error-before-ended-catalog stage at desktop and 390px. Batch QA verifies real Claude and Codex Exit against authenticated ended receipts with at least 120 seconds of failure observation allowance.
     bug: {task: cas-7f2a}
   HUB-J27-EXIT-WORKER-RECOVERY:
-    statement: Supervisor exit retains and prints each worker's unfinished task, dirty and unpushed counts, checkpoint tip and observed stop outcome; a confirmed stopped worker's started task stays Blocked under that worker for explicit recovery instead of entering the ready queue, its lease is released, and the receipt keeps the observed exit reason.
-    check: Run supervisor_exit_reports_and_releases_unfinished_worker_cas_affc through the native pane-exit event, actual worker PTY teardown, client stream and durable receipt. Batch QA confirms native Exit retains those worker states on a disposable session; the browser double alone cannot prove worker shutdown.
+    statement: Explicit factory shutdown retains and prints each worker's unfinished work and stop outcome. An unrequested supervisor exit preserves live workers, their tasks and leases, and reattaching replaces only the supervisor.
+    check: Run factory_teardown_reports_and_releases_unfinished_worker_cas_affc through actual worker PTY teardown, client stream and durable receipt. Run supervisor_exit_and_restart_keep_live_worker_ownership_cas_382b through a terminal pane exit, same-worker writes and reattach with the current handoff. The browser double alone cannot prove worker liveness or shutdown.
     bug: {task: cas-affc}
   HUB-J27-REFUSAL-ROW:
     statement: Refusals of one command share one conversation row that names the reason and the attempts, the row clears once that command is accepted, a command error raises no Attention event, and an error after the daemon's receipt stays uncertain rather than refused.

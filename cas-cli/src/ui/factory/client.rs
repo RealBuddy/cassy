@@ -225,6 +225,8 @@ fn attach_unix(session: &SessionInfo) -> anyhow::Result<()> {
     // Native text selection still works via Shift+click/drag in most terminals.
     let terminal_guard = ClientTerminalGuard::enter()?;
 
+    stream.write_all(b"\x1b]777;recover-supervisor\x07")?;
+
     // Send initial terminal size as control sequence
     if let Ok((cols, rows)) = terminal::size() {
         let resize_cmd = format!("resize;{cols};{rows}");

@@ -574,12 +574,17 @@ impl CasService {
         // their combined duration. Persist before starting non-cancellable work.
         let durable_receipt = if merge || spawn {
             let (operation, name) = if spawn { ("Spawn", "spawn") } else { ("Merge", "merge") };
-            Some(super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, spawn)
+            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, spawn)
                 .map_err(|error| rmcp::ErrorData {
-                    code: rmcp::model::ErrorCode::INTERNAL_ERROR,
+                    code: if error.kind() == std::io::ErrorKind::InvalidInput {
+                        rmcp::model::ErrorCode::INVALID_PARAMS
+                    } else { rmcp::model::ErrorCode::INTERNAL_ERROR },
                     message: format!("{operation} receipt could not be persisted; no {name} started: {error}").into(),
                     data: None,
-                })?)
+                })? {
+                super::merge_response::Admission::Start(receipt) => Some(receipt),
+                super::merge_response::Admission::Replay(answer) => return Ok(answer),
+            }
         } else { None };
         let budget = if merge { budget.min(std::time::Duration::from_secs(5)) } else { budget };
         let grace = if tool_name == "verification" && action == "batch_receipt" {
@@ -1886,17 +1891,17 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn isolated_spawn_deadline_reconciles_one_queue_admission_cas_b5f3() {
-        use crate::mcp::{CasCore, CasService};
-        use rmcp::model::ErrorCode;
-        use serde_json::{Value, json};
-        use std::time::Duration;
+    const SPAWN_FIXTURE_SESSION: &str = "spawn-receipt-fixture";
 
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
+    fn task_scoped_spawn_fixture(
+        env: &mut crate::test_support::TestEnvGuard,
+        task_id: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf, crate::mcp::CasService) {
+        use crate::mcp::{CasCore, CasService};
+
         env.set("CAS_AGENT_ROLE", "supervisor");
-        env.set("CAS_AGENT_NAME", "spawn-receipt-fixture");
-        env.set("CAS_FACTORY_SESSION", "spawn-receipt-fixture");
+        env.set("CAS_AGENT_NAME", SPAWN_FIXTURE_SESSION);
+        env.set("CAS_FACTORY_SESSION", SPAWN_FIXTURE_SESSION);
         env.set("CAS_FACTORY_BUILD_GUARD", "off");
         let temp = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
@@ -1909,11 +1914,23 @@ mod tests {
             "commit", "--allow-empty", "-m", "fixture"]);
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
         let tasks = crate::store::open_task_store(&root).unwrap();
-        let task_id = "cas-spawn-receipt";
         tasks.add(&cas_types::Task::new(task_id.into(), "Spawn receipt fixture".into())).unwrap();
-        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
         let service = CasService::new(CasCore::with_daemon(root.clone(), None, None),
             #[cfg(feature = "mcp-proxy")] None);
+        (temp, root, service)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn isolated_spawn_deadline_reconciles_one_queue_admission_cas_b5f3() {
+        use rmcp::model::ErrorCode;
+        use serde_json::{Value, json};
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let task_id = "cas-spawn-receipt";
+        let (_temp, root, service) = task_scoped_spawn_fixture(&mut env, task_id);
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
         let request = |count| serde_json::from_value(json!({
             "action": "spawn_workers", "count": count, "isolate": true,
             "task_id": task_id, "cli": "grok"
@@ -1954,12 +1971,16 @@ mod tests {
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
         let result = service.factory_with_budget_for_testing(
             request(1), Duration::from_millis(120), Duration::ZERO).await;
+        let retry = service.factory_with_budget_for_testing(
+            request(1), Duration::from_millis(120), Duration::ZERO).await;
         let pending_rows: i64 = writer.query_row("SELECT count(*) FROM spawn_queue", [], |row| row.get(0)).unwrap();
         writer.execute_batch("ROLLBACK").unwrap();
         assert_eq!(pending_rows, 0);
         let answer = result.expect("deadline must return a durable spawn continuation");
         let answer = answer.structured_content.expect("structured continuation");
         assert_eq!(answer["mutation_outcome"], "IN_PROGRESS");
+        let retry = retry.unwrap().structured_content.unwrap();
+        assert_eq!(retry["receipt_id"], answer["receipt_id"]);
         let outcome = completed(&answer).await;
         assert_eq!(outcome["mutation_outcome"], "COMMITTED", "{outcome}");
         let admitted = queue.peek(10).unwrap();
@@ -1969,10 +1990,15 @@ mod tests {
         assert!(admitted[0].isolate);
         assert_eq!(admitted[0].task_id.as_deref(), Some(task_id));
         assert_eq!(read(answer["receipt_path"].as_str().unwrap().as_ref()), outcome);
+        let settled = service.factory_with_budget_for_testing(
+            request(1), Duration::from_secs(5), Duration::ZERO).await.unwrap().structured_content.unwrap();
+        assert_eq!(settled["request_id"], outcome["request_id"]);
         assert_eq!(queue.peek(10).unwrap().len(), 1);
         assert_eq!(tasks.get(task_id).unwrap().status, cas_types::TaskStatus::Open);
 
-        let arguments = serde_json::to_value(request(1)).unwrap();
+        let mut abnormal_request: cas_mcp::types::CoordinationRequest = request(1);
+        abnormal_request.request_id = Some(uuid::Uuid::new_v4().to_string());
+        let arguments = serde_json::to_value(abnormal_request).unwrap();
         let (release, wait) = tokio::sync::oneshot::channel();
         let (capture, original) = tokio::sync::oneshot::channel();
         let answer = service.call_with_deadline(
@@ -1993,6 +2019,62 @@ mod tests {
         assert_eq!(abnormal["result"]["error"], original.await.unwrap());
         assert_eq!(abnormal["mutation_outcome"], "UNKNOWN", "{abnormal}");
         assert_eq!(queue.peek(10).unwrap().len(), 1);
+
+        let mut deliberate: cas_mcp::types::CoordinationRequest = request(1);
+        deliberate.request_id = Some(uuid::Uuid::new_v4().to_string());
+        let refused = service.factory_with_budget_for_testing(
+            deliberate, Duration::from_secs(5), Duration::ZERO).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::INVALID_REQUEST);
+        assert_eq!(queue.peek(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn task_scoped_spawn_can_restaff_after_shutdown_cas_3a51() {
+        use crate::ui::factory::{
+            WorkerRetirement, assign_task_to_new_worker_with_review, settle_retired_worker_bindings,
+        };
+        use cas_store::{SpawnLifecycleState, SpawnRequest};
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let task_id = "cas-restaff";
+        let (_temp, root, service) = task_scoped_spawn_fixture(&mut env, task_id);
+        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
+        let spawn = async || {
+            let request = serde_json::from_value(serde_json::json!({
+                "action":"spawn_workers", "isolate":true, "task_id":task_id, "cli":"grok"
+            })).unwrap();
+            let answer = service
+                .factory_with_budget_for_testing(request, Duration::from_secs(5), Duration::ZERO)
+                .await.unwrap();
+            assert_ne!(answer.is_error, Some(true), "{answer:?}");
+            tokio::time::timeout(Duration::from_secs(10), service.tool_work.wait_idle())
+                .await.unwrap();
+            answer
+        };
+
+        spawn().await;
+        let [admitted]: [SpawnRequest; 1] = queue.poll(SPAWN_FIXTURE_SESSION, 10).unwrap().try_into().unwrap();
+        let worker = &admitted.worker_names[0];
+        queue.record_spawn_state(admitted.id, SpawnLifecycleState::Launched, Some(worker), None).unwrap();
+        assert_eq!(spawn().await.structured_content.unwrap()["request_id"], admitted.id);
+        assert!(queue.peek(10).unwrap().is_empty());
+
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        let mut agent = cas_types::Agent::new_with_role("registered-worker".into(), worker.clone(), cas_types::AgentRole::Worker);
+        agent.agent_type = cas_types::AgentType::Worker;
+        agent.factory_session = Some(SPAWN_FIXTURE_SESSION.into());
+        agents.register(&agent).unwrap();
+        assign_task_to_new_worker_with_review(&root, task_id, worker).unwrap();
+        queue.record_spawn_state(admitted.id, SpawnLifecycleState::Registered, Some(worker), None).unwrap();
+
+        agents.unregister(&agent.id).unwrap();
+        assert_eq!(settle_retired_worker_bindings(&root, agents.as_ref(), &agent, &[], WorkerRetirement::Shutdown), 1);
+
+        spawn().await;
+        let [queued]: [SpawnRequest; 1] = queue.peek(10).unwrap().try_into().unwrap();
+        assert_ne!(queued.id, admitted.id);
+        assert_eq!(queued.task_id.as_deref(), Some(task_id));
     }
 
     #[tokio::test]

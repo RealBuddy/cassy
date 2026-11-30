@@ -1705,9 +1705,14 @@ impl DeferredWorkerCleanup {
         let Some((worktree, repo_root)) = &self.worktree else {
             return Ok(CrashCleanupOutcome { worktree: None });
         };
-        let outcome = crate::worktree::remove_worker_worktree_io(&crate::worktree::WorkerRemovalPlan {
-            worker_name: self.agent.name.clone(), worktree: worktree.clone(), repo_root: repo_root.clone(),
-        });
+        let outcome = crate::worktree::remove_worker_worktree_io(
+            root,
+            &crate::worktree::WorkerRemovalPlan {
+                worker_name: self.agent.name.clone(),
+                worktree: worktree.clone(),
+                repo_root: repo_root.clone(),
+            },
+        );
         if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome {
             if let Err(error) = (|| -> anyhow::Result<()> {
                 let agents = open_agent_store(root)?;
@@ -1773,7 +1778,7 @@ pub fn crash_cleanup_io(cleanup: &CrashCleanup) -> CrashCleanupOutcome {
     {
         return CrashCleanupOutcome { worktree: None };
     }
-    let outcome = crate::worktree::remove_worker_worktree_io(plan);
+    let outcome = crate::worktree::remove_worker_worktree_io(&cleanup.cas_dir, plan);
     if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome
         && let Err(e) = flag_agent_dirty_on_shutdown(
             agent_store.as_ref(),
@@ -2619,44 +2624,65 @@ fn retire_worker_identities(
     cas_dir: &std::path::Path,
     agent_store: &dyn cas_store::AgentStore,
     name: &str,
-    agents: &[&cas_types::Agent],
-) -> Option<String> {
+    agents: &[(&cas_types::Agent, Vec<String>)],
+    release_claims: bool,
+) -> (Option<String>, Vec<(String, Vec<String>)>) {
     let mut failures = Vec::new();
-    for agent in agents {
-        if let Err(error) = agent_store.graceful_shutdown(&agent.id) {
-            let fallback = agent_store.mark_stale(&agent.id);
-            failures.push(format!(
-                "{}: {error} (fallback: {})",
-                agent.id,
-                match fallback {
-                    Ok(()) => "marked stale".to_string(),
-                    Err(mark_error) => format!("failed: {mark_error}"),
-                }
-            ));
-            defer_worker_retirement(cas_dir, &agent.id, &error.to_string());
+    let mut retired = Vec::new();
+    for (agent, known_leases) in agents {
+        match agent_store.graceful_shutdown(&agent.id) {
+            Ok(mut held) if release_claims && !(held.is_empty() && known_leases.is_empty()) => {
+                held.extend(known_leases.iter().cloned());
+                retired.push((agent.id.clone(), held));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let fallback = agent_store.mark_stale(&agent.id);
+                failures.push(format!(
+                    "{}: {error} (fallback: {})",
+                    agent.id,
+                    match fallback {
+                        Ok(()) => "marked stale".to_string(),
+                        Err(mark_error) => format!("failed: {mark_error}"),
+                    }
+                ));
+                defer_worker_retirement(
+                    cas_dir, &agent.id, &error.to_string(),
+                    release_claims.then(|| known_leases.clone()),
+                );
+            }
         }
     }
-    (!failures.is_empty()).then(|| format!(
+    let detail = (!failures.is_empty()).then(|| format!(
         "Worker '{name}' is being stopped, but retiring its Cassy identity is deferred until the store frees up: {}",
         failures.join("; ")
-    ))
+    ));
+    (detail, retired)
 }
 
 /// Retire a stopped worker's identity on the daemon's store worker, which
 /// retries without the loop's wait budget (cas-00d5). `graceful_shutdown` is
 /// idempotent, so a retry after a partial failure is safe.
-fn defer_worker_retirement(cas_dir: &std::path::Path, agent_id: &str, first_error: &str) {
+fn defer_worker_retirement(
+    cas_dir: &std::path::Path, agent_id: &str, first_error: &str, known_leases: Option<Vec<String>>,
+) {
     let cas_dir = cas_dir.to_path_buf();
     let agent_id = agent_id.to_string();
     crate::ui::factory::daemon::runtime::store_worker::defer(
         "retire shut-down worker",
         first_error,
         move || {
-            open_agent_store(&cas_dir)
+            let mut held = open_agent_store(&cas_dir)
                 .map_err(|error| error.to_string())?
                 .graceful_shutdown(&agent_id)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            if let Some(known_leases) = &known_leases
+                && !(held.is_empty() && known_leases.is_empty())
+            {
+                held.extend(known_leases.iter().cloned());
+                crate::cloud::peer_claims::release_retired_worker_claims(&cas_dir, &[(agent_id.clone(), held)]);
+            }
+            Ok::<(), String>(())
         },
     );
 }
@@ -3400,6 +3426,30 @@ impl FactoryApp {
         spec: Option<cas_mux::WorkerSpec>,
         task_id: Option<String>,
     ) -> anyhow::Result<String> {
+        #[cfg(unix)]
+        let slot = result
+            .worktree
+            .as_ref()
+            .map(|worktree| (worktree.path.clone(), result.worker_name.clone()));
+        let launch = self.launch_provisioned_worker(result, teams, spec, task_id);
+        #[cfg(unix)]
+        if launch.is_err()
+            && let Some((path, name)) = slot
+            && !self.mux.get(&name).is_some_and(|pane| !pane.has_exited())
+            && let Err(error) = crate::factory_target_cache::owner::release_unlaunched_slot(&path)
+        {
+            tracing::warn!(path = %path.display(), %error, "could not release unlaunched build slot");
+        }
+        launch
+    }
+
+    fn launch_provisioned_worker(
+        &mut self,
+        result: WorkerSpawnResult,
+        teams: Option<cas_mux::TeamsSpawnConfig>,
+        spec: Option<cas_mux::WorkerSpec>,
+        task_id: Option<String>,
+    ) -> anyhow::Result<String> {
         // cas-9bc6: re-read live LlmConfig so harness/model/effort changes made
         // via `cas config set` after daemon boot are reflected in this spawn.
         self.sync_worker_config_from_live_settings();
@@ -3738,7 +3788,8 @@ impl FactoryApp {
                     // task bindings and unread mail belong to the replacement.
                     let group: Vec<_> = matching.iter().map(|agent| (**agent).clone()).collect();
                     let tasks = crate::factory_target_cache::retirement::snapshot_workers_tasks(self.cas_dir(), &group);
-                    if let Some(detail) = retire_worker_identities(self.cas_dir(), agent_store.as_ref(), name, &matching) {
+                    let identities: Vec<_> = matching.iter().map(|agent| (*agent, Vec::new())).collect();
+                    if let (Some(detail), _) = retire_worker_identities(self.cas_dir(), agent_store.as_ref(), name, &identities, false) {
                         tracing::warn!(worker = name, "{detail}");
                         self.set_error(detail);
                     }
@@ -3810,15 +3861,21 @@ impl FactoryApp {
         // `graceful_shutdown` revokes leases. Preserve this snapshot so the
         // death relay can enumerate and park leased tasks even if no assignee
         // column was populated for them.
-        let held_task_ids = matching_agents
+        let identities: Vec<_> = matching_agents
             .iter()
-            .flat_map(|matching| {
-                agent_store
+            .map(|matching| {
+                let held = agent_store
                     .list_agent_leases(&matching.id)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|lease| lease.task_id)
+                    .collect::<Vec<_>>();
+                (*matching, held)
             })
+            .collect();
+        let held_task_ids = identities
+            .iter()
+            .flat_map(|(_, held)| held.iter().cloned())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -3846,14 +3903,11 @@ impl FactoryApp {
         // GH #1363: this runs on the daemon loop. A teardown that never
         // returned here silenced the whole factory, so it runs off the loop
         // and a stall is named instead.
-        if let cas_mux::WorkerTeardown::Stalled {
-            stage,
-            process_group,
-        } = self
+        let teardown = self
             .mux
             .kill_worker_within(name, force, WORKER_TEARDOWN_DEADLINE)
-            .await?
-        {
+            .await?;
+        if let cas_mux::WorkerTeardown::Stalled { stage, process_group } = teardown {
             let detail = format!(
                 "Worker '{name}' teardown stalled in {stage} (process group {}) for {}s; \
                  the daemon continues and the teardown thread finishes when the call returns",
@@ -3874,7 +3928,10 @@ impl FactoryApp {
         // can still claim while the old process is handling SIGTERM. Retiring
         // before the kill leaves that later lease blocking its replacement.
         // Retire every captured same-name row, including nested sessions.
-        if let Some(detail) = retire_worker_identities(&cas_dir, agent_store.as_ref(), name, &matching_agents) {
+        let release_claims = !preserve_worktree && teardown == cas_mux::WorkerTeardown::Completed;
+        let (retirement_detail, retired_claims) =
+            retire_worker_identities(&cas_dir, agent_store.as_ref(), name, &identities, release_claims);
+        if let Some(detail) = retirement_detail {
             tracing::warn!(worker = name, "{detail}");
             self.set_error(detail);
         }
@@ -3929,6 +3986,7 @@ impl FactoryApp {
         // Sync pane sizes to adjust layout
         let _ = self.sync_pane_sizes();
 
+        crate::cloud::peer_claims::release_retired_worker_claims_off_runtime(&cas_dir, retired_claims).await;
         Ok(released_task_ids)
     }
 
@@ -4403,8 +4461,8 @@ impl FactoryApp {
         let factory_session = self.factory_session().map(str::to_owned);
         move |launch_id| {
             let Some(session) = factory_session.as_deref() else { return Ok(()) };
-            if cli == cas_mux::SupervisorCli::Codex {
-                let launch_id = launch_id.ok_or_else(|| std::io::Error::other("Codex worker has no launch session ID"))?;
+            if matches!(cli, cas_mux::SupervisorCli::Codex | cas_mux::SupervisorCli::Claude) {
+                let launch_id = launch_id.ok_or_else(|| std::io::Error::other("worker has no launch session ID"))?;
                 crate::factory_tools_ready::await_launch_listing(&root, session, worker, launch_id)
             } else {
                 crate::factory_tools_ready::await_listing(&root, session, worker);
@@ -8180,6 +8238,79 @@ mod tests {
         assert_eq!((task.assignee, task.status), (None, TaskStatus::Open));
         let next = app.mux.build_add_worker_config("ghost", temp.path().into(), None, "supervisor", None, None);
         assert!(!next.args.iter().any(|arg| arg.contains("cas-fail")), "stale prompt: {:?}", next.args);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provisioning_reuses_deleted_predecessor_slot_and_failed_launch_releases_it() {
+        use crate::factory_scratch::worker_target_dir;
+        use crate::ui::factory::app::{WorkerSpawnPrep, WorktreePrep};
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_DISABLE_TARGET_SEED", "1");
+        let (temp, cas_dir) = seeded_cas_dir();
+        let repo = temp.path().canonicalize().unwrap();
+        let cas_dir = cas_dir.canonicalize().unwrap();
+        let artifacts = env.home().join("artifacts");
+        std::fs::write(
+            cas_dir.join("config.toml"),
+            format!("[factory]\nartifacts_root = {:?}\n", artifacts),
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        git(&["add", "Cargo.toml"]);
+        git(&[
+            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture",
+        ]);
+
+        let task_id = "cas-repair";
+        let provision = |name: &str| {
+            WorkerSpawnPrep {
+                worker_name: name.into(),
+                worktree_info: Some(WorktreePrep {
+                    worktree_path: cas_dir.join("worktrees").join(name),
+                    branch_name: format!("factory/{name}"),
+                    parent_branch: "main".into(),
+                    base_ref: None,
+                    repo_root: repo.clone(),
+                    cas_dir: cas_dir.clone(),
+                }),
+                warnings: Vec::new(),
+                base_provenance: None,
+            }
+            .run_for_task(Some(task_id))
+            .unwrap()
+        };
+        let predecessor = provision("predecessor").cwd;
+        let slot = worker_target_dir(&predecessor);
+        std::fs::write(slot.join("build.log"), b"predecessor evidence").unwrap();
+        git(&["worktree", "remove", predecessor.to_str().unwrap()]);
+        assert!(!predecessor.exists());
+        assert_eq!(worker_target_dir(&predecessor), slot);
+
+        let mut replacement = provision("replacement");
+        let checkout = replacement.cwd.clone();
+        assert_eq!(worker_target_dir(&checkout), slot);
+        assert!(!slot.join("build.log").exists());
+        let evidence = crate::config::project_factory_artifacts_root(&cas_dir, &artifacts).join(task_id);
+        assert!(walkdir::WalkDir::new(evidence).into_iter().flatten().any(|entry| {
+            entry.file_name() == "build.log" && std::fs::read(entry.path()).unwrap() == b"predecessor evidence"
+        }));
+
+        replacement.worktree.as_mut().unwrap().branch = "factory/misbound".into();
+        let mut app = FactoryApp::for_test_at(cas_dir);
+        assert!(app.finish_worker_spawn(replacement, None, None, Some(task_id.into())).is_err());
+        assert!(checkout.join("Cargo.toml").is_file());
+        assert_ne!(worker_target_dir(&checkout), slot);
     }
 
     /// cas-0299 (Nov 29: five spawns onto rejected deliveries each needed a
