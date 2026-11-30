@@ -1111,6 +1111,12 @@ async fn gh_2568_supervisor_scope_answer_retires_unconfirmed_request_alarm() {
                 id,
             ],
         ).unwrap();
+        if case == "supervisor alias" {
+            conn.execute(
+                "UPDATE prompt_queue_recipient_seen SET recipient='supervisor' WHERE prompt_id=?",
+                [id],
+            ).unwrap();
+        }
         let context = message_attention::AttentionInputs::from_daemon(&f.daemon);
         let candidates = super::super::poison_sweep_jobs::read_bounces(
             &context,
@@ -1142,7 +1148,7 @@ async fn gh_2568_supervisor_scope_answer_retires_unconfirmed_request_alarm() {
         let report = f.queue.message_delivery_report(id).unwrap().unwrap();
         assert!(report.confirmed_at.is_none());
         assert_eq!(report.confirmation_source, cas_store::ConfirmationSource::Unconfirmed);
-        assert_eq!(report.recipient_receipt, Some(cas_store::SurfacingSource::TransportClaimed));
+        assert_eq!(report.recipient_receipt, Some(cas_store::SurfacingSource::TransportClaimed), "{case}");
         super::super::poison_sweep_jobs::write_bounce(
             &context, pending, Arc::new(std::sync::atomic::AtomicBool::new(true)),
         );
