@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Positive controls, parsed-data mutations and real routing/failure bodies."""
 import copy
+import hashlib
 import itertools
 import json
 import os
@@ -9,8 +10,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import policy
@@ -1394,6 +1397,56 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
             label = step.get('name', step.get('uses'))
             self.assertTrue(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'false'}), label)
             self.assertFalse(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'true'}), label)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'installer only runs on Linux')
+    def test_self_hosted_nextest_installs_do_not_touch_the_shared_bin(self):
+        installer = Path('scripts/install-cassy-actions-nextest.sh')
+        (self.root / installer.parent).mkdir()
+        shutil.copyfile(policy.ROOT / installer, self.root / installer)
+        setup = policy.load(self.root / '.github/actions/setup-rust-linux/action.yml')
+        cache = next(step for step in setup['runs']['steps'] if step.get('id') == 'cargo-cache')['with']
+        self.assertFalse(self.gh_expr(cache['cache-bin'], {'runner.environment': 'self-hosted'}))
+        self.assertTrue(self.gh_expr(cache['cache-bin'], {'runner.environment': 'github-hosted'}))
+        shared = self.root / 'cargo/bin'
+        shared.mkdir(parents=True)
+        existing = shared / 'cargo-nextest'
+        shutil.copy2(shutil.which('false'), existing)
+        fixture = self.root / 'download'
+        fixture.mkdir()
+        asset = 'cargo-nextest-0.9.152-x86_64-unknown-linux-gnu'
+        archive = fixture / f'{asset}.tar.gz'
+        with tarfile.open(archive, 'w:gz', dereference=True) as tar:
+            tar.add(shutil.which('true'), arcname='cargo-nextest')
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (fixture / f'{asset}.sha256').write_text(f'{checksum}  {archive.name}\n')
+        curl = fixture / 'curl'
+        curl.write_text('''#!/bin/sh
+set -eu
+for arg; do
+    case "$arg" in https://*) cp "$DOWNLOAD/${arg##*/}" . ;; esac
+done
+''')
+        curl.chmod(0o755)
+
+        def install(workflow_job):
+            workflow, job = workflow_job
+            steps = policy.load(self.root / f'.github/workflows/{workflow}.yml')['jobs'][job]['steps']
+            step = next(step for step in steps if str(installer) in step.get('run', ''))
+            temp = self.root / job
+            temp.mkdir()
+            path = temp / 'path'
+            env = dict(CARGO_HOME=str(shared.parent), RUNNER_TEMP=str(temp), GITHUB_PATH=str(path),
+                       DOWNLOAD=str(fixture), PATH=f'{fixture}:{shared}:{os.environ["PATH"]}')
+            result = self.run_body(step['run'], env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            env['PATH'] = ':'.join([*reversed(path.read_text().splitlines()), env['PATH']])
+            installed = Path(shutil.which('cargo-nextest', path=env['PATH']))
+            self.assertTrue(installed.is_relative_to(temp))
+            self.assertEqual(subprocess.run([installed, '--version'], env=env, capture_output=True, timeout=10).returncode, 0)
+
+        with existing.open('r+b'), ThreadPoolExecutor(max_workers=2) as slots:
+            list(slots.map(install, [('full-validation', 'suite-archive-heavy'), ('lane', 'lane-impact')]))
+        self.assertEqual(existing.read_bytes(), Path(shutil.which('false')).read_bytes())
 
     def mac_route(self, values):
         # Fake gh: the dispatch prints a run id (or fails), the jobs query

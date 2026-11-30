@@ -418,7 +418,7 @@ jobs:
       - uses: ./.github/actions/setup-native-test-deps
 
       - name: Install nextest
-        uses: taiki-e/install-action@nextest
+        run: bash scripts/install-cassy-actions-nextest.sh
 
       # After the cache restore, which replaces target/.
       - id: plan

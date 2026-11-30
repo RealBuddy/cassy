@@ -2114,7 +2114,8 @@ check_ci_script_tests_changed() (
         exit 0
     fi
     if lane_touches .github scripts/ci_tiers docs/branch-protection \
-        scripts/setup-cassy-actions-rust.sh scripts/check-cassy-actions-runner-isolation.sh \
+        scripts/setup-cassy-actions-rust.sh scripts/install-cassy-actions-nextest.sh \
+        scripts/check-cassy-actions-runner-isolation.sh \
         scripts/ci-queue-flakes.py scripts/ci-script-tests-for-diff.py \
         cas-cli/Makefile scripts/release-gate.sh; then
         if ! python3 -c 'import yaml' 2>/dev/null; then

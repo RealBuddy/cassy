@@ -90,7 +90,7 @@ jobs:
 
       - name: Install nextest
         if: steps.late.outputs.skip != 'true'
-        uses: taiki-e/install-action@nextest
+        run: bash scripts/install-cassy-actions-nextest.sh
 
       - name: Verify private self-hosted sccache
         if: steps.late.outputs.skip != 'true'
