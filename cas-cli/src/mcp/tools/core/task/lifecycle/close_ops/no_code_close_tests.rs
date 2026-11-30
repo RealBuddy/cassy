@@ -4049,6 +4049,74 @@ fn shared_queue_checkout_rebinds_only_executable_work_gh2022() {
     }
 }
 
+#[tokio::test]
+async fn worker_status_keeps_only_history_after_deferred_start_is_accepted_gh2579() {
+    use cas_store::worker_task_queue_store::{SqliteWorkerTaskQueueStore, WorkerTaskQueue};
+    let mut env = TestEnvGuard::temp_home();
+    let fixture = fixture(&mut env, "main");
+    let session = "queue-session";
+    let worker_id = "nocode-worker-session";
+    let task_id = "cas-2579";
+    let cas_root = fixture.cas_dir();
+    env.set("CAS_FACTORY_SESSION", session);
+    let agents = open_agent_store(&cas_root).unwrap();
+    for agent_id in [worker_id, "nocode-supervisor-session"] {
+        let mut agent = agents.get(agent_id).unwrap();
+        agent.factory_session = Some(session.into());
+        agent.metadata.insert("clone_path".into(), cas_root.join("worktrees").join(WORKER).display().to_string());
+        agents.update(&agent).unwrap();
+    }
+    let mut task = assigned(task_id, TaskType::Task, "main");
+    task.status = TaskStatus::Open;
+    task.execution_note = Some("no-code".into());
+    fixture.put(&task);
+    let correction = "fixture:gh2579:supervisor-correction";
+    crate::store::open_prompt_queue_store(&cas_root).unwrap()
+        .enqueue_with_session("supervisor", WORKER, correction, session).unwrap();
+
+    let start = || Parameters(serde_json::from_value(serde_json::json!({
+        "action": "start", "id": task_id,
+    })).unwrap());
+    env.set("CAS_AGENT_ROLE", "worker");
+    let refused = fixture.worker.task(start()).await.unwrap_err();
+    assert!(crate::gates::codes_in(&refused.message).contains(&"G-13"));
+    assert_eq!(fixture.task(task_id).status, TaskStatus::Open);
+    assert!(agents.get_lease(task_id).unwrap().is_none());
+
+    let queues = SqliteWorkerTaskQueueStore::open(&cas_root).unwrap();
+    let mut deferred = WorkerTaskQueue {
+        current_task: Some(task_id.into()),
+        notes: vec![format!("Task queue deferred {task_id}: {}", refused.message)],
+        ..Default::default()
+    };
+    queues.save(session, WORKER, &mut deferred).unwrap();
+    let status = || async {
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "worker_status", "summary_mode": true,
+        })).unwrap();
+        fixture.supervisor.factory(Parameters(request)).await.unwrap()
+            .content.iter().filter_map(|content| content.as_text().map(|text| text.text.as_str()))
+            .collect::<Vec<_>>().join("\n")
+    };
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let before = status().await;
+    assert!(crate::gates::codes_in(&before).contains(&"G-13"), "{before}");
+    assert!(before.contains(correction), "{before}");
+
+    env.set("CAS_AGENT_ROLE", "worker");
+    let started = fixture.worker.task(start()).await.unwrap();
+    assert_eq!(fixture.task(task_id).status, TaskStatus::InProgress, "{started:?}");
+    let lease = agents.get_lease(task_id).unwrap().unwrap();
+    assert_eq!(lease.agent_id, worker_id);
+    assert!(lease.is_valid());
+    assert_eq!(queues.get(session, WORKER).unwrap().notes, deferred.notes);
+
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let after = status().await;
+    assert!(crate::gates::codes_in(&after).contains(&"G-13"), "{after}");
+    assert!(!after.contains(correction), "{after}");
+}
+
 /// GH #1695: a supervisor reopens an already-landed task for revalidation.
 /// The new cycle delivers nothing, so no_delivery is the honest close, and the
 /// handed-off verification must not hold the worker's next queued start.
