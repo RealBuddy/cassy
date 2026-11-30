@@ -352,9 +352,7 @@ pub(crate) fn render(
                 .model_context_window
                 .or_else(|| crate::supervisor_auto_clear::harness_window(root, harness_session));
             let cap = config.factory().supervisor_wake_input_budget;
-            let threshold = window
-                .map(|window| window * 80 / 100)
-                .map_or(cap, |window| if cap == 0 { 0 } else { cap.min(window) });
+            let threshold = crate::supervisor_auto_clear::context_budget(cap, window);
             format!("{}K of {}K", usage.input_tokens / 1000, threshold / 1000)
         })
         .unwrap_or_else(|| "unknown".into());
@@ -688,7 +686,7 @@ mod tests {
                 .split(|c: char| !c.is_ascii_digit())
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>(),
-            ["225", "300"]
+            ["225", "160"]
         );
         let mut tool = input("PostToolUse");
         tool.transcript_path = Some(transcript.display().to_string());

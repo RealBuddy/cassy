@@ -1,0 +1,6 @@
+title: Supervisor context recovery asks the operator to restart
+statement: A Claude or Codex supervisor under context pressure saves a handoff at an idle boundary and resumes in a fresh session without an operator action or a separate model turn. The workers keep running. Routine version skew does not ask the operator to reconnect.
+found: Supervisors asked the operator to intervene after context warnings or binary-skew maintenance notices.
+tasks: [cas-eac8]
+fixed_by: [cas-eac8]
+journeys: [FACTORY-SUPERVISE]
