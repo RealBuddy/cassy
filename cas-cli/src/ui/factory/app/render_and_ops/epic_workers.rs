@@ -1303,6 +1303,35 @@ fn epic_reconcile_command(repo: &std::path::Path, epic: &str, parent: &str) -> R
     Ok(format!("{switch} && {merge}"))
 }
 
+/// An epic that is only behind its parent (each side has its own commits,
+/// and they merge cleanly) is cut as-is: no ref moves, and the worker merges
+/// the parent on its task branch when it needs it. A real conflict refuses,
+/// naming a route a worker can finish on a task branch (H-39 forbids epic
+/// commits) beside the manual reconcile command.
+fn diverged_epic_spawn(
+    repo: &std::path::Path,
+    epic: &str,
+    parent_ref: &str,
+) -> Result<String, String> {
+    let git = crate::worktree::GitOperations::new(repo.to_path_buf());
+    let conflicts = git
+        .preflight_merge_conflicts(epic, parent_ref)
+        .map_err(|error| format!("could not test merging '{parent_ref}' into epic base '{epic}': {error}"))?;
+    let (epic_sha, parent_sha) = (short_sha(repo, epic), short_sha(repo, parent_ref));
+    if conflicts.is_empty() {
+        let behind = commits_behind(repo, epic, parent_ref).unwrap_or(0);
+        return Ok(format!(
+            "EPIC BEHIND PARENT (CLEAN MERGE): epic base '{epic}' ({epic_sha}) lacks {behind} commit(s) from '{parent_ref}' ({parent_sha}) and merges with it cleanly; the worker is cut from the epic tip unchanged. Merge '{parent_ref}' on the task branch if the task needs those commits."
+        ));
+    }
+    Err(format!(
+        "epic base '{epic}' ({epic_sha}) and recorded parent '{parent_ref}' ({parent_sha}) have diverged and conflict in {}; refusing to cut a worker from an unreconciled base. Worker route: on a task branch cut from '{epic}', run `git merge {parent_ref}`, resolve those paths and deliver the task to '{epic}'. Reconcile: `{}`{}",
+        conflicts.join(", "),
+        epic_reconcile_command(repo, epic, parent_ref)?,
+        git.reconcile_commit_cause(parent_ref, epic),
+    ))
+}
+
 /// Fast-forward an epic's local base ref from the parent branch it recorded
 /// when the two histories are cleanly aligned. A spawned worker merges back
 /// into the epic ref, so updating *and publishing* that ref (rather than
@@ -1382,13 +1411,7 @@ fn refresh_epic_base_from_parent(
             }
         }
         if reset_reason.is_none() {
-            return Err(format!(
-                "epic base '{epic_branch}' ({}) and recorded parent '{parent_ref}' ({}) have diverged; refusing to cut a worker from an unreconciled base. Reconcile: `{}`{}",
-                &epic_sha[..epic_sha.len().min(8)],
-                &parent_sha[..parent_sha.len().min(8)],
-                epic_reconcile_command(repo_root, epic_branch, parent_ref)?,
-                git.reconcile_commit_cause(parent_ref, epic_branch),
-            ));
+            return diverged_epic_spawn(repo_root, epic_branch, parent_ref).map(Some);
         }
     }
 
@@ -2840,13 +2863,9 @@ impl WorkerSpawnContext {
                                 let ahead = spawn_git.commits_behind(&parent_ref, &parent_branch)?;
                                 let behind = spawn_git.commits_behind(&parent_branch, &parent_ref)?;
                                 if ahead > 0 && behind > 0 {
-                                    anyhow::bail!(
-                                        "{}",
-                                        epic_base_refresh_refusal(&format!(
-                                            "epic base '{parent_branch}' and recorded parent '{parent_ref}' have diverged; no refs changed. Reconcile: `{}`{}",
-                                            epic_reconcile_command(&repo_root, &parent_branch, &parent_ref).map_err(anyhow::Error::msg)?,
-                                            spawn_git.reconcile_commit_cause(&parent_ref, &parent_branch),
-                                        ))
+                                    notices.push(
+                                        diverged_epic_spawn(&repo_root, &parent_branch, &parent_ref)
+                                            .map_err(|error| anyhow::anyhow!("{}", epic_base_refresh_refusal(&error)))?,
                                     );
                                 }
                             } else {
@@ -6992,17 +7011,18 @@ mod spawn_base_tests {
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "epic-only.txt", "epic-only work");
+        // cas-7b3d1: a clean divergence is cut as-is; only a conflict refuses.
+        commit(&repo, "shared.txt", "epic-only work");
         let epic_tip = head_sha(&repo, "epic/diverged");
         Command::new("git")
             .args(["checkout", "-q", "main"])
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "parent-only.txt", "parent-only work");
+        commit(&repo, "shared.txt", "parent-only work");
 
         let error = super::spawn_readiness_tests::prepare_recorded_lane(&repo, "epic/diverged", "main")
-            .expect_err("divergent epic/parent history cannot be fast-forwarded");
+            .expect_err("conflicting epic/parent history cannot be fast-forwarded");
 
         let refusal = epic_base_refresh_refusal(&error);
 
@@ -7069,6 +7089,9 @@ mod spawn_base_tests {
                     &["checkout", "epic/diverged-support"],
                 );
                 super::spawn_readiness_tests::commit(&fixture.repo, "epic-only");
+                // cas-7b3d1: only a conflicting divergence still refuses.
+                std::fs::write(fixture.repo.join("initial"), "epic side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "epic edit"]);
                 let tip = super::spawn_readiness_tests::git(
                     &fixture.repo,
                     &["rev-parse", "epic/diverged-support"],
@@ -7077,6 +7100,8 @@ mod spawn_base_tests {
                 // delivery: another clone can already depend on its graph.
                 super::spawn_readiness_tests::git(&fixture.repo, &["push", "origin", "epic/diverged-support"]);
                 super::spawn_readiness_tests::git(&fixture.repo, &["checkout", "main"]);
+                std::fs::write(fixture.repo.join("initial"), "parent side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "parent edit"]);
                 fixture.advance_parent();
                 if offline {
                     fixture.offline();

@@ -609,54 +609,75 @@ fn spawn_unpublished_diverged_epic_resets_only_without_unique_delivery_cas_dab9(
                     parent
                 );
             } else {
-                let error = result
-                    .err()
-                    .expect("unique deliveries or unverified publication must refuse")
-                    .to_string();
-
+                // Unique deliveries or unverified publication forbid the reset;
+                // a clean divergence is cut from the epic tip unchanged.
+                let work = result
+                    .expect("a cleanly mergeable epic spawns without a reset")
+                    .worktree_info
+                    .unwrap();
                 assert_eq!(git(&f.repo, &["rev-parse", "epic/round2"]), tip);
-                assert!(!f.repo.join(".cas/worktrees/round2-worker").exists());
+                let base = work.base_ref.as_deref().unwrap_or(&work.parent_branch);
+                assert_eq!(git(&f.repo, &["rev-parse", base]), tip);
             }
         });
     }
 }
 
 #[test]
-fn spawn_reconcile_command_uses_existing_epic_checkout_cas_6e67() {
-    with_fixture(|f| {
-        let linked = f.repo.parent().unwrap().join("epic checkout");
-        git(
-            &f.repo,
-            &["worktree", "add", linked.to_str().unwrap(), "epic/round2"],
-        );
-        commit(&linked, "epic-work");
-        // Publishing prevents a planning-only reset and requires reconciliation.
-        git(&f.repo, &["push", "origin", "epic/round2"]);
-        f.advance_parent();
-        let error = f
-            .prepare()
-            .err()
-            .expect("divergence must refuse")
-            .to_string();
-        let command = error
-            .split("Reconcile: `")
-            .nth(1)
-            .unwrap()
-            .split('`')
-            .next()
-            .unwrap();
-        let output = std::process::Command::new("sh")
-            .args(["-c", command])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "printed reconciliation must work with a linked checkout: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        git(&linked, &["merge-base", "--is-ancestor", &f.base, "HEAD"]);
-        assert_eq!(git(&f.repo, &["branch", "--show-current"]), "main");
-    });
+fn spawn_onto_published_epic_behind_parent_cas_7b3d1() {
+    for conflict in [false, true] {
+        with_fixture(|f| {
+            let linked = f.repo.parent().unwrap().join("epic checkout");
+            git(
+                &f.repo,
+                &["worktree", "add", linked.to_str().unwrap(), "epic/round2"],
+            );
+            commit(&linked, "epic-work");
+            if conflict {
+                std::fs::write(linked.join("initial"), "epic side").unwrap();
+                git(&linked, &["commit", "-am", "epic edit"]);
+            }
+            // Publishing prevents a planning-only reset.
+            git(&f.repo, &["push", "origin", "epic/round2"]);
+            let tip = git(&linked, &["rev-parse", "HEAD"]);
+            if conflict {
+                std::fs::write(f.repo.join("initial"), "parent side").unwrap();
+                git(&f.repo, &["commit", "-am", "parent edit"]);
+            }
+            f.advance_parent();
+            let result = f.prepare();
+            assert_eq!(git(&f.repo, &["rev-parse", "epic/round2"]), tip);
+            assert_eq!(git(&f.origin, &["rev-parse", "epic/round2"]), tip);
+            if !conflict {
+                let work = result
+                    .expect("an epic merely behind its parent spawns")
+                    .worktree_info
+                    .unwrap();
+                let base = work.base_ref.as_deref().unwrap_or(&work.parent_branch);
+                assert_eq!(git(&f.repo, &["rev-parse", base]), tip);
+                return;
+            }
+            let error = result
+                .err()
+                .expect("a conflicting divergence must refuse")
+                .to_string();
+            assert!(!f.repo.join(".cas/worktrees/round2-worker").exists());
+            let command = error
+                .split("Reconcile: `")
+                .nth(1)
+                .unwrap()
+                .split('`')
+                .next()
+                .unwrap();
+            std::process::Command::new("sh")
+                .args(["-c", command])
+                .output()
+                .unwrap();
+            // The printed reconciliation runs in the linked epic checkout.
+            git(&linked, &["rev-parse", "--verify", "MERGE_HEAD"]);
+            assert_eq!(git(&f.repo, &["branch", "--show-current"]), "main");
+        });
+    }
 }
 
 #[test]
