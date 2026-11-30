@@ -1077,12 +1077,21 @@ mod tests {
             "status":"completed","conclusion":conclusion,"created_at":"2026-11-18T10:00:00Z","started_at":"2026-11-18T10:02:00Z","completed_at":"2026-11-18T10:07:00Z","head_sha":"aabbccdd","check_run_url":format!("https://api.github.com/repos/owner/code/check-runs/{id}")})
         };
         let fixtures = json!({
-            "repos/owner/code/actions/runs": {"total_count":1,"workflow_runs":[{"id":10,"created_at":"2026-11-18T10:00:00Z"}]},
+            "repos/owner/code/actions/runs": {"total_count":1,"workflow_runs":[{
+                "id":10,"created_at":"2026-11-18T10:00:00Z","updated_at":"2026-11-18T10:08:00Z",
+                "head_sha":"aabbccdd","head_branch":"factory/fixture","path":".github/workflows/lane.yml",
+                "event":"push","status":"completed","conclusion":"success","run_attempt":1}]},
             "repos/owner/code/actions/runs/10/jobs": {"total_count":5,"jobs":[job(11,json!(["ubuntu-latest"]),"failure"),job(12,json!(["ubuntu-latest"]),"cancelled"),
                 job(13,json!(["self-hosted"]),"failure"),job(14,json!(["ubuntu-latest"]),"failure"),job(15,json!(["ubuntu-latest"]),"success")]},
             "repos/owner/code/check-runs/11/annotations":[{"message":"The runner has lost communication with the server."}],
             "repos/owner/code/check-runs/12/annotations":[], "repos/owner/code/actions/jobs/12/logs":"Runner shutdown; process completed with exit code 143",
             "repos/owner/code/check-runs/14/annotations":[], "repos/owner/code/actions/jobs/14/logs":"test assertion 143 failed with exit code 1",
+            "repos/owner/code/pulls":[{
+                "number":17,"head":{"ref":"factory/fixture","sha":"aabbccdd","repo":{"full_name":"owner/code"}},
+                "created_at":"2026-11-18T10:09:00Z","merged_at":"2026-11-18T10:30:00Z"}],
+            "repos/owner/code/issues/17/timeline":[
+                {"event":"added_to_merge_queue","created_at":"2026-11-18T10:10:00Z"},
+                {"event":"removed_from_merge_queue","created_at":"2026-11-18T10:30:00Z"}],
             "repos/owner/issues/issues":[
                 {"created_at":"2026-11-18T10:00:00Z","labels":[{"name":"agent-reported"}],"closed_at":null},
                 {"created_at":"2026-11-17T10:00:00Z","labels":[],"closed_at":"2026-11-18T10:00:00Z"},
@@ -1125,6 +1134,10 @@ print(value if isinstance(value,str) else json.dumps(value))
         assert_eq!(timing["run_minutes"]["total"], 25.0);
         assert_eq!(timing["missing_queue"], 0);
         assert_eq!(timing["missing_run"], 0);
+        let observed = recorded_deliveries(&root, from.unwrap(), to.unwrap()).unwrap();
+        assert_eq!(observed.workflows[0].id, 10);
+        assert_eq!(observed.pulls[0].number, 17);
+        assert_eq!(observed.pulls[0].enqueued, Measure::Known(vec![time("2026-11-18T10:10:00Z").unwrap()]));
 
         assert_eq!(json["hosted_runner_losses"]["missing"], json!([]));
         assert_eq!(json["daily_issues"]["days"]["2026-11-18"]["opened"], 2);
