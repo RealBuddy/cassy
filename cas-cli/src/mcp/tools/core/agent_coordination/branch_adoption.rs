@@ -17,9 +17,8 @@ pub(crate) struct AdoptedBranch {
     pub source_branch: String,
     pub branch: String,
     pub tip: String,
-    /// Start boundary of the adopted delivery: the recorded base when the
-    /// delivery still descends from it, else the delivery's fork from target.
     pub base: Option<String>,
+    replayed: bool,
 }
 
 struct Git<'a> {
@@ -278,11 +277,47 @@ fn adopt_into(
         foreign_source.then_some(current_branch.as_str()),
     )
     .map_err(|e| e.to_string())?;
-    // Copy the recorded anchor without moving an advanced foreign source.
-    // A fresh receiver may already be on the integration target after this
-    // delivery merged. Preserve that HEAD rather than rewinding its checkout;
-    // `tip` remains the task's immutable delivery anchor in the receipt.
-    let receiver_tip = if !foreign_source && git.ancestor(&tip, "HEAD")? {
+    let start = task.deliverables.factory_branch_start.as_ref();
+    let target = task.deliverables.work_target.as_ref();
+    let mut replay = None;
+    if let (Some(start), Some(target)) = (start, target)
+        && (start.work_target != *target || task.deliverables.work_target_pinned)
+    {
+        let reference = close_ops::preferred_diff_target_ref_for_delivery(
+            &repo_root, &target.target_branch, task.delivery_mode,
+        );
+        let target_tip = git.run(&[
+            "rev-parse", "--verify", "--end-of-options", &format!("{reference}^{{commit}}"),
+        ])?;
+        let target_contains_start = git.ancestor(&start.base_sha, &target_tip)?;
+        if !target_contains_start
+            || (start.work_target != *target && !git.ancestor(&target_tip, &tip)?)
+        {
+            if !git.ancestor(&start.base_sha, &tip)? {
+                return Err("cannot replay the retargeted delivery: its recorded start is outside its history".into());
+            }
+            replay = Some((&start.base_sha, target_tip));
+        }
+    }
+    let source_tip = tip;
+    let tip = if let Some((old_base, target_tip)) = &replay {
+        let tree = git
+            .run(&[
+                "merge-tree", "--write-tree", &format!("--merge-base={old_base}"),
+                target_tip, &source_tip,
+            ])
+            .map_err(|error| format!("cannot replay delivery {source_tip} onto {target_tip}: {error}"))?;
+        git.run(&[
+            "commit-tree", &tree, "-p", target_tip, "-m",
+            &format!("fix({}): replay delivery onto its new target\n\nOriginal delivery: {source_tip}", task.id),
+        ])?
+    } else {
+        source_tip.clone()
+    };
+    let on_source = foreign_source || (replay.is_some()
+        && candidates.contains(&current_branch)
+        && git.run(&["rev-parse", "HEAD"])? == source_tip);
+    let receiver_tip = if !on_source && git.ancestor(&tip, "HEAD")? {
         let head = git.run(&["rev-parse", "HEAD"])?;
         if head != tip {
             git.require_integrated(cas_root, &repo_root, task, &head, "receiver HEAD")?;
@@ -291,7 +326,7 @@ fn adopt_into(
     } else {
         tip.clone()
     };
-    if !foreign_source && !git.ancestor("HEAD", &receiver_tip)? {
+    if !on_source && !git.ancestor("HEAD", &receiver_tip)? {
         // cas-ea31 (takeover case 4): a receiver already inside the
         // integration target holds no work of its own; its task branch is
         // cut at the delivery and HEAD's work stays on the target.
@@ -300,8 +335,14 @@ fn adopt_into(
             return Err("receiver HEAD diverges from the task delivery; reconcile the branches first".into());
         }
     }
-    let branch = worker_task_branch(receiver, &task.id);
-    let reference = format!("refs/heads/{branch}");
+    let mut branch = worker_task_branch(receiver, &task.id);
+    let mut reference = format!("refs/heads/{branch}");
+    if replay.is_some()
+        && git.run(&["rev-parse", "--verify", &reference]).ok().as_deref() == Some(source_tip.as_str())
+    {
+        branch.push_str("-retarget");
+        reference = format!("refs/heads/{branch}");
+    }
     let exists = git
         .output(&["show-ref", "--verify", "--quiet", &reference])?
         .status
@@ -320,10 +361,11 @@ fn adopt_into(
     }
     verify_worker_worktree_binding(receiver, destination, Some(&branch))
         .map_err(|e| e.to_string())?;
-    let recorded_base = task.deliverables.factory_branch_start.as_ref()
+    let replayed = replay.is_some();
+    let recorded_base = start
         .map(|start| start.base_sha.clone())
         .filter(|base| git.ancestor(base, &tip).unwrap_or(false));
-    let base = match (recorded_base, task.deliverables.work_target.as_ref()) {
+    let base = match (replay.map(|(_, target_tip)| target_tip).or(recorded_base), target) {
         (Some(base), _) => Some(base),
         (None, Some(target)) => {
             let reference = close_ops::preferred_diff_target_ref_for_delivery(
@@ -338,6 +380,7 @@ fn adopt_into(
         branch,
         tip,
         base,
+        replayed,
     })
 }
 
@@ -352,6 +395,9 @@ pub(super) fn record_adoption(
 ) {
     task.deliverables.record_handoff_branch(&adoption.source_branch);
     task.deliverables.parked_branch = Some(adoption.branch.clone());
+    if adoption.replayed {
+        task.deliverables.retain_factory_branch_anchor_as_history();
+    }
     task.deliverables.mint_or_append(&adoption.tip);
     task.notes.push_str(&format!(
         "\n[{}] BRANCH ADOPTED: {} -> {} at {} by {actor}",
