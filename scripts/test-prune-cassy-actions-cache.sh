@@ -25,10 +25,16 @@ printf 'Runner.Listener\n' >"$proc_root/102/comm"
 cat >"$fixture_root/systemctl" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
+    *cassy-actions-runner-8.service*)
+        if [[ -n "${TEST_EMPTY_SLOT_STATE:-}" ]]; then
+            printf 'LoadState=loaded\nActiveState=%s\nControlGroup=\n' "$TEST_EMPTY_SLOT_STATE"
+        else
+            printf 'ControlGroup=/slot8\n'
+        fi ;;
     *cassy-actions-runner-[2-8].service*)
         unit="${!#}"; slot="${unit#cassy-actions-runner-}"
-        printf '/slot%s\n' "${slot%.service}" ;;
-    *cassy-actions-runner.service*) printf '/slot1\n' ;;
+        printf 'ControlGroup=/slot%s\n' "${slot%.service}" ;;
+    *cassy-actions-runner.service*) printf 'ControlGroup=/slot1\n' ;;
     *) exit 2 ;;
 esac
 EOF
@@ -146,7 +152,7 @@ fi
 exec /usr/bin/tr "$@"
 EOF
 chmod +x "$fixture_root/bin/tr"
-prune_output="$(PATH="$fixture_root/bin:$PATH" TEST_DUPLICATE_ROWS=1 TEST_PADDED_ROWS=1 run_pruner --scheduled)"
+prune_output="$(PATH="$fixture_root/bin:$PATH" TEST_DUPLICATE_ROWS=1 TEST_PADDED_ROWS=1 TEST_EMPTY_SLOT_STATE=inactive run_pruner --scheduled)"
 test ! -e "$proc_root/104"
 sed -i '/104/d' "$cgroup_root/slot1/cgroup.procs"
 [[ "$prune_output" =~ bytes_freed=([0-9]+)[[:space:]]entries_removed=4 ]]
@@ -159,6 +165,11 @@ done
 printf 'ok   idle pruning removes stale incremental/deps data from both slots\n'
 printf 'ok   pruning tolerates duplicate mount rows from a service namespace\n'
 printf 'ok   a PID exiting during comm read does not stop pruning\n'
+if TEST_EMPTY_SLOT_STATE=active run_pruner --check-idle >/dev/null 2>&1; then
+    printf 'FAIL active slot with no cgroup was treated as idle\n' >&2
+    exit 1
+fi
+printf 'ok   only an inactive slot with an empty cgroup can be skipped\n'
 
 mkdir -p "$proc_root/103"
 printf '103\n' >>"$cgroup_root/slot1/cgroup.procs"

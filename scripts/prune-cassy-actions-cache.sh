@@ -112,9 +112,20 @@ bytes_for() {
 
 # Return 0 for known idle, 1 for busy, and 2 for missing/unreadable state.
 runner_job_state() {
-    local unit cgroup cgroup_file pid comm busy=0
+    local unit properties property value cgroup active_state load_state cgroup_file pid comm busy=0
     for unit in "${runner_services[@]}"; do
-        cgroup="$("$systemctl_bin" show --property=ControlGroup --value "$unit")" || return 2
+        properties="$("$systemctl_bin" show --property=ControlGroup,ActiveState,LoadState "$unit")" || return 2
+        cgroup=unknown active_state= load_state=
+        while IFS='=' read -r property value; do
+            case "$property" in
+                ControlGroup) cgroup="$value" ;;
+                ActiveState) active_state="$value" ;;
+                LoadState) load_state="$value" ;;
+            esac
+        done <<< "$properties"
+        if [[ -z "$cgroup" && "$active_state" == inactive && "$load_state" == loaded ]]; then
+            continue
+        fi
         [[ "$cgroup" == /* ]] || return 2
         cgroup_file="$cgroup_root$cgroup/cgroup.procs"
         [[ -r "$cgroup_file" ]] || return 2
