@@ -291,10 +291,14 @@ pub(super) fn assigned_predecessor(cas_root: &Path, worktree: &Path, task_id: &s
         .map(|record| record.worktree)
 }
 
-pub(super) fn task_slot_handoff_needed(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<bool> {
+pub(super) fn displaced_slot_artifact_owner(
+    cas_root: &Path,
+    worktree: &Path,
+    task_id: &str,
+) -> io::Result<Option<String>> {
     let target = crate::factory_scratch::worker_target_dir(worktree);
     if slot_key(&target).is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let worktree = worktree.canonicalize()?;
     let (record, _) = paths(cas_root, &worktree, &target)?;
@@ -303,23 +307,37 @@ pub(super) fn task_slot_handoff_needed(cas_root: &Path, worktree: &Path, task_id
         return Err(io::Error::other("build slot assignment changed"));
     }
     if current.task_id.as_deref() == Some(task_id) {
-        return Ok(false);
+        return Ok(None);
     }
     let slots = slot_directory(cas_root);
-    Ok(target_slot_records(cas_root).any(|(name, path)| {
+    let has_predecessor = target_slot_records(cas_root).any(|(name, path)| {
         read_record(&path).is_ok_and(|record| {
             record.worktree != worktree && record.task_id.as_deref() == Some(task_id)
                 && slots.join(name).is_dir()
         })
-    }))
+    });
+    Ok(has_predecessor.then(|| current.task_id.unwrap_or_else(|| "_retired-workers".to_owned())))
 }
 
 pub(crate) fn bind_task(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<bool> {
-    if task_slot_handoff_needed(cas_root, worktree, task_id)? {
+    let cas_root = cas_root.canonicalize()?;
+    if displaced_slot_artifact_owner(&cas_root, worktree, task_id)?.is_some() {
+        let worktree = worktree.canonicalize()?;
+        if let Some(predecessor) = assigned_predecessor(&cas_root, &worktree, task_id) {
+            if super::retirement::registered_live_owner(&cas_root, &predecessor)? {
+                return Ok(false);
+            }
+            match for_retirement(&cas_root, &predecessor) {
+                Ok(Some(_)) => {},
+                Ok(None) => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
         return Ok(true);
     }
     let target = crate::factory_scratch::worker_target_dir(worktree);
-    if slot_key(&target).is_some() && let Some(mut lease) = for_retirement(cas_root, worktree)? {
+    if slot_key(&target).is_some() && let Some(mut lease) = for_retirement(&cas_root, worktree)? {
         if lease.record.task_id.as_deref() == Some(task_id) {
             return Ok(false);
         }

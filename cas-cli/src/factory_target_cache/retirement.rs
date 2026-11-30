@@ -78,36 +78,71 @@ pub(crate) fn retire_workers_with_snapshot(
 }
 
 #[cfg(unix)]
-pub(crate) fn prepare_task_slot_for_launch(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<()> {
+pub(crate) fn prepare_recycled_worker_slot(
+    cas_root: &Path,
+    worktree: &Path,
+    session: &str,
+    worker: &str,
+) -> anyhow::Result<()> {
+    let Some(owner_root) = cas_types::factory_scratch::managed_worktree_store(worktree) else {
+        return Ok(());
+    };
+    if owner_root.canonicalize()? != cas_root.canonicalize()?
+        || super::owner::slot_key(&crate::factory_scratch::worker_target_dir(worktree)).is_none()
+    {
+        return Ok(());
+    }
+    let tasks = crate::worker_sandbox_profile::worker_tasks(cas_root, Some(session), worker)?;
+    if let [task_id] = tasks.as_slice()
+        && super::owner::displaced_slot_artifact_owner(cas_root, worktree, task_id)?.is_some()
+    {
+        prepare_task_slot_for_launch(cas_root, worktree, task_id)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_task_slot_for_launch(
+    cas_root: &Path,
+    worktree: &Path,
+    task_id: &str,
+) -> io::Result<()> {
     use super::owner;
     let cas_root = cas_root.canonicalize()?;
     let worktree = worktree.canonicalize()?;
-    if !matches!(Path::new(task_id).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]) {
+    let valid_owner = |label: &str| {
+        let mut components = Path::new(label).components();
+        matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+    };
+    if !valid_owner(task_id) {
         return Err(io::Error::other("invalid retirement artifact owner"));
     }
-    let handoff = owner::task_slot_handoff_needed(&cas_root, &worktree, task_id)?;
-    if !handoff && owner::slot_key(&crate::factory_scratch::worker_target_dir(&worktree)).is_some() {
+    let displaced_owner = owner::displaced_slot_artifact_owner(&cas_root, &worktree, task_id)?;
+    if displaced_owner.is_none() && owner::slot_key(&crate::factory_scratch::worker_target_dir(&worktree)).is_some() {
         return owner::assign_slot(&cas_root, &worktree, Some(task_id));
     }
     let previous = owner::assigned_predecessor(&cas_root, &worktree, task_id);
-    if !handoff && previous.is_none() {
+    if displaced_owner.is_none() && previous.is_none() {
         return owner::assign_slot(&cas_root, &worktree, Some(task_id));
     }
     let config = crate::config::Config::load(&cas_root).map_err(io::Error::other)?;
     let artifacts = crate::config::project_factory_artifacts_root(
         &cas_root,
         &crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref()),
-    ).join(task_id);
+    );
     if let Some(previous) = previous
-        && !retire(&cas_root, &previous, &artifacts, None, Some(task_id), retirement_process_uses, registered_live_owner)?
+        && !retire(&cas_root, &previous, &artifacts.join(task_id), None, Some(task_id), retirement_process_uses, registered_live_owner)?
         && owner::assigned_predecessor(&cas_root, &worktree, task_id).is_some()
     {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "predecessor build slot is still in use"));
     }
-    if handoff
-        && !retire(&cas_root, &worktree, &artifacts, None, None, retirement_process_uses, registered_live_owner)?
-    {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, "adopter build slot is still in use"));
+    if let Some(displaced_owner) = displaced_owner {
+        if !valid_owner(&displaced_owner) {
+            return Err(io::Error::other("invalid retirement artifact owner"));
+        }
+        if !retire(&cas_root, &worktree, &artifacts.join(displaced_owner), None, None, retirement_process_uses, registered_live_owner)? {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "adopter build slot is still in use"));
+        }
     }
     owner::assign_slot(&cas_root, &worktree, Some(task_id))
 }
@@ -164,10 +199,10 @@ fn retirement_process_uses(worktree: &Path, cache: &Path, descriptors: &[i32]) -
     }
 }
 
-fn registered_live_owner(cas_root: &Path, worktree: &Path) -> io::Result<bool> {
+pub(super) fn registered_live_owner(cas_root: &Path, worktree: &Path) -> io::Result<bool> {
     let store = crate::store::open_agent_store(cas_root).map_err(io::Error::other)?;
     let agents = store.list(None).map_err(io::Error::other)?;
-    Ok(agents.iter().any(|agent| {
+    if agents.iter().any(|agent| {
         agent
             .metadata
             .get("clone_path")
@@ -175,6 +210,13 @@ fn registered_live_owner(cas_root: &Path, worktree: &Path) -> io::Result<bool> {
             .is_some_and(|path| path == worktree)
             && crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent)
                 .is_live()
+    }) {
+        return Ok(true);
+    }
+    use crate::ui::factory::process_groups::{self, ProcessGroupStatus};
+    Ok(process_groups::list(cas_root)?.iter().any(|record| {
+        worktree.file_name().is_some_and(|name| name == record.worker_name.as_str())
+            && matches!(process_groups::status(record), ProcessGroupStatus::Live | ProcessGroupStatus::Unverifiable)
     }))
 }
 
@@ -538,17 +580,24 @@ mod tests {
     #[test]
     fn repair_worker_inherits_released_build_slot_cas_7962() {
         use super::super::owner;
-        let (_temp, root, worker, artifacts) = fixture();
+        use cas_types::{Agent, AgentRole, Task, TaskStatus};
+
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, worker, _) = fixture();
         let root = root.canonicalize().unwrap();
         let worker = worker.canonicalize().unwrap();
         let repair = root.join("worktrees/repair");
         let unrelated = root.join("worktrees/unrelated");
+        let artifacts_base = temp.path().join("artifacts");
+        fs::write(root.join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts_base)).unwrap();
+        let task_id = "cas-fixture";
+        let artifacts = crate::config::project_factory_artifacts_root(&root, &artifacts_base).join(task_id);
         for (path, branch) in [(&repair, "factory/repair"), (&unrelated, "factory/unrelated")] {
             super::super::tests::git(root.parent().unwrap(), &[
                 "worktree", "add", "-qb", branch, path.to_str().unwrap(),
             ]);
         }
-        let task = Some("cas-fixture");
+        let task = Some(task_id);
         owner::assign_slot(&root, &worker, task).unwrap();
         let target = crate::factory_scratch::worker_target_dir(&worker);
         let product = target.join("debug/deps/libwarm.rmeta");
@@ -561,10 +610,33 @@ mod tests {
         assert!(!release(&worker));
         owner::assign_slot(&root, &unrelated, None).unwrap();
         assert_ne!(crate::factory_scratch::worker_target_dir(&unrelated), target);
+        owner::assign_slot(&root, &repair, None).unwrap();
+        let repair_target = crate::factory_scratch::worker_target_dir(&repair);
+        assert_ne!(repair_target, target);
         drop(builder);
         assert!(release(&worker));
-        owner::assign_slot(&root, &repair, task).unwrap();
+
+        let session = "repair-session";
+        let mut repair_worker = Agent::new_with_role("repair-id".into(), "repair".into(), AgentRole::Worker);
+        repair_worker.factory_session = Some(session.into());
+        repair_worker.metadata.insert("clone_path".into(), repair.to_str().unwrap().into());
+        let mut adopted = Task::new(task_id.into(), "Repair task".into());
+        adopted.assignee = Some(repair_worker.name.clone());
+        adopted.status = TaskStatus::InProgress;
+        crate::store::open_task_store(&root).unwrap().add(&adopted).unwrap();
+
+        let old_builder = owner::acquire(&root, &repair).unwrap().unwrap();
+        assert!(crate::worker_sandbox_profile::relaunch_for_started_task(&root, &repair_worker, task_id).unwrap());
+        let requests = crate::store::open_spawn_queue_store(&root).unwrap().peek(10).unwrap();
+        assert!(requests.iter().any(|request| request.action == cas_store::SpawnAction::Recycle));
+        let prepare = || prepare_recycled_worker_slot(&root, &repair, session, &repair_worker.name);
+        assert_eq!(prepare().unwrap_err().downcast::<io::Error>().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(crate::factory_scratch::worker_target_dir(&repair), repair_target);
+        drop(old_builder);
+        prepare().unwrap();
         assert_eq!(crate::factory_scratch::worker_target_dir(&repair), target);
+        let launch = cas_mux::worker_sandbox::LaunchInputs::default();
+        assert_eq!(launch.checkout_scratch(&repair), vec![target.clone()]);
         assert_eq!(fs::read(product).unwrap(), b"warm");
         assert_ne!(crate::factory_scratch::worker_target_dir(&worker), target);
         assert!(!target.join("selected.log").exists());

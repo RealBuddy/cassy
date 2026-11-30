@@ -4328,7 +4328,7 @@ impl FactoryApp {
         name: &str,
         teams: Option<&cas_mux::TeamsSpawnConfig>,
         spec: &cas_mux::WorkerSpec,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<PathBuf> {
         let cwd = self.worker_respawn_cwd(name)?;
         let config_dir = spec
             .config_dir
@@ -4356,7 +4356,7 @@ impl FactoryApp {
             .map(|effort| spec.cli.backend().effort_arg(effort).to_string());
         let config = cas_mux::Pane::build_worker_config(
             name,
-            cwd,
+            cwd.clone(),
             Some(&self.cas_dir),
             &self.supervisor_name,
             self.supervisor_cli,
@@ -4376,7 +4376,7 @@ impl FactoryApp {
         {
             anyhow::bail!("{reason}");
         }
-        Ok(())
+        Ok(cwd)
     }
 
     /// Respawn a crashed worker

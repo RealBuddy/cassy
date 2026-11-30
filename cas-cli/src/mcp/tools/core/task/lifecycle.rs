@@ -2611,20 +2611,16 @@ impl CasCore {
         &self,
         Parameters(req): Parameters<TaskStartRequest>,
     ) -> Result<CallToolResult, McpError> {
-        self.start_task_and_relaunch_sandbox(req, None).await
+        self.start_task_and_refresh_worker_launch(req, None).await
     }
 
     pub(crate) async fn task_start_for_queue(
         &self, req: TaskStartRequest, principal: crate::worker_task_queue::QueueStartPrincipal<'_>,
     ) -> Result<CallToolResult, McpError> {
-        self.start_task_and_relaunch_sandbox(req, Some(principal)).await
+        self.start_task_and_refresh_worker_launch(req, Some(principal)).await
     }
 
-    /// cas-f157: a sandboxed worker's launched profile grants only the tasks
-    /// it held at launch. A successful start of any other task relaunches the
-    /// worker through the recycle path; the relaunch regenerates the profile
-    /// for its current tasks and resumes this one.
-    async fn start_task_and_relaunch_sandbox(
+    async fn start_task_and_refresh_worker_launch(
         &self, req: TaskStartRequest, principal: Option<crate::worker_task_queue::QueueStartPrincipal<'_>>,
     ) -> Result<CallToolResult, McpError> {
         let worker = principal.as_ref().map(|principal| principal.agent().clone());

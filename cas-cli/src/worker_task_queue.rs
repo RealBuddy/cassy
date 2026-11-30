@@ -746,6 +746,9 @@ impl CasCore {
                     lease.agent_id == worker.id && lease.status == cas_types::LeaseStatus::Active
                 });
             if started {
+                if let Err(error) = crate::worker_sandbox_profile::relaunch_for_started_task(&self.cas_root, &worker, &id) {
+                    tracing::warn!(worker = %worker.name, task = %id, %error, "could not refresh the queued worker's launch");
+                }
                 return Ok(());
             }
             let output = self

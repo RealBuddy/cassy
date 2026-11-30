@@ -129,11 +129,6 @@ pub(crate) fn record_launched_tasks(agent: &mut Agent) {
     }
 }
 
-/// cas-f157: after `worker` starts `task_id`, relaunch it when its running
-/// profile does not grant that task, so the profile always matches its
-/// current assignment. Uses the daemon's recycle request, which keeps the
-/// worktree and task bindings and sends the resume brief. Returns whether a
-/// relaunch is pending.
 pub(crate) fn relaunch_for_started_task(cas_root: &Path, worker: &Agent, task_id: &str) -> anyhow::Result<bool> {
     let Some(session) = worker.factory_session.as_deref() else {
         return Ok(false);
@@ -141,10 +136,16 @@ pub(crate) fn relaunch_for_started_task(cas_root: &Path, worker: &Agent, task_id
     let needs_grant = worker.metadata.get(SANDBOX_TASKS_METADATA)
         .is_some_and(|granted| !granted.split(',').any(|id| id == task_id));
     #[cfg(unix)]
-    let needs_slot = if let Some(path) = worker.metadata.get("clone_path") {
-        crate::factory_target_cache::owner::bind_task(cas_root, Path::new(path), task_id)?
-    } else {
-        false
+    let needs_slot = match worker.metadata.get("clone_path") {
+        Some(path) => match crate::factory_target_cache::owner::bind_task(cas_root, Path::new(path), task_id) {
+            Ok(needs_slot) => needs_slot,
+            Err(error) if needs_grant => {
+                tracing::warn!(%error, %task_id, "could not bind task to worker build slot");
+                false
+            }
+            Err(error) => return Err(error.into()),
+        },
+        None => false,
     };
     #[cfg(not(unix))]
     let needs_slot = false;
