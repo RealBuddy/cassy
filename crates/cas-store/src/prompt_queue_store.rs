@@ -5278,9 +5278,8 @@ impl SqlitePromptQueueStore {
     ///
     /// cas-bf890: `digest` notices (a supervisor's, about an ended recipient,
     /// see [`Self::abandonment_is_digest_in_tx`]) form a third class, folded
-    /// on the same terms as the agent class but stamped
-    /// [`NOTICE_DIGEST_KIND`], so they reach the supervisor only in the
-    /// per-turn digest line and never as a transport of their own.
+    /// on the same terms as the agent class but stamped `state` (cas-7aca),
+    /// so they are never transported or digested; `inbox_poll` reads them.
     #[allow(clippy::too_many_arguments)]
     fn insert_abandonment_body_in_tx(
         tx: &Connection,
@@ -5315,7 +5314,8 @@ impl SqlitePromptQueueStore {
         } else {
             "delivery-abandoned:%"
         };
-        let kind = digest.then_some(NOTICE_DIGEST_KIND);
+        // cas-7aca: state, so neither transported nor digested.
+        let kind = digest.then_some("state");
         let episode: Vec<(i64, String, String, bool)> = {
             let mut statement = tx.prepare(
                 "SELECT q.id, COALESCE(q.dedupe_key, ''), q.prompt,
@@ -7055,12 +7055,16 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                 params![source, supervisor, supervisor_copy, now_text, factory_session, summary, priority, origin_agent_id, origin_kind, "state"],
             )?;
             let supervisor_copy_id = tx.last_insert_rowid();
+            // cas-7aca: the original is classified like any other enqueue, so
+            // a peer's status or receipt is state for its recipient too.
+            let kind = supervisor_delivery_kind(&tx, source, recipient, prompt, Some(factory_session), urgent, origin)?;
             tx.execute(
-                "INSERT INTO prompt_queue (source, target, prompt, created_at, factory_session, summary, priority, urgent, origin_agent_id, origin_kind) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![source, recipient, prompt, now_text, factory_session, summary, priority, i64::from(urgent), origin_agent_id, origin_kind],
+                "INSERT INTO prompt_queue (source, target, prompt, created_at, factory_session, summary, priority, urgent, origin_agent_id, origin_kind, kind) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![source, recipient, prompt, now_text, factory_session, summary, priority, i64::from(urgent), origin_agent_id, origin_kind, kind],
             )?;
             let recipient_id = tx.last_insert_rowid();
+            delivery_classification::record_default_wake(&tx, recipient_id, source, kind.as_deref())?;
             tx.commit()?;
             Ok(WorkerPeerMessageEnqueue {
                 recipient_id,
@@ -13082,6 +13086,28 @@ mod tests {
             )
             .unwrap();
         assert!(read_inbox_signal(temp.path(), "sup").is_some(), "the supervisor copy is signalled too");
+    }
+
+    /// cas-7aca: a worker peer's status reaches its recipient as state, not a
+    /// wake; an ask still wakes.
+    #[test]
+    fn worker_peer_status_original_is_state_cas_7aca() {
+        let (_temp, store) = create_test_store();
+        let origin = QueueOrigin::RegisteredAgent { agent_id: "id-w".into() };
+        let kind = |prompt: &str| {
+            let id = store
+                .enqueue_worker_peer_with_supervisor_copy(
+                    "w", "peer", "sup", prompt, "copy", "factory-7aca", None, None, false, Some(&origin),
+                )
+                .unwrap()
+                .recipient_id;
+            store.conn.lock().unwrap()
+                .query_row("SELECT kind FROM prompt_queue WHERE id=?1", [id], |row| row.get::<_, Option<String>>(0))
+                .unwrap()
+        };
+        let status = "status: in_progress\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>";
+        assert_eq!(kind(status).as_deref(), Some("state"));
+        assert_eq!(kind("which retry default?"), None);
     }
 
     /// GH #894: the operator-escalation scan returns exactly the supervisor
@@ -22729,21 +22755,18 @@ mod cas_bf890_notice_digest_tests {
 
     /// Acceptance 2: an abandoned message to a recipient from an earlier
     /// session never wakes the supervisor. The daemon never selects the
-    /// notice (no Teams pointer, no pane write), and the rendering drains
-    /// leave it to the digest.
+    /// notice (no Teams pointer, no pane write), and cas-7aca: it is state,
+    /// so no rendering drain, the digest included, takes it either.
     #[test]
-    fn notice_about_an_ended_recipient_is_never_transported_only_digested() {
+    fn notice_about_an_ended_recipient_is_never_transported_or_digested() {
         let (_temp, store) = store();
         register(&store, "lead-sup", "supervisor", "active", SESSION);
         register(&store, "old-worker", "worker", "shutdown", "sess-earlier");
         let notice = abandon_to(&store, "supervisor", "old-worker");
 
-        assert_eq!(kind_of(&store, notice).as_deref(), Some(NOTICE_DIGEST_KIND));
         assert!(!selected(&store).contains(&notice), "the daemon must never select it");
         assert!(drain(&store, HookDrain::Unseen).is_empty());
         assert!(drain(&store, HookDrain::WithoutTransport).is_empty());
-        assert_eq!(drain(&store, HookDrain::NoticeDigest), vec![notice]);
-        // Shown once: the digest receipt retires it.
         assert!(drain(&store, HookDrain::NoticeDigest).is_empty());
     }
 
@@ -22753,7 +22776,6 @@ mod cas_bf890_notice_digest_tests {
         let (_temp, store) = store();
         register(&store, "lead-sup", "supervisor", "active", SESSION);
         let notice = abandon_to(&store, "supervisor", "never-registered");
-        assert_eq!(kind_of(&store, notice).as_deref(), Some(NOTICE_DIGEST_KIND));
         let polled = store.poll_unseen_for_recipient("supervisor", Some(SESSION), 10).unwrap();
         assert_eq!(polled.iter().map(|row| row.id).collect::<Vec<_>>(), vec![notice]);
         assert!(polled[0].prompt.contains("never-registered"));

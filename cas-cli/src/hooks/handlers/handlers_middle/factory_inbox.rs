@@ -638,9 +638,7 @@ fn surface_factory_inbox_with_transport_delivery(
                     continue;
                 }
                 // cas-7aca: so is a row whose typed wake line started it.
-                if turn_prompt.is_some_and(|prompt| {
-                    prompt.lines().any(|line| line.trim() == crate::state_snapshot::wake_line(&row))
-                }) {
+                if turn_prompt.is_some_and(|prompt| prompt.contains(&crate::state_snapshot::wake_line(&row))) {
                     carried.push(row);
                     continue;
                 }
@@ -1142,11 +1140,11 @@ pub(crate) fn wake_named_ids(prompt: &str) -> Vec<i64> {
     let mut ids = Vec::new();
     for line in prompt.lines() {
         let line = line.trim();
+        // A pasted wake line can share its line with the paste wrapper.
         let Some(rest) = line.strip_prefix(MARKER).or_else(|| {
-            line.strip_prefix("wake: ")?
-                .strip_suffix(") · state below")?
-                .rsplit_once(" (msg ")
-                .map(|(_, id)| id)
+            let (_, wake) = line.split_once("wake: ")?;
+            let (wake, _) = wake.split_once(") · state below")?;
+            wake.rsplit_once(" (msg ").map(|(_, id)| id)
         }) else {
             continue;
         };
