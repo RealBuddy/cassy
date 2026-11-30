@@ -820,8 +820,12 @@ esac
                 "work_target": {"target_branch": "epic/train"},
                 "factory_branch_start": {"branch": "factory/lane"},
             })))
-        pushed = self.push()
+        shared_scratch = Path(self.scratch.name) / "shared-scratch"
+        shared_scratch.mkdir()
+        pushed = self.push(CAS_WORKER_SANDBOX="shadow",
+                           CAS_RELEASE_SCRATCH_EXTRA_BASES=str(shared_scratch / "base"))
         self.assertEqual(pushed.returncode, 0, pushed.stderr)
+        self.assertEqual(list(shared_scratch.iterdir()), [])
         ran = self.repo / ".git/script-suite-ran"
         self.assertFalse(ran.exists(), pushed.stderr)
         _, path = self.receipt()

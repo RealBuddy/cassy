@@ -6,6 +6,7 @@ Only recognized direct children of the configured scratch parents are swept.
 """
 import argparse
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -48,6 +49,21 @@ def process_identity(pid):
             raise ProcessLookupError(pid)
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         return boot + ":" + fields[19]
+    if sys.platform == "darwin":
+        import ctypes
+
+        class ProcBsdInfo(ctypes.Structure):
+            _fields_ = [("bsd_fields", ctypes.c_uint32 * 30),
+                        ("start_seconds", ctypes.c_uint64), ("start_microseconds", ctypes.c_uint64)]
+
+        PROC_PIDTBSDINFO = 3
+        info = ProcBsdInfo()
+        size = ctypes.sizeof(info)
+        proc_pidinfo = ctypes.CDLL(None, use_errno=True).proc_pidinfo
+        if proc_pidinfo(pid, PROC_PIDTBSDINFO, ctypes.c_uint64(0), ctypes.byref(info), size) != size:
+            error = ctypes.get_errno() or errno.EIO
+            raise OSError(error, os.strerror(error), pid)
+        return time.ctime(info.start_seconds)
     result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], env=dict(os.environ, LC_ALL="C"), capture_output=True, text=True, check=True)
     if not result.stdout.strip():
         raise ProcessLookupError(pid)
@@ -951,13 +967,17 @@ def select_cache(path):
     return path
 
 
-def guard(command, repo, base):
-    sweep(repo, base, clean=True)
+def guard(command, repo, base, *, private=False):
+    if not private:
+        sweep(repo, base, clean=True)
     with ChildScope() as scope:
         lease = OwnedDirectory("cas-release-gate.", tempfile.gettempdir())
         with lease as owner_dir:
             try:
                 env = dict(os.environ, CAS_RELEASE_GATE_SCRATCH_RUN_DIR=str(owner_dir))
+                if private:
+                    env.update(CAS_RELEASE_GATE_HOME_DIR=str(owner_dir / "base"),
+                               CAS_RELEASE_GATE_SCRATCH_ORIGIN="worker release gate")
                 return scope.run(command, env=env).returncode
             finally:
                 scope.stop()
@@ -992,6 +1012,7 @@ def main():
     parser.add_argument("--base", type=Path, default=Path(os.environ.get("CAS_RELEASE_GATE_HOME_DIR") or "/var/tmp/cas-release-gate/base"))
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--adopt-legacy-cache", action="store_true", help="explicit quiet-window adoption; clean only; live or opaque users refuse")
+    parser.add_argument("--private", action="store_true", help="guard with private scratch and no shared sweep")
     parser.add_argument("--owner-dir", type=Path)
     parser.add_argument("--path", type=Path)
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -1003,7 +1024,8 @@ def main():
         register_remap(args.path, args.repo)
         return 0
     if args.action == "guard":
-        return guard(args.command[1:] if args.command[:1] == ["--"] else args.command, args.repo, args.base)
+        return guard(args.command[1:] if args.command[:1] == ["--"] else args.command, args.repo, args.base,
+                     private=args.private)
     if args.adopt_legacy_cache and (args.action != "clean" or args.cache is None):
         raise ValueError("--adopt-legacy-cache requires clean and --cache")
     report = sweep(args.repo, args.base, clean=args.action == "clean")
