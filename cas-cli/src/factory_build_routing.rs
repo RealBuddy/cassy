@@ -632,36 +632,13 @@ fn prepare(
         peer.own == Some(true)
             && peer.machine_id.as_deref().is_some_and(|id| id != local_machine)
     };
-    let stale_only = !peers.iter().any(|peer| remote(peer) && fresh_capacity(peer, now).is_some());
-    if stale_only
-        && let Some(peer) = peers
-            .iter()
-            .filter(|peer| remote(peer) && presence_stale(peer, now))
-            .max_by(|a, b| a.last_heartbeat.cmp(&b.last_heartbeat).then_with(|| b.agent_id.cmp(&a.agent_id)))
-    {
-        return Err(stale_receiver_refusal(
-            &format!("{}@{}", peer.name, peer.machine),
-            None,
-            Some(peer),
-            now,
-            "Local builder capacity is also exhausted; wait for a worker to finish or for a peer to heartbeat.",
-        ));
-    }
     let mut candidates = peers
-        .into_iter()
+        .iter()
         .filter_map(|peer| {
-            if peer
-                .machine_id
-                .as_deref()
-                .is_none_or(|id| id == local_machine)
-                || recent.contains(&peer.agent_id)
-            {
+            if !remote(peer) || recent.contains(&peer.agent_id) {
                 return None;
             }
-            let capacity = live_capacity(&peer, now)?;
-            if capacity.free_slots == 0 {
-                return None;
-            }
+            let capacity = live_capacity(peer, now)?;
             let ratio = capacity
                 .load_1m
                 .filter(|load| load.is_finite() && *load >= 0.0)
@@ -679,13 +656,30 @@ fn prepare(
             .then_with(|| a.0.agent_id.cmp(&b.0.agent_id))
     });
     let Some((peer, capacity, ratio)) = candidates.into_iter().next() else {
+        if let Some(peer) = peers
+            .iter()
+            .filter(|peer| remote(peer) && presence_stale(peer, now))
+            .max_by(|a, b| {
+                a.last_heartbeat
+                    .cmp(&b.last_heartbeat)
+                    .then_with(|| b.agent_id.cmp(&a.agent_id))
+            })
+        {
+            return Err(stale_receiver_refusal(
+                &format!("{}@{}", peer.name, peer.machine),
+                None,
+                Some(peer),
+                now,
+                "Local builder capacity is also exhausted; wait for a worker to finish or for a peer to heartbeat.",
+            ));
+        }
         return Ok(None);
     };
     let plan = RoutePlan {
         key: format!("build-route:{canonical_id}:{}", task.id),
         source_machine_id: local_machine,
         sender_agent_id: sender.id.clone(),
-        recipient_agent_id: peer.agent_id,
+        recipient_agent_id: peer.agent_id.clone(),
         recipient: format!("{}@{}", peer.name, peer.machine),
         free_slots: capacity.free_slots,
         load_per_cpu: ratio,
@@ -1244,6 +1238,13 @@ mod tests {
             ("old-sample", vec![sample_only(91)], false, "", false),
             ("future-sample", vec![sample_only(-30)], false, "", false),
             ("saturated", vec![peer("best", 0, 4.0, 0)], false, "", false),
+            (
+                "saturated-and-stale",
+                vec![peer("busy", 0, 4.0, 0), peer("best", 3, 4.0, 91)],
+                false,
+                "",
+                false,
+            ),
             ("healthy", vec![peer("best", 3, 4.0, 0)], false, "", false),
             ("off", vec![peer("best", 3, 4.0, 0)], true, "", false),
             ("teammate", vec![teammate], false, "", false),
@@ -1295,8 +1296,9 @@ mod tests {
             })
             .await
             .unwrap();
-            let stale_only = matches!(case, "stale" | "old-sample");
-            assert_eq!(outcome.is_err(), stale_only, "{case}: {outcome:?}");
+            let expect_stale_refusal =
+                matches!(case, "stale" | "old-sample" | "saturated-and-stale");
+            assert_eq!(outcome.is_err(), expect_stale_refusal, "{case}: {outcome:?}");
             if let Err(refusal) = &outcome {
                 let candidate = format!("{0}@{0}", "best");
                 assert!(refusal.contains(&candidate), "{refusal}");
