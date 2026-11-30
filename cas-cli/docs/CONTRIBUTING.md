@@ -3986,6 +3986,8 @@ Capped worker checks and named tests use sccache for leased build slots when
 it is available on PATH. They otherwise compile directly. The sccache launcher
 closes the inherited target lease before starting the client, including when
 the client starts a replacement server. Cargo holds the lease for the build.
+Sandboxed macOS Claude workers use a Unix socket and disk cache within their
+checkout's temporary directory. A launch without that socket grant compiles directly.
 `CAS_FACTORY_DISABLE_SCCACHE=1` compiles directly. Capped runs clear inherited
 workspace wrappers and Cargo-config fallbacks. Supervisor and CI builds keep
 their configured wrappers.

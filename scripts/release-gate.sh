@@ -310,6 +310,11 @@ reference_history_script="${RELEASE_GATE_GEN_REFERENCE_HISTORY:-$repo_root/scrip
 # filesystem, else the platform default when it is on that filesystem, else
 # cas-release-gate beside the checkout. It is exported so every child
 # (release_scratch.py registration included) agrees on the same base.
+if [[ -z "${CAS_RELEASE_GATE_SCRATCH_RUN_DIR:-}" && "${CAS_WORKER_SANDBOX:-}" == shadow \
+    && ( "$fast_rows" == true || "$only_rows" == hub-web-dist-drift ) ]]; then
+    exec python3 "$repo_root/scripts/release_scratch.py" --repo "$repo_root" \
+        --private guard -- bash "$repo_root/scripts/release-gate.sh" "${gate_original_args[@]}"
+fi
 scratch_base_default="$(release_portable_default_scratch_base)"
 readonly scratch_base_default
 if [[ -n "${CAS_RELEASE_GATE_HOME_DIR:-}" ]]; then

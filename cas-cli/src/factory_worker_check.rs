@@ -2951,12 +2951,25 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         command.env(key, &temporary);
     }
     #[cfg(unix)]
-    if crate::factory_target_cache::owner::slot_key(&target_dir).is_some()
-        && let Some(cache) = worker_sccache()
     {
-        command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(&slots)?)
-            .env("CAS_WORKER_SCCACHE", cache)
-            .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
+        use cas_mux::worker_sandbox::{SANDBOX_ENV, SCCACHE_DIR_ENV, SHADOW, sccache_dir};
+        let sandboxed = cfg!(target_os = "macos") && std::env::var(SANDBOX_ENV).as_deref() == Ok(SHADOW);
+        let private_cache = sandboxed.then(|| sccache_dir(&temporary)).flatten().filter(|dir| {
+            std::env::var_os(SCCACHE_DIR_ENV).as_deref() == Some(dir.as_os_str())
+        });
+        command.env_remove(SCCACHE_DIR_ENV);
+        if (!sandboxed || private_cache.is_some())
+            && crate::factory_target_cache::owner::slot_key(&target_dir).is_some()
+            && let Some(cache) = worker_sccache()
+        {
+            if let Some(dir) = private_cache {
+                std::fs::create_dir_all(&dir)?;
+                command.env(SCCACHE_DIR_ENV, dir);
+            }
+            command.env("RUSTC_WRAPPER", crate::factory_target_cache::owner::write_sccache_wrapper(&slots)?)
+                .env("CAS_WORKER_SCCACHE", cache)
+                .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
+        }
     }
     for spec in test_env {
         let (key, value) = test_environment_spec(spec).expect("validated test environment");

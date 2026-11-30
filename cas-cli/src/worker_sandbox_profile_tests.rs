@@ -56,7 +56,10 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     let profile = |worker: &str| {
         let (mut sandbox, launch) = profile_for(&root, Some("s"), worker).expect("macOS profile");
         let launch: LaunchInputs = serde_json::from_value(launch).unwrap();
-        cas_mux::worker_sandbox::apply_worktree(&mut sandbox, &checkout, None, &launch.checkout_scratch(&checkout));
+        let cache = cas_mux::worker_sandbox::apply_worktree(&mut sandbox, &checkout, None, &launch);
+        let expected = canonical_spelling(&crate::factory_scratch::test_tmp_dir(&root, &checkout)).join("sc");
+        assert_eq!(cache.as_ref(), Some(&expected));
+        assert_eq!(sandbox["network"]["allowUnixSockets"], serde_json::json!([expected]));
         (sandbox, launch)
     };
     let tmp_root = canonical_spelling(&crate::factory_scratch::test_tmp_root(&root));
