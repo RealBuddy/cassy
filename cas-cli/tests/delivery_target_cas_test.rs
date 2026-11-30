@@ -204,6 +204,7 @@ async fn arm_delivery(slug: &str, repo_host: &str, env: &mut TestEnvGuard) -> De
         repo_host,
         env,
         &format!("project:github.com/org/{repo_host}"),
+        false,
     )
     .await
 }
@@ -213,6 +214,7 @@ async fn arm_delivery_with_selector(
     repo_host: &str,
     env: &mut TestEnvGuard,
     repo_selector: &str,
+    fast_lane: bool,
 ) -> DeliveryFixture {
     let repo = GitRepo::new();
     run_git(
@@ -242,13 +244,18 @@ async fn arm_delivery_with_selector(
     std::fs::write(
         cas_root.join("config.toml"),
         format!(
-            "{}[worktrees]\nenabled = false\n\n[factory]\nartifacts_root = {:?}\n",
+            "{}[worktrees]\nenabled = false\n\n[factory]\nartifacts_root = {:?}\n{}",
             if repo_selector.starts_with("project:") {
                 format!("[project]\ncanonical_id = \"github.com/org/{repo_host}\"\n")
             } else {
                 String::new()
             },
-            artifact_root.display().to_string()
+            artifact_root.display().to_string(),
+            if fast_lane {
+                "[fast_lane]\nenabled=true\npaths=['delivered.txt']\nmerge_checks=['Fast Validation']\n"
+            } else {
+                ""
+            },
         ),
     )
     .expect("write config");
@@ -282,7 +289,7 @@ async fn arm_delivery_with_selector(
         format!("cas-{slug}-target-cas"),
         "Transactional delivery target CAS".to_string(),
     );
-    task.task_type = TaskType::Task;
+    task.task_type = if fast_lane { TaskType::Bug } else { TaskType::Task };
     task.status = TaskStatus::InProgress;
     task.depth = TaskDepth::Deep;
     task.assignee = Some(slug.to_string());
@@ -1167,6 +1174,7 @@ async fn transactional_delivery_slow_close_reports_commit_and_close_outcome() {
         "slow-close",
         &mut env,
         "project:github.com/org/slow-close",
+        false,
     )
     .await;
     env.set("CAS_TEST_POST_MERGE_DELAY_MS", "300");
@@ -1585,7 +1593,7 @@ fn cas_git_is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
 /// Drive real admission, persistence and daemon retry with a Git/SQLite fixture.
 #[tokio::test]
 async fn pending_ci_merge_retry_is_bound_to_parked_sha() {
-    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "unknown", "unvalidated", "missing-commit"] {
+    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
         let home = TempDir::new().unwrap();
         let fake_bin = TempDir::new().unwrap();
         let gh = fake_bin.path().join("gh");
@@ -1605,8 +1613,9 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
         env.set("CAS_CI_RETRY_TEST_RESPONSE", &response);
         let slug = format!("pendingretry{outcome}");
+        let fast_lane = outcome == "fast-lane-green";
         let fixture = arm_delivery_with_selector(&slug, &slug, &mut env,
-            &format!("project:github.com/org/{slug}")).await;
+            &format!("project:github.com/org/{slug}"), fast_lane).await;
         run_git(&["push", "origin", "--all"], &fixture.repo.root);
         let refusal = run_merge(&fixture).await;
         assert!(refusal.contains("CI PENDING"), "{outcome}: {refusal}");
@@ -1647,6 +1656,13 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         } else { None };
         std::fs::write(&response, format!(r#"{{"check_runs":[{{"name":"Fast Validation","status":"completed","conclusion":"{}"}}]}}"#,
             if outcome == "red" { "failure" } else { "success" })).unwrap();
+        if fast_lane {
+            std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"completed","conclusion":"success"},{"name":"Deferred Tests","status":"in_progress","conclusion":null}]}"#).unwrap();
+        }
+        if outcome == "source-unreachable-on-green" {
+            let origin = fixture.repo.root.join(".git/test-origin.git");
+            std::fs::rename(&origin, origin.with_extension("offline")).unwrap();
+        }
         if outcome == "no-checks" { std::fs::write(&response, r#"{"check_runs":[]}"#).unwrap(); }
         if outcome == "unknown" { std::fs::write(&response, "{}").unwrap(); }
         if outcome == "unvalidated" {
@@ -1705,9 +1721,11 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         // pin: retry notices share the CI watcher's durable lifecycle wake namespace.
         let notices: Vec<_> = cas::store::open_prompt_queue_store(&fixture.cas_root).unwrap()
             .peek_all(100).unwrap().into_iter().filter(|p| p.source.starts_with("lifecycle-wake:ci-red-run:") || p.source.starts_with("lifecycle-wake:merge-ci-retry:")).collect();
-        if outcome.starts_with("green") && held_dispatch.is_none() {
+        if (outcome.starts_with("green") || fast_lane) && held_dispatch.is_none() {
             assert!(cas_git_is_ancestor(&fixture.repo.root, &fixture.receipt.commit_sha, "main"),
                 "{outcome}: {notices:?}");
+            assert!(cas_git_is_ancestor(&fixture.repo.root, &fixture.receipt.commit_sha, "refs/remotes/origin/main"),
+                "{outcome}: the armed tip must be published");
             assert!(notices.is_empty(), "green retries must not wake a model: {notices:?}");
             // cas-5d8d8: landing is delivered quietly to its owning supervisor,
             // including a replay after merge committed but before intent cleanup.

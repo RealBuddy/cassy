@@ -64,13 +64,26 @@ async fn refused_reexec_preflight_leaves_live_session_untouched() {
 #[tokio::test(flavor = "current_thread")]
 async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     use crate::ui::factory::app::render_and_ops::epic_workers::{
-        CrashCleanupOutcome, WorkerCleanupJob, WORKER_CLEANUP_WARN_AFTER,
+        CrashCleanupOutcome, WorkerCleanupJob, WORKER_CLEANUP_WARN_AFTER, crash_cleanup_io,
     };
     use super::super::PendingSpawn;
-    use std::time::Instant;
+    use super::relay_jobs::{PendingCrashCleanup, RelayOutput};
+    use std::time::{Duration, Instant};
 
     let env = crate::test_env_guard::TestEnvGuard::temp_home();
     let root = crate::store::init_cas_dir(&env.home().join("project")).unwrap();
+    let repo = root.parent().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args).current_dir(repo).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--allow-empty", "-qm", "fixture"]);
+    for worker in ["held-worker", "completed-crash"] {
+        git(&["worktree", "add", "-qb", &format!("factory/{worker}"), worker]);
+    }
     let mut daemon = daemon(&root);
     daemon.app.set_factory_session("held-session".into());
     let candidate = root.join("candidate");
@@ -90,9 +103,14 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     assert!(error.contains("4242"), "{error}");
     assert!(daemon.spawn_task.is_some());
 
+    let lock_path = root.join("mutator.lock");
+    let held_lock = std::fs::File::create(&lock_path).unwrap();
+    fs2::FileExt::lock_exclusive(&held_lock).unwrap();
+    let lock_probe = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
     let (finish_cleanup, wait_cleanup) = std::sync::mpsc::channel::<()>();
     let mut job = WorkerCleanupJob::new("held-worker".into(), std::thread::spawn(move || {
         let _ = wait_cleanup.recv();
+        drop(held_lock);
         CrashCleanupOutcome { worktree: None }
     }));
     let occurrence = job.occurrence.clone();
@@ -123,8 +141,45 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     daemon.app.pending_workers.clear();
     let error = daemon.app.prepare_handoff().await.err().unwrap().to_string();
     assert!(error.contains(&occurrence), "{error}");
+    for worker in ["held-worker", "completed-crash"] {
+        git(&["worktree", "remove", worker]);
+        git(&["branch", "-d", &format!("factory/{worker}")]);
+        assert!(!repo.join(worker).exists());
+    }
+    let crash = daemon.app.mark_worker_crashed_in_memory("completed-crash");
+    let crash_key = super::queue_and_events::worker_crash_cleanup_key("completed-crash", chrono::Utc::now());
+    daemon.relay_jobs.crash_cleanups.insert(crash_key.clone(), PendingCrashCleanup {
+        worker: "completed-crash".into(), at: None, record_key: None, cleanup: crash.clone(), attempts: 1,
+    });
+    let error = daemon.reexec(&candidate, "next", None, "manual-removal").await.unwrap_err().to_string();
+    assert!(error.contains(&occurrence), "{error}");
+    assert!(error.contains(&crash_key), "{error}");
+    assert!(daemon.app.crash_cleanup_pending("held-worker"));
+    assert!(daemon.app.crash_cleanup_pending("completed-crash"));
+    assert_eq!(
+        fs2::FileExt::try_lock_exclusive(&lock_probe).unwrap_err().kind(),
+        fs2::lock_contended_error().kind(),
+    );
+
+    let cleanup_key = crash_key.clone();
+    assert!(daemon.relay_jobs.submit_blocking_write(&mut daemon.queue_jobs, &crash_key, move || {
+        RelayOutput::WorkerCrashCleaned { cleanup_key, outcome: crash_cleanup_io(&crash) }
+    }));
     drop(finish_cleanup);
-    daemon.app.join_worker_worktree_cleanups();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while daemon.app.worker_cleanup_threads_running() {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let error = daemon.reexec(&candidate, "next", None, "completed").await.unwrap_err().to_string();
+    assert!(error.contains("crashed-worker"), "{error}");
+    assert!(!error.contains(&occurrence), "{error}");
+    assert!(!error.contains(&crash_key), "{error}");
+    assert!(!daemon.app.worker_worktree_cleanups_pending());
+    assert!(!daemon.app.crash_cleanup_pending("held-worker"));
+    assert!(!daemon.app.crash_cleanup_pending("completed-crash"));
+    assert!(!daemon.relay_jobs.crash_cleanups.contains_key(&crash_key));
+    fs2::FileExt::try_lock_exclusive(&lock_probe).unwrap();
     daemon.app.abandon_crash_cleanup("crashed-worker");
     assert!(daemon.app.prepare_handoff().await.is_ok());
 }

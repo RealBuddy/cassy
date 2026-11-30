@@ -1916,9 +1916,14 @@ impl QueueJobs {
         &mut self,
         owns: impl Fn(&str) -> bool,
     ) -> Vec<JobResult<ExternalOutcome>> {
-        let (taken, kept) = std::mem::take(&mut self.external)
-            .into_iter()
-            .partition(|result| owns(result.kind));
+        self.take_external_completions_matching(|result| owns(result.kind))
+    }
+
+    pub(super) fn take_external_completions_matching(
+        &mut self,
+        owns: impl Fn(&JobResult<ExternalOutcome>) -> bool,
+    ) -> Vec<JobResult<ExternalOutcome>> {
+        let (taken, kept) = std::mem::take(&mut self.external).into_iter().partition(owns);
         self.external = kept;
         taken
     }

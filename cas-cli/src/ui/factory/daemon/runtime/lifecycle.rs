@@ -278,9 +278,14 @@ pub(super) fn escalate_expired_verification_dispatches(
     // A close retry may already have persisted TimedOut. That dispatch still
     // owns its one expiry relay, but a finished task no longer needs recovery.
     let tasks = crate::store::open_task_store_local(cas_dir).ok();
-    expired.retain(|dispatch| !tasks.as_ref().is_some_and(|tasks| {
-        tasks.get(&dispatch.task_id).is_ok_and(|task| task.is_terminal())
-    }));
+    expired.retain(|dispatch| {
+        !tasks.as_ref().is_some_and(|tasks| {
+            tasks.get(&dispatch.task_id).is_ok_and(|task| task.is_terminal())
+        }) && !cas_store::get_verification_for_dispatch(cas_dir, &dispatch.id)
+            .ok().flatten().as_ref().is_some_and(
+                crate::mcp::tools::core::workflow::premerge_verification::waiting_on_exhausted_accounts,
+            )
+    });
     let session = std::env::var("CAS_FACTORY_SESSION").ok();
     let supervisor_queue = crate::store::open_supervisor_queue_store(cas_dir).ok();
     let woken = |dispatch: &&cas_types::VerificationDispatch| {
@@ -322,21 +327,6 @@ pub(super) fn escalate_expired_verification_dispatches(
         .count()
 }
 
-/// Worker slots a new spawn may take now: the same machine/project limit and
-/// host-pressure guard `spawn_workers` admits against. Unknown is full.
-fn free_worker_slots(cas_dir: &std::path::Path) -> usize {
-    let config = crate::config::Config::load(cas_dir).unwrap_or_default();
-    if !crate::factory_build_guard::inspect_capacity(cas_dir, &config.factory())
-        .violations()
-        .is_empty()
-    {
-        return 0;
-    }
-    crate::factory_build_routing::live_workers(cas_dir)
-        .map(|workers| workers.remaining(&config))
-        .unwrap_or(0)
-}
-
 /// cas-f65c: the supervisor left repeated ready-work wakes unanswered, so the
 /// daemon queues one fresh worker per top ready task itself, within `slots`.
 /// Each task is re-read: only open, unassigned, start-eligible work is
@@ -371,7 +361,7 @@ pub(super) fn staff_ready_work(
         .collect::<Vec<_>>();
     ready.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.id.cmp(&right.id)));
     let ready = ready.into_iter().map(|task| task.id).collect::<Vec<_>>();
-    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref()) {
+    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref(), None) {
         Ok(staffed) => staffed,
         Err(error) => {
             tracing::warn!(%error, "daemon staffing spawn enqueue failed");
@@ -412,7 +402,7 @@ fn enqueue_worker_attention_relay_for_episode(
             crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
                 task_ids, idle_workers,
             } if *daemon_staff || idle_workers.is_empty() => {
-                let slots = free_worker_slots(cas_dir);
+                let slots = crate::factory_build_routing::free_worker_slots(cas_dir);
                 if slots == 0 && idle_workers.is_empty() {
                     return WorkerAttentionRelayOutcome::NotApplicable;
                 }
@@ -5413,7 +5403,7 @@ impl FactoryDaemon {
         crate::ui::factory::record_daemon_lifecycle(
             &self.session_name,
             "stopping",
-            "shutdown requested (supervisor exit, quit or signal; the cause is in the runtime log); tearing down",
+            "shutdown requested (empty factory, confirmed Exit, quit or signal; the cause is in the runtime log); tearing down",
         );
 
         // End only this session's Violet watches before removing its liveness
@@ -6514,7 +6504,7 @@ async fn persist_communication_session_summary(cas_dir: std::path::PathBuf, sess
 #[cfg(test)]
 mod communication_summary_tests {
     #[tokio::test]
-    async fn supervisor_exit_reports_and_releases_unfinished_worker_cas_affc() {
+    async fn factory_teardown_reports_and_releases_unfinished_worker_cas_affc() {
         use std::io::Read;
         use std::os::unix::net::UnixStream;
         for owned in [true, false] {
@@ -6609,10 +6599,6 @@ done
                 WHEN new.key LIKE 'commander.command.v1.%' BEGIN SELECT RAISE(ABORT, 'forced receipt failure'); END;").unwrap();
         }
         let supervisor_name = supervisor.clone();
-        daemon.handle_mux_event(cas_mux::MuxEvent::PaneExited {
-            pane_id: supervisor, exit_code: Some(0), exit_signal: None,
-        }).await;
-        assert!(daemon.shutdown.load(std::sync::atomic::Ordering::Relaxed));
         daemon.cleanup().await.unwrap();
         let receipt = daemon.session_manager.ended_sessions().unwrap().remove(0);
         drop(daemon);

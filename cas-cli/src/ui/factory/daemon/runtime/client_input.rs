@@ -91,6 +91,7 @@ impl FactoryDaemon {
         let mut disconnected = Vec::new();
         let mut all_input: Vec<(usize, Vec<u8>)> = Vec::new();
         let mut resize_event: Option<(u16, u16)> = None;
+        let mut recover_supervisor = false;
         let mut had_activity = false;
         let now = Instant::now();
 
@@ -133,6 +134,7 @@ impl FactoryDaemon {
                 if events.iter().any(|event| matches!(event, ControlEvent::Detach)) {
                     client.detaching = true;
                 }
+                recover_supervisor |= events.iter().any(|event| matches!(event, ControlEvent::RecoverSupervisor));
                 let has_activity = !input_data.is_empty() || !events.is_empty();
                 if has_activity {
                     let can_take = self.owner_client_id.is_none()
@@ -180,7 +182,7 @@ impl FactoryDaemon {
                         }
                         for event in events {
                             match event {
-                                ControlEvent::Detach => {},
+                                ControlEvent::Detach | ControlEvent::RecoverSupervisor => {},
                                 ControlEvent::Resize(cols, rows) => {
                                     if let Some(c) = self.clients.get_mut(&client_id) {
                                         record_client_resize(c, client_id, cols, rows);
@@ -362,6 +364,9 @@ impl FactoryDaemon {
 
         // Remove disconnected clients and recalibrate if any left
         self.disconnect_tui_clients(&disconnected);
+        if recover_supervisor {
+            self.recover_supervisor_on_attach();
+        }
 
         // Debounce resize: store pending event, apply in main loop after 100ms
         if let Some((cols, rows)) = resize_event {
@@ -460,6 +465,8 @@ impl FactoryDaemon {
                                 "select_off" => events.push(ControlEvent::SetSelectMode(false)),
                                 _ => {}
                             }
+                        } else if cmd_str == "recover-supervisor" {
+                            events.push(ControlEvent::RecoverSupervisor);
                         } else if cmd_str == "detach" {
                             events.push(ControlEvent::Detach);
                         }
