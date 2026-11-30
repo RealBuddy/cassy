@@ -384,3 +384,91 @@ a same-repository factory branch with an open PR, and record that all required
 hosted contexts finish while the disabled advisory pilot skips cleanly. Restart
 the service only after capturing the receipt and explicitly re-enabling the
 opt-in.
+
+## Mac CI slots (prowl)
+
+GitHub Free runs at most 20 hosted jobs at once across the organization, and
+one merge-queue run takes about 15 of them. cas-e870 adds four runner slots on
+prowl, the operator's Apple Silicon Mac (18 cores, 48 GB). They carry the
+`cas-mac-runner` label and run the macOS Check, plus the queue jobs listed
+below that passed on macOS in a branch run. The Rust suite stays on Linux.
+
+| Slot | Runner | LaunchDaemon | Work directory | sccache port |
+| --- | --- | --- | --- | ---: |
+| 1–4 | `prowl-cas-mac-ci-N` | `dev.cassy.mac-ci-runner-N` | `/opt/cassy-ci/home/work-N` | 4300+N |
+
+**Headroom.** prowl also runs its own Cassy supervisor and workers. Sampled
+every 30 seconds for 35 minutes while they worked (4:34–5:08 PM ET,
+2026-11-30): load 2.4 / 4.6 / 7.0 (min / median / max) on 18 cores, CPU idle
+58 / 82 / 88%, 85% of memory free throughout, no swap. Four slots keep the
+worst case under the core count. Every slot runs as a LaunchDaemon with
+`ProcessType=Background`, `Nice=10` and `LowPriorityIO`, so prowl's agents get
+the CPU first.
+
+**Isolation.** Jobs run as the hidden service account `_cassyci` (uid and gid
+480, its own group, outside `staff`, no login shell or password). The login
+home is mode 750 for `staff`, so jobs cannot reach agent state, harness logins,
+ssh keys or the keychain. The installer proves this by listing each private
+path as `_cassyci` and failing if one is readable. `/opt/cassy-ci/bin` and
+`/opt/cassy-ci/node` are root-owned. Node is pinned to the hosted Ubuntu
+image's version, `bin/ldd` answers hosted Chromium probes with `otool -L`, and
+`/Applications/Xcode_26.3.app` links to the installed Xcode 26.3, so the macOS
+Check's `DEVELOPER_DIR` works unchanged.
+
+**Trust.** The slots are repository runners. As on soundwave, the organization
+fork-PR approval policy is the outer boundary. Inside it, ci.yml routes
+pull requests to `ubuntu-latest` before any runner is chosen. Each slot also
+runs `/opt/cassy-ci/bin/job-started.sh` before every job. It accepts only
+`push`, `merge_group`, `schedule` and `workflow_dispatch` from
+`Richards-LLC/cassy` and fails any other job before checkout.
+
+**Routing.** Repository variable `CASSY_MAC_RUNNERS` is a readiness lease. A
+routed job's `runs-on` selects `[self-hosted, macOS, ARM64, cas-mac-runner]`
+only while it is exactly `enabled`; anything else runs hosted (`macos-26` for
+the macOS Check, `ubuntu-latest` for queue jobs). GitHub cannot move a queued
+job off an offline label, so a soundwave user timer,
+`ops/systemd/cassy-mac-ci-lease.timer`, runs `scripts/mac-ci-runner-lease.sh`
+every minute. It sets `enabled` to `offline` when no `cas-mac-runner` listener
+is online, and back to `enabled` when one returns. It never touches `disabled`
+or an unset variable, so `disabled` is the operator's off switch. A job already
+queued when prowl drops stays queued until the stale queue-run watchdog cancels
+it at 40 minutes. The daemon then requeues the entry, and the new run goes
+hosted.
+
+### Install
+
+Fetch a registration token on soundwave, where `gh` is logged in. Then run the
+installer once on prowl with sudo, which is the only password prompt. The token
+travels in a 0600 file that the installer deletes after reading. It never
+appears in output or in sudo's command log. Re-running the installer skips
+steps that already finished. `--dry-run` needs no sudo: it prints every
+privileged command and lints the generated plists under a temporary directory.
+
+```bash
+gh api -X POST repos/Richards-LLC/cassy/actions/runners/registration-token --jq .token |
+  ssh prowl 'umask 077; cat > ~/.cassy-ci-token' &&
+  ssh -t prowl 'sudo /bin/bash ~/cas-scratch/cas-e870/install-mac-ci-runners.sh --token-file ~/.cassy-ci-token --slots 4'
+gh api repos/Richards-LLC/cassy/actions/runners --jq '.runners[] | [.name, .status] | @tsv'
+```
+
+Install the lease timer on soundwave (no sudo), then open the route:
+
+```bash
+install -Dm755 scripts/mac-ci-runner-lease.sh ~/.local/libexec/cassy/mac-ci-runner-lease.sh
+install -Dm644 -t ~/.config/systemd/user ops/systemd/cassy-mac-ci-lease.service ops/systemd/cassy-mac-ci-lease.timer
+systemctl --user daemon-reload && systemctl --user enable --now cassy-mac-ci-lease.timer
+gh variable set CASSY_MAC_RUNNERS --repo Richards-LLC/cassy --body enabled
+```
+
+### Maintenance
+
+Set the variable to `disabled` first. Wait until no job is running on a
+`cas-mac-runner` slot. Then stop the daemons. Set it back to `enabled` only
+after the slots report online.
+
+```bash
+gh variable set CASSY_MAC_RUNNERS --repo Richards-LLC/cassy --body disabled
+ssh -t prowl 'for n in 1 2 3 4; do sudo launchctl bootout system/dev.cassy.mac-ci-runner-$n; done'
+```
+
+Logs are in `/opt/cassy-ci/home/logs/runner-N.log` on prowl.
