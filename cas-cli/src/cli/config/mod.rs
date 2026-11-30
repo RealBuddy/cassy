@@ -65,7 +65,7 @@ pub enum ConfigCommands {
     /// Interactive config editor (simple line-based)
     Edit(ConfigEditArgs),
 
-    /// Operator only: grant one task write access outside its worktree until it closes
+    /// Operator only: grant task write access, including an exact env template edit
     GrantWrite(operator_ops::ConfigGrantWriteArgs),
 
     /// Operator only: revoke a task's write grants

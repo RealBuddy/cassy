@@ -963,6 +963,99 @@ mod credential_write_tests {
     }
 
     #[test]
+    fn env_template_edits_require_an_exact_operator_grant_and_live_task_lease() {
+        use crate::config::operator_policy::{GrantSource, record_operator_grant, revoke_operator_grants};
+        use cas_types::{Task, TaskStatus};
+
+        let mut env = TestEnvGuard::temp_home();
+        let (root, cwd) = fixture(&mut env);
+        let agent_id = "credential-write-cas-5c83";
+        env.set("CAS_FACTORY_MODE", "1");
+        env.set("CAS_SESSION_ID", agent_id);
+        env.remove("CAS_WORKER_SANDBOX");
+        let tasks = crate::store::open_task_store_local(root.path()).unwrap();
+        let mut task = Task::new("cas-template".into(), "Document CONTENT_TIMELINE_ENABLED".into());
+        task.status = TaskStatus::InProgress;
+        task.assignee = Some(agent_id.into());
+        tasks.add(&task).unwrap();
+        let agents = open_agent_store(root.path()).unwrap();
+        agents.register(&Agent::new(agent_id.into(), "template-worker".into())).unwrap();
+        assert!(agents.try_claim(&task.id, agent_id, 600, None).unwrap().is_success());
+
+        let grant = |path: &std::path::Path, mode: &str| {
+            revoke_operator_grants(root.path(), tasks.as_ref(), &task.id, None).unwrap();
+            record_operator_grant(root.path(), tasks.as_ref(), &task.id, path.to_str().unwrap(), mode,
+                "Document the assigned feature flag", &GrantSource::OperatorCli).unwrap();
+        };
+        let check = |destination: &str, allowed: bool| {
+            let content = "CONTENT_TIMELINE_ENABLED=false\n";
+            for (tool, data) in [
+                ("Read", serde_json::json!({"file_path": cwd.path().join(destination)})),
+                ("Write", serde_json::json!({"file_path": cwd.path().join(destination), "content": content})),
+                ("Edit", serde_json::json!({"file_path": cwd.path().join(destination), "old_string": "", "new_string": content})),
+                ("Bash", serde_json::json!({"command": format!("printf 'CONTENT_TIMELINE_ENABLED=false\\n' >> {destination}")})),
+            ] {
+                let output = call(root.path(), cwd.path(), tool, data);
+                if allowed {
+                    assert!(allow_reason(&output).is_some(), "{tool} {destination}: {output:?}");
+                } else {
+                    let reason = deny_reason(&output).expect("protected operand must be denied");
+                    assert!(crate::gates::codes_in(&reason).contains(&"H-33"), "{tool} {destination}: {output:?}");
+                }
+            }
+        };
+        std::fs::create_dir_all(cwd.path().join("apps/backend")).unwrap();
+        for name in [".env.example", ".env.sample", ".env.template"] {
+            let destination = format!("apps/backend/{name}");
+            let path = cwd.path().join(&destination);
+            std::fs::write(&path, "").unwrap();
+            check(&destination, false);
+            grant(path.parent().unwrap(), "edit");
+            check(&destination, false);
+            grant(&path, "create");
+            check(&destination, false);
+            grant(&path, "edit");
+            check(&destination, true);
+            agents.release_lease(&task.id, agent_id).unwrap();
+            check(&destination, false);
+            assert!(agents.try_claim(&task.id, agent_id, -1, None).unwrap().is_success());
+            check(&destination, false);
+            agents.release_lease(&task.id, agent_id).unwrap();
+            assert!(agents.try_claim(&task.id, agent_id, 600, None).unwrap().is_success());
+        }
+        for destination in [".env", ".env.local", ".env.production", ".env.example.local", "credentials.json/.env.example"] {
+            let path = cwd.path().join(destination);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            grant(&path, "edit");
+            check(destination, false);
+        }
+        let template = "apps/backend/.env.example";
+        let path = cwd.path().join(template);
+        grant(&path, "edit");
+        let output = call(root.path(), cwd.path(), "Bash", serde_json::json!({
+            "command": format!("printf x >> {template}; printf x >> .env")
+        }));
+        assert!(crate::gates::codes_in(&deny_reason(&output).unwrap()).contains(&"H-33"));
+        std::fs::remove_file(&path).unwrap();
+        check(template, false);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(cwd.path().join(".env"), &path).unwrap();
+            check(template, false);
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::write(&path, "").unwrap();
+        task.assignee = Some("another-worker".into());
+        tasks.update(&task).unwrap();
+        check(template, false);
+        task.assignee = Some(agent_id.into());
+        task.status = TaskStatus::Closed;
+        tasks.update(&task).unwrap();
+        check(template, false);
+    }
+
+    #[test]
     fn bash_protected_redirects_match_write_cas_5c83() {
         let mut env = TestEnvGuard::new();
         let (root, cwd) = fixture(&mut env);
