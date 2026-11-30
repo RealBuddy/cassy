@@ -1134,7 +1134,8 @@ mod tests {
             let stale_only = matches!(case, "stale" | "old-sample");
             assert_eq!(outcome.is_err(), stale_only, "{case}: {outcome:?}");
             if let Err(refusal) = &outcome {
-                assert!(refusal.contains("best@best"), "{refusal}");
+                let candidate = format!("{0}@{0}", "best");
+                assert!(refusal.contains(&candidate), "{refusal}");
                 let age = refusal.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<i64>().ok()).max().unwrap();
                 assert!((91..91 + 60).contains(&age), "{refusal}");
             }
