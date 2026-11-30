@@ -215,6 +215,12 @@ mod tests {
         notices.init().unwrap();
         let reminders = SqliteReminderStore::open(dir.path()).unwrap();
         reminders.init().unwrap();
+        use crate::AgentStore;
+        let agents = crate::SqliteAgentStore::open(dir.path()).unwrap();
+        agents.init().unwrap();
+        agents.register(&cas_types::Agent::new_with_role(
+            "supervisor".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
+        )).unwrap();
         let time = reminders.create("supervisor", Some("supervisor"), "watchdog", crate::ReminderTriggerType::Time,
             Some(Utc::now()), None, None, 3600, None).unwrap();
         let event = reminders.create("supervisor", Some("supervisor"), "completion", crate::ReminderTriggerType::Event,
