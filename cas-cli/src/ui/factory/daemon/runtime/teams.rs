@@ -2311,12 +2311,6 @@ exit 0
     /// override disappears automatically when the worktree itself is removed
     /// (`git worktree remove` deletes `$GIT_DIR/worktrees/<name>` outright).
     ///
-    /// Idempotent: if the guard marker is already present in the private
-    /// hook, no-ops (aside from re-affirming the config, which is itself
-    /// idempotent). If a project-level pre-commit hook already existed at the
-    /// previously-effective (shared) location, its content is preserved via
-    /// [`Self::write_guard_alongside`].
-    ///
     /// # Migration for already-leaked guards
     ///
     /// Scoping alone only stops *future* installs from leaking — it does
@@ -2356,13 +2350,22 @@ exit 0
         std::fs::create_dir_all(&private_hooks_dir)?;
 
         let hook_path = private_hooks_dir.join("pre-commit");
+        let installed_hook = std::fs::read_to_string(&hook_path).unwrap_or_default();
 
-        if hook_path.exists()
-            && std::fs::read_to_string(&hook_path)
-                .unwrap_or_default()
-                .contains(Self::GUARD_MARKER)
-        {
-            tracing::debug!("Cassy pre-commit guard already installed at {:?}", hook_path);
+        if installed_hook.contains(Self::GUARD_MARKER) {
+            let (guard_path, installed_guard) =
+                if installed_hook.contains(Self::GUARD_SOURCING_HEADER) {
+                    let guard_path = private_hooks_dir.join("pre-commit-cas-guard");
+                    let installed_guard = std::fs::read_to_string(&guard_path).unwrap_or_default();
+                    (guard_path, installed_guard)
+                } else {
+                    (hook_path, installed_hook)
+                };
+            if installed_guard != Self::WORKER_PRE_COMMIT_HOOK {
+                std::fs::write(&guard_path, Self::WORKER_PRE_COMMIT_HOOK)?;
+                std::fs::set_permissions(&guard_path, std::fs::Permissions::from_mode(0o755))?;
+                tracing::info!("Refreshed Cassy worker pre-commit guard at {:?}", guard_path);
+            }
         } else {
             let preexisting_project_hook = effective_hooks_dir.join("pre-commit");
             if preexisting_project_hook != hook_path && preexisting_project_hook.exists() {
@@ -5319,11 +5322,37 @@ mod tests {
         let record = git("w", &["rev-parse", "--path-format=absolute", "--git-path", "cas/release-branch"]);
         let record = std::path::PathBuf::from(String::from_utf8(record.stdout).unwrap().trim());
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        std::fs::write(&record, "release/v9.99.0\n").unwrap();
+        let release_branch = "release/v9.99.0";
+        std::fs::write(&record, format!("{release_branch}\n")).unwrap();
+        let hooks_dir =
+            TeamsManager::run_git_path(&repo, &["rev-parse", "--git-path", "hooks"]).unwrap();
+        let hook_path = hooks_dir.join("pre-commit");
+        let stale_guard = format!(
+            "#!/bin/sh\n# {}\n[ \"$(git symbolic-ref --short HEAD)\" = \"factory/$CAS_AGENT_NAME\" ]\n",
+            TeamsManager::GUARD_MARKER
+        );
+        std::fs::write(&hook_path, &stale_guard).unwrap();
+        TeamsManager::install_worker_pre_commit_hook(&repo).unwrap();
+        assert!(
+            git("w", &["switch", "-q", "-C", release_branch, "origin/main"])
+                .status
+                .success()
+        );
+        let commit = git("w", &["commit", "-q", "--allow-empty", "-m", "standalone guard"]);
+        assert!(commit.status.success(), "{}", String::from_utf8_lossy(&commit.stderr));
+
+        TeamsManager::write_guard_alongside(
+            &hooks_dir,
+            &hook_path,
+            "#!/bin/sh\ntouch project-hook-ran\n",
+        )
+        .unwrap();
+        std::fs::write(hooks_dir.join("pre-commit-cas-guard"), stale_guard).unwrap();
+        TeamsManager::install_worker_pre_commit_hook(&repo).unwrap();
         for (case, worker, branch, allow) in [
-            ("another worker", "x", "release/v9.99.0", false),
+            ("another worker", "x", release_branch, false),
             ("unrecorded release branch", "w", "release/v9.99.1", false),
-            ("release-cut worker", "w", "release/v9.99.0", true),
+            ("release-cut worker", "w", release_branch, true),
         ] {
             assert!(git(worker, &["switch", "-q", "-C", branch, "origin/main"]).status.success(), "{case}");
             std::fs::write(repo.join("release.txt"), case).unwrap();
@@ -5336,6 +5365,7 @@ mod tests {
                 .current_dir(&remote).output().unwrap();
             assert_eq!(published.status.success(), allow, "{case}");
         }
+        assert!(repo.join("project-hook-ran").is_file());
         // The admitted release branch still cannot graft HEAD onto main.
         assert!(!git("w", &["push", "-q", "origin", "HEAD:refs/heads/main"]).status.success());
     }
