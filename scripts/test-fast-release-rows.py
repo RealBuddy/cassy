@@ -52,6 +52,7 @@ journeys:
 
 EXAMPLE_SKILL = "---\nname: example\ndescription: Use when exercising the fixture contract.\n---\nfixture contract\n"
 VIOLET_SKILL = "---\nname: violet\ndescription: Use when posting to Slack.\n---\nShort body.\n"
+WORKFLOW_FIXTURE = "on: push\njobs:\n  fixture:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n"
 
 
 def catalog(name):
@@ -113,7 +114,7 @@ class FastRows(unittest.TestCase):
                        "journeys-for-diff.py", "check-builtin-skill-limits.py",
                        "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py",
                        "mcp-call-surface.json", "fast-rows-pre-push.sh", "worker-run.sh", "release-train-announce.py", "classify-web-inputs.py",
-                       "release-diary-thread.py", "doc-fragments.py"):
+                       "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py"):
             self.write("scripts/" + helper, (ROOT / "scripts" / helper).read_text())
         for source_dir in ("scripts/fixtures/communication-slos", "crates/cas-store/src/communication_slo"):
             for source in (ROOT / source_dir).glob("*.sql"):
@@ -146,7 +147,7 @@ class FastRows(unittest.TestCase):
         self.write(skill + "SKILL.md", (ROOT / (skill + "SKILL.md")).read_text())
         self.write(skill + "references/failure-log.md", "- **version-literals** — fixture\n")
         self.write("scripts/release.sh", (ROOT / "scripts/release.sh").read_text())
-        self.write(".github/workflows/fixture.yml", "jobs:\n  fixture:\n    steps:\n      - run: echo safe\n")
+        self.write(".github/workflows/fixture.yml", WORKFLOW_FIXTURE)
         self.write("cargo-tripwire", '#!/bin/sh\necho called >> cargo-called\nexit 99\n')
         (self.repo / "cargo-tripwire").chmod(0o755)
         for args in (("init", "-q", "-b", "target"), ("config", "user.email", "test@example.invalid"),
@@ -196,7 +197,7 @@ class FastRows(unittest.TestCase):
                     "markdown-lint", "test-shape", "test-env", "builtin-doc-hygiene",
                     "journey-catalog", "builtin-skill-limits", "migration-registry",
                     "ci-script-tests-changed", "fixture-paths-src", "builtin-projections-src",
-                    "call-shapes", "release-notes-draft"):
+                    "call-shapes", "release-notes-draft", "workflow-job-graph"):
             if row == "test-shape":
                 self.assertIn("SKIP test-shape", result.stdout)
             else:
@@ -540,7 +541,7 @@ esac
         unrelated = self.fast_from(base, POLICY_EXIT="17")
         self.assertEqual(unrelated.returncode, 0, unrelated.stdout + unrelated.stderr)
         self.assertFalse(marker.exists())
-        self.write(".github/workflows/fixture.yml", "jobs: {}\n")
+        self.write(".github/workflows/fixture.yml", WORKFLOW_FIXTURE.replace("echo safe", "echo policy-change"))
         self.commit()
         for status in (0, 17):
             with self.subTest(policy_exit=status):
