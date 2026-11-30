@@ -769,19 +769,13 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 
     initialize_telemetry();
 
-    // Machine-scoped config follows HOME and does not require an initialized
-    // project. Project telemetry/tracing retain their own discovery paths.
-    let cas_root: Option<PathBuf> = match &cli.command {
-        Some(Commands::Config(cmd)) => config::host_root_for_command(cmd)
-            .or_else(|| find_cas_root().ok()),
+    let cas_root = match (&cli.command, command_store_guard(&cli.command)) {
+        (_, Some((command, choice))) => store_choice::write_root(command, choice)?,
+        (Some(Commands::Config(cmd)), None) => {
+            config::host_root_for_command(cmd).or_else(|| find_cas_root().ok())
+        }
         _ => find_cas_root().ok(),
     };
-
-    // cas-e1c7: a command that would rewrite another store's identity or
-    // config is refused before anything else runs (sign-in included).
-    if let (Some(guard), Some(root)) = (command_store_guard(&cli.command), cas_root.as_deref()) {
-        guarded_write_root(Some(guard), root)?;
-    }
 
     if auth_requirement(&cli.command) == AuthRequirement::Required {
         ensure_authenticated()?;
@@ -985,18 +979,6 @@ pub fn silence_notice_for_explicit_store(command: &Option<Commands>) {
     }
 }
 
-fn guarded_write_root(guard: StoreGuard, resolved: &Path) -> anyhow::Result<PathBuf> {
-    match guard {
-        Some((command, choice)) => store_choice::write_root(
-            command,
-            resolved,
-            choice,
-            crate::store::detect::root_conflict(),
-        ),
-        None => Ok(resolved.to_path_buf()),
-    }
-}
-
 fn require_cas_root(cas_root: Option<&Path>) -> anyhow::Result<&Path> {
     cas_root.ok_or_else(|| anyhow::anyhow!("no Cassy store here; run `cas init`"))
 }
@@ -1045,10 +1027,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Serve(args) => serve_execute(args),
         Commands::Doctor(args) => doctor::execute(args, cli, cas_root),
         Commands::Violet(args) => violet_cmd::execute(args, cli, cas_root),
-        Commands::Config(cmd) => {
-            let root = guarded_write_root(config_store_guard(cmd), require_cas_root(cas_root)?)?;
-            config::execute_subcommand(cmd, cli, &root)
-        }
+        Commands::Config(cmd) => config::execute_subcommand(cmd, cli, require_cas_root(cas_root)?),
         Commands::Status(args) => status::execute(args, cli, require_cas_root(cas_root)?),
         Commands::Peers(args) => peers::execute(args, cli, require_cas_root(cas_root)?),
         Commands::Coordination(command) => coordination::execute(command, cli, require_cas_root(cas_root)?),
@@ -1088,10 +1067,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Deliverable(cmd) => deliverable::execute(cmd, cli),
         Commands::Mcp(cmd) => mcp_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Queue(cmd) => queue::execute(cmd, cli),
-        Commands::Cloud(cmd) => {
-            let root = guarded_write_root(cloud_store_guard(cmd), require_cas_root(cas_root)?)?;
-            cloud::execute(cmd, cli, &root)
-        }
+        Commands::Cloud(cmd) => cloud::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Device(cmd) => device::execute(cmd, cli),
         Commands::Sync(cmd) => sync::execute(cmd, cli),
         Commands::ClaudeMd(args) => claude_md::execute(args, cli),
