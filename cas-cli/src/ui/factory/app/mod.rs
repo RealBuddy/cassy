@@ -1946,7 +1946,7 @@ impl FactoryApp {
                         let decision = if ready.ci == "unknown" {
                             "CI unknown for 10 minutes. Supervisor decision needed: inspect the missing workflow or unavailable CI service and confirm appropriate validation before merging."
                         } else {
-                            "CI failed. Supervisor decision needed: request changes, or explicitly review and override red CI before merging."
+                            "CI failed. Supervisor decision needed: rerun CI if infrastructure failed, or request repair if the delivery failed."
                         };
                         let source = if ready.ci_source.is_empty() { String::new() }
                             else { format!("\nCI read: {}", ready.ci_source) };

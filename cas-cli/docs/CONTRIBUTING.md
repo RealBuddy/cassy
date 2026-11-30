@@ -528,8 +528,8 @@ A manually claimed dispatch remains with its verifier. Non-daemon callers retain
 
 A nontransactional task merge records a recovery intent before Git changes and
 an immutable observation afterward. Once that observation is durable, advisory
-CI and explicit CI overrides finish the intent without requesting automatic
-close. Green published merges retain it only while close or verification
+CI finishes the intent without requesting automatic close when reconciling a
+published merge. Green published merges retain it only while close or verification
 dispatch still needs recovery. A repeated merge after completion returns
 `Already contained`, even if a peer advanced the target.
 
@@ -3537,8 +3537,7 @@ required checks are covered, and each skipped target check has a successful
 source check with the same name/app identity. The target also needs a successful
 check. Changed trees, missing tests, pending, failed, cancelled and budget-blocked
 checks refuse. The receipt records merge SHA, source SHA, tree and required check
-identities; no ancestor search or new test run is performed. An authenticated
-supervisor may use `supervisor_override=true` with an audited reason. Where the
+identities; no ancestor search or new test run is performed. Where the
 epic close gate accepts a local `ASSEMBLY_PROOF`, it covers the Rust build and
 suite only; it does not replace the queue's path to `main` or require a
 journey receipt.
