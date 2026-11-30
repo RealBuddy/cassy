@@ -1668,8 +1668,12 @@ fn handle_pre_tool_use_checked(
             .into_iter()
             .chain(shell_targets.iter().map(String::as_str))
         {
+            let template_granted = has_env_template_edit_grant(cas_root, &mut stores, input, path);
             // Block access to protected files (e.g., .env files)
             for pattern in &protection.files {
+                if pattern == ".env" && template_granted {
+                    continue;
+                }
                 if path.ends_with(pattern) || path.contains(&format!("/{pattern}")) {
                     let reason = crate::gates::tag("H-33", format!("Protected file: {pattern} files may contain secrets"));
                     if !(sandbox_denies_secret(path) && shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason)) {
@@ -7907,6 +7911,37 @@ fn operator_write_policy_for(
         });
     }
     (policy, task_ids)
+}
+
+fn has_env_template_edit_grant(
+    cas_root: &Path,
+    stores: &mut ToolHookStores<'_>,
+    input: &HookInput,
+    path: &str,
+) -> bool {
+    use crate::config::operator_policy::{OperatorWriteMode, load_operator_policy};
+
+    let path = Path::new(&input.cwd).join(path);
+    if !matches!(path.file_name().and_then(|name| name.to_str()), Some(".env.example" | ".env.sample" | ".env.template"))
+        || !path.symlink_metadata().is_ok_and(|metadata| metadata.is_file())
+    {
+        return false;
+    }
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(policy) = load_operator_policy(cas_root) else {
+        return false;
+    };
+    let tasks = agent_active_tasks(stores, input);
+    let agent_id = current_agent_id(input);
+    policy.grants.iter().any(|grant| {
+        grant.path == path
+            && grant.modes.contains(&OperatorWriteMode::Edit)
+            && tasks.iter().any(|task| task.id == grant.task)
+            && stores.agents().and_then(|agents| agents.get_lease(&grant.task).ok().flatten())
+                .is_some_and(|lease| lease.agent_id == agent_id && lease.is_valid())
+    })
 }
 
 /// cas-3147 (GH #1169 item 3): audit every out-of-tree change a write root or
