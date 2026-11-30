@@ -1155,18 +1155,6 @@ impl CasCore {
             .as_deref()
             .map(|targets| crate::mcp::tools::types::parse_proof_targets(Some(targets)))
             .unwrap_or_else(|| cas_types::normalize_proof_targets(&task.proof_targets));
-        if effective_risk.contains(&cas_types::TaskRisk::BlastRadius)
-            && effective_proof_targets.is_empty()
-        {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "TASK UPDATE REJECTED: risk=blast-radius requires at least one non-empty proof_targets entry."
-                        .to_string(),
-                ),
-                data: None,
-            });
-        }
         let origin_project = req
             .origin_project
             .as_deref()

@@ -3200,3 +3200,33 @@ async fn reconcile_adopts_a_peer_owned_trains_delivery_gh2310() {
     assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
     assert!(crate::store::open_supervisor_queue_store(&root).unwrap().peek("supervisor-session", 10).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
+    for (target, gone, noticed) in [
+        ("epic/slip-checks-cas-gone1", true, true),
+        ("epic/release-train-vnext-cas-gone1", false, true),
+        ("epic/slip-checks-cas-gone1", false, false),
+    ] {
+        let mut env = TestEnvGuard::temp_home();
+        let (f, _supervisor, tasks) = parked_for(&mut env, target).await;
+        let repo = f.dir.path();
+        let root = repo.join(".cas");
+        git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        if gone { git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{target}")]); }
+        let mut epic = Task::new("cas-gone1".into(), "Retired lane".into());
+        epic.task_type = cas_types::TaskType::Epic;
+        epic.branch = Some(target.into());
+        tasks.add(&epic).unwrap();
+        tasks.add_dependency(&cas_types::Dependency::new(
+            TASK.into(), epic.id.clone(), cas_types::DependencyType::ParentChild,
+        )).unwrap();
+        crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
+        let notices = crate::store::open_supervisor_queue_store(&root).unwrap().peek("supervisor-session", 10).unwrap();
+        assert_eq!(notices.iter().any(|notice| {
+            let payload: serde_json::Value = serde_json::from_str(&notice.payload).unwrap();
+            payload["kind"] == "retired_epic_target" && payload["context"]["task_ids"] == serde_json::json!([TASK])
+        }), noticed, "{target} gone={gone}: {notices:?}");
+        assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
+    }
+}
