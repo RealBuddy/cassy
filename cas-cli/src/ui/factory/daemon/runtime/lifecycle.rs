@@ -588,6 +588,20 @@ pub(super) fn enqueue_usage_limit_relay(
         |_| detail.to_owned(), occurrence, None, &[], true).0
 }
 
+pub(super) fn enqueue_worker_mcp_disconnect_relay(
+    cas_dir: &std::path::Path, worker: &str, front_pid: u32, occurrence: &str,
+) -> WorkerAttentionRelayOutcome {
+    enqueue_worker_attention_relay_inner(
+        cas_dir, "worker_unavailable", worker, None, None,
+        |prefix| format!(
+            "Worker {worker} lost its Cassy MCP channel (last listed front PID {front_pid} exited). \
+             Reconnect Cassy MCP in the worker pane if supported. To resume in a fresh pane, \
+             checkpoint any uncommitted work and run `{prefix}factory action=recycle_worker target={worker}`."
+        ),
+        occurrence, None, &[], false,
+    ).0
+}
+
 
 /// cas-2ffe (GH #915): several workers' harnesses exited within the
 /// correlation window. One wake names every worker and its exit status, keyed
@@ -5935,7 +5949,7 @@ impl FactoryDaemon {
 
         // Send notifications for detected events
         crate::ui::factory::app::timed_refresh_step("notify events", || self.app.notify_events(&delivery_events));
-        crate::ui::factory::app::timed_refresh_step("usage-limit relay", || self.relay_usage_limited_workers());
+        crate::ui::factory::app::timed_refresh_step("worker availability relay", || self.relay_worker_availability());
         // cas-8a55: an account failure kills the worker's first
         // turn while its process keeps heartbeating, so it has to
         // be read from the transcript on the same tick that reads

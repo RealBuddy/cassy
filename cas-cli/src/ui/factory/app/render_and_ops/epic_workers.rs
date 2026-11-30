@@ -4403,8 +4403,8 @@ impl FactoryApp {
         let factory_session = self.factory_session().map(str::to_owned);
         move |launch_id| {
             let Some(session) = factory_session.as_deref() else { return Ok(()) };
-            if cli == cas_mux::SupervisorCli::Codex {
-                let launch_id = launch_id.ok_or_else(|| std::io::Error::other("Codex worker has no launch session ID"))?;
+            if matches!(cli, cas_mux::SupervisorCli::Codex | cas_mux::SupervisorCli::Claude) {
+                let launch_id = launch_id.ok_or_else(|| std::io::Error::other("worker has no launch session ID"))?;
                 crate::factory_tools_ready::await_launch_listing(&root, session, worker, launch_id)
             } else {
                 crate::factory_tools_ready::await_listing(&root, session, worker);

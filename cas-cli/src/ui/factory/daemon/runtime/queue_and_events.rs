@@ -4242,10 +4242,8 @@ fn log_usage_limited_relay(worker: &str) {
 }
 
 impl FactoryDaemon {
-    /// Relay a terminal Codex account-limit record once per unavailable
-    /// episode. Codex keeps its MCP child alive after this terminal harness
-    /// refusal, so heartbeat alone would hide the stopped worker indefinitely.
-    pub(super) fn relay_usage_limited_workers(&mut self) {
+    /// Check channel and account availability independently of worker activity.
+    pub(super) fn relay_worker_availability(&mut self) {
         const USAGE_LIMIT_SCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
         use super::relay_jobs::{Relay, RelayOutput};
         // cas-4491f: the agent store and transcript reads run as a
@@ -4263,13 +4261,20 @@ impl FactoryDaemon {
         let session = self.session_name.clone();
         let workers: std::collections::HashSet<String> =
             self.app.worker_names().iter().cloned().collect();
+        let launches: Vec<_> = workers.iter().filter_map(|name| {
+            let pane = self.app.mux.get(name)?;
+            if pane.has_exited() {
+                return None;
+            }
+            Some((name.clone(), pane.harness_session_id()?, pane.process_group_id()?))
+        }).collect();
         // Review L3: a scan the runtime refused is retried on the next pass.
         let submitted = self.relay_jobs.submit_read(&mut self.queue_jobs, Relay::UsageLimit, move || {
             let active = crate::store::open_agent_store(&cas_dir)
                 .and_then(|agents| Ok(agents.list(None)?))
                 .unwrap_or_default();
-            RelayOutput::UsageLimitRead(
-                active
+            RelayOutput::WorkerAvailabilityRead {
+                usage_limits: active
                     .iter()
                     .filter(|agent| {
                         agent.role == cas_types::AgentRole::Worker
@@ -4287,12 +4292,48 @@ impl FactoryDaemon {
                         )
                     })
                     .collect(),
-            )
+                disconnected: launches.into_iter().filter_map(|(worker, launch, pane_pid)| {
+                    if !crate::mcp::daemon::pid_alive(pane_pid) {
+                        return None;
+                    }
+                    let (pid, starttime) = crate::factory_tools_ready::disconnected_front(
+                        &cas_dir, &session, &worker, &launch,
+                    )?;
+                    Some((worker, launch, pid, starttime))
+                }).collect(),
+            }
         });
         if submitted {
             self.last_usage_limit_scan = Some(now);
         }
         self.drain_relay_jobs();
+    }
+
+    fn relay_disconnected_worker_mcp(
+        &mut self, basis: u64, disconnected: Vec<(String, String, u32, Option<u64>)>,
+    ) {
+        use super::relay_jobs::RelayOutput;
+        for (worker, launch, front_pid, starttime) in disconnected {
+            if !self.app.mux.get(&worker).is_some_and(|pane| {
+                !pane.has_exited() && pane.harness_session_id().as_deref() == Some(launch.as_str())
+            }) {
+                continue;
+            }
+            let key = format!("mcp-disconnect:{worker}");
+            let occurrence = format!("mcp-disconnect:{launch}:{front_pid}:{}", starttime.unwrap_or(0));
+            if self.reported_unavailable_workers.get(&key) == Some(&occurrence) {
+                continue;
+            }
+            let root = self.app.cas_dir().to_path_buf();
+            let notice_key = key.clone();
+            self.relay_jobs.submit_write(&mut self.queue_jobs, &key, Some(basis), move || {
+                let persisted = matches!(
+                    super::lifecycle::enqueue_worker_mcp_disconnect_relay(&root, &worker, front_pid, &occurrence),
+                    super::lifecycle::WorkerAttentionRelayOutcome::Persisted { .. },
+                );
+                RelayOutput::McpDisconnectWritten { key: notice_key, occurrence, persisted }
+            });
+        }
     }
 
     /// Decide on a usage-limit read: the dedupe state lives here, the relay
@@ -4371,8 +4412,14 @@ impl FactoryDaemon {
             } in finished
             {
                 match output {
-                    RelayOutput::UsageLimitRead(observed) => {
-                        self.decide_usage_limited_workers(basis, observed)
+                    RelayOutput::WorkerAvailabilityRead { usage_limits, disconnected } => {
+                        self.decide_usage_limited_workers(basis, usage_limits);
+                        self.relay_disconnected_worker_mcp(basis, disconnected);
+                    }
+                    RelayOutput::McpDisconnectWritten { key, occurrence, persisted } => {
+                        if persisted {
+                            self.reported_unavailable_workers.insert(key, occurrence);
+                        }
                     }
                     RelayOutput::UsageLimitWritten {
                         agent_id,

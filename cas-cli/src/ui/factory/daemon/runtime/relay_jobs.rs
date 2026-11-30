@@ -125,15 +125,19 @@ pub(crate) enum RelayOutput {
         rows: Vec<super::poison_sweep_jobs::BounceCandidate>,
     },
     ProbeWritten,
-    /// Each candidate worker's usage-limit evidence: `(agent id, name,
-    /// evidence)`.
-    UsageLimitRead(
-        Vec<(
+    WorkerAvailabilityRead {
+        usage_limits: Vec<(
             String,
             String,
             crate::mcp::tools::service::factory_ops::UsageLimitEvidence,
         )>,
-    ),
+        disconnected: Vec<(String, String, u32, Option<u64>)>,
+    },
+    McpDisconnectWritten {
+        key: String,
+        occurrence: String,
+        persisted: bool,
+    },
     UsageLimitWritten {
         agent_id: String,
         worker: String,
