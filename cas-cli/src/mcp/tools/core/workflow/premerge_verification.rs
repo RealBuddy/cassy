@@ -1273,6 +1273,7 @@ impl CasCore {
         { return Ok(None); }
         let Some(candidate) = candidate_for_dispatch(&self.cas_root, dispatch).map_err(fail)? else { return Ok(None); };
         let reason = format!("Automatic non-behavioural repair for dispatch {}.\n{findings}", dispatch.id);
+        super::protected_pr::release_for_repair(&self.cas_root, &task.id).map_err(fail)?;
         let outcome = cas_store::auto_return_premerge_rejection(&self.cas_root, &task.id,
             &dispatch.owner_agent_id, &reason, &dispatch.id, &candidate.source_sha)
             .map_err(|error| crate::mcp::tools::core::task::repeat_review::transition_error(&self.cas_root, &task.id, error))?;

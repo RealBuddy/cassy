@@ -2,7 +2,7 @@ mod loop_tools;
 pub(crate) mod shadow_review;
 pub(crate) mod verification_tools;
 mod worktree_ops;
-mod protected_pr;
+pub(crate) mod protected_pr;
 pub(crate) mod premerge_verification;
 pub(crate) use worktree_ops::check_runs_still_running;
 pub(crate) use worktree_ops::{rerun_workflow_run, retry_ci_status};

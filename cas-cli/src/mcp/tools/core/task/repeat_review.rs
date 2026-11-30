@@ -185,6 +185,8 @@ pub(crate) fn repair_transition<T>(
 ) -> Result<(T, String), McpError> {
     let admission = admit_repair(root, task_id)?;
     let brief = format!("{}{}", reason.trim(), admission.brief());
+    crate::mcp::tools::core::workflow::protected_pr::release_for_repair(root, task_id)
+        .map_err(|error| McpError::new(ErrorCode::INTERNAL_ERROR, error, None))?;
     transition(&brief, admission.reviewed())
         .map(|outcome| (outcome, brief))
 }

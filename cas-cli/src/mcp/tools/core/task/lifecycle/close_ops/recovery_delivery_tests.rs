@@ -542,6 +542,7 @@ async fn request_changes_accepts_missing_class_audit_cas_09b9() {
     let script = format!(r#"#!/bin/sh
 case "$*" in
   'repo view example/class-audit '*) printf '%s' '{{"nameWithOwner":"example/class-audit"}}' ;;
+  'pr list '*) printf '%s' '[]' ;;
   *'/actions/runs/91/artifacts'*) cat '{root}/artifacts.json' ;;
   *'/actions/artifacts/'*'/zip'*) cat '{root}/receipt.zip' ;;
   *'/actions/runs/91/jobs'*) printf '%s' '{{"jobs":[{{"name":"Scoped Validation — impact own tests","conclusion":"failure"}}]}}' ;;
@@ -3228,5 +3229,107 @@ async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
             payload["kind"] == "retired_epic_target" && payload["context"]["task_ids"] == serde_json::json!([TASK])
         }), noticed, "{target} gone={gone}: {notices:?}");
         assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
+    }
+}
+
+
+#[tokio::test]
+async fn returned_delivery_releases_queued_pr_before_worker_handback_cas_646dc() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env);
+    let repo = f.dir.path();
+    let root = repo.join(".cas");
+    git(repo, &["remote", "add", "origin", "https://github.com/example/repair.git"]);
+    let tasks = open_task_store(&root).unwrap();
+    let mut parked = tasks.get(TASK).unwrap();
+    parked.status = TaskStatus::AwaitingMerge;
+    parked.deliverables.parked_branch = Some(BRANCH.into());
+    parked.deliverables.factory_branch_anchor = Some(f.final_tip.clone());
+    tasks.update(&parked).unwrap();
+    let gh = root.join("gh");
+    crate::test_paths::warm_stub(&gh, &format!(r#"#!/usr/bin/env python3
+import json, pathlib, sqlite3, sys
+root = pathlib.Path({root:?})
+path = root / 'pr-state.json'
+state = json.loads(path.read_text())
+args = sys.argv[1:]
+if args[:2] == ['repo', 'view']:
+    print(json.dumps({{'nameWithOwner': 'example/repair'}}))
+elif args[:2] == ['pr', 'list']:
+    assert args[args.index('--repo') + 1] == 'example/repair'
+    assert args[args.index('--head') + 1] == {branch:?}
+    assert args[args.index('--base') + 1] == 'main'
+    print(json.dumps([] if state['absent'] else [{{'number': 2688, 'url': 'https://github.com/example/repair/pull/2688',
+        'state': 'OPEN', 'headRefName': {branch:?}, 'baseRefName': 'main', 'headRefOid': state['head']}}]))
+elif args[:2] == ['api', 'graphql']:
+    query = next(arg for arg in args if arg.startswith('query='))
+    if 'query=query(' in query:
+        print(json.dumps({{'data': {{'repository': {{'pullRequest': {{'id': 'PR_2688', 'headRefOid': state['head'],
+            'mergeQueueEntry': {{'id':'QUEUE_2688'}} if state['queued'] else None,
+            'autoMergeRequest': {{'enabledAt':'2026-11-30T19:43:00Z'}} if state['armed'] else None}}}}}}}}))
+    else:
+        assert 'id=PR_2688' in args
+        with sqlite3.connect(root / 'cas.db') as db:
+            assert db.execute('SELECT status FROM tasks WHERE id = ?', ({task:?},)).fetchone()[0] == 'awaiting_merge'
+        operation = 'dequeuePullRequest' if 'dequeuePullRequest' in query else 'disablePullRequestAutoMerge'
+        if state['fail'] == operation:
+            sys.exit(1)
+        state['queued' if operation == 'dequeuePullRequest' else 'armed'] = False
+        state['operations'].append(operation)
+        path.write_text(json.dumps(state))
+        print(json.dumps({{'data': {{operation: {{'clientMutationId': None}}}}}}))
+else:
+    sys.exit(97)
+"#, root=root.to_str().unwrap(), branch=BRANCH, task=TASK));
+    env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let supervisor = CasCore::with_daemon(root.clone(), None, None);
+    supervisor.set_agent_id_for_testing("supervisor-session".into());
+    for route in ["request_changes", "merge_conflict", "verifier_rejection"] {
+        for case in ["queued", "dequeue_failure", "disable_failure", "moved", "unarmed", "absent"] {
+            tasks.update(&parked).unwrap();
+            let state_path = root.join("pr-state.json");
+            let head = if case == "moved" { &f.predecessor } else { &f.final_tip };
+            let fail = match case {
+                "dequeue_failure" => "dequeuePullRequest",
+                "disable_failure" => "disablePullRequestAutoMerge",
+                _ => "",
+            };
+            std::fs::write(&state_path, serde_json::to_vec(&serde_json::json!({
+                "head":head,"queued":case != "unarmed","armed":case != "unarmed",
+                "absent":case == "absent","fail":fail,"operations":[],
+            })).unwrap()).unwrap();
+            match route {
+                "request_changes" => {
+                    let _ = supervisor.cas_task_request_changes(Parameters(crate::mcp::tools::TaskRequestChangesRequest {
+                        id: TASK.into(), reason: "Repair the delivery".into(), class_audit: None,
+                    })).await;
+                }
+                "merge_conflict" => {
+                    let _ = crate::mcp::tools::core::task::lifecycle::parked_conflicts::return_to_worker(
+                        &root, &parked, "main", &f.predecessor, &["footer.css".into()], "supervisor-session");
+                }
+                _ => {
+                    let mut verdict = cas_types::Verification::new("ver-repair".into(), TASK.into());
+                    verdict.status = cas_types::VerificationStatus::Rejected;
+                    let _ = supervisor.return_rejected_merged_delivery(TASK, &verdict);
+                }
+            }
+            let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+            let returned = tasks.get(TASK).unwrap();
+            let failed = matches!(case, "dequeue_failure" | "disable_failure" | "moved");
+            assert_eq!(returned.status, if failed { TaskStatus::AwaitingMerge } else { TaskStatus::Open }, "{route}/{case}");
+            assert_eq!(returned.assignee, parked.assignee);
+            if !failed && case != "absent" {
+                assert_eq!(state["queued"], false, "{route}/{case}");
+                assert_eq!(state["armed"], false, "{route}/{case}");
+            }
+            if case == "queued" {
+                assert_eq!(state["operations"], serde_json::json!(["dequeuePullRequest", "disablePullRequestAutoMerge"]));
+            }
+            if matches!(case, "moved" | "unarmed" | "absent") {
+                assert_eq!(state["operations"], serde_json::json!([]));
+            }
+        }
     }
 }

@@ -1,0 +1,6 @@
+title: Returned delivery retains its merge queue lock
+statement: Returning a parked delivery removes its exact PR from the merge queue and disables auto-merge before handing ownership back to the worker. GitHub release failures keep the task parked.
+found: Conflict repair and rejected deliveries reopened tasks while their PRs remained queued, causing repair pushes to fail with GH006.
+tasks: [cas-646dc]
+fixed_by: [cas-646dc]
+journeys: [FACTORY-SUPERVISE]

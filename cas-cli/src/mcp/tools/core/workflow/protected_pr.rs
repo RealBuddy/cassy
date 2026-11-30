@@ -207,3 +207,61 @@ pub(super) fn arm(core: &crate::mcp::CasCore, repo: &Path, pr: &PullRequest, tas
     )
     .map(|_| ())
 }
+
+
+pub(crate) fn release_for_repair(root: &Path, task_id: &str) -> Result<(), String> {
+    use crate::mcp::tools::core::task::repo_context;
+    let store = crate::store::open_task_store_cached(root).map_err(|error| error.to_string())?;
+    let task = store.get(task_id).map_err(|error| error.to_string())?;
+    let delivery = cas_store::get_latest_worker_delivery(root, task_id).map_err(|error| error.to_string())?;
+    let source = task.deliverables.parked_branch.as_deref()
+        .or_else(|| delivery.as_ref().map(|(receipt, _)| receipt.source_branch.as_str()));
+    let head = task.deliverables.factory_branch_anchor.as_deref()
+        .or_else(|| delivery.as_ref().map(|(receipt, _)| receipt.commit_sha.as_str()));
+    let (Some(source), Some(head)) = (source, head) else { return Ok(()); };
+    let repo = repo_context::resolve_task_metadata_repo(root, &task)?;
+    let Some(origin) = crate::github_repo::origin_slug(&repo, PROBE)? else { return Ok(()); };
+    let slug = crate::github_repo::resolve_slug(&origin, &repo, &crate::github_repo::gh_binary(), PROBE)?.canonical;
+    let parent = store.get_parent_epic(task_id).map_err(|error| error.to_string())?;
+    let target = repo_context::effective_task_work_target(&task, parent.as_ref())
+        .map(|target| target.target_branch)
+        .or_else(|| delivery.as_ref().map(|(receipt, _)| receipt.target_branch.clone()))
+        .map(Ok).unwrap_or_else(|| repo_context::resolve_default_branch(&repo))?;
+    let Some(pr) = find_pr(&repo, &slug, source, &target, head)? else { return Ok(()); };
+    let (owner, name) = slug.split_once('/').ok_or("invalid GitHub repository")?;
+    let number = pr.number.to_string();
+    let read = || -> Result<Value, String> {
+        let output = gh(&repo, &["api", "graphql", "-f",
+            "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id headRefOid mergeQueueEntry{id} autoMergeRequest{enabledAt}}}}",
+            "-f", &format!("owner={owner}"), "-f", &format!("name={name}"), "-F", &format!("number={number}")])?;
+        let value: Value = serde_json::from_str(&output).map_err(|_| "invalid PR queue response")?;
+        let row = &value["data"]["repository"]["pullRequest"];
+        if !value["errors"].is_null() || row["headRefOid"] != head || row["id"].as_str().is_none()
+            || row.get("mergeQueueEntry").is_none() || row.get("autoMergeRequest").is_none() {
+            return Err("PR head or queue state changed; task retained for retry".into());
+        }
+        Ok(row.clone())
+    };
+    let mutate = |operation: &str, id: &str| -> Result<(), String> {
+        let query = format!("query=mutation($id:ID!){{{operation}(input:{{pullRequestId:$id}}){{clientMutationId}}}}");
+        let output = gh(&repo, &["api", "graphql", "-f", &query, "-f", &format!("id={id}")])?;
+        let value: Value = serde_json::from_str(&output).map_err(|_| "invalid PR release response")?;
+        if !value["errors"].is_null() || !value["data"][operation].is_object() {
+            return Err("PR release failed; task retained for retry".into());
+        }
+        Ok(())
+    };
+    let mut row = read()?;
+    if !row["mergeQueueEntry"].is_null() {
+        mutate("dequeuePullRequest", row["id"].as_str().ok_or("PR id missing")?)?;
+        row = read()?;
+    }
+    if !row["autoMergeRequest"].is_null() {
+        mutate("disablePullRequestAutoMerge", row["id"].as_str().ok_or("PR id missing")?)?;
+        row = read()?;
+    }
+    if !row["mergeQueueEntry"].is_null() || !row["autoMergeRequest"].is_null() {
+        return Err("PR is still armed or queued; task retained for retry".into());
+    }
+    Ok(())
+}
