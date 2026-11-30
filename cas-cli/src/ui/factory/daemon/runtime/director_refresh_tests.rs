@@ -339,9 +339,7 @@ async fn r1_verification_wait_wakes(release: &str) {
     let rows = queue.peek_all(20).unwrap();
     // pin: dispatch handoff is the only waking source during this owned episode.
     assert_eq!(
-        rows.iter()
-            .filter(|row| !crate::supervisor_message_wakes::quiet(&row.prompt))
-            .count(),
+        queue.peek_for_targets(&[&lead.name, "supervisor"], lead.factory_session.as_deref(), 20).unwrap().len(),
         1,
         "the dispatch handoff is the sole wake while verification owns the next step"
     );
@@ -397,10 +395,7 @@ async fn r1_verification_wait_wakes(release: &str) {
     }
     let rows = queue.peek_all(20).unwrap();
     assert_eq!(
-        rows.iter()
-            .filter(|row| row.target != "merge-w"
-                && !crate::supervisor_message_wakes::quiet(&row.prompt))
-            .count(),
+        queue.peek_for_targets(&[&lead.name, "supervisor"], lead.factory_session.as_deref(), 20).unwrap().len(),
         2,
         "after the dispatch handoff, expiry or supervisor close recovery needs one wake: {rows:?}"
     );
@@ -418,8 +413,7 @@ async fn r1_verification_wait_wakes(release: &str) {
             );
         }
         let rows = queue.peek_all(20).unwrap();
-        assert_eq!(rows.iter().filter(|row| row.target != "merge-w"
-            && !crate::supervisor_message_wakes::quiet(&row.prompt)).count(), 3,
+        assert_eq!(queue.peek_for_targets(&[&lead.name, "supervisor"], lead.factory_session.as_deref(), 20).unwrap().len(), 3,
             "an unfinished supervisor recovery must escalate exactly once after its grace period: {rows:?}");
     }
 }
@@ -521,11 +515,14 @@ async fn b8916_owned_verification_block_is_a_non_waking_receipt() {
             !owned,
             "{cause}: lifecycle routing must use the same sole-blocker classification"
         );
-        // pin: an owned dispatch keeps its generic receipt quiet even after expiry.
-        assert_eq!(
-            crate::supervisor_message_wakes::quiet(&rows[0].prompt),
-            owned
-        );
+        let transport = queue.peek_for_targets(&[&supervisor.name], None, 10).unwrap();
+        assert_eq!(transport.iter().any(|row| row.id == rows[0].id), !owned, "{cause}");
+        if owned {
+            assert!(queue.surface_for_recipient_within_budget(&supervisor.name, None,
+                cas_store::HookDrain::Unseen, 10, 10000).unwrap().rows.is_empty());
+            assert!(queue.surface_for_recipient_within_budget(&supervisor.name, None,
+                cas_store::HookDrain::NoticeDigest, 10, 10000).unwrap().rows.is_empty());
+        }
         use crate::mcp::tools::core::task::lifecycle::supervisor_push::reconcile_blocked_task_alert;
         for _ in 0..3 {
             reconcile_blocked_task_alert(&cas_dir, "cas-9efb-test", chrono::Utc::now()).unwrap();
@@ -548,6 +545,8 @@ async fn b8916_owned_verification_block_is_a_non_waking_receipt() {
             }
             assert_eq!(queue.peek_all(10).unwrap().len(), 2,
                 "{cause}: verification outside the expiry relay window gets one deadline alert");
+            assert_eq!(queue.poll_named_for_recipient(&supervisor.name, None, &[rows[0].id])
+                .unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), vec![rows[0].id]);
         }
     }
 }
@@ -744,13 +743,10 @@ async fn answered_blocker_stays_quiet_across_verifier_reject_and_reblock_cas_4e8
             assert!(report.pending_detail.is_some());
         }
     }
-    // 29da493b3 / 5092b8d5f: routine worker_idle rows bypass daemon delivery
-    // entirely. Prove the digest and its full-read escape instead of expecting
-    // a parking stamp on a row QueueSelect intentionally never selects.
     let digest = queue.surface_for_recipient_within_budget(
         fixture.app.supervisor_name(), None, cas_store::HookDrain::NoticeDigest, 30, 0,
     ).unwrap().rows;
-    assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![idle_id]);
+    assert!(digest.is_empty());
     let explicit = queue.poll_named_for_recipient(fixture.app.supervisor_name(), None, &[idle_id]).unwrap();
     assert_eq!(explicit.len(), 1);
     assert_eq!(explicit[0].prompt, idle_row.prompt);
@@ -797,8 +793,10 @@ async fn answered_blocker_stays_quiet_across_verifier_reject_and_reblock_cas_4e8
             "merge-w", None, LifecycleTransition::Blocked, &chrono::Utc::now().to_rfc3339()).unwrap();
         let rows = queue.peek_all(30).unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(!is_lifecycle_wake_source(&rows[0].source));
-        assert!(crate::supervisor_message_wakes::quiet(&rows[0].prompt));
+        assert!(is_lifecycle_wake_source(&rows[0].source));
+        assert!(super::super::queue_and_events::read_row_facts(
+            &root, queue.as_ref(), Some(tasks.as_ref()), &agents.list(None).unwrap(), &rows[0],
+        ).answered_blocker);
     }
     let asked = worker_service.coordination(Parameters(serde_json::from_value(serde_json::json!({
         "action": "message", "target": "supervisor", "task_id": task.id, "blocker": true,
