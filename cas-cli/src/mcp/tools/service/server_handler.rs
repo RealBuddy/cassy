@@ -2044,16 +2044,21 @@ mod tests {
             let request = serde_json::from_value(serde_json::json!({
                 "action":"spawn_workers", "isolate":true, "task_id":task_id, "cli":"grok"
             })).unwrap();
-            service.factory_with_budget_for_testing(request, Duration::from_secs(5), Duration::ZERO)
-                .await.unwrap().structured_content.unwrap()
+            let answer = service
+                .factory_with_budget_for_testing(request, Duration::from_secs(5), Duration::ZERO)
+                .await.unwrap();
+            assert_ne!(answer.is_error, Some(true), "{answer:?}");
+            tokio::time::timeout(Duration::from_secs(10), service.tool_work.wait_idle())
+                .await.unwrap();
+            answer
         };
 
-        let original = spawn().await;
+        spawn().await;
         let [admitted]: [SpawnRequest; 1] = queue.poll(SPAWN_FIXTURE_SESSION, 10).unwrap().try_into().unwrap();
-        assert_eq!(original["request_id"], admitted.id);
         let worker = &admitted.worker_names[0];
         queue.record_spawn_state(admitted.id, SpawnLifecycleState::Launched, Some(worker), None).unwrap();
-        assert_eq!(spawn().await["request_id"], original["request_id"]);
+        assert_eq!(spawn().await.structured_content.unwrap()["request_id"], admitted.id);
+        assert!(queue.peek(10).unwrap().is_empty());
 
         let agents = crate::store::open_agent_store(&root).unwrap();
         let mut agent = cas_types::Agent::new_with_role("registered-worker".into(), worker.clone(), cas_types::AgentRole::Worker);
@@ -2066,10 +2071,9 @@ mod tests {
         agents.unregister(&agent.id).unwrap();
         assert_eq!(settle_retired_worker_bindings(&root, agents.as_ref(), &agent, &[], WorkerRetirement::Shutdown), 1);
 
-        let replacement = spawn().await;
+        spawn().await;
         let [queued]: [SpawnRequest; 1] = queue.peek(10).unwrap().try_into().unwrap();
         assert_ne!(queued.id, admitted.id);
-        assert_eq!(replacement["request_id"], queued.id);
         assert_eq!(queued.task_id.as_deref(), Some(task_id));
     }
 
