@@ -1549,7 +1549,7 @@ mod tests {
         release.release_version = Some("v1.0.0".into());
         release.occurred_at = at + Duration::minutes(50);
         assert!(crate::quality_ledger::emit(&root, &release));
-        let db = Connection::open(root.join("cas.db")).unwrap();
+        let mut db = Connection::open(root.join("cas.db")).unwrap();
         let report = super::super::window::build(&root, window.0, window.1, 10).unwrap();
         let report = serde_json::to_value(report).unwrap();
         let s = &report["efficiency"]["time_sinks"];
@@ -1642,13 +1642,17 @@ mod tests {
             event.created_at = timestamp(offset);
             events.record(&event).unwrap();
         }
-        let verification = crate::store::open_verification_store(&root).unwrap();
         let dispatch = cas_store::create_verification_dispatch(&root, &delivery.id, &worker.id, &lead.id, window.1).unwrap();
         let mut approval = cas_types::Verification::new("ver-delivery".into(), delivery.id.clone());
+        approval.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        approval.agent_id = Some(lead.id.clone());
+        approval.issuer_agent_id = Some(lead.id.clone());
         approval.dispatch_id = Some(dispatch.id.clone());
         approval.status = cas_types::VerificationStatus::Approved;
-        verification.add(&approval).unwrap();
-        cas_store::resolve_verification_dispatch_with_conn(&db, &dispatch.id, &lead.id, None, true).unwrap().unwrap();
+        let transaction = db.transaction().unwrap();
+        cas_store::add_verification_with_conn(&transaction, &approval).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(&transaction, &dispatch.id, &lead.id, None, true).unwrap().unwrap();
+        transaction.commit().unwrap();
         db.execute("UPDATE verification_dispatches SET requested_at=?1,resolved_at=?2 WHERE id=?3",
             rusqlite::params![timestamp(4).to_rfc3339(), timestamp(6).to_rfc3339(), dispatch.id]).unwrap();
         std::fs::create_dir_all(root.join("ledger-sensors")).unwrap();
