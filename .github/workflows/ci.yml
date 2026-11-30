@@ -1954,19 +1954,8 @@ jobs:
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
-    # cas-59d3: key on the PULL REQUEST (falling back to the branch ref for
-    # push events) and cancel superseded runs. Keying on the head SHA put every
-    # push in its own group, so a rapid second push left the first run's full
-    # validation consuming runners for work that could never be merged —
-    # measured on PR #482, where macOS Check sat queued ~5min and the suite
-    # archive build ~8min behind superseded runs of the same PR. Cancelling is
-    # safe for required checks: merging requires the checks on the PR's CURRENT
-    # head, which the newest run supplies, and a cancelled run always belonged
-    # to a head that can no longer be merged. Keying by ref for pushes means a
-    # factory branch only ever cancels its own older commit, never another
-    # branch's.
     concurrency:
-      group: macos-check-${{ github.event.pull_request.number || github.ref }}
+      group: macos-check-${{ github.ref == 'refs/heads/main' && format('main-run-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     # Zig 0.15.2 cannot link its build runner with the Xcode 26.6 / macOS 26.5
     # SDK that macos-latest selected in 2026-07. Keep the known-good Xcode 26.3
