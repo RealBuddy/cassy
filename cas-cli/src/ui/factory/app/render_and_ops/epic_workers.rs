@@ -3750,7 +3750,7 @@ impl FactoryApp {
             {
                 if preserve_worktree {
                     crate::factory_worker_runs::stop_before_recycle(
-                        self.cas_dir(), matching.iter().map(|agent| agent.id.clone()).collect(),
+                        self.cas_dir(), &matching,
                     ).await?;
                     // Recycle must finish retiring the old identities before
                     // launching the same-name replacement. Deferred shutdown
@@ -3825,7 +3825,7 @@ impl FactoryApp {
 
         if preserve_worktree {
             crate::factory_worker_runs::stop_before_recycle(
-                &cas_dir, matching_agents.iter().map(|agent| agent.id.clone()).collect(),
+                &cas_dir, &matching_agents,
             ).await?;
         }
 
