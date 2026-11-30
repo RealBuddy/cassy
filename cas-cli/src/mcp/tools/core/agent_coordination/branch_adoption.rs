@@ -214,7 +214,7 @@ fn adopt_into(
         task.deliverables
             .factory_branch_start
             .as_ref()
-            .filter(|start| task.assignee.is_some() && start.assignee != receiver.name)
+            .filter(|start| task.assignee.is_some() && start.assignee != receiver)
             .map(|start| start.branch.clone()),
     );
     if let Some(prior) = task.assignee.as_deref() {
@@ -223,7 +223,7 @@ fn adopt_into(
     let mut resolved = Vec::new();
     // cas-7e76a: the receiver's own lanes are the destination, never the source.
     for branch in candidates.iter().filter(|branch| branch.starts_with("factory/")
-        && classify_worker_binding(&receiver.name, Some(branch)) != WorkerBinding::Own)
+        && classify_worker_binding(receiver, Some(branch)) != WorkerBinding::Own)
     {
         for prefix in ["refs/heads", "refs/remotes/origin"] {
             let reference = format!("{prefix}/{branch}^{{commit}}");
