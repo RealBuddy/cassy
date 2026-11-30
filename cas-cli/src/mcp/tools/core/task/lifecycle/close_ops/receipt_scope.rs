@@ -146,25 +146,22 @@ pub(super) fn park_refusals(
         listed_park_refusals(cas_root, proof_repo, task, changed_paths, head, target, delivery_ranges))
 }
 
-pub(super) fn delivered_tests(
-    cas_root: &Path,
+fn delivered_tests(
     repo: &Path,
     head: &str,
     target: &str,
     paths: &[String],
     ranges: Option<&[(String, String)]>,
+    batch_journey: &impl Fn(&str) -> bool,
 ) -> anyhow::Result<(Vec<stability::Identity>, Vec<Scope>)> {
-    let (mut tests, widened) = stability::requirements(repo, head, target, paths, ranges)?;
-    // GH #2362, #2380: a registered journey against a deployed host follows
-    // its declared lane, so neither it nor a helper only such journeys
-    // import owes a worker run here; a locally served journey stays owed.
-    let journeys = widen::deployed_journey_specs(cas_root, repo, head);
-    tests.retain(|test| !journeys.contains(&test.path));
+    let worker_paths = paths.iter().filter(|path| !batch_journey(path)).cloned().collect::<Vec<_>>();
+    let (mut tests, widened) = stability::requirements(repo, head, target, &worker_paths, ranges)?;
+    tests.retain(|test| !batch_journey(&test.path));
     let widened = widened.into_iter().flat_map(|scope| match &scope {
-        Scope::File(spec) if journeys.contains(spec) => Vec::new(),
+        Scope::File(spec) if batch_journey(spec) => Vec::new(),
         Scope::Related(helper) => match crate::factory_worker_check::javascript::related_tests(repo, helper) {
-            Some(("playwright", specs)) if specs.iter().any(|spec| journeys.contains(spec)) =>
-                specs.into_iter().filter(|spec| !journeys.contains(spec)).map(Scope::File).collect(),
+            Some(("playwright", specs)) if specs.iter().any(|spec| batch_journey(spec)) =>
+                specs.into_iter().filter(|spec| !batch_journey(spec)).map(Scope::File).collect(),
             _ => vec![scope],
         },
         _ => vec![scope],
@@ -220,7 +217,9 @@ fn listed_park_refusals(
         .with_synced(&task.deliverables.test_receipts);
     if proof_repo.join(".git").exists() {
         let started = std::time::Instant::now();
-        let requirements = delivered_tests(cas_root, proof_repo, head, target, changed_paths, delivery_ranges);
+        let journeys = widen::batch_journey_specs(cas_root, proof_repo, head);
+        let batch_journey = |path: &str| journeys.contains(path) || widen::hub_web_playwright(proof_repo, path);
+        let requirements = delivered_tests(proof_repo, head, target, changed_paths, delivery_ranges, &batch_journey);
         tracing::info!(task_id = %task.id, gate = "G-61", phase = "changed_test_discovery", head,
             elapsed_ms = started.elapsed().as_millis() as u64, "Close gate phase");
         let (tests, widened) = match requirements {
@@ -276,7 +275,7 @@ fn listed_park_refusals(
                 stability::rerun_commands(cas_root, proof_repo, head, &missing).join("; "),
             )));
         }
-        let covering = widen::covering(proof_repo, head, &present, &widened);
+        let covering = widen::covering(proof_repo, head, &present, &widened, batch_journey);
         let missing = widen::missing(&passing, &widened, &covering);
         if !missing.is_empty() {
             // Classification is uncertain, but the broader capped receipt is
@@ -1764,12 +1763,12 @@ raise SystemExit(1 if failed else 0)
         let package = widened::Scope::Package("apps/backend".into());
         // GH #2221: the changed catalogue also owes its importing spec a whole-file run.
         assert_eq!(scopes, [widened::Scope::File(specs[0].into()), package.clone()]);
-        let covering = widened::covering(&repo, &head, &paths, &scopes);
+        let covering = widened::covering(&repo, &head, &paths, &scopes, |_| false);
         let found = covering.get(&package).unwrap();
         assert_eq!(found.specs, specs.map(String::from));
         assert!(found.unresolved.is_empty(), "every changed input is read by a covering spec");
         let edited = [paths.clone(), vec!["apps/backend/src/unrelated.spec.ts".into()]].concat();
-        assert_eq!(widened::covering(&repo, &head, &edited, &scopes), covering);
+        assert_eq!(widened::covering(&repo, &head, &edited, &scopes, |_| false), covering);
         // Every prescribed package command targets exactly the covering specs.
         let commands = widened::commands(root.path(), &repo, &paths, &[package.clone()], &covering);
         assert!(!commands.is_empty());
@@ -1800,7 +1799,7 @@ raise SystemExit(1 if failed else 0)
         let mixed = git(&["rev-parse", "HEAD"]);
         let paths: Vec<String> = paths.into_iter().chain([unread.to_string()]).collect();
         let (_, scopes) = stability::requirements(&repo, &mixed, "main", &paths, None).unwrap();
-        let covering = widened::covering(&repo, &mixed, &paths, &scopes);
+        let covering = widened::covering(&repo, &mixed, &paths, &scopes, |_| false);
         let found = covering.get(&package).unwrap();
         assert_eq!((found.specs.as_slice(), found.unresolved.as_slice()), (&specs.map(String::from)[..], &[unread.to_string()][..]));
         for spec in specs { pass(&mixed, spec); }

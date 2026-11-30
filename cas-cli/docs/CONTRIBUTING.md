@@ -2526,6 +2526,11 @@ the existing ancestry, ownership, fast-row and local-gate checks.
 At park, `receipt_scope::park_refusal` reads passing capped test receipts.
 Missing local proof, including per-crate receipts, warns and never refuses.
 Green lane CI on the exact tip plus named tests is the proof.
+For Commander web changes, workers run touched Vitest files and typecheck;
+selected Playwright journeys belong to lane CI and release batch QA, not
+worker park receipts. Regenerating only `hub-web/dist/` does not invalidate
+web receipts for runs that use source or build their own snapshot. The
+carried receipt still names the commit the worker tested.
 A fresh park evaluates focused proof at the accepted delivery boundary. A
 rebase that restores the checkpoint through
 an identical-tree merge uses the same patch, ownership and sibling checks as

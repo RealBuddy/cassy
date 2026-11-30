@@ -1,4 +1,5 @@
 use super::*;
+use crate::factory_worker_check::stability::{self, Identity, Proof};
 use crate::mcp::CasService;
 use crate::store::{open_agent_store, open_store, open_task_store, open_worktree_store};
 use crate::test_support::TestEnvGuard;
@@ -123,17 +124,17 @@ fn fixture(env: &mut TestEnvGuard, base: &[(&str, String)], delivered: &[(&str, 
 }
 
 /// GH #2380, #2369, #2355, #2362, #2378, a named JavaScript and a named Rust
-/// selection that run zero tests, an explicit Rust harness, and a locally
-/// served journey, each through `task action=close`.
+/// selection that run zero tests and an explicit Rust harness, each through
+/// `task action=close`.
 #[cfg(unix)]
 #[tokio::test]
 async fn g61_gate_family_advisories_allow_close_cas_fcb1() {
     let mut env = TestEnvGuard::temp_home();
     env.set("CAS_FACTORY_DISABLE_TARGET_SEED", "1");
-        const REGISTRY: &str = "journeys:\n- id: join\n  status: live\n  spec: tests/journeys/join.spec.ts\n- id: delete\n  status: live\n  spec: tests/journeys/O1.spec.ts\n- id: audit\n  status: live\n  spec: tests/journeys/Q1.spec.ts\n- id: pair\n  status: live\n  spec: hub-web/e2e/journeys/pair.journey.ts\n";
+        const REGISTRY: &str = "journeys:\n- id: join\n  status: live\n  spec: tests/journeys/join.spec.ts\n- id: delete\n  status: live\n  spec: tests/journeys/O1.spec.ts\n- id: audit\n  status: live\n  spec: tests/journeys/Q1.spec.ts\n";
         let pw = "import { test } from '@playwright/test';\n";
         // (issue, base files, delivered files, deleted files)
-        let rows: [(&str, Vec<(&str, String)>, Vec<(&str, String)>, Vec<&str>); 9] = [
+        let rows: [(&str, Vec<(&str, String)>, Vec<(&str, String)>, Vec<&str>); 8] = [
             ("#2380", vec![
                 ("package.json", "{}".into()), ("playwright.config.ts", "export default {};\n".into()),
                 ("docs/qa/journeys.yaml", REGISTRY.into()),
@@ -172,14 +173,6 @@ async fn g61_gate_family_advisories_allow_close_cas_fcb1() {
                 ("tests/journeys/flows.ts", "export const flow = () => 2;\n".into()),
                 ("tests/journeys/O1.spec.ts", format!("{pw}import {{ flow }} from './flows';\ntest('deletes workspace', () => {{ flow(); flow(); }});\n")),
             ], vec![]),
-            // A registered journey against a locally served app stays owed.
-            ("local journey", vec![
-                ("docs/qa/journeys.yaml", REGISTRY.into()),
-                ("hub-web/package.json", "{}".into()),
-                ("hub-web/playwright.base.ts", "export default { webServer: { command: 'npm run preview' } };\n".into()),
-                ("hub-web/playwright.config.ts", "import base from './playwright.base';\nexport default base;\n".into()),
-                ("hub-web/e2e/journeys/pair.journey.ts", format!("{pw}test('pairs a device', () => {{}});\n")),
-            ], vec![("hub-web/e2e/journeys/pair.journey.ts", format!("{pw}test('pairs a device', () => {{ 1; }});\n"))], vec![]),
             // A named Rust selection that runs zero tests.
             ("rust", vec![
                 ("Cargo.toml", "[package]\nname='fixture'\nversion='0.1.0'\nautotests=false\n".into()),
@@ -219,4 +212,87 @@ async fn g61_gate_family_advisories_allow_close_cas_fcb1() {
             if !accepted { failures.push((issue, held)); }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+}
+
+const UNIT: &str = "hub-web/src/pair.test.ts";
+const UNIT_BODY: &str = "import { it, expect } from 'vitest';\nit('pairs', () => expect(true).toBe(true));\n";
+
+fn record_vitest(fixture: &Fixture, file: &str, name: &str) {
+    let cas_root = fixture.project.join(".cas");
+    stability::record(&cas_root, &cas_root.join("worktrees").join(WORKER), &fixture.head, Proof {
+        runner: "vitest".into(), tests: vec![Identity::exact(file, name)],
+        consecutive_passes: stability::REQUIRED_PASSES, elapsed_ms: 0, inactive: Vec::new(),
+    }).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn web_park_assigns_journeys_to_qa_and_keeps_vitest_cas_15b6() {
+    let mut env = TestEnvGuard::temp_home();
+    let journey = "hub-web/e2e/pair.journey.ts";
+    let dynamic = "hub-web/e2e/perf.spec.ts";
+    let playwright = "import { test } from '@playwright/test';\n";
+    let registry = format!("journeys:\n- id: pair\n  status: live\n  owners: ['{journey}']\n  spec: {journey}\n");
+    for unit_passed in [false, true] {
+        let fixture = fixture(&mut env, &[
+            ("docs/qa/journeys.yaml", registry.clone()),
+            ("hub-web/package.json", "{}".into()),
+            ("hub-web/vitest.config.ts", "export default {};\n".into()),
+            ("hub-web/playwright.config.ts", "export default { testDir: 'e2e', webServer: { command: 'npm run preview' } };\n".into()),
+        ], &[
+            (journey, format!("{playwright}test('pairs a device', () => {{}});\n")),
+            (dynamic, format!("{playwright}const name = ['perf'].join('');\ntest(name, () => {{}});\n")),
+            (UNIT, UNIT_BODY.into()),
+        ], &[]);
+        if unit_passed { record_vitest(&fixture, UNIT, "pairs"); }
+        let result = call(&fixture.worker, serde_json::json!({"action": "close", "id": ID, "reason": "fixture delivery"})).await;
+        let tasks = open_task_store(&fixture.project.join(".cas")).unwrap();
+        let parked = tasks.get(ID).unwrap();
+        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{result}");
+        assert_eq!(crate::gates::codes_in(&parked.notes).contains(&"G-61"), !unit_passed, "{}", parked.notes);
+        let state = tasks.get_execution_state(ID).unwrap().unwrap();
+        assert_eq!(state["qa_impact"]["head_sha"], fixture.head);
+        assert!(state["qa_impact"]["journeys"].as_array().unwrap().iter().any(|entry| {
+            entry["id"] == "pair" && entry["status"] == "live" && entry["spec"] == journey
+        }));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn web_park_carries_source_test_receipt_over_dist_only_cas_15b6() {
+    let mut env = TestEnvGuard::temp_home();
+    let bundle = "hub-web/dist/app.js";
+    let bundle_test = "hub-web/src/dist-manifest.test.ts";
+    let source = "hub-web/src/pair.ts";
+    for source_changed in [false, true] {
+        let fixture = fixture(&mut env, &[
+            ("hub-web/package.json", "{}".into()),
+            ("hub-web/vitest.config.ts", "export default {};\n".into()),
+            (bundle, "// old build\n".into()),
+            (source, "export const value = 1;\n".into()),
+            (bundle_test, "import { readFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('ships app', () => { readFileSync('../dist/app.js'); });\n".into()),
+        ], &[(UNIT, UNIT_BODY.into())], &[]);
+        record_vitest(&fixture, UNIT, "pairs");
+        record_vitest(&fixture, bundle_test, "ships app");
+        let cas_root = fixture.project.join(".cas");
+        let worker = cas_root.join("worktrees").join(WORKER);
+        std::fs::write(worker.join(bundle), "// regenerated build\n").unwrap();
+        if source_changed { std::fs::write(worker.join(source), "export const value = 2;\n").unwrap(); }
+        git(&worker, &["commit", "-qam", &format!("fix({ID}): refresh the bundle")]);
+        git(&worker, &["push", "-q", "origin", LANE]);
+        let tip = git(&worker, &["rev-parse", "HEAD"]);
+        let result = call(&fixture.worker, serde_json::json!({"action": "close", "id": ID, "reason": "fixture delivery"})).await;
+        let parked = open_task_store(&cas_root).unwrap().get(ID).unwrap();
+        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{result}");
+        assert_eq!(crate::gates::codes_in(&parked.notes).contains(&"G-61"), source_changed, "{}", parked.notes);
+        let receipts = &parked.deliverables.test_receipts;
+        assert_eq!(receipts.len(), usize::from(!source_changed));
+        if !source_changed {
+            let receipt = &receipts[0];
+            assert_eq!(receipt.head, tip);
+            assert_eq!(receipt.tested_head, fixture.head);
+            assert_eq!(receipt.stability.as_ref().unwrap()["tests"][0]["path"], UNIT);
+        }
+    }
 }

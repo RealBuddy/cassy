@@ -117,26 +117,28 @@ fn owners(repo: &Path, path: &str) -> Vec<Scope> {
 /// ran zero tests; only that fallback's crate run stands in for it.
 pub(crate) fn package_proves(passing: &PassingTests<'_>, path: &str) -> bool {
     let rust = path.ends_with(".rs");
+    let hub_vitest = path.starts_with("hub-web/") && javascript::runner_hint(passing.repo, path) == Some("vitest");
     owners(passing.repo, path).iter().any(|owner| passing.records().iter()
         .filter_map(|(_, _, test)| test.widened.as_ref())
-        .any(|proof| &proof.scope == owner && (!rust || proof.reason == ZERO_SELECTION_REASON)))
+        .any(|proof| &proof.scope == owner && (!rust || proof.reason == ZERO_SELECTION_REASON)
+            && (!hub_vitest || proof.runner == "vitest")))
 }
 
 /// The recorded reason of a crate run that replaced a zero-test selection.
 pub(crate) const ZERO_SELECTION_REASON: &str = "widened:zero-test selection";
 
-/// The journey specs the registry declares at `head` whose Playwright config
-/// targets a deployed host: it starts no local `webServer`, itself or through
-/// a config it imports. Their declared lane (batch QA against that host)
-/// proves them, never a worker's capped run (GH #2362, #2380). A journey
-/// against a locally served app stays owed by the worker.
-pub(crate) fn deployed_journey_specs(cas_root: &Path, repo: &Path, head: &str) -> BTreeSet<String> {
+pub(crate) fn hub_web_playwright(repo: &Path, path: &str) -> bool {
+    path.starts_with("hub-web/") && !append_only_or_generated(path) && javascript::javascript(path)
+        && javascript::runner_hint(repo, path) == Some("playwright")
+}
+
+pub(crate) fn batch_journey_specs(cas_root: &Path, repo: &Path, head: &str) -> BTreeSet<String> {
     let registry = crate::config::Config::load(cas_root).map(|config| config.qa().registry.path)
         .unwrap_or_else(|_| crate::qa_registry::DEFAULT_PATH.into());
     git(repo, &["show", &format!("{head}:{registry}")]).ok()
         .and_then(|contents| crate::qa_registry::parse(&contents).ok())
         .map(|registry| registry.journeys.into_iter().filter_map(|journey| journey.spec)
-            .filter(|spec| targets_deployed_host(repo, spec)).collect())
+            .filter(|spec| spec.starts_with("hub-web/") || targets_deployed_host(repo, spec)).collect())
         .unwrap_or_default()
 }
 
@@ -159,14 +161,18 @@ pub(crate) struct Covering {
 /// The test files covering each widened package's changed inputs that no
 /// runner takes as a target (a JSON catalogue, a SQL migration, a fixture),
 /// with the inputs nothing covers. A package no spec covers at all is absent.
-pub(crate) fn covering(repo: &Path, head: &str, paths: &[String], scopes: &[Scope]) -> BTreeMap<Scope, Covering> {
+pub(crate) fn covering(repo: &Path, head: &str, paths: &[String], scopes: &[Scope],
+    batch_journey: impl Fn(&str) -> bool) -> BTreeMap<Scope, Covering> {
     scopes.iter().filter_map(|scope| {
         let Scope::Package(directory) = scope else { return None };
-        let inputs = package_inputs(repo, paths, scope);
+        let mut inputs = package_inputs(repo, paths, scope);
+        let all_deferred = !inputs.is_empty() && inputs.iter().all(|path| batch_journey(path));
+        inputs.retain(|path| !batch_journey(path));
         let resolved = javascript::covering_specs(repo, head, directory, &inputs).ok()?;
-        let specs: BTreeSet<String> = resolved.values().flatten().cloned().collect();
+        let specs: BTreeSet<String> = resolved.values().flatten().filter(|spec| !batch_journey(spec)).cloned().collect();
         let unresolved = resolved.iter().filter(|(_, specs)| specs.is_empty()).map(|(input, _)| input.clone()).collect();
-        (!specs.is_empty()).then(|| (scope.clone(), Covering { specs: specs.into_iter().collect(), unresolved }))
+        (resolved.values().any(|specs| !specs.is_empty()) || all_deferred)
+            .then(|| (scope.clone(), Covering { specs: specs.into_iter().collect(), unresolved }))
     }).collect()
 }
 
@@ -184,7 +190,8 @@ pub(crate) fn missing(passing: &PassingTests<'_>, scopes: &[Scope], covering: &B
     // Records already carry an ancestor's run only when no proof input changed
     // since it (cas-3080), so a documentation-only descendant keeps it.
     let recorded = |wanted: &Scope| passing.records().iter()
-        .filter_map(|(_, _, test)| test.widened.as_ref()).any(|proof| &proof.scope == wanted);
+        .filter_map(|(_, _, test)| test.widened.as_ref()).any(|proof| &proof.scope == wanted
+            && (!matches!(wanted, Scope::Package(directory) if directory == "hub-web") || proof.runner == "vitest"));
     // GH #2146: a Playwright helper holds no tests. Every spec importing it
     // must have run, each under its recorded config, whether through the
     // helper's own run or through that spec's own run.
@@ -226,6 +233,9 @@ pub(crate) fn commands(cas_root: &Path, repo: &Path, paths: &[String], scopes: &
                 "vitest related --run"
             } else { "jest --findRelatedTests" };
             return vec![format!("cas factory worker-check --cas-root {} -- {runner} {path}", cas_root.display())];
+        }
+        if matches!(scope, Scope::Package(directory) if directory == "hub-web") {
+            return vec![format!("cas factory worker-check --cas-root {} -- vitest hub-web/package.json", cas_root.display())];
         }
         // Only a JavaScript input reaches the runner; a JSON catalogue or SQL
         // migration in the same package shares the scope but is refused (GH #2224, #2266).
