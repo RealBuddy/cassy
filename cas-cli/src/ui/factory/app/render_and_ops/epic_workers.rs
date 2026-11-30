@@ -8353,6 +8353,7 @@ mod tests {
 
         git(&project, &["switch", "-q", "main"]);
         git(&project, &["branch", "-qD", retired, source]);
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
         let current_hooks = hooks("^mcp__cs__");
         commit_file(&project, ".codex/hooks.json", &current_hooks);
         git(&project, &["push", "-q", "origin", "main"]);
