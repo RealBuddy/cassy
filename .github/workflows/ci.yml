@@ -1806,7 +1806,8 @@ jobs:
   fast-validation:
     name: ${{ inputs.full-set && 'Full-set gate' || 'Fast Validation' }}
     if: >-
-      always() && (github.event_name == 'pull_request' || needs.ci-diff.outputs.class != 'docs-only'
+      always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      || needs.ci-diff.outputs.class != 'docs-only'
       || needs.ci-diff.outputs.script-tests-needed == 'true' || needs.ci-diff.result != 'success')
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
@@ -1898,14 +1899,16 @@ jobs:
           test "$CI_DIFF" = success
           echo "Fast Validation is deferred to the canonical merge-queue tree."
 
-      - name: Reject failed docs-only PR dependencies
+      - name: Reject failed docs-only dependencies
         if: >-
-          github.event_name == 'pull_request' && needs.ci-diff.outputs.class == 'docs-only'
+          needs.ci-diff.outputs.class == 'docs-only'
           && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
         run: exit 1
 
       - name: Require durable test repair publication
-        if: github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.full-set)
+        if: >-
+          needs.ci-diff.outputs.class != 'docs-only'
+          && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.full-set))
         env:
           PUBLICATION: ${{ steps.queue-publication.outcome }}
         run: |
@@ -1917,6 +1920,7 @@ jobs:
       - name: Require every Fast Validation lane to pass
         if: >-
           github.event_name != 'pull_request'
+          && needs.ci-diff.outputs.class != 'docs-only'
           && needs.ci-diff.outputs.run-fast-validation == 'true'
         env:
           PREFLIGHT: ${{ needs.fast-validation-preflight.result }}
