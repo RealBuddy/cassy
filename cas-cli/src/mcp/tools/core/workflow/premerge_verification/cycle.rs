@@ -349,6 +349,55 @@ pub(crate) fn approved(
             }
         }
     }
+    // cas-ed55: a proof-scope correction or a reopen is administrative, not a
+    // review rejection. While the open cycle still carries this exact,
+    // undeclined anchor, its newest verdict keeps approving it when stamped
+    // for the dispatch's own cycle.
+    if cycle.is_some()
+        && !task.deliverables.declined_factory_anchors().iter().any(|tip| tip == anchor)
+        && let Some(stamp) = retained(&conn, task, anchor)?
+    {
+        return Ok(Some(ApprovalMatch {
+            legacy: false,
+            registry_version: stamp.registry_version,
+        }));
+    }
+    Ok(None)
+}
+
+/// The newest stamped approval of `anchor` in its dispatch's own cycle. Any
+/// later task verdict that is not an approval withdraws it.
+fn retained(conn: &Connection, task: &Task, anchor: &str) -> Result<Option<Stamp>, String> {
+    let verdicts = conn
+        .prepare(
+            "SELECT v.id,d.id,v.status FROM verifications v
+         LEFT JOIN verification_dispatches d ON d.id=v.dispatch_id AND d.task_id=v.task_id
+         WHERE v.task_id=?1 AND v.verification_type='task' ORDER BY v.created_at DESC,v.id DESC",
+        )
+        .map_err(|e| e.to_string())?
+        .query_map([&task.id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    for (verdict, dispatch, status) in verdicts {
+        if status != "approved" {
+            return Ok(None);
+        }
+        let (Some(dispatch), Some(stamp)) = (dispatch, stamp(conn, &verdict)?) else {
+            continue;
+        };
+        let dispatch = cas_store::get_verification_dispatch_with_conn(conn, &dispatch)
+            .map_err(|e| e.to_string())?;
+        if stamp.approved_anchor == anchor
+            && stamp.dispatch_id == dispatch.id
+            && stamp.verdict_id == verdict
+            && receipt_cycle(conn, &dispatch)?.as_deref() == Some(stamp.cycle_id.as_str())
+        {
+            return Ok(Some(stamp));
+        }
+    }
     Ok(None)
 }
 
