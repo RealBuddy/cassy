@@ -497,6 +497,64 @@ fn normalize_relative(directory: &Path, literal: &str) -> PathBuf {
     resolved
 }
 
+pub(super) fn reads_committed_hub_bundle(path: &str, source: &str) -> Result<bool> {
+    let tree = source_tree(path, source)?;
+    let directory = Path::new(path).parent().unwrap_or(Path::new(""));
+    let working_dirs = [Path::new(""), Path::new("hub-web"), directory];
+    let is_bundle = |base, value: &str| normalize_relative(base, value).starts_with("hub-web/dist");
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if matches!(node.kind(), "import_statement" | "export_statement")
+            && node.child_by_field_name("source").and_then(|literal| title(literal, source))
+                .is_some_and(|value| is_bundle(directory, &value))
+        {
+            return Ok(true);
+        }
+        if let Some(callee) = match node.kind() {
+            "call_expression" => node.child_by_field_name("function"),
+            "new_expression" => node.child_by_field_name("constructor"),
+            _ => None,
+        } && let Some(arguments) = node.child_by_field_name("arguments") {
+            let name = text(callee.child_by_field_name("property").unwrap_or(callee), source);
+            let mut cursor = arguments.walk();
+            let mut args = arguments.named_children(&mut cursor).filter(|arg| arg.kind() != "comment");
+            if let Some(first) = args.next() {
+                let reads_bundle = match name {
+                    "join" | "resolve" if matches!(text(callee, source), "join" | "resolve" | "path.join" | "path.resolve") => {
+                        let from_source = text(first, source) == "__dirname";
+                        let static_prefix = (!from_source).then_some(first).into_iter().chain(args)
+                            .map_while(|arg| title(arg, source)).collect::<Vec<_>>().join("/");
+                        let bases = if from_source { std::slice::from_ref(&directory) } else { &working_dirs };
+                        bases.iter().any(|base| is_bundle(base, &static_prefix))
+                    }
+                    "URL" | "require" | "import" => path_literal(first, source, &|value| is_bundle(directory, value)),
+                    "readFile" | "readFileSync" | "readdir" | "readdirSync" | "open" | "openSync"
+                    | "stat" | "statSync" | "createReadStream" | "access" | "accessSync" | "existsSync" => {
+                        path_literal(first, source, &|value| working_dirs.iter().any(|base| is_bundle(base, value)))
+                    }
+                    _ => false,
+                };
+                if reads_bundle { return Ok(true); }
+            }
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+    }
+    Ok(false)
+}
+
+fn path_literal(node: Node<'_>, source: &str, matches: &impl Fn(&str) -> bool) -> bool {
+    if let Some(value) = title(node, source) { return matches(&value); }
+    if node.kind() == "template_string" {
+        return node.named_child(0).is_some_and(|prefix| prefix.kind() == "string_fragment" && matches(text(prefix, source)));
+    }
+    if matches!(node.kind(), "binary_expression" | "ternary_expression" | "parenthesized_expression") {
+        let mut cursor = node.walk();
+        return node.named_children(&mut cursor).any(|child| path_literal(child, source, matches));
+    }
+    false
+}
+
 /// Repository paths that a source's relative string literals name, resolved
 /// from the source's own directory (`'./scenarios.json'`, `'../prisma/migrations'`).
 fn relative_literals(path: &str, source: &str) -> Result<Vec<PathBuf>> {

@@ -1289,7 +1289,8 @@ impl<'a> PassingTests<'a> {
                 let admissible = synced.head == self.head
                     && valid_git_oid(&synced.head)
                     && valid_git_oid(&synced.tested_head)
-                    && portable_inputs_unchanged(self.repo, &synced.tested_head, &synced.head, self.target)
+                    && portable_inputs_unchanged(self.repo, &synced.tested_head, &synced.head, self.target,
+                        stability.as_ref(), widened.as_ref())
                     && named_filter(&synced.filter)
                     && synced.count > 0
                     && (adapter || package_selector(&synced.package).is_some())
@@ -1454,13 +1455,10 @@ fn passing_test_records(
             voided.push((receipt_head, test, None));
             continue;
         };
-        let inputs = changes.iter().filter(|path| {
-            // cas-23b1: embedded builtin docs have their own contract checks;
-            // every other proof input still invalidates the Rust receipt.
-            let builtin_doc = path.starts_with("cas-cli/src/builtins/")
-                && (path.ends_with(".md") || *path == "cas-cli/src/builtins/reference-history.json");
-            !builtin_doc && proof_inputs.contains(*path)
-        }).cloned().collect::<BTreeSet<_>>();
+        let source_backed = changes.iter().any(|path| path.starts_with("hub-web/dist/"))
+            && source_backed_hub_web(&repo, &receipt_head, test.stability.as_ref(), test.widened.as_ref());
+        let inputs = changes.iter().filter(|path| invalidates_receipt(path, &proof_inputs, source_backed))
+            .cloned().collect::<BTreeSet<_>>();
         if !inputs.is_empty() {
             voided.push((receipt_head, test, Some(inputs.into_iter().collect())));
             continue;
@@ -1558,16 +1556,40 @@ fn read_passing_test_record(
 
 /// Recheck worker claims against this clone's immutable Git inputs, rather
 /// than trusting ancestry alone or the producer's absolute checkout path.
-fn portable_inputs_unchanged(repo: &Path, tested: &str, head: &str, target: Option<&str>) -> bool {
+fn portable_inputs_unchanged(repo: &Path, tested: &str, head: &str, target: Option<&str>,
+    stability: Option<&stability::Proof>, widened: Option<&widened::Proof>) -> bool {
     if tested == head { return true; }
     let Some(changes) = receipt_range_changed_paths(repo, tested, head, target) else { return false };
     let changes = changes.into_iter().collect::<BTreeSet<_>>();
     let inputs = delivered_tree_proof_inputs(repo, head, &changes).unwrap_or_else(|| changes.clone());
-    changes.iter().all(|path| {
-        let builtin_doc = path.starts_with("cas-cli/src/builtins/")
-            && (path.ends_with(".md") || path == "cas-cli/src/builtins/reference-history.json");
-        builtin_doc || !inputs.contains(path)
-    })
+    let source_backed = changes.iter().any(|path| path.starts_with("hub-web/dist/"))
+        && source_backed_hub_web(repo, tested, stability, widened);
+    changes.iter().all(|path| !invalidates_receipt(path, &inputs, source_backed))
+}
+
+fn invalidates_receipt(path: &str, inputs: &BTreeSet<String>, source_backed: bool) -> bool {
+    let builtin_doc = path.starts_with("cas-cli/src/builtins/")
+        && (path.ends_with(".md") || path == "cas-cli/src/builtins/reference-history.json");
+    if source_backed && path.starts_with("hub-web/") {
+        return !path.starts_with("hub-web/dist/") && !path.ends_with(".md");
+    }
+    !builtin_doc && inputs.contains(path)
+}
+
+fn source_backed_hub_web(repo: &Path, head: &str, stability: Option<&stability::Proof>, widened: Option<&widened::Proof>) -> bool {
+    let source_spec = |path: &str| path.starts_with("hub-web/") && git(repo, &["show", &format!("{head}:{path}")])
+        .and_then(|source| javascript::reads_committed_hub_bundle(path, &source))
+        .is_ok_and(|reads_bundle| !reads_bundle);
+    stability.is_some_and(|proof| proof.runner == "vitest" && !proof.tests.is_empty()
+        && proof.tests.iter().chain(&proof.inactive).map(|test| test.path.as_str()).collect::<BTreeSet<_>>()
+            .into_iter().all(source_spec))
+        || widened.is_some_and(|proof| match proof.runner.as_str() {
+            "vitest" => matches!(&proof.scope, widened::Scope::File(path) if source_spec(path)),
+            "playwright" => !proof.configs.is_empty() && proof.configs.iter().all(|(spec, config)| {
+                matches!(config.as_str(), "hub-web/playwright.config.ts" | "hub-web/playwright.responsive.config.ts") && source_spec(spec)
+            }),
+            _ => false,
+        })
 }
 
 fn receipt_range_changed_paths(
