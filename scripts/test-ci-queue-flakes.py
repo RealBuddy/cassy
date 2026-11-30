@@ -184,7 +184,6 @@ class QueueRecovery(unittest.TestCase):
         for engine,event,ref,full_set in (
                 ('rust','merge_group','refs/heads/gh-readonly-queue/main/pr-1','false'),
                 ('playwright','merge_group','refs/heads/gh-readonly-queue/main/pr-1','false'),
-                ('playwright','workflow_dispatch','refs/heads/epic/release-train-fixture','false'),
                 ('playwright','workflow_dispatch','refs/heads/epic/promoted-fixture','true')):
             with self.subTest(engine=engine,event=event,ref=ref):
                 self.env.update(GITHUB_EVENT_NAME=event,GITHUB_REF=ref,FULL_SET=full_set)
@@ -219,11 +218,14 @@ class QueueRecovery(unittest.TestCase):
         self.assertEqual(self.run_queue('rust').returncode,1)
         path = self.repo/'receipts/receipt.json'
         receipt = json.loads(path.read_text())
-        for event,full_set in (('workflow_dispatch','false'),('push','true')):
+        for event,ref,full_set in (
+                ('workflow_dispatch','refs/heads/epic/promoted-fixture','false'),
+                ('workflow_dispatch','refs/heads/epic/release-train-fixture','false'),
+                ('push','refs/heads/epic/promoted-fixture','true')):
             with self.subTest(event=event,full_set=full_set):
                 result = subprocess.run([sys.executable,str(SCRIPT),'reconcile','--issues-repo','fixture/repo',
                     '--receipts',str(self.repo/'receipts')], env={**self.env,'GITHUB_EVENT_NAME':event,
-                    'GITHUB_REF':'refs/heads/epic/promoted-fixture','FULL_SET':full_set}, capture_output=True,text=True)
+                    'GITHUB_REF':ref,'FULL_SET':full_set}, capture_output=True,text=True)
                 self.assertNotEqual(result.returncode,0,result.stdout)
                 self.assertEqual(self.issues,[])
         for problem in ('wrong run','foreign lock','missing receipt'):

@@ -459,7 +459,7 @@ async fn refusals_overrides_and_false_positives_are_counted_per_code() {
     facts::observe_tool_result(dir.path(), arguments.as_object(), &override_reply);
     assert!(!facts::summarize(&store, before).unwrap().contains_key("G-108"));
     let override_reply = Ok(rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(
-        override_tag("G-108", override_tag("G-108", tag("G-114", "accepted"))))]));
+        override_tag("G-108", override_tag("G-108", tag("G-108", "accepted"))))]));
     facts::observe_tool_result(dir.path(), None, &override_reply);
     assert_eq!(facts::summarize(&store, before).unwrap()["G-108"],
         facts::Counts { refused: 0, overridden: 1, false_positive: 0, shadowed: 0 });

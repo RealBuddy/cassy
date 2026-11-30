@@ -787,33 +787,6 @@ pub struct KillAllArgs {
     pub force: bool,
 }
 
-/// `cas factory train` actions (cas-dcc9).
-#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum TrainCommand {
-    /// Merge this train's parked deliveries in order; the daemon resumes
-    /// automatically after candidate verification or pending CI.
-    Merge {
-        epic: String,
-        /// Explicit order; omit to select parked deliveries by updated time.
-        tasks: Vec<String>,
-        /// Visibly accept this observed red CI run; never waives a later red.
-        #[arg(long, requires = "reason")]
-        supervisor_override: bool,
-        #[arg(long, requires = "supervisor_override")]
-        reason: Option<String>,
-    },
-    /// Revert children's merges off their release train in one batch, return
-    /// each task to its worker and re-enqueue the train PR once. One repair
-    /// cycle per train.
-    Drop {
-        #[arg(required = true)]
-        tasks: Vec<String>,
-        /// The failure: the failing job or the review finding.
-        #[arg(long)]
-        reason: String,
-    },
-}
-
 /// Internal factory subcommands (hidden from help)
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum FactoryCommands {
@@ -844,11 +817,6 @@ pub enum FactoryCommands {
         /// Factory session whose ci_completed reminders the poll reads
         #[arg(long, default_value = "")]
         session: String,
-    },
-    /// Release-train guardrails (supervisor)
-    Train {
-        #[command(subcommand)]
-        command: TrainCommand,
     },
     /// Internal JSON parity for the advisory verification shadow action.
     #[command(hide = true)]
@@ -1419,28 +1387,6 @@ pub fn execute(args: &FactoryArgs, cli: &Cli, cas_root: Option<&std::path::Path>
             FactoryCommands::CiWatchDryRun { minutes, session } => {
                 let root = cas_root.ok_or_else(|| anyhow::anyhow!("ci-watch-dry-run requires a Cassy project"))?;
                 println!("{}", crate::gh_budget::ci_watch_dry_run(root, session, *minutes)?);
-                Ok(())
-            }
-            FactoryCommands::Train { command: TrainCommand::Merge { epic, tasks, supervisor_override, reason } } => {
-                let root = cas_root.ok_or_else(|| anyhow::anyhow!("train merge requires a Cassy project"))?;
-                let core = crate::mcp::CasCore::for_cli(root.to_path_buf());
-                let receipt = core.train_merge(epic, (!tasks.is_empty()).then_some(tasks.as_slice()), *supervisor_override, reason.as_deref())?;
-                crate::gates::facts::observe_cli_output(root, &receipt);
-                if cli.json { println!("{}", serde_json::json!({"receipt": receipt})); }
-                else { println!("{receipt}"); }
-                Ok(())
-            }
-            FactoryCommands::Train { command: TrainCommand::Drop { tasks, reason } } => {
-                let root = cas_root.ok_or_else(|| anyhow::anyhow!("train drop requires a Cassy project"))?;
-                let core = crate::mcp::CasCore::for_cli(root.to_path_buf());
-                let queue = crate::train_guardrails::GhTrainQueue(
-                    root.parent().unwrap_or(root).to_path_buf(),
-                );
-                let receipt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?
-                    .block_on(crate::train_guardrails::drop_children(&core, tasks, reason, &queue))?;
-                println!("{}", receipt.render());
                 Ok(())
             }
             FactoryCommands::ShadowReview { request } => {
@@ -2868,75 +2814,6 @@ mod tests {
         assert!(parsed.is_ok());
     }
 
-    /// GH #2125, #2074: `cas factory train drop` run from the supervisor's
-    /// shell sits behind a wrapper (harness -> shell -> cas). The drop must
-    /// resolve the registered supervisor from the harness ancestor. The effect
-    /// shows who it resolved: a train already on its one repair cycle sends its
-    /// second-ejection notice to the supervisor's factory session.
-    #[cfg(unix)]
-    #[test]
-    fn train_drop_behind_a_shell_wrapper_resolves_the_registered_supervisor_gh_2125() {
-        use std::io::Write;
-        use std::os::unix::process::CommandExt;
-        const CHILD: &str = "CAS_TEST_TRAIN_DROP_CAS_DIR";
-        if let Ok(cas_dir) = std::env::var(CHILD) {
-            let args = FactoryArgs { command: Some(FactoryCommands::Train { command: TrainCommand::Drop {
-                tasks: vec!["cas-a".into()], reason: "ejected again".into(),
-            } }), ..Default::default() };
-            let cli = <Cli as clap::Parser>::try_parse_from(["cas"]).unwrap();
-            let _ = execute(&args, &cli, Some(std::path::Path::new(&cas_dir)));
-            return;
-        }
-        // The wrapped child inherits this isolated home; only the parent holds the guard.
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-
-        let project = tempfile::tempdir().unwrap();
-        let cas_dir = crate::store::init_cas_dir(project.path()).unwrap();
-        let tasks = crate::store::open_task_store(&cas_dir).unwrap();
-        let mut epic = cas_types::Task::new("cas-tr00".into(), "Release train".into());
-        epic.task_type = cas_types::TaskType::Epic;
-        epic.labels = vec![crate::mcp::tools::core::task::release_train::RELEASE_TRAIN_LABEL.into()];
-        epic.branch = Some("epic/release-train-cas-tr00".into());
-        epic.notes = format!("{} cas-a reverted; {}42", crate::train_guardrails::DROP_NOTE, crate::train_guardrails::REENQUEUED);
-        tasks.add(&epic).unwrap();
-        tasks.add(&cas_types::Task::new("cas-a".into(), "fix".into())).unwrap();
-        tasks.add_dependency(&cas_types::Dependency::new(
-            "cas-a".into(), "cas-tr00".into(), cas_types::DependencyType::ParentChild,
-        )).unwrap();
-
-        // The harness waits for its row before the wrapped `cas` runs.
-        let log = project.path().join("child.log");
-        let script = r#"read go; sh -c '"$0" --exact "$1" --nocapture; true' "$0" "$1""#;
-        let exe = std::env::current_exe().unwrap();
-        let test_name = std::thread::current().name().unwrap().to_string();
-        let mut harness = std::process::Command::new("sh")
-            .arg0("claude")
-            .arg("-c").arg(script).arg(&exe).arg(&test_name)
-            .env(CHILD, &cas_dir)
-            .env_remove("CAS_SESSION_ID").env_remove("CAS_AGENT_ROLE").env_remove("CAS_AGENT_NAME")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::fs::File::create(&log).unwrap()).stderr(std::fs::File::create(&log).unwrap())
-            .spawn().unwrap();
-        let mut supervisor = cas_types::Agent::new_with_role("sup-id".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
-        supervisor.factory_session = Some("factory-session".into());
-        supervisor.pid = Some(harness.id());
-        supervisor.ppid = Some(harness.id());
-        crate::store::open_agent_store(&cas_dir).unwrap().register(&supervisor).unwrap();
-        writeln!(harness.stdin.take().unwrap(), "go").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = loop {
-            if let Some(status) = harness.try_wait().unwrap() { break status; }
-            if std::time::Instant::now() > deadline {
-                let _ = harness.kill();
-                panic!("wrapped drop did not finish: {}", std::fs::read_to_string(&log).unwrap_or_default());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        };
-        assert!(status.success(), "{}", std::fs::read_to_string(&log).unwrap_or_default());
-
-        let queue = crate::store::open_supervisor_queue_store(&cas_dir).unwrap();
-        assert_eq!(queue.peek("operator", 10).unwrap().len(), 1, "the drop resolved the supervisor and reported");
-    }
 
     #[test]
     fn design_review_lift_refusal_keeps_the_requested_output_contract() {

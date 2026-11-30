@@ -121,8 +121,6 @@
         "spawn_workers",
         "standby",
         "sync_all_workers",
-        "train_freeze",
-        "train_merge",
         "transfer_claim",
         "worker_activity",
         "worker_queue",

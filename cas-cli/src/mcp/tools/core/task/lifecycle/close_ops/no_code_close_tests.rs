@@ -407,13 +407,8 @@ fn issue_delivery(f: &Fixture, id: &str, target: &str) -> (PathBuf, String) {
     (checkout, lane)
 }
 
-async fn park_for_repeat_review_gh2373(f: &Fixture, id: &str, target: &str, train: Option<&Task>) {
+async fn park_for_repeat_review_gh2373(f: &Fixture, id: &str, target: &str) {
     let (checkout, lane) = issue_delivery(f, id, target);
-    if let Some(train) = train {
-        open_task_store(&f.cas_dir()).unwrap().add_dependency(&Dependency::new(
-            id.into(), train.id.clone(), DependencyType::ParentChild,
-        )).unwrap();
-    }
     std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
     git(&checkout, &["add", "feature.rs"]);
     git(&checkout, &["commit", "-qm", &format!("feat({id}): implement transition")]);
@@ -440,35 +435,48 @@ async fn reject_repeat_review_gh2373(f: &Fixture, id: &str, finding: &str) -> se
     request
 }
 
-async fn link_repeat_review_gh2373(f: &Fixture, id: &str, path: &Path) -> String {
-    f.supervisor.artifact(Parameters(serde_json::from_value(serde_json::json!({
-        "action":"publish", "task_id":id, "path":path,
-    })).unwrap())).await.unwrap();
-    let artifact = cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap()
-        .list_for_task(id).unwrap().into_iter().find(|artifact|
-            Some(artifact.name.as_str()) == path.file_name().and_then(std::ffi::OsStr::to_str)
-        ).unwrap();
-    call(&f.supervisor, serde_json::json!({"action":"notes", "id":id, "note_type":"decision",
-        "notes":format!("whole-flow review: {}", artifact.id)})).await;
-    artifact.id
-}
+
 
 #[tokio::test]
 async fn repeat_review_admits_repair_without_published_table_cas_09b9() {
     let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "main");
+    let target = "epic/review-fixture";
+    let f = fixture(&mut env, target);
+    let repo = f.dir.path();
+    git(repo, &["switch", target]);
+    std::fs::write(repo.join("inherited.rs"), "pub fn inherited() {}\n").unwrap();
+    git(repo, &["add", "inherited.rs"]);
+    git(repo, &["commit", "-qm", "fix(cas-dead): inherited work"]);
+    git(repo, &["push", "-q", "origin", target]);
+    git(repo, &["switch", "main"]);
     let id = "cas-2373";
     env.set("CAS_AGENT_ROLE", "worker");
-    park_for_repeat_review_gh2373(&f, id, "main", None).await;
+    park_for_repeat_review_gh2373(&f, id, target).await;
+    let original = f.task(id).deliverables;
+    let start = original.factory_branch_start.clone().unwrap();
+    let work_target = original.work_target.clone().unwrap();
+    let checkout = f.cas_dir().join("worktrees").join(WORKER);
+    let source_tip = git(&checkout, &["rev-parse", "HEAD"]);
+    git(repo, &["switch", target]);
+    std::fs::write(repo.join("next.rs"), "pub fn next() {}\n").unwrap();
+    git(repo, &["add", "next.rs"]);
+    git(repo, &["commit", "-qm", "fix(cas-beef): next work"]);
+    git(repo, &["push", "-q", "origin", target]);
+    git(repo, &["switch", "main"]);
     env.set("CAS_AGENT_ROLE", "supervisor");
     reject_repeat_review_gh2373(&f, id, "The abort transition is unreachable").await;
     reject_repeat_review_gh2373(&f, id, "A stale queue can claim the successor").await;
+    let parked = f.task(id).deliverables;
+    assert_eq!(parked.factory_branch_start.as_ref(), Some(&start));
+    assert_eq!(parked.work_target.as_ref(), Some(&work_target));
+    assert_eq!(parked.work_target_pinned, original.work_target_pinned);
     call(&f.supervisor, serde_json::json!({
         "action":"request_changes", "id":id, "reason":"Correct the mismatches",
     })).await;
-    assert_eq!(f.task(id).status, TaskStatus::Open);
+    let returned = f.task(id);
+    assert_eq!(returned.status, TaskStatus::Open);
+    assert_eq!(returned.deliverables.work_target.as_ref(), Some(&work_target));
     let agents = open_agent_store(&f.cas_dir()).unwrap();
-    let checkout = f.cas_dir().join("worktrees").join(WORKER);
     let mut registration = agents.get("nocode-worker-session").unwrap();
     registration.metadata.insert("clone_path".into(), checkout.display().to_string());
     agents.update(&registration).unwrap();
@@ -477,157 +485,55 @@ async fn repeat_review_admits_repair_without_published_table_cas_09b9() {
         "action":"inbox_poll",
     })).unwrap())).await.unwrap();
     call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+    call(&f.worker, serde_json::json!({"action":"update", "id":id, "status":"blocked"})).await;
+    call(&f.worker, serde_json::json!({"action":"update", "id":id, "status":"open"})).await;
+    call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
     assert_eq!(f.task(id).status, TaskStatus::InProgress);
     assert_eq!(agents.get_lease(id).unwrap().unwrap().agent_id, registration.id);
-}
+    assert_eq!(f.task(id).deliverables.factory_branch_start.as_ref(), Some(&start));
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
 
-#[tokio::test]
-async fn detached_task_keeps_recorded_start_gh2373() {
-    let mut env = TestEnvGuard::temp_home();
-    for (keep, fail_first_notice) in [(false, true), (false, false), (true, false)] {
-        let target = "epic/release-train";
-        let f = fixture(&mut env, target);
-        let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
-        config.set("factory.release_train", "true").unwrap();
-        config.save(&f.cas_dir()).unwrap();
-        let repo = f.dir.path();
-        git(repo, &["switch", target]);
-        std::fs::write(repo.join("inherited.rs"), "pub fn inherited() {}\n").unwrap();
-        git(repo, &["add", "inherited.rs"]);
-        git(repo, &["commit", "-qm", "fix(cas-dead): inherited train work"]);
-        git(repo, &["push", "-q", "origin", target]);
-        git(repo, &["switch", "main"]);
-        let store = open_task_store(&f.cas_dir()).unwrap();
-        let mut train = Task::new("cas-2374-train".into(), "Release train".into());
-        train.task_type = TaskType::Epic;
-        train.labels.push("release-train".into());
-        train.branch = Some(target.into());
-        train.deliverables.work_target = assigned("unused", TaskType::Task, "main").deliverables.work_target;
-        f.put(&train);
-        let id = "cas-2374";
-        env.set("CAS_AGENT_ROLE", "worker");
-        park_for_repeat_review_gh2373(&f, id, target, Some(&train)).await;
-        let original = f.task(id).deliverables;
-        let checkout = f.cas_dir().join("worktrees").join(WORKER);
-        let source_tip = git(&checkout, &["rev-parse", "HEAD"]);
-        git(repo, &["switch", target]);
-        std::fs::write(repo.join("next.rs"), "pub fn next() {}\n").unwrap();
-        git(repo, &["add", "next.rs"]);
-        git(repo, &["commit", "-qm", "fix(cas-beef): next train work"]);
-        git(repo, &["push", "-q", "origin", target]);
-        git(repo, &["switch", "main"]);
-        env.set("CAS_AGENT_ROLE", "supervisor");
-        reject_repeat_review_gh2373(&f, id, "The abort transition is unreachable").await;
-        assert_eq!(store.get_parent_epic(id).unwrap().unwrap().id, train.id);
-        if keep {
-            call(&f.supervisor, serde_json::json!({"action":"notes", "id":id, "note_type":"decision",
-                "notes":format!("keep release train: {}: Required correction for this cut", train.id)})).await;
-        }
-        let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
-        let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
-        if fail_first_notice {
-            conn.execute_batch("CREATE TRIGGER fail_repeat_notice BEFORE INSERT ON prompt_queue
-                WHEN NEW.source LIKE 'supervisor-notice:%' AND
-                (NEW.summary = 'repeat-review-train-detached' OR instr(NEW.prompt, 'G-172') > 0)
-                BEGIN SELECT RAISE(ABORT, 'injected repeat notice delivery error'); END;").unwrap();
-        }
-        let verdict = reject_repeat_review_gh2373(&f, id, "A stale queue can claim the successor").await;
-        assert_eq!(store.get_parent_epic(id).unwrap().map(|parent| parent.id), keep.then(|| train.id.clone()));
-        assert_eq!(f.task(id).deliverables.work_target.unwrap().target_branch, target);
-        let detach_notices = || queue.peek_all(50).unwrap().into_iter().filter(|row|
-            row.summary.as_deref() == Some("repeat-review-train-detached") && row.target == "supervisor").collect::<Vec<_>>();
-        let assert_notices = || {
-            let notices = detach_notices();
-            assert_eq!(notices.len(), usize::from(!keep));
-            assert!(notices.iter().all(|row| crate::supervisor_notices::is_action_envelope(&row.prompt)));
-            let notice = crate::store::open_supervisor_queue_store(&f.cas_dir()).unwrap()
-                .get_by_transition_key(&format!("repeat-review:{id}:{}",
-                    cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap()
-                        .latest_repeated_rejection(id).unwrap().unwrap().0)).unwrap().unwrap();
-            assert!(notice.prompt_delivered_at.is_some());
-            let payload: serde_json::Value = serde_json::from_str(&notice.payload).unwrap();
-            assert_eq!(payload["context"]["train_id"].as_str(), (!keep).then_some(train.id.as_str()));
-        };
-        if fail_first_notice {
-            assert!(detach_notices().is_empty());
-            conn.execute_batch("DROP TRIGGER fail_repeat_notice").unwrap();
-            for _ in 0..2 {
-                let retry = f.supervisor.verification(Parameters(serde_json::from_value(verdict.clone()).unwrap())).await.unwrap();
-                assert_ne!(retry.is_error, Some(true), "{retry:?}");
-                assert_notices();
-            }
-        } else {
-            assert_notices();
-        }
-        let parked = f.task(id);
-        let start = parked.deliverables.factory_branch_start.unwrap();
-        let work_target = parked.deliverables.work_target.unwrap();
-        assert_eq!(start.work_target, work_target);
-        assert_eq!(Some(&start), original.factory_branch_start.as_ref());
-        assert_eq!(parked.deliverables.work_target_pinned, original.work_target_pinned);
-        if !keep {
-            let path = f.artifact(id).with_file_name("whole-flow-review.md");
-            std::fs::write(&path, "| Actor | Operation | Design | Observed |\n| --- | --- | --- | --- |\n| Owner | Abort | Allowed | Unreachable |\n\n## Mismatches\n- Abort is unreachable.\n").unwrap();
-            link_repeat_review_gh2373(&f, id, &path).await;
-            call(&f.supervisor, serde_json::json!({"action":"request_changes", "id":id, "reason":"Correct the mismatches"})).await;
-            let restarted = CasCore::with_daemon(f.cas_dir(), None, None);
-            let returned = f.task(id);
-            assert_eq!(returned.status, TaskStatus::Open);
-            assert!(restarted.test_started_task_merge_source(f.dir.path(), &returned, &start.branch).unwrap());
-            assert_eq!(returned.deliverables.work_target.as_ref(), Some(&work_target));
-            env.set("CAS_AGENT_ROLE", "worker");
-            call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
-            call(&f.worker, serde_json::json!({"action":"update", "id":id, "status":"blocked"})).await;
-            call(&f.worker, serde_json::json!({"action":"update", "id":id, "status":"open"})).await;
-            call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
-            assert_eq!(f.task(id).status, TaskStatus::InProgress);
-            assert_eq!(f.task(id).deliverables.factory_branch_start.as_ref(), Some(&start));
-            assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
-
-            env.set("CAS_AGENT_ROLE", "supervisor");
-            let receiver_path = f.cas_dir().join("worktrees/target-receiver");
-            git(repo, &["worktree", "add", "-q", "-b", "factory/target-receiver", receiver_path.to_str().unwrap(), target]);
-            let mut receiver = Agent::new_with_role("target-receiver-session".into(), "target-receiver".into(), AgentRole::Worker);
-            receiver.metadata.insert("clone_path".into(), receiver_path.display().to_string());
-            open_agent_store(&f.cas_dir()).unwrap().register(&receiver).unwrap();
-            let receiver_tip = git(&receiver_path, &["rev-parse", "HEAD"]);
-            call(&f.supervisor, serde_json::json!({
-                "action":"update", "id":id, "proof_scope_fix":true,
-                "target_branch":"main", "reason":"Explicit integration target control",
-            })).await;
-            assert_eq!(f.task(id).deliverables.work_target.as_ref().unwrap().target_branch, "main");
-            let refused = f.supervisor.task(Parameters(serde_json::from_value(serde_json::json!({
-                "action":"transfer", "id":id, "to_agent":receiver.name,
-                "adopt_branch":true, "supervisor_override":true,
-            })).unwrap())).await;
-            assert!(refused.is_err(), "{refused:?}");
-            assert_eq!(f.task(id).assignee.as_deref(), Some(WORKER));
-            assert_eq!(git(&receiver_path, &["rev-parse", "HEAD"]), receiver_tip);
-            assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
-            call(&f.supervisor, serde_json::json!({
-                "action":"update", "id":id, "target_branch":target,
-            })).await;
-            call(&f.supervisor, serde_json::json!({
-                "action":"transfer", "id":id, "to_agent":receiver.name,
-                "adopt_branch":true, "supervisor_override":true,
-            })).await;
-            let transferred = f.task(id);
-            assert_eq!(transferred.assignee.as_deref(), Some(receiver.name.as_str()));
-            assert_eq!(transferred.deliverables.work_target.as_ref(), Some(&work_target));
-            let adopted_start = transferred.deliverables.factory_branch_start.unwrap();
-            assert_eq!(adopted_start.work_target, work_target);
-            assert_eq!(adopted_start.base_sha, start.base_sha);
-            assert_eq!(git(&receiver_path, &["rev-parse", "HEAD"]), source_tip);
-            let receiver_core = CasCore::with_daemon(f.cas_dir(), None, None);
-            receiver_core.set_agent_id_for_testing(receiver.id);
-            env.set("CAS_AGENT_ROLE", "worker");
-            let receiver_service = CasService::new(receiver_core, None);
-            call(&receiver_service, serde_json::json!({"action":"start", "id":id})).await;
-            assert_eq!(f.task(id).status, TaskStatus::InProgress);
-            assert_eq!(f.task(id).deliverables.work_target.as_ref(), Some(&work_target));
-
-        }
-    }
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let receiver_path = f.cas_dir().join("worktrees/target-receiver");
+    git(repo, &["worktree", "add", "-q", "-b", "factory/target-receiver", receiver_path.to_str().unwrap(), target]);
+    let mut receiver = Agent::new_with_role("target-receiver-session".into(), "target-receiver".into(), AgentRole::Worker);
+    receiver.metadata.insert("clone_path".into(), receiver_path.display().to_string());
+    agents.register(&receiver).unwrap();
+    let receiver_tip = git(&receiver_path, &["rev-parse", "HEAD"]);
+    call(&f.supervisor, serde_json::json!({
+        "action":"update", "id":id, "proof_scope_fix":true,
+        "target_branch":"main", "reason":"Explicit integration target control",
+    })).await;
+    assert_eq!(f.task(id).deliverables.work_target.as_ref().unwrap().target_branch, "main");
+    let refused = f.supervisor.task(Parameters(serde_json::from_value(serde_json::json!({
+        "action":"transfer", "id":id, "to_agent":receiver.name,
+        "adopt_branch":true, "supervisor_override":true,
+    })).unwrap())).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(f.task(id).assignee.as_deref(), Some(WORKER));
+    assert_eq!(git(&receiver_path, &["rev-parse", "HEAD"]), receiver_tip);
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
+    call(&f.supervisor, serde_json::json!({
+        "action":"update", "id":id, "target_branch":target,
+    })).await;
+    call(&f.supervisor, serde_json::json!({
+        "action":"transfer", "id":id, "to_agent":receiver.name,
+        "adopt_branch":true, "supervisor_override":true,
+    })).await;
+    let transferred = f.task(id);
+    assert_eq!(transferred.assignee.as_deref(), Some(receiver.name.as_str()));
+    assert_eq!(transferred.deliverables.work_target.as_ref(), Some(&work_target));
+    let adopted_start = transferred.deliverables.factory_branch_start.unwrap();
+    assert_eq!(adopted_start.work_target, work_target);
+    assert_eq!(adopted_start.base_sha, start.base_sha);
+    assert_eq!(git(&receiver_path, &["rev-parse", "HEAD"]), source_tip);
+    let receiver_core = CasCore::with_daemon(f.cas_dir(), None, None);
+    receiver_core.set_agent_id_for_testing(receiver.id);
+    env.set("CAS_AGENT_ROLE", "worker");
+    let receiver_service = CasService::new(receiver_core, None);
+    call(&receiver_service, serde_json::json!({"action":"start", "id":id})).await;
+    assert_eq!(f.task(id).status, TaskStatus::InProgress);
+    assert_eq!(f.task(id).deliverables.work_target.as_ref(), Some(&work_target));
 }
 
 /// Ordinary parks must make all close-reason proof portable before handing

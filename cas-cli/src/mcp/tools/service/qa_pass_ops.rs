@@ -16,10 +16,8 @@ impl CasService {
         -> Result<CallToolResult, McpError> {
         let reject = |reason: String| Self::error(ErrorCode::INVALID_PARAMS,
             crate::gates::tag("G-116", format!("batch_receipt rejected: {reason}")));
-        // Release review is computed from existing delivery approvals and
-        // the green train run; there is no ledger recorder to authenticate.
         if req.verification_type.as_deref() == Some("release") {
-            return Err(reject("RELEASE_REVIEW_COMPUTED: release cuts reuse merge approvals and the green frozen-train receipt; no release review ledger is accepted".into()));
+            return Err(reject("RELEASE_REVIEW_COMPUTED: deliveries use merge approvals and main merge-queue proof; no release review ledger is accepted".into()));
         }
         let recorder = self.inner.resolve_live_supervisor_authority()
             .map_err(|_| reject("requires a live registered supervisor".into()))?;

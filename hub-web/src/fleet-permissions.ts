@@ -27,12 +27,8 @@ export type FleetOperation =
   | "stop-worker"
   | "end-session"
   /** cas-ab04: grant or revoke a task's write access outside its worktree. */
-  | "write-access"
-  /** cas-2f4d: freeze the release train, or lift its freeze. */
-  | "freeze-train"
-  | "lift-freeze"
-  /** cas-e060: pause or resume the train's automatic cut. */
-  | "auto-cut";
+  | "write-access";
+
 
 /**
  * Operator decision: Stop, Restart and End session are destructive and need
@@ -50,9 +46,6 @@ const OPERATION_SCOPE: Readonly<Record<FleetOperation, Scope>> = {
   "stop-worker": FACTORY_MANAGE_SCOPE,
   "end-session": FACTORY_MANAGE_SCOPE,
   "write-access": FACTORY_MANAGE_SCOPE,
-  "freeze-train": "machine-read",
-  "lift-freeze": "machine-read",
-  "auto-cut": FACTORY_OPERATE_SCOPE,
 };
 
 export function fleetOperationScope(operation: FleetOperation): Scope {
