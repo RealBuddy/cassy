@@ -2425,6 +2425,14 @@ fn execute_selection(
         let selected: Vec<_> = selected.into_iter().cloned().collect();
         let run = |iteration| -> Result<(Exit, Value)> {
             let report = reports.path().join(format!("report-{iteration}.json"));
+            if runner == "vitest" {
+                match std::fs::remove_file(&report) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error).context("clear previous Vitest JSON report");
+                    }
+                    _ => {}
+                }
+            }
             let mut command = Command::new(&executable);
             command.current_dir(&cwd).env("CI", "1").envs(environment.iter().copied());
             let file = repo.join(path);
@@ -2511,10 +2519,17 @@ fn execute_selection(
             let marker = reports.path().join(format!("scope-{iteration}"));
             let status = run_scoped_javascript(command, high, &marker)?;
             let success = status.success();
-            let value: Value =
-                serde_json::from_slice(&std::fs::read(&report).with_context(|| {
+            let read_report = || -> Result<Value> {
+                let bytes = std::fs::read(&report).with_context(|| {
                     format!("{runner} did not produce a stability report for {path}")
-                })?)?;
+                })?;
+                Ok(serde_json::from_slice(&bytes)?)
+            };
+            let value = if runner == "vitest" {
+                read_report().with_context(|| VitestReportUnavailable { path: path.to_string(), status })?
+            } else {
+                read_report()?
+            };
             Ok((if success { Ok(()) } else { Err(status.to_string()) }, value))
         };
         let (ran, skipped) = if widened.is_some() && runner == "playwright" {
@@ -2564,17 +2579,17 @@ fn execute_selection(
     Ok(())
     })();
     if let Err(error) = outcome {
-        if error.downcast_ref::<ZeroTests>().is_some() {
+        if error.is::<ZeroTests>() || error.is::<VitestReportUnavailable>() {
             return Err(error);
         }
         if runner == "vitest" {
             return Err(match retain_vitest_reports(cas_root, repo, head, reports.path()) {
                 Ok(kept) => anyhow::anyhow!(
-                    "{error:#}\nFailed Vitest assertion reports (redacted JSON) are kept at {}.",
+                    "{error:#}\nVitest JSON report (redacted) retained at {}.",
                     kept.display()
                 ),
                 Err(capture) => anyhow::anyhow!(
-                    "{error:#}\nCould not retain Vitest assertion reports: {capture:#}"
+                    "{error:#}\nCould not retain the Vitest JSON report: {capture:#}"
                 ),
             });
         }
@@ -2821,6 +2836,13 @@ fn found_no_tests(runner: &str, success: bool, report: &Value) -> bool {
 type Exit = std::result::Result<(), String>;
 
 #[derive(Debug, thiserror::Error)]
+#[error("Vitest JSON report unavailable for {path} (process {status})")]
+struct VitestReportUnavailable {
+    path: String,
+    status: std::process::ExitStatus,
+}
+
+#[derive(Debug, thiserror::Error)]
 pub(crate) struct ProcessFailed {
     runner: String,
     iteration: usize,
@@ -2832,7 +2854,7 @@ impl std::fmt::Display for ProcessFailed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { runner, iteration, status, report_passed } = self;
         let report = if *report_passed {
-            "its report recorded every selected test passing, so the failure is outside test assertions (setup, teardown, an unhandled error, a coverage threshold or the memory limit); see the runner output above"
+            "its report passed validation, but the process failure prevents a proof receipt"
         } else { "its report shows no selected test running" };
         write!(formatter, "{runner} process failed at iteration {iteration} ({status}); {report}; no retry")
     }
@@ -2889,6 +2911,9 @@ fn verify_run(
     ) {
         Err(error) if error.downcast_ref::<ZeroTests>().is_some() && !found_no_tests(runner, exit.is_ok(), &report) => {
             return Err(failed(false).into());
+        }
+        Err(error) if runner == "vitest" && !error.is::<ZeroTests>() && let Err(status) = &exit => {
+            return Err(error).with_context(|| format!("vitest process failed ({status})"));
         }
         result => result?,
     };
@@ -3039,7 +3064,8 @@ fn validate_report_with_inherited(
                     Some(status @ ("pending" | "skipped" | "todo" | "disabled")) => bail!(NotRun {
                         runner: runner.into(), path: id.path, name: id.name, status: status.into(),
                     }),
-                    _ => bail!("{runner} stability failed: {} :: {}", id.path, id.name),
+                    Some("failed") => bail!("{runner} assertion failed: {} :: {}", id.path, id.name),
+                    _ => bail!("{runner} report has an invalid assertion status: {} :: {}", id.path, id.name),
                 }
             }
             if file.get("status").and_then(Value::as_str) == Some("failed") {
@@ -4955,6 +4981,84 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
         assert!(error.downcast_ref::<NotRun>().is_some(), "{error:#}");
         skipped["testResults"][0]["assertionResults"][0]["status"] = json!("failed");
         assert!(validate_report("vitest", Path::new("/project"), &skipped, &tests, 1).unwrap_err().downcast_ref::<NotRun>().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vitest_package_fallback_separates_report_from_process_cas_02a7e() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let checkout = tempfile::tempdir().unwrap();
+        let repo = checkout.path().canonicalize().unwrap();
+        let cas_root = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::write(cas_root.path().join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts.path().display().to_string())).unwrap();
+        let route = "route.ts";
+        let report = json!({"success":true,"numFailedTests":0,"testResults":[{
+            "name":repo.join("package.test.ts"),"status":"passed","assertionResults":[
+                {"fullName":"passes","status":"passed"},{"fullName":"optional","status":"pending"}]
+        }]});
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet"]);
+        for (path, content) in [(".gitignore", "node_modules/\n"), ("package.json", "{}"),
+            (route, "export const route = 1;"), ("package.test.ts", "test('passes', () => {});"),
+            ("report.json", &report.to_string())] {
+            std::fs::write(repo.join(path), content).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "package fixture"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let bin = repo.join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let vitest = bin.join("vitest");
+        std::fs::write(&vitest, r#"#!/bin/sh
+previous=
+for arg in "$@"; do [ "$previous" = --outputFile ] && report=$arg; previous=$arg; done
+if [ "$1" = related ]; then
+    printf '{"success":false,"testResults":[]}\n' > "$report"
+    exit 1
+fi
+case "$(cat node_modules/.bin/outcome)" in
+    success) cp report.json "$report" ;;
+    nonzero) cp report.json "$report"; exit 23 ;;
+    absent) exit 23 ;;
+    malformed) printf '{' > "$report"; exit 23 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&vitest, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let scope = super::super::widened::Scope::Related(route.into());
+        for mode in ["success", "nonzero", "absent", "malformed"] {
+            std::fs::write(bin.join("outcome"), mode).unwrap();
+            let result = execute_tests(cas_root.path(), &repo, &head, "vitest", None, &[], Some((&scope, route, "fixture")), &[]);
+            let receipts = super::super::PassingTests::new(cas_root.path(), &repo, &head).portable();
+            if mode == "success" {
+                result.unwrap();
+                assert_eq!(receipts.len(), 1);
+                assert_eq!(receipts[0].count, 1);
+                continue;
+            }
+            let error = result.unwrap_err();
+            assert!(receipts.is_empty());
+            if mode == "nonzero" {
+                let mut kept = walkdir::WalkDir::new(artifacts.path()).into_iter().filter_map(Result::ok)
+                    .filter(|entry| entry.file_name() == "report-0.json");
+                let path = kept.next().unwrap().into_path();
+                assert!(kept.next().is_none());
+                let retained: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(retained, report);
+            } else {
+                let unavailable = error.downcast_ref::<VitestReportUnavailable>().unwrap();
+                assert_eq!(unavailable.status.code(), Some(23));
+                assert_eq!(unavailable.path, route);
+            }
+        }
     }
 
     /// GH #2172/cas-7b09: producer exit must leave readable traces or assertion
