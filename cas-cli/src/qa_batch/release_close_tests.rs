@@ -1154,24 +1154,10 @@ fn administrative_corrections_keep_merged_delivery_approval_cas_ed55() {
     });
     tasks.add(&task).unwrap();
     let first = cas_store::delivery_cycles(&root, &task.id).unwrap().pop().unwrap();
-    // cas-3aeb's dispatch reviewed a premerge candidate of the anchor on main.
-    let tree = git(&["rev-parse", &format!("{anchor}^{{tree}}")]);
-    let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&(
-        "premerge-v1", &task.id, &repo, "factory/worker", &anchor, "main", &base, "fixture-context",
-    )).unwrap()));
-    let synthetic = git(&["commit-tree", &tree, "-p", &base, "-m", &format!("CAS_PREMERGE_CANDIDATE_V1 {key}")]);
     let proof = cas_types::RepositoryProofBoundary {
         peer_premerge: None, repository_root: repo.display().to_string(), worktree_root: repo.display().to_string(),
-        head_commit: synthetic, state_digest: String::new(), target_branch: None, anchor_commits: vec![],
+        head_commit: anchor.clone(), state_digest: String::new(), target_branch: None, anchor_commits: vec![],
     };
-    let manifest = root.join("verification-candidates").join(&key).join("candidate.json");
-    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-    std::fs::write(&manifest, serde_json::to_vec(&crate::mcp::tools::core::workflow::premerge_verification::Candidate {
-        cas_root: root.clone(), task_id: task.id.clone(), repository: repo.clone(),
-        source_branch: "factory/worker".into(), source_sha: anchor.clone(), target_branch: "main".into(),
-        target_sha: base.clone(), tree, context_digest: "fixture-context".into(), proof: proof.clone(),
-        preparation_ms: 0, inherited_supervisor_call: None,
-    }).unwrap()).unwrap();
     let mut boundary = cas_types::VerificationProofBoundary::task_at(proof);
     boundary.receipt_id = Some(first.cycle_id.clone());
     let dispatch = cas_store::create_verification_dispatch_bound(&root, &task.id, "worker", "supervisor", &boundary,
@@ -1220,27 +1206,26 @@ fn administrative_corrections_keep_merged_delivery_approval_cas_ed55() {
     conn.execute("INSERT INTO delivery_cycles VALUES (?1,'riskfix',?2,2,?3,NULL,NULL,?4,?4)", rusqlite::params![
         cas_store::delivery_cycle_id("riskfix", &task.id, 2), task.id,
         serde_json::to_string(&[&anchor]).unwrap(), chrono::Utc::now().to_rfc3339()]).unwrap();
+    let held = || matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING");
+    assert!(held(), "{:?}", outcome());
+    conn.execute("UPDATE events SET metadata=json_set(metadata,'$.reviewed_scope',json(?1)) WHERE entity_id='ver-approved'",
+        [serde_json::json!({"proof_targets": recovered.proof_targets, "work_target": recovered.deliverables.work_target}).to_string()]).unwrap();
     assert!(matches!(outcome(), Some(CassyMergeClose::AlreadyClosed)), "{:?}", outcome());
     // A review rejection declines the anchor, unlike the recovery reopen.
     recovered.deliverables.declined_factory_branch_anchors = Some(vec![anchor.clone()]);
     tasks.update(&recovered).unwrap();
-    assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
+    assert!(held(), "{:?}", outcome());
     recovered.deliverables.declined_factory_branch_anchors = Some(vec![]);
-    // A retarget keeps the anchor, but the legacy stamp's candidate reviewed main.
-    let reviewed_target = recovered.deliverables.work_target.clone();
+    let reviewed = recovered.clone();
     recovered.deliverables.work_target = Some(WorkTarget { repo_selector: "project:riskfix".into(), target_branch: "epic/other".into() });
     tasks.update(&recovered).unwrap();
-    assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
-    recovered.deliverables.work_target = reviewed_target;
-    // Widened proof targets were never reviewed, so they hold the member,
-    // unless the approval's stamp records that the review saw them.
+    assert!(held(), "{:?}", outcome());
+    recovered = reviewed.clone();
     recovered.proof_targets = vec!["cas --lib unreviewed".into()];
     tasks.update(&recovered).unwrap();
-    assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
-    conn.execute("UPDATE events SET metadata=json_set(metadata,'$.reviewed_scope',json(?1)) WHERE entity_id='ver-approved'",
-        [serde_json::json!({"proof_targets": recovered.proof_targets, "work_target": recovered.deliverables.work_target}).to_string()]).unwrap();
+    assert!(held(), "{:?}", outcome());
+    tasks.update(&reviewed).unwrap();
     assert!(matches!(outcome(), Some(CassyMergeClose::AlreadyClosed)), "{:?}", outcome());
-    // A later rejection withdraws it.
     verdict("ver-rejected", "rejected");
-    assert!(matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{:?}", outcome());
+    assert!(held(), "{:?}", outcome());
 }

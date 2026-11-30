@@ -374,7 +374,7 @@ pub(crate) fn approved(
     // for the dispatch's own cycle.
     if cycle.is_some()
         && !task.deliverables.declined_factory_anchors().iter().any(|tip| tip == anchor)
-        && let Some(stamp) = retained(root, &conn, task, anchor)?
+        && let Some(stamp) = retained(&conn, task, anchor)?
     {
         return Ok(Some(ApprovalMatch {
             legacy: false,
@@ -387,10 +387,9 @@ pub(crate) fn approved(
 /// The newest stamped approval of `anchor` in its dispatch's own cycle. Any
 /// later task verdict that is not an approval withdraws it, and so does any
 /// proof-scope change since that review: only a metadata correction (risk,
-/// execution_note) or a reopen keeps it. Older stamps record no scope; they
-/// count only while proof_targets are empty, since widening only adds, and
-/// while the dispatch's candidate manifest reviewed the current target branch.
-fn retained(root: &Path, conn: &Connection, task: &Task, anchor: &str) -> Result<Option<Stamp>, String> {
+/// execution_note) or a reopen keeps it. Older stamps record no scope and
+/// never count.
+fn retained(conn: &Connection, task: &Task, anchor: &str) -> Result<Option<Stamp>, String> {
     let verdicts = conn
         .prepare(
             "SELECT v.id,d.id,v.status FROM verifications v
@@ -417,17 +416,7 @@ fn retained(root: &Path, conn: &Connection, task: &Task, anchor: &str) -> Result
             && stamp.dispatch_id == dispatch.id
             && stamp.verdict_id == verdict
             && receipt_cycle(conn, &dispatch)?.as_deref() == Some(stamp.cycle_id.as_str())
-            && match &stamp.reviewed_scope {
-                Some(scope) => *scope == ReviewedScope::of(task),
-                // Unreadable evidence is no evidence: the member stays held.
-                None => {
-                    task.proof_targets.is_empty()
-                        && candidate_for_dispatch(root, &dispatch).ok().flatten().is_some_and(|reviewed| {
-                            task.deliverables.work_target.as_ref()
-                                .is_some_and(|current| current.target_branch == reviewed.target_branch)
-                        })
-                }
-            }
+            && stamp.reviewed_scope.as_ref() == Some(&ReviewedScope::of(task))
         {
             return Ok(Some(stamp));
         }
