@@ -3615,6 +3615,13 @@ contract-phrase requirements do not gate delivery or releases.
 - `test-env` and `fixture-paths-src`: the environment failures.
 - `builtin-projections-src`: the no-build half of `builtin-projections`. It
   checks that the root task-verifier projection matches its embedded body.
+- `workflow-job-graph`: a delivery that changes `.github/workflows/*.yml`
+  fails when a job is gone or a step now belongs to another job (a deleted job
+  header absorbs its steps into the job above), unless the delivery's
+  `changelog.d` fragment declares it with `<!-- ci-jobs-removed: <job> -->` or
+  `<!-- ci-steps-moved: <job> -->` (the job the steps left; `<file>.yml:<job>`
+  scopes either to one workflow). It also runs the pinned actionlint with
+  `.github/actionlint.yaml`; `CAS_ACTIONLINT` names another binary.
 
 A failed row prints `FIX <row>: …` so lane CI or the merge queue identifies the
 row to repair.

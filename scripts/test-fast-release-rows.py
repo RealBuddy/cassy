@@ -113,7 +113,7 @@ class FastRows(unittest.TestCase):
                        "journeys-for-diff.py", "check-builtin-skill-limits.py",
                        "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py",
                        "mcp-call-surface.json", "fast-rows-pre-push.sh", "worker-run.sh", "release-train-announce.py", "classify-web-inputs.py",
-                       "release-diary-thread.py", "doc-fragments.py"):
+                       "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py"):
             self.write("scripts/" + helper, (ROOT / "scripts" / helper).read_text())
         for source_dir in ("scripts/fixtures/communication-slos", "crates/cas-store/src/communication_slo"):
             for source in (ROOT / source_dir).glob("*.sql"):
@@ -196,7 +196,7 @@ class FastRows(unittest.TestCase):
                     "markdown-lint", "test-shape", "test-env", "builtin-doc-hygiene",
                     "journey-catalog", "builtin-skill-limits", "migration-registry",
                     "ci-script-tests-changed", "fixture-paths-src", "builtin-projections-src",
-                    "call-shapes", "release-notes-draft"):
+                    "call-shapes", "release-notes-draft", "workflow-job-graph"):
             if row == "test-shape":
                 self.assertIn("SKIP test-shape", result.stdout)
             else:
