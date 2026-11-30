@@ -649,6 +649,12 @@ for line in sys.stdin:
             while time.process_time() < end:
                 pass
         continue
+    elif command == 'start_repl':
+        assert child is None
+        child = subprocess.Popen(['node_repl', '-u', '-c', script, script, '0', sys.argv[3]],
+                                 executable='python3', stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True)
+        assert child.stdout.readline().strip() == 'ready'
     elif command == 'exit_leaf' and child is None:
         print('done', flush=True)
         break
@@ -657,11 +663,9 @@ for line in sys.stdin:
         child.stdin.flush()
         assert child.stdout.readline().strip() == 'done'
         if command == 'exit_leaf':
-            try:
-                child.wait(timeout=1)
-                child = None
-            except subprocess.TimeoutExpired:
-                pass
+            child.stdin.close()
+            assert child.wait(timeout=10) == 0
+            child = None
     print('done', flush=True)
 if child:
     child.stdin.close()
@@ -891,5 +895,9 @@ fn advancing_child_logs_prevent_false_recovery_cas_8a87() {
     status(after + chrono::Duration::minutes(21));
     let gone = status(after + chrono::Duration::minutes(30));
     assert_eq!(gone.state, Liveness::WaitingForInput, "{}", gone.detail());
-    assert_eq!(status(after + chrono::Duration::minutes(31)).state, Liveness::WaitingForInput);
+    tree.work("start_repl");
+    let repl_at = after + chrono::Duration::minutes(31);
+    assert_eq!(status(repl_at).state, Liveness::WaitingForInput);
+    tree.work("write");
+    assert_eq!(status(repl_at + chrono::Duration::seconds(1)).state, Liveness::WaitingForInput);
 }

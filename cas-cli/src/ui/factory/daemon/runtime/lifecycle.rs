@@ -1,3 +1,4 @@
+use crate::mcp::tools::core::task::lifecycle::supervisor_push::route_held_no_delivery_close;
 use crate::ui::factory::daemon::imports::*;
 
 /// The daemon's refresh tick: reminders and GitHub watcher results are
@@ -30,6 +31,9 @@ fn enqueue_stall_nudge_prompt(
     episode_start: Option<chrono::DateTime<chrono::Utc>>,
 ) -> anyhow::Result<Option<i64>> {
     let Some(task_id) = prompt.stall_nudge_task.as_deref() else { return Ok(None); };
+    if route_held_no_delivery_close(cas_dir, task_id)? {
+        return Ok(None);
+    }
     let start = episode_start.unwrap_or_else(|| {
         let fallback = crate::store::open_task_store_local(cas_dir).ok()
             .and_then(|store| store.get(task_id).ok()).map(|task| task.updated_at)
@@ -512,6 +516,16 @@ fn enqueue_worker_attention_relay_for_episode(
         ),
         _ => return WorkerAttentionRelayOutcome::NotApplicable,
     };
+    if let Some(task_id) = task_id {
+        match route_held_no_delivery_close(cas_dir, task_id) {
+            Ok(true) => return WorkerAttentionRelayOutcome::NotApplicable,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%task_id, %error, "held no-delivery close routing failed");
+                return WorkerAttentionRelayOutcome::Pending;
+            }
+        }
+    }
     let detail = match (kind, task_id, elapsed_secs) {
         ("worker_stalled", Some(task), Some(elapsed)) => format!(
             "Worker {worker} is stalled on {task} after {}m without activity.",
@@ -2122,6 +2136,79 @@ pub(super) mod worker_attention_tests {
         assert_eq!(enqueue_worker_attention_relay_for_episode(&cas_dir, &event, None), WorkerAttentionRelayOutcome::Pending);
         assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 2);
         assert_ne!(attention_episode_key("a:b", "c", start), attention_episode_key("a", "b:c", start));
+    }
+
+    #[test]
+    fn held_artifact_close_replaces_repeat_worker_stall_wakes() {
+        use super::super::queue_and_events::{SupervisorWakeClass, WakeSender};
+        use cas_types::{NoDeliveryCloseIntent, Task, TaskStatus, Verification, VerificationProvenance, VerificationStatus};
+
+        let session = "artifact-close";
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", session)]);
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        register_supervisor(&root, session);
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let mut task = Task::new("cas-artifact".into(), "Collect platform proof".into());
+        task.status = TaskStatus::InProgress;
+        task.assignee = Some("gold-fox".into());
+        tasks.add(&task).unwrap();
+        let start = chrono::Utc::now();
+        let dispatch = cas_store::create_verification_dispatch(
+            &root, &task.id, "gold-fox", "supervisor-id", start + chrono::Duration::minutes(10),
+        ).unwrap();
+        task.deliverables.no_delivery_close_intent = Some(NoDeliveryCloseIntent {
+            dispatch_id: dispatch.id.clone(), reason: "Platform proof".into(),
+            assignee: task.assignee.clone(), no_code_proof: None,
+        });
+        task.notes = format!("CASSY NO-DELIVERY CLOSE HELD on dispatch {}: [G-113]", dispatch.id);
+        tasks.update(&task).unwrap();
+        let event = crate::ui::factory::director::DirectorEvent::WorkerStalled {
+            worker: "gold-fox".into(), task_id: task.id.clone(), elapsed_secs: 991, escalate: true,
+        };
+        assert!(matches!(enqueue_worker_attention_relay_for_episode(&root, &event, Some(start)),
+            WorkerAttentionRelayOutcome::Persisted { .. }));
+
+        let mut verdict = Verification::new("ver-artifact".into(), task.id.clone());
+        verdict.status = VerificationStatus::Approved;
+        verdict.provenance = VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some("supervisor-id".into());
+        verdict.issuer_agent_id = verdict.agent_id.clone();
+        verdict.dispatch_id = Some(dispatch.id.clone());
+        let connection = cas_store::shared_db::shared_connection(&root.join("cas.db")).unwrap();
+        let mut connection = connection.lock().unwrap();
+        let transaction = connection.transaction().unwrap();
+        cas_store::add_verification_with_conn(&transaction, &verdict).unwrap();
+        assert!(cas_store::resolve_verification_dispatch_with_conn(
+            &transaction, &dispatch.id, "supervisor-id", None, true,
+        ).unwrap().is_some());
+        transaction.commit().unwrap();
+        drop(connection);
+
+        let nudge = crate::ui::factory::director::Prompt {
+            merge_ready: false, merge_alert: None,
+            target: "gold-fox".into(), text: "quiet".into(), stall_nudge_task: Some(task.id.clone()),
+            retract_worker: None, retract_task: None, retract_epic: None,
+            drop_if_worker_assigned: None, durable_retry: true,
+        };
+        for minutes in [10, 20] {
+            let epoch = Some(start + chrono::Duration::minutes(minutes));
+            assert_eq!(enqueue_stall_nudge_prompt(&root, session, &nudge, epoch).unwrap(), None);
+            enqueue_worker_attention_relay_for_episode(&root, &event, epoch);
+        }
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let rows = queue.peek_all(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        let close = rows.iter().find(|row| row.summary.as_deref() == Some("verification_close_recovery")).unwrap();
+        assert_eq!(close.target, "supervisor");
+        assert_eq!(close.factory_session.as_deref(), Some(session));
+        let sender = FactoryDaemon::wake_sender_from_origin(close.origin.as_ref(), None);
+        assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt),
+            Some(SupervisorWakeClass::Blocker));
+        assert_eq!(FactoryDaemon::supervisor_wake_class(&WakeSender::Unattributed, "supervisor", &close.source, &close.prompt), None);
+        assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt.replace("verification_close_recovery", "unknown_notice")), None);
+        assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
+        assert_eq!(cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().unwrap().id, verdict.id);
     }
 
     fn assert_recovery_class_requires_daemon(row: &cas_store::QueuedPrompt) {

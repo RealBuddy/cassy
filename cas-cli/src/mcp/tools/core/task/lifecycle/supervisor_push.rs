@@ -421,8 +421,11 @@ pub(crate) fn queue_approved_verification_close_recovery(
     let head = dispatch.repository.as_ref()
         .map(|proof| format!(" Bound head: {}.", proof.head_commit))
         .unwrap_or_default();
+    let hold = super::merge_close::no_delivery_close_hold(&task.notes, dispatch_id)
+        .map(|gate| format!(" Automatic close held: {gate}"))
+        .unwrap_or_default();
     let detail = format!(
-        "Verification approved for task {} (exact dispatch {dispatch_id}).{head} Supervisor recovery: inspect the live task and run {prefix}task action=close id={} through the ordinary gates, without supervisor_override. Resolve any independent hold first. {recovery}",
+        "Verification approved for task {} (exact dispatch {dispatch_id}).{head}{hold} Supervisor recovery: inspect the live task and run {prefix}task action=close id={} through the ordinary gates, without supervisor_override. Resolve any independent hold first. {recovery}",
         task.id, task.id,
         recovery = super::close_ops::gate_text::SUPERVISOR_CLOSE_RECOVERY,
     );
@@ -430,6 +433,34 @@ pub(crate) fn queue_approved_verification_close_recovery(
         cas_root, &recipient, "verification_close_recovery", &detail, dispatch_id,
     ).map_err(|error| error.to_string())?;
     Ok(ApprovedCloseRecovery::Queued)
+}
+
+pub(crate) fn route_held_no_delivery_close(
+    root: &Path,
+    task_id: &str,
+) -> anyhow::Result<bool> {
+    use cas_types::{VerificationDispatchState, VerificationStatus, VerificationType};
+
+    let tasks = crate::store::open_task_store_local(root)?;
+    let task = match tasks.get(task_id) {
+        Ok(task) => task,
+        Err(cas_store::StoreError::TaskNotFound(_)) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(intent) = task.deliverables.no_delivery_close_intent.as_ref().filter(|intent|
+        task.status == TaskStatus::InProgress && task.assignee == intent.assignee
+        && super::merge_close::no_delivery_close_hold(&task.notes, &intent.dispatch_id).is_some())
+    else { return Ok(false); };
+    let Some(dispatch) = cas_store::get_latest_verification_dispatch(root, task_id)?.filter(|dispatch|
+        dispatch.id == intent.dispatch_id && dispatch.state == VerificationDispatchState::Resolved)
+    else { return Ok(false); };
+    let approved = cas_store::get_verification_for_dispatch(root, &dispatch.id)?
+        .is_some_and(|verdict| verdict.task_id == task_id
+            && verdict.status == VerificationStatus::Approved
+            && verdict.verification_type == VerificationType::Task);
+    if !approved { return Ok(false); }
+    Ok(matches!(queue_approved_verification_close_recovery(root, &task, &dispatch)
+        .map_err(anyhow::Error::msg)?, ApprovedCloseRecovery::Queued))
 }
 
 #[derive(Debug, PartialEq, Eq)]

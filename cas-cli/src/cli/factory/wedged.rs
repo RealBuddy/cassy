@@ -1934,13 +1934,7 @@ fn is_cas_sidecar(command: &str, pid: u32) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn is_known_sidecar_commandline(command: &str, raw: &[u8]) -> bool {
-    // Match executable identity, not an argument or the truncated kernel comm.
-    // Keep walking descendants: the host's actual tool jobs still count.
-    if raw.split(|byte| *byte == 0).next().is_some_and(|arg0| {
-        Path::new(std::str::from_utf8(arg0).unwrap_or_default())
-            .file_name()
-            .is_some_and(|name| name == "codex-code-mode-host")
-    }) {
+    if is_codex_tool_host(raw) {
         return true;
     }
     if (command == "cas" || command.starts_with("cas-"))
@@ -1981,6 +1975,14 @@ fn is_known_sidecar_commandline(command: &str, raw: &[u8]) -> bool {
     .any(|marker| commandline.contains(marker))
 }
 
+fn is_codex_tool_host(raw: &[u8]) -> bool {
+    raw.split(|byte| *byte == 0)
+        .next()
+        .and_then(|arg0| std::str::from_utf8(arg0).ok())
+        .and_then(|arg0| Path::new(arg0).file_name()?.to_str())
+        .is_some_and(|name| matches!(name, "codex-code-mode-host" | "node_repl"))
+}
+
 /// Sum of user+system jiffies from `/proc/<pid>/stat` (fields 14 and 15
 /// after the parenthesized `comm`). `None` when unreadable or non-Linux.
 pub(crate) fn process_cpu_ticks(pid: u32) -> Option<u64> {
@@ -2015,11 +2017,16 @@ pub(crate) fn worker_cpu_samples(root_pid: u32) -> Option<Vec<(u32, String, u64)
                 continue; // A descendant can exit during the sample.
             };
             for child in children {
-                if !visited.insert(child) || is_cas_sidecar(&process_command_name(child), child) {
+                if !visited.insert(child) {
+                    continue;
+                }
+                let raw = process_commandline(child).unwrap_or_default();
+                let sidecar = is_known_sidecar_commandline(&process_command_name(child), &raw);
+                if sidecar && !is_codex_tool_host(&raw) {
                     continue;
                 }
                 queue.push_back(child);
-                if let Some((fingerprint, ticks)) = process_cpu_sample(child) {
+                if !sidecar && let Some((fingerprint, ticks)) = process_cpu_sample(child) {
                     samples.push((child, fingerprint, ticks));
                 }
             }
@@ -2077,7 +2084,7 @@ pub(crate) fn worker_child_samples(root: u32) -> Option<Vec<(u32, u64, u64, u64)
                 let sidecar = is_known_sidecar_commandline(command, &raw);
                 // Code-mode hosts launch real tool children. The host itself
                 // cannot prove work; daemon/MCP service subtrees cannot either.
-                if sidecar && command != "codex-code-mode-host" { continue; }
+                if sidecar && !is_codex_tool_host(&raw) { continue; }
                 if process_parent(pid) != Some(parent)
                     || crate::mcp::daemon::read_pid_starttime(parent) != Some(parent_start) { continue; }
                 queue.push_back((pid, start));
@@ -4323,6 +4330,7 @@ mod tests {
             b"node\0.../@playwright/mcp/cli.js\0"
         ));
         for (command, raw) in [
+            ("node_repl", b"/vendor/bin/node_repl\0".as_slice()),
             ("node", b"node\0node_modules/playwright/cli.js\0mcp\0".as_slice()),
             ("node", b"node\0node_modules/.bin/playwright\0mcp\0".as_slice()),
             ("npm", b"npm\0exec\0--prefix\0hub-web\0playwright\0mcp\0".as_slice()),
@@ -4335,6 +4343,7 @@ mod tests {
         for (command, raw) in [
             ("cargo", b"cargo\0test\0".as_slice()),
             ("cargo", b"cargo\0test\0codex-code-mode-host\0".as_slice()),
+            ("cargo", b"cargo\0test\0node_repl\0".as_slice()),
             ("node", b"node\0codex-code-mode-host.js\0".as_slice()),
             ("cargo-nextest", b"cargo-nextest\0nextest\0run\0".as_slice()),
             ("node", b"node\0node_modules/playwright/cli.js\0test\0".as_slice()),
