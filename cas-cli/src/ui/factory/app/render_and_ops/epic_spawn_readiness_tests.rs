@@ -681,6 +681,42 @@ fn spawn_onto_published_epic_behind_parent_cas_7b3d1() {
 }
 
 #[test]
+fn stale_epic_target_refuses_before_queueing_or_provisioning_cas_cc6b() {
+    with_fixture(|fixture| {
+        let tasks = open_task_store_cached(&fixture.root).unwrap();
+        let mut task = cas_types::Task::new("cas-stale-target".into(), "Detached task".into());
+        task.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:bfa1-round2".into(), target_branch: "epic/round2".into(),
+        });
+        tasks.add(&task).unwrap();
+        let preflight = |fixture: &Fixture| preflight_spawn_base(&fixture.root, &fixture.repo, Some(&task.id), None);
+        fixture.advance_parent();
+        preflight(fixture).unwrap();
+        commit(&fixture.repo, "second-parent-change");
+        git(&fixture.repo, &["push", "origin", "main"]);
+        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+        assert!(fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&task.id))
+            .err().unwrap().to_string().starts_with("SPAWN_TARGET_STALE:"));
+        assert_eq!(git(&fixture.repo, &["rev-parse", "epic/round2"]), fixture.old);
+
+        git(&fixture.repo, &["branch", "-f", "epic/round2", "main"]);
+        let mut epic = tasks.get("cas-round2-epic").unwrap();
+        epic.status = cas_types::TaskStatus::Closed;
+        tasks.update(&epic).unwrap();
+        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+        epic.status = cas_types::TaskStatus::Open;
+        tasks.update(&epic).unwrap();
+        git(&fixture.repo, &["branch", "-D", "epic/round2"]);
+        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+
+        task.deliverables.work_target.as_mut().unwrap().target_branch = "main".into();
+        tasks.update(&task).unwrap();
+        let prepared = fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&task.id)).unwrap();
+        assert_eq!(prepared.worktree_info.unwrap().parent_branch, "main");
+    });
+}
+
+#[test]
 fn cas_bfa1_spawn_closed_or_deleted_epic_is_not_republished() {
     with_fixture(|f| {
         let tasks = open_task_store_cached(&f.root).unwrap();

@@ -204,6 +204,7 @@ fn ready_work_and_idle_worker_become_actionable_only_after_threshold() {
         Some(SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-ready".into()],
             idle_workers: vec!["gold-fox".into()],
+            ready_total: None,
         })
     );
 }
@@ -228,6 +229,7 @@ fn a_blocked_task_does_not_hide_its_idle_worker_from_ready_work_gh1302() {
         Some(SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-ready".into()],
             idle_workers: vec!["gold-fox".into()],
+            ready_total: None,
         })
     );
 }
@@ -254,13 +256,13 @@ fn historical_backlog_is_not_authorized_idle_work_cas_c243() {
     snapshot.ready_tasks.push(task("cas-other-epic", TaskStatus::Open, None, Some("cas-other")));
     let focused = supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), now, 600, |_| None);
     assert_eq!(focused, Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-focused".into()], idle_workers: vec!["gold-fox".into()],
+        task_ids: vec!["cas-focused".into()], idle_workers: vec!["gold-fox".into()], ready_total: None,
     }));
     // cas-f65c: without a focus, ready children of open epics still surface.
     assert_eq!(supervisor_actionable_state(&snapshot, None, "supervisor", &HashSet::new(), now, 600, |_| None), focused);
     let held = HashSet::from(["gold-fox".to_string()]);
     assert_eq!(supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &held, now, 600, |_| None),
-        Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new() }));
+        Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new(), ready_total: None }));
 }
 
 #[test]
@@ -281,7 +283,7 @@ fn pending_reviewers_are_not_idle_assignment_candidates_cas_c73a() {
         });
         snapshot.agents = vec![implementer, worker("reviewer", now - Duration::hours(1))];
         let action = |snapshot: &DirectorData| supervisor_actionable_state(snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), now, 600, |_| None);
-        let unnamed = Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new() });
+        let unnamed = Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new(), ready_total: None });
         assert_eq!(action(&snapshot), unnamed, "pending reviewer {identity} is reserved");
         snapshot.agents[0].active_lease.as_mut().unwrap().pending_qa.as_mut().unwrap().deadline_at = now;
         assert!(matches!(action(&snapshot), Some(SupervisorActionableState::AssignReadyWork { .. })), "an expired round does not reserve the reviewer");
@@ -299,7 +301,7 @@ fn pending_reviewers_are_not_idle_assignment_candidates_cas_c73a() {
 fn identical_assignment_nudge_has_a_session_cooldown_cas_c73a() {
     let start = Utc.with_ymd_and_hms(2026, 10, 27, 12, 0, 0).unwrap();
     let action = Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-ready".into()], idle_workers: vec!["gold-fox".into()],
+        task_ids: vec!["cas-ready".into()], idle_workers: vec!["gold-fox".into()], ready_total: None,
     });
     let mut tracker = SupervisorStallTracker::default();
     assert!(tracker.observe(action.clone(), Some(start - Duration::minutes(20)), false, start - Duration::minutes(10), 600).wake.is_none());
@@ -309,7 +311,7 @@ fn identical_assignment_nudge_has_a_session_cooldown_cas_c73a() {
     let mut tracker: SupervisorStallTracker = serde_json::from_str(&serde_json::to_string(&tracker).unwrap()).unwrap();
     assert!(tracker.observe(action.clone(), Some(start - Duration::minutes(20)), false, start + Duration::minutes(10), 600).wake.is_none());
     let changed = Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-new-ready".into()], idle_workers: vec!["gold-fox".into()],
+        task_ids: vec!["cas-new-ready".into()], idle_workers: vec!["gold-fox".into()], ready_total: None,
     });
     assert!(tracker.observe(changed, Some(start - Duration::minutes(20)), false, start + Duration::minutes(10), 600).wake.is_some());
     let active = Some(start + Duration::minutes(11));
@@ -332,7 +334,7 @@ fn ready_work_with_no_worker_rewakes_and_hands_staffing_to_the_daemon_cas_f65c()
     snapshot.ready_tasks.push(task("cas-next", TaskStatus::Open, None, Some("cas-next-train")));
     let action = supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), start, 600, |_| None);
     assert_eq!(action, Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-next".into()], idle_workers: Vec::new(),
+        task_ids: vec!["cas-next".into()], idle_workers: Vec::new(), ready_total: None,
     }));
 
     let mut tracker = SupervisorStallTracker::default();
@@ -365,6 +367,7 @@ fn an_unanswered_idle_page_keeps_asking_for_the_operator_until_delivered_gh1302(
     let actionable = Some(SupervisorActionableState::AssignReadyWork {
         task_ids: vec!["cas-ready".into()],
         idle_workers: vec!["gold-fox".into()],
+        ready_total: None,
     });
     let mut tracker = SupervisorStallTracker::default();
     let pages = |tracker: &mut SupervisorStallTracker, last_call: i64, minutes: std::ops::RangeInclusive<i64>| {
@@ -652,6 +655,7 @@ fn start_gated_task_is_never_named_for_assignment() {
         Some(SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-free".into()],
             idle_workers: vec!["lively-hawk-36".into()],
+            ready_total: None,
         })
     );
 
@@ -671,6 +675,7 @@ fn start_gated_task_is_never_named_for_assignment() {
         Some(SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-1cd0".into(), "cas-free".into()],
             idle_workers: vec!["lively-hawk-36".into()],
+            ready_total: None,
         })
     );
 }
@@ -739,6 +744,7 @@ fn stall_nudge_never_suggests_foreign_origin_tasks_cas_0c98() {
         Some(SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-local-ready".into()],
             idle_workers: vec!["gold-fox".into()],
+            ready_total: None,
         }),
         "the stall nudge must name only this project's task"
     );

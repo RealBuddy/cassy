@@ -400,7 +400,7 @@ fn enqueue_worker_attention_relay_for_episode(
         // free worker capacity can satisfy. A full machine is not a stall.
         let spawn_work = match next_step {
             crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                task_ids, idle_workers,
+                task_ids, idle_workers, ..
             } if *daemon_staff || idle_workers.is_empty() => {
                 let slots = crate::factory_build_routing::free_worker_slots(cas_dir);
                 if slots == 0 && idle_workers.is_empty() {
@@ -2473,7 +2473,7 @@ pub(super) mod worker_attention_tests {
         let held = enqueue_worker_attention_relay(&cas_dir,
             &crate::ui::factory::director::DirectorEvent::SupervisorStalled {
                 next_step: crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                    task_ids: vec!["cas-ready".into()], idle_workers: vec!["calm-owl".into()],
+                    task_ids: vec!["cas-ready".into()], idle_workers: vec!["calm-owl".into()], ready_total: None,
                 }, occurrence: "held-episode".into(), actionable_idle_secs: 600,
                 operator_page_episode: Some(chrono::Utc::now()),
                 daemon_staff: false,
@@ -2488,6 +2488,7 @@ pub(super) mod worker_attention_tests {
                     crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
                         task_ids: vec!["cas-ready".into()],
                         idle_workers: vec!["calm-owl".into()],
+                        ready_total: None,
                     },
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
@@ -2741,6 +2742,7 @@ pub(super) mod worker_attention_tests {
                 next_step: crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
                     task_ids: vec!["cas-ready".into()],
                     idle_workers: vec!["calm-owl".into()],
+                    ready_total: None,
                 },
                 occurrence: occurrence.into(),
                 actionable_idle_secs: 7200,

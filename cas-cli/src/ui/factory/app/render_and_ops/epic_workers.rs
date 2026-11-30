@@ -456,6 +456,10 @@ pub(crate) fn resolve_spawn_worktree_repo(
         );
     }
     if !ref_exists(&target_root, &target.target_branch) {
+        let trunk = Config::configured_epic_base_branch(&target_root)
+            .unwrap_or_else(|| target_git.detect_default_branch());
+        refuse_stale_epic_target(cas_dir, &target_root, Some(&target.task_id), &target.target_branch, &trunk)
+            .map_err(anyhow::Error::msg)?;
         anyhow::bail!(
             "cross-repo spawn: target_repo {} — target branch '{}' does not resolve to a commit",
             target_root.display(),
@@ -880,6 +884,7 @@ pub(crate) fn preflight_spawn_base(
         .unwrap_or_else(|| git.detect_default_branch());
     let trunk = task_base.target_branch().unwrap_or(&configured_trunk);
     let (base, _) = resolve_spawn_base(&task_base, focused_epic_branch, trunk);
+    refuse_stale_epic_target(cas_dir, &repo, task_id, &base, &configured_trunk)?;
     let recorded_epic = open_task_store_cached(cas_dir)
         .map_err(|error| error.to_string())?
         .epic_for_branch(&base)
@@ -912,6 +917,48 @@ pub(crate) fn preflight_spawn_base(
         ));
     }
     Ok(())
+}
+
+fn refuse_stale_epic_target(
+    cas_dir: &std::path::Path,
+    repo: &std::path::Path,
+    task_id: Option<&str>,
+    base: &str,
+    trunk: &str,
+) -> Result<(), String> {
+    use crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch;
+
+    let Some(id) = task_id else { return Ok(()) };
+    let store = open_task_store_cached(cas_dir).map_err(|error| error.to_string())?;
+    let Ok(task) = store.get(id) else { return Ok(()) };
+    let Some(declared) = task.deliverables.work_target.as_ref() else { return Ok(()) };
+    let target = normalize_external_target_branch(&declared.target_branch);
+    if target == trunk { return Ok(()) }
+    let owner = store.epic_for_branch(target).map_err(|error| error.to_string())?;
+    if !target.starts_with("epic/") && owner.is_none() { return Ok(()) }
+
+    let origin_ref = |branch: &str| format!("refs/remotes/origin/{branch}");
+    let local_ref = |branch: &str| format!("refs/heads/{branch}");
+    let refs = |branch: &str| [origin_ref(branch), local_ref(branch)];
+    let reason = if owner.as_ref().is_some_and(cas_types::Task::is_terminal) {
+        "is retired".to_string()
+    } else if !refs(target).iter().any(|reference| ref_exists(repo, reference)) {
+        "no longer exists".to_string()
+    } else if target != normalize_external_target_branch(base) {
+        return Ok(());
+    } else {
+        let Some(trunk_ref) = refs(trunk).into_iter().find(|reference| ref_exists(repo, reference)) else {
+            return Ok(());
+        };
+        let threshold = Config::load(cas_dir).unwrap_or_default().factory().stale_threshold_commits as usize;
+        let Some(behind) = refs(target).iter().filter_map(|reference| commits_behind(repo, reference, &trunk_ref)).min() else {
+            return Ok(());
+        };
+        if behind <= threshold { return Ok(()) }
+        format!("is {behind} commits behind {trunk} (limit {threshold})")
+    };
+    let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
+    Err(format!("SPAWN_TARGET_STALE: task {id} targets '{target}', which {reason}; retarget before retrying: {prefix}task action=update id={id} target_branch={trunk}"))
 }
 
 fn spawn_base_divergence_refusal(
@@ -2823,6 +2870,8 @@ impl WorkerSpawnContext {
                 let task_epic = task_base.epic().cloned();
                 let (parent_branch, base_source) =
                     resolve_spawn_base(&task_base, self.epic_branch.as_deref(), &trunk);
+                refuse_stale_epic_target(&self.cas_dir, &repo_root, task_id, &parent_branch, &configured_trunk)
+                    .map_err(anyhow::Error::msg)?;
                 let mut notices: Vec<String> = Vec::new();
                 let recorded_epic = open_task_store_cached(&self.cas_dir)?.epic_for_branch(&parent_branch)?;
                 let managed_epic = parent_branch.starts_with("epic/") && recorded_epic.is_some();
