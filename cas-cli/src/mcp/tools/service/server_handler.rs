@@ -2030,7 +2030,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn task_scoped_spawn_can_restaff_after_shutdown_cas_3a51() {
-        use crate::ui::factory::app::render_and_ops::epic_workers::{
+        use crate::ui::factory::{
             WorkerRetirement, assign_task_to_new_worker_with_review, settle_retired_worker_bindings,
         };
         use cas_store::{SpawnLifecycleState, SpawnRequest};
