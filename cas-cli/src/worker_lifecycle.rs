@@ -226,8 +226,7 @@ fn reconcile_context(
                 .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
         });
         if checkpointed && clean {
-            let spec = crate::mcp::tools::service::factory_ops::worker_spec_from_agent(worker);
-            cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default())
+            let spec = crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(worker)
                 .map_err(|error| crate::error::CasError::Other(error.to_string()))?;
             let recipe = serde_json::to_string(&spec)?;
             crate::store::open_spawn_queue_store(root)?.enqueue_recycle(

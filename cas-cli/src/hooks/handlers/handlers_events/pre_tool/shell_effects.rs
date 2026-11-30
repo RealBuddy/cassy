@@ -19,6 +19,111 @@ pub(super) struct ShellEffects {
 
 type Directories = Vec<Option<PathBuf>>;
 
+pub(super) fn project_generated_artifact_preview(
+    script: &str,
+    artifact_root: impl FnOnce() -> Option<PathBuf>,
+) -> Option<String> {
+    let (name, substitution) = script.trim_start_matches([' ', '\t', '\n']).split_once("=$(")?;
+    if !is_shell_variable_name(name) || !name.as_bytes().first()?.is_ascii_lowercase() {
+        return None;
+    }
+    let closing = substitution_end(substitution.as_bytes(), 0, 0)?;
+    let body = factory_shell_lex(&substitution[..closing], false, 0);
+    if body.unresolved_at.is_some() || !body.literals.iter().all(|literal| *literal) {
+        return None;
+    }
+    let words = body.tokens.iter().map(|token| match token {
+        ShellToken::Word(word) => Some(word.as_str()),
+        _ => None,
+    }).collect::<Option<Vec<_>>>()?;
+    let (parent, template) = match words.as_slice() {
+        ["mktemp", "-d", "-p", parent] => (Path::new(parent), "tmp.XXXXXXXXXX"),
+        ["mktemp", "-d", "-p", parent, template] | ["mktemp", "-d", "-p", parent, "--", template] => {
+            (Path::new(parent), *template)
+        }
+        ["mktemp", "-d", template] | ["mktemp", "-d", "--", template] => {
+            let path = Path::new(template);
+            (path.parent()?, path.file_name()?.to_str()?)
+        }
+        _ => return None,
+    };
+    if !template.ends_with("XXX") || !plain_preview_filename(template) || !parent.is_absolute()
+        || parent.to_str()?.chars().any(|ch| ch.is_control() || "$`*?[]{}".contains(ch))
+    {
+        return None;
+    }
+    let mut tail = substitution[closing + 1..].trim_start_matches([' ', '\t']).strip_prefix("&&")?;
+    let binding = |target: &str| {
+        target == name || target.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) == Some(name)
+    };
+    let mut extracts = Vec::new();
+    let preview = loop {
+        tail = tail.trim_start_matches([' ', '\t', '\n']);
+        if let Some(inner) = tail.strip_prefix('(') {
+            let end = substitution_end(inner.as_bytes(), 0, 0)?;
+            if !inner[end + 1..].trim_matches([' ', '\t', '\n']).is_empty() {
+                return None;
+            }
+            let (cd, preview) = inner[..end].split_once("&&")?;
+            let target = cd.trim_matches([' ', '\t', '\n']).strip_prefix("cd ")?.trim_start_matches([' ', '\t']);
+            if !quoted_preview_variable(target).is_some_and(binding)
+                || preview.trim_matches([' ', '\t', '\n']).is_empty()
+            {
+                return None;
+            }
+            break &inner[cd.len() + 2..=end];
+        }
+        let (extract, rest) = tail.split_once("&&")?;
+        let lexed = factory_shell_lex(extract, false, 0);
+        let [ShellToken::Word(git), ShellToken::Word(show), ShellToken::Word(spec), ShellToken::Operator('>'), ShellToken::Word(_)] = lexed.tokens.as_slice() else {
+            return None;
+        };
+        if lexed.unresolved_at.is_some() || !lexed.literals[..3].iter().all(|literal| *literal)
+            || git != "git" || show != "show" || spec.starts_with('-')
+            || !spec.split_once(':').is_some_and(|(revision, path)| !revision.is_empty() && !path.is_empty())
+            || !spec.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-@^~/:".contains(&byte))
+        {
+            return None;
+        }
+        let (variable, leaf) = quoted_preview_variable(extract[lexed.ends[3]..].trim_matches([' ', '\t']))?
+            .split_once('/')?;
+        if !binding(variable) || !plain_preview_filename(leaf) {
+            return None;
+        }
+        extracts.push((spec.clone(), leaf));
+        tail = rest;
+    };
+
+    let artifact_root = artifact_root()?;
+    let relative = parent.strip_prefix(&artifact_root).ok()?;
+    let mut components = relative.components();
+    let Some(std::path::Component::Normal(task)) = components.next() else { return None; };
+    if !crate::task_ownership::is_task_id(task.to_str()?)
+        || !components.all(|component| matches!(component, std::path::Component::Normal(_)))
+        || !std::fs::symlink_metadata(&artifact_root).ok()?.is_dir()
+        || parent.canonicalize().ok()? != artifact_root.canonicalize().ok()?.join(relative)
+        || !parent.is_dir()
+    {
+        return None;
+    }
+    let fresh = parent.join(UNKNOWN_DIRECTORY);
+    let mut projected = format!("mkdir -- {} && ", quote(fresh.to_str()?));
+    for (spec, leaf) in extracts {
+        projected.push_str(&format!("git show {} > {} && ", quote(&spec), quote(fresh.join(leaf).to_str()?)));
+    }
+    projected.push_str(&format!("(cd {} &&{preview}", quote(fresh.to_str()?)));
+    Some(projected)
+}
+
+fn plain_preview_filename(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+fn quoted_preview_variable(word: &str) -> Option<&str> {
+    word.strip_prefix('"')?.strip_suffix('"')?.strip_prefix('$')
+}
+
 pub(super) fn collect(command: &str, cwd: &Path) -> Result<ShellEffects, &'static str> {
     let mut effects = ShellEffects::default();
     collect_script(

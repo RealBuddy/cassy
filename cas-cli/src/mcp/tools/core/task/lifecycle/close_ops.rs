@@ -6658,6 +6658,9 @@ impl CasCore {
             message: Cow::from(format!("Task not found: {e}")),
             data: None,
         })?;
+        if let Some(rebound) = self.rebind_inherited_start_before_park(task_store.as_ref(), &task) {
+            task = rebound;
+        }
 
         if super::super::repeat_review::settle(&self.cas_root, &task.id)
             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?.is_some()
@@ -6931,7 +6934,7 @@ impl CasCore {
                     self.cas_root.parent().unwrap_or(&self.cas_root).to_path_buf()
                 });
             // gate[G-31 park integrity]: Proof claim receipt required
-            if let Err(message) = proof_claims::validate_claims(reason, &self.cas_root, &receipt_root) {
+            if let Err(message) = proof_claims::validate_claims(reason, &self.cas_root, &receipt_root, &task.id) {
                 let message = crate::gates::tag("G-31", message);
                 if !park_gated {
                     return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, message)));
@@ -8505,16 +8508,20 @@ impl CasCore {
                     }
                     // Every park must make cited proof portable before a peer
                     // verifier can be asked to review the delivery (cas-dae1).
-                    if gate_refusals.is_empty() {
+                    let evidence_warning = if gate_refusals.is_empty() {
                         let mut evidence_task = task.clone();
                         evidence_task.deliverables.parked_close_reason = req.reason.clone();
-                        if let Err(refusal) = crate::artifacts::proof::publish_routed_evidence(
+                        match crate::artifacts::proof::publish_routed_evidence(
                             &self.cas_root, &evidence_task,
                             worker_worktree_path.as_deref().unwrap_or(close_project_root.as_path()),
                         ) {
-                            gate_refusals.push(refusal);
+                            Ok(warning) => warning,
+                            Err(refusal) => {
+                                gate_refusals.push(refusal);
+                                None
+                            }
                         }
-                    }
+                    } else { None };
                     if !gate_refusals.is_empty() {
                         return Ok(Self::tool_error(gate_preflight::park_reply(gate_refusals)));
                     }
@@ -8632,7 +8639,7 @@ impl CasCore {
                     } else {
                         msg
                     };
-                    let msg = format!("{msg}{impact_warning}");
+                    let msg = format!("{msg}{impact_warning}{}", evidence_warning.unwrap_or_default());
                     let msg = match self.dispatch_independent_qa(
                         &task,
                         &close_project_root,

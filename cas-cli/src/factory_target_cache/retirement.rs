@@ -229,7 +229,12 @@ fn retire(
     probe: impl Fn(&Path, &Path, &[i32]) -> bool,
     registry: impl Fn(&Path, &Path) -> io::Result<bool>,
 ) -> io::Result<bool> {
-    let worktree = worktree.canonicalize()?;
+    let removed = crate::factory_scratch::removed_worker(cas_root, worktree);
+    let worktree = if removed {
+        worktree.to_path_buf()
+    } else {
+        worktree.canonicalize()?
+    };
     let workers = cas_root.join("worktrees").canonicalize()?;
     if worktree.parent() != Some(workers.as_path()) {
         return Ok(false);
@@ -241,16 +246,15 @@ fn retire(
     let Some(repo) = cas_root.parent() else {
         return Ok(false);
     };
-    let Some(identity) = list_validated_git_worktrees(repo)
-        .into_iter()
-        .find(|tree| tree.path.canonicalize().ok().as_ref() == Some(&worktree))
-    else {
-        return Ok(false);
+    let identity = if removed {
+        None
+    } else {
+        list_validated_git_worktrees(repo)
+            .into_iter()
+            .find(|tree| tree.path.canonicalize().ok().as_ref() == Some(&worktree))
     };
-    let Some(head) = identity.commit.as_deref() else {
-        return Ok(false);
-    };
-    if expected_head.is_some_and(|expected| expected != head) {
+    let head = identity.as_ref().and_then(|tree| tree.commit.as_deref());
+    if (!removed && head.is_none()) || expected_head.is_some_and(|expected| Some(expected) != head) {
         return Ok(false);
     }
     let Some(_lane) = crate::factory_worker_check::try_lock_lane(cas_root, &worktree)? else {
@@ -258,13 +262,17 @@ fn retire(
     };
     // cas-3f93: follow a target relocated under `[factory] scratch_root`.
     let target = crate::factory_scratch::worker_target_dir(&worktree);
+    #[cfg(unix)]
+    if removed && super::owner::slot_key(&target).is_none() {
+        return Ok(false);
+    }
     let temporary = crate::factory_scratch::test_tmp_dir(cas_root, &worktree);
     let in_use = |old: &Path, new: &Path, descriptors: &[i32]| {
         probe(old, new, descriptors)
             || (temporary.exists() && probe(&temporary, &temporary, descriptors))
     };
     match fs::symlink_metadata(&target) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if !removed && error.kind() == io::ErrorKind::NotFound => {
             if temporary.exists() && probe(&temporary, &temporary, &[]) { return Ok(false); }
             crate::factory_scratch::reclaim_test_tmp(cas_root, &worktree)?;
             return Ok(true);
@@ -274,7 +282,7 @@ fn retire(
         Ok(_) => {}
     }
     #[cfg(unix)]
-    let mut target_lease = match super::owner::for_retirement(cas_root, &worktree) {
+    let mut target_lease = match super::owner::open_target(cas_root, &worktree, &target, false) {
         Ok(Some(lease)) => lease,
         result => {
             let bytes: u64 = WalkDir::new(&target)
@@ -357,7 +365,7 @@ fn retire(
     let destination = artifacts
         .join("retired-target")
         .join(worker)
-        .join(format!("{head}-{stamp}"));
+        .join(format!("{}-{stamp}", head.unwrap_or("removed")));
     if destination.starts_with(&target) {
         return Err(io::Error::other("durable artifact root is inside target"));
     }
@@ -372,7 +380,7 @@ fn retire(
     }
     copy_evidence(&target, &destination)?;
     #[cfg(unix)]
-    if super::owner::slot_key(&target).is_some()
+    if !removed && super::owner::slot_key(&target).is_some()
         && let Ok(metadata) = fs::symlink_metadata(worktree.join("target"))
         && metadata.is_dir()
     {
@@ -387,11 +395,14 @@ fn retire(
     }
     if registry(cas_root, &worktree)?
         || in_use(&target, &target, &descriptors)
-        || !list_validated_git_worktrees(repo).iter().any(|tree| {
-            tree.path.canonicalize().ok().as_ref() == Some(&worktree)
-                && tree.commit.as_deref() == Some(head)
-                && tree.git_admin_dir == identity.git_admin_dir
-        })
+        || match identity {
+            Some(ref identity) => !list_validated_git_worktrees(repo).iter().any(|tree| {
+                tree.path.canonicalize().ok().as_ref() == Some(&worktree)
+                    && tree.commit.as_deref() == head
+                    && tree.git_admin_dir == identity.git_admin_dir
+            }),
+            None => !crate::factory_scratch::removed_worker(cas_root, &worktree),
+        }
     {
         return Ok(false);
     }

@@ -3986,6 +3986,8 @@ Capped worker checks and named tests use sccache for leased build slots when
 it is available on PATH. They otherwise compile directly. The sccache launcher
 closes the inherited target lease before starting the client, including when
 the client starts a replacement server. Cargo holds the lease for the build.
+Sandboxed macOS Claude workers use a Unix socket and disk cache within their
+checkout's temporary directory. A launch without that socket grant compiles directly.
 `CAS_FACTORY_DISABLE_SCCACHE=1` compiles directly. Capped runs clear inherited
 workspace wrappers and Cargo-config fallbacks. Supervisor and CI builds keep
 their configured wrappers.
@@ -5288,6 +5290,15 @@ from automatic project cleanup: a flat directory can contain more than one
 project's evidence. New writes, issue attachments, QA rounds, message spills,
 search discovery and cleanup use the scoped namespace. No automatic file move
 or ownership guess is made for legacy directories.
+
+For a worker's artifact preview, use a literal absolute template under the
+task artifact directory with `scratch=$(mktemp -d '…/preview.XXXXXX')` or
+`scratch=$(mktemp -d -p '…' preview.XXXXXX)`. Chain the assignment, any
+`git show REV:PATH > "$scratch/file"` extracts, and
+`(cd "$scratch" && <preview command>)` with `&&` so the preview only runs
+after directory creation succeeds. The guards check the generated directory
+as a new child of its literal parent. Dynamic templates and symlink escapes
+do not qualify.
 
 
 ### Factory delivery scope and reference admission
