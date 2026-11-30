@@ -1073,7 +1073,7 @@ pub struct CoordinationRequest {
     pub external_ref: Option<String>,
 
     /// Immutable idempotency key for external-work mutations; claim_status lookup key.
-    #[schemars(description = "External-work mutation: optional lowercase UUID request_id. claim_status: required original request_id")]
+    #[schemars(description = "spawn_workers or external-work mutation: optional UUID identifying one dispatch. Reuse it with the same arguments to recover an uncertain outcome, or use a new UUID for a deliberate new dispatch. claim_status: required original request_id")]
     #[serde(default)]
     pub request_id: Option<String>,
 
