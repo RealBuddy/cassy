@@ -13,7 +13,6 @@ pub fn is_native_codex_pre_tool(args: &[String]) -> bool {
         && std::env::var("CAS_HOOK_HARNESS").as_deref() == Ok("codex")
 }
 
-// gate[H-01 pre-tool]: Codex native entry fail-closed
 fn bounded_cargo_validation<F>(budget: Duration, validate: F) -> HookOutput
 where
     F: FnOnce() -> Result<HookOutput, crate::error::MemError> + Send + 'static,
@@ -25,10 +24,10 @@ where
         })
         .is_err()
     {
-        return HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-01", UNAVAILABLE));
+        return HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-02", UNAVAILABLE));
     }
     let Ok(Ok(output)) = receiver.recv_timeout(budget) else {
-        return HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-01", UNAVAILABLE));
+        return HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-02", UNAVAILABLE));
     };
     // A successful callback must carry the rewrite Codex actually applies;
     // an empty/invalid output would otherwise execute the original Cargo.
@@ -42,7 +41,14 @@ where
     {
         output
     } else {
-        HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-01", UNAVAILABLE))
+        HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-02", UNAVAILABLE))
+    }
+}
+
+// gate[H-01 pre-tool]: Codex native entry fail-closed
+fn record_unavailable(input: &HookInput, message: &str) {
+    if let Ok(root) = crate::store::find_cas_root() {
+        crate::hooks::handlers::handlers_events::record_demoted(Some(input), &root, &crate::gates::tag("H-01", message));
     }
 }
 
@@ -73,7 +79,64 @@ pub(super) fn process_native_input(text: &str) -> anyhow::Result<HookOutput> {
         bounded_cargo_validation(VALIDATION_BUDGET, move || handle_hook("PreToolUse", input))
     } else {
         super::init_hook_logging(false);
-        handle_hook("PreToolUse", input)?
+        match handle_hook("PreToolUse", input.clone()) {
+            Ok(output) => output,
+            Err(_) => {
+                record_unavailable(&input, "CASSY GUARD UNAVAILABLE: hook processing failed.");
+                crate::hooks::handlers::handlers_events::pre_tool_without_stores(&input)
+            }
+        }
     };
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestEnvGuard;
+    use cas_store::EventStore;
+    use cas_types::EventType;
+
+    #[test]
+    fn native_entry_runs_the_store_free_guards_and_stays_closed_on_unreadable_input() {
+        let mut env = TestEnvGuard::temp_home();
+        let project = tempfile::tempdir().unwrap();
+        let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+        env.set("CAS_ROOT", &cas_root);
+        env.set("CAS_HOOK_HARNESS", "codex");
+        env.set("CAS_AGENT_NAME", "native-fixture");
+
+        let truncated = format!(
+            r#"{{"session_id":"019a6c1e-7d2b-7c90-8c1e-0f3a5b7d9e21","turn_id":"turn-1","cwd":"{}","hook_event_name":"PreToolUse","model":"gpt-5","permission_mode":"default","tool_name":"Bash","tool_input":{{"command":"ls"#,
+            project.path().display()
+        );
+        let output = process_native_input(&truncated).unwrap();
+        let reason = crate::gates::facts::hook_denial(&output).expect("an unreadable payload cannot be checked, so it stays closed");
+        assert!(crate::gates::codes_in(reason).contains(&"H-01"), "{reason}");
+
+        let call = |tool: &str, tool_input: serde_json::Value| -> HookInput {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "019a6c1e-7d2b-7c90-8c1e-0f3a5b7d9e21", "turn_id": "turn-1", "cwd": project.path(),
+                "hook_event_name": "PreToolUse", "model": "gpt-5", "permission_mode": "default",
+                "tool_name": tool, "tool_input": tool_input, "tool_use_id": "call_FixtureNative",
+            })).unwrap()
+        };
+        let secret = crate::hooks::handlers::handlers_events::pre_tool_without_stores(
+            &call("Read", serde_json::json!({"file_path": project.path().join(".env")})),
+        );
+        let reason = crate::gates::facts::hook_denial(&secret).expect("a secret path stays closed");
+        assert!(crate::gates::codes_in(reason).contains(&"H-33"), "{reason}");
+        let ordinary = crate::hooks::handlers::handlers_events::pre_tool_without_stores(
+            &call("Bash", serde_json::json!({"command": "ls"})),
+        );
+        assert!(crate::gates::facts::hook_denial(&ordinary).is_none());
+
+        let input = call("Bash", serde_json::json!({"command": "ls"}));
+        record_unavailable(&input, "CASSY GUARD UNAVAILABLE: hook processing failed.");
+        let facts = crate::store::open_event_store(&cas_root).unwrap().list_by_type(EventType::GateRefused, 10).unwrap();
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        let metadata = facts[0].metadata.as_ref().unwrap();
+        assert_eq!((facts[0].entity_id.as_str(), metadata["outcome"].as_str(), metadata["harness"].as_str(), metadata["actor"].as_str()),
+            ("H-01", Some("allowed"), Some("codex"), Some("native-fixture")));
+    }
 }

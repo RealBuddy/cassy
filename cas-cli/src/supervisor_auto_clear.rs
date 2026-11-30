@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) const SOURCE: &str = "supervisor-auto-clear";
-const BELOW_THRESHOLD_SOURCE: &str = "supervisor-auto-clear:latest-call-below-threshold";
 const ROLE: &str = "supervisor";
 /// A turn read back from an old transcript is history, not a wake.
 const FRESH_MINUTES: i64 = 30;
@@ -59,6 +58,7 @@ enum Phase {
         dir: PathBuf,
         before: BTreeSet<PathBuf>,
     },
+    RestartQueued { queued_at: DateTime<Utc> },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -86,8 +86,6 @@ pub(crate) struct TurnEnd<'a> {
     pub harness_session: &'a str,
     pub transcript: &'a Path,
     pub at: DateTime<Utc>,
-    /// Ledger total across the wake's calls, used only to explain a skip.
-    pub wake_input_tokens: Option<u64>,
     /// A newer turn had already started when the scan stopped reading.
     pub mid_turn: bool,
 }
@@ -98,6 +96,7 @@ pub(crate) enum Step {
     Deferred(Vec<String>),
     HandoffSaved(String),
     ClearQueued(i64),
+    RestartQueued,
     Resumed(String),
 }
 
@@ -153,7 +152,7 @@ pub(crate) fn record_harness_window(root: &Path, harness_session: &str, window: 
     }
 }
 
-fn harness_window(root: &Path, harness_session: &str) -> Option<u64> {
+pub(crate) fn harness_window(root: &Path, harness_session: &str) -> Option<u64> {
     std::fs::read_to_string(window_path(root, harness_session)).ok()?.trim().parse().ok()
 }
 
@@ -176,7 +175,6 @@ pub(crate) fn idle_blockers(
     agent: &Agent,
     factory_session: &str,
 ) -> Vec<String> {
-    use crate::mcp::tools::core::workflow::release_freeze;
     let mut blockers = Vec::new();
     if let Ok(entries) = std::fs::read_dir(root.join("locks").join("delivery-target")) {
         for entry in entries.flatten() {
@@ -187,26 +185,6 @@ pub(crate) fn idle_blockers(
             }
             let _ = fs2::FileExt::unlock(&file);
         }
-    }
-    match crate::store::open_task_store(root).and_then(|store| Ok(store.list(None)?)) {
-        Ok(tasks) => {
-            for task in &tasks {
-                if crate::train_guardrails::repair_cycle_open(task, &tasks) {
-                    blockers.push(format!("release train {} has a repair cycle open", task.id));
-                }
-                if release_freeze::freeze_of(task).is_some()
-                    && release_freeze::active(root, task).is_some()
-                {
-                    blockers.push(format!("release train {} is frozen for a cut", task.id));
-                }
-                if !task.is_terminal()
-                    && task.labels.iter().any(|label| label == release_freeze::REPAIR_LABEL)
-                {
-                    blockers.push(format!("release repair {} is open", task.id));
-                }
-            }
-        }
-        Err(error) => blockers.push(format!("tasks unreadable: {error}")),
     }
     match crate::store::open_reminder_store(root).and_then(|store| Ok(store.list_pending(&agent.id)?)) {
         Ok(reminders) => {
@@ -481,22 +459,10 @@ pub(crate) fn on_turn_end(root: &Path, queue: &dyn PromptQueueStore, turn: &Turn
                 return Ok(Step::Nothing);
             }
             if trigger_tokens < budget {
-                if let Some(wake_tokens) = turn.wake_input_tokens.filter(|total| *total > cap) {
-                    let notice = format!(
-                        "{}\nAutomatic context clear skipped. The latest call used {} input tokens, below the {} threshold. The wake ledger totals {} across calls.",
-                        crate::supervisor_message_wakes::QUIET,
-                        tokens(trigger_tokens), tokens(budget), tokens(wake_tokens),
-                    );
-                    queue.enqueue_idempotent(
-                        BELOW_THRESHOLD_SOURCE, &turn.agent.name, &notice, Some(turn.factory_session),
-                        Some("Automatic context clear skipped"), Some(NotificationPriority::Normal),
-                        &format!("{BELOW_THRESHOLD_SOURCE}:{}:{}:{}", turn.agent.id, turn.harness_session, turn.at.timestamp_micros()),
-                        Some(&QueueOrigin::Daemon),
-                    )?;
-                }
                 return Ok(Step::Nothing);
             }
-            if crate::factory_context_reset::context_reset_command(turn.cli).is_none() {
+            if turn.cli != cas_mux::SupervisorCli::Codex
+                && crate::factory_context_reset::context_reset_command(turn.cli).is_none() {
                 return Ok(Step::Nothing);
             }
             State {
@@ -522,7 +488,7 @@ pub(crate) fn on_turn_end(root: &Path, queue: &dyn PromptQueueStore, turn: &Turn
             return Ok(Step::Nothing);
         }
     }
-    if matches!(state.phase, Phase::ClearQueued { .. }) {
+    if matches!(state.phase, Phase::ClearQueued { .. } | Phase::RestartQueued { .. }) {
         return Ok(Step::Nothing);
     }
     let mut blockers = idle_blockers(root, queue, turn.agent, turn.factory_session);
@@ -543,19 +509,24 @@ pub(crate) fn on_turn_end(root: &Path, queue: &dyn PromptQueueStore, turn: &Turn
         Phase::Deferred => {
             state.focus_epic_id = crate::ops::fleet::pinned_epic(turn.factory_session);
             let handoff_id = save_handoff(root, turn.agent, &state)?;
+            let (reset_action, summary) = if turn.cli == cas_mux::SupervisorCli::Codex {
+                ("restarts your session", "Context budget: save judgement, then Cassy restarts")
+            } else {
+                ("clears your context", "Context budget: save judgement, then Cassy clears")
+            };
             let notice = format!(
                 "Context budget: your latest call at {} used {} input tokens; the context threshold is {}. Cassy saved your handoff as {handoff_id} \
                  from facts (owned tasks, operator approvals from decision notes, pending asks, workers). In this turn, add only \
                  judgement Cassy can't know (what you were about to do, promises, risks) with `memory action=remember \
                  entry_type=handoff content=\"<your lines>\"`; Cassy merges it under the facts. Start no new work. When this \
-                 turn ends and nothing is in flight, Cassy clears your context. Workers keep running, and the handoff is \
+                 turn ends and nothing is in flight, Cassy {reset_action}. Workers keep running, and the handoff is \
                  injected into your new session.",
                 crate::cli::release_report::eastern_time(state.triggered_at),
                 tokens(state.trigger_tokens),
                 tokens(state.budget),
             );
             let notice_id = queue.enqueue_idempotent(
-                SOURCE, &turn.agent.name, &notice, Some(turn.factory_session), Some("Context budget: save judgement, then Cassy clears"),
+                SOURCE, &turn.agent.name, &notice, Some(turn.factory_session), Some(summary),
                 Some(NotificationPriority::High), &format!("{SOURCE}:notice:{handoff_id}"), Some(&QueueOrigin::Daemon),
             )?;
             let notice_id = match notice_id {
@@ -567,6 +538,12 @@ pub(crate) fn on_turn_end(root: &Path, queue: &dyn PromptQueueStore, turn: &Turn
         }
         Phase::AwaitingJudgement { handoff_id, saved_at, .. } => {
             let handoff_id = merge_judgement(root, &handoff_id, saved_at, turn.agent)?;
+            if turn.cli == cas_mux::SupervisorCli::Codex {
+                crate::factory_daemon_health::request_supervisor_restart(root, turn.factory_session, SOURCE)?;
+                state.phase = Phase::RestartQueued { queued_at: Utc::now() };
+                save(root, &state)?;
+                return Ok(Step::RestartQueued);
+            }
             let dir = turn.transcript.parent().context("transcript has no directory")?.to_path_buf();
             let before = crate::factory_context_reset::snapshot_transcripts(std::slice::from_ref(&dir));
             let control_id = queue
@@ -587,7 +564,7 @@ pub(crate) fn on_turn_end(root: &Path, queue: &dyn PromptQueueStore, turn: &Turn
                 agent = %turn.agent.name, control_id, trigger_tokens = state.trigger_tokens, "automatic supervisor context clear queued");
             Ok(Step::ClearQueued(control_id))
         }
-        Phase::ClearQueued { .. } => Ok(Step::Nothing),
+        Phase::ClearQueued { .. } | Phase::RestartQueued { .. } => Ok(Step::Nothing),
     }
 }
 
@@ -595,6 +572,12 @@ pub(crate) fn on_turn_end(root: &Path, queue: &dyn PromptQueueStore, turn: &Turn
 /// its handoff. Called on every scan; cheap when no clear is queued.
 pub(crate) fn poll(root: &Path, queue: &dyn PromptQueueStore, agent: &Agent, factory_session: &str) -> anyhow::Result<Step> {
     let Some(state) = load(root, &agent.id)? else { return Ok(Step::Nothing) };
+    if let Phase::RestartQueued { queued_at } = state.phase {
+        if Utc::now() - queued_at > Duration::seconds(crate::factory_daemon_health::SUPERVISOR_RESTART_REQUEST_TTL_SECS) {
+            clear_state(root, &agent.id);
+        }
+        return Ok(Step::Nothing);
+    }
     let Phase::ClearQueued { handoff_id, queued_at, dir, before } = &state.phase else {
         return Ok(Step::Nothing);
     };

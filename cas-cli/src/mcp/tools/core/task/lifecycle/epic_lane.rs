@@ -431,7 +431,8 @@ pub(crate) fn published_release_note(
             store.get_parent_epic(&subject.id).ok()??
         };
         let branch = super::super::repo_context::effective_epic_branch(&epic)?;
-        let repo = crate::train_guardrails::train_repo_root(root, &epic).ok()?;
+        let target = epic.deliverables.work_target.as_ref()?;
+        let repo = super::super::repo_context::resolve_repo_context(root, target).ok()?.repo_root;
         if subject.task_type != cas_types::TaskType::Epic
             && let Some(target) = super::super::repo_context::effective_task_work_target(subject, Some(&epic))
             && (target.target_branch.strip_prefix("origin/").unwrap_or(&target.target_branch) != branch

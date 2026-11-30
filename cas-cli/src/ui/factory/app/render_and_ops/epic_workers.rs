@@ -836,6 +836,22 @@ pub(crate) fn spawn_worktree_repo_root(
     resolve_spawn_worktree_repo(cas_dir, session_repo_root, base.work_target()).map_err(|error| error.to_string())
 }
 
+/// cas-dc08 (N1): the registry a spawn's names are checked against, read from
+/// the repository the provisioner will use. It reads Git and the stores, so
+/// the daemon runs it on a blocking thread, never on its loop.
+pub(crate) fn load_spawn_name_registry(
+    cas_dir: &std::path::Path,
+    project_path: &std::path::Path,
+    task_id: Option<&str>,
+) -> Result<crate::factory_isolation::WorkerNameRegistry, String> {
+    // Not a repository (a `--no-worktrees` fleet): no branches to read.
+    let session_repo = crate::worktree::GitOperations::detect_repo_root(project_path)
+        .unwrap_or_else(|_| project_path.to_path_buf());
+    let repo = spawn_worktree_repo_root(cas_dir, &session_repo, task_id)?;
+    crate::factory_isolation::WorkerNameRegistry::load(cas_dir, &repo)
+        .map_err(|error| format!("spawn refused: {error}. No worker was started."))
+}
+
 pub(crate) fn preflight_spawn_base(
     cas_dir: &std::path::Path,
     session_repo_root: &std::path::Path,
@@ -1287,6 +1303,35 @@ fn epic_reconcile_command(repo: &std::path::Path, epic: &str, parent: &str) -> R
     Ok(format!("{switch} && {merge}"))
 }
 
+/// An epic that is only behind its parent (each side has its own commits,
+/// and they merge cleanly) is cut as-is: no ref moves, and the worker merges
+/// the parent on its task branch when it needs it. A real conflict refuses,
+/// naming a route a worker can finish on a task branch (H-39 forbids epic
+/// commits) beside the manual reconcile command.
+fn diverged_epic_spawn(
+    repo: &std::path::Path,
+    epic: &str,
+    parent_ref: &str,
+) -> Result<String, String> {
+    let git = crate::worktree::GitOperations::new(repo.to_path_buf());
+    let conflicts = git
+        .preflight_merge_conflicts(epic, parent_ref)
+        .map_err(|error| format!("could not test merging '{parent_ref}' into epic base '{epic}': {error}"))?;
+    let (epic_sha, parent_sha) = (short_sha(repo, epic), short_sha(repo, parent_ref));
+    if conflicts.is_empty() {
+        let behind = commits_behind(repo, epic, parent_ref).unwrap_or(0);
+        return Ok(format!(
+            "EPIC BEHIND PARENT (CLEAN MERGE): epic base '{epic}' ({epic_sha}) lacks {behind} commit(s) from '{parent_ref}' ({parent_sha}) and merges with it cleanly; the worker is cut from the epic tip unchanged. Merge '{parent_ref}' on the task branch if the task needs those commits."
+        ));
+    }
+    Err(format!(
+        "epic base '{epic}' ({epic_sha}) and recorded parent '{parent_ref}' ({parent_sha}) have diverged and conflict in {}; refusing to cut a worker from an unreconciled base. Worker route: on a task branch cut from '{epic}', run `git merge {parent_ref}`, resolve those paths and deliver the task to '{epic}'. Reconcile: `{}`{}",
+        conflicts.join(", "),
+        epic_reconcile_command(repo, epic, parent_ref)?,
+        git.reconcile_commit_cause(parent_ref, epic),
+    ))
+}
+
 /// Fast-forward an epic's local base ref from the parent branch it recorded
 /// when the two histories are cleanly aligned. A spawned worker merges back
 /// into the epic ref, so updating *and publishing* that ref (rather than
@@ -1366,13 +1411,7 @@ fn refresh_epic_base_from_parent(
             }
         }
         if reset_reason.is_none() {
-            return Err(format!(
-                "epic base '{epic_branch}' ({}) and recorded parent '{parent_ref}' ({}) have diverged; refusing to cut a worker from an unreconciled base. Reconcile: `{}`{}",
-                &epic_sha[..epic_sha.len().min(8)],
-                &parent_sha[..parent_sha.len().min(8)],
-                epic_reconcile_command(repo_root, epic_branch, parent_ref)?,
-                git.reconcile_commit_cause(parent_ref, epic_branch),
-            ));
+            return diverged_epic_spawn(repo_root, epic_branch, parent_ref).map(Some);
         }
     }
 
@@ -1812,11 +1851,18 @@ fn worker_has_open_tasks(cas_dir: &std::path::Path, agent_id: &str) -> bool {
 ///
 /// Returns `true` when the task is assigned to `worker_name` after this call
 /// (including already-ours), `false` on any miss/skip/error.
-pub(crate) fn assign_task_to_new_worker(
+#[cfg(test)]
+fn assign_task_to_new_worker(
     cas_dir: &std::path::Path,
     task_id: &str,
     worker_name: &str,
 ) -> bool {
+    assign_task_to_new_worker_with_review(cas_dir, task_id, worker_name).is_ok()
+}
+
+pub(crate) fn assign_task_to_new_worker_with_review(
+    cas_dir: &std::path::Path, task_id: &str, worker_name: &str,
+) -> Result<Option<String>, String> {
     let store = match open_task_store_cached(cas_dir) {
         Ok(store) => store,
         Err(e) => {
@@ -1824,7 +1870,7 @@ pub(crate) fn assign_task_to_new_worker(
                 task_id, worker_name, error = %e,
                 "cas-6913: failed to open task store for spawn-time task pre-assignment"
             );
-            return false;
+            return Err(format!("could not open the task store to confirm the pre-assignment: {e}"));
         }
     };
 
@@ -1835,7 +1881,7 @@ pub(crate) fn assign_task_to_new_worker(
                 task_id, worker_name, error = %e,
                 "cas-6913: task not found for spawn-time pre-assignment"
             );
-            return false;
+            return Err(format!("task {task_id} could not be read: {e}"));
         }
     };
 
@@ -1849,39 +1895,40 @@ pub(crate) fn assign_task_to_new_worker(
             status = %task.status,
             "cas-8aee: refusing spawn-time pre-assignment for terminal task"
         );
-        return false;
+        return Err(format!("task {task_id} is terminal ({}) and must not be pre-assigned or briefed", task.status));
     }
 
     if let Err(error) = crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None) {
         tracing::warn!(task_id, %error, "refused worker review assignment");
-        return false;
+        return Err(error.to_string());
     }
 
-    if let Some(ref existing) = task.assignee {
-        if existing == worker_name {
-            // Early-assign already pinned this worker (cas-7a94 isolate path).
-            return true;
-        }
+    let review = crate::mcp::tools::core::task::repeat_review::require_review(cas_dir, &task.id)
+        .map_err(|error| error.message.into_owned())?;
+    if task.assignee.as_deref() == Some(worker_name) {
+        return Ok(review);
+    }
+
+    let task = if let Some(ref existing) = task.assignee {
         if let Err(reason) = reset_stale_preassign_holder(cas_dir, &task, existing) {
             tracing::warn!(
                 task_id, worker_name, existing_assignee = %existing, reason,
                 "cas-2327: refused spawn-time pre-assignment holder"
             );
-            return false;
+            return Err(format!("task {task_id} is assigned to '{existing}', not '{worker_name}': {reason}"));
         }
         // Reset persisted successfully; reload before assigning so the normal
         // write below never carries stale status/assignee data forward.
-        let task = match store.get(task_id) {
+        match store.get(task_id) {
             Ok(task) => task,
             Err(e) => {
                 tracing::error!(task_id, worker_name, error = %e, "cas-2327: stale-holder reset succeeded but task reload failed");
-                return false;
+                return Err(format!("task {task_id} was reset but could not be re-read: {e}"));
             }
-        };
-        return assign_unassigned_task(&*store, task, task_id, worker_name);
-    }
-
+        }
+    } else { task };
     assign_unassigned_task(&*store, task, task_id, worker_name)
+        .then_some(review).ok_or_else(|| format!("the pre-assignment did not persist for task {task_id}"))
 }
 
 /// A block belongs to the worker that made it. Once its task is reopened for
@@ -1947,9 +1994,22 @@ fn reset_stale_preassign_holder(
     {
         return Err(format!("task is still held by live worker '{holder}'"));
     }
+    let tasks = open_task_store_cached(cas_dir)
+        .map_err(|e| format!("could not open task store to inspect '{holder}' hold: {e}"))?;
+    if task.status == cas_types::TaskStatus::Blocked
+        && crate::mcp::tools::core::task::block_hold::read(tasks.as_ref(), &task.id)?
+            .is_some_and(|hold| hold.who.starts_with(INTERRUPTED_HOLD_WHO))
+    {
+        return Err(format!(
+            "task holds work interrupted under '{holder}'; recover it with factory \
+             action=recover_branch and task action=transfer adopt_branch=true, or discard it with \
+             task action=reset"
+        ));
+    }
 
-    agents
-        .release_lease_for_task(&task.id, "Stale pre-assignment force-release")
+    let reason = "Stale pre-assignment force-release";
+    let lease_released = agents
+        .release_lease_for_task(&task.id, reason)
         .map_err(|e| format!("could not release stale holder '{holder}' lease: {e}"))?;
 
     let store = open_task_store_cached(cas_dir)
@@ -1967,16 +2027,16 @@ fn reset_stale_preassign_holder(
     let prior_status = reset.status;
     reset.status = cas_types::TaskStatus::Open;
     reset.assignee = None;
-    let timestamp = chrono::Utc::now().format("%Y-%m-%d %H:%M");
-    let audit = format!(
-        "[{timestamp}] ✅ DECISION cas-2327: force-released stale assignee '{holder}' with reset semantics; {prior_status:?}→Open. Notes, branch, and prior work were preserved before pre-assigning a replacement worker."
+    let now = chrono::Utc::now();
+    let audit = crate::mcp::tools::core::task::audit::reset_note(
+        now, prior_status, Some(holder), lease_released, reason,
     );
     reset.notes = if reset.notes.is_empty() {
         audit
     } else {
         format!("{}\n\n{audit}", reset.notes)
     };
-    reset.updated_at = chrono::Utc::now();
+    reset.updated_at = now;
     store.update(&reset)
         .map_err(|e| format!("could not persist stale-holder reset: {e}"))?;
     clear_departed_block(&*store, &task.id);
@@ -2334,11 +2394,37 @@ pub(crate) fn enqueue_context_resume_brief(
 ///
 /// Best-effort: store failures are logged; returns the number of tasks cleared.
 pub(crate) fn release_worker_task_bindings(cas_dir: &std::path::Path, worker_name: &str) -> usize {
+    settle_worker_task_bindings(cas_dir, worker_name, None).released
+}
+
+pub(crate) const INTERRUPTED_HOLD_WHO: &str = "factory-session-end:";
+
+pub(crate) struct Interruption<'a> {
+    pub session: &'a str,
+    pub reason: &'a str,
+    pub evidence: &'a str,
+}
+
+#[derive(Default)]
+pub(crate) struct SettledBindings {
+    pub held: usize,
+    pub released: usize,
+}
+
+pub(crate) fn settle_interrupted_worker_tasks(
+    cas_dir: &std::path::Path, worker_name: &str, interruption: &Interruption<'_>,
+) -> SettledBindings {
+    settle_worker_task_bindings(cas_dir, worker_name, Some(interruption))
+}
+
+fn settle_worker_task_bindings(
+    cas_dir: &std::path::Path, worker_name: &str, interruption: Option<&Interruption<'_>>,
+) -> SettledBindings {
     // cas-94a0: a worker parked by /standby keeps its tasks, status and assignee
     // for Resume. Only the standby marker's workers skip; every other shutdown
     // and every other release path is unchanged.
     if crate::factory_standby::holds(cas_dir, worker_name) {
-        return 0;
+        return SettledBindings::default();
     }
     let task_store = match open_task_store_cached(cas_dir) {
         Ok(s) => s,
@@ -2347,7 +2433,7 @@ pub(crate) fn release_worker_task_bindings(cas_dir: &std::path::Path, worker_nam
                 worker_name, error = %e,
                 "cas-7a94: failed to open task store for shutdown task release"
             );
-            return 0;
+            return SettledBindings::default();
         }
     };
     let agent_store = match open_agent_store(cas_dir) {
@@ -2365,11 +2451,14 @@ pub(crate) fn release_worker_task_bindings(cas_dir: &std::path::Path, worker_nam
                 &*task_store,
                 worker_name,
                 None,
+                interruption,
             );
         }
     };
 
-    release_worker_task_bindings_tasks_only(cas_dir, &*task_store, worker_name, Some(&*agent_store))
+    release_worker_task_bindings_tasks_only(
+        cas_dir, &*task_store, worker_name, Some(&*agent_store), interruption,
+    )
 }
 
 fn release_worker_task_bindings_tasks_only(
@@ -2377,7 +2466,8 @@ fn release_worker_task_bindings_tasks_only(
     task_store: &dyn cas_store::TaskStore,
     worker_name: &str,
     agent_store: Option<&dyn cas_store::AgentStore>,
-) -> usize {
+    interruption: Option<&Interruption<'_>>,
+) -> SettledBindings {
     let assigned: Vec<_> = match task_store.list(None) {
         Ok(tasks) => tasks
             .into_iter()
@@ -2396,11 +2486,11 @@ fn release_worker_task_bindings_tasks_only(
                 worker_name, error = %e,
                 "cas-7a94: failed to list tasks for shutdown release"
             );
-            return 0;
+            return SettledBindings::default();
         }
     };
 
-    let mut released = 0usize;
+    let mut settled = SettledBindings::default();
     for mut t in assigned {
         if let Err(e) = cas_store::release_qa_claim_for_reviewer(cas_dir, &t.id, worker_name) {
             tracing::error!(task_id = %t.id, worker_name, error = %e,
@@ -2410,20 +2500,51 @@ fn release_worker_task_bindings_tasks_only(
         if let Some(agents) = agent_store {
             let _ = agents.release_lease_for_task(&t.id, "Worker shutdown/cancel cleanup");
         }
-        t.status = cas_types::TaskStatus::Open;
-        t.assignee = None;
-        t.updated_at = chrono::Utc::now();
-        match task_store.update(&t) {
-            Ok(_) => {
+        let now = chrono::Utc::now();
+        let interrupted = interruption.filter(|_| t.status != cas_types::TaskStatus::Open);
+        if let Some(interruption) = interrupted {
+            let note = format!(
+                "[{}] ⏸ Interrupted: factory session {} ended ({}) while {worker_name} held this \
+                 task. Held Blocked under {worker_name}, outside the ready queue. Evidence: {}. \
+                 Recover with factory action=recover_branch and task action=transfer \
+                 adopt_branch=true, or discard with task action=reset.",
+                now.format("%Y-%m-%d %H:%M"), interruption.session, interruption.reason,
+                interruption.evidence,
+            );
+            t.notes = if t.notes.is_empty() { note } else { format!("{}\n\n{note}", t.notes) };
+            t.status = cas_types::TaskStatus::Blocked;
+        } else {
+            t.status = cas_types::TaskStatus::Open;
+            t.assignee = None;
+        }
+        t.updated_at = now;
+        match (task_store.update(&t), interrupted) {
+            (Ok(_), Some(interruption)) => {
+                let hold = cas_types::TaskBlockedHold {
+                    reason: format!(
+                        "Interrupted mid-task: factory session {} ended ({}); evidence in task notes.",
+                        interruption.session, interruption.reason,
+                    ),
+                    who: format!("{INTERRUPTED_HOLD_WHO}{}", interruption.session),
+                    when: now,
+                };
+                if let Err(error) = task_store.patch_execution_state(
+                    &t.id, &serde_json::json!({"blocked_hold": hold, "answered_blocker": null}),
+                ) {
+                    tracing::warn!(task_id = %t.id, %error, "interrupted task hold not recorded; status stays Blocked");
+                }
+                settled.held += 1;
+            }
+            (Ok(_), None) => {
                 clear_departed_block(task_store, &t.id);
-                released += 1;
+                settled.released += 1;
                 tracing::info!(
                     task_id = %t.id,
                     worker_name,
                     "cas-7a94: released task binding on worker shutdown/cancel"
                 );
             }
-            Err(e) => {
+            (Err(e), _) => {
                 tracing::error!(
                     task_id = %t.id, worker_name, error = %e,
                     "cas-7a94: failed to clear assignee on worker shutdown"
@@ -2431,7 +2552,7 @@ fn release_worker_task_bindings_tasks_only(
             }
         }
     }
-    released
+    settled
 }
 
 /// cas-7a94: release a single task by id if it is still bound to `worker_name`
@@ -2742,13 +2863,9 @@ impl WorkerSpawnContext {
                                 let ahead = spawn_git.commits_behind(&parent_ref, &parent_branch)?;
                                 let behind = spawn_git.commits_behind(&parent_branch, &parent_ref)?;
                                 if ahead > 0 && behind > 0 {
-                                    anyhow::bail!(
-                                        "{}",
-                                        epic_base_refresh_refusal(&format!(
-                                            "epic base '{parent_branch}' and recorded parent '{parent_ref}' have diverged; no refs changed. Reconcile: `{}`{}",
-                                            epic_reconcile_command(&repo_root, &parent_branch, &parent_ref).map_err(anyhow::Error::msg)?,
-                                            spawn_git.reconcile_commit_cause(&parent_ref, &parent_branch),
-                                        ))
+                                    notices.push(
+                                        diverged_epic_spawn(&repo_root, &parent_branch, &parent_ref)
+                                            .map_err(|error| anyhow::anyhow!("{}", epic_base_refresh_refusal(&error)))?,
                                     );
                                 }
                             } else {
@@ -3154,6 +3271,21 @@ impl FactoryApp {
         name: Option<&str>,
         isolate: bool,
         task_id: Option<&str>,
+        names: crate::factory_isolation::WorkerNameRegistry,
+    ) -> anyhow::Result<WorkerSpawnContext> {
+        self.snapshot_worker_spawn_with(name, isolate, task_id, names, &mut crate::orchestration::names::generate)
+    }
+
+    /// cas-dc08 (N1): `names` is the registry read off the loop; a supplied
+    /// name that would share a registered worker's or a factory branch's
+    /// namespace is refused, and a generated one is redrawn.
+    pub(crate) fn snapshot_worker_spawn_with(
+        &self,
+        name: Option<&str>,
+        isolate: bool,
+        task_id: Option<&str>,
+        mut names: crate::factory_isolation::WorkerNameRegistry,
+        next_name: &mut dyn FnMut() -> String,
     ) -> anyhow::Result<WorkerSpawnContext> {
         let spawn_type = if name.is_some() { "named" } else { "anonymous" };
         crate::telemetry::track(
@@ -3164,8 +3296,18 @@ impl FactoryApp {
                 ("isolate", bool_prop(isolate)),
             ],
         );
+        names.workers.extend(self.worker_names.iter().chain(self.crash_cleanups_pending.keys()).cloned());
         let worker_name = match name {
-            Some(name) => name.to_string(),
+            Some(name) => {
+                if let Some(overlap) = names.overlap(name) {
+                    crate::telemetry::track(
+                        "factory_worker_spawn_result",
+                        vec![("success", "false"), ("reason", "worker_name_overlaps")],
+                    );
+                    anyhow::bail!("spawn refused: {overlap} No worker was started.");
+                }
+                name.to_string()
+            }
             None => {
                 let existing: std::collections::HashSet<&str> = self
                     .worker_names
@@ -3173,13 +3315,17 @@ impl FactoryApp {
                     .chain(self.crash_cleanups_pending.keys())
                     .map(String::as_str)
                     .collect();
-                let mut candidate = generate_unique(1)[0].clone();
-                let mut attempts = 0;
-                while existing.contains(candidate.as_str()) && attempts < 100 {
-                    candidate = generate_unique(1)[0].clone();
-                    attempts += 1;
-                }
-                candidate
+                // A finite bound also handles a broken name source.
+                (0..100)
+                    .map(|_| next_name())
+                    .find(|candidate| {
+                        !existing.contains(candidate.as_str())
+                            && !names.refs.contains_key(candidate)
+                            && names.overlap(candidate).is_none()
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("spawn refused: no fresh worker name after 100 attempts. No worker was started.")
+                    })?
             }
         };
         if self.worker_names.contains(&worker_name) {
@@ -3221,8 +3367,10 @@ impl FactoryApp {
         isolate: bool,
         task_id: Option<&str>,
     ) -> anyhow::Result<WorkerSpawnPrep> {
+        let names = load_spawn_name_registry(&self.cas_dir, self.project_path(), task_id)
+            .map_err(anyhow::Error::msg)?;
         let prep = self
-            .snapshot_worker_spawn(name, isolate, task_id)?
+            .snapshot_worker_spawn(name, isolate, task_id, names)?
             .resolve()?;
         crate::telemetry::track(
             "factory_worker_spawn_prepared",
@@ -3274,7 +3422,7 @@ impl FactoryApp {
         .map_err(|error| anyhow::anyhow!("Failed to validate worker routing spec: {error}"))?;
 
         // STEP 3 (cas-5232): Capture expected branch before worktree is consumed.
-        let expected_branch: Option<String> = result.worktree.as_ref().map(|wt| wt.branch.clone());
+        let mut expected_branch: Option<String> = result.worktree.as_ref().map(|wt| wt.branch.clone());
 
         // cas-30c6: PRE-harness binding gate — fail closed.
         //
@@ -3338,13 +3486,53 @@ impl FactoryApp {
         let task_id = queue_head.unwrap_or(task_id);
         // Bind before launch so the first turn can carry the actual assignment.
         // Store reads stay here; mux/pty only receive the composed text.
+        let review = if let Some(id) = task_id.as_deref().filter(|_| !queued_spawn) {
+            match assign_task_to_new_worker_with_review(self.cas_dir(), id, &worker_name) {
+                Ok(review) => Ok(review),
+                Err(error) if crate::gates::codes_in(&error).contains(&"G-172") => anyhow::bail!("{error}"),
+                Err(error) => Err(error),
+            }
+        } else { Ok(None) };
+        // cas-0299: an isolated worker spawned onto a task with a parked or
+        // declined delivery starts on that delivery, as transfer adopt_branch
+        // would. A refusal keeps the fresh branch, notes why on the task and has
+        // the worker block with that reason.
+        let adoption = match (&review, task_id.as_deref(), &expected_branch) {
+            (Ok(_), Some(id), Some(_)) if !queued_spawn => crate::mcp::tools::core::adopt_delivery_at_spawn(
+                self.cas_dir(), id, &worker_name, &cwd, &self.supervisor_name,
+            ),
+            _ => None,
+        };
+        let adoption_brief = adoption.as_ref().map(|adoption| match adoption {
+            Ok(adopted) => {
+                expected_branch = Some(adopted.branch.clone());
+                format!(
+                    "\n\nDelivery adopted: your worktree is on {} at {}, this task's latest delivery. Build on it.",
+                    adopted.branch, adopted.tip,
+                )
+            }
+            Err(reason) => format!(
+                "\n\nDelivery adoption REFUSED: {reason}. Your worktree does not hold this task's delivery. \
+                 Do not edit: block the task and send the supervisor this reason as a blocker so it can adopt the delivery."
+            ),
+        });
+        // The spawn's outcome, as the supervisor sees it.
+        if let (Some(adoption), Some(session)) = (&adoption, self.factory_session()) {
+            let notice = match adoption {
+                Ok(adopted) => format!("DELIVERY ADOPTED: {} at {}", adopted.branch, adopted.tip),
+                Err(reason) => format!("DELIVERY ADOPTION REFUSED: {reason}; the worker was told to block"),
+            };
+            if let Err(error) = crate::ui::factory::daemon::runtime::queue_and_events::enqueue_spawn_warning_notice(
+                self.cas_dir(), &self.supervisor_name, session, None, &worker_name, &notice,
+            ) {
+                tracing::warn!(%error, %worker_name, "{notice}");
+            }
+        }
         let startup = task_id.as_deref().and_then(|id| {
             // Ordered spawns retain their queue selector's ownership. The
             // startup instruction authorizes a normal gated start of its head;
             // registration repair may already have started it by that turn.
-            if !queued_spawn && !assign_task_to_new_worker(self.cas_dir(), id, &worker_name) {
-                return None;
-            }
+            let review = review.as_ref().ok()?;
             let store = open_task_store_cached(self.cas_dir()).ok()?;
             let task = store.get(id).ok()?;
             if queued_spawn && (task.assignee.as_deref().is_some_and(|owner| owner != worker_name)
@@ -3356,27 +3544,31 @@ impl FactoryApp {
                 return None;
             }
             let mut prompt = crate::ui::factory::daemon::runtime::queue_and_events::worker_spawn_prompt(
-                self.cas_dir(), &worker_name, id, &task.title, effective_cli,
+                self.cas_dir(), &worker_name, id, &task.title, effective_cli, review.as_deref(),
             );
+            if let Some(brief) = &adoption_brief {
+                prompt.push_str(brief);
+            }
             if let Some(instruction) = crate::worktree::node_modules_setup_instruction(&cwd) {
                 prompt.push_str(&format!("\n\n{instruction}"));
             }
             Some(prompt)
         });
         self.remove_exited_worker_pane(&worker_name)?;
-        self.forget_tools_listed(&worker_name);
+        let reset_tools = self.worker_readiness_reset(&worker_name, effective_cli);
         let handoff = startup_handoff(effective_cli);
         // A Codex worker launches without the actionable prompt; its assignment is
         // enqueued below and the readiness-gated queue delivers it (GH #2128).
         self.mux.set_worker_startup_prompt(&worker_name, startup.clone().filter(|_| handoff == StartupHandoff::LaunchArgument));
 
-        if let Err(e) = self.mux.add_worker(
+        if let Err(e) = self.mux.add_worker_with_pre_spawn(
             &worker_name,
             cwd.clone(),
             cas_root.as_ref(),
             &self.supervisor_name,
             teams.as_ref(),
             spec, // cas-4cae: per-spawn spec override from SpawnWorkers protocol
+            reset_tools,
         ) {
             crate::telemetry::track(
                 "factory_worker_spawn_result",
@@ -3936,15 +4128,19 @@ impl FactoryApp {
 
     /// Apply finished removals without waiting for Git or filesystem work.
     pub(crate) fn poll_worker_worktree_cleanups(&mut self) {
+        self.apply_finished_worker_cleanups();
+        // Apply completion before adopting the next same-name queue entry, so
+        // the fence transfers in this pass before any pending spawn runs.
+        self.adopt_worker_cleanup_intents(true);
+    }
+
+    pub(in crate::ui::factory::app) fn apply_finished_worker_cleanups(&mut self) {
         let mut pending = Vec::new();
         for job in std::mem::take(&mut self.worktree_cleanup_jobs) {
             if job.handle.is_finished() { self.apply_worker_cleanup(job); }
             else { pending.push(job); }
         }
         self.worktree_cleanup_jobs = pending;
-        // Apply completion before adopting the next same-name queue entry, so
-        // the fence transfers in this pass before any pending spawn runs.
-        self.adopt_worker_cleanup_intents(true);
     }
 
     fn apply_worker_cleanup(&mut self, job: WorkerCleanupJob) {
@@ -4136,7 +4332,7 @@ impl FactoryApp {
         name: &str,
         teams: Option<&cas_mux::TeamsSpawnConfig>,
         spec: &cas_mux::WorkerSpec,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<PathBuf> {
         let cwd = self.worker_respawn_cwd(name)?;
         let config_dir = spec
             .config_dir
@@ -4164,7 +4360,7 @@ impl FactoryApp {
             .map(|effort| spec.cli.backend().effort_arg(effort).to_string());
         let config = cas_mux::Pane::build_worker_config(
             name,
-            cwd,
+            cwd.clone(),
             Some(&self.cas_dir),
             &self.supervisor_name,
             self.supervisor_cli,
@@ -4184,7 +4380,7 @@ impl FactoryApp {
         {
             anyhow::bail!("{reason}");
         }
-        Ok(())
+        Ok(cwd)
     }
 
     /// Respawn a crashed worker
@@ -4200,9 +4396,20 @@ impl FactoryApp {
 
     /// A launching worker has listed no tools yet; its predecessor's record (a recycle's
     /// old server may still be alive) must not release its first wake (GH #2128).
-    fn forget_tools_listed(&self, worker: &str) {
-        if let Some(session) = self.factory_session() {
-            crate::factory_tools_ready::await_listing(self.cas_dir(), session, worker);
+    fn worker_readiness_reset<'worker>(&self, worker: &'worker str, cli: cas_mux::SupervisorCli)
+        -> impl FnOnce(Option<&str>) -> std::io::Result<()> + use<'worker>
+    {
+        let root = self.cas_dir().to_path_buf();
+        let factory_session = self.factory_session().map(str::to_owned);
+        move |launch_id| {
+            let Some(session) = factory_session.as_deref() else { return Ok(()) };
+            if cli == cas_mux::SupervisorCli::Codex {
+                let launch_id = launch_id.ok_or_else(|| std::io::Error::other("Codex worker has no launch session ID"))?;
+                crate::factory_tools_ready::await_launch_listing(&root, session, worker, launch_id)
+            } else {
+                crate::factory_tools_ready::await_listing(&root, session, worker);
+                Ok(())
+            }
         }
     }
 
@@ -4258,14 +4465,15 @@ impl FactoryApp {
 
         // Add pane to mux (spawns new Claude process)
         self.remove_exited_worker_pane(name)?;
-        self.forget_tools_listed(name);
-        if let Err(e) = self.mux.add_worker(
+        let reset_tools = self.worker_readiness_reset(name, effective_spec.cli);
+        if let Err(e) = self.mux.add_worker_with_pre_spawn(
             name,
             cwd,
             Some(&self.cas_dir),
             &self.supervisor_name,
             teams.as_ref(),
             requested_spec,
+            reset_tools,
         ) {
             crate::telemetry::track(
                 "factory_worker_respawn_result",
@@ -4395,6 +4603,118 @@ mod spawn_base_tests {
     use rmcp::handler::server::wrapper::Parameters;
     use std::process::Command;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn replacement_spawn_checks_structured_target_before_queueing_gh2137() {
+        use cas_store::SpawnQueueStore;
+        use cas_types::{Agent, AgentRole, Dependency, DependencyType, Task, TaskStatus, TaskType, WorkTarget};
+        let mut env = TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_BUILD_GUARD", "off");
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path();
+        init_repo(repo);
+        let git = |args: &[&str]| {
+            let output = Command::new("git").args(args).current_dir(repo).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["branch", "epic/parked-old"]);
+        git(&["switch", "-c", "develop"]);
+        commit_file(repo, "develop-only", "current develop history");
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        let develop = head_sha(repo, "develop");
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id = \"gh2137\"\n").unwrap();
+        std::fs::write(repo.join(".git/info/exclude"), ".cas\n").unwrap();
+        let tasks = open_task_store_cached(&root).unwrap();
+        let mut epic = Task::new("cas-gh2137-epic".into(), "Inherited lane".into());
+        epic.task_type = TaskType::Epic;
+        epic.branch = Some("epic/parked-old".into());
+        epic.deliverables.work_target = Some(WorkTarget {
+            repo_selector: "project:gh2137".into(), target_branch: "main".into(),
+        });
+        tasks.add(&epic).unwrap();
+        let mut task = Task::new("cas-gh2137".into(), "Replacement assignment".into());
+        task.assignee = Some("retired-worker".into());
+        task.deliverables.work_target = Some(WorkTarget {
+            repo_selector: "project:gh2137".into(), target_branch: "epic/parked-old".into(),
+        });
+        tasks.add(&task).unwrap();
+        tasks.add_dependency(&Dependency::new(task.id.clone(), epic.id, DependencyType::ParentChild)).unwrap();
+        let core = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
+        core.set_agent_id_for_testing("gh2137-supervisor".into());
+        let agents = open_agent_store(&root).unwrap();
+        agents.register(&Agent::new_with_role("gh2137-supervisor".into(), "supervisor".into(), AgentRole::Supervisor)).unwrap();
+        #[cfg(feature = "mcp-proxy")]
+        let service = crate::mcp::tools::CasService::new(core, None);
+        #[cfg(not(feature = "mcp-proxy"))]
+        let service = crate::mcp::tools::CasService::new(core);
+        let ctx = crate::ops::fleet::FleetContext::operator("gh2137-session");
+        let request = |branch: &str| serde_json::from_value(serde_json::json!({
+            "action":"spawn_workers", "count":1, "cli":"grok", "isolate":true,
+            "task_id":task.id, "worker_names":"replacement", "branch":branch,
+            "spawn_brief":"Use the previously parked epic lane after reviewing the assignment.",
+        })).unwrap();
+        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
+        let before = serde_json::to_value(tasks.get(&task.id).unwrap()).unwrap();
+        for branch in ["develop", "origin/develop"] {
+            let error = service.factory_spawn_workers_in(&ctx, request(branch)).await
+                .expect_err("conflicting structured launch target must refuse before enqueue");
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            let data = error.data.unwrap();
+            assert_eq!(data["code"], "spawn_target_mismatch");
+            assert_eq!(data["task_id"], task.id);
+            assert_eq!(data["requested_branch"], branch);
+            assert_eq!(data["effective_target"], "epic/parked-old");
+            assert!(queue.peek(10).unwrap().is_empty());
+            assert_eq!(serde_json::to_value(tasks.get(&task.id).unwrap()).unwrap(), before);
+            assert!(!root.join("worktrees/replacement").exists());
+        }
+        // Persist the correction through the supported operation. Brief prose
+        // still mentions the old lane and cannot override the structured target.
+        let supervisor = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
+        supervisor.set_agent_id_for_testing("gh2137-supervisor".into());
+        supervisor.cas_task_update_with_target(
+            serde_json::from_value(serde_json::json!({"id":task.id})).unwrap(),
+            None, Some("develop"), false, None, None,
+        ).await.unwrap();
+        assert!(tasks.get(&task.id).unwrap().deliverables.work_target_pinned);
+        service.factory_spawn_workers_in(&ctx, request("origin/develop")).await.unwrap();
+        let queued = queue.peek(10).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].task_id.as_deref(), Some(task.id.as_str()));
+        let target = task_epic_base(&root, repo, &task.id);
+        assert_eq!(resolve_spawn_base(&target, Some("epic/parked-old"), "main").0, "develop");
+        let checkout = root.join("worktrees/replacement");
+        std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+        crate::worktree::GitOperations::new(repo.to_path_buf())
+            .create_worktree(&checkout, "factory/replacement", Some("origin/develop")).unwrap();
+        let mut worker = Agent::new_with_role("gh2137-worker".into(), "replacement".into(), AgentRole::Worker);
+        worker.metadata.insert("clone_path".into(), checkout.display().to_string());
+        agents.register(&worker).unwrap();
+        assert!(assign_task_to_new_worker(&root, &task.id, &worker.name));
+        env.set("CAS_AGENT_ROLE", "worker");
+        let worker_core = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
+        worker_core.set_agent_id_for_testing(worker.id);
+        let start = || Parameters(crate::mcp::tools::IdRequest { id: task.id.clone() });
+        worker_core.cas_task_start(start()).await.unwrap();
+        let started = tasks.get(&task.id).unwrap();
+        assert_eq!(started.status, TaskStatus::InProgress);
+        assert_eq!(started.deliverables.factory_branch_start.as_ref().unwrap().base_sha, develop);
+
+        let output = Command::new("git").args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "commit", "--allow-empty", "-m", "cas-foreign: unrelated work"]).current_dir(&checkout).output().unwrap();
+        assert!(output.status.success());
+        let foreign_tip = head_sha(&checkout, "HEAD");
+        let mut resumed = started;
+        resumed.status = TaskStatus::Open;
+        tasks.update(&resumed).unwrap();
+        let error = worker_core.cas_task_start(start()).await.expect_err("foreign commits remain protected");
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains("[G-10]"), "{error}");
+        assert_eq!(head_sha(&checkout, "HEAD"), foreign_tip);
+        assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::Open);
+    }
 
     #[test]
     fn cas_bfa1_spawn_batch_advances_local_base_once() {
@@ -6733,17 +7053,18 @@ mod spawn_base_tests {
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "epic-only.txt", "epic-only work");
+        // cas-7b3d1: a clean divergence is cut as-is; only a conflict refuses.
+        commit(&repo, "shared.txt", "epic-only work");
         let epic_tip = head_sha(&repo, "epic/diverged");
         Command::new("git")
             .args(["checkout", "-q", "main"])
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "parent-only.txt", "parent-only work");
+        commit(&repo, "shared.txt", "parent-only work");
 
         let error = super::spawn_readiness_tests::prepare_recorded_lane(&repo, "epic/diverged", "main")
-            .expect_err("divergent epic/parent history cannot be fast-forwarded");
+            .expect_err("conflicting epic/parent history cannot be fast-forwarded");
 
         let refusal = epic_base_refresh_refusal(&error);
 
@@ -6810,6 +7131,9 @@ mod spawn_base_tests {
                     &["checkout", "epic/diverged-support"],
                 );
                 super::spawn_readiness_tests::commit(&fixture.repo, "epic-only");
+                // cas-7b3d1: only a conflicting divergence still refuses.
+                std::fs::write(fixture.repo.join("initial"), "epic side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "epic edit"]);
                 let tip = super::spawn_readiness_tests::git(
                     &fixture.repo,
                     &["rev-parse", "epic/diverged-support"],
@@ -6818,6 +7142,8 @@ mod spawn_base_tests {
                 // delivery: another clone can already depend on its graph.
                 super::spawn_readiness_tests::git(&fixture.repo, &["push", "origin", "epic/diverged-support"]);
                 super::spawn_readiness_tests::git(&fixture.repo, &["checkout", "main"]);
+                std::fs::write(fixture.repo.join("initial"), "parent side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "parent edit"]);
                 fixture.advance_parent();
                 if offline {
                     fixture.offline();
@@ -7762,7 +8088,6 @@ mod tests {
         assert_eq!(task.status, TaskStatus::Open);
         assert_eq!(task.assignee.as_deref(), Some("replacement-reviewer"));
         assert!(task.notes.contains("prior review evidence"));
-        assert!(task.notes.contains("force-released"));
         assert_eq!(task.branch.as_deref(), Some("factory/prior-review"));
         agents
             .register(&cas_types::Agent::new_with_role(
@@ -7855,6 +8180,115 @@ mod tests {
         assert_eq!((task.assignee, task.status), (None, TaskStatus::Open));
         let next = app.mux.build_add_worker_config("ghost", temp.path().into(), None, "supervisor", None, None);
         assert!(!next.args.iter().any(|arg| arg.contains("cas-fail")), "stale prompt: {:?}", next.args);
+    }
+
+    /// cas-0299 (Nov 29: five spawns onto rejected deliveries each needed a
+    /// manual transfer adopt_branch): spawn pre-assignment starts the worker
+    /// on the declined, pushed delivery and rebinds the task's start to it. No
+    /// delivery, or one whose branch is gone, keeps the fresh lane.
+    #[test]
+    fn spawn_onto_declined_delivery_starts_on_its_tip_cas_0299() {
+        // Launch preflight reads ambient PATH: re-exec with a private harness.
+        const CHILD: &str = "CAS_0299_SPAWN_ADOPT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let cas = crate::test_support::fake_cas_on_path();
+            let codex = cas.bin().join("codex");
+            std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let test = format!("{}::spawn_onto_declined_delivery_starts_on_its_tip_cas_0299", module_path!().split_once("::").unwrap().1);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env("PATH", cas.path())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        let project = env.home().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let git = |root: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        git(&project, &["init", "-qb", "main"]);
+        git(&project, &["config", "user.name", "Adopt fixture"]);
+        git(&project, &["config", "user.email", "adopt@example.test"]);
+        std::fs::write(project.join(".gitignore"), ".cas/\n.mcp.json\n").unwrap();
+        git(&project, &["add", ".gitignore"]);
+        git(&project, &["commit", "-qm", "base"]);
+        let base = git(&project, &["rev-parse", "HEAD"]);
+        let cas_dir = crate::store::init_cas_dir(&project).unwrap();
+        std::fs::write(cas_dir.join("config.toml"), "[project]\ncanonical_id = 'adopt-fixture'\n").unwrap();
+        let origin = env.home().join("origin.git");
+        git(&project, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&project, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&project, &["push", "-q", "origin", "main"]);
+        // The exited worker pushed its delivery; its local branch went with its worktree.
+        let delivered = "factory/exited-worker-cas-ad01";
+        git(&project, &["switch", "-qc", delivered]);
+        std::fs::write(project.join("delivery.txt"), "declined delivery\n").unwrap();
+        git(&project, &["add", "delivery.txt"]);
+        git(&project, &["commit", "-qm", "cas-ad01: delivery"]);
+        let anchor = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", delivered]);
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["branch", "-qD", delivered]);
+
+        let target = cas_types::WorkTarget {
+            repo_selector: "project:adopt-fixture".into(), target_branch: "main".into(),
+        };
+        let mut manager = WorktreeManager::new(&project, WorktreeConfig {
+            enabled: true, base_path: env.home().join("worktrees").to_string_lossy().into_owned(),
+            branch_prefix: "factory/".into(), auto_merge: false,
+            cleanup_on_close: false, promote_entries_on_merge: false,
+        }).unwrap();
+        let mut app = FactoryApp::for_test_at(cas_dir.clone());
+        // (task, worker, its delivery branch, worker branch after spawn)
+        for (id, worker, delivery, expected) in [
+            ("cas-ad01", "adopting-worker", Some(delivered), "factory/adopting-worker-cas-ad01"),
+            ("cas-ad02", "fresh-worker", None, "factory/fresh-worker"),
+            ("cas-ad03", "refused-worker", Some("factory/gone-worker-cas-ad03"), "factory/refused-worker"),
+        ] {
+            let mut task = task_with(id, None, TaskStatus::Open);
+            task.deliverables.work_target = Some(target.clone());
+            if let Some(branch) = delivery {
+                task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                    work_target: target.clone(), assignee: "exited-worker".into(),
+                    branch: branch.into(), base_sha: base.clone(),
+                });
+                task.deliverables.parked_branch = Some(branch.into());
+                task.deliverables.mint_or_append(&anchor);
+                task.deliverables.decline_factory_branch_anchor();
+            }
+            crate::store::open_task_store(&cas_dir).unwrap().add(&task).unwrap();
+            let worktree = manager.create_for_worker(worker).unwrap();
+            let checkout = worktree.path.clone();
+            let result = crate::ui::factory::app::WorkerSpawnResult {
+                worker_name: worker.into(), cwd: checkout.clone(), cas_root: None,
+                worktree: Some(worktree), worktree_created: true,
+                target_seed: None, target_seed_warning: None,
+            };
+            app.finish_worker_spawn(result, None, Some(cas_mux::WorkerSpec::codex_default(worker)), Some(id.into()))
+                .unwrap();
+
+            let task = crate::store::open_task_store(&cas_dir).unwrap().get(id).unwrap();
+            assert_eq!(task.assignee.as_deref(), Some(worker), "{id}");
+            assert_eq!(git(&checkout, &["branch", "--show-current"]), expected, "{id}");
+            let start = task.deliverables.factory_branch_start.as_ref();
+            if id == "cas-ad01" {
+                assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), anchor);
+                let start = start.unwrap();
+                assert_eq!((start.assignee.as_str(), start.branch.as_str()), (worker, expected));
+            } else {
+                assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), base, "{id}");
+                assert!(start.is_none_or(|start| start.assignee == "exited-worker"), "{id}: {start:?}");
+            }
+        }
     }
 
     /// The row a same-name predecessor received must not swallow the
@@ -8811,13 +9245,22 @@ mod tests {
     #[tokio::test]
     async fn preassigned_worker_takeover_starts_parks_and_recovers_cas_ace6() {
         for queued in [true, false] {
+        use crate::cloud::{CloudConfig, CloudSyncer, CloudSyncerConfig, SyncQueue};
         use crate::mcp::{CasCore, CasService};
-        use crate::store::{init_cas_dir, open_task_store};
+        use crate::mcp::tools::core::task::audit;
+        use crate::store::{
+            init_cas_dir, open_rule_store_local, open_skill_store_local, open_store_local,
+            open_task_store, open_task_store_local,
+        };
         use crate::test_env_guard::TestEnvGuard;
         use cas_types::{Agent, AgentRole, AgentStatus, FactoryBranchStart, TaskDepth, WorkTarget};
         use rmcp::handler::server::wrapper::Parameters;
+        use std::io::Read;
         use std::path::Path;
         use std::process::Command;
+        use std::sync::{Arc, Mutex};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
         let mut env = TestEnvGuard::temp_home();
         let project = env.home().join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -8867,7 +9310,11 @@ mod tests {
         let anchor = git(&project, &["rev-parse", "HEAD"]);
         git(&project, &["push", "-q", "origin", old_branch]);
         git(&project, &["switch", "epic/takeover"]);
-        let branch = "factory/replacement-worker";
+        let branch = if queued {
+            "factory/replacement-worker"
+        } else {
+            "factory/replacement-worker-cas-d6b1"
+        };
         let checkout = root.join("worktrees/replacement-worker");
         git(
             &project,
@@ -8904,7 +9351,7 @@ mod tests {
             }
             agents.register(&agent).unwrap();
         }
-        let tasks = open_task_store(&root).unwrap();
+        let (project_id, team) = ("takeover-fixture", "takeover-team");
         let mut task = Task::new("cas-d6b1".into(), "Recover retired worker delivery".into());
         task.depth = TaskDepth::Light;
         task.status = TaskStatus::AwaitingMerge;
@@ -8922,7 +9369,121 @@ mod tests {
         });
         task.deliverables.parked_branch = Some(old_branch.into());
         task.deliverables.factory_branch_anchor = Some(anchor.clone());
+        let sync_owner = if !queued {
+            task.origin_project = Some(project_id.into());
+            task.updated_at -= chrono::Duration::minutes(10);
+            task.notes = audit::parked_note(task.updated_at, "Original delivery");
+            let server = MockServer::start().await;
+            let config = CloudConfig {
+                endpoint: server.uri(),
+                token: Some("test-token".into()),
+                team_id: Some(team.into()),
+                team_only: true,
+                ..Default::default()
+            };
+            config.save_to_cas_dir(&root).unwrap();
+            let owner_dir = tempfile::tempdir().unwrap();
+            let owner_root = init_cas_dir(owner_dir.path()).unwrap();
+            std::fs::copy(root.join("config.toml"), owner_root.join("config.toml")).unwrap();
+            let syncer = |cas_dir: &Path| {
+                let queue = Arc::new(SyncQueue::open(cas_dir).unwrap());
+                queue.init().unwrap();
+                CloudSyncer::new_for_project(
+                    queue,
+                    config.clone(),
+                    CloudSyncerConfig::default(),
+                    project_id.into(),
+                    cas_dir,
+                )
+            };
+            let peer = syncer(&root);
+            let owner = syncer(&owner_root);
+            let owner_entries = open_store_local(&owner_root).unwrap();
+            let owner_tasks = open_task_store_local(&owner_root).unwrap();
+            let owner_rules = open_rule_store_local(&owner_root).unwrap();
+            let owner_skills = open_skill_store_local(&owner_root).unwrap();
+            let stored = Arc::new(Mutex::new(None::<(serde_json::Value, i64, chrono::DateTime<chrono::Utc>)>));
+            let uploaded = Arc::clone(&stored);
+            Mock::given(method("POST"))
+                .and(path(format!("/api/teams/{team}/sync/push")))
+                .respond_with(move |request: &wiremock::Request| {
+                    let mut bytes = Vec::new();
+                    flate2::read::GzDecoder::new(request.body.as_slice())
+                        .read_to_end(&mut bytes).unwrap();
+                    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    let rows = body["tasks"].as_array().unwrap();
+                    assert_eq!(rows.len(), 1);
+                    let mut row = rows[0].clone();
+                    let id = row["id"].as_str().unwrap().to_owned();
+                    let mut stored = uploaded.lock().unwrap();
+                    let previous_revision = stored.as_ref().map(|(_, revision, _)| *revision);
+                    assert_eq!(crate::cloud::wire_revision(&row), previous_revision);
+                    let revision = previous_revision.unwrap_or(0) + 1;
+                    let inserted = previous_revision.is_none();
+                    row.as_object_mut().unwrap().remove("revision");
+                    *stored = Some((row, revision, chrono::Utc::now()));
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "synced": {"tasks": {
+                            "inserted": u8::from(inserted), "updated": u8::from(!inserted), "skipped": 0,
+                            "accepted": {id.clone(): {"revision": revision.to_string(), "canonical_id": project_id}},
+                        }},
+                        "rows": [{"entity_type": "tasks", "id": id,
+                            "outcome": if inserted { "inserted" } else { "updated" }}],
+                        "canonical_id": project_id,
+                        "git_remote": null,
+                    }))
+                }).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path(format!("/api/teams/{team}/sync/pull")))
+                .respond_with(move |request: &wiremock::Request| {
+                    let pulled_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    let since = request.url.query_pairs().find(|(key, _)| key == "since")
+                        .map(|(_, value)| chrono::DateTime::parse_from_rfc3339(&value).unwrap());
+                    let stored = stored.lock().unwrap();
+                    let rows: Vec<_> = stored.iter()
+                        .filter(|(_, _, updated)| since.is_none_or(|since| *updated > since))
+                        .map(|(row, revision, _)| {
+                            let mut row = row.clone();
+                            row["revision"] = serde_json::json!(revision.to_string());
+                            row["project_id"] = serde_json::json!(project_id);
+                            row["team_id"] = serde_json::json!(team);
+                            row
+                        }).collect();
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "entries": [], "rules": [], "skills": [], "sessions": [], "verifications": [],
+                        "events": [], "prompts": [], "file_changes": [], "commit_links": [],
+                        "agents": [], "worktrees": [], "task_dependencies": [], "omitted_rows": [],
+                        "tasks": rows, "team_id": team, "pulled_at": pulled_at,
+                    }))
+                }).mount(&server).await;
+            let task_id = task.id.clone();
+            Some(move || {
+                let _fixture = (&server, &owner_dir);
+                let pushed = peer.push_team(team).unwrap();
+                assert_eq!(pushed.pushed_tasks, 1, "{:?}", pushed.errors);
+                let pulled = owner.pull_team(
+                    team, project_id, &*owner_entries, &*owner_tasks, &*owner_rules, &*owner_skills,
+                ).unwrap();
+                assert!(pulled.errors.is_empty(), "{:?}", pulled.errors);
+                let received = owner_tasks.get(&task_id).unwrap();
+                (
+                    received.status, received.assignee,
+                    received.deliverables.factory_branch_start.unwrap().branch,
+                    received.deliverables.parked_branch,
+                )
+            })
+        } else {
+            None
+        };
+        let tasks = open_task_store(&root).unwrap();
         tasks.add(&task).unwrap();
+        if let Some(sync_owner) = &sync_owner {
+            env.set_current_dir(&project);
+            assert_eq!(
+                sync_owner(),
+                (TaskStatus::AwaitingMerge, Some("retired-worker".into()), old_branch.into(), Some(old_branch.into())),
+            );
+        }
         assert!(
             agents
                 .try_claim(&task.id, "retired-id", 600, None)
@@ -8955,6 +9516,14 @@ mod tests {
             queue.current_task = Some(task.id.clone());
             queue.starting = true;
             queues.save("takeover-session", "replacement-worker", &mut queue).unwrap();
+        } else {
+            env.set("CAS_AGENT_ROLE", "supervisor");
+            let rebind = supervisor.task(request(serde_json::json!({
+                "action": "rebind_branch", "id": task.id, "branch": branch,
+                "reason": "Approve the replacement worker checkout",
+            }))).await.unwrap();
+            assert_ne!(rebind.is_error, Some(true), "{rebind:?}");
+            assert_eq!(tasks.get(&task.id).unwrap().deliverables.parked_branch, None);
         }
         env.set_current_dir(&checkout);
         env.set("CAS_AGENT_ROLE", "worker");
@@ -8992,13 +9561,20 @@ mod tests {
             serde_json::to_value(&task.deliverables.factory_branch_start).unwrap()
         );
         assert_eq!(audit["previous_tip"], anchor);
+        if let Some(sync_owner) = &sync_owner {
+            let _project_dir = env.enter_dir(&project);
+            assert_eq!(
+                sync_owner(),
+                (TaskStatus::InProgress, Some("replacement-worker".into()), branch.into(), None),
+            );
+        }
         // The replacement can now continue, park and merge under its own name.
         std::fs::write(checkout.join("recovery.txt"), "replacement work\n").unwrap();
         git(&checkout, &["add", "recovery.txt"]);
         git(&checkout, &["commit", "-qm", "cas-d6b1: complete takeover"]);
         let tip = git(&checkout, &["rev-parse", "HEAD"]);
         git(&checkout, &["push", "-q", "origin", branch]);
-        worker
+        let park = worker
             .task(request(
                 serde_json::json!({"action": "close", "id": task.id, "reason": "Takeover validated"}),
             ))
@@ -9006,8 +9582,21 @@ mod tests {
             .unwrap();
         assert_eq!(
             tasks.get(&task.id).unwrap().status,
-            TaskStatus::AwaitingMerge
+            TaskStatus::AwaitingMerge,
+            "{park:?}"
         );
+        if let Some(sync_owner) = &sync_owner {
+            let _project_dir = env.enter_dir(&project);
+            assert_eq!(
+                sync_owner(),
+                (
+                    TaskStatus::AwaitingMerge,
+                    Some("replacement-worker".into()),
+                    branch.into(),
+                    Some(branch.into()),
+                ),
+            );
+        }
         // Replay the already-parked mismatch from GH #2255. The supported
         // recovery returns it for changes before supervisor branch approval.
         let mut mismatched = tasks.get(&task.id).unwrap();
@@ -9019,10 +9608,21 @@ mod tests {
             "reason": "Recover the parked delivery's stale source binding",
         }))).await.unwrap();
         assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::Open);
+        let mut correction = Agent::new_with_role("correction-id".into(), "correction-worker".into(), AgentRole::Worker);
+        correction.factory_session = Some("takeover-session".into());
+        correction.metadata.insert("clone_path".into(), checkout.display().to_string());
+        agents.register(&correction).unwrap();
+        let branch = "factory/correction-worker";
+        git(&checkout, &["switch", "-c", branch]);
+        git(&checkout, &["push", "-q", "origin", branch]);
+        supervisor.task(request(serde_json::json!({
+            "action":"update", "id":task.id, "assignee":correction.name,
+        }))).await.unwrap();
         supervisor.task(request(serde_json::json!({
             "action": "rebind_branch", "id": task.id, "branch": branch,
-            "reason": "Approve the replacement after returning the parked mismatch",
+            "reason": "Approve the fresh worker after returning the parked mismatch",
         }))).await.unwrap();
+        let worker = service(&correction.id);
         env.set("CAS_AGENT_ROLE", "worker");
         worker.coordination(Parameters(serde_json::from_value(serde_json::json!({
             "action": "inbox_poll",

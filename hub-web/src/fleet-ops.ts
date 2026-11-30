@@ -32,6 +32,8 @@ export interface FleetAgent {
   readonly generation?: string | number | null;
   readonly started_at?: string | null;
   readonly role?: string | null;
+  /** A worker's effective model route; fallback means the gateway was chosen but the worker started direct. */
+  readonly route?: { readonly kind: "gateway" | "direct" | "fallback"; readonly reason?: string } | null;
 }
 
 export interface FleetTask {
@@ -61,10 +63,7 @@ export type OperationKind =
   | "set_worker_hold"
   | "recycle_worker"
   | "shutdown_workers"
-  | "assign_task"
-  | "freeze_train"
-  | "lift_train_freeze"
-  | "set_auto_cut_paused";
+  | "assign_task";
 
 export interface OperationRequest {
   readonly op: { readonly kind: OperationKind } & Readonly<Record<string, unknown>>;
@@ -203,45 +202,6 @@ export function focusEpicAction(epic: Pick<ReleaseEpic, "id" | "title">, current
     done: `Focused on ${title}.`,
     // Undo restores the previous focus, or clears it when there was none.
     inverse: () => (current ? focusEpicAction(current, epic) : clearFocusAction(epic)),
-  };
-}
-
-/** cas-2f4d: freeze the release train at its tip. One tap; only the release publishing or Lift ends it. */
-export function freezeTrainAction(epicId: string): FleetAction {
-  return {
-    id: `freeze:${epicId}`,
-    operation: "freeze-train",
-    label: "Freeze for release",
-    destructive: false,
-    request: { op: { kind: "freeze_train", epic_id: epicId }, expected: {} },
-    progress: "Freezing the train…",
-    done: "Train frozen for release.",
-  };
-}
-
-/** cas-2f4d: the operator's one-tap lift; supervisors use train_freeze decision=lift (cas-444b). */
-export function liftFreezeAction(epicId: string): FleetAction {
-  return {
-    id: `lift-freeze:${epicId}`,
-    operation: "lift-freeze",
-    label: "Lift freeze",
-    destructive: false,
-    request: { op: { kind: "lift_train_freeze", epic_id: epicId }, expected: {} },
-    progress: "Lifting the freeze…",
-    done: "Freeze lifted; merges resume.",
-  };
-}
-
-/** cas-e060: the operator's pause, or resume, of the train's automatic cut. */
-export function autoCutAction(epicId: string, paused: boolean): FleetAction {
-  return {
-    id: `auto-cut:${epicId}`,
-    operation: "auto-cut",
-    label: paused ? "Resume auto-cut" : "Pause auto-cut",
-    destructive: false,
-    request: { op: { kind: "set_auto_cut_paused", epic_id: epicId, paused: !paused }, expected: {} },
-    progress: paused ? "Resuming auto-cut…" : "Pausing auto-cut…",
-    done: paused ? "Auto-cut resumed." : "Auto-cut paused; the supervisor cuts this train.",
   };
 }
 

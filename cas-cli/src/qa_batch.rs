@@ -322,10 +322,15 @@ pub(crate) fn resolve_release_inventory(
             }
         };
         let mapped = anchor.as_deref().and_then(&release_mapping);
-        if !expected.contains(&id) && mapped.is_none()
-            && !d.historical_factory_branch_anchors.iter()
-                .filter_map(|sha| recorded_commit(sha))
-                .any(|historical| release_mapping(&historical).is_some())
+        let no_code = crate::qa_pass::is_no_code(t) || d.evidence_only.is_some();
+        // A no-code task has no delivery to map: its anchor can be only the
+        // start base. It ships only when the scope declares it.
+        if !expected.contains(&id)
+            && (no_code
+                || (mapped.is_none()
+                    && !d.historical_factory_branch_anchors.iter()
+                        .filter_map(|sha| recorded_commit(sha))
+                        .any(|historical| release_mapping(&historical).is_some())))
         {
             continue;
         }
@@ -351,9 +356,7 @@ pub(crate) fn resolve_release_inventory(
             }
         }
         let explicit = scope.no_code_members.get(&id);
-        let (anchor, shipped_commit, membership, proofs) = if crate::qa_pass::is_no_code(t)
-            || t.deliverables.evidence_only.is_some()
-        {
+        let (anchor, shipped_commit, membership, proofs) = if no_code {
             let Some(proofs) = explicit.filter(|proofs| {
                 !proofs.is_empty()
                     && proofs.iter().all(|p| {
@@ -489,6 +492,16 @@ pub(crate) fn commit(repo: &Path, rev: &str) -> Option<String> {
 /// An unresolvable newer anchor must never resurrect an older reviewed tip,
 /// and a recorded anchor is a commit id, never a ref name.
 pub(crate) fn delivery_anchor(repo: &Path, task: &Task) -> Option<String> {
+    use crate::mcp::tools::core::task::lifecycle::close_ops::{task_delivery_branch, delivery_branch_tip};
+    if !matches!(task.status, cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled)
+        && let Some(branch) = task.deliverables.parked_branch.clone()
+            .or_else(|| task.deliverables.factory_branch_start.as_ref().map(|start| start.branch.clone()))
+            .or_else(|| task_delivery_branch(repo, task))
+    {
+        if let Some(tip) = delivery_branch_tip(repo, task, &branch) {
+            return Some(tip);
+        }
+    }
     task.deliverables
         .factory_branch_anchor
         .as_ref()
@@ -551,10 +564,14 @@ pub(crate) fn delivery_generation(task: &Task) -> String {
     format!("cycle:{}", task.deliverables.delivery_cycle)
 }
 
-/// The delivery identity every receipt consumer shares: the recorded anchor, or,
-/// when none was ever recorded (PR merge), the merged branch tip. Invalid
-/// recorded anchors never fall back.
 pub(crate) fn resolved_delivery_anchor(repo: &Path, task: &Task, target: &str) -> Option<String> {
+    let d = &task.deliverables;
+    if d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty() {
+        let merged = merged_branch_anchor(repo, task, target);
+        if merged.is_some() || d.factory_branch_start.is_some() {
+            return merged;
+        }
+    }
     delivery_anchor(repo, task).or_else(|| {
         let d = &task.deliverables;
         (d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty())

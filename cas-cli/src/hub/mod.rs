@@ -431,6 +431,7 @@ pub enum ProcessExit {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
 pub enum DaemonDeathCause {
     CleanExit {
         code: i32,
@@ -448,6 +449,7 @@ pub enum DaemonDeathCause {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
 pub struct DaemonDeathDiagnostic {
     pub cause: DaemonDeathCause,
     pub next_action: String,
@@ -496,6 +498,7 @@ fn signal_name(signal: i32) -> Option<&'static str> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum DaemonLiveness {
     Live,
     StaleMetadata,
@@ -503,14 +506,20 @@ pub enum DaemonLiveness {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
 pub struct HubSession {
     pub name: String,
     /// The live supervisor's fingerprinted MCP daemon epoch, not the hub binary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_version: Option<String>,
+    /// When that MCP process started, so its build has been loaded since then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_loaded_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Installed CLI on this machine; may be newer than a connected MCP server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_version: Option<String>,
+    #[serde(default)]
+    pub mcp_reload_needed: bool,
     /// The recorded supervisor harness, normalized to its backend name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -618,7 +627,15 @@ const MCP_VERSION_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Clone)]
 struct CachedVersions {
     read_at: std::time::Instant,
-    snapshot: Option<crate::factory_binary_skew::Snapshot>,
+    snapshot: Option<(crate::factory_binary_skew::Snapshot, Option<String>)>,
+    /// The MCP front reports' directory stamp when read. A reload starts a new
+    /// front, so a changed stamp means this snapshot predates it (cas-8c4f).
+    fronts: Option<std::time::SystemTime>,
+}
+
+/// When any MCP front last reported; it changes whenever a new MCP process serves.
+fn mcp_fronts_stamp(cas_root: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(cas_root.join("mcp-fronts")).and_then(|meta| meta.modified()).ok()
 }
 
 /// How long a session's last activity is reused before it is read again.
@@ -760,7 +777,7 @@ impl LocalSessionReadModel {
                 });
                 projected.project_name = cas_root.as_deref().and_then(project_display_name);
                 if !projected.dormant && projected.liveness == DaemonLiveness::Live
-                    && let Some(snapshot) = cas_root.as_deref().and_then(|root| self.mcp_versions(root))
+                    && let Some((snapshot, build)) = cas_root.as_deref().and_then(|root| self.mcp_versions(root))
                 {
                     projected.installed_version = Some(snapshot.installed.clone()).filter(|version| version != "unknown");
                     let matches: Vec<_> = snapshot.servers.iter().filter(|server| {
@@ -772,6 +789,15 @@ impl LocalSessionReadModel {
                     // Different observations are unknown, never an arbitrary version.
                     projected.mcp_version = matches.first().and_then(|server| server.version.clone())
                         .filter(|version| matches.iter().all(|server| server.version.as_ref() == Some(version)));
+                    projected.mcp_loaded_at = projected.mcp_version.as_ref().and(matches.as_slice().first())
+                        .filter(|_| matches.len() == 1)
+                        .and_then(|server| crate::factory_binary_skew::process_started_at(server.pid));
+                    if let [server] = matches.as_slice()
+                        && server.version.as_deref().is_some_and(|version| !version.trim().is_empty() && version != "unknown")
+                        && let Some(installed) = projected.installed_version.as_deref()
+                    {
+                        projected.mcp_reload_needed = !server.is_installed_build(installed, build.as_deref());
+                    }
                 }
                 if let Some((at, label)) = self.last_activity(session) {
                     projected.last_activity_at = Some(at);
@@ -808,7 +834,9 @@ impl LocalSessionReadModel {
             rows.push(HubSession {
                 name: receipt.metadata.name,
                 mcp_version: None,
+                mcp_loaded_at: None,
                 installed_version: None,
+                mcp_reload_needed: false,
                 harness: identity.harness,
                 model: identity.model,
                 effort: identity.effort,
@@ -837,19 +865,22 @@ impl LocalSessionReadModel {
         rows
     }
 
-    fn mcp_versions(&self, cas_root: &std::path::Path) -> Option<crate::factory_binary_skew::Snapshot> {
+    fn mcp_versions(&self, cas_root: &std::path::Path) -> Option<(crate::factory_binary_skew::Snapshot, Option<String>)> {
         let mut cache = self.versions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fronts = mcp_fronts_stamp(cas_root);
         if let Some(cached) = cache.get(cas_root)
             && cached.read_at.elapsed() < MCP_VERSION_TTL
+            && cached.fronts == fronts
         {
             return cached.snapshot.clone();
         }
-        let installed = crate::factory_binary_skew::installed_version();
+        let (installed, build) = crate::factory_binary_skew::installed_identity()
+            .unwrap_or_else(|| ("unknown".to_owned(), None));
         let snapshot = crate::factory_binary_skew::snapshot_with_installed(
-            cas_root, installed.as_deref().unwrap_or("unknown"), chrono::Utc::now(),
-        ).ok();
+            cas_root, &installed, chrono::Utc::now(),
+        ).ok().map(|snapshot| (snapshot, build));
         cache.insert(cas_root.to_path_buf(), CachedVersions {
-            read_at: std::time::Instant::now(), snapshot: snapshot.clone(),
+            read_at: std::time::Instant::now(), snapshot: snapshot.clone(), fronts,
         });
         snapshot
     }
@@ -962,7 +993,9 @@ fn hub_session(session: &SessionInfo) -> HubSession {
     HubSession {
         name: session.name.clone(),
         mcp_version: None,
+        mcp_loaded_at: None,
         installed_version: None,
+        mcp_reload_needed: false,
         harness,
         model,
         effort,
@@ -1252,7 +1285,9 @@ pub fn fixture_session(name: &str) -> HubSession {
     HubSession {
         name: name.to_owned(),
         mcp_version: None,
+        mcp_loaded_at: None,
         installed_version: None,
+        mcp_reload_needed: false,
         harness: None,
         model: None,
         effort: None,

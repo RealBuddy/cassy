@@ -160,6 +160,7 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
     let mut in_flight = parked.iter().filter(|task| active(&task.id)).count();
     let verifications = crate::store::open_verification_store(root)?;
     let mut core = None;
+    let mut stranded = Vec::new();
     for task in parked {
         let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref().filter(|sha| full_sha(sha)) else { continue };
         if task.task_type == cas_types::TaskType::Epic || task.deliverables.merge_conflicted
@@ -169,7 +170,12 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
             continue;
         }
         let Ok(target) = delivery_target(root, &task) else { continue };
-        let Some(landed) = contained_tip(project, anchor, &target) else { continue };
+        let Some(landed) = contained_tip(project, anchor, &target) else {
+            if let Some((trunk, why)) = retired_target(root, project, &task, &target) {
+                stranded.push((task.id.clone(), anchor.to_string(), target, trunk, why));
+            }
+            continue
+        };
         let approved = close_ops::close_cycle_verdict(
             root,
             cas_store::get_latest_verification_dispatch(root, &task.id)?.as_ref(),
@@ -196,7 +202,35 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
             Some(json!({"task_id": task.id, "delivery": anchor, "merge": landed, "target": target, "owner": "supervisor"})),
         )?;
     }
+    if stranded.is_empty() { return Ok(()) }
+    stranded.sort();
+    let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
+    let detail = stranded.iter().map(|(id, _, target, trunk, why)| format!(
+        "- {id}: {target} {why}. Retarget: {prefix}task action=update id={id} proof_scope_fix=true target_branch={trunk} reason=\"{target} {why}\""
+    )).collect::<Vec<_>>().join("\n");
+    crate::supervisor_notices::enqueue_with_context(
+        root, &crate::supervisor_notices::Recipient::agent(&supervisor), "retired_epic_target",
+        &format!("{} parked deliveries target a branch that can no longer take them:\n{detail}", stranded.len()),
+        &stranded.iter().map(|(id, anchor, ..)| format!("{id}@{anchor}")).collect::<Vec<_>>().join(","),
+        Some(json!({"task_ids": stranded.iter().map(|(id, ..)| id).collect::<Vec<_>>()})),
+    )?;
     Ok(())
+}
+
+/// cas-2ec7: a parked target that is gone from origin, or a release train
+/// already landed on the trunk, never merges; returns the trunk and why.
+fn retired_target(root: &Path, project: &Path, task: &Task, target: &str) -> Option<(String, &'static str)> {
+    if task.delivery_mode == cas_types::DeliveryMode::LocalMerge { return None }
+    let git = |args: &[&str]| ci_watch::run_external_git_command(project, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        .ok().map(|output| output.success);
+    let trunk = crate::mcp::tools::core::task::repo_context::resolve_default_branch(project).ok()?;
+    let origin = |branch: &str| format!("refs/remotes/origin/{branch}");
+    if !git(&["rev-parse", "--verify", "--quiet", &origin(&trunk)])? { return None }
+    if !git(&["rev-parse", "--verify", "--quiet", &origin(target)])? { return Some((trunk, "is gone from origin")) }
+    let epic = crate::store::open_task_store_local(root).ok()?.get_parent_epic(&task.id).ok()??;
+    (crate::mcp::tools::core::task::retired_trains::is_release_train(&epic) && epic.effective_epic_branch() == Some(target)
+        && git(&["merge-base", "--is-ancestor", &origin(target), &origin(&trunk)])?)
+        .then_some((trunk, "is a release train already landed on the trunk"))
 }
 
 /// The session supervisor's server-internal identity, with a daemon so a

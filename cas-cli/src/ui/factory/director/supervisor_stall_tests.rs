@@ -256,9 +256,11 @@ fn historical_backlog_is_not_authorized_idle_work_cas_c243() {
     assert_eq!(focused, Some(SupervisorActionableState::AssignReadyWork {
         task_ids: vec!["cas-focused".into()], idle_workers: vec!["gold-fox".into()],
     }));
-    assert_eq!(supervisor_actionable_state(&snapshot, None, "supervisor", &HashSet::new(), now, 600, |_| None), None);
+    // cas-f65c: without a focus, ready children of open epics still surface.
+    assert_eq!(supervisor_actionable_state(&snapshot, None, "supervisor", &HashSet::new(), now, 600, |_| None), focused);
     let held = HashSet::from(["gold-fox".to_string()]);
-    assert_eq!(supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &held, now, 600, |_| None), None);
+    assert_eq!(supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &held, now, 600, |_| None),
+        Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new() }));
 }
 
 #[test]
@@ -279,16 +281,17 @@ fn pending_reviewers_are_not_idle_assignment_candidates_cas_c73a() {
         });
         snapshot.agents = vec![implementer, worker("reviewer", now - Duration::hours(1))];
         let action = |snapshot: &DirectorData| supervisor_actionable_state(snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), now, 600, |_| None);
-        assert_eq!(action(&snapshot), None, "pending reviewer {identity} is reserved");
+        let unnamed = Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new() });
+        assert_eq!(action(&snapshot), unnamed, "pending reviewer {identity} is reserved");
         snapshot.agents[0].active_lease.as_mut().unwrap().pending_qa.as_mut().unwrap().deadline_at = now;
         assert!(matches!(action(&snapshot), Some(SupervisorActionableState::AssignReadyWork { .. })), "an expired round does not reserve the reviewer");
         snapshot.agents[0].active_lease.as_mut().unwrap().pending_qa = None;
         assert!(matches!(action(&snapshot), Some(SupervisorActionableState::AssignReadyWork { .. })), "unreserved worker remains available");
         snapshot.agents[1].qa_reviewer_between_rounds = true;
-        assert_eq!(action(&snapshot), None, "reviewer between rounds remains reserved");
+        assert_eq!(action(&snapshot), unnamed, "reviewer between rounds remains reserved");
         snapshot.agents[1].qa_reviewer_between_rounds = false;
         snapshot.ready_tasks.push(task("cas-open-qa-role", TaskStatus::Open, Some("reviewer"), None));
-        assert_eq!(action(&snapshot), None, "an assigned open QA role is not idle for new work");
+        assert_eq!(action(&snapshot), unnamed, "an assigned open QA role is not idle for new work");
     }
 }
 
@@ -313,6 +316,41 @@ fn identical_assignment_nudge_has_a_session_cooldown_cas_c73a() {
     assert!(tracker.observe(action.clone(), active, false, start + Duration::minutes(11), 600).wake.is_none());
     assert!(tracker.observe(action.clone(), active, false, start + Duration::minutes(21), 600).wake.is_none());
     assert!(tracker.observe(action, active, false, start + Duration::minutes(31), 600).wake.is_some());
+}
+
+/// cas-f65c: overnight Nov 29 the focus was a frozen train waiting on the
+/// operator, no worker was live, and ready children of another open epic
+/// waited four hours without one wake. Ready work with no worker wakes on a
+/// bounded cadence; from the third unanswered wake the daemon staffs it, and
+/// supervisor activity hands staffing back.
+#[test]
+fn ready_work_with_no_worker_rewakes_and_hands_staffing_to_the_daemon_cas_f65c() {
+    let start = Utc.with_ymd_and_hms(2026, 11, 29, 8, 43, 0).unwrap();
+    let mut snapshot = data();
+    snapshot.epic_tasks.push(epic("cas-next-train"));
+    snapshot.ready_tasks.push(task("cas-legacy", TaskStatus::Open, None, None));
+    snapshot.ready_tasks.push(task("cas-next", TaskStatus::Open, None, Some("cas-next-train")));
+    let action = supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), start, 600, |_| None);
+    assert_eq!(action, Some(SupervisorActionableState::AssignReadyWork {
+        task_ids: vec!["cas-next".into()], idle_workers: Vec::new(),
+    }));
+
+    let mut tracker = SupervisorStallTracker::default();
+    let mut sample = |tracker: &mut SupervisorStallTracker, last_call: i64, minutes: std::ops::RangeInclusive<i64>| {
+        minutes.filter_map(|minute| {
+            let observed = tracker.observe(action.clone(), Some(start + Duration::minutes(last_call)), false,
+                start + Duration::minutes(minute), 600);
+            observed.wake.map(|_| (minute, observed.daemon_staff))
+        }).collect::<Vec<_>>()
+    };
+    let night = sample(&mut tracker, 0, 0..=257);
+    assert!(night.len() >= 8, "{night:?}");
+    assert!(night[0].0 <= 10 && night.windows(2).all(|pair| pair[1].0 - pair[0].0 <= 30), "{night:?}");
+    assert_eq!(night.iter().map(|(_, staff)| *staff).collect::<Vec<_>>()[..3], [false, false, true]);
+    assert!(night[2..].iter().all(|(_, staff)| *staff));
+
+    let answered = sample(&mut tracker, 258, 258..=300);
+    assert!(!answered.is_empty() && answered.iter().all(|(_, staff)| !staff), "{answered:?}");
 }
 
 /// cas-7456 (GH #1302 D): two supervisors left their idle page unanswered for
@@ -704,10 +742,11 @@ fn stall_nudge_never_suggests_foreign_origin_tasks_cas_0c98() {
         }),
         "the stall nudge must name only this project's task"
     );
-    // An unavailable pin must not expand into the session's unrelated queue.
+    // A foreign pin never surfaces the foreign epic's children; cas-f65c:
+    // this project's open-epic work still counts when the pin has none.
     assert_eq!(
         nudge(Some("pulse-card"), "cas-foreign-epic"),
-        None,
+        nudge(Some("pulse-card"), "cas-epic"),
         "a foreign epic's children are never suggested"
     );
     // Precondition: without a project scope the foreign rows reach the nudge,

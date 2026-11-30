@@ -62,6 +62,7 @@ pub(crate) mod factory_candidate_queue;
 pub mod factory_ci_retry;
 pub(crate) mod factory_delivery_wake;
 pub(crate) mod factory_worker_check;
+pub(crate) mod worker_sandbox_profile;
 pub(crate) mod factory_capacity_wait;
 pub(crate) mod factory_worker_runs;
 pub mod factory_context_reset;
@@ -78,15 +79,14 @@ pub(crate) mod supervisor_notices;
 pub(crate) mod supervisor_auto_clear;
 pub(crate) mod supervisor_continuity;
 pub(crate) mod supervisor_branch_recovery;
-pub(crate) mod train_guardrails;
-pub(crate) mod train_ci;
-pub(crate) mod train_main_sync;
 pub(crate) mod gh_budget;
 pub(crate) mod supervisor_message_wakes;
+pub(crate) mod state_snapshot;
 pub(crate) mod factory_scratch;
 pub mod factory_review_scratch;
 pub mod factory_target_cache;
 pub mod fs_space;
+pub(crate) mod efficiency_facts;
 pub mod gates;
 pub mod gh_graphql;
 pub mod github_issue_attach;
@@ -123,6 +123,7 @@ pub mod opencode_preflight;
 pub(crate) mod prompt_revalidation;
 pub(crate) mod task_assignment;
 pub(crate) mod worker_task_queue;
+pub(crate) mod worker_lifecycle;
 pub mod qa_pass;
 pub mod qa_registry;
 pub mod qa_impact;
@@ -134,6 +135,7 @@ pub mod qa_traffic;
 /// cas-e8d1 (GH #1233): open work the record says is done.
 pub(crate) mod backlog_hygiene;
 pub mod qa_author_override;
+pub mod recovery_decision;
 pub(crate) mod phase_outcome;
 pub(crate) mod model_eval;
 pub(crate) mod qa_batch;
@@ -172,6 +174,25 @@ pub(crate) mod test_support {
     pub(crate) use crate::test_paths::private_hub_tempdir;
     use std::path::Path;
     use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    /// The guard codes a pre-tool answer warned about while the call proceeded.
+    pub(crate) fn pretool_warned(output: &cas_core::hooks::types::HookOutput) -> Vec<&'static str> {
+        serde_json::to_value(output)
+            .unwrap()
+            .pointer("/hookSpecificOutput/additionalContext")
+            .and_then(|context| context.as_str())
+            .map(crate::gates::codes_in)
+            .unwrap_or_default()
+    }
+
+    /// Whether a pre-tool answer blocks the call.
+    pub(crate) fn pretool_blocked(output: &cas_core::hooks::types::HookOutput) -> bool {
+        serde_json::to_value(output)
+            .unwrap()
+            .pointer("/hookSpecificOutput/permissionDecision")
+            .and_then(|decision| decision.as_str())
+            == Some("deny")
+    }
 
     /// Pin real styled bytes independently of crossterm's memoized NO_COLOR.
     /// Declare after `TestEnvGuard` and keep both alive through rendering, so

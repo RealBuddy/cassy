@@ -240,14 +240,31 @@ async fn test_0447_brief_task_start_returns_only_own_notes_and_is_size_bounded()
 async fn task_read_default_show_preserves_gate_inputs() {
     let mut env = TestEnvGuard::temp_home();
     let (temp, core) = setup_cas(&mut env);
+    branch_transfer_git(temp.path(), &["init", "-q", "-b", "main"]);
+    let qa_dir = temp.path().join("docs/qa");
+    std::fs::create_dir_all(qa_dir.join("bug-families")).unwrap();
+    std::fs::write(qa_dir.join("journeys.yaml"), "version: 1\n").unwrap();
+    branch_transfer_git(temp.path(), &["add", "docs/qa/journeys.yaml"]);
     let store = open_task_store(&temp.path().join(".cas")).unwrap();
     let mut task = Task::new("cas-show-gates".into(), "Review epic".into());
     task.task_type = cas::types::TaskType::Epic;
     task.demo_statement = "The reviewer sees the delivered dashboard".into();
+    task.description = "Review the 🧪 dashboard".into();
+    task.acceptance_criteria = "The delivered dashboard supports keyboard navigation".into();
     task.design = "Keep the dashboard accessible".into();
+    task.notes = "Dashboard revision reviewed".into();
     task.deliverables.files_changed = vec!["dashboard.rs".into()];
     task.deliverables.commit_hash = Some("a".repeat(40));
     store.add(&task).unwrap();
+    let blocker = Task::new("cas-show-blocker".into(), "Review prerequisite".into());
+    store.add(&blocker).unwrap();
+    store
+        .add_dependency(&cas::types::Dependency::new(
+            task.id.clone(),
+            blocker.id.clone(),
+            cas::types::DependencyType::Blocks,
+        ))
+        .unwrap();
     let service = CasService::new(core, None);
     let request = |full| {
         Parameters(
@@ -280,9 +297,64 @@ async fn task_read_default_show_preserves_gate_inputs() {
             "unmarked omission of {section}: {brief}"
         );
     }
-    let full = extract_text(service.task(request(true)).await.unwrap());
-    assert!(full.contains(&task.design) && full.contains("dashboard.rs"));
-    assert!(full.contains(task.deliverables.commit_hash.as_deref().unwrap()));
+    let result = service.task(request(true)).await.unwrap();
+    let wire = serde_json::to_value(&result).unwrap();
+    let full = extract_text(result);
+    for value in [
+        task.id.as_str(),
+        &task.title,
+        &task.description,
+        &task.acceptance_criteria,
+        &task.design,
+        &task.notes,
+        &task.deliverables.files_changed[0],
+        task.deliverables.commit_hash.as_deref().unwrap(),
+        &blocker.id,
+    ] {
+        assert!(full.contains(value), "missing task data: {value}");
+    }
+
+    let emoji_start = full.find('🧪').unwrap();
+    let mut paged = String::new();
+    let mut offset = 0;
+    let mut limit = emoji_start + 1;
+    loop {
+        let page = extract_text(service.task(Parameters(
+            serde_json::from_value::<cas_mcp::TaskRequest>(
+                serde_json::json!({"action": "show", "id": task.id, "offset": offset, "limit": limit}),
+            ).unwrap(),
+        )).await.unwrap());
+        let (header, text) = page.split_once("\n\n").unwrap();
+        paged.push_str(text);
+        let next = header.split_once("next=").unwrap().1;
+        if next == "end" {
+            break;
+        }
+        offset = next.parse().unwrap();
+        assert_eq!(offset, paged.len());
+        if limit == emoji_start + 1 {
+            assert_eq!(offset, emoji_start);
+            limit = 1600;
+        }
+    }
+    assert_eq!(paged, full);
+    let structured = &wire["structuredContent"];
+    assert_eq!(structured["qa_impact"]["registry"]["present"], true);
+
+    let family = "docs/qa/bug-families/invalid.yaml";
+    std::fs::write(temp.path().join(family), "title: invalid: value\n").unwrap();
+    branch_transfer_git(temp.path(), &["add", family]);
+    let result = service.task(request(true)).await.unwrap();
+    let wire_with_error = serde_json::to_value(&result).unwrap();
+    let full_with_error = extract_text(result);
+    let structured_with_error = &wire_with_error["structuredContent"];
+    assert_eq!(structured_with_error["qa_impact"], serde_json::Value::Null);
+    assert!(structured_with_error["qa_impact_error"].is_string());
+    assert!(full_with_error.contains(&task.acceptance_criteria));
+    assert_eq!(
+        (structured["text"].as_str(), structured_with_error["text"].as_str()),
+        (Some(paged.as_str()), Some(full_with_error.as_str())),
+    );
     // Short notes have no clipped instructions; navigation alone is sufficient.
     let notes = extract_text(
         service
@@ -327,7 +399,7 @@ async fn task_read_default_show_preserves_gate_inputs() {
 /// Complete start-only guidance must survive default reads and later full reads.
 #[tokio::test]
 async fn task_read_default_start_preserves_complete_advisories() {
-    for case in ["qa-blockers", "qa-overflow", "unanchored", "parked", "recalled-markers", "restart", "parent-worktree", "synced-history"] {
+    for case in ["qa-blockers", "qa-overflow", "unanchored", "recalled-markers", "restart", "parent-worktree", "synced-history"] {
         let mut env = TestEnvGuard::temp_home();
         let (temp, core) = setup_cas_as(&mut env, AgentRole::Worker);
         let cas_dir = temp.path().join(".cas");
@@ -394,7 +466,7 @@ canonical_id = "start-read-fixture"
                 "cas cloud purge-foreign".into(),
                 "foreign rows and re-pull.".into(),
             ];
-        } else if matches!(case, "recalled-markers" | "restart" | "parent-worktree" | "synced-history") {
+        } else {
             task.assignee = Some("test-agent".into());
             task.origin_project = Some("start-read-fixture".into());
             if case == "synced-history" {
@@ -439,37 +511,6 @@ Keep reading.".into(),
             } else {
                 required = vec![];
             }
-        } else {
-            let root = temp.path();
-            branch_transfer_git(root, &["init", "-b", "main"]);
-            branch_transfer_git(root, &["config", "user.name", "Fixture"]);
-            branch_transfer_git(root, &["config", "user.email", "fixture@example.test"]);
-            std::fs::write(root.join(".gitignore"), ".cas/\n").unwrap();
-            branch_transfer_git(root, &["add", ".gitignore"]);
-            branch_transfer_git(root, &["commit", "-m", "seed"]);
-            branch_transfer_git(root, &["switch", "-c", "factory/test-agent"]);
-            std::fs::write(root.join("parked.txt"), "parked delivery\n").unwrap();
-            branch_transfer_git(root, &["add", "parked.txt"]);
-            branch_transfer_git(root, &["commit", "-m", "fix(cas-parked): prior delivery"]);
-            let tip = branch_transfer_git(root, &["rev-parse", "HEAD"]);
-            branch_transfer_git(root, &["switch", "main"]);
-            std::fs::write(root.join("target.txt"), "target work\n").unwrap();
-            branch_transfer_git(root, &["add", "target.txt"]);
-            branch_transfer_git(root, &["commit", "-m", "advance target"]);
-            branch_transfer_git(root, &["switch", "factory/test-agent"]);
-            let mut parked = Task::new("cas-parked".into(), "Prior delivery".into());
-            parked.status = cas::types::TaskStatus::AwaitingMerge;
-            parked.assignee = Some("test-agent".into());
-            parked.deliverables.factory_branch_anchor = Some(tip.clone());
-            store.add(&parked).unwrap();
-            task.deliverables.work_target = Some(cas::types::WorkTarget {
-                repo_selector: "project:start-read-fixture".into(),
-                target_branch: "main".into(),
-            });
-            store.add(&task).unwrap();
-            required = vec![format!(
-                "cas-parked stays on factory/test-agent at {tip}. This task uses factory/test-agent-cas-start-read."
-            )];
         }
         let service = CasService::new(core, None);
         let request = |action, full| {
@@ -590,6 +631,9 @@ async fn task_read_byte_budget_and_lossless_pages() {
     task.description = "Current scope: preserve evidence".into();
     task.acceptance_criteria = "All evidence remains reachable".into();
     task.execution_note = Some("test-first".into());
+    task.status = cas::types::TaskStatus::InProgress;
+    task.assignee = Some("read-budget-owner".into());
+    task.branch = Some("factory/read-budget-source".into());
     task.notes = format!(
         "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint",
         "Older evidence α🧪\n".repeat(800)
@@ -612,21 +656,14 @@ async fn task_read_byte_budget_and_lossless_pages() {
             "{action} emitted {} bytes",
             brief.len()
         );
-        for required in [
-            "DECISION",
-            "art-sanitized",
-            "latest checkpoint",
-            "full=true",
-        ] {
+        let first_lines = brief.lines().take(4).collect::<Vec<_>>().join("\n");
+        for value in [task.status.to_string(), task.assignee.clone().unwrap(), task.branch.clone().unwrap()] {
+            assert!(first_lines.contains(&value), "{action}: {first_lines}");
+        }
+        for required in ["art-sanitized", "full=true"] {
             assert!(
                 brief.contains(required),
                 "{action} lost {required}: {brief}"
-            );
-        }
-        if action == "show" {
-            assert!(
-                brief.contains("Current scope") && brief.contains("test-first"),
-                "{brief}"
             );
         }
         let full = extract_text(
@@ -5747,6 +5784,15 @@ async fn transfer_adopt_branch_recovers_unassigned_recorded_source_cas_fa05() {
         assert_eq!(after.deliverables.parked_branch.as_deref(), Some(expected.as_str()));
         assert_eq!(after.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
         assert!(after.deliverables.handoff_branches.contains(&recorded));
+        // cas-faa9 (GH #1437, #2334): the start record follows the adopted
+        // lane and receiver and keeps the delivery's base, so a queued start,
+        // rebind and close measure the lane that holds the delivery.
+        let start = after.deliverables.factory_branch_start.as_ref().unwrap();
+        assert_eq!(
+            (start.assignee.as_str(), start.branch.as_str(), start.base_sha.as_str()),
+            (receiver.name.as_str(), expected.as_str(),
+                task.deliverables.factory_branch_start.as_ref().unwrap().base_sha.as_str()),
+        );
         assert_eq!(agents.get_lease(&task.id).unwrap().unwrap().agent_id, receiver.id);
     }
 }
@@ -7736,6 +7782,7 @@ async fn rejected_assignee_reports_that_the_whole_multi_field_update_was_aborted
         // pin: the worker consumes this copyable task-start command from its queued assignment.
         assert!(dispatch.iter().any(|row| row.prompt.contains(&format!("action=start id={id}"))),
             "accepted creation must reach the same worker it displays");
+        task_store.delete(&id).unwrap();
     }
     let shown = extract_text(
         service

@@ -346,29 +346,13 @@ pub struct ReleaseConfig {
     /// case-insensitively against the probed `email` field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_account_allowlist: Vec<String>,
-    /// Automatic cuts of a green release train allowed in any 24 hours
-    /// (cas-e060). Zero turns auto-cut off.
-    #[serde(default = "default_auto_cut_max_per_day")]
-    pub auto_cut_max_per_day: u32,
-    /// Minimum hours between one release freeze and the next automatic cut.
-    #[serde(default = "default_auto_cut_min_interval_hours")]
-    pub auto_cut_min_interval_hours: u32,
-    /// The operator's grant (cas-444b): the train's supervisor may lift a
-    /// freeze the operator applied in Commander. Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub supervisor_lifts_operator_freeze: bool,
-}
 
-fn default_auto_cut_max_per_day() -> u32 { 4 }
-fn default_auto_cut_min_interval_hours() -> u32 { 2 }
+}
 
 impl Default for ReleaseConfig {
     fn default() -> Self {
         Self {
             claude_account_allowlist: Vec::new(),
-            auto_cut_max_per_day: default_auto_cut_max_per_day(),
-            auto_cut_min_interval_hours: default_auto_cut_min_interval_hours(),
-            supervisor_lifts_operator_freeze: false,
         }
     }
 }
@@ -890,6 +874,11 @@ pub struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_home: Option<String>,
 
+    /// Opt-in home-gateway transport for Claude and Codex workers. The
+    /// user-level config names the hub; only a project's `enabled` routes.
+    #[serde(default, skip_serializing_if = "cas_types::factory_gateway::FactoryGatewayConfig::is_default")]
+    pub gateway: cas_types::factory_gateway::FactoryGatewayConfig,
+
     /// cas-3f93: absolute base for regenerable worker build output. When set,
     /// each managed worker's Cargo target lives at
     /// `<scratch_root>/<project-key>/targets/<worktree>` and target baselines
@@ -937,8 +926,6 @@ pub struct FactoryConfig {
     pub design_review_window_hours: u32,
     /// cas-dcc9: hours after a release train's first child merge before the
     /// supervisor gets one "train ready to cut" notice regardless of work in flight.
-    #[serde(default = "default_release_train_max_age_hours")]
-    pub release_train_max_age_hours: u32,
 
     /// Seconds to collect directed supervisor messages into one submitted turn.
     #[serde(default = "default_supervisor_message_debounce_secs")]
@@ -1140,12 +1127,8 @@ pub struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_base_branch: Option<String>,
 
-    /// One integration per release: a task created with no epic and no
-    /// explicit target joins the repository's open release-train epic, cut
-    /// from the integration branch, instead of targeting it directly. Opt-in
-    /// (Cassy's own repository sets it); off keeps per-task integration
-    /// targets and retires trains the old default opened (GH #1613).
     #[serde(default)]
+    #[serde(skip_deserializing)]
     pub release_train: bool,
 
     /// Operator intent inherited by worker and reviewer briefs.
@@ -1312,13 +1295,12 @@ pub(crate) fn default_supervisor_queue_retention_days() -> u32 {
 
 fn default_design_review_bug_threshold() -> u32 { 5 }
 fn default_design_review_window_hours() -> u32 { 48 }
-fn default_release_train_max_age_hours() -> u32 { 3 }
 
 fn default_supervisor_message_debounce_secs() -> u64 { 20 }
 
 fn default_supervisor_message_wakes_per_hour() -> u64 { 6 }
 
-fn default_supervisor_wake_input_budget() -> u64 { 1_000_000 }
+fn default_supervisor_wake_input_budget() -> u64 { 300_000 }
 
 fn default_message_max_chars() -> usize {
     1200
@@ -1395,13 +1377,13 @@ impl Default for FactoryConfig {
             worker_denied_mcp_tools: default_worker_denied_mcp_tools(),
             artifacts_root: None,
             codex_home: None,
+            gateway: Default::default(),
             scratch_root: None,
             worker_local_gate: None,
             release_command: None,
             commander_mirror_enabled: true,
             design_review_bug_threshold: default_design_review_bug_threshold(),
             design_review_window_hours: default_design_review_window_hours(),
-            release_train_max_age_hours: default_release_train_max_age_hours(),
             write_roots: Vec::new(),
             supervisor_message_debounce_secs: default_supervisor_message_debounce_secs(),
             supervisor_message_wakes_per_hour: default_supervisor_message_wakes_per_hour(),

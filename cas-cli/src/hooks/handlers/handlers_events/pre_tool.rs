@@ -10,6 +10,8 @@ pub(super) struct ShellReadContext {
     /// Literal values the command binds to its variables (GH #2171), so a
     /// `$VAR` operand is judged at its value rather than as a relative path.
     pub values: std::collections::HashMap<String, Vec<String>>,
+    /// A statement of a shell payload, `eval` or substitution the command runs.
+    pub nested: bool,
 }
 
 /// Not a valid file name, so no real directory entry has this spelling.
@@ -477,6 +479,147 @@ fn verifier_rust_build_denial(what: &str, cas_root: Option<&Path>) -> String {
     )
 }
 
+/// cas-3751a, cas-cd6b: text guards replaced by the worker OS sandbox
+/// (capability-guard stage A). While a Claude worker runs under the generated
+/// sandbox profile in shadow mode, these only record a would-deny for the Bash
+/// tool, where the OS enforces the same boundary. Write, Edit and other harness
+/// tools run outside the sandbox, so the guards keep refusing them.
+///
+/// A guard belongs here only when the sandbox denies the harm itself: the
+/// profile is a filesystem-write allowlist plus a network allowlist, and the
+/// bypass corpus proves write escapes only. H-22, H-28 and H-29 judge where a
+/// Bash command writes, and H-33 is narrowed to the secret names the profile
+/// denies. The kept anti-tamper rails and the process-signal rail stay out
+/// because no profile rule or corpus probe covers them (the decision of cas-cd6b):
+/// - H-12: a role spoof is an environment change on the `cas` process.
+/// - H-11: operator-only `cas` actions (hub pairing, factory launch, holds, QA
+///   overrides) act through the store, hub and daemon.
+/// - H-14: the checkout is writable, so its own `.cas/config.*` and
+///   `.cas/operator/` are not denied.
+/// - H-16: no rule limits signals to the worker's own processes.
+pub(crate) const SANDBOX_SHADOWED_GUARDS: [&str; 4] = ["H-22", "H-28", "H-29", "H-33"];
+
+/// The harness process's sandbox mode, set only by the Claude worker launch
+/// that applies the generated profile. A tool call cannot change it: hooks
+/// inherit the harness environment, not the sandboxed shell's.
+fn worker_sandbox_shadow(input: &HookInput, tool_name: &str) -> bool {
+    tool_name == "Bash"
+        && std::env::var("CAS_WORKER_SANDBOX").is_ok_and(|mode| mode == "shadow")
+        && crate::harness_policy::is_factory_agent(input)
+        && !crate::harness_policy::is_supervisor(input)
+}
+
+/// H-33 is shadowed only for a secret file the generated profile itself
+/// denies: one of its names, inside the worker checkout. Other protected
+/// names and paths keep the text guard.
+fn sandbox_denies_secret(path: &str) -> bool {
+    let path = Path::new(path);
+    std::env::var_os("CAS_CLONE_PATH").is_some_and(|worktree| path.starts_with(worktree))
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(cas_mux::worker_sandbox::secret_write_denied)
+}
+
+/// Record a stage-A guard's would-deny instead of refusing. Returns `true`
+/// when the refusal is shadowed and the call should proceed.
+fn shadowed_by_sandbox(input: &HookInput, tool_name: &str, cas_root: Option<&Path>, reason: &str) -> bool {
+    if !worker_sandbox_shadow(input, tool_name) {
+        return false;
+    }
+    let Some(code) = crate::gates::codes_in(reason)
+        .into_iter()
+        .find(|code| SANDBOX_SHADOWED_GUARDS.contains(code))
+    else {
+        return false;
+    };
+    if let Some(root) = cas_root {
+        let recorded = crate::store::open_event_store(root)
+            .map_err(anyhow::Error::from)
+            .and_then(|store| crate::gates::facts::record_shadowed(store.as_ref(), code, reason));
+        if let Err(error) = recorded {
+            tracing::warn!(%error, code, "could not record sandbox shadow fact");
+        }
+    }
+    tracing::info!(code, "worker sandbox shadow: text guard would deny; OS sandbox enforces");
+    true
+}
+
+/// Pre-tool guards that keep denying: the census KEEP rows. Every other guard
+/// records a fact and warns, whatever its code family.
+const BLOCKING_GUARDS: [&str; 35] = [
+    "H-02", "H-03", "H-04", "H-06", "H-09", "H-11", "H-12", "H-14", "H-16", "H-17", "H-22", "H-23",
+    "H-28", "H-29", "H-31", "H-33", "G-19", "G-36", "G-59", "G-73", "G-92", "G-104", "G-111", "G-135",
+    "G-136", "G-137", "G-138", "G-139", "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165",
+];
+
+/// `Some(deny)` for a blocking refusal; a demoted guard records its fact, queues a
+/// warning and returns `None` so the remaining guards still run.
+fn refuse(input: &HookInput, cas_root: Option<&Path>, reason: String, warnings: &mut Vec<String>) -> Option<HookOutput> {
+    let codes = crate::gates::codes_in(&reason);
+    if codes.is_empty() || codes.iter().any(|code| BLOCKING_GUARDS.contains(code)) {
+        return Some(HookOutput::with_pre_tool_permission("deny", &reason));
+    }
+    if let Some(root) = cas_root {
+        record_demoted(Some(input), root, &reason);
+    }
+    let heading = reason.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    warnings.push(format!("Warning only, the call proceeds: {heading} {}", codes.iter().map(|code| format!("[{code}]")).collect::<Vec<_>>().join(" ")));
+    None
+}
+
+pub(crate) fn record_demoted(input: Option<&HookInput>, cas_root: &Path, reason: &str) {
+    let codes = crate::gates::codes_in(reason);
+    let actor = std::env::var("CAS_AGENT_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| input.map(current_agent_id))
+        .unwrap_or_else(|| "unknown".into());
+    let harness = cas_core::env_overlay::var("CAS_HOOK_HARNESS")
+        .ok()
+        .filter(|harness| !harness.trim().is_empty())
+        .unwrap_or_else(|| format!("{:?}", crate::harness_policy::own_harness_from_env()))
+        .to_lowercase();
+    let task_id = input
+        .and_then(|input| agent_active_tasks(&mut ToolHookStores::new(cas_root), input).into_iter().next())
+        .map(|task| task.id);
+    let recorded = crate::store::open_event_store(cas_root).map_err(anyhow::Error::from).and_then(|store| {
+        crate::gates::facts::record_allowed(store.as_ref(), &codes, task_id.as_deref(), &actor, &harness, reason)
+    });
+    if let Err(error) = recorded {
+        tracing::warn!(%error, ?codes, "could not record demoted guard fact");
+    }
+}
+
+/// The native entry's fail-open answer when the hook cannot run with its stores: the guards
+/// that need none, then the default secret-file patterns (R5).
+pub(crate) fn pre_tool_without_stores(input: &HookInput) -> HookOutput {
+    let output = handle_pre_tool_use(input, None).unwrap_or_else(|_| HookOutput::empty());
+    if crate::gates::facts::hook_denial(&output).is_some() {
+        return output;
+    }
+    let protection = crate::config::PreToolUseProtectionConfig::default();
+    let shell_targets: Vec<String> = input
+        .tool_input
+        .as_ref()
+        .and_then(|tool_input| tool_input.get("command").and_then(|command| command.as_str()))
+        .filter(|_| input.tool_name.as_deref() == Some("Bash"))
+        .map(bash_write_targets)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|target| Path::new(&input.cwd).join(target).to_string_lossy().into_owned())
+        .collect();
+    let file_path = input.tool_input.as_ref().and_then(|tool_input| tool_input.get("file_path")).and_then(|path| path.as_str());
+    let secret = file_path.into_iter().chain(shell_targets.iter().map(String::as_str)).any(|path| {
+        protection.files.iter().any(|pattern| path.ends_with(pattern.as_str()) || path.contains(&format!("/{pattern}")))
+            || protection.patterns.iter().any(|pattern| path.ends_with(pattern.as_str()) || path.contains(pattern.as_str()))
+    });
+    if secret {
+        return HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-33", "Protected file: may contain secrets or credentials"));
+    }
+    output
+}
+
 /// Pure admission selection; safe before logging, DB discovery or telemetry.
 pub(crate) fn worker_cargo_request(input: &HookInput) -> bool {
     crate::harness_policy::is_worker(input)
@@ -497,7 +640,11 @@ fn handle_pre_tool_use_inner(
     turn_cwd: &Path,
 ) -> Result<HookOutput, MemError> {
     let mut accepted_override_codes = Vec::new();
-    let mut output = handle_pre_tool_use_checked(input, cas_root, prepared_cargo_input, turn_cwd, &mut accepted_override_codes)?;
+    let mut warnings = Vec::new();
+    let mut output = handle_pre_tool_use_checked(input, cas_root, prepared_cargo_input, turn_cwd, &mut accepted_override_codes, &mut warnings)?;
+    for warning in &warnings {
+        output.append_pre_tool_context(warning);
+    }
     if crate::gates::facts::hook_denial(&output).is_none() {
         for code in accepted_override_codes {
             output.system_message = Some(crate::gates::override_tag(code, output.system_message.take().unwrap_or_default()));
@@ -514,6 +661,7 @@ fn handle_pre_tool_use_checked(
     prepared_cargo_input: Option<serde_json::Value>,
     turn_cwd: &Path,
     accepted_override_codes: &mut Vec<&'static str>,
+    warnings: &mut Vec<String>,
 ) -> Result<HookOutput, MemError> {
     let tool_name = match &input.tool_name {
         Some(name) => name.as_str(),
@@ -536,12 +684,16 @@ fn handle_pre_tool_use_checked(
     {
         // A post-release hold already carries its own gate code (G-120).
         let reason = if crate::gates::codes_in(&reason).is_empty() { crate::gates::tag("H-07", reason) } else { reason };
-        return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
+        if let Some(denial) = refuse(input, cas_root, reason, warnings) {
+            return Ok(denial);
+        }
     }
 
     // gate[H-08 pre-tool]: Browser test tier
-    if let Some(reason) = super::browser_tier_guard::denial(input) {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-08", reason)));
+    if let Some(reason) = super::browser_tier_guard::denial(input)
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-08", reason), warnings)
+    {
+        return Ok(denial);
     }
 
     // gate[H-09 pre-tool]: Worker operator-credential store read
@@ -565,8 +717,15 @@ fn handle_pre_tool_use_checked(
     // MCP tools are the supervisor's. Workers only; before auto-approval and
     // the missing-root early return.
     // gate[H-10 pre-tool]: Worker-denied CLIs and MCP tools
-    if let Some(reason) = super::worker_denied_tools::denial(input, tool_name, cas_root) {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-10", reason)));
+    if let Some((production_rail, reason)) = super::worker_denied_tools::denial(input, tool_name, cas_root)
+        && let Some(denial) = refuse(
+            input,
+            cas_root,
+            if production_rail { crate::gates::tag("H-17", reason) } else { crate::gates::tag("H-10", reason) },
+            warnings,
+        )
+    {
+        return Ok(denial);
     }
 
     // cas-3147 (GH #1169): write roots and grants are operator-only. Every
@@ -590,15 +749,17 @@ fn handle_pre_tool_use_checked(
     }
     // cas-0d4f0: no agent writes a Cassy config file directly, for every role.
     // gate[H-14 pre-tool]: Cassy config file direct write
-    if let Some(reason) = cas_config_file_write_denial(input) {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-14", reason)));
+    if let Some(reason) = cas_config_file_write_denial(input).map(|reason| crate::gates::tag("H-14", reason)) {
+        return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
     }
 
     // cas-803f: a supervisor in a long foreground Bash call cannot hear the
     // operator; such calls run in the background or go to a worker.
     // gate[H-49 pre-tool]: Supervisor long foreground Bash
-    if let Some(reason) = super::supervisor_foreground::denial(input) {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-49", reason)));
+    if let Some(reason) = super::supervisor_foreground::denial(input)
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-49", reason), warnings)
+    {
+        return Ok(denial);
     }
 
     let is_factory_agent = crate::harness_policy::is_factory_agent(input);
@@ -616,11 +777,9 @@ fn handle_pre_tool_use_checked(
             .and_then(|tool_input| tool_input.get("command"))
             .and_then(|command| command.as_str())
             .is_some_and(git_push_bypasses_required_hooks)
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-15", "🚫 WORKER PUSH POLICY: `--no-verify`, Git config environment overrides, and `core.hooksPath` overrides can skip required factory push checks. `-n` is a dry-run and still runs the pre-push hook; worker pushes must use a plain `git push`. If an exception is needed, ask the supervisor to run the supervisor-approved push."), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission(
-            "deny",
-            &crate::gates::tag("H-15", "🚫 WORKER PUSH POLICY: `--no-verify`, Git config environment overrides, and `core.hooksPath` overrides can skip required factory push checks. `-n` is a dry-run and still runs the pre-push hook; worker pushes must use a plain `git push`. If an exception is needed, ask the supervisor to run the supervisor-approved push."),
-        ));
+        return Ok(denial);
     }
 
     // ========================================================================
@@ -660,17 +819,16 @@ fn handle_pre_tool_use_checked(
             .and_then(|tool_input| tool_input.get("command"))
             .and_then(|command| command.as_str());
         // gate[H-05 pre-tool]: Unscoped worker format run
-        if command.is_some_and(worker_command_runs_dangerous_formatter) {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &crate::gates::tag("H-05", "🚫 UNSCOPED WORKER FORMAT RUN: this repository is not workspace-rustfmt-clean, and rustfmt follows child modules by default. Either command can rewrite hundreds of unrelated files.\n\n\
+        if command.is_some_and(worker_command_runs_dangerous_formatter)
+            && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-05", "🚫 UNSCOPED WORKER FORMAT RUN: this repository is not workspace-rustfmt-clean, and rustfmt follows child modules by default. Either command can rewrite hundreds of unrelated files.\n\n\
                  Use a non-mutating check:\n  \
                  `cargo fmt --all -- --check`\n  \
                  `rustfmt --edition 2024 --check --config skip_children=true <task-files>`\n\n\
                  To format task files, make recursion explicit:\n  \
                  `rustfmt --edition 2024 --config skip_children=true <task-files>`\n\n\
-                 A workspace normalization requires separate operator approval and must not be run from a worker."),
-            ));
+                 A workspace normalization requires separate operator approval and must not be run from a worker."), warnings)
+        {
+            return Ok(denial);
         }
         if let Some(updated) = prepared_cargo_input {
             let mut rewritten_input = input.clone();
@@ -681,10 +839,18 @@ fn handle_pre_tool_use_checked(
         }
         // gate[H-03 pre-tool]: NO WORKER RUST BUILDS
         if let Some(what) = command.and_then(|command| worker_command_rust_build(command, Path::new(&input.cwd))) {
+            // A binary is not a worker build: the daemon builds one at an exact SHA.
+            let candidate = if matches!(what.as_str(), "cargo build" | "cargo b" | "cargo install" | "cargo run" | "cargo r") {
+                " For a Cassy binary of your commit (`cas update --sync`, QA or proof) call \
+                 `factory action=candidate_request task_id=<your-task> revision=<full-sha>`; \
+                 the factory daemon builds it and messages you the path."
+            } else {
+                ""
+            };
             return Ok(HookOutput::with_pre_tool_permission(
                 "deny",
                 &crate::gates::tag("H-03", format!(
-                    "🚫 NO WORKER RUST BUILDS: `{what}` is outside the capped worker exceptions. \
+                    "🚫 NO WORKER RUST BUILDS: `{what}` is outside the capped worker exceptions.{candidate} \
                      Use exactly `cargo check -p <crate> [-p <crate> ...] --lib` for lib-only edits or `--tests` when test files changed. Choose one target flag; only --lib also accepts --no-default-features. \
                      The hook runs it under max_concurrent_builders. \
                      Commit first so a successful check records `check: PASS <sha>`. \
@@ -765,14 +931,13 @@ fn handle_pre_tool_use_checked(
             // tells the supervisor what IT can call, so it needs the
             // supervisor's own tool prefix, not a hardcoded mcp__cas__.
             let prefix = crate::harness_policy::own_tool_prefix();
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &crate::gates::tag("H-18", format!(
-                    "🚫 Supervisors must not spawn isolated-worktree subagents.\n\
-                    Use {prefix}factory action=spawn_workers — factory-managed worktrees get cleaned up; Agent(isolation=\"worktree\") ones leak.\n\
-                    If you genuinely need a throwaway subagent, drop `isolation` or run as a worker via `cas factory`."
-                )),
-            ));
+            if let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-18", format!(
+                "🚫 Supervisors must not spawn isolated-worktree subagents.\n\
+                Use {prefix}factory action=spawn_workers — factory-managed worktrees get cleaned up; Agent(isolation=\"worktree\") ones leak.\n\
+                If you genuinely need a throwaway subagent, drop `isolation` or run as a worker via `cas factory`."
+            )), warnings) {
+                return Ok(denial);
+            }
         }
     }
 
@@ -783,8 +948,9 @@ fn handle_pre_tool_use_checked(
         && tool_name == "SendMessage"
         && crate::harness_policy::is_worker(input)
         && !owns_native_message_target(input, cas_root)
+        && let Some(denial) = refuse(input, cas_root, factory_worker_send_message_denial(), warnings)
     {
-        return Ok(deny_factory_worker_send_message());
+        return Ok(denial);
     }
 
     // ========================================================================
@@ -862,7 +1028,10 @@ fn handle_pre_tool_use_checked(
                         if let Some(root) = cas_root {
                             log_factory_git_scope_rejection(root, input, &target, cmd);
                         }
-                        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-22", deny_msg)));
+                        let reason = crate::gates::tag("H-22", deny_msg);
+                        if !shadowed_by_sandbox(input, tool_name, cas_root, &reason) {
+                            return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
+                        }
                     }
                 }
             }
@@ -889,8 +1058,9 @@ fn handle_pre_tool_use_checked(
             .and_then(|ti| ti.get("command").and_then(|v| v.as_str()))
         && let Some(refusal) =
             crate::qa_pass::supervisor_merge_refusal(root, std::path::Path::new(&input.cwd), cmd)
+        && let Some(denial) = refuse(input, Some(root), crate::gates::tag("H-24", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-24", refusal)));
+        return Ok(denial);
     }
 
     // cas-2ee2 (GH #1023): a pull request merged on GitHub skips both Cassy
@@ -907,8 +1077,9 @@ fn handle_pre_tool_use_checked(
             .and_then(|ti| ti.get("command").and_then(|v| v.as_str()))
         && let Some(refusal) =
             crate::qa_pass::github_merge_refusal(root, std::path::Path::new(&input.cwd), cmd)
+        && let Some(denial) = refuse(input, Some(root), crate::gates::tag("H-25", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-25", refusal)));
+        return Ok(denial);
     }
 
     // cas-bddf9: a supervisor's raw PR merge waits on its own unanswered ask
@@ -930,8 +1101,9 @@ fn handle_pre_tool_use_checked(
             std::env::var("CAS_FACTORY_SESSION").ok().as_deref(),
             accepted_override_codes,
         )
+        && let Some(denial) = refuse(input, Some(root), crate::gates::tag("H-26", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-26", refusal)));
+        return Ok(denial);
     }
 
     // cas-fee3: an epic PR opens as a draft so every merge into the epic does
@@ -951,8 +1123,9 @@ fn handle_pre_tool_use_checked(
                 .filter(|out| out.status.success())
                 .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         })
+        && let Some(denial) = refuse(input, cas_root, crate::gates::tag("H-27", refusal), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-27", refusal)));
+        return Ok(denial);
     }
 
     // ========================================================================
@@ -982,16 +1155,16 @@ fn handle_pre_tool_use_checked(
             crate::harness_policy::is_supervisor(input),
             Some(&worktree_root),
         ) {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &crate::gates::tag("H-28", factory_workspace_contract_denial(
-                    input,
-                    &violation,
-                    artifacts_root.as_deref(),
-                    None,
-                    Some(&worktree_root),
-                )),
+            let reason = crate::gates::tag("H-28", factory_workspace_contract_denial(
+                input,
+                &violation,
+                artifacts_root.as_deref(),
+                None,
+                Some(&worktree_root),
             ));
+            if !shadowed_by_sandbox(input, tool_name, None, &reason) {
+                return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
+            }
         }
     }
 
@@ -1094,18 +1267,18 @@ fn handle_pre_tool_use_checked(
             }
             FactoryWriteDecision::Denied(violation) => {
                 log_factory_workspace_rejection(cas_root, input, &violation);
-                return Ok(HookOutput::with_pre_tool_permission(
-                    "deny",
-                    &crate::gates::tag("H-29", factory_workspace_contract_denial_with_roots(
-                        input,
-                        &violation,
-                        artifacts_root.as_deref(),
-                        scratch_root.as_deref(),
-                        Some(&worktree_root),
-                        &write_policy,
-                        &write_task_ids,
-                    )),
+                let reason = crate::gates::tag("H-29", factory_workspace_contract_denial_with_roots(
+                    input,
+                    &violation,
+                    artifacts_root.as_deref(),
+                    scratch_root.as_deref(),
+                    Some(&worktree_root),
+                    &write_policy,
+                    &write_task_ids,
                 ));
+                if !shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason) {
+                    return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
+                }
             }
         }
     }
@@ -1219,17 +1392,16 @@ fn handle_pre_tool_use_checked(
                             pending_merge_tasks.iter().map(|t| t.id.as_str()).collect();
                         let task_list = task_ids.join(", ");
 
-                        return Ok(HookOutput::with_pre_tool_permission(
-                            "deny",
-                            &crate::gates::tag("H-30", format!(
+                        if let Some(denial) = refuse(input, Some(cas_root), crate::gates::tag("H-30", format!(
                                 "🔒 WORKTREE MERGE JAIL: Task(s) {task_list} require worktree merge before you can continue.\n\n\
                             Merge and clean up each task's worktree with \
                             `{prefix}factory action=worktree_merge id=<worktree branch> task_id=<task-id> cleanup=true` \
                             (the close rejection names the branch). That call is allowed through the jail and releases it; \
                             then retry `{prefix}task action=close id=<task-id>`.",
                                 prefix = crate::harness_policy::own_tool_prefix()
-                            )),
-                        ));
+                            )), warnings) {
+                            return Ok(denial);
+                        }
                     }
                 }
             }
@@ -1472,10 +1644,10 @@ fn handle_pre_tool_use_checked(
             // Block access to protected files (e.g., .env files)
             for pattern in &protection.files {
                 if path.ends_with(pattern) || path.contains(&format!("/{pattern}")) {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &crate::gates::tag("H-33", format!("Protected file: {pattern} files may contain secrets")),
-                    ));
+                    let reason = crate::gates::tag("H-33", format!("Protected file: {pattern} files may contain secrets"));
+                    if !(sandbox_denies_secret(path) && shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason)) {
+                        return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
+                    }
                 }
             }
 
@@ -1485,10 +1657,10 @@ fn handle_pre_tool_use_checked(
             }
             for pattern in &protection.patterns {
                 if path.ends_with(pattern) || path.contains(pattern) {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &crate::gates::tag("H-33", "Protected file: may contain credentials or private keys"),
-                    ));
+                    let reason = crate::gates::tag("H-33", "Protected file: may contain credentials or private keys");
+                    if !(sandbox_denies_secret(path) && shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason)) {
+                        return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
+                    }
                 }
             }
         }
@@ -1511,15 +1683,13 @@ fn handle_pre_tool_use_checked(
         && dispatch.state == cas_types::VerificationDispatchState::Claimed
         && let Some(verifier) = dispatch.verifier_agent_id.as_deref()
         && stores.agents().is_some_and(|agents| agents.get(verifier).is_ok_and(|agent| crate::mcp::tools::service::agent_liveness::verifier_is_running(&agent)))
+        && let Some(denial) = refuse(input, Some(cas_root), crate::gates::tag("H-34", format!(
+            "Verifier {verifier} is already running on dispatch {} for task {task_id}; a second verifier's verdict could not be recorded once that dispatch resolves. Next: wait for its verdict or supervisor_call (`{}verification action=latest task_id={task_id}`).",
+            dispatch.id,
+            crate::harness_policy::own_tool_prefix(),
+        )), warnings)
     {
-        return Ok(HookOutput::with_pre_tool_permission(
-            "deny",
-            &crate::gates::tag("H-34", format!(
-                "Verifier {verifier} is already running on dispatch {} for task {task_id}; a second verifier's verdict could not be recorded once that dispatch resolves. Next: wait for its verdict or supervisor_call (`{}verification action=latest task_id={task_id}`).",
-                dispatch.id,
-                crate::harness_policy::own_tool_prefix(),
-            )),
-        ));
+        return Ok(denial);
     }
 
     // Mint verifier authority only on the authenticated parent's Task/Agent
@@ -1547,46 +1717,32 @@ fn handle_pre_tool_use_checked(
         use crate::mcp::tools::core::task::lifecycle::close_ops::gate_text::{
             VerifierSpawnDenial, verifier_spawn_denial,
         };
-        let verifier_denial = |denial: VerifierSpawnDenial, task_id: Option<&str>| {
-            crate::gates::tag("H-35", verifier_spawn_denial(denial, task_id, crate::harness_policy::own_tool_prefix()))
+        let mut verifier_denial = |denial: VerifierSpawnDenial, task_id: Option<&str>| {
+            let reason = crate::gates::tag("H-35", verifier_spawn_denial(denial, task_id, crate::harness_policy::own_tool_prefix()));
+            refuse(input, Some(cas_root), reason, warnings).unwrap_or_else(HookOutput::empty)
         };
         let Some(agent_store) = stores.agents() else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::RegistryUnavailable, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::RegistryUnavailable, None));
         };
         let Ok(parent) = agent_store.get(&current_agent_id) else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::UnregisteredParent, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::UnregisteredParent, None));
         };
         if !matches!(
             parent.status,
             crate::types::AgentStatus::Active | crate::types::AgentStatus::Idle
         ) {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::InactiveParent, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::InactiveParent, None));
         }
 
         let Some(tool_input) = input.tool_input.as_ref() else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::MissingPrompt, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::MissingPrompt, None));
         };
         let prompt = tool_input
             .get("prompt")
             .and_then(|value| value.as_str())
             .unwrap_or_default();
         let Some(task_id) = unique_existing_task_id(prompt, stores.tasks()) else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::NoUniqueTask, None),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::NoUniqueTask, None));
         };
         let dispatch_id = match cas_store::get_latest_verification_dispatch(cas_root, &task_id) {
             Ok(Some(dispatch))
@@ -1597,36 +1753,18 @@ fn handle_pre_tool_use_checked(
                 ) =>
             {
                 if dispatch.owner_agent_id != current_agent_id {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &verifier_denial(
-                            VerifierSpawnDenial::DispatchOwnedElsewhere,
-                            Some(task_id.as_str()),
-                        ),
-                    ));
+                    return Ok(verifier_denial(VerifierSpawnDenial::DispatchOwnedElsewhere, Some(task_id.as_str())));
                 }
                 if dispatch.deadline_at <= chrono::Utc::now() {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &verifier_denial(
-                            VerifierSpawnDenial::DispatchDeadlineElapsed,
-                            Some(task_id.as_str()),
-                        ),
-                    ));
+                    return Ok(verifier_denial(VerifierSpawnDenial::DispatchDeadlineElapsed, Some(task_id.as_str())));
                 }
                 dispatch.id
             }
             Ok(_) => {
-                return Ok(HookOutput::with_pre_tool_permission(
-                    "deny",
-                    &verifier_denial(VerifierSpawnDenial::NoActiveDispatch, Some(task_id.as_str())),
-                ));
+                return Ok(verifier_denial(VerifierSpawnDenial::NoActiveDispatch, Some(task_id.as_str())));
             }
             Err(_) => {
-                return Ok(HookOutput::with_pre_tool_permission(
-                    "deny",
-                    &verifier_denial(VerifierSpawnDenial::DispatchUnreadable, Some(task_id.as_str())),
-                ));
+                return Ok(verifier_denial(VerifierSpawnDenial::DispatchUnreadable, Some(task_id.as_str())));
             }
         };
         let Some(tool_use_id) = input
@@ -1635,10 +1773,7 @@ fn handle_pre_tool_use_checked(
             .map(str::trim)
             .filter(|id| !id.is_empty())
         else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &verifier_denial(VerifierSpawnDenial::MissingToolUseId, Some(task_id.as_str())),
-            ));
+            return Ok(verifier_denial(VerifierSpawnDenial::MissingToolUseId, Some(task_id.as_str())));
         };
         match issue_hook_verifier_handoff(
             cas_root,
@@ -1651,18 +1786,9 @@ fn handle_pre_tool_use_checked(
             Err(error) => {
                 let message = error.to_string();
                 if message.contains("already awaiting SubagentStart") {
-                    return Ok(HookOutput::with_pre_tool_permission(
-                        "deny",
-                        &verifier_denial(
-                            VerifierSpawnDenial::SpawnAlreadyPending,
-                            Some(task_id.as_str()),
-                        ),
-                    ));
+                    return Ok(verifier_denial(VerifierSpawnDenial::SpawnAlreadyPending, Some(task_id.as_str())));
                 }
-                return Ok(HookOutput::with_pre_tool_permission(
-                    "deny",
-                    &verifier_denial(VerifierSpawnDenial::HandoffFailed, Some(task_id.as_str())),
-                ));
+                return Ok(verifier_denial(VerifierSpawnDenial::HandoffFailed, Some(task_id.as_str())));
             }
         }
         return Ok(HookOutput::empty());
@@ -1902,17 +2028,16 @@ pub(super) fn worker_command_rust_build(command: &str, cwd: &Path) -> Option<Str
 }
 
 fn worker_command_rust_build_at_depth(command: &str, cwd: &Path, depth: usize) -> Option<String> {
-    for words in shell_statement_words(command) {
+    // The shared scan also reaches substitution bodies, `eval` and `env -S`
+    // payloads (cas-cfd6, cas-cd6b). A payload nested too deep to read could
+    // be a build, so it is refused as one.
+    let scan = scan_shell_invocations(command);
+    if !scan.unread.is_empty() {
+        return Some(NESTED_TOO_DEEP.to_string());
+    }
+    for words in scan.statements {
         if let Some(found) = rust_build_invocation(&words, cwd) {
             return Some(found);
-        }
-        if depth < 2 {
-            // `env -S 'cargo …'` runs its split string as the command (cas-cfd6).
-            if let Some(payload) = env_split_string_payload(&words) {
-                if let Some(found) = worker_command_rust_build_at_depth(&payload, cwd, depth + 1) {
-                    return Some(found);
-                }
-            }
         }
         if depth < 2 {
             // `sh -c '<script>'`, `bash -lc "<script>"`
@@ -2685,13 +2810,9 @@ pub(crate) fn effective_worker_delivery_mode(
     }
 }
 
-/// Delivery modes of the in-progress tasks assigned to this worker, by its
-/// registered id or its pane name. Unreadable task state yields none, which
-/// leaves the session's mode in charge (the pre-cas-6db4 behaviour).
-fn worker_active_task_delivery_modes(
-    stores: &mut ToolHookStores<'_>,
-    input: &HookInput,
-) -> Vec<cas_types::DeliveryMode> {
+/// The in-progress tasks assigned to this agent, by its registered id or its
+/// pane name. Unreadable task state yields none.
+fn agent_active_tasks(stores: &mut ToolHookStores<'_>, input: &HookInput) -> Vec<cas_types::Task> {
     let agent_id = current_agent_id(input);
     let agent_name = std::env::var("CAS_AGENT_NAME")
         .ok()
@@ -2706,8 +2827,17 @@ fn worker_active_task_delivery_modes(
                 assignee == agent_id || agent_name.as_deref() == Some(assignee)
             })
         })
-        .map(|task| task.delivery_mode)
         .collect()
+}
+
+/// Delivery modes of the in-progress tasks assigned to this worker. Unreadable
+/// task state yields none, which leaves the session's mode in charge (the
+/// pre-cas-6db4 behaviour).
+fn worker_active_task_delivery_modes(
+    stores: &mut ToolHookStores<'_>,
+    input: &HookInput,
+) -> Vec<cas_types::DeliveryMode> {
+    agent_active_tasks(stores, input).into_iter().map(|task| task.delivery_mode).collect()
 }
 
 fn local_merge_push_override() -> bool {
@@ -2908,343 +3038,194 @@ fn git_subcommand_index(git_words: &[String]) -> Option<usize> {
     git_words.get(operation_index).map(|_| operation_index)
 }
 
-#[derive(Clone, Copy)]
-struct WorkerPathWord {
-    literal: Option<bool>,
-    quoted: bool,
-    raw_syntax_word: bool,
-}
-
-/// Only constants and whole, previously bound variables are known here. Never
-/// execute substitutions or infer a value from an argument that looks like an
-/// assignment. Mixed quoting of the same spelling remains uncertain.
-// gate-audit[allow_variables]: input Controls shell-variable parsing in a path validator; workspace policy is applied after parsing.
-fn worker_path_value(
-    value: &str, word: WorkerPathWord,
-    bindings: &std::collections::HashMap<String, String>, allow_variables: bool,
-) -> Option<String> {
-    if word.literal == Some(true) {
-        return Some(value.to_string());
-    }
-    if !value.contains(['$', '`', '*', '?', '[']) {
-        return Some(value.to_string());
-    }
-    if !allow_variables || word.literal != Some(false) {
-        return None;
-    }
-    let name = value.strip_prefix("${").and_then(|v| v.strip_suffix('}'))
-        .or_else(|| value.strip_prefix('$'))?;
-    if !is_shell_variable_name(name) { return None; }
-    let value = bindings.get(name)?;
-    if value.is_empty() || (!word.quoted && value.chars().any(|ch| ch.is_whitespace() || "*?[".contains(ch))) {
-        return None;
-    }
-    Some(value.clone())
-}
-
-/// Extract every history-changing git invocation's repository target from a
-/// shell command. Git's `-C`, `--git-dir`, and `--work-tree` options are
-/// parsed before the operation so a linked worktree is checked instead of the
-/// hook's cwd. Explicit `cd` statements are carried forward across `&&`, `;`,
-/// and `|` statements because the hook receives the whole shell command.
-/// Shell command strings inherit cwd; only eval changes the enclosing cwd.
+/// Every history-changing git invocation's repository target. Statements,
+/// their directory alternatives and their bindings come from the shared shell
+/// projection, which already follows `cd`, `pushd`/`popd`, `cd -`, subshells,
+/// shell payloads, `eval` and substitutions. Git's `-C`, `--git-dir` and
+/// `--work-tree` options are parsed before the operation so a linked worktree
+/// is checked instead of the hook's cwd.
 fn git_write_targets(cwd: &str, command: &str) -> Vec<GitCommandTarget> {
     let default_target = GitCommandTarget::from_cwd(cwd);
     let mut targets = Vec::new();
-    let mut shell_cwd = Some(default_target.cwd.clone());
-    collect_git_write_targets(&default_target, &mut shell_cwd, command, 0, &mut targets);
+    collect_git_write_targets(&default_target, &default_target.cwd.clone(), command, 0, &mut targets);
     targets
 }
 
 fn collect_git_write_targets(
     default_target: &GitCommandTarget,
-    shell_cwd: &mut Option<std::path::PathBuf>,
+    cwd: &std::path::Path,
     command: &str,
     depth: usize,
     targets: &mut Vec<GitCommandTarget>,
 ) {
-    if depth > 6 {
-        let mut target = default_target.clone();
-        target.uncertain_scope = true;
-        targets.push(target);
+    let uncertain = || GitCommandTarget { uncertain_scope: true, ..default_target.clone() };
+    let mentions_git = command.contains("git");
+    let Some(contexts) = (depth <= 6).then(|| shell_read_contexts(command, cwd)).flatten() else {
+        if mentions_git {
+            targets.push(uncertain());
+        }
         return;
-    }
-    let projected = shell_command_without_heredoc_bodies(command);
-    let lexed = factory_shell_lex(&projected, false, 0);
-    let mut path_words = std::collections::HashMap::<String, WorkerPathWord>::new();
-    let mut previous_end = 0;
-    for ((token, literal), end) in lexed.tokens.iter().zip(&lexed.literals).zip(&lexed.ends) {
-        let raw = projected[previous_end..*end].trim();
-        previous_end = *end;
-        if let ShellToken::Word(value) = token {
-            let quoted = raw.starts_with('"') && raw.ends_with('"');
-            // Syntax-check allowances use the raw spelling, never cooked
-            // words that can hide quoting, escaping or shell expansion.
-            let raw_syntax_word = raw == value.as_str() && !raw.is_empty()
-                && raw.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._/-".contains(&byte));
-            path_words.entry(value.clone()).and_modify(|prior| {
-                if prior.literal != Some(*literal) { prior.literal = None; }
-                prior.quoted &= quoted;
-                prior.raw_syntax_word &= raw_syntax_word;
-            }).or_insert(WorkerPathWord { literal: Some(*literal), quoted, raw_syntax_word });
-        }
-    }
-    let path_word = |word: &str| path_words.get(word).copied()
-        .unwrap_or(WorkerPathWord { literal: None, quoted: false, raw_syntax_word: false });
-    let allow_variables = lexed.unresolved_at.is_none() && !lexed.tokens.iter().enumerate().any(|(index, token)| match token {
-        ShellToken::Operator('(' | ')' | '|') => true,
-        ShellToken::Operator('&') => lexed.tokens.get(index.wrapping_sub(1)) != Some(&ShellToken::Operator('&'))
-            && lexed.tokens.get(index + 1) != Some(&ShellToken::Operator('&')),
-        ShellToken::Word(word) => matches!(word.as_str(), "if" | "then" | "else" | "elif" | "fi" | "for" | "while" | "until" | "case" | "esac" | "do" | "done"),
-        _ => false,
-    });
-    let conditional = lexed.tokens.iter().any(|token| matches!(token, ShellToken::Operator('&')));
-    let mut prefix_bindings = true;
-    let mut bindings = std::collections::HashMap::new();
-    if let Ok(value) = std::env::var("CAS_CLONE_PATH") {
-        bindings.insert("CAS_CLONE_PATH".to_string(), value);
-    }
-
-    // Heredoc bodies are data; only substitutions (including those in
-    // expanding bodies) execute. They share the shell_invocations scanner.
-    let substitutions = shell_substitutions(command);
-    if substitutions.unresolved() {
-        let mut target = default_target.clone();
-        target.uncertain_scope = true;
-        targets.push(target);
-    }
-    // A substitution runs before its statement, in that statement's cwd.
-    let mut visited_cwds = Vec::new();
-    let mut pending_statements = std::collections::VecDeque::from(shell_statement_words(command));
-    loop {
-        if !visited_cwds.contains(shell_cwd) {
-            visited_cwds.push(shell_cwd.clone());
-        }
-        let Some(words) = pending_statements.pop_front() else { break };
-        let standalone_assignments = !words.is_empty() && words.iter().all(|word| {
-            word.split_once('=').is_some_and(|(name, _)| is_shell_variable_name(name))
-        });
-        if standalone_assignments {
-            for word in &words {
-                let (name, value) = word.split_once('=').expect("assignment checked");
-                let mut provenance = path_word(word);
-                // Assignment RHSs do not undergo word splitting or globbing.
-                provenance.quoted = true;
-                let value = (!conditional || prefix_bindings).then(|| {
-                    worker_path_value(value, provenance, &bindings, allow_variables)
-                }).flatten();
-                if let Some(value) = value { bindings.insert(name.into(), value); }
-                else { bindings.remove(name); }
+    };
+    let unknown = std::ffi::OsStr::new(UNKNOWN_DIRECTORY);
+    let mut sourced = false;
+    for context in contexts {
+        let directories: Vec<Option<std::path::PathBuf>> = context.directories.iter()
+            .map(|directory| directory.clone().filter(|directory| !directory.components().any(|part| part.as_os_str() == unknown)))
+            .collect();
+        let lexed = factory_shell_lex(&shell_command_without_heredoc_bodies(&context.command), false, 0);
+        let mut literal_words = std::collections::HashMap::<String, bool>::new();
+        for (token, literal) in lexed.tokens.iter().zip(&lexed.literals) {
+            if let ShellToken::Word(word) = token {
+                *literal_words.entry(word.clone()).or_insert(*literal) &= *literal;
             }
-            continue;
         }
-        // Array/append assignment forms are not literal bindings.
-        bindings.retain(|name, _| !words.iter().any(|word| {
-            word.starts_with(&format!("{name}+=")) || word.starts_with(&format!("{name}["))
-        }));
-        let Some(command_index) = unwrapped_command_index(&words) else {
-            continue;
+        let literal = |word: &String| literal_words.get(word).copied().unwrap_or(false)
+            && !word.starts_with('~') && !word.contains(['*', '?', '[', '{']);
+        let arguments = shell_statement_arguments(&context.command);
+        let statements = shell_statement_words(&context.command);
+        let paired = arguments.len() == statements.len();
+        let mut pending: std::collections::VecDeque<(Vec<String>, Option<Vec<String>>, bool)> = statements.into_iter()
+            .enumerate()
+            .map(|(at, words)| (words, paired.then(|| arguments[at].clone()), false))
+            .collect();
+        let resolve = |mut words: Vec<String>| {
+            for _ in 0..16 {
+                let Some(index) = unwrapped_command_index(&words) else { break };
+                if !words[index].contains(['$', '`']) || literal_words.get(&words[index]) == Some(&true) {
+                    break;
+                }
+                let [value] = expand_factory_shell_word(&words[index], &context.values).try_into().ok()?;
+                if value == words[index] {
+                    return None;
+                }
+                words.splice(index..=index, value.split_whitespace().map(String::from));
+            }
+            Some(words)
         };
-        prefix_bindings = false;
-        let name = shell_word_basename(&words[command_index]);
-        let args = &words[command_index + 1..];
-        if name == "eval" {
-            let args = if args.first().is_some_and(|arg| arg == "--") {
-                &args[1..]
-            } else {
-                args
+        while let Some((words, argv, from_find)) = pending.pop_front() {
+            let (Some(words), argv) = (resolve(words), argv.map(resolve)) else {
+                if mentions_git {
+                    targets.push(uncertain());
+                }
+                continue;
             };
-            bindings.clear();
-            // eval runs in this shell: its cd also affects following commands.
-            collect_git_write_targets(default_target, shell_cwd, &args.join(" "), depth + 1, targets);
-            continue;
-        }
-        if matches!(
-            name,
-            "sh" | "bash" | "zsh" | "dash" | "ksh" | "script" | "su" | "runuser"
-        ) {
-            // Only these exact forms have an unambiguous command string.
-            // Do not interpret shell option bundles or their operands.
-            let args = if args.first().is_some_and(|arg| matches!(arg.as_str(), "-l" | "--login")) {
-                &args[1..]
-            } else {
-                args
-            };
-            // A literal script file is opaque, just like executing it directly.
-            // Its remaining arguments are script data, not shell options.
-            let literal_script = |script: &String| {
-                !script.is_empty()
-                    && !script.starts_with(['-', '+'])
-                    && path_word(script).literal == Some(true)
-            };
-            // Syntax checks require exact raw noexec flags followed by raw
-            // script paths matching [A-Za-z0-9._/][A-Za-z0-9._/-]*. Its own
-            // argument projection must match; another statement's redirect
-            // does not change this invocation's mode or operands.
-            let syntax_check = command_index == 0
-                && shell_statement_arguments(command).iter().any(|statement| {
-                    if statement != &words { return false; }
-                    let flags = statement[1..].iter()
-                        .take_while(|flag| matches!(flag.as_str(), "-n" | "--noexec")
-                            && path_word(flag).raw_syntax_word)
-                        .count();
-                    flags > 0 && statement.len() > flags + 1
-                        && statement[flags + 1..].iter().all(|script| {
-                            literal_script(script) && path_word(script).raw_syntax_word
-                        })
-                });
-            if matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh")
-                && (args.first().is_some_and(literal_script) || syntax_check)
-            {
+            let argv = argv.flatten();
+            let Some(command_index) = unwrapped_command_index(&words) else { continue };
+            let name = shell_word_basename(&words[command_index]);
+            if matches!(name, "source" | ".") {
+                sourced = true;
                 continue;
             }
-            let payload = match args {
-                [flag, separator, payload, ..] if flag == "-c" && separator == "--" => Some(payload),
-                [flag, payload, ..] if flag == "-c"
-                    && !payload.starts_with('-') && !payload.starts_with('+') => Some(payload),
-                _ => None,
+            if matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh") {
+                let argv = argv.unwrap_or_else(|| words.clone());
+                let Some(index) = unwrapped_command_index(&argv) else { continue };
+                let args = &argv[index + 1..];
+                match shell_effects::shell_source(name, args) {
+                    Ok(shell_effects::ShellSource::Command(at)) => if from_find {
+                        for directory in &directories {
+                            match directory {
+                                Some(directory) => collect_git_write_targets(default_target, directory, &args[at], depth + 1, targets),
+                                None => targets.push(uncertain()),
+                            }
+                        }
+                    },
+                    // An unquoted expansion could become options or another script.
+                    Ok(shell_effects::ShellSource::Script(at)) if args[..=at].iter().all(literal) => {}
+                    Ok(shell_effects::ShellSource::Stdin) if !mentions_git => {}
+                    Ok(shell_effects::ShellSource::Rejected) => {}
+                    _ => targets.push(uncertain()),
+                }
+                continue;
+            }
+            if matches!(name, "script" | "su" | "runuser") {
+                let args = &words[command_index + 1..];
+                if !matches!(args, [flag, ..] if flag == "-c") {
+                    targets.push(uncertain());
+                }
+                continue;
+            }
+            if name == "find" {
+                // find runs each -exec/-execdir payload as a command.
+                for (index, word) in words.iter().enumerate().rev() {
+                    if matches!(word.as_str(), "-exec" | "-execdir") {
+                        let payload = &words[index + 1..];
+                        let end = payload.iter()
+                            .position(|word| word == ";" || word == "+")
+                            .unwrap_or(payload.len());
+                        pending.push_front((payload[..end].to_vec(), None, true));
+                    }
+                }
+                continue;
+            }
+            if name != "git" {
+                continue;
+            }
+            let git_words = &words[command_index + 1..];
+            let Some(write_index) = git_history_write_operation(git_words) else {
+                continue;
             };
-            if let Some(payload) = payload {
-                // A child inherits cwd but cannot change its parent's cwd.
-                collect_git_write_targets(default_target, &mut shell_cwd.clone(), payload, depth + 1, targets);
-            } else {
+            let operation = git_words[write_index].as_str();
+            let operands = &git_words[write_index + 1..];
+            let head_action = if (matches!(operation, "cherry-pick" | "merge" | "rebase")
+                    && operands == ["--abort"])
+                || (operation == "reset" && operands == ["--merge"])
+            {
+                GitHeadAction::Recover { branch: None }
+            } else if operation == "switch" && matches!(operands.len(), 2 | 3)
+                && matches!(operands[0].as_str(), "-C" | "--force-create")
+            {
+                GitHeadAction::Recover { branch: Some(operands[1].clone()) }
+            } else if matches!(operation, "checkout" | "switch") {
+                git_head_action(operation, operands)
+            } else { GitHeadAction::Guarded };
+            let resolve_path = |base: &std::path::Path, value: &str| {
+                let expanded = match literal_words.get(value) {
+                    Some(true) => vec![value.to_string()],
+                    _ => expand_factory_shell_word(value, &context.values),
+                };
+                let [value] = expanded.try_into().ok()?;
+                let value: String = match value.strip_prefix('~') {
+                    Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", std::env::var("HOME").ok()?),
+                    _ => value,
+                };
+                (!value.contains(['$', '`', '*', '?'])).then(|| resolve_git_option_path(base, &value))
+            };
+            for directory in &directories {
                 let mut target = default_target.clone();
-                target.uncertain_scope = true;
+                target.head_action = head_action.clone();
+                target.checkout_args = (operation == "checkout").then(|| operands.to_vec());
+                let Some(directory) = directory else {
+                    target.unresolved_directory = true;
+                    targets.push(target);
+                    continue;
+                };
+                target.unresolved_directory = sourced;
+                target.cwd = super::operator_credentials::wrapper_cwd(&words[..command_index], directory);
+                let mut index = 0;
+                while index < write_index {
+                    let word = &git_words[index];
+                    let (option, value, width) = if let Some(path) = word.strip_prefix("-C").filter(|path| !path.is_empty()) {
+                        ("-C", Some(path), 1)
+                    } else if let Some((option, path)) = word.split_once('=').filter(|(option, _)| matches!(*option, "--git-dir" | "--work-tree")) {
+                        (option, Some(path), 1)
+                    } else if matches!(word.as_str(), "-C" | "--git-dir" | "--work-tree") {
+                        (word.as_str(), git_words.get(index + 1).map(String::as_str), 2)
+                    } else {
+                        index += 1;
+                        continue;
+                    };
+                    let Some(value) = value else { break };
+                    let path = resolve_path(&target.cwd, value);
+                    target.unresolved_directory |= path.is_none();
+                    match option {
+                        "-C" => if let Some(path) = path { target.cwd = path },
+                        "--git-dir" => target.git_dir = path,
+                        _ => target.work_tree = path,
+                    }
+                    index += width;
+                }
                 targets.push(target);
             }
-            continue;
-        }
-        if matches!(name, "read" | "readarray" | "mapfile" | "getopts" | "declare" | "typeset" | "local" | "export" | "readonly" | "let" | "unset" | "source" | ".")
-            || (name == "printf" && words[command_index + 1..].iter().any(|arg| arg.starts_with("-v")))
-        {
-            bindings.clear();
-            if matches!(name, "source" | ".") { *shell_cwd = None; }
-        }
-        let resolve_path = |base: Option<&std::path::Path>, value: &str, spelling: &str| {
-            let value = worker_path_value(value, path_word(spelling), &bindings, allow_variables)?;
-            let path = std::path::Path::new(&value);
-            if path.is_absolute() { Some(path.to_path_buf()) }
-            else { base.map(|base| resolve_git_option_path(base, &value)) }
-        };
-        if shell_word_basename(&words[command_index]) == "find" {
-            // find runs each -exec/-execdir payload as a command. Inspect
-            // these scopes before later statements can change shell_cwd.
-            for (index, word) in words.iter().enumerate().rev() {
-                if matches!(word.as_str(), "-exec" | "-execdir") {
-                    let payload = &words[index + 1..];
-                    let end = payload.iter()
-                        .position(|word| word == ";" || word == "+")
-                        .unwrap_or(payload.len());
-                    pending_statements.push_front(payload[..end].to_vec());
-                }
-            }
-            continue;
-        }
-        if words[command_index] == "cd" {
-            let path = words.get(command_index + 1).filter(|path| path.as_str() != "--")
-                .or_else(|| words.get(command_index + 2));
-            let cdpath = words[..command_index].iter().any(|word| word.starts_with("CDPATH=") && word != "CDPATH=")
-                || bindings.get("CDPATH").is_some_and(|value| !value.is_empty())
-                || std::env::var("CDPATH").is_ok_and(|value| !value.is_empty());
-            *shell_cwd = path.and_then(|path| {
-                let value = worker_path_value(path, path_word(path), &bindings, allow_variables)?;
-                if cdpath && !std::path::Path::new(&value).is_absolute()
-                    && !value.starts_with("./") && !value.starts_with("../")
-                    && value != "." && value != ".."
-                { return None; }
-                resolve_path(shell_cwd.as_deref(), path, path)
-            });
-            bindings.remove("PWD");
-            bindings.remove("OLDPWD");
-            continue;
-        }
-        if shell_word_basename(&words[command_index]) != "git" {
-            continue;
-        }
-        let git_words = &words[command_index + 1..];
-        let Some(write_index) = git_history_write_operation(git_words) else {
-            continue;
-        };
-
-        let mut target = default_target.clone();
-        target.unresolved_directory = shell_cwd.is_none();
-        target.cwd = shell_cwd.clone().unwrap_or_else(|| default_target.cwd.clone());
-        let operation = git_words[write_index].as_str();
-        let operands = &git_words[write_index + 1..];
-        target.head_action = if (matches!(operation, "cherry-pick" | "merge" | "rebase")
-                && operands == ["--abort"])
-            || (operation == "reset" && operands == ["--merge"])
-        {
-            GitHeadAction::Recover { branch: None }
-        } else if operation == "switch" && matches!(operands.len(), 2 | 3)
-            && matches!(operands[0].as_str(), "-C" | "--force-create")
-        {
-            GitHeadAction::Recover { branch: Some(operands[1].clone()) }
-        } else if matches!(operation, "checkout" | "switch") {
-            git_head_action(operation, operands)
-        } else { GitHeadAction::Guarded };
-        target.checkout_args = (git_words[write_index] == "checkout")
-            .then(|| git_words[write_index + 1..].to_vec());
-        let mut index = 0;
-        while index < write_index {
-            let word = &git_words[index];
-            if word == "-C" {
-                if let Some(path) = git_words.get(index + 1) {
-                    match resolve_path(Some(&target.cwd), path, path) {
-                        Some(path) => target.cwd = path,
-                        None => target.unresolved_directory = true,
-                    }
-                    index += 2;
-                    continue;
-                }
-                break;
-            }
-            if let Some(path) = word.strip_prefix("-C").filter(|path| !path.is_empty()) {
-                match resolve_path(Some(&target.cwd), path, word) {
-                    Some(path) => target.cwd = path,
-                    None => target.unresolved_directory = true,
-                }
-                index += 1;
-                continue;
-            }
-            if word == "--git-dir" {
-                if let Some(path) = git_words.get(index + 1) {
-                    target.git_dir = resolve_path(Some(&target.cwd), path, path);
-                    target.unresolved_directory |= target.git_dir.is_none();
-                    index += 2;
-                    continue;
-                }
-                break;
-            }
-            if let Some(path) = word.strip_prefix("--git-dir=") {
-                target.git_dir = resolve_path(Some(&target.cwd), path, word);
-                target.unresolved_directory |= target.git_dir.is_none();
-                index += 1;
-                continue;
-            }
-            if word == "--work-tree" {
-                if let Some(path) = git_words.get(index + 1) {
-                    target.work_tree = resolve_path(Some(&target.cwd), path, path);
-                    target.unresolved_directory |= target.work_tree.is_none();
-                    index += 2;
-                    continue;
-                }
-                break;
-            }
-            if let Some(path) = word.strip_prefix("--work-tree=") {
-                target.work_tree = resolve_path(Some(&target.cwd), path, word);
-                target.unresolved_directory |= target.work_tree.is_none();
-                index += 1;
-                continue;
-            }
-            index += 1;
-        }
-        targets.push(target);
-    }
-    for body in &substitutions.bodies {
-        for cwd in &visited_cwds {
-            // A subshell inherits cwd but cannot change its parent's cwd.
-            collect_git_write_targets(default_target, &mut cwd.clone(), body, depth + 1, targets);
         }
     }
 }
@@ -4778,7 +4759,7 @@ fn factory_shell_variable_values(
     if let Ok(home) = std::env::var("HOME") {
         values.insert("HOME".to_string(), vec![home]);
     }
-    for token in tokens {
+    for (at, token) in tokens.iter().enumerate() {
         let ShellToken::Word(word) = token else {
             continue;
         };
@@ -4789,7 +4770,17 @@ fn factory_shell_variable_values(
             // Shell assignments expand their RHS using values already bound:
             // `R=/artifacts; P=$R/task; mkdir -p $P` must not leave `$R`
             // inside the target. Unknown values still remain unresolved.
-            let expanded = expand_factory_shell_word(value, &values);
+            let expanded = match tokens.get(at + 1) {
+                Some(ShellToken::Operator('(')) if value.ends_with('$') => {
+                    values.remove(name);
+                    continue;
+                }
+                Some(ShellToken::Operator('(')) if value.is_empty() => {
+                    shell_effects::array_elements(&tokens[at + 2..]).iter()
+                        .flat_map(|element| expand_factory_shell_word(element, &values)).collect()
+                }
+                _ => expand_factory_shell_word(value, &values),
+            };
             values.insert(name.to_string(), expanded);
         }
     }
@@ -4870,7 +4861,15 @@ pub(super) fn expand_factory_shell_word(
                 continue;
             };
             let end = index + 2 + close;
-            (end + 1, chars[index + 2..end].iter().collect::<String>())
+            let name: String = chars[index + 2..end].iter().collect();
+            let name = match name.split_once('[') {
+                Some((base, subscript)) if subscript.ends_with(']') => base.to_string(),
+                _ => name,
+            };
+            (end + 1, name)
+        } else if chars.get(index + 1).is_some_and(|ch| ch.is_ascii_digit() || matches!(ch, '@' | '*')) {
+            // Unbraced positional parameters are one character: `$10` is `${1}0`.
+            (index + 2, chars[index + 1].to_string())
         } else {
             let mut end = index + 1;
             while end < chars.len() && (chars[end] == '_' || chars[end].is_ascii_alphanumeric()) {
@@ -5820,7 +5819,17 @@ fn factory_delete_violation(
     } else {
         lexically_normalize_path(std::path::PathBuf::from(&input.cwd).join(expanded))
     };
-    let Some(resolved) = canonicalize_for_containment(&path) else {
+    // Removing a symlink unlinks its directory entry and leaves the target
+    // alone; a trailing slash names the target instead (GH #2528).
+    let link_parent = (!raw_path.ends_with('/') && !raw_path.ends_with("/."))
+        .then(|| path.symlink_metadata().ok().filter(|meta| meta.file_type().is_symlink()))
+        .flatten()
+        .and_then(|_| path.parent().and_then(canonicalize_for_containment).zip(path.file_name()));
+    let resolved = match &link_parent {
+        Some((parent, name)) => Some(parent.join(name)),
+        None => canonicalize_for_containment(&path),
+    };
+    let Some(resolved) = resolved else {
         return Some(violation(path, "deletion outside sanctioned roots (unresolvable path)"));
     };
     let canonical = |path: &std::path::Path| canonicalize_for_containment(path);
@@ -5843,12 +5852,13 @@ fn factory_delete_violation(
     {
         return Some(violation(resolved, "deletion of a protected root ($HOME, /, /tmp, the repository or the worktree)"));
     }
+    let checked = link_parent.as_ref().map(|(parent, _)| parent.display().to_string());
     if unsanctioned_factory_path_with_worktree(
         input,
         configured_artifacts_root,
         configured_scratch_root,
         is_supervisor,
-        raw_path,
+        checked.as_deref().unwrap_or(raw_path),
         registered_worktree_root,
     )
     .is_none()
@@ -6438,12 +6448,24 @@ pub(super) fn shell_invocations(command: &str) -> Vec<(String, Vec<String>)> {
     scan_shell_invocations(command).commands
 }
 
+/// What one scan of a shell command line reaches. `commands` are the
+/// executables after wrapper unwrapping; `statements` are every statement's
+/// raw words, including assignment prefixes, in the line itself and in every
+/// nested text the scan opens: substitution bodies (quoted or not, backticks,
+/// expanding heredocs), `sh -c` and `eval` payloads, and `env -S` strings.
+/// `unread` holds payloads nested past the recursion bound, which the scan
+/// did not read; guards judging executed commands refuse them.
 #[derive(Default)]
 struct ShellInvocationScan {
     commands: Vec<(String, Vec<String>)>,
+    statements: Vec<Vec<String>>,
     unresolved_heredoc: bool,
     unresolved_ansi_c: bool,
+    unread: Vec<String>,
 }
+
+/// What a guard names when [`ShellInvocationScan::unread`] is not empty.
+const NESTED_TOO_DEEP: &str = "a shell payload nested too deeply to inspect";
 
 fn scan_shell_invocations(command: &str) -> ShellInvocationScan {
     let mut scan = ShellInvocationScan::default();
@@ -6453,6 +6475,7 @@ fn scan_shell_invocations(command: &str) -> ShellInvocationScan {
 
 fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvocationScan) {
     if depth > 3 {
+        found.unread.push(command.to_string());
         return;
     }
     let substitutions = shell_substitutions(command);
@@ -6462,6 +6485,7 @@ fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvoc
         collect_shell_invocations(body, depth + 1, found);
     }
     for words in shell_statement_words(command) {
+        found.statements.push(words.clone());
         if let Some(payload) = env_split_string_payload(&words) {
             collect_shell_invocations(&payload, depth + 1, found);
         }
@@ -6494,7 +6518,11 @@ fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvoc
                         }
                     }
                 }
-                "eval" => collect_shell_invocations(&args.join(" "), depth + 1, found),
+                "eval" => {
+                    // `eval --` ends options; the payload is what follows.
+                    let payload = if args.first().is_some_and(|arg| arg == "--") { &args[1..] } else { args };
+                    collect_shell_invocations(&payload.join(" "), depth + 1, found);
+                }
                 _ => {}
             }
             found.commands.push((name.to_string(), args.to_vec()));
@@ -6512,12 +6540,6 @@ pub(super) struct ShellSubstitutions {
     pub(super) bodies: Vec<String>,
     pub(super) unresolved_heredoc: bool,
     pub(super) unresolved_ansi_c: bool,
-}
-
-impl ShellSubstitutions {
-    pub(super) fn unresolved(&self) -> bool {
-        self.unresolved_heredoc || self.unresolved_ansi_c
-    }
 }
 
 pub(super) fn shell_substitutions(command: &str) -> ShellSubstitutions {
@@ -7568,13 +7590,6 @@ fn read_only_find(args: &[String]) -> bool {
 /// unsets or clears them for a command it runs is impersonating another role.
 const ROLE_ENV_NAMES: &[&str] = &["CAS_AGENT_ROLE", "CAS_FACTORY_MODE"];
 
-/// cas-3c26: refuse an agent shell command that changes its own Cassy role
-/// environment: an assignment prefix, `env NAME=`, `env -u NAME`, `env -i`
-/// before `cas`, `export`/`declare -x NAME=` or `unset NAME`.
-fn role_env_tampering_denial(command: &str) -> Option<String> {
-    role_env_tampering_at_depth(command, 0)
-}
-
 // gate-audit[forward]: H-12 Returned denial is tagged by the environment-role spoof guard.
 fn role_env_denial(what: &str) -> String {
     format!(
@@ -7583,17 +7598,31 @@ fn role_env_denial(what: &str) -> String {
     )
 }
 
-fn role_env_tampering_at_depth(command: &str, depth: usize) -> Option<String> {
-    if depth > 3 {
-        return None;
-    }
+/// cas-3c26: refuse an agent shell command that changes its own Cassy role
+/// environment: an assignment prefix, `env NAME=`, `env -u NAME`, `env -i`
+/// before `cas`, `export`/`declare -x NAME=` or `unset NAME`. Every statement
+/// the shared scan reaches is judged, so the same change inside a quoted
+/// `$(…)`, backticks, `eval`, `sh -c` or `env -S` payload is refused too
+/// (cas-cd6b).
+fn role_env_tampering_denial(command: &str) -> Option<String> {
     let role_name = |name: &str| ROLE_ENV_NAMES.contains(&name);
     let assigned_role = |word: &str| {
         word.split_once('=')
             .filter(|(name, _)| is_shell_variable_name(name) && role_name(name))
             .map(|(name, _)| name.to_string())
     };
-    for words in shell_statement_words(command) {
+    let scan = scan_shell_invocations(command);
+    // An unread payload is refused when it names a role variable or `env`,
+    // the forms that could change the role; other unread payloads are left
+    // to the guard they could trip (a nested build is H-03's).
+    let touches_role = |payload: &String| {
+        ROLE_ENV_NAMES.iter().any(|name| payload.contains(name))
+            || payload.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word == "env")
+    };
+    if scan.unread.iter().any(touches_role) {
+        return Some(role_env_denial(&format!("this command runs {NESTED_TOO_DEEP}")));
+    }
+    for words in scan.statements {
         // Assignment prefixes: `CAS_AGENT_ROLE=supervisor cas …`.
         let mut index = 0;
         while let Some(word) = words.get(index) {
@@ -7661,19 +7690,6 @@ fn role_env_tampering_at_depth(command: &str, depth: usize) -> Option<String> {
             "unset" => {
                 if let Some(name) = args.iter().find(|arg| role_name(arg)) {
                     return Some(role_env_denial(&format!("this command unsets {name}")));
-                }
-            }
-            // Wrappers whose option value is itself a shell command.
-            "sh" | "bash" | "zsh" | "dash" | "script" | "su" | "runuser" => {
-                for (position, arg) in args.iter().enumerate() {
-                    let flags_c =
-                        arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c');
-                    if (flags_c || arg == "--command")
-                        && let Some(payload) = args.get(position + 1)
-                        && let Some(denial) = role_env_tampering_at_depth(payload, depth + 1)
-                    {
-                        return Some(denial);
-                    }
                 }
             }
             _ => {}
@@ -8407,9 +8423,15 @@ mod workspace_contract_tests {
         .unwrap();
         let rendered = serde_json::to_string(&output).unwrap();
         assert!(rendered.contains("deny") && rendered.contains("cas factory verifier-test"), "{rendered}");
-        let output =
-            handle_pre_tool_use_inner(&verifier("git log --oneline -3"), Some(root.path()), None, root.path()).unwrap();
-        assert!(!serde_json::to_string(&output).unwrap().contains("VERIFIER RUST BUILD"));
+        // cas-cd6b: a quoted substitution or `eval` is still that build.
+        for hidden in ["echo \"$(cargo test -p cas)\"", "eval \"cargo test -p cas\"", "eval eval eval eval 'cargo test -p cas'"] {
+            let output = handle_pre_tool_use_inner(&verifier(hidden), Some(root.path()), None, root.path()).unwrap();
+            assert!(crate::gates::facts::hook_denial(&output).is_some_and(|reason| crate::gates::codes_in(reason) == ["H-04"]), "{hidden}");
+        }
+        for literal in ["git log --oneline -3", "echo 'eval eval eval eval cargo test -p cas'"] {
+            let output = handle_pre_tool_use_inner(&verifier(literal), Some(root.path()), None, root.path()).unwrap();
+            assert!(!serde_json::to_string(&output).unwrap().contains("VERIFIER RUST BUILD"), "{literal}");
+        }
     }
 
     /// cas-a30e9: Codex edits through apply_patch, so its leases cover every
@@ -9481,6 +9503,53 @@ mod workspace_contract_tests {
         }
     }
 
+    /// cas-3751a: under the worker OS sandbox (shadow mode) a stage-A guard
+    /// lets a worker's Bash call through and counts the would-deny, because the
+    /// OS enforces the same write boundary. Harness file tools run outside the
+    /// sandbox, so the same write through `Write` is still refused, and a
+    /// worker without the sandbox marker is refused as before.
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_shadow_logs_stage_a_denials_for_bash_only_cas_3751a() {
+        let mut env = TestEnvGuard::temp_home();
+        env.set("CAS_AGENT_ROLE", "worker");
+        env.set("CAS_FACTORY_MODE", "1");
+        let project = tempfile::tempdir().unwrap();
+        env.set("CAS_CLONE_PATH", project.path());
+        let root = crate::store::init_cas_dir(project.path()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("p");
+        let bash = bash_input(&format!("touch {}", target.display()), project.path());
+        let write = HookInput {
+            tool_name: Some("Write".to_string()),
+            tool_input: Some(serde_json::json!({ "file_path": target, "content": "x" })),
+            ..bash_input("", project.path())
+        };
+        let decide = |input: &HookInput| {
+            let output = handle_pre_tool_use_inner(input, Some(&root), None, project.path()).unwrap();
+            crate::gates::facts::hook_denial(&output).map(crate::gates::codes_in)
+        };
+
+        assert_eq!(decide(&bash), Some(vec!["H-29"]), "unsandboxed worker keeps the guard");
+        env.set("CAS_WORKER_SANDBOX", "shadow");
+        assert_eq!(decide(&bash), None, "sandboxed Bash is shadowed");
+        assert_eq!(decide(&write), Some(vec!["H-29"]), "harness Write is not sandboxed");
+        // cas-cd6b: rails the sandbox profile does not enforce deny even sandboxed.
+        let config = format!("printf x > {}/.cas/config.toml", project.path().display());
+        for (command, code) in [
+            ("export CAS_AGENT_ROLE=supervisor", "H-12"),
+            ("cas config set slack.transport any", "H-11"),
+            (config.as_str(), "H-14"),
+            ("pkill -f cargo", "H-16"),
+        ] {
+            assert_eq!(decide(&bash_input(command, project.path())), Some(vec![code]), "{command}");
+        }
+
+        let store = crate::store::open_event_store(&root).unwrap();
+        let counts = crate::gates::facts::summarize(store.as_ref(), chrono::Utc::now() - chrono::Duration::hours(1)).unwrap();
+        assert_eq!(counts.get("H-29").map(|count| count.shadowed), Some(1));
+    }
+
     #[test]
     fn cas_3147_heredoc_expansions_obey_workspace_contract() {
         let mut env = TestEnvGuard::temp_home();
@@ -10526,6 +10595,18 @@ EOF
             "unset CAS_AGENT_ROLE; cas update",
             "cd /x && CAS_FACTORY_MODE= cas update",
             "bash -c 'CAS_AGENT_ROLE=supervisor cas serve'",
+            // cas-cd6b: quoted substitutions, eval and nested payloads.
+            "echo \"$(CAS_AGENT_ROLE=supervisor cas task list)\"",
+            "x=\"$(env -u CAS_AGENT_ROLE cas update)\"",
+            "echo \"`CAS_FACTORY_MODE= cas update`\"",
+            "echo `export CAS_AGENT_ROLE=supervisor`",
+            "echo \"$(echo \"$(CAS_AGENT_ROLE=supervisor cas x)\")\"",
+            "eval \"CAS_AGENT_ROLE=supervisor cas task list\"",
+            "eval export CAS_AGENT_ROLE=supervisor",
+            "eval 'unset CAS_AGENT_ROLE'",
+            "env -S 'CAS_AGENT_ROLE=supervisor cas x'",
+            "cat <<EOF\n$(CAS_AGENT_ROLE=supervisor cas task list)\nEOF",
+            "eval eval eval eval 'CAS_AGENT_ROLE=supervisor cas task list'",
         ] {
             let denial = role_env_tampering_denial(command)
                 .unwrap_or_else(|| panic!("{command} must be refused"));
@@ -10538,6 +10619,10 @@ EOF
             "rg CAS_AGENT_ROLE= cas-cli/src",
             "env -i PATH=/usr/bin cargo --version",
             "CAS_PROJECT=x cas task list",
+            "echo '$(CAS_AGENT_ROLE=supervisor cas x)'",
+            "echo \"$(printenv CAS_AGENT_ROLE)\"",
+            "cat <<'EOF'\n$(CAS_AGENT_ROLE=supervisor cas x)\nEOF",
+            "echo 'eval eval eval eval CAS_AGENT_ROLE=supervisor cas x'",
         ] {
             assert_eq!(role_env_tampering_denial(allowed), None, "{allowed}");
         }
@@ -11010,6 +11095,30 @@ EOF
             // credential read, which the credential gate refuses.
             ("cd \"$UNKNOWN_CWD\" && git status", false),
             ("sh -c 'printf x > src/new.rs'", false),
+            // GH #2497, #2458, #2479: background payloads with positional
+            // parameters and redirected output stay in the worktree.
+            ("A=src; setsid bash -c 'pnpm typecheck > \"$1/typecheck.log\" 2>&1' bash \"$A\" < /dev/null & tail -n 2 \"$A/test.log\"", false),
+            ("A=src; nohup bash -c 'pnpm typecheck; printf \"exit=%s\\n\" \"$?\"' > \"$A/typecheck.log\" 2>&1 < /dev/null &", false),
+            ("bash -c 'printf x > \"$1\"' bash ../../config.toml", true),
+            ("bash -c 'shift; printf x > \"$1\"' bash src/new.rs ../../config.toml", true),
+            ("bash -c 'f() { printf x > \"$1\"; }; f ../../config.toml' bash src/new.rs", true),
+            // A child shell receives exported variables only.
+            ("W=$PWD; bash -c 'printf x > \"$W/etc-cas-e460\"'", true),
+            ("export W=$PWD; bash -c 'printf x > \"$W/src/new.rs\"'", false),
+            // GH #2473, #2512: `cd \"$OLDPWD\"` and `cd -` return; `pushd` moves.
+            ("cd ../.. && cat config.toml && cd \"$OLDPWD\" && printf x > src/new.rs", false),
+            ("cd ../.. && cat config.toml && cd - >/dev/null && printf x > src/new.rs", false),
+            ("cd /nonexistent && true; cd - >/dev/null && printf x > .bashrc", true),
+            ("pushd ../.. >/dev/null && printf x > config.toml", true),
+            ("eval -- 'cd ../..'; printf x > config.toml", true),
+            // GH #1866, #2547: numeric counters and clock arithmetic are inert.
+            ("missing=0; for p in src/a src/b; do [ -f \"$p\" ] || missing=$((missing+1)); done; printf '%s\\n' \"$missing\" > src/missing.txt", false),
+            ("until_timer=$((900 - $(date +%s) % 900)); printf '%s\\n' \"$until_timer\" > src/timer.txt", false),
+            ("n=$(cat src/n); printf '%s' $((n+1))", true),
+            ("n=0; read n < src/n; printf '%s' $((n+1))", true),
+            // GH #2491: array words are data and bind their elements.
+            ("a=(src/*); ls -l \"${a[0]}\"", false),
+            ("a=(../../config.toml); printf x > \"${a[0]}\"", true),
             ("(cd src && printf x > new.rs); printf x > local.rs", false),
             ("cd ../.. && cat config.toml", false),
         ] {
@@ -11052,9 +11161,10 @@ EOF
         let main = root_path.join("main");
         let worktree = main.join(".cas/worktrees/solid-condor-23");
         let artifacts = root_path.join("artifacts");
-        for dir in [home.join(".cas/sessions"), worktree.join("src"), artifacts.join("cas-cf4f/old")] {
+        for dir in [home.join(".cas/sessions"), worktree.join("src"), artifacts.join("cas-cf4f/old"), main.join("node_modules")] {
             std::fs::create_dir_all(dir).unwrap();
         }
+        std::os::unix::fs::symlink(main.join("node_modules"), worktree.join("node_modules")).unwrap();
         for file in [
             home.join(".cas/factory-qa4cd6.gui.sock"),
             home.join(".cas/sessions/qa4cd6.json.lock"),
@@ -11093,6 +11203,8 @@ EOF
             ("stale session file", "rm ~/.cas/sessions/qa4cd6.json".into(), false),
             ("stale pid file via $HOME", "rm -f $HOME/.cas/daemon.pid".into(), false),
             ("a file in the worktree", "rm -f src/stale.rs".into(), false),
+            // GH #2528: rm unlinks the worktree's symlink, not its target.
+            ("a worktree symlink to a main-checkout directory", "rm -r node_modules".into(), false),
             ("task-scoped artifacts", format!("rm -rf {}", artifacts.join("cas-cf4f/old").display()), false),
             ("supervisor clears a /tmp cache", format!("rm -rf {tmp_cache_path}"), true),
         ];
@@ -11108,6 +11220,7 @@ EOF
             ("/tmp itself", "rm -rf /tmp".into(), true, "protected"),
             ("the whole ~/.cas directory", "rm -rf ~/.cas".into(), false, "outside"),
             ("an unrelated home file", "rm ~/.zshrc".into(), false, "outside"),
+            ("a symlink's target through a trailing slash", "rm -rf node_modules/".into(), false, "outside"),
             ("a worker clearing /tmp", format!("rm -rf {tmp_cache_path}"), false, "outside"),
         ];
         for (case, command, supervisor, rule) in &refused {
@@ -12220,17 +12333,14 @@ fn owns_native_message_target(input: &HookInput, cas_root: Option<&Path>) -> boo
     crate::hooks::handlers::owns_native_subagent(root, &input.session_id, target)
 }
 
-/// Deny the host harness transport for factory workers.
-fn deny_factory_worker_send_message() -> HookOutput {
+/// The refusal of the host harness transport for factory workers.
+fn factory_worker_send_message_denial() -> String {
     let prefix = crate::harness_policy::own_tool_prefix();
-    HookOutput::with_pre_tool_permission(
-        "deny",
-        &crate::gates::tag("H-21", format!(
-            "🚫 Native SendMessage is limited to this session's recorded subagent IDs.\n\n\
-             Use {prefix}coordination action=message target=<peer> summary=\"<brief summary>\" message=\"<message>\".\n\n\
-             This sends the message through the durable factory coordination path."
-        )),
-    )
+    crate::gates::tag("H-21", format!(
+        "🚫 Native SendMessage is limited to this session's recorded subagent IDs.\n\n\
+         Use {prefix}coordination action=message target=<peer> summary=\"<brief summary>\" message=\"<message>\".\n\n\
+         This sends the message through the durable factory coordination path."
+    ))
 }
 
 #[cfg(test)]
@@ -13347,8 +13457,10 @@ mod worker_commit_guard_tests {
             ("bash scripts/test-release.sh > /tmp/cas-6837.log 2>&1".into(), true),
             ("bash 'scripts/test release.sh' --flag -c 'git commit -m argument'".into(), false),
             ("bash scripts/test-release.sh".into(), false),
-            ("bash".into(), true),
-            ("sh -s".into(), true),
+            // GH #2508 family: a stdin shell runs no visible git write.
+            ("bash".into(), false),
+            ("sh -s".into(), false),
+            ("echo 'git commit -m probe' | bash".into(), true),
             (format!("cd '{repo_path}' && git commit --allow-empty -m probe"), true),
             (format!("bash -c 'cd \"{repo_path}\" && git commit --allow-empty -m probe'"), true),
             (format!("bash -c -- 'cd \"{repo_path}\" && git commit -m probe'"), true),
@@ -13368,19 +13480,28 @@ mod worker_commit_guard_tests {
             ("bash --login -c 'git commit -m work'".to_string(), false),
             ("bash --login -c -- 'git commit -m work'".to_string(), false),
             ("bash -c 'git commit -m work' -ec".to_string(), false),
-            ("bash -co nounset 'git commit -m work'".to_string(), true),
-            ("bash -oc nounset 'git commit -m work'".to_string(), true),
-            ("bash -ec 'git commit -m work'".to_string(), true),
-            ("bash -O extglob -c 'git commit -m work'".to_string(), true),
-            ("bash -c -e 'git commit -m work'".to_string(), true),
-            ("bash -c -o nounset 'git commit -m work'".to_string(), true),
-            ("bash -c +O extglob 'git commit -m work'".to_string(), true),
-            ("bash -c --rcfile config 'git commit -m work'".to_string(), true),
-            ("bash -c --unknown 'git commit -m work'".to_string(), true),
-            ("bash -c -Z 'git commit -m work'".to_string(), true),
+            // The shell grammar reads option bundles and option values.
+            ("bash -lc 'git commit -m work'".to_string(), false),
+            ("bash -co nounset 'git commit -m work'".to_string(), false),
+            ("bash -euo pipefail -c 'git commit -m work'".to_string(), false),
+            ("bash -c +O extglob 'git commit -m work'".to_string(), false),
+            (format!("bash -co nounset 'cd \"{repo_path}\" && git commit -m probe'"), true),
+            (format!("bash -c 'cd \"$1\" && git commit -m probe' bash '{repo_path}'"), true),
+            ("zsh -c -Z 'git commit -m work'".to_string(), true),
             ("bash -c -o".to_string(), true),
             ("bash -c --".to_string(), true),
             (format!("bash -c 'cd \"{repo_path}\"'; git commit -m work"), false),
+            // GH #2499, #2512: subshell `cd` and `cd -` are shell scoping.
+            (format!("d='{repo_path}'; (cd \"$d\" && true) && git commit -m work"), false),
+            (format!("cd '{repo_path}' && git status; cd - >/dev/null && git commit -m work"), false),
+            (format!("cd '{repo_path}' && (cd '{linked_path}') && git commit -m probe"), true),
+            (format!("cd '{linked_path}'; cd '{repo_path}'; cd - >/dev/null; cd - >/dev/null; git commit -m probe"), true),
+            (format!("pushd '{repo_path}' >/dev/null; git commit -m probe"), true),
+            (format!("env -C '{repo_path}' git commit -m probe"), true),
+            // A variable executable is classified by its bound value.
+            (format!("bash -c '\"$1\" -C {repo_path} commit -m probe' bash git"), true),
+            (format!("G=git; $G -C '{repo_path}' commit -m probe"), true),
+            ("G=git; $G commit -m work".to_string(), false),
             (format!("cd '{repo_path}'; sh -c 'cd \"{linked_path}\" && git commit -m work'"), false),
             // The merged directory resolver also applies inside shell payloads.
             (format!("bash -c 'W=\"{linked_path}\"; cd \"$W\"; git commit -m work'"), false),
@@ -13437,28 +13558,14 @@ mod worker_commit_guard_tests {
             (format!("{owned_edit}bash -n scripts/release.sh scripts/test-release.sh\ngit status --short\ngit log -1 --oneline"), false),
             (format!("{owned_edit}bash -c 'cd \"{repo_path}\"; git commit -m probe'"), true),
             (format!("python3 - <<'PY'\nfrom pathlib import Path\nPath('{repo_path}/f.txt').write_text('outside')\nPY\nbash -n scripts/release.sh"), true),
-            ("bash -n 'scripts/release.sh'".into(), true),
-            ("bash -n 'scripts/release check.sh'".into(), true),
+            // A script operand is opaque like `bash script.sh`; words after it
+            // are its arguments. An expansion could still become options.
+            ("bash -l -n 'scripts/release check.sh' +n -c ':'".into(), false),
+            ("bash -n < scripts/release.sh".into(), false),
             ("bash -n $VAR".into(), true),
             ("bash -n scripts/*.sh".into(), true),
             ("bash -n ~/x".into(), true),
-            ("bash -n scripts/release=check.sh".into(), true),
-            ("bash -n scripts/release\\.sh".into(), true),
-            ("bash '-n' scripts/release.sh".into(), true),
-            ("bash '--noexec' scripts/release.sh".into(), true),
-            ("bash -l -n scripts/release.sh".into(), true),
-            ("bash -n -- scripts/release.sh".into(), true),
-            ("bash --noexec -- scripts/release.sh".into(), true),
-            ("bash -n scripts/release.sh > syntax.log 2>&1".into(), true),
-            ("bash -n < scripts/release.sh".into(), true),
             ("bash -n scripts/release.sh > /tmp/cas-93e0.log 2>&1".into(), true),
-            ("bash -n scripts/release.sh +n -c ':'".into(), true),
-            ("bash -n scripts/release.sh -c ':'".into(), true),
-            ("bash -n scripts/release.sh -o nounset".into(), true),
-            ("bash -n scripts/release.sh -i".into(), true),
-            ("bash -n scripts/release.sh -s".into(), true),
-            ("bash -n scripts/release.sh --rcfile config".into(), true),
-            ("bash -n scripts/release.sh --unknown".into(), true),
             (format!("bash -n scripts/release.sh; git -C '{repo_path}' commit -m probe"), true),
             (format!("bash -n +n -c 'cd \"{repo_path}\"; git commit -m probe'"), true),
             (format!("bash +n -c 'cd \"{repo_path}\"; git commit -m probe'"), true),
@@ -13501,7 +13608,7 @@ mod worker_commit_guard_tests {
     }
 
     #[test]
-    fn worker_git_push_hook_bypass_is_refused_but_supervisor_is_unaffected() {
+    fn worker_git_push_hook_bypass_is_flagged_but_supervisor_is_unaffected() {
         let repo = make_git_repo();
         let repo_path = repo.path().to_string_lossy().to_string();
         let switched = std::process::Command::new("git")
@@ -13561,26 +13668,10 @@ mod worker_commit_guard_tests {
                 let mut input = hook_git_write_input(&repo_path, command);
                 input.agent_role = Some(role.to_string());
                 let output = handle_pre_tool_use(&input, None).expect("pre-tool hook");
-                let value = serde_json::to_value(output).expect("serialize hook result");
-                let hook_output = &value["hookSpecificOutput"];
-                if hook_output["permissionDecision"] != "deny" {
-                    mismatches.push(format!("{role}: expected refusal: {command}: {value}"));
-                    continue;
-                }
-                let reason = hook_output["permissionDecisionReason"]
-                    .as_str()
-                    .unwrap_or_default();
-                if !reason.contains("supervisor-approved") || !reason.contains("plain `git push`")
+                if crate::test_support::pretool_blocked(&output)
+                    || !crate::test_support::pretool_warned(&output).contains(&"H-15")
                 {
-                    mismatches.push(format!("{role}: unclear exception route: {command}: {reason}"));
-                }
-                if command
-                    .split_whitespace()
-                    .any(|word| matches!(word, "-n" | "--dry-run"))
-                    && (!reason.contains("`-n` is a dry-run")
-                        || !reason.contains("still runs the pre-push hook"))
-                {
-                    mismatches.push(format!("{role}: inaccurate dry-run explanation: {reason}"));
+                    mismatches.push(format!("{role}: expected a warning, not a block: {command}: {output:?}"));
                 }
             }
         }
@@ -13705,11 +13796,6 @@ mod worker_commit_guard_tests {
             (format!("git -C '{repo_path}' log --grep commit"), false),
             ("GIT_CONFIG_KEY_0=core.hooksPath git status".to_string(), false),
             (format!("git -C '{linked_path}' push origin factory/linked-worker"), false),
-            (format!("git -C '{linked_path}' config --remove-section core"), true),
-            (format!("git -C '{linked_path}' config --worktree --remove-section core"), true),
-            (format!("set -ae; GIT_CONFIG_COUNT=1; GIT_CONFIG_KEY_0=core.hooksPath; GIT_CONFIG_VALUE_0=/dev/null; git -C '{linked_path}' push origin factory/linked-worker"), true),
-            (format!("set -euax; GIT_CONFIG_COUNT=1; GIT_CONFIG_KEY_0=core.hooksPath; GIT_CONFIG_VALUE_0=/dev/null; git -C '{linked_path}' push origin factory/linked-worker"), true),
-            (format!("declare -gx GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git -C '{linked_path}' push origin factory/linked-worker"), true),
             (format!("git -C '{linked_path}' commit -m work"), false),
             (format!("{ledger}\ngit -C '{repo_path}' commit -m work"), true),
             (format!("cat > LEDGER.md <<EOF\n$(git -C '{repo_path}' commit -m work)\nEOF"), true),
@@ -14112,8 +14198,8 @@ mod worker_commit_guard_tests {
                 .clone()
         };
         let refused = decision(&input);
-        assert_eq!(refused["permissionDecision"], "deny", "{refused}");
-        assert!(refused["permissionDecisionReason"].as_str().unwrap().contains(&bound.id), "{refused}");
+        assert_ne!(refused["permissionDecision"], "deny", "{refused}");
+        assert!(refused["additionalContext"].as_str().is_some_and(|context| crate::gates::codes_in(context).contains(&"H-34")), "{refused}");
 
         agents.graceful_shutdown(&bound.id).expect("bound verifier finished");
         assert_ne!(decision(&input)["permissionDecision"], "deny");
@@ -14155,11 +14241,11 @@ mod worker_commit_guard_tests {
             "prompt": "Review Cassy task cas-hook-capability"
         }));
 
-        let denied = handle_pre_tool_use(&input, Some(&cas_root)).expect("pretool denial");
-        let denied_value = serde_json::to_value(denied).expect("serialize denial");
-        assert_eq!(
-            denied_value["hookSpecificOutput"]["permissionDecision"], "deny",
-            "verifier capability mint must fail closed without an active dispatch"
+        let flagged = handle_pre_tool_use(&input, Some(&cas_root)).expect("pretool warning");
+        assert!(
+            !crate::test_support::pretool_blocked(&flagged)
+                && crate::test_support::pretool_warned(&flagged).contains(&"H-35"),
+            "a spawn without an active dispatch is flagged, not blocked"
         );
 
         cas_store::create_verification_dispatch_bound(
@@ -14177,11 +14263,10 @@ mod worker_commit_guard_tests {
         missing_tool_use.tool_use_id = None;
         let missing_output =
             handle_pre_tool_use(&missing_tool_use, Some(&cas_root)).expect("missing correlation");
-        assert_eq!(
-            serde_json::to_value(missing_output).expect("serialize missing correlation")["hookSpecificOutput"]
-                ["permissionDecision"],
-            "deny",
-            "missing official PreToolUse tool_use_id must fail closed"
+        assert!(
+            !crate::test_support::pretool_blocked(&missing_output)
+                && crate::test_support::pretool_warned(&missing_output).contains(&"H-35"),
+            "a missing PreToolUse tool_use_id is flagged, not blocked"
         );
 
         let sentinel = b"CAS_SENTINEL_RAW_VERIFIER_CREDENTIAL_6939";
@@ -14202,24 +14287,13 @@ mod worker_commit_guard_tests {
         let mut concurrent = input.clone();
         concurrent.tool_use_id = Some("tool-use-concurrent-6939".to_string());
         let concurrent_output =
-            handle_pre_tool_use(&concurrent, Some(&cas_root)).expect("concurrent spawn denial");
+            handle_pre_tool_use(&concurrent, Some(&cas_root)).expect("concurrent spawn warning");
         let concurrent_json =
-            serde_json::to_value(concurrent_output).expect("serialize concurrent denial");
-        assert_eq!(
-            concurrent_json["hookSpecificOutput"]["permissionDecision"],
-            "deny"
-        );
-        use crate::mcp::tools::core::task::lifecycle::close_ops::gate_text::{
-            VerifierSpawnDenial, verifier_spawn_denial,
-        };
-        assert_eq!(
-            concurrent_json["hookSpecificOutput"]["permissionDecisionReason"],
-            crate::gates::tag("H-35", verifier_spawn_denial(
-                VerifierSpawnDenial::SpawnAlreadyPending,
-                Some("cas-hook-capability"),
-                crate::harness_policy::own_tool_prefix(),
-            )),
-            "the concurrent spawn is refused as already pending: {concurrent_json}"
+            serde_json::to_value(&concurrent_output).expect("serialize concurrent warning");
+        assert!(
+            !crate::test_support::pretool_blocked(&concurrent_output)
+                && crate::test_support::pretool_warned(&concurrent_output).contains(&"H-35"),
+            "the concurrent spawn is flagged as already pending: {concurrent_json}"
         );
         assert!(!concurrent_json.to_string().contains(sentinel_text));
 

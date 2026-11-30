@@ -162,7 +162,6 @@ impl Config {
             "factory.release_command" => Some(factory.release_command.clone().unwrap_or_default()),
             "factory.design_review_bug_threshold" => Some(factory.design_review_bug_threshold.to_string()),
             "factory.design_review_window_hours" => Some(factory.design_review_window_hours.to_string()),
-            "factory.release_train_max_age_hours" => Some(factory.release_train_max_age_hours.to_string()),
             "factory.supervisor_message_debounce_secs" => Some(factory.supervisor_message_debounce_secs.to_string()),
             "factory.supervisor_message_wakes_per_hour" => Some(factory.supervisor_message_wakes_per_hour.to_string()),
             "factory.supervisor_wake_input_budget" => Some(factory.supervisor_wake_input_budget.to_string()),
@@ -206,7 +205,13 @@ impl Config {
             "factory.target_cache_min_idle_secs" => Some(factory.target_cache_min_idle_secs.to_string()),
             "factory.target_cache_retention_count" => Some(factory.target_cache_retention_count.to_string()),
             "factory.claude.worker_mcp" => Some(factory.claude.worker_mcp.as_str().into()),
+            "factory.claude.worker_sandbox" => Some(factory.claude.worker_sandbox.as_str().into()),
             "factory.claude.remote_control" => Some(factory.claude.remote_control.to_string()),
+            "factory.gateway.enabled" => Some(factory.gateway.enabled.to_string()),
+            "factory.gateway.endpoint" => Some(factory.gateway.endpoint.clone().unwrap_or_default()),
+            "factory.gateway.key_file" => Some(factory.gateway.key_file.clone().unwrap_or_default()),
+            "factory.gateway.dashboard" => Some(factory.gateway.dashboard.clone().unwrap_or_default()),
+            "factory.gateway.dashboard_key_file" => Some(factory.gateway.dashboard_key_file.clone().unwrap_or_default()),
             "factory.claude.fallback_model" => Some(factory.claude.fallback_model.clone().unwrap_or_default()),
             "factory.nice_cargo" => Some(factory.nice_cargo.to_string()),
             "factory.spawn_min_free_gib" => Some(factory.spawn_min_free_gib.to_string()),
@@ -349,9 +354,6 @@ impl Config {
             "history.github_repo" => Some(history.github_repo.unwrap_or_default()),
             // Release section
             "release.claude_account_allowlist" => Some(release.claude_account_allowlist.join(",")),
-            "release.auto_cut_max_per_day" => Some(release.auto_cut_max_per_day.to_string()),
-            "release.auto_cut_min_interval_hours" => Some(release.auto_cut_min_interval_hours.to_string()),
-            "release.supervisor_lifts_operator_freeze" => Some(release.supervisor_lifts_operator_freeze.to_string()),
             // Notifications section
             "notifications.enabled" => Some(notifications.enabled.to_string()),
             "notifications.on_permission_prompt" => {

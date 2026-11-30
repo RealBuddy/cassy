@@ -11,9 +11,6 @@ pub(super) fn register_coordination_lease_telemetry_and_missing(registry: &mut C
         ("factory.design_review_window_hours", "Epic Design Review Window",
          "Rolling window in hours, measured from report task creation. Only Bug tasks labelled stakeholder-reported with P0/P1 count, including closed reports.",
          ConfigType::Int, "48", Constraint::Range(1, 8760)),
-        ("factory.release_train_max_age_hours", "Release Train Max Age",
-         "Hours after a release train's first child merge before the supervisor gets one \"train ready to cut\" notice, even with children still in progress. The notice never cuts; release.auto_cut_max_per_day governs automatic cuts.",
-         ConfigType::Int, "3", Constraint::Range(1, 168)),
         ("factory.focus_mode", "Operator Focus",
          "Operator intent inherited by every worker and reviewer brief, for example visible chunks first.",
          ConfigType::String, "", Constraint::None),
@@ -51,7 +48,7 @@ pub(super) fn register_coordination_lease_telemetry_and_missing(registry: &mut C
          "Refuse fallback to another harness when the requested Codex CLI is unavailable; also enabled by --strict-cli.",
          ConfigType::Bool, "false", Constraint::None),
         ("factory.release_train", "Release Train",
-         "One integration per release: a task created with no epic and no target joins the open release-train epic cut from the integration branch; off (default) targets each task to the integration branch.",
+         "Retired compatibility setting. Always false; deliveries target main through the merge queue.",
          ConfigType::Bool, "false", Constraint::None),
         ("factory.target_cache_high_watermark_percent", "Cargo Cache High Watermark",
          "Filesystem usage percentage that signals factory Cargo cache pressure.",
@@ -125,6 +122,20 @@ pub(super) fn register_coordination_lease_telemetry_and_missing(registry: &mut C
             use_cases: &["Configure supported Claude launch options"],
         });
     }
+    for (key, name, description, value_type, default) in [
+        ("factory.gateway.enabled", "Worker Home-Gateway Transport", "Opt this project's Claude and Codex workers into the home gateway. Only the project's own setting enables it. Workers keep their native account directory; if the hub is not ready at spawn, the worker starts direct and worker_status says so.", ConfigType::Bool, "false"),
+        ("factory.gateway.endpoint", "Home-Gateway Endpoint", "Hub base URL without /v1, usually set in the user-level ~/.cas/config.toml. Only loopback and tailnet hosts (100.64.0.0/10, *.ts.net) are accepted. Empty clears it.", ConfigType::String, ""),
+        ("factory.gateway.key_file", "Home-Gateway Client Key File", "Path to the hub client key file, mode 0600. Only the path is stored; the key is read when a worker starts. Empty clears it.", ConfigType::String, ""),
+        ("factory.gateway.dashboard", "Home-Gateway Dashboard", "User-level only. The hub's existing usage dashboard (CPA Manager Plus) base URL, read for Commander's hub account inventory. Loopback and tailnet hosts only. Empty clears it.", ConfigType::String, ""),
+        ("factory.gateway.dashboard_key_file", "Home-Gateway Dashboard Key File", "User-level only. Path to the dashboard admin key file, mode 0600. Cassy uses it only for read-only requests and never sends it to Commander. Empty clears it.", ConfigType::String, ""),
+    ] {
+        registry.register(ConfigMeta {
+            key, section: "factory", name, description, value_type, default,
+            constraint: Constraint::None, advanced: true, requires_feature: None,
+            keywords: &["factory", "worker", "gateway", "hub", "proxy", "transport"],
+            use_cases: &["Route workers through the operator's own model hub"],
+        });
+    }
     registry.register(ConfigMeta {
         key: "factory.claude.worker_mcp", section: "factory",
         name: "Claude Worker MCP Scope",
@@ -134,6 +145,16 @@ pub(super) fn register_coordination_lease_telemetry_and_missing(registry: &mut C
         advanced: false, requires_feature: None,
         keywords: &["factory", "claude", "worker", "mcp", "scope", "inherit"],
         use_cases: &["Let Claude workers use additional native MCP servers in this project"],
+    });
+    registry.register(ConfigMeta {
+        key: "factory.claude.worker_sandbox", section: "factory",
+        name: "Claude Worker OS Sandbox",
+        description: "shadow (default) runs macOS Claude workers' Bash tool in the OS sandbox with the generated profile, and the write-containment text guards it replaces (H-22, H-28, H-29, H-33) only log would-deny counts; H-11, H-12, H-14 and H-16 still deny. off launches workers without the sandbox and the text guards enforce. Linux, supervisors and MCP are unchanged.",
+        value_type: ConfigType::String, default: "shadow",
+        constraint: Constraint::OneOf(vec!["shadow".into(), "off".into()]),
+        advanced: false, requires_feature: None,
+        keywords: &["factory", "claude", "worker", "sandbox", "seatbelt", "shadow"],
+        use_cases: &["Turn the Claude worker OS sandbox off if it blocks normal work"],
     });
     // FACTORY SECTION
     // ============================================================
@@ -280,7 +301,7 @@ pub(super) fn register_coordination_lease_telemetry_and_missing(registry: &mut C
 
     registry.register(ConfigMeta {
         key: "factory.supervisor_wake_input_budget", section: "factory", name: "Supervisor Latest-call Input Cap",
-        description: "Latest-call input cap for idle-boundary supervisor clearing, also capped at 80% of the harness-reported model window when available. 0 disables.", value_type: ConfigType::Int, default: "1000000",
+        description: "Latest-call input cap for idle-boundary supervisor clearing, also capped at 80% of the harness-reported model window when available. 0 disables.", value_type: ConfigType::Int, default: "300000",
         constraint: Constraint::Range(0, 100_000_000), advanced: false, requires_feature: None,
         keywords: &["factory", "supervisor", "context", "handoff", "clear", "cost"],
         use_cases: &["Clear supervisor context under measured prompt pressure without counting repeated cache reads"],

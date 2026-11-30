@@ -28,8 +28,11 @@ gate_exit() {
         fi
     fi
 }
-trap 'gate_exit "$?" "[C-07]" "[H-38]"' EXIT
-
+trap 'status=$?; worker_run_end "$status"; gate_exit "$status" "[C-07]" "[H-38]"' EXIT
+# shellcheck source=scripts/worker-run.sh
+. "$(dirname "${BASH_SOURCE[0]}")/worker-run.sh"
+# The rows read the pushing checkout (the hook's working directory).
+worker_run_begin "$PWD"
 
 zero='0000000000000000000000000000000000000000'
 common="$(git rev-parse --path-format=absolute --git-common-dir)" || exit 1
@@ -56,7 +59,7 @@ root = Path(os.environ.get("CAS_ROOT") or Path(sys.argv[1]).parent / ".cas").exp
 try:
     with sqlite3.connect((root / "cas.db").as_uri() + "?mode=ro", uri=True) as db:
         targets = set()
-        for (raw,) in db.execute("SELECT deliverables FROM tasks WHERE status='in_progress'"):
+        for (raw,) in db.execute("SELECT deliverables FROM tasks WHERE status IN ('in_progress', 'awaiting_merge')"):
             data = json.loads(raw or "{}")
             if (data.get("factory_branch_start") or {}).get("branch") == sys.argv[2]:
                 target = (data.get("work_target") or {}).get("target_branch")

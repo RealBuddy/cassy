@@ -1,5 +1,6 @@
 //! Private child endpoint. Standby negotiation never opens stores, registers
 //! an agent or starts background work. Only its owning front can activate it.
+use std::path::Path;
 use std::sync::{Arc, OnceLock, atomic::{AtomicUsize, Ordering}};
 use anyhow::{Context, Result, bail};
 use rmcp::{Service, ServiceExt};
@@ -114,29 +115,28 @@ fn control_socket(fd: i32) -> Result<tokio::net::UnixStream> {
     if peer.uid() != unsafe { libc::geteuid() } || peer.pid() != Some(parent as i32) {
         bail!("private MCP control peer is not the owning front");
     }
-    // Refuse a nested harness pretending to be the front. The existing
-    // fingerprinted factory-owner guard still validates the resolved harness.
-    let deadline = crate::bounded_process::Deadline::after(std::time::Duration::from_millis(500));
-    let probe = |field: &str| -> Result<String> {
-        let output = crate::bounded_process::run_command(
-            std::process::Command::new("ps").args(["-p", &parent.to_string(), "-o", field]),
-            deadline, std::time::Duration::from_millis(500),
-        ).map_err(|error| anyhow::anyhow!("cannot verify owning front: {error:?}"))?;
-        if !output.status.success() { bail!("owning front process is unavailable") }
-        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-    };
-    // BSD ps truncates comm to 15 columns when another field follows it,
-    // even with -ww. Query each field separately; keep paths with spaces.
-    let executable = probe("comm=")?;
-    let command = probe("args=")?;
-    if std::path::Path::new(&executable).file_name() != std::env::current_exe()?.file_name()
-        || !command.split_whitespace().any(|arg| arg == "serve")
-        || command.split_whitespace().any(|arg| arg == "--backend") {
+    let executable = crate::agent_id::process_executable(parent).context("read owning front executable")?;
+    let command = crate::agent_id::process_commandline(parent).context("read owning front arguments")?;
+    if !is_front_process(&executable, &std::env::current_exe()?, &command) {
         bail!("private MCP backend parent is not a stable cas serve front");
     }
     let harness = crate::agent_id::get_parent_of_pid(parent).context("owning front's harness is unavailable")?;
     crate::agent_id::bind_mcp_front_harness(harness)?;
     Ok(stream)
+}
+
+fn executable_name(path: &Path) -> Option<&[u8]> {
+    let name = path.file_name()?.as_encoded_bytes();
+    #[cfg(target_os = "linux")]
+    let name = name.strip_suffix(b" (deleted)").unwrap_or(name);
+    Some(name)
+}
+
+fn is_front_process(executable: &Path, current: &Path, command: &[u8]) -> bool {
+    let mut args = command.split(|byte| *byte == 0).skip(1);
+    executable_name(executable).is_some_and(|name| Some(name) == executable_name(current))
+        && args.clone().any(|arg| arg == b"serve")
+        && !args.any(|arg| arg == b"--backend")
 }
 
 async fn control_reply(output: &mut (impl tokio::io::AsyncWrite + Unpin), reply: &Value) -> Result<()> {
@@ -257,6 +257,19 @@ pub(crate) async fn run(fd: i32, standby: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_ownership_requires_cas_serve_without_backend() {
+        let current = Path::new("/installed/cas");
+        let front = Path::new("/path with spaces/cas");
+        let serve = b"/path with spaces/cas\0serve\0";
+        assert!(is_front_process(front, current, serve));
+        assert!(!is_front_process(Path::new("/bin/other"), current, serve));
+        assert!(!is_front_process(front, current, b"cas\0not serve\0"));
+        assert!(!is_front_process(front, current, b"cas\0serve\0--backend\0"));
+        #[cfg(target_os = "linux")]
+        assert!(is_front_process(Path::new("/path with spaces/cas (deleted)"), current, serve));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn background_tool_work_defers_backend_swap_cas_5fd5() {

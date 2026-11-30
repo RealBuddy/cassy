@@ -1084,12 +1084,12 @@ effort = "high"
     }
 
     #[test]
-    fn doctor_accepts_opus_taste_spec_and_requires_claude() {
+    fn doctor_accepts_taste_lane_spec_and_requires_claude() {
         let _home = crate::test_support::TestEnvGuard::temp_home();
         let directory = tempfile::tempdir().unwrap();
         let mut decision =
             cas_factory::resolve_lane("taste", &CapabilitySnapshot::default()).unwrap();
-        for effort in [cas_mux::Effort::Low, cas_mux::Effort::High] {
+        for effort in [cas_mux::Effort::Medium, cas_mux::Effort::High] {
             decision.spec.effort = Some(effort);
             let args = FactoryArgs {
                 workers: 1,
@@ -1111,14 +1111,6 @@ effort = "high"
     fn doctor_rejects_suspended_terra_with_registry_alternatives() {
         let error =
             doctor_routing_error(r#"{"cli":"codex","model":"gpt-5.6-terra","effort":"xhigh"}"#);
-
-        assert!(error.contains("codex_luna"), "{error}");
-    }
-
-    #[test]
-    fn doctor_rejects_luna_high_with_registry_alternatives() {
-        let error =
-            doctor_routing_error(r#"{"cli":"codex","model":"gpt-5.6-luna","effort":"high"}"#);
 
         assert!(error.contains("codex_luna"), "{error}");
     }

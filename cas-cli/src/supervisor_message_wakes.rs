@@ -84,6 +84,11 @@ pub(crate) fn quiet(text: &str) -> bool {
         .strip_prefix("[CAS reply:")
         .and_then(|s| s.split_once('\n').map(|(_, text)| text))
         .unwrap_or(text);
+    let unframed = text.strip_prefix(QUIET).unwrap_or(text).trim_start();
+    if cas_types::parse_lifecycle_envelope(unframed)
+        .is_some_and(|event| event.new_status == cas_types::TaskStatus::Blocked) {
+        return false;
+    }
     text.starts_with(QUIET) || pure_ack(text)
 }
 
@@ -144,14 +149,18 @@ pub(crate) fn is_ask(prompt: &str) -> bool {
 /// sender-pair cap never holds them. It bounds status chatter only.
 /// cas-922d: nor does the burst debounce delay them, and a local worker's
 /// kind counts as a peer's does.
+/// cas-eea8: ready handoffs and merge requests also need immediate action.
 fn waking_kind(prompt: &str) -> bool {
-    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker};
+    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker, Secret};
     prompt.contains("<cas-blocker ")
+        || crate::prompt_revalidation::parse_worker_action_envelope(prompt)
+            .is_some_and(|action| action.kind == crate::prompt_revalidation::WorkerActionKind::Ready)
+        || crate::prompt_revalidation::parse_merge_request_envelope(prompt).is_some()
         || prompt.contains(&format!("{WAKING_KIND_TAG}ask\"/>"))
         || prompt.contains(&format!("{WAKING_KIND_TAG}answer\"/>"))
         || crate::cloud::peer_mailbox::parse_envelope(prompt)
             .is_some_and(|peer| peer.in_reply_to.is_some()
-                || matches!(peer.kind, Some(Ask | Answer | Blocker)))
+                || matches!(peer.kind, Some(Ask | Answer | Blocker | Secret)))
 }
 
 fn wants_wake_text(prompt: &str) -> bool {
@@ -212,6 +221,15 @@ pub(crate) fn record(
         tx.execute("INSERT OR IGNORE INTO supervisor_message_wake_pairs(lead_id,sender,recipient) VALUES (?1,?2,?3)", params![lead,sender,recipient])?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn record_started(cas: &Path, lead: i64, recipient: &str, at: DateTime<Utc>) -> anyhow::Result<()> {
+    let db = db(cas)?;
+    let conn = db.lock().map_err(|_| anyhow::anyhow!("wake ledger lock poisoned"))?;
+    conn.execute("UPDATE supervisor_message_wakes SET started_at=?1 WHERE lead_id=?2 AND recipient=?3
+        AND started_at IS NULL AND julianday(injected_at)<=julianday(?1)",
+        params![at.to_rfc3339(), lead, recipient])?;
     Ok(())
 }
 
@@ -483,6 +501,9 @@ fn machine_turn_names(text: &str, id: i64) -> bool {
         text = body.trim_start();
     }
     text.starts_with(&format!("[cas #{id} "))
+        // cas-7aca: a typed supervisor wake line names its message by handle.
+        || crate::hooks::handlers::handlers_middle::factory_inbox::wake_named_ids(text).first()
+            == Some(&id)
 }
 
 /// Bounded tail, read once per status call; unknown/truncated records stay
@@ -738,6 +759,7 @@ mod tests {
                 cas_dir: cas.into(),
                 session_name: "wake-session".into(),
                 supervisor_name: "wake-sup".into(),
+                supervisor_cli: cas_mux::SupervisorCli::Claude,
                 worker_names: vec![],
                 dead_workers: Default::default(),
                 replacement_workers: Default::default(),
@@ -779,20 +801,20 @@ mod tests {
                 "lifecycle-wake:test", "supervisor", "<ci-red-run>Review CI</ci-red-run>",
                 Some("wake-session"), None, None, false, Some(&QueueOrigin::Daemon),
             ).unwrap().id();
-            // cas-922d: a blocker skips the debounce, so it would make the
-            // batch due and leave nothing to park in the park-failure case.
+            // Blockers and merge requests skip the debounce, so either would
+            // make the batch due and leave nothing to park in this failure case.
             let blocker = (failure != "park").then(|| enqueue(&cas, &peer,
                 &crate::prompt_revalidation::attach_blocker_envelope(
                     "A decision is required", &peer.name, None,
                 )));
-            let merge = enqueue(&cas, &peer, &crate::prompt_revalidation::attach_merge_request_envelope(
+            let merge = (failure != "park").then(|| enqueue(&cas, &peer, &crate::prompt_revalidation::attach_merge_request_envelope(
                 "Please merge the delivery", &crate::prompt_revalidation::MergeRequestEnvelope {
                     task_id: "cas-bc4d".into(), branch_tip: "delivery".into(),
                     target_branch: "epic/test".into(), target_branch_tip: "base".into(),
                     anchor_tip: None, commits_not_on_target_base: 1, pr_number: None,
                     source_freshness_unavailable: None,
                 },
-            ));
+            )));
             match failure {
                 "config" => std::fs::write(cas.join("config.toml"), "[factory\n").unwrap(),
                 "ledger" => {
@@ -826,7 +848,7 @@ mod tests {
                 warn_batching_failure(&cas, &anyhow::anyhow!("still unavailable"), later + Duration::from_secs(1));
                 selected
             });
-            for id in [Some(ordinary), Some(lifecycle), blocker, Some(merge)].into_iter().flatten() {
+            for id in [Some(ordinary), Some(lifecycle), blocker, merge].into_iter().flatten() {
                 assert!(selected.rows.iter().any(|row| row.id == id),
                     "{failure}: batching failure must not lose selected row #{id}");
                 assert!(selected.facts[&id].message_batch.is_empty());
@@ -891,8 +913,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             readable.iter().map(|row| row.id).collect::<Vec<_>>(),
-            vec![ack, receipt]
+            vec![ack]
         );
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[receipt]).unwrap();
+        assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![receipt]);
     }
     #[test]
     fn peer_cap_reports_eta_and_releases_linked_answer_cas_0e49() {
@@ -975,6 +999,7 @@ mod tests {
 
     #[test]
     fn cas_1e7e2_pair_cap_holds_messages_and_surfaces_a_notice() {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
         let (_root, cas, peer) = setup();
         let now = Utc::now();
         for lead in 1..=6 {
@@ -1006,11 +1031,68 @@ mod tests {
         assert_eq!(
             readable
                 .iter()
-                .filter(|row| row.prompt.starts_with("Wake cap:"))
+                .filter(|row| row.source == "supervisor-wake-cap")
                 .count(),
-            1,
-            "one readable notice, no notice storm"
+            0,
+            "state notices stay out of automatic hooks"
         );
+        let notices = queue.peek_all(30).unwrap().into_iter().filter(|row| row.source == "supervisor-wake-cap" && row.target == "supervisor").collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1);
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[notices[0].id]).unwrap();
+        assert_eq!(named.len(), 1);
+
+        // cas-eea8: actionable worker messages must start a turn at arrival,
+        // even after six status wakes. Status remains capped; wake=false stays quiet.
+        use crate::prompt_revalidation::{
+            MergeRequestDecision, MergeRequestEnvelope, WorkerActionKind,
+            attach_blocker_envelope, attach_merge_request_envelope, attach_worker_action_envelope,
+        };
+        for kind in ["status", "ready", "merge_request", "blocker", "quiet-ready"] {
+            let (_root, cas, _) = setup();
+            let worker = cas_types::Agent::new_with_role(
+                "worker-id".into(), "worker".into(), cas_types::AgentRole::Worker,
+            );
+            crate::store::open_agent_store(&cas).unwrap().register(&worker).unwrap();
+            let now = DateTime::parse_from_rfc3339("2026-11-23T18:00:00Z").unwrap().with_timezone(&Utc);
+            let spent = now - chrono::Duration::minutes(10);
+            for lead in 1..=6 {
+                record(&cas, -lead, "wake-sup", std::slice::from_ref(&worker.id), spent, spent).unwrap();
+            }
+            let body = "The handoff needs supervisor attention";
+            let prompt = match kind {
+                "merge_request" => attach_merge_request_envelope(body, &MergeRequestEnvelope {
+                    task_id: "cas-eea8".into(), branch_tip: "delivery".into(),
+                    target_branch: "epic/test".into(), target_branch_tip: "base".into(),
+                    anchor_tip: None, commits_not_on_target_base: 1, pr_number: None,
+                    source_freshness_unavailable: None,
+                }),
+                "blocker" => attach_blocker_envelope(body, &worker.name, None),
+                _ => attach_worker_action_envelope(
+                    &format!("{}{body}", if kind == "quiet-ready" { QUIET } else { "" }),
+                    if kind == "status" { WorkerActionKind::Status } else { WorkerActionKind::Ready },
+                    &worker.name, None,
+                ),
+            };
+            let id = enqueue(&cas, &worker, &prompt);
+            let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+            let mut row = queue.queued_prompt(id).unwrap().unwrap();
+            row.created_at = now;
+            let mut rows = vec![row];
+            let mut fact = RowFacts::default();
+            if kind == "merge_request" {
+                // Preserve production's per-task merge revalidation boundary.
+                fact.merge_request = Some((None, MergeRequestDecision::Unverifiable));
+            }
+            let mut facts = HashMap::from([(id, fact)]);
+            schedule(&cas, "wake-session", "wake-sup", &[worker], &mut rows, &mut facts, now).unwrap();
+            let expected = if matches!(kind, "status" | "quiet-ready") { vec![] } else { vec![id] };
+            assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), expected, "{kind}");
+            if !expected.is_empty() {
+                let retry: Option<String> = Connection::open(cas.join("cas.db")).unwrap()
+                    .query_row("SELECT next_attempt_at FROM prompt_queue WHERE id=?1", [id], |row| row.get(0)).unwrap();
+                assert!(retry.is_none(), "{kind}: an actionable wake must not be parked");
+            }
+        }
     }
 
     #[test]
@@ -1049,6 +1131,17 @@ mod tests {
                     {"type":"event_msg","payload":{"type":"task_complete"}},
                     {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"unrelated"}]}},
                     {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":999,"output_tokens":999}}}}
+                ]),
+                (200, 40),
+            ),
+            (
+                // cas-7aca: a typed wake line plus the snapshot.
+                "codex-wake",
+                serde_json::json!([
+                    {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":500,"output_tokens":100}}}},
+                    {"type":"response_item","timestamp":"2026-10-20T17:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"wake: status from peer (msg 42) · state below\n<cas-state>\nworkers: 1\n</cas-state>"}]}},
+                    {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":700,"output_tokens":140}}}},
+                    {"type":"event_msg","payload":{"type":"task_complete"}}
                 ]),
                 (200, 40),
             ),

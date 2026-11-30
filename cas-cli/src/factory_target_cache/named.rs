@@ -57,6 +57,10 @@ pub(super) fn worktree(cas_root: &Path, path: &Path) -> Option<PathBuf> {
             return Some(tree.to_path_buf());
         }
     }
+    #[cfg(unix)]
+    if super::owner::slot_key(path).is_some() {
+        return super::owner::slot_worktree(cas_root, path);
+    }
     let scratch = crate::factory_scratch::configured_scratch_root(cas_root)?;
     let targets =
         cas_types::factory_scratch::project_scratch_dir(&scratch, cas_root).join("targets");

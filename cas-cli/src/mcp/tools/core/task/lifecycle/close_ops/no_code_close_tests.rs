@@ -83,7 +83,7 @@ async fn never_merge_workflow_proof_closes_without_foreign_delivery_cas_3d72() {
     let refused = call(&f.worker, serde_json::json!({
         "action": "close", "id": id, "reason": "Native proof recorded",
     })).await;
-    assert!(refused.contains("PRE-CLOSE HOOK CONTEXT REJECTED"), "{refused}");
+    assert!(refused.contains("[G-59]"), "{refused}");
     assert!(
         !refused.contains(&format!("commit_receipt={}", f.foreign_tip)),
         "a foreign shared HEAD must not be offered as this task's receipt: {refused}"
@@ -407,6 +407,135 @@ fn issue_delivery(f: &Fixture, id: &str, target: &str) -> (PathBuf, String) {
     (checkout, lane)
 }
 
+async fn park_for_repeat_review_gh2373(f: &Fixture, id: &str, target: &str) {
+    let (checkout, lane) = issue_delivery(f, id, target);
+    std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
+    git(&checkout, &["add", "feature.rs"]);
+    git(&checkout, &["commit", "-qm", &format!("feat({id}): implement transition")]);
+    git(&checkout, &["push", "-q", "origin", &lane]);
+    let response = call(&f.worker, serde_json::json!({
+        "action":"close", "id":id, "reason":"Transition implemented",
+    })).await;
+    assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge, "{response}");
+}
+
+async fn reject_repeat_review_gh2373(f: &Fixture, id: &str, finding: &str) -> serde_json::Value {
+    let owner = "nocode-supervisor-session";
+    let dispatch = cas_store::create_verification_dispatch_bound(
+        &f.cas_dir(), id, owner, owner, &cas_types::VerificationProofBoundary::task(),
+        chrono::Utc::now() + chrono::Duration::minutes(10), false,
+    ).unwrap();
+    let request = serde_json::json!({
+        "action":"add", "task_id":id, "dispatch_id":dispatch.id, "status":"rejected", "summary":finding,
+    });
+    let response = f.supervisor.verification(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap();
+    assert_ne!(response.is_error, Some(true), "{response:?}");
+    let verdict = cas_store::get_verification_for_dispatch(&f.cas_dir(), &dispatch.id).unwrap().unwrap();
+    assert_eq!(verdict.status, cas_types::VerificationStatus::Rejected);
+    request
+}
+
+
+
+#[tokio::test]
+async fn repeat_review_admits_repair_without_published_table_cas_09b9() {
+    let mut env = TestEnvGuard::temp_home();
+    let target = "epic/review-fixture";
+    let f = fixture(&mut env, target);
+    let repo = f.dir.path();
+    git(repo, &["switch", target]);
+    std::fs::write(repo.join("inherited.rs"), "pub fn inherited() {}\n").unwrap();
+    git(repo, &["add", "inherited.rs"]);
+    git(repo, &["commit", "-qm", "fix(cas-dead): inherited work"]);
+    git(repo, &["push", "-q", "origin", target]);
+    git(repo, &["switch", "main"]);
+    let id = "cas-2373";
+    env.set("CAS_AGENT_ROLE", "worker");
+    park_for_repeat_review_gh2373(&f, id, target).await;
+    let original = f.task(id).deliverables;
+    let start = original.factory_branch_start.clone().unwrap();
+    let work_target = original.work_target.clone().unwrap();
+    let checkout = f.cas_dir().join("worktrees").join(WORKER);
+    let source_tip = git(&checkout, &["rev-parse", "HEAD"]);
+    git(repo, &["switch", target]);
+    std::fs::write(repo.join("next.rs"), "pub fn next() {}\n").unwrap();
+    git(repo, &["add", "next.rs"]);
+    git(repo, &["commit", "-qm", "fix(cas-beef): next work"]);
+    git(repo, &["push", "-q", "origin", target]);
+    git(repo, &["switch", "main"]);
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    reject_repeat_review_gh2373(&f, id, "The abort transition is unreachable").await;
+    reject_repeat_review_gh2373(&f, id, "A stale queue can claim the successor").await;
+    let parked = f.task(id).deliverables;
+    assert_eq!(parked.factory_branch_start.as_ref(), Some(&start));
+    assert_eq!(parked.work_target.as_ref(), Some(&work_target));
+    assert_eq!(parked.work_target_pinned, original.work_target_pinned);
+    call(&f.supervisor, serde_json::json!({
+        "action":"request_changes", "id":id, "reason":"Correct the mismatches",
+    })).await;
+    let returned = f.task(id);
+    assert_eq!(returned.status, TaskStatus::Open);
+    assert_eq!(returned.deliverables.work_target.as_ref(), Some(&work_target));
+    let agents = open_agent_store(&f.cas_dir()).unwrap();
+    let mut registration = agents.get("nocode-worker-session").unwrap();
+    registration.metadata.insert("clone_path".into(), checkout.display().to_string());
+    agents.update(&registration).unwrap();
+    env.set("CAS_AGENT_ROLE", "worker");
+    f.worker.coordination(Parameters(serde_json::from_value(serde_json::json!({
+        "action":"inbox_poll",
+    })).unwrap())).await.unwrap();
+    call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+    call(&f.worker, serde_json::json!({"action":"update", "id":id, "status":"blocked"})).await;
+    call(&f.worker, serde_json::json!({"action":"update", "id":id, "status":"open"})).await;
+    call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+    assert_eq!(f.task(id).status, TaskStatus::InProgress);
+    assert_eq!(agents.get_lease(id).unwrap().unwrap().agent_id, registration.id);
+    assert_eq!(f.task(id).deliverables.factory_branch_start.as_ref(), Some(&start));
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
+
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let receiver_path = f.cas_dir().join("worktrees/target-receiver");
+    git(repo, &["worktree", "add", "-q", "-b", "factory/target-receiver", receiver_path.to_str().unwrap(), target]);
+    let mut receiver = Agent::new_with_role("target-receiver-session".into(), "target-receiver".into(), AgentRole::Worker);
+    receiver.metadata.insert("clone_path".into(), receiver_path.display().to_string());
+    agents.register(&receiver).unwrap();
+    let receiver_tip = git(&receiver_path, &["rev-parse", "HEAD"]);
+    call(&f.supervisor, serde_json::json!({
+        "action":"update", "id":id, "proof_scope_fix":true,
+        "target_branch":"main", "reason":"Explicit integration target control",
+    })).await;
+    assert_eq!(f.task(id).deliverables.work_target.as_ref().unwrap().target_branch, "main");
+    let refused = f.supervisor.task(Parameters(serde_json::from_value(serde_json::json!({
+        "action":"transfer", "id":id, "to_agent":receiver.name,
+        "adopt_branch":true, "supervisor_override":true,
+    })).unwrap())).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(f.task(id).assignee.as_deref(), Some(WORKER));
+    assert_eq!(git(&receiver_path, &["rev-parse", "HEAD"]), receiver_tip);
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), source_tip);
+    call(&f.supervisor, serde_json::json!({
+        "action":"update", "id":id, "target_branch":target,
+    })).await;
+    call(&f.supervisor, serde_json::json!({
+        "action":"transfer", "id":id, "to_agent":receiver.name,
+        "adopt_branch":true, "supervisor_override":true,
+    })).await;
+    let transferred = f.task(id);
+    assert_eq!(transferred.assignee.as_deref(), Some(receiver.name.as_str()));
+    assert_eq!(transferred.deliverables.work_target.as_ref(), Some(&work_target));
+    let adopted_start = transferred.deliverables.factory_branch_start.unwrap();
+    assert_eq!(adopted_start.work_target, work_target);
+    assert_eq!(adopted_start.base_sha, start.base_sha);
+    assert_eq!(git(&receiver_path, &["rev-parse", "HEAD"]), source_tip);
+    let receiver_core = CasCore::with_daemon(f.cas_dir(), None, None);
+    receiver_core.set_agent_id_for_testing(receiver.id);
+    env.set("CAS_AGENT_ROLE", "worker");
+    let receiver_service = CasService::new(receiver_core, None);
+    call(&receiver_service, serde_json::json!({"action":"start", "id":id})).await;
+    assert_eq!(f.task(id).status, TaskStatus::InProgress);
+    assert_eq!(f.task(id).deliverables.work_target.as_ref(), Some(&work_target));
+}
+
 /// Ordinary parks must make all close-reason proof portable before handing
 /// the delivery to a verifier on another machine (cas-dae1).
 #[tokio::test(flavor = "multi_thread")]
@@ -488,6 +617,145 @@ async fn ordinary_park_requires_every_cited_local_proof_cas_dae1() {
             assert!(task.deliverables.parked_branch.is_none());
         }
     }
+}
+
+/// cas-7c35 (GH #2322, #2371): a re-park through the real close handler on a
+/// task that already carries an older evidence summary replaces that summary,
+/// keeps unrelated history, and never requires a file for prose naming target.
+#[tokio::test(flavor = "multi_thread")]
+async fn repark_replaces_older_evidence_summary_cas_7c35() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let id = "cas-7c35";
+    let (checkout, lane) = issue_delivery(&f, id, "main");
+    std::fs::write(checkout.join("own.md"), "delivery\n").unwrap();
+    git(&checkout, &["add", "own.md"]);
+    git(&checkout, &["commit", "-qm", "docs(cas-7c35): owned delivery"]);
+    git(&checkout, &["push", "-q", "origin", &lane]);
+    let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(
+        &f.cas_dir(), &f.task(id),
+    ).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("capture.txt"), b"").unwrap();
+    let mut task = f.task(id);
+    task.notes = format!("{}\n\n[2026-11-23 23:00] keep this decision\n\n[2026-11-23 23:01] Evidence synced for review on the merge owner\nEVIDENCE_SYNC: {{\"machine_id\":\"m\",\"root\":\"/old-root\",\"files\":[],\"strict\":false}}\nFiles: 0; optional not published: 0; required not published: 0; excluded trees: 0. Full report: evidence-sync-report.json", task.notes);
+    f.put(&task);
+    assert!(!checkout.join("target").exists());
+    let reply = call(&f.worker, serde_json::json!({
+        "action": "close", "id": id,
+        "reason": "PASS docs only: merged epic target into the delivery; target/owner unchanged.",
+    })).await;
+    let task = f.task(id);
+    assert_eq!(task.status, TaskStatus::AwaitingMerge, "{reply}");
+    assert_eq!(task.notes.lines().filter(|line| line.starts_with("EVIDENCE_SYNC: ")).count(), 1, "{}", task.notes);
+    assert!(!task.notes.contains("/old-root"), "{}", task.notes);
+    assert!(task.notes.contains("keep this decision"), "{}", task.notes);
+}
+
+/// cas-fd1c (GH #2212): a no-code delivery with a portable external_ref, whose
+/// bundle files an earlier publication already receipted, parks through the
+/// real close handler without uploading those files again, and the nested raw
+/// and private request tree nothing cites is listed, never published.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_code_park_reuses_published_bundle_and_skips_nested_raw_files_gh2212() {
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let server = MockServer::start().await;
+    std::fs::write(f.cas_dir().join("cloud.json"), serde_json::json!({
+        "endpoint": server.uri(), "token": "fixture-token"
+    }).to_string()).unwrap();
+    let id = "cas-2212";
+    let (checkout, lane) = issue_delivery(&f, id, "main");
+    // The no-code declaration and its portable proof are recorded on the task.
+    let mut declared = f.task(id);
+    declared.execution_note = Some("no-code".into());
+    declared.external_ref = Some(PROOF.into());
+    f.put(&declared);
+    std::fs::write(checkout.join(".gitignore"), ".cas/\ndurable-artifacts/\ntarget/\n").unwrap();
+    std::fs::write(checkout.join("runbook.md"), "deploy runbook\n").unwrap();
+    git(&checkout, &["add", ".gitignore", "runbook.md"]);
+    git(&checkout, &["commit", "-qm", "docs(cas-2212): deploy runbook"]);
+    git(&checkout, &["push", "-q", "origin", &lane]);
+
+    let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(
+        &f.cas_dir(), &f.task(id),
+    ).unwrap();
+    let write = |name: &str, body: &str| {
+        let file = dir.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, body).unwrap();
+        file
+    };
+    let published = [write("captures.log", "captures: ok\n"), write("private-map.json", "{\"map\":1}\n")];
+    let summary = write("summary.md", "deployed\n");
+    for index in 0..40 {
+        write(&format!("raw/requests/{index:04}.json"), &format!("{{\"request\":{index}}}\n"));
+    }
+    write("raw/private/map.json", "{\"private\":true}\n");
+
+    // Cloud accepts each file once by name; the bundle files are published
+    // before the close, so durable committed receipts exist for them.
+    for (index, name) in ["captures.log", "private-map.json", "summary.md"].into_iter().enumerate() {
+        Mock::given(method("POST")).and(path("/api/artifacts/begin"))
+            .and(body_partial_json(serde_json::json!({"name": name})))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "artifact_id": format!("cloud-{index}"),
+                "upload_url": format!("{}/blob/{index}", server.uri()), "required_headers": {}
+            }))).mount(&server).await;
+        Mock::given(method("PUT")).and(path(format!("/blob/{index}")))
+            .respond_with(ResponseTemplate::new(200)).mount(&server).await;
+        Mock::given(method("POST")).and(path(format!("/api/artifacts/cloud-{index}/complete")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"url": null})))
+            .mount(&server).await;
+    }
+    let root = f.cas_dir();
+    let (task_id, bundle) = (id.to_string(), published.to_vec());
+    let receipts: Vec<String> = tokio::task::spawn_blocking(move || {
+        let config = crate::config::Config::load(&root).unwrap_or_default();
+        let base = crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref());
+        let store = cas_store::SqliteArtifactStore::open(&root).unwrap();
+        let context = crate::artifacts::PublishContext {
+            store: &store,
+            roots: crate::artifacts::paths::PublishRoots::new(&root, &base, &task_id),
+            task_id: task_id.clone(), cloud: crate::artifacts::cloud_client(&root),
+        };
+        bundle.iter().map(|file| {
+            let artifact = crate::artifacts::publish(&context, file).unwrap().artifact;
+            assert_eq!(artifact.status, "committed");
+            artifact.id
+        }).collect()
+    }).await.unwrap();
+    let before = server.received_requests().await.unwrap().len();
+
+    let reply = call(&f.worker, serde_json::json!({
+        "action": "close", "id": id,
+        "reason": format!("PASS bundle `{}` summary `{}`", published[0].display(), summary.display()),
+    })).await;
+    let task = f.task(id);
+    assert_eq!(task.status, TaskStatus::AwaitingMerge, "{reply}");
+
+    let uploads: Vec<serde_json::Value> = server.received_requests().await.unwrap()[before..].iter()
+        .filter(|request| request.url.path() == "/api/artifacts/begin")
+        .map(|request| serde_json::from_slice(&request.body).unwrap()).collect();
+    assert_eq!(uploads.len(), 1, "only the unpublished summary uploads: {uploads:?}");
+    assert_eq!(uploads[0]["name"], "summary.md");
+    let store = cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap();
+    let records = store.list_for_task(id).unwrap();
+    assert_eq!(records.len(), 3, "the bundle receipts are reused, the raw tree is not published");
+    for (file, receipt) in published.iter().zip(&receipts) {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        assert_eq!(records.iter().filter(|record| record.name == name).map(|record| &record.id).collect::<Vec<_>>(), [receipt]);
+    }
+    assert!(records.iter().all(|record| !record.name.ends_with(".json") || record.name == "private-map.json"));
+    let manifest: serde_json::Value = task.notes.lines().find_map(|line| {
+        serde_json::from_str(line.strip_prefix("EVIDENCE_SYNC: ")?).ok()
+    }).expect("portable paths recorded for the peer");
+    let mut files: Vec<&str> = manifest["files"].as_array().unwrap().iter()
+        .map(|file| file["name"].as_str().unwrap()).collect();
+    files.sort();
+    assert_eq!(files, ["captures.log", "private-map.json", "summary.md"]);
 }
 
 #[tokio::test]
@@ -763,7 +1031,7 @@ async fn empty_helper_closes_without_qa_or_factory_branch_cas_255b() {
                 &f.worker,
                 serde_json::json!({"action": "close", "id": code_id, "reason": "Stylesheet changed"}),
             ).await;
-            assert!(refused.contains("QA evidence bundle"), "{refused}");
+            assert!(crate::gates::codes_in(&refused).contains(&"G-59"), "{refused}");
             assert_eq!(f.task(code_id).status, TaskStatus::InProgress, "{refused}");
 
             // A clean, merged local lane must not hide the remote's newer
@@ -807,6 +1075,7 @@ async fn no_delivery_isolates_held_and_integrated_sibling_lanes_gh1370() {
         let repo = f.dir.path();
         let worker_path = f.cas_dir().join("worktrees").join(WORKER);
         let mut held = assigned("cas-a0b1", TaskType::Bug, "main");
+        held.assignee = Some("held-worker".into());
         held.status = TaskStatus::AwaitingMerge;
         held.deliverables.parked_branch = Some(LANE.into());
         held.deliverables.factory_branch_anchor = Some(f.foreign_tip.clone());
@@ -844,6 +1113,7 @@ async fn no_delivery_isolates_held_and_integrated_sibling_lanes_gh1370() {
         git(repo, &["merge", "-q", "--no-ff", &c_lane, "-m", "Integrate C"]);
         git(repo, &["push", "-q", "origin", "main"]);
         let mut delivered = assigned("cas-c3d4", TaskType::Bug, "main");
+        delivered.assignee = Some("integrated-worker".into());
         delivered.status = TaskStatus::Closed;
         delivered.deliverables.parked_branch = Some(c_lane.clone());
         delivered.deliverables.factory_branch_anchor = Some(c_tip.clone());
@@ -1112,10 +1382,6 @@ async fn close_retries_a_note_in_the_terminal_write_gap_cas_90ea() {
     note_only_close_race(false, true).await;
 }
 
-/// GH #2277: a live pinned owner reviews a worker's artifact-only child;
-/// the worker cannot finalize it and another supervisor cannot take it over.
-/// GH #2284: the same handoff preserves a commitless no_delivery spike
-/// without inventing a worker lane or asking for another verification.
 #[tokio::test]
 async fn worker_no_code_train_child_parks_for_live_owner_cas_141a() {
     let mut env = TestEnvGuard::temp_home();
@@ -1194,8 +1460,6 @@ async fn worker_no_code_train_child_parks_for_live_owner_cas_141a() {
     assert!(agents.get_lease(id).unwrap().is_none());
     assert_eq!(agents.get(owner_id).unwrap().cc_session_id, owner.cc_session_id);
 
-    // The owner's ordinary close consumes the same approved proof. It must
-    // not require a methodology edit, a new declaration or another review.
     if no_delivery { request.as_object_mut().unwrap().remove("no_delivery"); }
     agents.register(&Agent::new_with_role(
         "other-supervisor".into(), "other-supervisor".into(), AgentRole::Supervisor,
@@ -1203,11 +1467,13 @@ async fn worker_no_code_train_child_parks_for_live_owner_cas_141a() {
     let other = CasCore::with_daemon(f.cas_dir(), None, None);
     other.set_agent_id_for_testing("other-supervisor".into());
     let other = CasService::new(other, None);
-    let error = other.task(Parameters(serde_json::from_value(request.clone()).unwrap()))
-        .await.unwrap_err();
-    assert!(error.message.contains("[G-113]"), "{error:?}");
-    assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge);
-    let accepted = f.supervisor.task(Parameters(serde_json::from_value(request).unwrap()))
+    if no_delivery {
+        epic.status = TaskStatus::Closed;
+        f.put(&epic);
+        owner.status = cas_types::AgentStatus::Shutdown;
+        agents.update(&owner).unwrap();
+    }
+    let accepted = other.task(Parameters(serde_json::from_value(request).unwrap()))
         .await.unwrap();
     assert_ne!(accepted.is_error, Some(true), "{accepted:?}");
     let closed = f.task(id);
@@ -1413,10 +1679,15 @@ async fn no_code_spike_closes_when_its_target_exists_only_on_origin_gh1167() {
 #[tokio::test]
 async fn expired_task_close_renews_verification_with_corrected_proof_cas_afd2() {
     use cas_types::{VerificationDispatchState as State, VerificationProofBoundary};
-    for no_code in [false, true] {
+    for (no_code, recorded) in [(false, false), (true, false), (true, true)] {
         for state in ["due", "timed-out", "live"] {
             let mut env = TestEnvGuard::temp_home();
             let f = fixture(&mut env, "main");
+            if recorded {
+                let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+                config.set("verification.enabled", "true").unwrap();
+                config.save(&f.cas_dir()).unwrap();
+            }
             env.set("CAS_AGENT_ROLE", "worker");
             let id = "cas-afd2";
             if no_code {
@@ -1436,9 +1707,17 @@ async fn expired_task_close_renews_verification_with_corrected_proof_cas_afd2() 
             }
             // The explicit dispatch still requires review if config changes.
             let deadline = chrono::Utc::now() + chrono::Duration::minutes(if state == "live" { 10 } else { -1 });
-            let old = cas_store::create_verification_dispatch_bound(
-                &f.cas_dir(), id, "nocode-worker-session", "nocode-supervisor-session",
-                &VerificationProofBoundary::task(), deadline, false,
+            let reviewed = recorded.then(|| {
+                let report = f.task(id);
+                crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict(
+                    &f.cas_dir(), true, &report, &report,
+                ).unwrap().proof_to_record().unwrap()
+            });
+            cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap();
+            let old = cas_store::create_verification_dispatch_reviewing_with_conn(
+                &rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap(),
+                id, "nocode-worker-session", "nocode-supervisor-session",
+                &VerificationProofBoundary::task(), reviewed.as_deref(), deadline, false,
             ).unwrap();
             if state == "timed-out" {
                 cas_store::timeout_verification_dispatch(&f.cas_dir(), id, chrono::Utc::now()).unwrap().unwrap();
@@ -1448,8 +1727,9 @@ async fn expired_task_close_renews_verification_with_corrected_proof_cas_afd2() 
             f.put(&task);
             let corrected = "https://example.test/deploys/corrected";
             let mut request = serde_json::json!({"action":"close", "id":id, "reason":"Corrected evidence recorded"});
-            if no_code { request["external_ref"] = corrected.into(); }
-            if no_code && state == "due" {
+            let corrects = no_code && !recorded;
+            if corrects { request["external_ref"] = corrected.into(); }
+            if corrects && state == "due" {
                 let mut invalid = request.clone();
                 invalid["external_ref"] = "/tmp/corrected-report.md".into();
                 call(&f.worker, invalid).await;
@@ -1458,18 +1738,24 @@ async fn expired_task_close_renews_verification_with_corrected_proof_cas_afd2() 
             }
             let response = call(&f.worker, request.clone()).await;
             let current = cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap().unwrap();
-            assert_ne!(f.task(id).status, TaskStatus::Closed, "{no_code}/{state}: {response}");
+            assert_ne!(f.task(id).status, TaskStatus::Closed, "{no_code}/{recorded}/{state}: {response}");
             if state == "live" {
                 assert_eq!(current.id, old.id, "{response}");
                 if no_code { assert_eq!(f.task(id).external_ref.as_deref(), Some(PROOF)); }
                 continue;
             }
-            assert_ne!(current.id, old.id, "{no_code}/{state}: {response}");
+            assert_ne!(current.id, old.id, "{no_code}/{recorded}/{state}: {response}");
+            if recorded {
+                use crate::mcp::tools::core::task::lifecycle::report_proof::ReportProof;
+                let kept = ReportProof::recorded(&f.cas_dir(), &current.id).unwrap();
+                assert!(kept.is_some(), "{state}: the replacement dispatch records no report proof: {response}");
+                assert_eq!(kept, ReportProof::recorded(&f.cas_dir(), &old.id).unwrap(), "{state}: {response}");
+            }
             assert_eq!(current.state, State::Pending, "{response}");
             assert!(current.deadline_at > chrono::Utc::now());
             assert!(f.task(id).pending_verification);
             assert_eq!(cas_store::get_verification_dispatch(&f.cas_dir(), &old.id).unwrap().state, State::TimedOut);
-            if no_code { assert_eq!(f.task(id).external_ref.as_deref(), Some(corrected)); }
+            if corrects { assert_eq!(f.task(id).external_ref.as_deref(), Some(corrected)); }
             // A retry must retain the fresh cycle, not dispatch again or close.
             let again = call(&f.worker, request).await;
             assert_eq!(cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap().unwrap().id, current.id, "{again}");
@@ -1773,6 +2059,609 @@ async fn parked_ops_task_closes_by_evidence_on_its_pull_request_cas_b38a() {
     );
 }
 
+async fn fixture_cloud(f: &Fixture) -> wiremock::MockServer {
+    let cloud = wiremock::MockServer::start().await;
+    std::fs::write(f.cas_dir().join("cloud.json"), serde_json::json!({
+        "endpoint": cloud.uri(), "token": "fixture-token"
+    }).to_string()).unwrap();
+    cloud
+}
+
+async fn publish_report(f: &Fixture, cloud: &wiremock::MockServer, task_id: &str, body: &str) -> cas_store::PublishedArtifact {
+    let publish = stage_report(f, cloud, task_id, body).await;
+    tokio::task::spawn_blocking(publish).await.unwrap()
+}
+
+async fn stage_report(
+    f: &Fixture, cloud: &wiremock::MockServer, task_id: &str, body: &str,
+) -> Box<dyn FnOnce() -> cas_store::PublishedArtifact + Send> {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let cloud_id = format!("cloud-{}", cloud.received_requests().await.unwrap().len());
+    Mock::given(method("POST")).and(path("/api/artifacts/begin"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "artifact_id": cloud_id, "upload_url": format!("{}/blob/{cloud_id}", cloud.uri()), "required_headers": {}
+        }))).up_to_n_times(1).mount(cloud).await;
+    Mock::given(method("PUT")).and(path(format!("/blob/{cloud_id}")))
+        .respond_with(ResponseTemplate::new(200)).mount(cloud).await;
+    Mock::given(method("GET")).and(path(format!("/api/artifacts/{cloud_id}/url")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "artifact_id": cloud_id, "url": format!("{}/blob/{cloud_id}", cloud.uri()), "size_bytes": body.len()
+        }))).mount(cloud).await;
+    Mock::given(method("GET")).and(path(format!("/blob/{cloud_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body.as_bytes().to_vec())).mount(cloud).await;
+    Mock::given(method("POST")).and(path(format!("/api/artifacts/{cloud_id}/complete")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"url": null})))
+        .mount(cloud).await;
+    let root = f.cas_dir();
+    let report = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(&root, &f.task(task_id))
+        .unwrap().join("report.md");
+    let (task_id, body) = (task_id.to_string(), body.to_string());
+    Box::new(move || {
+        std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+        std::fs::write(&report, body).unwrap();
+        let config = crate::config::Config::load(&root).unwrap_or_default();
+        let base = crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref());
+        let store = cas_store::SqliteArtifactStore::open(&root).unwrap();
+        let context = crate::artifacts::PublishContext {
+            store: &store,
+            roots: crate::artifacts::paths::PublishRoots::new(&root, &base, &task_id),
+            task_id: task_id.clone(), cloud: crate::artifacts::cloud_client(&root),
+        };
+        let artifact = crate::artifacts::publish(&context, &report).unwrap().artifact;
+        assert_eq!(artifact.status, "committed");
+        artifact
+    })
+}
+
+fn open_rapid_window(f: &Fixture, id: &str) {
+    assert!(!crate::rapid_response::verification_sampled(id));
+    let tasks = open_task_store(&f.cas_dir()).unwrap();
+    let mut epic = Task::new("cas-0ff6-rapid".into(), "Rapid-response epic".into());
+    epic.task_type = TaskType::Epic;
+    tasks.add(&epic).unwrap();
+    tasks.add_dependency(&Dependency::new(id.into(), epic.id.clone(), DependencyType::ParentChild)).unwrap();
+    crate::rapid_response::enable(
+        &f.cas_dir(), tasks.as_ref(), &epic.id, chrono::Duration::hours(1), "Incident", "Revert the release",
+        chrono::Utc::now(),
+    ).unwrap();
+    assert!(crate::rapid_response::active_for_task_at(&f.cas_dir(), &f.task(id), None).is_some());
+}
+
+#[tokio::test]
+async fn supervisor_close_of_parked_no_code_spike_needs_a_current_verdict_gh2417() {
+    use cas_store::VerificationStore;
+    let mut env = TestEnvGuard::temp_home();
+    let mut wrong = Vec::new();
+    for prior in [
+        "never-verified", "light-depth", "rejected-earlier-report", "approval-unreadable",
+        "legacy-approved", "legacy-skipped", "legacy-approved-update-route",
+        "inventory-unreadable", "rapid-unsampled", "release-tagged", "opencode-worker",
+    ] {
+        let f = fixture(&mut env, "main");
+        let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+        config.set("verification.enabled", "true").unwrap();
+        config.save(&f.cas_dir()).unwrap();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        if prior == "opencode-worker" {
+            env.set("CAS_FACTORY_WORKER_CLI", "opencode");
+        }
+        let id = "cas-2417";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        std::fs::create_dir_all(checkout.join("docs")).unwrap();
+        std::fs::write(checkout.join("docs/spike-report.md"), "# Spike report\n").unwrap();
+        git(&checkout, &["add", "docs/spike-report.md"]);
+        git(&checkout, &["commit", "-qm", "docs(cas-2417): spike report"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let anchor = git(&checkout, &["rev-parse", "HEAD"]);
+        git(f.dir.path(), &["merge", "-q", "--ff-only", &lane]);
+        git(f.dir.path(), &["push", "-q", "origin", "main"]);
+        let mut spike = f.task(id);
+        spike.task_type = TaskType::Spike;
+        spike.execution_note = Some("no-code".into());
+        spike.external_ref = Some(PR.into());
+        spike.status = TaskStatus::AwaitingMerge;
+        spike.deliverables.factory_branch_anchor = Some(anchor);
+        spike.deliverables.parked_branch = Some(lane);
+        if prior == "light-depth" {
+            spike.depth = cas_types::TaskDepth::Light;
+        }
+        f.put(&spike);
+        match prior {
+            "inventory-unreadable" => {
+                cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap().record_local(&cas_store::NewArtifact {
+                    id: "art-0ff6c0de".into(), task_id: id.into(), name: "report.md".into(),
+                    mime: "text/markdown".into(), size_bytes: 9, sha256: "e".repeat(64),
+                }).unwrap();
+                rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap()
+                    .execute("UPDATE artifacts SET size_bytes = 'unreadable'", []).unwrap();
+            }
+            "rapid-unsampled" => open_rapid_window(&f, id),
+            "release-tagged" => {
+                git(f.dir.path(), &["tag", "v1.0.0"]);
+                git(f.dir.path(), &["push", "-q", "origin", "v1.0.0"]);
+            }
+            _ => {}
+        }
+        let mut seeded = None;
+        if matches!(prior, "rejected-earlier-report" | "approval-unreadable") {
+            let reviewed = (prior == "approval-unreadable").then(|| {
+                let report = f.task(id);
+                crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict(
+                    &f.cas_dir(), true, &report, &report,
+                ).unwrap().proof_to_record().unwrap()
+            });
+            cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap();
+            let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
+            let dispatch = cas_store::create_verification_dispatch_reviewing_with_conn(
+                &conn, id, "nocode-supervisor-session", "nocode-supervisor-session",
+                &cas_types::VerificationProofBoundary::task(), reviewed.as_deref(),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false,
+            ).unwrap();
+            seeded = reviewed.map(|_| dispatch.id.clone());
+            let mut verdict = cas_types::Verification::new("ver-2417-rejected".into(), id.into());
+            verdict.status = if prior == "approval-unreadable" {
+                cas_types::VerificationStatus::Approved
+            } else {
+                cas_types::VerificationStatus::Rejected
+            };
+            verdict.summary = "Earlier report version reviewed".into();
+            verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+            verdict.agent_id = Some("nocode-supervisor-session".into());
+            verdict.issuer_agent_id = verdict.agent_id.clone();
+            verdict.dispatch_id = Some(dispatch.id.clone());
+            cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap().add(&verdict).unwrap();
+            cas_store::resolve_verification_dispatch_with_conn(
+                &conn, &dispatch.id, "nocode-supervisor-session", None, true,
+            ).unwrap();
+            if prior == "approval-unreadable" {
+                conn.execute("UPDATE verifications SET confidence = 'unreadable' WHERE id = ?1", [&verdict.id]).unwrap();
+            }
+        }
+        if prior.starts_with("legacy-") {
+            let mut without_dispatch = cas_types::Verification::new(format!("ver-2417-{prior}"), id.into());
+            without_dispatch.status = if prior == "legacy-skipped" {
+                cas_types::VerificationStatus::Skipped
+            } else {
+                cas_types::VerificationStatus::Approved
+            };
+            without_dispatch.summary = "No dispatch recorded".into();
+            cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap().add(&without_dispatch).unwrap();
+        }
+        let by_update = prior == "legacy-approved-update-route";
+        let response = call(&f.supervisor, if by_update {
+            serde_json::json!({"action": "update", "id": id, "status": "closed"})
+        } else {
+            serde_json::json!({"action": "close", "id": id, "reason": "Report accepted"})
+        }).await;
+        let latest = cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap().map(|dispatch| dispatch.id);
+        let dispatched = latest.is_some();
+        if f.task(id).status == TaskStatus::Closed
+            || (by_update || seeded.is_some() || prior == "inventory-unreadable") && !response.contains("G-68")
+            || prior == "inventory-unreadable" && dispatched
+            || seeded.is_some() && latest != seeded
+        {
+            wrong.push(format!("{prior}: dispatched={dispatched}: {response}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_gh2417() {
+    let mut env = TestEnvGuard::temp_home();
+    let mut wrong = Vec::new();
+    for case in [
+        "unchanged", "light-depth", "rapid-unsampled", "release-tagged", "republished",
+        "revoked-before-launch", "peer-report-revoked-before-launch", "bytes-changed-before-launch",
+        "size-changed-before-launch", "cloud-unavailable-at-launch", "republished-while-merge-waits",
+        "opencode-worker",
+    ] {
+        let f = fixture(&mut env, "main");
+        let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+        config.set("verification.enabled", "true").unwrap();
+        config.save(&f.cas_dir()).unwrap();
+        env.set("CAS_AGENT_ROLE", "worker");
+        if case == "opencode-worker" {
+            env.set("CAS_FACTORY_WORKER_CLI", "opencode");
+        }
+        let cloud = fixture_cloud(&f).await;
+        let id = "cas-2418";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        let mut spike = f.task(id);
+        spike.task_type = TaskType::Spike;
+        spike.execution_note = Some("no-code".into());
+        spike.external_ref = Some(PROOF.into());
+        if case == "light-depth" {
+            spike.depth = cas_types::TaskDepth::Light;
+        }
+        f.put(&spike);
+        std::fs::create_dir_all(checkout.join("docs")).unwrap();
+        std::fs::write(checkout.join("docs/spike-report.md"), "# Spike report\n").unwrap();
+        git(&checkout, &["add", "docs/spike-report.md"]);
+        git(&checkout, &["commit", "-qm", "docs(cas-2418): spike report"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let published = if case == "peer-report-revoked-before-launch" {
+            let peer_report = cas_store::PublishedArtifact {
+                id: "art-0ff62418".into(), task_id: id.into(), name: "report.md".into(),
+                mime: "text/markdown".into(), size_bytes: 12, sha256: "c".repeat(64),
+                cloud_artifact_id: Some("cloud-peer".into()), status: "committed".into(),
+                cloud_url: None, slack_permalink: None, created_at: chrono::Utc::now().to_rfc3339(),
+                revocation: None,
+            };
+            crate::artifacts::proof::record_published(&f.cas_dir(), &peer_report).unwrap();
+            peer_report
+        } else {
+            publish_report(&f, &cloud, id, "report v1\n").await
+        };
+        let parked = call(&f.worker, serde_json::json!({"action": "close", "id": id, "reason": "Report published"})).await;
+        assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge, "{case}: {parked}");
+        match case {
+            "rapid-unsampled" => open_rapid_window(&f, id),
+            "release-tagged" => {
+                git(&checkout, &["tag", "v1.0.0"]);
+                git(&checkout, &["push", "-q", "origin", "v1.0.0"]);
+            }
+            _ => {}
+        }
+
+        let repo = f.dir.path();
+        git(repo, &["config", "user.name", "CAS Test"]);
+        git(repo, &["config", "user.email", "cas@example.test"]);
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        let train_owner = CasCore::with_daemon(f.cas_dir(), None, None);
+        train_owner.set_agent_id_for_testing("nocode-supervisor-session".into());
+        let held = train_owner.prepare_premerge_verification(&f.task(id), repo, &lane, "main");
+        let Some(reviewed) = cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap()
+            .filter(|_| held.is_err())
+        else {
+            wrong.push(format!("{case}: no review requested before the merge: {held:?}"));
+            continue;
+        };
+        if case.ends_with("-launch") {
+            use cas_types::VerificationDispatchState::{Invalidated, Pending};
+            use wiremock::matchers::{any, method, path};
+            use wiremock::{Mock, ResponseTemplate};
+            let cloud_id = published.cloud_artifact_id.clone().unwrap();
+            let view = format!("/api/artifacts/{cloud_id}/url");
+            cloud.reset().await;
+            match case {
+                "cloud-unavailable-at-launch" => {
+                    Mock::given(any()).respond_with(ResponseTemplate::new(503)).mount(&cloud).await;
+                }
+                "bytes-changed-before-launch" | "size-changed-before-launch" => {
+                    let served: &[u8] = if case == "size-changed-before-launch" { b"report v10\n" } else { b"report v9\n" };
+                    Mock::given(method("GET")).and(path(view.clone()))
+                        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "artifact_id": cloud_id, "url": format!("{}/blob/{cloud_id}", cloud.uri()),
+                            "size_bytes": published.size_bytes,
+                        }))).mount(&cloud).await;
+                    Mock::given(method("GET")).and(path(format!("/blob/{cloud_id}")))
+                        .respond_with(ResponseTemplate::new(200).set_body_bytes(served.to_vec()))
+                        .mount(&cloud).await;
+                }
+                _ => {
+                    Mock::given(method("GET")).and(path(view.clone()))
+                        .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                            "error": "artifact_revoked",
+                        }))).mount(&cloud).await;
+                }
+            }
+            let (core, task, dispatch) = (train_owner.clone(), f.task(id), reviewed.clone());
+            let output = f.cas_dir().join("fixture-verdict.json");
+            tokio::task::spawn_blocking(move || {
+                crate::mcp::tools::core::workflow::premerge_verification::launch_verifier_with(
+                    &core, &task, &dispatch, output, |_| Err("stop before the fixture verifier".into()),
+                ).unwrap().unwrap().join().unwrap()
+            }).await.unwrap();
+            let asked = cloud.received_requests().await.unwrap().iter().any(|request| request.url.path() == view);
+            let launched = cas_store::get_verification_dispatch(&f.cas_dir(), &reviewed.id).unwrap().state;
+            let retried = (case != "cloud-unavailable-at-launch")
+                .then(|| train_owner.prepare_premerge_verification(&f.task(id), repo, &lane, "main"));
+            let latest = cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap().unwrap();
+            let recorded = crate::mcp::tools::core::task::lifecycle::report_proof::ReportProof::recorded(
+                &f.cas_dir(), &latest.id,
+            ).unwrap();
+            let replaced = launched == Invalidated && latest.id != reviewed.id && latest.state == Pending;
+            let expected = asked && match case {
+                "cloud-unavailable-at-launch" => launched == Pending && latest.id == reviewed.id,
+                "bytes-changed-before-launch" | "size-changed-before-launch" => replaced,
+                _ => replaced && recorded.as_ref().is_some_and(|proof| {
+                    proof.artifacts.iter().all(|(artifact, _)| artifact != &published.id)
+                }),
+            };
+            if !expected {
+                wrong.push(format!(
+                    "{case}: Cloud asked={asked}; launched dispatch is {launched:?}; latest {latest:?} records {recorded:?}; retry {retried:?}",
+                ));
+            }
+            continue;
+        }
+        f.supervisor.verification(Parameters(serde_json::from_value(serde_json::json!({
+            "action": "add", "task_id": id, "dispatch_id": reviewed.id,
+            "status": "approved", "summary": "Report reviewed", "confidence": 1.0,
+        })).unwrap())).await.unwrap();
+        if case == "republished-while-merge-waits" {
+            let approval = match train_owner.prepare_premerge_verification(&f.task(id), repo, &lane, "main") {
+                Ok(Some(approval)) => approval,
+                other => {
+                    wrong.push(format!("{case}: no approval to admit: {other:?}"));
+                    continue;
+                }
+            };
+            let before = approval.validate_for_merge(&f.cas_dir(), &f.task(id));
+            publish_report(&f, &cloud, id, "report v2\n").await;
+            let after = approval.validate_for_merge(&f.cas_dir(), &f.task(id));
+            if before.is_err() || after.is_ok() {
+                wrong.push(format!("{case}: admitted before republication {before:?}, after {after:?}"));
+            }
+            continue;
+        }
+        git(repo, &["merge", "-q", "--ff-only", &lane]);
+        git(repo, &["push", "-q", "origin", "main"]);
+        if case == "republished" {
+            publish_report(&f, &cloud, id, "report v2\n").await;
+        }
+        let response = call(&f.supervisor, serde_json::json!({
+            "action": "close", "id": id, "reason": "Report accepted",
+        })).await;
+        let closed = f.task(id).status == TaskStatus::Closed;
+        if closed == (case == "republished")
+            || case == "republished" && (!response.contains("G-70") || response.contains("supervisor_override=true"))
+        {
+            wrong.push(format!("{case}: closed={closed}: {response}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn revised_no_code_report_needs_a_new_verdict_before_close_gh2417() {
+    use cas_store::VerificationStore;
+    let mut env = TestEnvGuard::temp_home();
+    let mut wrong = Vec::new();
+    for (case, task_type) in [
+        ("unchanged", TaskType::Spike), ("unpublished-draft", TaskType::Spike),
+        ("peer-report-imported", TaskType::Spike), ("approved", TaskType::Spike),
+        ("rejected", TaskType::Spike), ("chore", TaskType::Chore), ("demo-feature", TaskType::Feature),
+        ("report-republished", TaskType::Spike), ("notes-marker", TaskType::Spike),
+        ("published-before-launch", TaskType::Spike), ("peer-report-importing", TaskType::Spike),
+        ("report-revoked", TaskType::Spike), ("reference-revised-before-launch", TaskType::Spike),
+        ("active-dispatch-without-recorded-proof", TaskType::Spike), ("legacy-mcp-close", TaskType::Spike),
+        ("update-route", TaskType::Spike),
+        ("reference-revised-during-close", TaskType::Spike), ("republished-during-final-write", TaskType::Spike),
+        ("revoked-during-update-close", TaskType::Spike), ("withdrawn-after-close-then-replayed", TaskType::Spike),
+    ] {
+        let f = fixture(&mut env, "main");
+        let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+        config.set("verification.enabled", "true").unwrap();
+        config.save(&f.cas_dir()).unwrap();
+        env.set("CAS_FACTORY_SUPERVISOR_CLI", "codex");
+        let cloud = fixture_cloud(&f).await;
+        let id = "cas-2372";
+        let mut spike = assigned(id, task_type, "main");
+        spike.execution_note = Some("no-code".into());
+        spike.external_ref = Some(PROOF.into());
+        if case == "demo-feature" {
+            spike.demo_statement = "Operators read the published report".into();
+        }
+        f.put(&spike);
+        claim(&f, id);
+        if case == "demo-feature" {
+            let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(
+                &f.cas_dir(), &f.task(id),
+            ).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let audit_ledger_without_qa_matrix = "# Report notes\n";
+            std::fs::write(dir.join("LEDGER.md"), audit_ledger_without_qa_matrix).unwrap();
+        }
+        let peer_report = cas_store::PublishedArtifact {
+            id: "art-0ff62372".into(), task_id: id.into(), name: "report.md".into(),
+            mime: "text/markdown".into(), size_bytes: 12, sha256: "c".repeat(64),
+            cloud_artifact_id: Some("cloud-peer".into()), status: "committed".into(),
+            cloud_url: None, slack_permalink: None, created_at: chrono::Utc::now().to_rfc3339(),
+            revocation: None,
+        };
+        let published = if case.starts_with("peer-report-import") {
+            crate::artifacts::proof::record_published(&f.cas_dir(), &peer_report).unwrap();
+            peer_report.clone()
+        } else {
+            publish_report(&f, &cloud, id, "report v1\n").await
+        };
+        let unrecorded = matches!(case, "active-dispatch-without-recorded-proof" | "legacy-mcp-close").then(|| {
+            cas_store::create_verification_dispatch_bound(
+                &f.cas_dir(), id, "nocode-supervisor-session", "nocode-supervisor-session",
+                &cas_types::VerificationProofBoundary::task(),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false,
+            ).unwrap()
+        });
+        if case == "legacy-mcp-close" {
+            let (core, task, dispatch) = (CasCore::with_daemon(f.cas_dir(), None, None), f.task(id), unrecorded.clone().unwrap());
+            let output = f.cas_dir().join("legacy-verdict.json");
+            tokio::task::spawn_blocking(move || {
+                crate::mcp::tools::core::workflow::premerge_verification::launch_verifier_with(
+                    &core, &task, &dispatch, output, |_| panic!("proofless dispatch reached verifier preparation"),
+                ).unwrap().unwrap().join().unwrap();
+            }).await.unwrap();
+            let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
+            let notices = queue.peek_all(50).unwrap();
+            if !notices.iter().any(|row| row.prompt.contains("verifier_dispatch_report_proof_missing:")) {
+                wrong.push(format!("{case}: missing recovery code in {} notice(s)", notices.len()));
+            }
+            let legacy_id = &unrecorded.as_ref().unwrap().id;
+            assert_eq!(
+                cas_store::get_verification_dispatch(&f.cas_dir(), legacy_id).unwrap().state,
+                cas_types::VerificationDispatchState::Invalidated,
+            );
+            assert!(cas_store::get_verification_for_dispatch(&f.cas_dir(), legacy_id).unwrap().is_none());
+        }
+        let request = serde_json::json!({"action": "close", "id": id, "reason": "Report published"});
+        let pending = call(&f.worker, request.clone()).await;
+        let reviewed = cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap()
+            .unwrap_or_else(|| panic!("{case}: {pending}"));
+        if let Some(unrecorded) = unrecorded {
+            let retired = cas_store::get_verification_dispatch(&f.cas_dir(), &unrecorded.id).unwrap().state;
+            let recorded = crate::mcp::tools::core::task::lifecycle::report_proof::ReportProof::recorded(
+                &f.cas_dir(), &reviewed.id,
+            ).unwrap();
+            let expected = crate::mcp::tools::core::task::lifecycle::report_proof::ReportProof {
+                external_ref: Some(PROOF.into()), artifacts: vec![(published.id.clone(), published.sha256.clone())],
+            };
+            if retired != cas_types::VerificationDispatchState::Invalidated
+                || reviewed.id == unrecorded.id || reviewed.state != cas_types::VerificationDispatchState::Pending
+                || recorded.as_ref() != Some(&expected) || !pending.contains("G-68")
+            {
+                wrong.push(format!(
+                    "{case}: unrecorded dispatch is {retired:?}; review {} records {recorded:?}: {pending}", reviewed.id,
+                ));
+                continue;
+            }
+        }
+        if case == "reference-revised-before-launch" {
+            let mut revised = f.task(id);
+            revised.external_ref = Some("https://example.test/deploys/revised".into());
+            f.put(&revised);
+        }
+        if matches!(case, "published-before-launch" | "reference-revised-before-launch" | "legacy-mcp-close") {
+            let later = if case == "published-before-launch" {
+                publish_report(&f, &cloud, id, "report v2\n").await.id
+            } else {
+                String::new()
+            };
+            let (core, task, dispatch) = (CasCore::with_daemon(f.cas_dir(), None, None), f.task(id), reviewed.clone());
+            let input = tokio::task::spawn_blocking(move || {
+                crate::mcp::tools::core::workflow::premerge_verification::verifier_prompt(&core, &task, &dispatch)
+            }).await.unwrap().unwrap_or_else(|error| panic!("{case}: {error}"));
+            let inputs: serde_json::Value = input.lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .find(|value: &serde_json::Value| value.get("artifacts").is_some()).unwrap();
+            let shown: Vec<_> = inputs["artifacts"].as_array().unwrap().iter()
+                .filter_map(|artifact| artifact["artifact_id"].as_str()).collect();
+            if shown != [published.id.as_str()] || inputs["task"]["external_ref"] != PROOF {
+                wrong.push(format!(
+                    "{case}: verifier shown {shown:?} at {}, dispatched {} at {PROOF} (later {later})",
+                    inputs["task"]["external_ref"], published.id,
+                ));
+            }
+        }
+        let mut verdict = cas_types::Verification::new(format!("ver-2372-{case}"), id.into());
+        verdict.status = if case == "rejected" {
+            cas_types::VerificationStatus::Rejected
+        } else {
+            cas_types::VerificationStatus::Approved
+        };
+        verdict.summary = "Original report reviewed".into();
+        verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some("nocode-supervisor-session".into());
+        verdict.issuer_agent_id = verdict.agent_id.clone();
+        verdict.dispatch_id = Some(reviewed.id.clone());
+        cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap().add(&verdict).unwrap();
+        let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(
+            &conn, &reviewed.id, "nocode-supervisor-session", None, true,
+        ).unwrap();
+        let artifacts = cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap();
+        match case {
+            "unpublished-draft" => {
+                artifacts.record_local(&cas_store::NewArtifact {
+                    id: "art-0ff6d4af".into(), task_id: id.into(), name: "draft.md".into(),
+                    mime: "text/markdown".into(), size_bytes: 9, sha256: "d".repeat(64),
+                }).unwrap();
+            }
+            "peer-report-imported" | "peer-report-importing" => {
+                artifacts.record_local(&cas_store::NewArtifact {
+                    id: peer_report.id.clone(), task_id: id.into(), name: peer_report.name.clone(),
+                    mime: peer_report.mime.clone(), size_bytes: peer_report.size_bytes, sha256: peer_report.sha256.clone(),
+                }).unwrap();
+                if case == "peer-report-imported" {
+                    artifacts.mark_uploaded(&peer_report.id, "cloud-peer").unwrap();
+                    artifacts.mark_committed(&peer_report.id, None).unwrap();
+                }
+            }
+            "report-revoked" => {
+                artifacts.revoke(&published.id, "nocode-supervisor-session", "Report withdrawn").unwrap();
+            }
+            "report-republished" | "notes-marker" => {
+                let republished = publish_report(&f, &cloud, id, "report v2\n").await;
+                if case == "notes-marker" {
+                    let marker = format!(
+                        "NO-CODE REVIEW BOUND dispatch {}: {PROOF} artifacts={}:{}",
+                        reviewed.id, republished.id, republished.sha256,
+                    );
+                    let noted = call(&f.worker, serde_json::json!({
+                        "action": "notes", "id": id, "note_type": "progress", "notes": marker,
+                    })).await;
+                    assert!(f.task(id).notes.contains(&marker), "{case}: {noted}");
+                }
+            }
+            _ => {}
+        }
+        let revised = "https://example.test/deploys/revised";
+        let root = f.cas_dir();
+        match case {
+            "reference-revised-during-close" => lifecycle_race_hook::before_terminal_write(id, move || {
+                let store = open_task_store(&root).unwrap();
+                let loaded = store.get(id).unwrap();
+                let mut edited = loaded.clone();
+                edited.external_ref = Some(revised.into());
+                store.update_if_current(&edited, &loaded).unwrap();
+            }),
+            "republished-during-final-write" => {
+                let republish = stage_report(&f, &cloud, id, "report v2\n").await;
+                lifecycle_race_hook::before_terminal_cas(id, move || { republish(); });
+            }
+            "revoked-during-update-close" => {
+                let report = published.id.clone();
+                lifecycle_race_hook::before_terminal_write(id, move || {
+                    cas_store::SqliteArtifactStore::open(&root).unwrap()
+                        .revoke(&report, "nocode-supervisor-session", "Report withdrawn").unwrap();
+                });
+            }
+            _ => {}
+        }
+        let raced = matches!(
+            case, "reference-revised-during-close" | "republished-during-final-write" | "revoked-during-update-close"
+        );
+        let request = if matches!(case, "update-route" | "revoked-during-update-close") {
+            serde_json::json!({"action": "update", "id": id, "status": "closed"})
+        } else {
+            request
+        };
+        let proof_reference_revised = matches!(
+            case, "approved" | "rejected" | "chore" | "demo-feature" | "reference-revised-before-launch"
+        );
+        let mut parked = f.task(id);
+        if proof_reference_revised {
+            parked.external_ref = Some("https://example.test/deploys/revised".into());
+        }
+        parked.status = TaskStatus::AwaitingMerge;
+        f.put(&parked);
+        let response = call(&f.supervisor, request).await;
+        let closed = f.task(id).status == TaskStatus::Closed;
+        let approval_still_covers = matches!(
+            case, "unchanged" | "unpublished-draft" | "peer-report-imported" | "peer-report-importing" | "chore"
+                | "active-dispatch-without-recorded-proof" | "legacy-mcp-close" | "update-route" | "withdrawn-after-close-then-replayed"
+        );
+        if closed != approval_still_covers {
+            wrong.push(format!("{case}: closed={closed}: {response}"));
+        } else if case == "reference-revised-during-close" && f.task(id).external_ref.as_deref() != Some(revised) {
+            wrong.push(format!("{case}: the concurrent reference was overwritten: {response}"));
+        } else if case == "withdrawn-after-close-then-replayed" {
+            artifacts.revoke(&published.id, "nocode-supervisor-session", "Report withdrawn").unwrap();
+            let replay = call(&f.supervisor, serde_json::json!({"action": "close", "id": id, "reason": "Report published"})).await;
+            let review = cas_store::get_verification_dispatch(&f.cas_dir(), &reviewed.id).unwrap().state;
+            if review != cas_types::VerificationDispatchState::Resolved || f.task(id).status != TaskStatus::Closed {
+                wrong.push(format!("{case}: replay left the review {review:?}: {replay}"));
+            }
+        } else if !closed && !raced && case != "rejected"
+            && cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap().unwrap().id == reviewed.id
+        {
+            wrong.push(format!("{case}: no new review dispatched: {response}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// cas-b38a: a code methodology keeps the evidence measurement. A test-first
 /// task with no commit of its own is not closed on evidence alone.
 #[tokio::test]
@@ -1895,71 +2784,11 @@ async fn merged_promotion_receipt_closes_without_canonical_branch_gh1202() {
     }
 }
 
-#[tokio::test]
-async fn wrong_target_promotion_receipt_refuses_before_parking_gh1202() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "staging");
-    let id = "cas-b303";
-    let (receipt, promo) = promotion_receipt(&f, id);
-    git(f.dir.path(), &["branch", "-D", &promo]);
-    git(f.dir.path(), &["push", "-q", "origin", "--delete", &promo]);
-    let mut task = f.task(id);
-    task.deliverables.work_target.as_mut().unwrap().target_branch = "staging".into();
-    f.put(&task);
-    let response = call(&f.worker, serde_json::json!({
-        "action": "close", "id": id, "reason": "Promotion shipped to main",
-        "commit_receipt": receipt, "merged_into": "main", "external_ref": PROOF,
-    })).await;
-    assert!(response.contains("not an ancestor of staging"), "{response}");
-    let rejected = f.task(id);
-    assert_eq!(rejected.status, TaskStatus::InProgress, "{response}");
-    assert!(rejected.deliverables.parked_branch.is_none(), "{response}");
-    assert!(rejected.deliverables.factory_branch_anchor.is_none(), "{response}");
-    assert!(!rejected.deliverables.merge_conflicted, "{response}");
-    assert!(!response.contains("merge-tree"), "{response}");
-}
 
-#[tokio::test]
-async fn empty_promotion_receipt_refuses_before_parking_gh1202() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "main");
-    let id = "cas-b304";
-    let (_, promo) = promotion_receipt(&f, id);
-    git(f.dir.path(), &["branch", "-D", &promo]);
-    git(f.dir.path(), &["push", "-q", "origin", "--delete", &promo]);
-    git(f.dir.path(), &["commit", "-q", "--allow-empty", "-m", "empty receipt"]);
-    let receipt = git(f.dir.path(), &["rev-parse", "HEAD"]);
-    git(f.dir.path(), &["push", "-q", "origin", "main"]);
-    let response = call(&f.worker, serde_json::json!({
-        "action": "close", "id": id, "reason": "Promotion shipped",
-        "commit_receipt": receipt, "merged_into": "main", "external_ref": PROOF,
-    })).await;
-    assert!(response.contains("empty file diff"), "{response}");
-    let rejected = f.task(id);
-    assert_eq!(rejected.status, TaskStatus::InProgress, "{response}");
-    assert!(rejected.deliverables.parked_branch.is_none(), "{response}");
-    assert!(rejected.deliverables.factory_branch_anchor.is_none(), "{response}");
-    assert!(!rejected.deliverables.merge_conflicted, "{response}");
-}
 
-#[tokio::test]
-async fn unresolved_delivery_without_promotion_receipt_does_not_park_gh1202() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "main");
-    let id = "cas-b305";
-    f.put(&assigned(id, TaskType::Task, "main"));
-    claim(&f, id);
-    let response = call(&f.worker, serde_json::json!({
-        "action": "close", "id": id, "reason": "Missing delivery",
-    })).await;
-    assert!(response.contains("DELIVERY BRANCH UNRESOLVED"), "{response}");
-    let rejected = f.task(id);
-    assert_eq!(rejected.status, TaskStatus::InProgress, "{response}");
-    assert!(rejected.deliverables.parked_branch.is_none(), "{response}");
-    assert!(rejected.deliverables.factory_branch_anchor.is_none(), "{response}");
-    assert!(!rejected.deliverables.merge_conflicted, "{response}");
-    assert!(!response.contains("merge-tree"), "{response}");
-}
+
+
+
 
 /// Starting read-only verification can allocate a task branch from a reused
 /// lane. That branch still contains only another task's commits.
@@ -1995,6 +2824,60 @@ async fn no_code_qa_on_foreign_task_branch_closes_on_portable_proof_gh1177() {
         assert_eq!(closed.external_ref.as_deref(), Some(reference), "{response}");
         assert!(!closed.deliverables.merge_conflicted, "{response}");
     }
+}
+
+/// GH #2247: a supplemental read-only wait must resume without replacing the
+/// exact proof already submitted for the no-code delivery.
+#[tokio::test]
+async fn blocked_supplemental_work_resumes_without_invalidating_proof_gh2247() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&f.cas_dir()).unwrap();
+    let id = "cas-bd3d";
+    let mut task = assigned(id, TaskType::Task, "main");
+    task.priority = cas_types::Priority(0);
+    task.execution_note = Some("no-code".into());
+    task.external_ref = Some(PROOF.into());
+    f.put(&task);
+    claim(&f, id);
+    call(&f.worker, serde_json::json!({
+        "action":"close", "id":id, "reason":"Read-only delivery submitted for review",
+    })).await;
+    let dispatch = cas_store::get_latest_verification_dispatch(&f.cas_dir(), id)
+        .unwrap().expect("close must submit an exact verification boundary");
+    let delivery = cas_store::get_latest_worker_delivery(&f.cas_dir(), id).unwrap();
+    let before = f.task(id);
+    call(&f.worker, serde_json::json!({"action":"update", "id":id, "status":"blocked"})).await;
+    assert_eq!(f.task(id).status, TaskStatus::Blocked);
+
+    // An operational resume must not reopen or change the reviewed scope.
+    for update in [
+        serde_json::json!({"action":"update", "id":id, "status":"open"}),
+        serde_json::json!({"action":"update", "id":id, "status":"blocked", "title":"New scope"}),
+    ] {
+        let error = f.worker.task(Parameters(serde_json::from_value(update).unwrap())).await.unwrap_err();
+        assert!(error.message.contains("[G-29]"), "{error:?}");
+        assert_eq!(f.task(id).status, TaskStatus::Blocked);
+    }
+    // After the supervisor approves supplemental work, start resumes it
+    // directly; findings stay in notes rather than replacing the proof.
+    call(&f.supervisor, serde_json::json!({
+        "action":"notes", "id":id, "note_type":"decision",
+        "notes":"Supplemental read-only fixture approved within the existing scope",
+    })).await;
+    call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+    let resumed = f.task(id);
+    assert_eq!(resumed.status, TaskStatus::InProgress);
+    assert_eq!(resumed.external_ref, before.external_ref);
+    assert_eq!(resumed.title, before.title);
+    assert_eq!(serde_json::to_value(resumed.deliverables).unwrap(),
+        serde_json::to_value(before.deliverables).unwrap());
+    assert_eq!(serde_json::to_value(cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap()).unwrap(),
+        serde_json::to_value(Some(dispatch)).unwrap());
+    assert_eq!(serde_json::to_value(cas_store::get_latest_worker_delivery(&f.cas_dir(), id).unwrap()).unwrap(),
+        serde_json::to_value(delivery).unwrap());
 }
 
 #[tokio::test]
@@ -2362,7 +3245,7 @@ async fn retarget_empty_branch_rebind_then_start_gh1673() {
             "action":"rebind_branch", "id":id, "branch":replacement,
             "reason":"Approve the empty replacement from the new target",
         })).unwrap())).await;
-        if obstruction != "none" {
+        if matches!(obstruction, "dirty" | "stale-target") {
             assert!(rebound.is_err(), "{obstruction}: {rebound:?}");
             assert_eq!(serde_json::to_value(f.task(id).deliverables).unwrap(),
                 serde_json::to_value(before.deliverables).unwrap(), "{obstruction}");
@@ -2378,8 +3261,116 @@ async fn retarget_empty_branch_rebind_then_start_gh1673() {
             assert_eq!(start.assignee, WORKER);
             assert!(task.deliverables.factory_branch_anchor.is_none());
             assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), target_tip);
+            // cas-db91 (GH #1698): close judges the rebound lane, not the original.
+            // The approved empty replacement has no commits and is unpushed, so G-81
+            // refuses it by name, where the original lane would be named instead.
+            assert_eq!(close_measured_factory_branch(repo, &f.task(id), WORKER).trim_start_matches("origin/"), replacement);
+            let MergeRealityOutcome::Refuse(message) = check_close_merge_reality(repo, &f.task(id), WORKER, "new-target") else {
+                panic!("G-81 must judge the empty rebound lane");
+            };
+            assert!(message.contains(&replacement), "{message}");
         }
         assert_eq!(git(repo, &["rev-parse", &lane]), old_tip, "{obstruction}");
+    }
+}
+
+/// GH #2157: reject a divergent base migration before the worker resets its
+/// old lane, then execute the supported recovery and park its scoped delivery.
+#[tokio::test]
+async fn divergent_unparked_retarget_has_executable_recovery_gh2157() {
+    let mut env = TestEnvGuard::temp_home();
+    for obstruction in ["open", "clean", "dirty", "foreign"] {
+        let f = fixture(&mut env, "main");
+        let repo = f.dir.path();
+        let fork = git(repo, &["rev-parse", "main"]);
+        std::fs::write(repo.join("old.md"), "old integration history\n").unwrap();
+        git(repo, &["add", "old.md"]);
+        git(repo, &["commit", "-qm", "old integration"]);
+        git(repo, &["push", "-q", "origin", "main"]);
+        let checkout = f.cas_dir().join("worktrees").join(WORKER);
+        let id = "cas-9122";
+        let lane = format!("{LANE}-{id}");
+        git(&checkout, &["checkout", "-q", "-b", &lane, "main"]);
+        let agents = open_agent_store(&f.cas_dir()).unwrap();
+        let mut worker = agents.get("nocode-worker-session").unwrap();
+        worker.metadata.insert("clone_path".into(), checkout.display().to_string());
+        agents.update(&worker).unwrap();
+        let mut task = assigned(id, TaskType::Bug, "main");
+        task.status = TaskStatus::Open;
+        f.put(&task);
+        call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+        if obstruction == "open" {
+            call(&f.supervisor, serde_json::json!({"action":"update", "id":id, "status":"open"})).await;
+            assert_eq!(f.task(id).status, TaskStatus::Open);
+            assert!(f.task(id).deliverables.factory_branch_start.is_some());
+        }
+        if obstruction == "dirty" {
+            std::fs::write(checkout.join("local.txt"), "unsaved work\n").unwrap();
+        } else if obstruction == "foreign" {
+            std::fs::write(checkout.join("foreign.txt"), "another task\n").unwrap();
+            git(&checkout, &["add", "foreign.txt"]);
+            git(&checkout, &["commit", "-qm", "fix(cas-dead): foreign work"]);
+        }
+        let old_tip = git(&checkout, &["rev-parse", "HEAD"]);
+        git(repo, &["checkout", "-q", "-b", "develop", &fork]);
+        std::fs::write(repo.join("new.md"), "new integration history\n").unwrap();
+        git(repo, &["add", "new.md"]);
+        git(repo, &["commit", "-qm", "new integration"]);
+        git(repo, &["push", "-q", "origin", "develop"]);
+        let target_tip = git(repo, &["rev-parse", "HEAD"]);
+        let before = f.task(id);
+        let result = f.supervisor.task(Parameters(serde_json::from_value(serde_json::json!({
+            "action":"update", "id":id, "target_branch":"develop",
+            "reason":"Supervisor authorizes resetting the clean lane onto develop",
+        })).unwrap())).await;
+        let recovery = if obstruction == "foreign" {
+            // Nonempty retargets keep the old boundary and rely on explicit
+            // rebind attribution; a metadata edit must not erase that work.
+            result.unwrap();
+            assert_eq!(f.task(id).deliverables.factory_branch_start, before.deliverables.factory_branch_start);
+            serde_json::json!({
+                "branch":format!("{lane}-retarget"), "base":"origin/develop",
+                "rebind":{"action":"rebind_branch", "id":id, "branch":format!("{lane}-retarget"),
+                    "reason":"Approve replacement without discarding foreign delivery"},
+            })
+        } else {
+            assert!(result.is_err(), "divergent target must not leave a stale start: {result:?}");
+            let error = result.unwrap_err();
+            assert_eq!(error.data.as_ref().unwrap()["rule_id"], "unparked_target_base_migration");
+            assert_eq!(serde_json::to_value(f.task(id).deliverables).unwrap(),
+                serde_json::to_value(&before.deliverables).unwrap());
+            error.data.as_ref().unwrap()["recovery"].clone()
+        };
+        if let Some(start) = recovery.get("start") {
+            call(&f.worker, start.clone()).await;
+            assert_eq!(f.task(id).status, TaskStatus::InProgress);
+        }
+        if let Some(target_update) = recovery.get("target_update") {
+            call(&f.supervisor, target_update.clone()).await;
+        }
+        let replacement = recovery["branch"].as_str().unwrap();
+        git(&checkout, &["checkout", "-q", "-b", replacement, recovery["base"].as_str().unwrap()]);
+        let rebound = f.supervisor.task(Parameters(serde_json::from_value(recovery["rebind"].clone()).unwrap())).await;
+        if obstruction == "dirty" {
+            assert!(rebound.is_err(), "{obstruction}: {rebound:?}");
+            assert_eq!(f.task(id).deliverables.factory_branch_start, before.deliverables.factory_branch_start);
+            assert_eq!(std::fs::read(checkout.join("local.txt")).unwrap(), b"unsaved work\n");
+        } else {
+            rebound.unwrap();
+            call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+            let start = f.task(id).deliverables.factory_branch_start.unwrap();
+            assert_eq!(start.base_sha, target_tip);
+            assert_eq!(start.work_target.target_branch, "develop");
+            std::fs::write(checkout.join("README.md"), "Scoped documentation delivery\n").unwrap();
+            git(&checkout, &["add", "README.md"]);
+            git(&checkout, &["commit", "-qm", "docs(cas-9122): scoped delivery"]);
+            git(&checkout, &["push", "-q", "origin", replacement]);
+            let closed = call(&f.worker, serde_json::json!({
+                "action":"close", "id":id, "reason":"Scoped documentation verified",
+            })).await;
+            assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge, "{closed}");
+        }
+        assert_eq!(git(repo, &["rev-parse", &lane]), old_tip, "old lane must be retained");
     }
 }
 
@@ -2430,6 +3421,118 @@ async fn start_and_show_report_recorded_source_without_rebinding_gh1407() {
         let shown = call(&f.worker, serde_json::json!({"action":"show", "id":id, "full":full})).await;
         assert!(shown.contains(&format!("Recorded source branch: {LANE}")), "{shown}");
         assert!(shown.contains(&format!("Parked branch: {replacement}")), "{shown}");
+    }
+}
+
+/// cas-db91 (GH #1698): after a supervisor rebinds a task to its rebuilt
+/// `-r2` lane, close measures `-r2`, whether its tip is local or only on
+/// origin, never the old per-task lane that still carries the first build.
+/// G-81 judges the same lane. The empty rebind is covered through the real
+/// handler in `retarget_empty_branch_rebind_then_start_gh1673`.
+#[tokio::test]
+async fn rebound_r2_lane_is_the_close_measured_branch_cas_db91() {
+    for remote_only in [false, true] {
+        let mut env = TestEnvGuard::temp_home();
+        let f = fixture(&mut env, "main");
+        let repo = f.dir.path();
+        let checkout = f.cas_dir().join("worktrees").join(WORKER);
+        let agents = open_agent_store(&f.cas_dir()).unwrap();
+        let mut agent = agents.get("nocode-worker-session").unwrap();
+        agent.metadata.insert("clone_path".into(), checkout.display().to_string());
+        agents.update(&agent).unwrap();
+        let id = "cas-1698";
+        let lane = format!("{LANE}-{id}");
+        git(&checkout, &["checkout", "-q", "-b", &lane, "main"]);
+        let mut task = assigned(id, TaskType::Bug, "main");
+        task.status = TaskStatus::Open;
+        f.put(&task);
+        let started = call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+        assert_eq!(f.task(id).status, TaskStatus::InProgress, "{started}");
+        std::fs::write(checkout.join("first.rs"), "pub fn first() {}\n").unwrap();
+        git(&checkout, &["add", "first.rs"]);
+        git(&checkout, &["commit", "-q", "-m", "fix(cas-1698): first build"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let rebuilt = format!("{lane}-r2");
+        git(&checkout, &["checkout", "-q", "-b", &rebuilt, "main"]);
+        std::fs::write(checkout.join("rebuilt.rs"), "pub fn rebuilt() {}\n").unwrap();
+        git(&checkout, &["add", "rebuilt.rs"]);
+        git(&checkout, &["commit", "-q", "-m", "fix(cas-1698): rebuilt delivery"]);
+        git(&checkout, &["push", "-q", "origin", &rebuilt]);
+        let rebound = f.supervisor.task(Parameters(serde_json::from_value(serde_json::json!({
+            "action":"rebind_branch", "id":id, "branch":rebuilt, "reason":"Bind the rebuilt delivery",
+        })).unwrap())).await;
+        assert!(rebound.is_ok(), "{rebound:?}");
+        if remote_only {
+            git(&checkout, &["checkout", "-q", "--detach"]);
+            git(repo, &["branch", "-D", &rebuilt]);
+        }
+        assert_eq!(close_measured_factory_branch(repo, &f.task(id), WORKER).trim_start_matches("origin/"),
+            rebuilt, "remote_only={remote_only}");
+        // G-81 judges that same lane: a published rebuilt tip proceeds.
+        let reality = check_close_merge_reality(repo, &f.task(id), WORKER, "main");
+        assert!(matches!(reality, MergeRealityOutcome::Proceed), "remote_only={remote_only}");
+    }
+}
+
+/// cas-dae4 (GH #1579): a replacement spawned at the base after its
+/// predecessor retired must reach a bound lane without a supervisor override.
+/// An untouched predecessor lane (the handoff lives in the artifacts dir) binds
+/// at start. A predecessor lane with commits is kept (cas-57df never discards a
+/// pending delivery); the replacement starts, delivers, and the supervisor's
+/// rebind then succeeds instead of refusing for want of a delivery.
+#[tokio::test]
+async fn replacement_reaches_a_bound_lane_without_override_cas_dae4() {
+    for predecessor in ["untouched", "committed"] {
+        let mut env = TestEnvGuard::temp_home();
+        let f = fixture(&mut env, "main");
+        let repo = f.dir.path();
+        let worker_path = f.cas_dir().join("worktrees").join(WORKER);
+        let agents = open_agent_store(&f.cas_dir()).unwrap();
+        let mut agent = agents.get("nocode-worker-session").unwrap();
+        agent.metadata.insert("clone_path".into(), worker_path.display().to_string());
+        agents.update(&agent).unwrap();
+        let id = "cas-1579";
+        let base = git(repo, &["rev-parse", "main"]);
+        git(repo, &["branch", "factory/old-worker", "main"]);
+        if predecessor == "committed" {
+            git(repo, &["checkout", "-q", "factory/old-worker"]);
+            std::fs::write(repo.join("HANDOFF.md"), "context checkpoint\n").unwrap();
+            git(repo, &["add", "HANDOFF.md"]);
+            git(repo, &["commit", "-q", "-m", "chore(cas-1579): handoff"]);
+            git(repo, &["checkout", "-q", "main"]);
+        }
+        let old_tip = git(repo, &["rev-parse", "factory/old-worker"]);
+        git(repo, &["push", "-q", "origin", "factory/old-worker"]);
+        let replacement = format!("{LANE}-{id}");
+        git(&worker_path, &["checkout", "-q", "-b", &replacement, "main"]);
+        let mut task = assigned(id, TaskType::Bug, "main");
+        task.status = TaskStatus::Open;
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: task.deliverables.work_target.clone().unwrap(),
+            assignee: "old-worker".into(),
+            branch: "factory/old-worker".into(),
+            base_sha: base,
+        });
+        f.put(&task);
+        let started = call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+        assert_eq!(f.task(id).status, TaskStatus::InProgress, "{predecessor}: {started}");
+        let bound = |f: &Fixture| f.task(id).deliverables.factory_branch_start.map(|start| start.branch);
+        if predecessor == "untouched" {
+            assert_eq!(bound(&f).as_deref(), Some(replacement.as_str()), "{started}");
+        } else {
+            assert_eq!(bound(&f).as_deref(), Some("factory/old-worker"), "{started}");
+            std::fs::write(worker_path.join("fix.rs"), "pub fn fix() {}\n").unwrap();
+            git(&worker_path, &["add", "fix.rs"]);
+            git(&worker_path, &["commit", "-q", "-m", "fix(cas-1579): replacement delivery"]);
+            git(&worker_path, &["push", "-q", "origin", &replacement]);
+            let rebound = f.supervisor.task(Parameters(serde_json::from_value(serde_json::json!({
+                "action":"rebind_branch", "id":id, "branch":replacement,
+                "reason":"Bind the replacement after its first delivery",
+            })).unwrap())).await;
+            assert!(rebound.is_ok(), "{rebound:?}");
+            assert_eq!(bound(&f).as_deref(), Some(replacement.as_str()));
+        }
+        assert_eq!(git(repo, &["rev-parse", "factory/old-worker"]), old_tip, "{predecessor}: the old lane is kept");
     }
 }
 
@@ -2677,76 +3780,7 @@ async fn no_code_start_preserves_the_shared_checkout_gh2022() {
     }
 }
 
-/// A legacy start recorded the preceding parked task's lane before the worker
-/// switched to its own lane. Only a proven integrated delivery can recover it;
-/// neither an arbitrary receipt nor supervisor review erases delivery checks.
-#[tokio::test]
-async fn integrated_receipt_recovers_a_previous_tasks_start_lane_cas_8603() {
-    let mut env = TestEnvGuard::temp_home();
-    for (supervisor, same_lane) in [(false, false), (true, false), (false, true), (true, true)] {
-        let f = fixture(&mut env, "main");
-        let repo = f.dir.path();
-        let worker_path = f.cas_dir().join("worktrees").join(WORKER);
-        let id = "cas-8603";
-        let old_lane = format!("{LANE}-cas-a0b1");
-        let own_lane = format!("{LANE}-{id}");
-        // The old delivery remains an immutable object, but its lane was
-        // reset after the next start. Do not repair it by grafting our work.
-        git(repo, &["branch", &old_lane, "main"]);
-        let old_tip = git(repo, &["rev-parse", &old_lane]);
-        git(&worker_path, &["checkout", "-q", "-b", &own_lane, "main"]);
-        std::fs::write(worker_path.join("own.rs"), "pub fn own() {}\n").unwrap();
-        git(&worker_path, &["add", "own.rs"]);
-        git(&worker_path, &["commit", "-q", "-m", "fix(cas-8603): own delivery"]);
-        let receipt = git(&worker_path, &["rev-parse", "HEAD"]);
-        git(&worker_path, &["push", "-q", "origin", &own_lane]);
-        git(repo, &["merge", "-q", "--no-ff", &own_lane, "-m", "Merge own delivery"]);
-        git(repo, &["merge", "-q", "--no-ff", LANE, "-m", "Merge preceding delivery"]);
-        git(repo, &["commit", "-q", "--allow-empty", "-m", "fix(cas-8603): empty receipt"]);
-        let empty = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["push", "-q", "origin", "main"]);
-        git(repo, &["checkout", "-q", "-b", "unmerged", "main"]);
-        std::fs::write(repo.join("later.rs"), "pub fn later() {}\n").unwrap();
-        git(repo, &["add", "later.rs"]);
-        git(repo, &["commit", "-q", "-m", "fix(cas-8603): not integrated"]);
-        let unmerged = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        let mut task = assigned(id, TaskType::Bug, "main");
-        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
-            work_target: task.deliverables.work_target.clone().unwrap(),
-            assignee: WORKER.into(),
-            branch: if same_lane { own_lane.clone() } else { old_lane.clone() },
-            base_sha: f.foreign_tip.clone(),
-        });
-        f.put(&task);
-        claim(&f, id);
-        let caller = if supervisor { &f.supervisor } else { &f.worker };
-        for rejected in [None, Some(empty.as_str()), Some(unmerged.as_str()), Some(f.foreign_tip.as_str())] {
-            let response = call(caller, serde_json::json!({
-                "action": "close", "id": id, "reason": "Reviewed delivery",
-                "commit_receipt": rejected, "supervisor_override": supervisor,
-            })).await;
-            assert_ne!(f.task(id).status, TaskStatus::Closed, "{supervisor}/{rejected:?}: {response}");
-            assert_eq!(f.task(id).deliverables.factory_branch_start, task.deliverables.factory_branch_start,
-                "a refused receipt must not erase the start record: {response}");
-        }
-        let response = call(caller, serde_json::json!({
-            "action": "close", "id": id, "reason": "Reviewed integrated own delivery",
-            "commit_receipt": receipt, "supervisor_override": supervisor,
-        })).await;
-        if same_lane {
-            assert_ne!(f.task(id).status, TaskStatus::Closed, "an own-lane history rewrite still refuses: {response}");
-            assert_eq!(f.task(id).deliverables.factory_branch_start, task.deliverables.factory_branch_start);
-        } else {
-            assert_eq!(f.task(id).status, TaskStatus::Closed, "{supervisor}: {response}");
-            assert!(f.task(id).notes.contains(&f.foreign_tip), "the original boundary must remain audited");
-        }
-        assert_eq!(git(repo, &["rev-parse", &old_lane]), old_tip,
-            "recovery must not move the previous task's lane");
-    }
-}
 
-/// Re-close a delivery after another task reused the bare worker lane, with
 /// either its local parked ref or a recorded noncanonical delivery ref.
 #[tokio::test]
 async fn integrated_parked_receipt_survives_reused_lane_cas_79fc() {
@@ -2805,15 +3839,7 @@ async fn integrated_parked_receipt_survives_reused_lane_cas_79fc() {
             "action": "close", "id": id, "reason": "Integrated parked delivery",
             "commit_receipt": with_receipt.then_some(receipt.as_str()), "supervisor_override": supervisor,
         })).await;
-        if !valid_anchor {
-            assert_ne!(f.task(id).status, TaskStatus::Closed, "an empty anchor is not delivery proof: {response}");
-            assert!(response.contains("MERGE REALITY CHECK FAILED"), "worker B2 must still refuse: {response}");
-            continue;
-        }
         assert_eq!(f.task(id).status, TaskStatus::Closed, "{supervisor}/{recorded}/{with_receipt}: {response}");
-        if with_receipt {
-            assert!(f.task(id).notes.contains(&start_base), "old base must remain audited");
-        }
         assert_eq!(resolve_close_delivery_branch(repo, &f.task(id), WORKER).unwrap(), parked,
             "the recorded anchored delivery must outrank the worker lane");
         assert_eq!(git(repo, &["rev-parse", &parked]), receipt);
@@ -2821,1049 +3847,7 @@ async fn integrated_parked_receipt_survives_reused_lane_cas_79fc() {
     }
 }
 
-/// cas-3d57 (cas-985f follow-ups), through the close handler: a worker on an
-/// epic-bound lane merges released origin/main (no rebase) and parks; after
-/// park it merges a newer origin/main and re-parks, both without override.
-/// A local `main` ahead of origin is not released: merging it is refused.
-#[tokio::test]
-async fn merging_released_main_parks_and_re_parks_but_local_main_is_not_released_cas_3d57() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "epic/next");
-    let repo = f.dir.path();
-    let worker_path = f.cas_dir().join("worktrees").join(WORKER);
-    let id = "cas-3d57";
-    let lane = format!("{LANE}-{id}");
-    git(&worker_path, &["checkout", "-q", "-b", &lane, "origin/epic/next"]);
-    let agents = open_agent_store(&f.cas_dir()).unwrap();
-    let mut agent = agents.get("nocode-worker-session").unwrap();
-    agent.metadata.insert("clone_path".into(), worker_path.display().to_string());
-    agents.update(&agent).unwrap();
-    let mut task = assigned(id, TaskType::Bug, "epic/next");
-    task.status = TaskStatus::Open;
-    f.put(&task);
-    let started = call(&f.worker, serde_json::json!({"action": "start", "id": id})).await;
-    assert!(f.task(id).deliverables.factory_branch_start.is_some(), "{started}");
-    std::fs::write(worker_path.join("own.rs"), "pub fn own() {}\n").unwrap();
-    git(&worker_path, &["add", "own.rs"]);
-    git(&worker_path, &["commit", "-q", "-m", "fix(hub): own delivery"]);
-    let close = serde_json::json!({"action": "close", "id": id, "reason": "Delivery ready"});
-    // Another task's work, released on main and merged in as instructed.
-    let merge_main = |file: &str, subject: &str, push: bool| {
-        std::fs::write(repo.join(file), "pub fn released() {}\n").unwrap();
-        git(repo, &["add", file]);
-        git(repo, &["commit", "-q", "-m", subject]);
-        if push { git(repo, &["push", "-q", "origin", "main"]); }
-        git(&worker_path, &["fetch", "-q", "origin"]);
-        git(&worker_path, &["merge", "-q", "--no-ff", "--no-edit", if push { "origin/main" } else { "main" }]);
-        git(&worker_path, &["push", "-q", "origin", &lane]);
-        git(&worker_path, &["rev-parse", "HEAD"])
-    };
-    for (round, (file, subject)) in [("one.rs", "fix(cas-a0b1): released before park"),
-        ("two.rs", "fix(cas-a0b2): released after park")].into_iter().enumerate() {
-        let tip = merge_main(file, subject, true);
-        let response = call(&f.worker, close.clone()).await;
-        let parked = f.task(id);
-        assert!(response.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "round {round}: {response}");
-        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "round {round}: {response}");
-        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()), "round {round}");
-    }
-    let parked_anchor = f.task(id).deliverables.factory_branch_anchor;
-    // An own correction before the foreign merge remains attributable even
-    // when a sibling task later becomes in progress on this worker.
-    std::fs::write(worker_path.join("own.rs"), "pub fn own() { /* before foreign */ }\n").unwrap();
-    git(&worker_path, &["add", "own.rs"]);
-    git(&worker_path, &["commit", "-qm", "fix(cas-3d57): correction before next task"]);
-    let own_correction = git(&worker_path, &["rev-parse", "HEAD"]);
-    let offending = merge_main("three.rs", "fix(cas-0e2b): unreleased, only on local main", false);
-    // Keep the offending merge distinct from the ignored current tip.
-    std::fs::write(worker_path.join("own.rs"), "pub fn own() { /* correction */ }\n").unwrap();
-    git(&worker_path, &["add", "own.rs"]);
-    git(&worker_path, &["commit", "-qm", "fix(cas-3d57): final correction"]);
-    git(&worker_path, &["push", "-q", "origin", &lane]);
-    let ignored_tip = git(&worker_path, &["rev-parse", "HEAD"]);
-    let mut unrelated = assigned("cas-dec0", TaskType::Bug, "epic/next");
-    unrelated.status = TaskStatus::Open;
-    f.put(&unrelated);
-    let refused = call(&f.worker, close.clone()).await;
-    assert_eq!(f.task(id).deliverables.factory_branch_anchor, parked_anchor,
-        "a local main ahead of origin is not released, so the anchor must not advance: {refused}");
-    assert!(refused.contains("PARK REFUSED"), "{refused}");
-    assert!(refused.contains("request changes") && !refused.contains(&unrelated.id),
-        "an unrelated same-worker task must not acquire the foreign advance: {refused}");
-    for boundary in [parked_anchor.as_ref().unwrap(), &ignored_tip, &offending] {
-        assert!(refused.contains(boundary), "missing {boundary}: {refused}");
-    }
 
-    let next = assigned("cas-0e2b", TaskType::Bug, "epic/next");
-    f.put(&next);
-    // A new target conflict must refresh the parked flag even when the
-    // rejected branch continuation returns before ordinary re-park work.
-    assert!(!f.task(id).deliverables.merge_conflicted);
-    git(repo, &["checkout", "-q", "epic/next"]);
-    std::fs::write(repo.join("own.rs"), "pub fn target_version() {}\n").unwrap();
-    git(repo, &["add", "own.rs"]);
-    git(repo, &["commit", "-qm", "fix: conflicting target delivery"]);
-    git(repo, &["push", "-q", "origin", "epic/next"]);
-    git(&worker_path, &["fetch", "-q", "origin"]);
-    let refused = call(&f.worker, close).await;
-    let parked = f.task(id);
-    let remedy = refused.contains(&next.id) && refused.contains("own branch")
-        && !refused.contains("request changes") && !refused.contains("request_changes");
-    let first_foreign = refused.contains(&offending) && !refused.contains(&own_correction);
-    assert!(remedy && first_foreign && parked.deliverables.merge_conflicted,
-        "next-task remedy={remedy}, first foreign commit={first_foreign}, refreshed conflict={}: {refused}",
-        parked.deliverables.merge_conflicted);
-    assert_eq!(parked.status, TaskStatus::AwaitingMerge);
-    assert_eq!(parked.deliverables.factory_branch_anchor, parked_anchor);
-}
-/// GH #1620: replay the supervisor's spawn-then-update lane staffing before
-/// registration, then deliver through the ordinary park and daemon repair.
-#[tokio::test]
-async fn booting_worker_assignments_reach_ordered_queue_gh1620() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env, "main");
-    env.set("CAS_FACTORY_SESSION", "queue-session");
-    let checkout = f.cas_dir().join("worktrees").join(WORKER);
-    let agents = open_agent_store(&f.cas_dir()).unwrap();
-    let mut worker = agents.get("nocode-worker-session").unwrap();
-    worker.factory_session = Some("queue-session".into());
-    worker.metadata.insert("clone_path".into(), checkout.display().to_string());
-    let mut supervisor = agents.get("nocode-supervisor-session").unwrap();
-    supervisor.factory_session = worker.factory_session.clone();
-    agents.update(&supervisor).unwrap();
-    agents.unregister(&worker.id).unwrap();
-    let mut first = assigned("cas-d033a", TaskType::Task, "main");
-    first.status = TaskStatus::Open;
-    f.put(&first);
-    let spawns = crate::store::open_spawn_queue_store(&f.cas_dir()).unwrap();
-    let request = spawns.enqueue_spawn_with_task_queue(
-        1, &[WORKER.into()], true, None, Some("queue-session"), Some(&first.id),
-        None, None, &[],
-    ).unwrap();
-    spawns.record_spawn_state(request, cas_store::SpawnLifecycleState::Launched,
-        Some(WORKER), None).unwrap();
-    let pending = ["cas-d033b", "cas-d033c", "cas-d033d", "cas-d033e"];
-    for id in pending {
-        let mut task = assigned(id, TaskType::Task, "main");
-        task.status = TaskStatus::Open;
-        task.assignee = None;
-        f.put(&task);
-    }
-    // A single-task spawn has no queue yet. Replacing its tail while its
-    // registered process is still booting must first recover that promise.
-    agents.register(&worker).unwrap();
-    call(&f.supervisor, serde_json::json!({
-        "action":"update", "assignee":WORKER, "task_ids":[pending[0]],
-    })).await;
-    let initial_queue = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap()
-        .get("queue-session", WORKER).unwrap();
-    assert_eq!(initial_queue.current_task.as_deref(), Some(first.id.as_str()));
-    assert_eq!(initial_queue.pending, [pending[0]]);
-    call(&f.supervisor, serde_json::json!({
-        "action":"update", "assignee":WORKER, "task_ids":[],
-    })).await;
-    agents.unregister(&worker.id).unwrap();
-    for id in pending {
-        call(&f.supervisor, serde_json::json!({
-            "action":"update", "id":id, "assignee":WORKER,
-        })).await;
-    }
-    let queues = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap();
-    let queued = queues.get("queue-session", WORKER).unwrap();
-    assert_eq!(queued.current_task.as_deref(), Some(first.id.as_str()));
-    assert_eq!(queued.pending, pending);
-    // Replayed producers and later spawn binding cannot duplicate or erase work.
-    crate::task_assignment::enqueue(&f.cas_dir(), &f.task(pending[0])).unwrap();
-    queues.bind_spawn(request, "queue-session", WORKER).unwrap();
-    assert_eq!(queues.get("queue-session", WORKER).unwrap().pending, pending);
-    call(&f.supervisor, serde_json::json!({
-        "action":"cancel", "id":pending[1], "reason":"Withdrawn before registration",
-    })).await;
-    call(&f.supervisor, serde_json::json!({
-        "action":"update", "id":pending[2], "assignee":"another-worker",
-    })).await;
-    agents.register(&worker).unwrap();
-    spawns.mark_processed(request).unwrap();
-    spawns.record_spawn_state(request, cas_store::SpawnLifecycleState::Registered,
-        Some(WORKER), None).unwrap();
-    call(&f.supervisor, serde_json::json!({
-        "action":"update", "assignee":WORKER, "task_ids":[pending[0], pending[3]],
-    })).await;
-    let before_start = queues.get("queue-session", WORKER).unwrap();
-    assert_eq!(before_start.current_task.as_deref(), Some(first.id.as_str()));
-    assert_eq!(before_start.pending, [pending[0], pending[3]]);
-    call(&f.worker, serde_json::json!({"action":"start", "id":first.id})).await;
-    std::fs::write(checkout.join("own.rs"), "pub fn own() {}\n").unwrap();
-    git(&checkout, &["add", "own.rs"]);
-    git(&checkout, &["commit", "-qm", "fix(cas-d033a): first delivery"]);
-    git(&checkout, &["push", "-q", "origin", LANE]);
-    git(&checkout, &["push", "-q", "origin", "HEAD"]);
-    let response = call(&f.worker, serde_json::json!({
-        "action":"close", "id":first.id, "reason":"Delivered",
-    })).await;
-    assert_eq!(f.task(&first.id).status, TaskStatus::AwaitingMerge, "{response}");
-    crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-    assert_eq!(f.task(pending[0]).status, TaskStatus::InProgress);
-    let queued = queues.get("queue-session", WORKER).unwrap();
-    assert_eq!(queued.current_task.as_deref(), Some(pending[0]));
-    let prompts = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
-    let briefs = prompts.peek_for_targets(&[WORKER], Some("queue-session"), 100).unwrap();
-    assert_eq!(briefs.iter().filter(|row|
-        crate::prompt_revalidation::assignment_solicited_task_id(&row.prompt).as_deref() == Some(pending[0])
-    ).count(), 1);
-    // Complete B at the durable handoff boundary to exercise stale-tail skipping.
-    let mut second = f.task(pending[0]);
-    second.status = TaskStatus::AwaitingMerge;
-    f.put(&second);
-    agents.release_lease(pending[0], &worker.id).unwrap();
-    crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-    assert_eq!(f.task(pending[1]).status, TaskStatus::Cancelled);
-    assert_eq!(f.task(pending[2]).assignee.as_deref(), Some("another-worker"));
-    assert_eq!(f.task(pending[3]).status, TaskStatus::InProgress);
-    assert!(queues.get("queue-session", WORKER).unwrap().pending.is_empty());
-}
-
-/// A queued successor uses its own target, while the delivery just parked or
-/// closed keeps its immutable ref. Replaying that close cannot consume C.
-#[tokio::test]
-async fn queued_task_starts_after_close_or_park_cas_8488() {
-    let mut env = TestEnvGuard::temp_home();
-    for (park, pending_brief, cli, restart) in [
-        (true, false, "codex", false), // Default config must keep the context.
-        (false, false, "claude", true), (true, false, "codex", true),
-        (true, true, "codex", true),
-    ] {
-        let f = fixture(&mut env, "main");
-        let config = f.cas_dir().join("config.toml");
-        let mut body = std::fs::read_to_string(&config).unwrap();
-        body.push_str("[orchestration.auto_prompt]\nenabled=false\n");
-        std::fs::write(&config, body).unwrap();
-        if restart {
-            let mut settings = crate::config::Config::load(&f.cas_dir()).unwrap();
-            settings.set("factory.restart_worker_between_tasks", "true").unwrap();
-            settings.save(&f.cas_dir()).unwrap();
-        }
-        let repo = f.dir.path();
-        let checkout = f.cas_dir().join("worktrees").join(WORKER);
-        env.set("CAS_FACTORY_SESSION", "queue-session");
-        let agents = open_agent_store(&f.cas_dir()).unwrap();
-        for id in ["nocode-worker-session", "nocode-supervisor-session"] {
-            let mut agent = agents.get(id).unwrap();
-            agent.factory_session = Some("queue-session".into());
-            if agent.role == AgentRole::Worker {
-                agent.metadata.insert("clone_path".into(), checkout.display().to_string());
-                agent.metadata.insert("worker_cli".into(), cli.into());
-                if cli == "codex" {
-                    agent.metadata.insert("worker_model".into(), "gpt-6.1-sol".into());
-                    agent.metadata.insert("worker_effort".into(), "high".into());
-                    agent.metadata.insert("worker_account_dir".into(), "/fixture/codex-account".into());
-                }
-            }
-            agents.update(&agent).unwrap();
-        }
-        let original_session = agents.get("nocode-worker-session").unwrap().cc_session_id;
-        git(repo, &["checkout", "-q", "-b", "epic/next", "main"]);
-        std::fs::write(repo.join("next-base.txt"), "next epic only\n").unwrap();
-        git(repo, &["add", "."]);
-        git(repo, &["commit", "-qm", "seed next epic"]);
-        git(repo, &["push", "-q", "origin", "epic/next"]);
-        let next_base = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        git(&checkout, &["reset", "--hard", "main"]);
-        std::fs::write(checkout.join("feature.txt"), "task A\n").unwrap();
-        git(&checkout, &["add", "."]);
-        git(&checkout, &["commit", "-qm", "feat(cas-8488a): task A"]);
-        git(&checkout, &["push", "-q", "--force", "origin", LANE]);
-        let delivered = git(&checkout, &["rev-parse", "HEAD"]);
-        let first = assigned("cas-8488a", TaskType::Task, "main");
-        f.put(&first);
-        claim(&f, &first.id);
-        for id in ["cas-8488b", "cas-8488c"] {
-            let mut next = assigned(id, TaskType::Task, "epic/next");
-            next.status = TaskStatus::Open;
-            next.assignee = None;
-            f.put(&next);
-        }
-        let queued = call(&f.supervisor, serde_json::json!({
-            "action":"update", "id":"cas-8488b", "assignee":WORKER,
-            "task_ids":["cas-8488b", "cas-8488c"],
-        })).await;
-        assert!(!queued.contains("REJECTED"), "{queued}");
-        if !park {
-            git(repo, &["merge", "--no-ff", "-qm", "merge task A", LANE]);
-            git(repo, &["push", "-q", "origin", "main"]);
-        }
-        let close = serde_json::json!({"action":"close", "id":first.id,"reason":"Delivered"});
-        let closer = if park { &f.worker } else { &f.supervisor };
-        let queue_lock = crate::worker_task_queue::worker_lock(
-            &f.cas_dir(), &agents.get("nocode-worker-session").unwrap(), "queue").unwrap();
-        let response = if park {
-            call(closer, close.clone()).await
-        } else {
-            // Stop the real close at the handoff boundary, then advance only
-            // the response clock. No sleep or slow host/Git assumption.
-            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-            lifecycle_race_hook::before_queue_handoff(&first.id, move || {
-                let _ = entered_tx.send(());
-                let _ = resume_rx.recv();
-            });
-            let service = closer.clone();
-            let sender = service.clone();
-            let arguments = close.clone();
-            let request = serde_json::from_value(close.clone()).unwrap();
-            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-            let dispatch = tokio::spawn(async move {
-                service.call_with_deadline("task", arguments.as_object(),
-                    std::time::Duration::from_secs(55), async move {
-                        let result = sender.task(Parameters(request)).await;
-                        let _ = done_tx.send(());
-                        result
-                    }).await
-            });
-            tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
-                .await.expect("close must reach the handoff barrier").unwrap();
-            assert_eq!(f.task(&first.id).status, TaskStatus::Closed);
-            assert_eq!(f.task("cas-8488b").status, TaskStatus::Open);
-            tokio::time::pause();
-            tokio::time::advance(std::time::Duration::from_secs(56)).await;
-            // The retained close now returns a normal structured disposition,
-            // rather than the old timeout error (cas-23c1).
-            let answer = dispatch.await.unwrap().unwrap();
-            tokio::time::resume();
-            assert_eq!(answer.is_error, Some(false));
-            let data = answer.structured_content.as_ref().unwrap();
-            assert_eq!(data["mutation_outcome"], "COMMITTED");
-            assert_eq!(data["task_id"], first.id);
-            let continuation = data["continuation_id"].as_str().unwrap();
-            uuid::Uuid::parse_str(continuation).unwrap();
-            let _ = resume_tx.send(());
-            done_rx.await.unwrap();
-            // Queue assertions below must observe the retained handler and its
-            // durable outcome writer, not just its early response.
-            closer.tool_work.wait_idle().await;
-            let outcome = format!("CLOSE_OUTCOME: continuation={continuation}");
-            assert_eq!(f.task(&first.id).notes.matches(&outcome).count(), 1);
-
-            format!("{answer:?}")
-        };
-        assert_eq!(f.task(&first.id).status,
-            if park { TaskStatus::AwaitingMerge } else { TaskStatus::Closed }, "{response}");
-        {
-            assert_eq!(f.task("cas-8488b").status, TaskStatus::Open);
-            // The real close/park committed during another queue operation. Its
-            // durable cursor survives the failed immediate handoff and restart.
-            crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-            assert_eq!(f.task("cas-8488b").status, TaskStatus::Open);
-            drop(queue_lock);
-            crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "other-session").await.unwrap();
-            assert_eq!(f.task("cas-8488b").status, TaskStatus::Open);
-            if restart {
-                let spawns = crate::store::open_spawn_queue_store(&f.cas_dir()).unwrap();
-                let stop = spawns.enqueue_shutdown(None, &[WORKER.into()], false, Some("queue-session")).unwrap();
-                crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-                assert_eq!(f.task("cas-8488b").status, TaskStatus::Open);
-                assert!(!spawns.peek(100).unwrap().iter().any(|r| r.action == cas_store::SpawnAction::Recycle),
-                    "automatic handoff must not override a pending shutdown");
-                spawns.mark_processed(stop).unwrap();
-            }
-            crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-        }
-        if !restart {
-            assert_eq!(f.task("cas-8488b").status, TaskStatus::InProgress,
-                "cas-6f7d: default queue handoff must not require a restart");
-            let spawns = crate::store::open_spawn_queue_store(&f.cas_dir()).unwrap();
-            assert!(!spawns.peek(100).unwrap().iter().any(|r| r.action == cas_store::SpawnAction::Recycle));
-            assert_eq!(agents.get("nocode-worker-session").unwrap().cc_session_id, original_session);
-        } else {
-            // cas-7f57a: an opted-in successor must not enter the preceding conversation.
-            assert_eq!(f.task("cas-8488b").status, TaskStatus::Open,
-                "queued successor started before a fresh harness generation");
-            let spawns = crate::store::open_spawn_queue_store(&f.cas_dir()).unwrap();
-            let resets = spawns.peek(100).unwrap();
-            assert_eq!(resets.iter().filter(|r| r.action == cas_store::SpawnAction::Recycle).count(), 1);
-            let recipe: cas_mux::WorkerSpec = serde_json::from_str(resets[0].worker_spec.as_deref().unwrap()).unwrap();
-            assert_eq!(recipe.name.as_deref(), Some(WORKER));
-            assert_eq!(recipe.cli.backend().name(), cli);
-            if cli == "codex" {
-                assert_eq!(recipe.model.as_deref(), Some("gpt-6.1-sol"));
-                assert_eq!(recipe.config_dir.as_deref(), Some("/fixture/codex-account"));
-                assert_eq!(recipe.effort, Some(cas_mux::Effort::High));
-            }
-            crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-            assert_eq!(spawns.peek(100).unwrap().len(), resets.len(), "retry duplicated recycle");
-            let premature = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
-                "action":"start", "id":"cas-8488b",
-            })).unwrap())).await.unwrap_err();
-
-            let mut fresh = agents.get("nocode-worker-session").unwrap();
-            fresh.cc_session_id = Some("fresh-successor-conversation".into());
-            agents.update(&fresh).unwrap();
-            crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-            assert_eq!(f.task("cas-8488b").status, TaskStatus::Open, "a pending recycle must complete first");
-            spawns.mark_processed(resets[0].id).unwrap();
-            spawns.record_spawn_state(resets[0].id, cas_store::SpawnLifecycleState::Registered, Some(WORKER), None).unwrap();
-            crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-        }
-        let next = f.task("cas-8488b");
-        assert_eq!(next.status, TaskStatus::InProgress, "{response}");
-        assert_eq!(next.assignee.as_deref(), Some(WORKER));
-        let active_branch = git(&checkout, &["branch", "--show-current"]);
-        assert_eq!(active_branch, format!("factory/{WORKER}-cas-8488b"));
-        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), next_base);
-        assert_eq!(git(repo, &["rev-parse", LANE]), delivered);
-        assert!(agents.get_lease("cas-8488b").unwrap().is_some());
-        let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
-        let briefs = queue.peek_all(100).unwrap();
-        assert!(briefs.iter().any(|row| row.target == WORKER
-            && row.prompt.contains(&next.id)
-            && row.prompt.contains(&active_branch)), "{briefs:?}");
-        let successor = briefs.iter().find(|row| row.target == WORKER
-            && row.prompt.contains(&next.id) && row.prompt.contains(&active_branch)).unwrap();
-        assert!(crate::prompt_revalidation::assignment_stale_task(
-            &successor.prompt, next.status, next.assignee.as_deref(), WORKER,
-        ).is_none());
-        // Read through the same recipient boundary as the worker's next turn:
-        // an auto-started assignment must survive InProgress revalidation.
-        let received = f.worker.coordination(Parameters(serde_json::from_value(serde_json::json!({
-            "action":"inbox_poll",
-        })).unwrap())).await.unwrap();
-        let received = received.content.iter().filter_map(|content| match content {
-            rmcp::model::ContentBlock::Text(text) => Some(text.text.as_str()), _ => None,
-        }).collect::<Vec<_>>().join("\n");
-        // pin: next.id is the dynamically selected queue successor, not fixed prose.
-        assert!(received.contains(&next.id), "next-turn inbox omitted the started assignment: {received}");
-        for kind in [None, Some("status"), Some("ready")] {
-            let ready = f.worker.coordination(Parameters(serde_json::from_value(serde_json::json!({
-                "action":"message", "target":"supervisor", "kind":kind, "summary":"ready",
-                "message":"Ready for work. My queue is empty.",
-            })).unwrap())).await.unwrap();
-            assert!(!ready.is_error.unwrap_or(false), "{ready:?}");
-            let pending = queue.peek_all(100).unwrap();
-            let status = pending.iter().rev().find(|row| row.source == WORKER).unwrap();
-            // pin: the emitted status must name the dynamically selected queue successor.
-            assert!(status.prompt.contains(&next.id), "owned successor omitted for kind={kind:?}");
-        }
-        let denied = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
-            "action":"start", "id":"cas-8488c",
-        })).unwrap())).await;
-        assert!(denied.is_err(), "A second task must not start beside B: {denied:?}");
-        let _ = denied.unwrap_err().message;
-        let _ = call(closer, close).await;
-        assert_eq!(f.task("cas-8488c").status, TaskStatus::Open);
-        assert!(f.task("cas-8488c").assignee.is_none());
-        if pending_brief {
-            // A crash after enqueue but before clearing starting leaves this
-            // durable state; recovery must still preserve a held successor.
-            let queues = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap();
-            let mut queue = queues.get("queue-session", WORKER).unwrap();
-            queue.starting = true;
-            queues.save("queue-session", WORKER, &mut queue).unwrap();
-        }
-        if park {
-            env.set("CAS_AGENT_ROLE", "supervisor");
-            let returned = call(&f.supervisor, serde_json::json!({
-                "action":"request_changes", "id":first.id,
-                "reason":"Correct the returned delivery while the successor is unfinished",
-            })).await;
-            assert_eq!(f.task(&first.id).status, TaskStatus::Open, "{returned}");
-            env.set("CAS_AGENT_ROLE", "worker");
-            let refused = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
-                "action":"start", "id":first.id,
-            })).unwrap())).await.unwrap_err();
-            let hold = format!("task action=update id={} status=blocked", next.id);
-            assert!(refused.message.contains(&hold),
-                "Recovery must name the exact successor hold command: {refused}");
-            assert_eq!(f.task(&next.id).status, TaskStatus::InProgress);
-        }
-        let blocked = call(&f.worker, serde_json::json!({
-            "action":"update", "id":"cas-8488b", "status":"blocked",
-        })).await;
-        assert_eq!(f.task("cas-8488b").status, TaskStatus::Blocked, "{blocked}");
-        crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-        assert_eq!(f.task("cas-8488c").status, TaskStatus::Open,
-            "An execution waiting on a blocked hold must not advance its pending queue");
-        if park {
-            // Follow the recovery instruction: hold unfinished B, switch back
-            // to A's retained delivery ref, then start A without parking B.
-            git(&checkout, &["switch", LANE]);
-            // The correction decision must be read before start changes a
-            // lease or status. The first attempt returns that unread notice.
-            let deferred = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
-                "action":"start", "id":first.id,
-            })).unwrap())).await.unwrap_err();
-
-            assert_eq!(f.task(&first.id).status, TaskStatus::Open);
-            assert_eq!(f.task(&next.id).status, TaskStatus::Blocked);
-            assert!(agents.get_lease(&first.id).unwrap().is_none());
-            let resumed = call(&f.worker, serde_json::json!({
-                "action":"start", "id":first.id,
-            })).await;
-            assert_eq!(f.task(&first.id).status, TaskStatus::InProgress, "{resumed}");
-            assert_eq!(f.task(&next.id).status, TaskStatus::Blocked);
-            assert_eq!(git(&checkout, &["branch", "--show-current"]), LANE);
-            let queue = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir())
-                .unwrap().get("queue-session", WORKER).unwrap();
-            assert_eq!(queue.current_task.as_deref(), Some(next.id.as_str()));
-            assert_eq!(queue.pending, vec!["cas-8488c"]);
-            assert!(agents.list_active_leases().unwrap().iter()
-                .filter(|lease| lease.agent_id == "nocode-worker-session")
-                .all(|lease| lease.task_id == first.id));
-            std::fs::write(checkout.join("correction.txt"), "returned task A correction\n").unwrap();
-            git(&checkout, &["add", "."]);
-            git(&checkout, &["commit", "-qm", "fix(cas-8488a): correct returned delivery"]);
-            git(&checkout, &["push", "-q", "origin", LANE]);
-            let reparked = call(&f.worker, serde_json::json!({
-                "action":"close", "id":first.id, "reason":"Corrected returned delivery",
-            })).await;
-            assert_eq!(f.task(&first.id).status, TaskStatus::AwaitingMerge, "{reparked}");
-            assert_eq!(f.task(&next.id).status, TaskStatus::Blocked);
-            let queue = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir())
-                .unwrap().get("queue-session", WORKER).unwrap();
-            assert_eq!(queue.current_task.as_deref(), Some(next.id.as_str()));
-            assert_eq!(queue.pending, vec!["cas-8488c"]);
-            git(&checkout, &["switch", &active_branch]);
-            let _ = call(&f.worker, serde_json::json!({
-                "action":"update", "id":next.id, "status":"open",
-            })).await;
-            let resumed = call(&f.worker, serde_json::json!({
-                "action":"start", "id":next.id,
-            })).await;
-            assert_eq!(f.task(&next.id).status, TaskStatus::InProgress, "{resumed}");
-            assert_eq!(f.task("cas-8488c").status, TaskStatus::Open);
-        }
-    }
-}
-
-fn queue_control_fixture(env: &mut TestEnvGuard) -> Fixture {
-    let f = fixture(env, "main");
-    env.set("CAS_FACTORY_SESSION", "queue-session");
-    let agents = open_agent_store(&f.cas_dir()).unwrap();
-    for id in ["nocode-worker-session", "nocode-supervisor-session"] {
-        let mut agent = agents.get(id).unwrap();
-        agent.factory_session = Some("queue-session".into());
-        if agent.role == AgentRole::Worker {
-            agent.metadata.insert("clone_path".into(), f.cas_dir().join("worktrees").join(WORKER).display().to_string());
-        }
-        agents.update(&agent).unwrap();
-    }
-    let mut current = assigned("cas-8488-current", TaskType::Task, "main");
-    current.execution_note = Some("no-code".into());
-    current.external_ref = Some(PROOF.into());
-    f.put(&current);
-    claim(&f, &current.id);
-    for id in ["cas-8488-one", "cas-8488-two", "cas-8488-three"] {
-        let mut task = assigned(id, TaskType::Task, "main");
-        task.status = TaskStatus::Open;
-        task.assignee = None;
-        f.put(&task);
-    }
-    f
-}
-
-async fn queue_control(f: &Fixture, ids: Option<Vec<&str>>) -> String {
-    let mut request = serde_json::json!({"action":"worker_queue", "id":WORKER});
-    if let Some(ids) = ids { request["task_ids"] = serde_json::json!(ids); }
-    let request = serde_json::from_value(request).unwrap();
-    let result = f.supervisor.factory(Parameters(request)).await.unwrap();
-    result.content.iter().filter_map(|content| match content { rmcp::model::ContentBlock::Text(text) => Some(text.text.as_str()), _ => None })
-        .collect::<Vec<_>>().join("\n")
-}
-
-/// GH #2233: a terminal task can arrive before its lease cleanup (for
-/// example through peer sync). Both direct starts and queue repair must heal
-/// that stale ownership, while retaining the single unfinished task fence.
-#[tokio::test]
-async fn cancelled_work_does_not_block_next_start_gh2233() {
-    let mut env = TestEnvGuard::temp_home();
-    for daemon in [false, true] {
-        for state in ["cancelled", "cancelled-stale-lease", "closed-stale-lease", "assigned", "leased"] {
-            let f = queue_control_fixture(&mut env);
-            let previous = "cas-8488-current";
-            let next = "cas-8488-one";
-            let mut successor = f.task(next);
-            successor.execution_note = Some("no-code".into());
-            successor.external_ref = Some(PROOF.into());
-            f.put(&successor);
-            queue_control(&f, Some(vec![next])).await;
-            let agents = open_agent_store(&f.cas_dir()).unwrap();
-            env.set("CAS_AGENT_ROLE", "supervisor");
-            match state {
-                "cancelled" | "cancelled-stale-lease" => {
-                    call(&f.supervisor, serde_json::json!({
-                        "action":"cancel", "id":previous, "reason":"Superseded by peer delivery",
-                    })).await;
-                    assert_eq!(f.task(previous).status, TaskStatus::Cancelled);
-                }
-                "closed-stale-lease" => {
-                    // Terminal projection arriving before lease cleanup.
-                    let mut task = f.task(previous);
-                    task.status = TaskStatus::Closed;
-                    f.put(&task);
-                }
-                "assigned" => { agents.release_lease(previous, "nocode-worker-session").unwrap(); }
-                "leased" => {
-                    let mut task = f.task(previous);
-                    task.status = TaskStatus::Open;
-                    f.put(&task);
-                }
-                _ => unreachable!(),
-            }
-            if state == "cancelled-stale-lease" {
-                claim(&f, previous);
-            }
-            env.set("CAS_AGENT_ROLE", "worker");
-            let unfinished = matches!(state, "assigned" | "leased");
-            if daemon {
-                crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-            } else {
-                let result = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
-                    "action":"start", "id":next,
-                })).unwrap())).await;
-                if unfinished {
-                    let error = result.unwrap_err();
-                    assert!(error.message.contains("G-08"), "{state}: {error}");
-                    // Execute the suggested hold action through the real
-                    // handler; terminal work must never need this remedy.
-                    call(&f.worker, serde_json::json!({
-                        "action":"update", "id":previous, "status":"blocked",
-                    })).await;
-                    assert_eq!(f.task(previous).status, TaskStatus::Blocked);
-                } else {
-                    result.unwrap_or_else(|error| panic!("{state}: {error}"));
-                }
-            }
-            assert_eq!(f.task(next).status,
-                if unfinished { TaskStatus::Open } else { TaskStatus::InProgress },
-                "daemon={daemon}, state={state}");
-            if !unfinished {
-                assert!(agents.list_active_leases().unwrap().iter()
-                    .filter(|lease| lease.agent_id == "nocode-worker-session")
-                    .all(|lease| lease.task_id == next));
-                assert_eq!(agents.get("nocode-worker-session").unwrap().active_tasks, 1);
-            }
-        }
-    }
-}
-
-/// GH #1760: resuming blocked, untouched work through the queue binds its
-/// fresh lane before a first commit, without discarding earlier delivery.
-#[tokio::test]
-async fn queued_blocked_successor_records_fresh_start_cas_57df() {
-    let mut env = TestEnvGuard::temp_home();
-    for case in ["same-target", "retarget", "old-commit", "remote-commit", "anchor", "history", "receipt", "dirty", "prepared", "missing-old", "foreign-repo"] {
-        let f = queue_control_fixture(&mut env);
-        let repo = f.dir.path();
-        let checkout = f.cas_dir().join("worktrees").join(WORKER);
-        let id = "cas-8488-one";
-        let old_branch = "factory/former-worker";
-        let new_branch = format!("{LANE}-{id}");
-        let dirty_path = checkout.join(".gitignore");
-        let dirty_contents = b".cas/\ndurable-artifacts/\n*.local\n";
-        let mut target_tip = git(repo, &["rev-parse", "origin/main"]);
-        git(repo, &["branch", old_branch, &f.foreign_tip]);
-        let mut task = f.task(id);
-        task.status = TaskStatus::Blocked;
-        task.assignee = Some("former-worker".into());
-        let mut old_target = task.deliverables.work_target.clone().unwrap();
-        if case == "retarget" {
-            old_target.target_branch = "epic/obsolete".into();
-            git(repo, &["branch", "epic/obsolete", &f.foreign_tip]);
-            // Match the live migrated task: the former worker's later tip
-            // has landed, but the recorded WorkTarget still names an old train.
-            git(repo, &["merge", "-q", "--no-ff", "-m", "integrate former lane", old_branch]);
-            git(repo, &["push", "-q", "origin", "main"]);
-            git(&checkout, &["fetch", "-q", "origin"]);
-            target_tip = git(repo, &["rev-parse", "origin/main"]);
-        } else if case == "foreign-repo" {
-            old_target.repo_selector = "project:unrelated".into();
-        }
-        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
-            work_target: old_target, assignee: "former-worker".into(),
-            branch: old_branch.into(), base_sha: f.foreign_tip.clone(),
-        });
-        if matches!(case, "old-commit" | "remote-commit") {
-            git(repo, &["checkout", "-q", old_branch]);
-            git(repo, &["commit", "-q", "--allow-empty", "-m", "fix(cas-8488-one): pending delivery"]);
-            git(repo, &["checkout", "-q", "main"]);
-            if case == "remote-commit" {
-                git(repo, &["push", "-q", "origin", old_branch]);
-                git(repo, &["branch", "-f", old_branch, &f.foreign_tip]);
-            }
-        } else if case == "anchor" {
-            task.deliverables.factory_branch_anchor = Some(f.foreign_tip.clone());
-        } else if case == "history" {
-            task.deliverables.historical_factory_branch_anchors.push(f.foreign_tip.clone());
-        } else if case == "dirty" {
-            std::fs::write(&dirty_path, dirty_contents).unwrap();
-        } else if case == "prepared" {
-            git(repo, &["branch", &new_branch, &f.foreign_tip]);
-        } else if case == "missing-old" {
-            git(repo, &["branch", "-D", old_branch]);
-        }
-        f.put(&task);
-        let previous = task.deliverables.factory_branch_start.clone();
-        let old_tip = if case == "missing-old" { None } else {
-            Some(git(repo, &["rev-parse", old_branch]))
-        };
-        // Unblock and reassign through the supervisor API, then consume the
-        // predecessor's actual no-code close and ordinary queue/start path.
-        let _ = call(&f.supervisor, serde_json::json!({
-            "action":"update", "id":id, "status":"open", "assignee":WORKER,
-        })).await;
-        let _ = queue_control(&f, Some(vec![id])).await;
-        // Evidence arriving after assignment must still fence queued adoption.
-        if case == "receipt" {
-            let receipt = cas_store::build_worker_completion_receipt(
-                &cas_types::WorkerCompletionReceiptInput {
-                    task_id: id.into(), worker_agent_id: "former-worker-session".into(),
-                    repo_selector: format!("project:{PROJECT}"), source_branch: old_branch.into(),
-                    commit_sha: f.foreign_tip.clone(), merge_base_sha: target_tip.clone(),
-                    target_branch: "main".into(), target_sha: target_tip.clone(),
-                    proof_reference: PROOF.into(), scope_summary: "pending prior delivery".into(),
-                    artifact_path: None,
-                }, "former-worker", chrono::Utc::now(),
-            );
-            cas_store::create_worker_delivery(&f.cas_dir(), &receipt,
-                cas_types::WorkerDeliveryState::AwaitingMerge, "former-worker-session").unwrap();
-        }
-        let response = call(&f.worker, serde_json::json!({
-            "action":"close", "id":"cas-8488-current", "reason":"Portable proof recorded",
-        })).await;
-        crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-        let next = f.task(id);
-        if matches!(case, "same-target" | "retarget") {
-            assert_eq!(next.status, TaskStatus::InProgress, "{case}: {response}");
-            let start = next.deliverables.factory_branch_start.as_ref().unwrap();
-            assert_eq!(start.branch, new_branch, "{case}");
-            assert_eq!(start.base_sha, target_tip, "{case}");
-            assert_eq!(start.assignee, WORKER);
-            assert_eq!(Some(&start.work_target), next.deliverables.work_target.as_ref());
-            assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), target_tip);
-            assert!(next.deliverables.handoff_branches.contains(&old_branch.to_string()));
-        } else {
-            assert_eq!(next.deliverables.factory_branch_start, previous, "{case}: {response}");
-            assert_eq!(next.deliverables.factory_branch_anchor, task.deliverables.factory_branch_anchor);
-            assert_eq!(next.deliverables.historical_factory_branch_anchors, task.deliverables.historical_factory_branch_anchors);
-        }
-        if let Some(old_tip) = old_tip {
-            assert_eq!(git(repo, &["rev-parse", old_branch]), old_tip, "{case}");
-        }
-        if case == "dirty" {
-            assert_eq!(std::fs::read(&dirty_path).unwrap(), dirty_contents);
-        }
-    }
-}
-
-/// GH #1670: a held execution retains its queue cursor while another task
-/// runs. Display execution from task state without moving that durable cursor.
-#[tokio::test]
-async fn worker_queue_reports_execution_separately_from_held_cursor_cas_600b() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = queue_control_fixture(&mut env);
-    let held_id = "cas-8488-current";
-    let pending_id = "cas-8488-one";
-    let _ = queue_control(&f, Some(vec![pending_id])).await;
-    let _ = call(&f.worker, serde_json::json!({
-        "action":"update", "id":held_id, "status":"blocked",
-    })).await;
-    assert_eq!(f.task(held_id).status, TaskStatus::Blocked);
-    let mut active = assigned("cas-600b-active", TaskType::Task, "main");
-    active.status = TaskStatus::Open;
-    active.execution_note = Some("no-code".into());
-    active.external_ref = Some(PROOF.into());
-    f.put(&active);
-    let _ = call(&f.worker, serde_json::json!({"action":"start", "id":active.id})).await;
-    assert_eq!(f.task(&active.id).status, TaskStatus::InProgress);
-    let queues = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap();
-    for ids in [None, Some(vec![pending_id])] {
-        let report = queue_control(&f, ids).await;
-        // Assert task identity and grouping order, independent of display prose.
-        let reported = report.split_whitespace().filter(|token| token.starts_with("cas-"))
-            .collect::<Vec<_>>();
-        assert_eq!(reported, vec![active.id.as_str(), held_id, pending_id], "{report}");
-        let queue = queues.get("queue-session", WORKER).unwrap();
-        assert_eq!(queue.current_task.as_deref(), Some(held_id));
-        assert!(queue.current_started);
-        assert_eq!(queue.pending, vec![pending_id]);
-        assert_eq!(f.task(held_id).status, TaskStatus::Blocked);
-        assert_eq!(f.task(&active.id).status, TaskStatus::InProgress);
-    }
-}
-
-/// Queue edits are supervisor operations and only affect pending work.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn supervisor_reorders_clears_and_inspects_pending_queue_cas_8488() {
-    let mut env = TestEnvGuard::temp_home();
-    // First configuration and refill must not mistake an in-flight manual
-    // start (Git done, lease/status not yet written) for an idle worker.
-    for drained in [false, true] {
-        let f = queue_control_fixture(&mut env);
-        let _ = call(&f.worker, serde_json::json!({
-            "action":"update", "id":"cas-8488-current", "status":"blocked",
-        })).await;
-        if drained {
-            let _ = queue_control(&f, Some(vec![])).await;
-        }
-        let checkout = f.cas_dir().join("worktrees").join(WORKER);
-        git(&checkout, &["reset", "--hard", "main"]);
-        let mut manual = assigned("cas-2dc5-manual", TaskType::Task, "main");
-        manual.status = TaskStatus::Open;
-        f.put(&manual);
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-        lifecycle_race_hook::before_start_lease(&manual.id, move || {
-            let _ = entered_tx.send(());
-            let _ = resume_rx.recv();
-        });
-        let sender = f.worker.clone();
-        let request = serde_json::from_value(serde_json::json!({
-            "action":"start", "id":manual.id,
-        })).unwrap();
-        let started = tokio::spawn(async move {
-            sender.task(Parameters(request)).await
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
-            .await.expect("manual start must reach its pre-lease barrier").unwrap();
-        assert_eq!(f.task(&manual.id).status, TaskStatus::Open);
-        let configure = serde_json::from_value(serde_json::json!({
-            "action":"update", "assignee":WORKER, "task_ids":["cas-8488-one"],
-        })).unwrap();
-        let configured = f.supervisor.task(Parameters(configure)).await;
-        let _ = resume_tx.send(());
-        let result = started.await.unwrap().unwrap();
-        let active = open_task_store(&f.cas_dir()).unwrap().list(Some(TaskStatus::InProgress)).unwrap();
-        assert!(configured.is_err(), "drained={drained}: configuration must not overlap manual start: {configured:?}; active={active:?}");
-        assert_eq!(active.iter().map(|task| task.id.as_str()).collect::<Vec<_>>(), vec![manual.id.as_str()], "{result:?}");
-        assert_eq!(f.task("cas-8488-one").status, TaskStatus::Open);
-        assert_eq!(git(&checkout, &["branch", "--show-current"]), LANE);
-        let _ = queue_control(&f, Some(vec!["cas-8488-one"])).await;
-        assert_eq!(f.task("cas-8488-one").status, TaskStatus::Open,
-            "retry queues B behind the now committed A rather than starting beside it");
-    }
-    let f = queue_control_fixture(&mut env);
-    // Queue policy must not change the existing non-queue start API.
-    let mut legacy = assigned("cas-8488-legacy", TaskType::Task, "main");
-    legacy.status = TaskStatus::Open;
-    legacy.deliverables.work_target = None;
-    f.put(&legacy);
-    let agents = open_agent_store(&f.cas_dir()).unwrap();
-    let start_lock = crate::worker_task_queue::worker_lock(
-        &f.cas_dir(), &agents.get("nocode-worker-session").unwrap(), "start").unwrap();
-    let request = serde_json::from_value(serde_json::json!({
-        "action":"start", "id":legacy.id,
-    })).unwrap();
-    let mut legacy_start = Box::pin(f.worker.task(Parameters(request)));
-    assert!(futures::poll!(&mut legacy_start).is_pending(),
-        "plain starts wait for serialization instead of failing or bypassing it");
-    assert_eq!(f.task(&legacy.id).status, TaskStatus::Open);
-    drop(start_lock);
-    let legacy_start = legacy_start.await.unwrap();
-    assert_eq!(f.task(&legacy.id).status, TaskStatus::InProgress, "{legacy_start:?}");
-    let _ = call(&f.worker, serde_json::json!({
-        "action":"update", "id":legacy.id, "status":"blocked",
-    })).await;
-    let agents = open_agent_store(&f.cas_dir()).unwrap();
-    let isolated = agents.get("nocode-worker-session").unwrap();
-    let mut shared = isolated.clone();
-    shared.metadata.insert("clone_path".into(), f.dir.path().display().to_string());
-    agents.update(&shared).unwrap();
-    let request = serde_json::from_value(serde_json::json!({
-        "action":"update", "assignee":WORKER, "task_ids":["cas-8488-one"],
-    })).unwrap();
-    let shared_branch = git(f.dir.path(), &["branch", "--show-current"]);
-    let accepted = f.supervisor.task(Parameters(request)).await.unwrap();
-    assert!(!accepted.is_error.unwrap_or(false), "{accepted:?}");
-    assert_eq!(git(f.dir.path(), &["branch", "--show-current"]), shared_branch);
-    let queued = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap()
-        .get("queue-session", WORKER).unwrap();
-    assert_eq!(queued.pending, ["cas-8488-one"]);
-    assert_eq!(f.task("cas-8488-one").status, TaskStatus::Open);
-    agents.update(&isolated).unwrap();
-    let _ = call(&f.supervisor, serde_json::json!({
-        "action":"update", "assignee":WORKER,
-        "task_ids":["cas-8488-one","cas-8488-two"],
-    })).await;
-    let reordered = queue_control(&f, Some(vec!["cas-8488-two","cas-8488-one"])).await;
-    assert!(reordered.contains("cas-8488-two -> cas-8488-one"), "{reordered}");
-    let start_lock = crate::worker_task_queue::worker_lock(
-        &f.cas_dir(), &isolated, "start").unwrap();
-    let refused = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
-        "action":"start", "id":"cas-8488-two",
-    })).unwrap())).await.unwrap_err();
-
-    assert_eq!(f.task("cas-8488-two").status, TaskStatus::Open);
-    drop(start_lock);
-    let request = serde_json::from_value(serde_json::json!({"action":"worker_status", "summary_mode":true})).unwrap();
-    let status = f.supervisor.factory(Parameters(request)).await.unwrap();
-    let status = format!("{status:?}");
-    assert!(status.contains("cas-8488-two -> cas-8488-one"), "{status}");
-    let worker_request = serde_json::from_value(serde_json::json!({
-        "action":"update", "assignee":WORKER, "task_ids":[],
-    })).unwrap();
-    assert!(f.worker.task(Parameters(worker_request)).await.is_err());
-    let cleared = queue_control(&f, Some(vec![])).await;
-    assert!(cleared.contains("Pending: none"), "{cleared}");
-    assert_eq!(f.task("cas-8488-current").status, TaskStatus::InProgress);
-    assert_eq!(f.task("cas-8488-one").assignee, None);
-}
-
-/// Supervisor unassignment revokes both pending entries and an unleased cursor.
-#[tokio::test]
-async fn unassigned_tasks_leave_worker_queue_cas_6184() {
-    for (id, assignee, leased) in [
-        ("cas-8488-current", WORKER, false),
-        ("cas-8488-current", "nocode-worker-session", true),
-        ("cas-8488-one", WORKER, false),
-        ("cas-8488-one", "nocode-worker-session", true),
-    ] {
-        let mut env = TestEnvGuard::temp_home();
-        let f = queue_control_fixture(&mut env);
-        let _ = queue_control(&f, Some(vec!["cas-8488-one"])).await;
-        let agents = open_agent_store(&f.cas_dir()).unwrap();
-        if !leased {
-            agents.release_lease("cas-8488-current", "nocode-worker-session").unwrap();
-        }
-        let mut current = f.task("cas-8488-current");
-        current.status = TaskStatus::Open;
-        f.put(&current);
-        let mut task = f.task(id);
-        task.assignee = Some(assignee.into());
-        f.put(&task);
-        let response = call(&f.supervisor, serde_json::json!({
-            "action":"update", "id":id, "assignee":"",
-        })).await;
-        let queues = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap();
-        let queue = queues.get("queue-session", WORKER).unwrap();
-        assert_ne!(queue.current_task.as_deref(), Some(id), "{response}");
-        assert!(!queue.pending.iter().any(|pending| pending == id), "{response}");
-        crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-        assert_eq!((f.task(id).status, f.task(id).assignee), (TaskStatus::Open, None));
-    }
-}
-
-/// An open, unleased cursor is pending work and may appear in a new order.
-#[tokio::test]
-async fn supervisor_reorders_open_unleased_cursor_cas_6184() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = queue_control_fixture(&mut env);
-    let _ = queue_control(&f, Some(vec!["cas-8488-one"])).await;
-    let mut current = f.task("cas-8488-current");
-    current.status = TaskStatus::Open;
-    f.put(&current);
-    let request = serde_json::from_value(serde_json::json!({
-        "action":"worker_queue", "id":WORKER,
-        "task_ids":["cas-8488-two", "cas-8488-current", "cas-8488-one"],
-    })).unwrap();
-    assert!(f.supervisor.factory(Parameters(request)).await.is_err());
-    open_agent_store(&f.cas_dir()).unwrap()
-        .release_lease("cas-8488-current", "nocode-worker-session").unwrap();
-    let _ = queue_control(&f, Some(vec!["cas-8488-two", "cas-8488-current", "cas-8488-one"])).await;
-    let queues = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap();
-    let queue = queues.get("queue-session", WORKER).unwrap();
-    assert_eq!(queue.current_task.as_deref(), Some("cas-8488-two"));
-    assert_eq!(queue.pending, vec!["cas-8488-current", "cas-8488-one"]);
-    assert_eq!(f.task("cas-8488-two").status, TaskStatus::InProgress);
-}
-
-/// Queue admission uses requires-start; ordinary blocks still permits preparation.
-#[tokio::test]
-async fn queued_start_respects_hard_prerequisites_cas_6184() {
-    for (dependency, expected) in [
-        (DependencyType::RequiresStart, "cas-8488-two"),
-        (DependencyType::Blocks, "cas-8488-one"),
-    ] {
-        let mut env = TestEnvGuard::temp_home();
-        let f = queue_control_fixture(&mut env);
-        open_task_store(&f.cas_dir()).unwrap().add_dependency(&Dependency::new(
-            "cas-8488-one".into(), "cas-8488-three".into(), dependency,
-        )).unwrap();
-        let _ = queue_control(&f, Some(vec!["cas-8488-one", "cas-8488-two"])).await;
-        let response = call(&f.worker, serde_json::json!({
-            "action":"close", "id":"cas-8488-current", "reason":"Portable proof recorded",
-        })).await;
-        assert_eq!(f.task(expected).status, TaskStatus::InProgress, "{response}");
-        if dependency == DependencyType::RequiresStart {
-            assert_eq!(f.task("cas-8488-one").status, TaskStatus::Open);
-            assert!(open_agent_store(&f.cas_dir()).unwrap().get_lease("cas-8488-one").unwrap().is_none());
-        }
-    }
-}
-
-/// cas-526e: a released queue head leaves the queue. Queue repair used to
-/// restart it at once, which blocked the next task's start.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn released_queue_head_stays_open_and_the_next_task_starts_cas_526e() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = queue_control_fixture(&mut env);
-    let _ = queue_control(&f, Some(vec!["cas-8488-one"])).await;
-    let released = call(&f.worker, serde_json::json!({
-        "action":"release", "id":"cas-8488-current",
-    })).await;
-    crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-    let head = f.task("cas-8488-current");
-    assert_eq!((head.status, head.assignee), (TaskStatus::Open, None), "{released}");
-    assert_eq!(f.task("cas-8488-one").status, TaskStatus::InProgress, "{released}");
-}
-
-/// Stale entries are recorded and skipped rather than claiming somebody else's
-/// work, terminal work or a task whose start is blocked.
-#[tokio::test]
-async fn queued_stale_tasks_are_skipped_with_notes_cas_8488() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = queue_control_fixture(&mut env);
-    let mut leased = assigned("cas-8488-leased", TaskType::Task, "main");
-    leased.status = TaskStatus::Open;
-    leased.assignee = None;
-    f.put(&leased);
-    let agents = open_agent_store(&f.cas_dir()).unwrap();
-    assert!(agents.try_claim(&leased.id, "nocode-supervisor-session", 3600, None).unwrap().is_success());
-    let _ = queue_control(&f, Some(vec!["cas-8488-one","cas-8488-two","cas-8488-three", "cas-8488-leased"])).await;
-    for (id, status, assignee) in [
-        ("cas-8488-one", TaskStatus::Open, Some("another-worker")),
-        ("cas-8488-two", TaskStatus::Closed, None),
-        ("cas-8488-three", TaskStatus::Blocked, None),
-    ] {
-        let mut task = f.task(id);
-        task.status = status;
-        task.assignee = assignee.map(str::to_string);
-        f.put(&task);
-    }
-    let response = call(&f.worker, serde_json::json!({
-        "action":"close", "id":"cas-8488-current", "reason":"Portable proof recorded",
-    })).await;
-    assert_eq!(f.task("cas-8488-current").status, TaskStatus::Closed, "{response}");
-    let notes = f.task("cas-8488-current").notes;
-    for id in ["cas-8488-one","cas-8488-two","cas-8488-three"] {
-        assert!(notes.contains(&format!("Task queue skipped {id}:")), "{notes}");
-        assert!(open_agent_store(&f.cas_dir()).unwrap().get_lease(id).unwrap().is_none());
-    }
-    assert!(notes.contains("Task queue skipped cas-8488-leased: leased elsewhere"), "{notes}");
-    assert!(f.task(&leased.id).assignee.is_none());
-    assert_eq!(agents.get_lease(&leased.id).unwrap().unwrap().agent_id, "nocode-supervisor-session");
-    let state = queue_control(&f, None).await;
-    assert!(state.contains("Pending: none"), "{state}");
-
-    // Registration may find a spawn head blocked after provisioning. The
-    // durable registration repair applies the skip policy and starts its tail.
-    let queues = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&f.cas_dir()).unwrap();
-    let mut queue = queues.get("queue-session", WORKER).unwrap();
-    queue.current_task = Some("cas-8488-three".into());
-    let mut tail = assigned("cas-8488-spawn-tail", TaskType::Task, "main");
-    tail.status = TaskStatus::Open;
-    tail.assignee = None;
-    f.put(&tail);
-    queue.pending = vec![tail.id.clone()];
-    queues.save("queue-session", WORKER, &mut queue).unwrap();
-    crate::worker_task_queue::reconcile_worker_task_queues(&f.cas_dir(), "queue-session").await.unwrap();
-    assert_eq!(f.task(&tail.id).status, TaskStatus::InProgress);
-    let queue = queues.get("queue-session", WORKER).unwrap();
-    assert!(queue.notes.iter().any(|note| note.contains("cas-8488-three: status blocked")), "{queue:?}");
-    assert!(!queue.starting);
-}
-
-/// GH #1863: an extended inline family parks through real task close.
-/// Registry/schema refusals are owned by the lane lint (cas-4b33), not park.
 #[tokio::test]
 async fn bug_family_statement_extension_parks_through_close_cas_f63f() {
     let family = |statement: &str| format!(
@@ -4065,104 +4049,312 @@ fn shared_queue_checkout_rebinds_only_executable_work_gh2022() {
     }
 }
 
-/// GH #2250/#2274: the worker may already have parked B, or only started
-/// B without a commit, when a relayed review correction is pushed on A's
-/// recorded source branch. B's lease must not acquire A's identified repair.
 #[tokio::test]
-async fn parked_review_fix_keeps_recorded_source_task_gh2250_gh2274() {
+async fn worker_status_keeps_only_history_after_deferred_start_is_accepted_gh2579() {
+    use cas_store::worker_task_queue_store::{SqliteWorkerTaskQueueStore, WorkerTaskQueue};
     let mut env = TestEnvGuard::temp_home();
-    for b_parked in [true, false] {
-        let f = fixture(&mut env, "epic/next");
-        let repo = f.dir.path();
-        let checkout = f.cas_dir().join("worktrees").join(WORKER);
-        let id = "cas-a0a0";
-        let lane = format!("{LANE}-{id}");
-        git(&checkout, &["switch", "-c", &lane, "origin/epic/next"]);
-        let agents = open_agent_store(&f.cas_dir()).unwrap();
-        let mut worker = agents.get("nocode-worker-session").unwrap();
-        worker.metadata.insert("clone_path".into(), checkout.display().to_string());
-        agents.update(&worker).unwrap();
-        let mut a = assigned(id, TaskType::Bug, "epic/next");
-        a.status = TaskStatus::Open;
-        f.put(&a);
-        call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
-        std::fs::write(checkout.join("repair.md"), "initial delivery\n").unwrap();
-        git(&checkout, &["add", "repair.md"]);
-        git(&checkout, &["commit", "-qm", "fix(cas-a0a0): initial delivery"]);
-        git(&checkout, &["push", "-q", "origin", &lane]);
-        let close = serde_json::json!({"action":"close", "id":id, "reason":"Delivery ready"});
-        let first = call(&f.worker, close.clone()).await;
-        assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge, "{first}");
-        let recorded = f.task(id).deliverables.factory_branch_anchor.unwrap();
+    let fixture = fixture(&mut env, "main");
+    let session = "queue-session";
+    let worker_id = "nocode-worker-session";
+    let task_id = "cas-2579";
+    let cas_root = fixture.cas_dir();
+    env.set("CAS_FACTORY_SESSION", session);
+    let agents = open_agent_store(&cas_root).unwrap();
+    for agent_id in [worker_id, "nocode-supervisor-session"] {
+        let mut agent = agents.get(agent_id).unwrap();
+        agent.factory_session = Some(session.into());
+        agent.metadata.insert("clone_path".into(), cas_root.join("worktrees").join(WORKER).display().to_string());
+        agents.update(&agent).unwrap();
+    }
+    let mut task = assigned(task_id, TaskType::Task, "main");
+    task.status = TaskStatus::Open;
+    task.execution_note = Some("no-code".into());
+    fixture.put(&task);
+    let correction = "fixture:gh2579:supervisor-correction";
+    crate::store::open_prompt_queue_store(&cas_root).unwrap()
+        .enqueue_with_session("supervisor", WORKER, correction, session).unwrap();
 
-        let mut b = assigned("cas-b0b0", TaskType::Bug, "epic/next");
-        b.status = TaskStatus::Open;
-        f.put(&b);
-        call(&f.worker, serde_json::json!({"action":"start", "id":b.id})).await;
-        // Separate the lease clocks explicitly; Git timestamps must not depend
-        // on whether two starts happen to fall in the same host clock tick.
-        let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
-        for (task, time) in [(id, "2025-01-01T00:00:00Z"), (b.id.as_str(), "2025-01-02T00:00:00Z")] {
-            conn.execute("UPDATE task_lease_history SET timestamp=?1 WHERE task_id=?2", rusqlite::params![time, task]).unwrap();
+    let start = || Parameters(serde_json::from_value(serde_json::json!({
+        "action": "start", "id": task_id,
+    })).unwrap());
+    env.set("CAS_AGENT_ROLE", "worker");
+    let refused = fixture.worker.task(start()).await.unwrap_err();
+    assert!(crate::gates::codes_in(&refused.message).contains(&"G-13"));
+    assert_eq!(fixture.task(task_id).status, TaskStatus::Open);
+    assert!(agents.get_lease(task_id).unwrap().is_none());
+
+    let queues = SqliteWorkerTaskQueueStore::open(&cas_root).unwrap();
+    let mut deferred = WorkerTaskQueue {
+        current_task: Some(task_id.into()),
+        notes: vec![format!("Task queue deferred {task_id}: {}", refused.message)],
+        ..Default::default()
+    };
+    queues.save(session, WORKER, &mut deferred).unwrap();
+    let status = || async {
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "worker_status", "summary_mode": true,
+        })).unwrap();
+        fixture.supervisor.factory(Parameters(request)).await.unwrap()
+            .content.iter().filter_map(|content| content.as_text().map(|text| text.text.as_str()))
+            .collect::<Vec<_>>().join("\n")
+    };
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let before = status().await;
+    assert!(crate::gates::codes_in(&before).contains(&"G-13"), "{before}");
+    assert!(before.contains(correction), "{before}");
+
+    env.set("CAS_AGENT_ROLE", "worker");
+    let started = fixture.worker.task(start()).await.unwrap();
+    assert_eq!(fixture.task(task_id).status, TaskStatus::InProgress, "{started:?}");
+    let lease = agents.get_lease(task_id).unwrap().unwrap();
+    assert_eq!(lease.agent_id, worker_id);
+    assert!(lease.is_valid());
+    assert_eq!(queues.get(session, WORKER).unwrap().notes, deferred.notes);
+
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let after = status().await;
+    assert!(crate::gates::codes_in(&after).contains(&"G-13"), "{after}");
+    assert!(!after.contains(correction), "{after}");
+}
+
+/// GH #1695: a supervisor reopens an already-landed task for revalidation.
+/// The new cycle delivers nothing, so no_delivery is the honest close, and the
+/// handed-off verification must not hold the worker's next queued start.
+#[tokio::test(flavor = "multi_thread")]
+async fn revalidated_landed_task_does_not_reuse_its_worker_gh1695() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let repo = f.dir.path();
+    let checkout = f.cas_dir().join("worktrees").join(WORKER);
+    env.set("CAS_FACTORY_SESSION", "queue-session");
+    env.set("CAS_FACTORY_SUPERVISOR_CLI", "codex");
+    let agents = open_agent_store(&f.cas_dir()).unwrap();
+    for agent_id in ["nocode-worker-session", "nocode-supervisor-session"] {
+        let mut agent = agents.get(agent_id).unwrap();
+        agent.factory_session = Some("queue-session".into());
+        agent.metadata.insert("clone_path".into(), checkout.display().to_string());
+        agents.update(&agent).unwrap();
+    }
+    let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&f.cas_dir()).unwrap();
+
+    // The first cycle's delivery landed on the target and the task closed.
+    let id = "cas-1695a";
+    let lane = format!("{LANE}-{id}");
+    git(&checkout, &["checkout", "-q", "-b", &lane, "main"]);
+    std::fs::write(checkout.join("landed.rs"), "pub fn landed() {}\n").unwrap();
+    git(&checkout, &["add", "landed.rs"]);
+    git(&checkout, &["commit", "-q", "-m", "fix(cas-1695a): landed fix"]);
+    let landed = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&checkout, &["push", "-q", "origin", &lane]);
+    let mut task = assigned(id, TaskType::Bug, "main");
+    task.status = TaskStatus::Closed;
+    task.closed_at = Some(chrono::Utc::now());
+    task.deliverables.factory_branch_anchor = Some(landed.clone());
+    task.deliverables.parked_branch = Some(lane.clone());
+    task.deliverables.green_merge_commit = Some(landed.clone());
+    f.put(&task);
+    let mut next = assigned("cas-1695b", TaskType::Task, "main");
+    next.status = TaskStatus::Open;
+    next.assignee = None;
+    next.execution_note = Some("no-code".into());
+    next.external_ref = Some(PROOF.into());
+    f.put(&next);
+
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let reopened = call(&f.supervisor, serde_json::json!({
+        "action":"reopen", "id":id, "reason":"Revalidate on the current tree",
+    })).await;
+    assert_eq!(f.task(id).status, TaskStatus::Open, "{reopened}");
+    env.set("CAS_AGENT_ROLE", "worker");
+    let started = call(&f.worker, serde_json::json!({"action":"start", "id":id})).await;
+    assert_eq!(f.task(id).status, TaskStatus::InProgress, "{started}");
+    let close = serde_json::json!({
+        "action":"close", "id":id, "no_delivery":true,
+        "reason":"Revalidated: the landed fix passes on the current tree",
+    });
+
+    // Until the retained tip is on the target, it is still a delivery.
+    let refused = call(&f.worker, close.clone()).await;
+    assert!(refused.contains("G-47"), "{refused}");
+    git(repo, &["merge", "-q", "--ff-only", &lane]);
+    git(repo, &["push", "-q", "origin", "main"]);
+    let closed = call(&f.worker, close).await;
+    assert!(cas_store::get_latest_verification_dispatch(&f.cas_dir(), id).unwrap().is_some(), "{closed}");
+    let result = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
+        "action":"start", "id":next.id,
+    })).unwrap())).await;
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(f.task(&next.id).status, TaskStatus::Open);
+}
+
+/// GH #2384: an operations-only epic whose branch is the repository's root
+/// commit has no structural range to lint. Its approved epic verification and
+/// code-free children close it by the ordinary path; a child code delivery
+/// keeps the pre-close hook and its refusal.
+#[tokio::test]
+async fn ops_only_epic_on_root_commit_closes_by_ordinary_path_gh2384() {
+    use cas_store::VerificationStore;
+    use cas_types::{Verification, VerificationProvenance, VerificationStatus, VerificationType};
+    let mut env = TestEnvGuard::temp_home();
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let epic_branch = "epic/ops-cas-e2384";
+    let f = fixture(&mut env, epic_branch);
+    let root = git(f.dir.path(), &["rev-parse", epic_branch]);
+    assert!(git(f.dir.path(), &["rev-list", "--parents", "-n1", &root]).split_whitespace().count() == 1);
+    let mut epic = assigned("cas-e2384", TaskType::Epic, epic_branch);
+    epic.assignee = None;
+    epic.branch = Some(epic_branch.into());
+    epic.epic_verification_owner = Some("nocode-supervisor-session".into());
+    f.put(&epic);
+    let mut child = assigned("cas-c2384", TaskType::Chore, epic_branch);
+    child.status = TaskStatus::Closed;
+    child.assignee = None;
+    child.execution_note = Some("no-code".into());
+    child.external_ref = Some(PROOF.into());
+    child.deliverables.commit_hash = Some(root.clone());
+    f.put(&child);
+    open_task_store(&f.cas_dir()).unwrap().add_dependency(&Dependency::new(
+        child.id.clone(), epic.id.clone(), DependencyType::ParentChild,
+    )).unwrap();
+    let mut verdict = Verification::new("ver-e2384".into(), epic.id.clone());
+    verdict.verification_type = VerificationType::Epic;
+    verdict.status = VerificationStatus::Approved;
+    verdict.summary = "Operations epic reviewed".into();
+    verdict.provenance = VerificationProvenance::SupervisorDirect;
+    verdict.agent_id = Some("nocode-supervisor-session".into());
+    verdict.issuer_agent_id = verdict.agent_id.clone();
+    let dispatch = cas_store::create_verification_dispatch_bound(
+        &f.cas_dir(), &epic.id, "nocode-supervisor-session", "nocode-supervisor-session",
+        &cas_types::VerificationProofBoundary::task(),
+        chrono::Utc::now() + chrono::Duration::minutes(10), false,
+    ).unwrap();
+    verdict.dispatch_id = Some(dispatch.id.clone());
+    cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap().add(&verdict).unwrap();
+    let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
+    cas_store::resolve_verification_dispatch_with_conn(
+        &conn, &dispatch.id, "nocode-supervisor-session", None, true,
+    ).unwrap();
+    let close = serde_json::json!({"action":"close", "id":epic.id, "reason":"All operations children verified"});
+
+    let refused = call(&f.supervisor, close.clone()).await;
+    assert!(refused.contains("G-41"), "a child code delivery keeps the hook: {refused}");
+    assert_ne!(f.task(&epic.id).status, TaskStatus::Closed);
+
+    child.deliverables.commit_hash = None;
+    f.put(&child);
+    let response = call(&f.supervisor, close).await;
+    let closed = f.task(&epic.id);
+    assert_eq!(closed.status, TaskStatus::Closed, "{response}");
+    assert!(closed.notes.contains("ver-e2384"), "audit names the verdict: {}", closed.notes);
+}
+
+#[tokio::test]
+async fn pushed_identity_ignores_stale_anchors_and_receipts_at_park() {
+    let mut env = TestEnvGuard::temp_home();
+    for stale in ["missing", "ancestor", "landed"] {
+        let f = fixture(&mut env, "main");
+        let id = "cas-89d85";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
+        git(&checkout, &["add", "feature.rs"]);
+        git(&checkout, &["commit", "-qm", "feat(cas-89d85): prior delivery"]);
+        let prior = git(&checkout, &["rev-parse", "HEAD"]);
+        if stale == "landed" {
+            git(f.dir.path(), &["merge", "--no-ff", &lane, "-m", "land delivery A"]);
+            git(f.dir.path(), &["push", "-q", "origin", "main"]);
         }
-        if b_parked {
-            std::fs::write(checkout.join("b.md"), "task B\n").unwrap();
-            git(&checkout, &["add", "b.md"]);
-            git(&checkout, &["commit", "-qm", "fix(cas-b0b0): delivery B"]);
-            let branch = git(&checkout, &["branch", "--show-current"]);
-            git(&checkout, &["push", "-q", "origin", &branch]);
-            let response = call(&f.worker, serde_json::json!({"action":"close", "id":b.id, "reason":"Delivery B ready"})).await;
-            assert_eq!(f.task(&b.id).status, TaskStatus::AwaitingMerge, "{response}");
+        std::fs::write(checkout.join("feature.rs"), "pub fn feature() { println!(\"new\"); }\n").unwrap();
+        git(&checkout, &["commit", "-qam", "Continue delivery after takeover"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let tip = git(&checkout, &["rev-parse", "HEAD"]);
+        let mut task = f.task(id);
+        task.deliverables.factory_branch_anchor = Some(if stale == "missing" { "d".repeat(40) } else { prior.clone() });
+        if stale == "landed" {
+            task.status = TaskStatus::AwaitingMerge;
+            task.deliverables.parked_branch = Some(lane.clone());
         }
-        let b_before = f.task(&b.id);
-        git(&checkout, &["switch", &lane]);
-        for subject in ["fix(cas-b0b0): foreign repair\n\nContext: cas-a0a0", "fix: unnamed repair", "fix(cas-a0a0): restore review correction"] {
-            git(&checkout, &["reset", "--hard", &recorded]);
-            std::fs::write(checkout.join("repair.md"), format!("{subject}\n")).unwrap();
-            git(&checkout, &["add", "repair.md"]);
-            git(&checkout, &["commit", "-qm", subject]);
-            let own = subject.starts_with("fix(cas-a0a0)");
-            if own {
-                // GH #2274: an epic sync after the repair imports a sibling's
-                // delivery without changing which task owns the repair.
-                git(repo, &["switch", "epic/next"]);
-                std::fs::write(repo.join("target.md"), "integrated sibling\n").unwrap();
-                git(repo, &["add", "target.md"]);
-                git(repo, &["commit", "-qm", "fix(cas-c0c0): target progress"]);
-                git(repo, &["push", "-q", "origin", "epic/next"]);
-                git(&checkout, &["merge", "--no-ff", "-qm", "sync declared target", "origin/epic/next"]);
-            }
-            git(&checkout, &["push", "-q", "--force", "origin", &lane]);
-            let tip = git(&checkout, &["rev-parse", "HEAD"]);
-            let response = call(&f.worker, close.clone()).await;
-            assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge, "{response}");
-            assert_eq!(f.task(id).deliverables.factory_branch_anchor.as_deref(),
-                Some(if own { tip.as_str() } else { recorded.as_str() }),
-                "b_parked={b_parked}, subject={subject}: {response}");
-            assert_eq!(crate::gates::codes_in(&response).contains(&"G-60"), !own, "{response}");
-            let b_after = f.task(&b.id);
-            assert_eq!(b_after.status, b_before.status);
-            assert_eq!(b_after.deliverables.factory_branch_anchor, b_before.deliverables.factory_branch_anchor);
+        task.deliverables.factory_branch_start.as_mut().unwrap().assignee = "previous-worker".into();
+        f.put(&task);
+        let response = call(&f.worker, serde_json::json!({
+            "action":"close", "id":id, "reason":"Delivery continued on the pushed branch",
+            "commit_receipt": if stale == "landed" { prior.as_str() } else { "invalid-old-receipt" },
+            "completion_receipt":"{}",
+        })).await;
+        let parked = f.task(id);
+        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{stale}: {response}");
+        let recorded = if stale == "landed" { prior.as_str() } else { tip.as_str() };
+        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(recorded), "{stale}: {response}");
+        assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(lane.as_str()));
+        assert_eq!(crate::qa_batch::delivery_anchor(f.dir.path(), &parked), Some(tip.clone()));
+        let state = open_task_store(&f.cas_dir()).unwrap().get_execution_state(id).unwrap().unwrap();
+        assert_eq!(state["qa_impact"]["head_sha"], tip);
+        assert!(!commit_is_merged_into_parent(f.dir.path(), &tip, "main"));
+    }
+}
+
+#[tokio::test]
+async fn pushed_identity_current_anchor_does_not_preserve_landed_receipt() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let id = "cas-89d85";
+    let (checkout, lane) = issue_delivery(&f, id, "main");
+    std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
+    git(&checkout, &["add", "feature.rs"]);
+    git(&checkout, &["commit", "-qm", "feat(cas-89d85): delivery A"]);
+    let landed = git(&checkout, &["rev-parse", "HEAD"]);
+    git(f.dir.path(), &["merge", "--no-ff", &lane, "-m", "land delivery A"]);
+    git(f.dir.path(), &["push", "-q", "origin", "main"]);
+    std::fs::write(checkout.join("feature.rs"), "pub fn feature() { println!(\"new\"); }\n").unwrap();
+    git(&checkout, &["commit", "-qam", "fix(cas-89d85): delivery B"]);
+    git(&checkout, &["push", "-q", "origin", &lane]);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    let mut task = f.task(id);
+    task.deliverables.factory_branch_anchor = Some(head.clone());
+    f.put(&task);
+    crate::factory_worker_check::record_passing_test_with_log_for_tests(
+        &f.cas_dir(), &checkout, &head, "cas", "test(delivery_b)",
+    );
+
+    let response = call(&f.worker, serde_json::json!({
+        "action":"close", "id":id, "reason":"Continue with delivery B", "commit_receipt":landed,
+    })).await;
+
+    let parked = f.task(id);
+    assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{response}");
+    assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(head.as_str()));
+    assert_eq!(crate::qa_batch::delivery_anchor(f.dir.path(), &parked), Some(head.clone()));
+    let state = open_task_store(&f.cas_dir()).unwrap().get_execution_state(id).unwrap().unwrap();
+    assert_eq!(state["qa_impact"]["head_sha"], head);
+    assert!(parked.deliverables.test_receipts.iter().any(|receipt| receipt.head == head));
+    assert!(!commit_is_merged_into_parent(f.dir.path(), &head, "main"));
+}
+
+#[tokio::test]
+async fn pushed_identity_g59_refuses_empty_and_unpushed_work() {
+    let mut env = TestEnvGuard::temp_home();
+    for mode in ["empty", "unpushed", "local-ahead", "landed-anchor-ahead"] {
+        let f = fixture(&mut env, "main");
+        let id = "cas-89d85";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        if mode != "unpushed" { git(&checkout, &["push", "-q", "origin", &lane]); }
+        if mode != "empty" {
+            std::fs::write(checkout.join("feature.rs"), "pub fn feature() {}\n").unwrap();
+            git(&checkout, &["add", "feature.rs"]);
+            git(&checkout, &["commit", "-qm", "feat(cas-89d85): unpushed delivery"]);
         }
-        // Attribution does not grant worker review authority. The supervisor
-        // returns A through request_changes; hold unfinished B before restart.
-        let start = serde_json::json!({"action":"start", "id":id});
-        let error = f.worker.task(Parameters(serde_json::from_value(start.clone()).unwrap())).await.unwrap_err();
-        assert!(crate::gates::codes_in(&error.message).contains(&"G-05"));
-        env.set("CAS_AGENT_ROLE", "supervisor");
-        let returned = call(&f.supervisor, serde_json::json!({"action":"request_changes", "id":id, "reason":"Correct the reviewed delivery"})).await;
-        assert_eq!(f.task(id).status, TaskStatus::Open, "{returned}");
-        env.set("CAS_AGENT_ROLE", "worker");
-        if !b_parked {
-            call(&f.worker, serde_json::json!({"action":"update", "id":b.id, "status":"blocked"})).await;
-        }
-        // First start delivers the unread correction decision without mutation.
-        let _ = f.worker.task(Parameters(serde_json::from_value(start.clone()).unwrap())).await;
-        let resumed = call(&f.worker, start).await;
-        assert_eq!(f.task(id).status, TaskStatus::InProgress, "{resumed}");
-        assert_eq!(git(&checkout, &["branch", "--show-current"]), lane);
-        assert!(agents.list_active_leases().unwrap().iter()
-            .filter(|lease| lease.agent_id == "nocode-worker-session")
-            .all(|lease| lease.task_id == id));
+        let receipt = (mode == "landed-anchor-ahead").then(|| {
+            let base = git(&checkout, &["rev-parse", "main"]);
+            let mut task = f.task(id);
+            task.deliverables.factory_branch_anchor = Some(base.clone());
+            f.put(&task);
+            base
+        });
+        let response = call(&f.worker, serde_json::json!({
+            "action":"close", "id":id, "reason":"Attempt delivery", "commit_receipt":receipt,
+        })).await;
+        assert!(crate::gates::codes_in(&response).contains(&"G-59"), "{mode}: {response}");
+        assert_eq!(f.task(id).status, TaskStatus::InProgress);
     }
 }

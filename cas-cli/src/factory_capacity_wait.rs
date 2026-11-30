@@ -437,8 +437,8 @@ pub(crate) fn admitted(root: &Path, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Read-only view, including stale-lease rejection, shared by status and tests.
-#[cfg(test)]
+/// Read-only view, including stale-lease rejection, shared by the director's
+/// idle relay (cas-f767), status and tests.
 pub(crate) fn view(root: &Path, worker: &str, now: DateTime<Utc>) -> Result<Option<CapacityWait>> {
     match read(&path(root, worker))? {
         Some(wait) if admission_current(root, &wait, now)? => Ok(Some(wait)),
@@ -567,12 +567,9 @@ fn reconcile_with_inventory(
             live_admission(root),
             wait.next_retry.to_rfc3339()
         );
-        crate::supervisor_notices::enqueue(
-            root,
-            &recipient,
-            "capacity_wait",
-            &detail,
-            &wait.episode,
+        crate::supervisor_notices::enqueue_with_context(
+            root, &recipient, "capacity_wait", &detail, &wait.episode,
+            Some(serde_json::json!({"decision_required":true})),
         )?;
         wait.notified = true;
         write(root, &wait).context("persist delivered capacity escalation")?;
@@ -617,7 +614,8 @@ fn reconcile_with_inventory(
         let total = reclaimable_bytes.map_or_else(|| "unknown (inventory incomplete)".to_string(), |bytes| format!("{bytes} bytes"));
         let detail = format!("Disk pressure is delaying builds. Waiting workers (cause at last refusal):\n{workers}\nNow: {}\nReclaimable target caches and review scratch (logical bytes): {total}\n{}\nThis notice updates only when waiting workers or reclaimable bytes change; tasks and leases remain active.", live_admission(root), if caches.is_empty() { "- none found" } else { &caches });
         let recipient = crate::supervisor_notices::resolve(&agents, None, waits[0].session.as_deref());
-        crate::supervisor_notices::enqueue(root, &recipient, "capacity_wait", &detail, &occurrence)?;
+        crate::supervisor_notices::enqueue_with_context(root, &recipient, "capacity_wait", &detail, &occurrence,
+            Some(serde_json::json!({"decision_required":true})))?;
         pressure.get_mut(&key).expect("pressure episode").notified = true;
         write_pressure(root, &pressure)?;
         notified += 1;

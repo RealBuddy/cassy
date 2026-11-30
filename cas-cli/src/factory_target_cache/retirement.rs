@@ -65,6 +65,7 @@ pub(crate) fn retire_workers_with_snapshot(
         Path::new(worktree),
         &artifacts.join(label),
         None,
+        (label != "_retired-workers").then_some(label),
         retirement_process_uses,
         |root, worktree| {
             let tasks = crate::store::open_task_store(root)
@@ -74,6 +75,76 @@ pub(crate) fn retire_workers_with_snapshot(
             Ok(registered_live_owner(root, worktree)? || !delivery_safe(agents, &tasks))
         },
     )
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_recycled_worker_slot(
+    cas_root: &Path,
+    worktree: &Path,
+    session: &str,
+    worker: &str,
+) -> anyhow::Result<()> {
+    let Some(owner_root) = cas_types::factory_scratch::managed_worktree_store(worktree) else {
+        return Ok(());
+    };
+    if owner_root.canonicalize()? != cas_root.canonicalize()?
+        || super::owner::slot_key(&crate::factory_scratch::worker_target_dir(worktree)).is_none()
+    {
+        return Ok(());
+    }
+    let tasks = crate::worker_sandbox_profile::worker_tasks(cas_root, Some(session), worker)?;
+    if let [task_id] = tasks.as_slice()
+        && super::owner::displaced_slot_artifact_owner(cas_root, worktree, task_id)?.is_some()
+    {
+        prepare_task_slot_for_launch(cas_root, worktree, task_id)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_task_slot_for_launch(
+    cas_root: &Path,
+    worktree: &Path,
+    task_id: &str,
+) -> io::Result<()> {
+    use super::owner;
+    let cas_root = cas_root.canonicalize()?;
+    let worktree = worktree.canonicalize()?;
+    let valid_owner = |label: &str| {
+        let mut components = Path::new(label).components();
+        matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+    };
+    if !valid_owner(task_id) {
+        return Err(io::Error::other("invalid retirement artifact owner"));
+    }
+    let displaced_owner = owner::displaced_slot_artifact_owner(&cas_root, &worktree, task_id)?;
+    if displaced_owner.is_none() && owner::slot_key(&crate::factory_scratch::worker_target_dir(&worktree)).is_some() {
+        return owner::assign_slot(&cas_root, &worktree, Some(task_id));
+    }
+    let previous = owner::assigned_predecessor(&cas_root, &worktree, task_id);
+    if displaced_owner.is_none() && previous.is_none() {
+        return owner::assign_slot(&cas_root, &worktree, Some(task_id));
+    }
+    let config = crate::config::Config::load(&cas_root).map_err(io::Error::other)?;
+    let artifacts = crate::config::project_factory_artifacts_root(
+        &cas_root,
+        &crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref()),
+    );
+    if let Some(previous) = previous
+        && !retire(&cas_root, &previous, &artifacts.join(task_id), None, Some(task_id), retirement_process_uses, registered_live_owner)?
+        && owner::assigned_predecessor(&cas_root, &worktree, task_id).is_some()
+    {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "predecessor build slot is still in use"));
+    }
+    if let Some(displaced_owner) = displaced_owner {
+        if !valid_owner(&displaced_owner) {
+            return Err(io::Error::other("invalid retirement artifact owner"));
+        }
+        if !retire(&cas_root, &worktree, &artifacts.join(displaced_owner), None, None, retirement_process_uses, registered_live_owner)? {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "adopter build slot is still in use"));
+        }
+    }
+    owner::assign_slot(&cas_root, &worktree, Some(task_id))
 }
 
 fn task_owned_by(task: &cas_types::Task, agents: &[cas_types::Agent]) -> bool {
@@ -128,10 +199,10 @@ fn retirement_process_uses(worktree: &Path, cache: &Path, descriptors: &[i32]) -
     }
 }
 
-fn registered_live_owner(cas_root: &Path, worktree: &Path) -> io::Result<bool> {
+pub(super) fn registered_live_owner(cas_root: &Path, worktree: &Path) -> io::Result<bool> {
     let store = crate::store::open_agent_store(cas_root).map_err(io::Error::other)?;
     let agents = store.list(None).map_err(io::Error::other)?;
-    Ok(agents.iter().any(|agent| {
+    if agents.iter().any(|agent| {
         agent
             .metadata
             .get("clone_path")
@@ -139,6 +210,13 @@ fn registered_live_owner(cas_root: &Path, worktree: &Path) -> io::Result<bool> {
             .is_some_and(|path| path == worktree)
             && crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent)
                 .is_live()
+    }) {
+        return Ok(true);
+    }
+    use crate::ui::factory::process_groups::{self, ProcessGroupStatus};
+    Ok(process_groups::list(cas_root)?.iter().any(|record| {
+        worktree.file_name().is_some_and(|name| name == record.worker_name.as_str())
+            && matches!(process_groups::status(record), ProcessGroupStatus::Live | ProcessGroupStatus::Unverifiable)
     }))
 }
 
@@ -147,6 +225,7 @@ fn retire(
     worktree: &Path,
     artifacts: &Path,
     expected_head: Option<&str>,
+    task_id: Option<&str>,
     probe: impl Fn(&Path, &Path, &[i32]) -> bool,
     registry: impl Fn(&Path, &Path) -> io::Result<bool>,
 ) -> io::Result<bool> {
@@ -195,7 +274,7 @@ fn retire(
         Ok(_) => {}
     }
     #[cfg(unix)]
-    let target_lease = match super::owner::for_retirement(cas_root, &worktree) {
+    let mut target_lease = match super::owner::for_retirement(cas_root, &worktree) {
         Ok(Some(lease)) => lease,
         result => {
             let bytes: u64 = WalkDir::new(&target)
@@ -292,6 +371,15 @@ fn retire(
         ));
     }
     copy_evidence(&target, &destination)?;
+    #[cfg(unix)]
+    if super::owner::slot_key(&target).is_some()
+        && let Ok(metadata) = fs::symlink_metadata(worktree.join("target"))
+        && metadata.is_dir()
+    {
+        let local_evidence = destination.join("worktree-target");
+        fs::create_dir(&local_evidence)?;
+        copy_evidence(&worktree.join("target"), &local_evidence)?;
+    }
     // Recheck identity/liveness after potentially large evidence copies.
     #[cfg(unix)]
     if !target_lease.revalidate(&target)? {
@@ -308,6 +396,26 @@ fn retire(
         return Ok(false);
     }
     crate::factory_scratch::reclaim_test_tmp(cas_root, &worktree)?;
+    #[cfg(unix)]
+    if super::owner::slot_key(&target).is_some() {
+        let receipt = serde_json::json!({
+            "worktree": worktree, "head": head, "target": target,
+            "evidence": destination, "status": "evidence-durable-before-slot-release",
+        });
+        durable_write(&destination.join("RETIREMENT.json"), &serde_json::to_vec_pretty(&receipt).map_err(io::Error::other)?)?;
+        for entry in fs::read_dir(&target)? {
+            let entry = entry?;
+            if entry.file_name() == super::owner::MARKER || is_build_output(&entry.path()) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        return target_lease.release_slot(task_id).map(|()| true);
+    }
     // A sibling keeps the rename on the target's filesystem; in-tree that
     // sibling is the checkout itself.
     let quarantine = target
@@ -357,22 +465,18 @@ fn durable_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     .sync_all()
 }
 
+fn is_build_output(path: &Path) -> bool {
+    matches!(path.file_name().and_then(|name| name.to_str()),
+        Some("debug" | "release" | "doc" | "package" | "tmp" | ".rustc_info.json" | "CACHEDIR.TAG"))
+        || path.join("debug/.cargo-lock").exists() || path.join("release/.cargo-lock").exists()
+}
+
 fn copy_evidence(target: &Path, destination: &Path) -> io::Result<()> {
-    // Standard profiles and Cargo target triples are regenerable. All other
-    // files (logs, JSON receipts, nextest XML, fixture evidence) are preserved.
-    let build_root = |entry: &walkdir::DirEntry| {
-        entry.depth() == 1
-            && (matches!(
-                entry.file_name().to_str(),
-                Some("debug" | "release" | "doc" | "package" | "tmp")
-            ) || (entry.path().join("debug/.cargo-lock").exists()
-                || entry.path().join("release/.cargo-lock").exists()))
-    };
     for entry in WalkDir::new(target)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
-            !build_root(entry)
+            !(entry.depth() == 1 && is_build_output(entry.path()))
                 && !matches!(entry.file_name().to_str(), Some("node_modules" | ".cache"))
         })
     {
@@ -382,9 +486,6 @@ fn copy_evidence(target: &Path, destination: &Path) -> io::Result<()> {
             .strip_prefix(target)
             .map_err(io::Error::other)?;
         if relative.as_os_str().is_empty() {
-            continue;
-        }
-        if matches!(relative.to_str(), Some(".rustc_info.json" | "CACHEDIR.TAG")) {
             continue;
         }
         if entry.file_type().is_symlink() {
@@ -475,6 +576,73 @@ mod tests {
         let artifacts = temp.path().join("artifacts/cas-fixture");
         (temp, root, worker, artifacts)
     }
+
+    #[test]
+    fn repair_worker_inherits_released_build_slot_cas_7962() {
+        use super::super::owner;
+        use cas_types::{Agent, AgentRole, Task, TaskStatus};
+
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, worker, _) = fixture();
+        let root = root.canonicalize().unwrap();
+        let worker = worker.canonicalize().unwrap();
+        let repair = root.join("worktrees/repair");
+        let unrelated = root.join("worktrees/unrelated");
+        let artifacts_base = temp.path().join("artifacts");
+        fs::write(root.join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts_base)).unwrap();
+        let task_id = "cas-fixture";
+        let artifacts = crate::config::project_factory_artifacts_root(&root, &artifacts_base).join(task_id);
+        for (path, branch) in [(&repair, "factory/repair"), (&unrelated, "factory/unrelated")] {
+            super::super::tests::git(root.parent().unwrap(), &[
+                "worktree", "add", "-qb", branch, path.to_str().unwrap(),
+            ]);
+        }
+        let task = Some(task_id);
+        owner::assign_slot(&root, &worker, task).unwrap();
+        let target = crate::factory_scratch::worker_target_dir(&worker);
+        let product = target.join("debug/deps/libwarm.rmeta");
+        fs::create_dir_all(product.parent().unwrap()).unwrap();
+        fs::write(&product, b"warm").unwrap();
+        fs::write(target.join("selected.log"), b"worker evidence").unwrap();
+        let release = |worker: &Path| retire(&root, worker, &artifacts, None, task, |_, _, _| false, |_, _| Ok(false)).unwrap();
+
+        let builder = owner::acquire(&root, &worker).unwrap().unwrap();
+        assert!(!release(&worker));
+        owner::assign_slot(&root, &unrelated, None).unwrap();
+        assert_ne!(crate::factory_scratch::worker_target_dir(&unrelated), target);
+        owner::assign_slot(&root, &repair, None).unwrap();
+        let repair_target = crate::factory_scratch::worker_target_dir(&repair);
+        assert_ne!(repair_target, target);
+        drop(builder);
+        assert!(release(&worker));
+
+        let session = "repair-session";
+        let mut repair_worker = Agent::new_with_role("repair-id".into(), "repair".into(), AgentRole::Worker);
+        repair_worker.factory_session = Some(session.into());
+        repair_worker.metadata.insert("clone_path".into(), repair.to_str().unwrap().into());
+        let mut adopted = Task::new(task_id.into(), "Repair task".into());
+        adopted.assignee = Some(repair_worker.name.clone());
+        adopted.status = TaskStatus::InProgress;
+        crate::store::open_task_store(&root).unwrap().add(&adopted).unwrap();
+
+        let old_builder = owner::acquire(&root, &repair).unwrap().unwrap();
+        assert!(crate::worker_sandbox_profile::relaunch_for_started_task(&root, &repair_worker, task_id).unwrap());
+        let requests = crate::store::open_spawn_queue_store(&root).unwrap().peek(10).unwrap();
+        assert!(requests.iter().any(|request| request.action == cas_store::SpawnAction::Recycle));
+        let prepare = || prepare_recycled_worker_slot(&root, &repair, session, &repair_worker.name);
+        assert_eq!(prepare().unwrap_err().downcast::<io::Error>().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(crate::factory_scratch::worker_target_dir(&repair), repair_target);
+        drop(old_builder);
+        prepare().unwrap();
+        assert_eq!(crate::factory_scratch::worker_target_dir(&repair), target);
+        let launch = cas_mux::worker_sandbox::LaunchInputs::default();
+        assert_eq!(launch.checkout_scratch(&repair), vec![target.clone()]);
+        assert_eq!(fs::read(product).unwrap(), b"warm");
+        assert_ne!(crate::factory_scratch::worker_target_dir(&worker), target);
+        assert!(!target.join("selected.log").exists());
+        assert!(WalkDir::new(&artifacts).into_iter().flatten().any(|entry|
+            entry.file_name() == "selected.log" && fs::read(entry.path()).unwrap() == b"worker evidence"));
+    }
     /// cas-3f93: retirement follows a target relocated under
     /// `[factory] scratch_root`, keeps its evidence, removes the whole target
     /// and quarantines beside it on the scratch filesystem.
@@ -512,7 +680,7 @@ mod tests {
         fs::write(target.join("worker-check.log"), "proof log").unwrap();
         let artifacts = temp.path().join("artifacts/cas-fixture");
         assert!(
-            retire(&root, &worker, &artifacts, None, |_, _, _| false, |_, _| Ok(false)).unwrap()
+            retire(&root, &worker, &artifacts, None, None, |_, _, _| false, |_, _| Ok(false)).unwrap()
         );
         assert!(!target.exists());
         assert_eq!(fs::read_to_string(worker.join("source")).unwrap(), "keep");
@@ -536,6 +704,7 @@ mod tests {
                 &root,
                 &worker,
                 &artifacts,
+                None,
                 None,
                 |_, _, _| false,
                 |_, _| Ok(false)
@@ -569,6 +738,7 @@ mod tests {
                 &worker,
                 &artifacts,
                 None,
+                None,
                 |_, _, _| false,
                 |_, _| Ok(true)
             )
@@ -583,6 +753,7 @@ mod tests {
                 &root,
                 &worker,
                 &artifacts,
+                None,
                 None,
                 |_, _, _| false,
                 |_, _| Ok(false)
@@ -602,6 +773,7 @@ mod tests {
                 &worker,
                 &artifacts,
                 None,
+                None,
                 |_, _, _| false,
                 |_, _| Ok(false)
             )
@@ -613,6 +785,7 @@ mod tests {
                 &root,
                 &worker,
                 &artifacts,
+                None,
                 None,
                 |_, _, _| true,
                 |_, _| Ok(false)
@@ -627,6 +800,7 @@ mod tests {
                 &root,
                 &worker,
                 &artifacts,
+                None,
                 None,
                 |_, _, _| false,
                 |_, _| Ok(false)
@@ -654,7 +828,7 @@ mod tests {
         let lease = super::super::owner::acquire(&root, &worker)
             .unwrap()
             .unwrap();
-        assert!(!retire(&root, &worker, &artifacts, None, probe, |_, _| Ok(false)).unwrap());
+        assert!(!retire(&root, &worker, &artifacts, None, None, probe, |_, _| Ok(false)).unwrap());
         drop(lease);
         // An abruptly dead/reused builder leaves an active record; start-time
         // mismatch must distinguish it from a currently live owner of that PID.
@@ -678,10 +852,10 @@ mod tests {
             process.join("fd/3"),
         )
         .unwrap();
-        assert!(!retire(&root, &worker, &artifacts, None, probe, |_, _| Ok(false)).unwrap());
+        assert!(!retire(&root, &worker, &artifacts, None, None, probe, |_, _| Ok(false)).unwrap());
         assert!(worker.join("target/worker-check.log").exists());
         fs::remove_file(process.join("fd/3")).unwrap();
-        assert!(retire(&root, &worker, &artifacts, None, probe, |_, _| Ok(false)).unwrap());
+        assert!(retire(&root, &worker, &artifacts, None, None, probe, |_, _| Ok(false)).unwrap());
         assert!(worker.join("source").exists());
         assert!(WalkDir::new(&artifacts).into_iter().flatten().any(|entry| {
             entry.file_name() == "junit.xml"
@@ -695,6 +869,7 @@ mod tests {
                 &root,
                 &worker,
                 &artifacts,
+                None,
                 None,
                 |_, _, _| false,
                 |_, _| Ok(false)

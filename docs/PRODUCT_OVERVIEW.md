@@ -836,6 +836,390 @@ If owner publication fails after the park, the outcome records that failure and 
   proof. Missing metadata, untested changes and unsuccessful checks still
   block close; project-specific CI names are supported.
 
+The director's 10-minute "CI unknown" merge decision applies only when CI could exist for the delivery. When every GitHub Actions workflow at the delivery tip provably skips a push to the factory branch (for example, pull-request-only workflows), the director raises no CI-unknown decision for that delivery. Unreadable workflows, an empty workflow set and filters it cannot evaluate still count as covered, so genuinely missing CI keeps its single bounded alert and clears once CI posts.
+
+Contained historical deliveries close under an operator recovery decision. The operator runs `cas task recovery-decision --scope <epic-id> --note "..."` once per epic from their own terminal; agent contexts and agent shells are refused, and the record lives under `.cas/operator/`. The command prints and records what the decision waives for that epic's contained, measured non-Tier-2 deliveries: a `reviewed-drop:` reason for G-56 (the named target commits must still cover every dropped path), the G-64 independent QA pass for the cited commit, and the G-70 missing pre-merge approval. A live registered supervisor closes each delivery with `operator_decision=<id>` and `commit_receipt=<containment commit>`, and never with `supervisor_override`. The close records the decision ID, scope and commit, creates no pre-merge approval and dispatches no post-merge review. G-164 refuses an unknown or foreign decision, a combined override and any delivery outside those conditions.
+
+### Slow task response recovery
+
+When a committed task operation answers before its follow-up finishes, the MCP response identifies the action and task and includes a bounded notes request. Start responses confirm assignment acceptance and direct callers to START CONTEXT and close checks once follow-up finishes. Close responses continue to describe close follow-up.
+
+A task show/get or notes read that reaches its response deadline includes pagination guidance and a structured recovery request with full=false, offset and limit. Notes writes retain mutation uncertainty/commit semantics and do not receive read-only retry advice.
+
+Legacy MCP callers without a factory session use the same live-supervisor lookup as unscoped lifecycle callers. This compatibility lives in the shared snapshot resolver so direct message routing and store wrappers agree. Explicit factory sessions retain owner availability, competing-name and foreign-session protections.
+
+A burst of directed messages to the supervisor is delivered as one turn. While the batch waits for its last delivery claim, it keeps every message it holds. A later queue refresh cannot send one of those messages on its own.
+
+A release train's supervisor notices (cut ready, post-merge close recovery) go only to the train's owner. A supervisor that does not own the train receives none of them, whether the owner runs on the same machine or another, and focusing the epic does not change that.
+
+A task start, queued or direct, never moves a worker's checkout while it is busy. A start that would switch, cut or reset the checkout waits with code G-165 while the worker has a live detached run or uncommitted changes. A queued start proceeds on a later queue pass once the checkout is clear. Journey runs, worker pre-push rows and foreground capped checks register a run bound to their own process, so they hold the checkout for their whole life. A start that leaves the checkout as it is, such as resuming on the task's own branch, is not held.
+
+A task close that outlives its MCP response budget returns progress with a durable continuation ID. The task's final outcome note uses the same identity, so workers can observe a delayed park or refusal without repeating the mutation. Only a checked close or park reports a committed disposition; a parked delivery still awaits its merge verdict.
+
+The director's "CI unknown" merge decision names its evidence. It quotes the exact GitHub check-runs query for the delivery tip and why the answer was not settled, for example skipped test checks or only a deployment preview reported. The conclusions themselves are unchanged.
+
+- **Worker OS sandbox** - on macOS, a Claude worker's Bash tool runs in Claude Code's sandbox with a profile Cassy generates at launch:
+  - **Writable:** the worktree, the artifact and scratch roots, the operator's effective write roots and the capped runner's `CAS_ROOT` directories.
+  - **Git:** the worktree's own git directory, objects, `factory/*` refs and remote-tracking refs. The shared `.git` directory is never writable as a whole, and its `config`, `hooks` and worktree config are denied.
+  - **Denied:** writes to protected secret files such as `.env`, keys and certificates.
+  - **Network:** GitHub, crates.io and the npm registry.
+
+  In shadow mode (`factory.claude.worker_sandbox=shadow`, the default), the text guards the sandbox replaces count would-deny facts for sandboxed Bash calls instead of refusing them. `cas gates report` shows these in its `shadowed` column. Write and Edit tools, Linux workers and supervisors keep the guards; `off` launches workers without the sandbox.
+
+Worker registration proves the harness connected, while a native transcript turn proves it took its first prompt. The daemon watches registered Claude launches through the five-minute first-prompt grace. A timeout records a failed spawn and sends a critical notice with the promised task and recovery steps. A confirmed PTY teardown releases the preassignment; uncertain teardown preserves the binding for recovery.
+
+The local quarantine ledger hides rows whose home project cannot be established, and a decision applies to the row that existed when it was taken. Because the ledger is keyed by bare task id, an entry older than a local task stamped with this project's identity is stale: pull applies that task's peer updates, its queued pushes are kept, and it stays on the board. Rows that already existed when they were quarantined, and ids whose local row belongs to another project or has no origin, remain quarantined.
+
+Commander sends are taken in turn per conversation. A Send made while an earlier Send on the same conversation is still being held waits behind it instead of being dropped, so a quick second message during a network outage is held with the first and both are delivered once, in order, when the network recovers. A turn ends as soon as its message is held, before it is flushed to the supervisor.
+
+A named Commander journey prepares its source-bound snapshot before starting Playwright's webServer clock. Memory admission can wait normally; refusal reports NOT_STARTED with reason memory_admission and exit code 75, without claiming a journey failure. Ready snapshots are verified before serving, while fixture-only and registered-hub configurations avoid local snapshot builds.
+
+Watchdog notices that concern one task name that task in their header. When the supervisor's inbox delivers such a notice after the task has closed or been cancelled, it marks the notice stale instead of showing it, so finished work never prompts a recovery step.
+
+Park evidence summaries stay below sixteen KiB per note. Full publication details live in the task's evidence-sync report; large manifests are published as verified artifacts and restored by the reviewing machine. Automatic evidence scans skip dependency and repository metadata trees, while small and legacy inline manifests remain readable.
+
+### Task-bound QA metadata
+
+Task QA predictions read the registry and product overview from the assigned worker checkout, including linked worktrees sharing a primary Cassy store. The checkout must share Git repository identity with the task's effective work target. Tasks without a worker checkout use the resolved target repository; a checkout from another repository produces a diagnostic instead of supplying unrelated metadata.
+
+Task show provides current registry/impact context independently of historical creation notes, with structured QA impact on full reads. Task start recomputes prediction for its response and saved start advisories. Finding label validation and priority normalization use the same task-bound main journey declarations; an unrelated primary-checkout journey still fails validation. Metadata is read locally without changing the registry, checkout or historical notes.
+
+An integrated delivery can end in a merge whose two parents carry the same tree. Content proof recovers the task's work from their common base instead of treating an empty merge delta as an empty delivery. Exact-anchor integration and later unrelated target changes preserve this proof; missing or reverted content and foreign task ownership still refuse.
+
+### Retained worker publication counts
+
+Factory GC reports, epic status and startup retained-worktree diagnostics distinguish `ahead_of_own_remote` from `on_no_remote`. The former counts commits ahead of the same worker branch on the selected push remote (origin when configured, otherwise the first remote); the latter counts commits absent from all remote-tracking refs. A missing own tracking ref reads `missing`, an unsuccessful probe reads `unknown`, and a repository without remotes reads `no_remote` with a separate `ahead_of_local_target` count. Reports use local tracking refs without fetching or modifying the checkout.
+
+A checkout remains visible when its own remote is behind even if all its commits are already published on another remote branch. Clean checkouts with no local work remain absent; a missing own remote is never presented as zero commits ahead.
+
+A parked worker receives an informational, quiet receipt when its approved PR
+merges. The receipt records the task and merge commit without asking for another
+close. Cassy's merge/verdict path owns finalization; missing approval and timeout
+recovery remain addressed to the supervisor who owns that delivery.
+
+Cassy bug reports search the selected component tracker before filing. Task deduplication requires component ownership: a matching remote work target, or a local task in the component's source project or explicitly configured tracker project. Product tasks mentioning the same refusal remain unchanged; genuine component matches receive the new evidence.
+
+A worker's own pending reminder for its in-progress task is a declared wait. Stall detection skips the worker while that reminder is pending, the same way idle detection already did, and restarts its nudge-then-escalate ladder once the reminder has fired. A parked delivery (awaiting merge) or a blocked task is never treated as stalled.
+
+Each MCP backend records its PID and version when its daemon starts. That record is the only proof of the live server's version for `worker_status`, the post-install stale-server notice and Commander's Reload Cassy. The write takes its database lock up front, so another factory process writing at the same moment, for example during a reconnect or a launch burst, delays the record instead of discarding it.
+
+A delivery merge grants publication authority over its source delivery, not
+unrelated work already on the local target. Fresh origin evidence under the
+target lock detects unrelated unpublished target history and refuses with its
+exact commit list. That work requires a separate publication decision; the merge
+preserves source, local target and origin. Ordinary and transactional publication
+use the fence, while equal and behind targets keep their existing merge path.
+The delivery's own ancestry and its single integration merge are authorized.
+Typed receipt failures persist before network reads, and detached candidate
+validation preserves concurrent writers before a reviewed publication is refused.
+
+Worker task admission reconciles stale leases against terminal task state. A cancelled or closed predecessor cannot prevent the next assigned task from starting, including during queue repair. Unfinished assignments and claims still enforce one active task per worker.
+
+An explicit `spawn_workers branch=` request checks the first assigned task's effective target before queueing. Disagreements identify both branches and leave the task and queue unchanged. Supervisors correct the task through the existing target update operation, then retry; launch briefs do not grant target authority. Correctly targeted replacements start from their declared target while foreign-commit protection remains in force.
+
+An unparked task with an untouched source cannot silently change to an integration target that excludes its recorded start base. Cassy refuses the ordinary edit and provides explicit recovery: the assigned worker first starts an Open task on its old lane, then the supervisor corrects the target and approves a clean replacement branch from the new target. The original lane stays preserved. Nonempty or rewritten deliveries keep their recorded boundary and existing recovery; dirty-work and commit-attribution protections remain in force.
+
+Task read offsets are UTF-8 byte cursors for show, get and notes. Task list
+rejects a supplied offset instead of silently returning its first page again;
+list callers select results with filters and a limit.
+
+Release membership reconciles lane CI that completed after an Advisory merge.
+The release preview checks the immutable delivery anchor using the normal lane
+CI classifier, accepting successful documentation checks with classified code
+skips. It retains merge containment checks and leaves the historical admission
+unchanged. Pending, failed, missing, and different-anchor CI cannot authorize
+release membership.
+
+A supervisor can approve a clean replacement task branch with a recovery suffix
+after retiring a delivery's proof scope. Blocked recovery distinguishes retained
+branch history and commit capture from active review or merge authority. The
+worker resumes, publishes the fresh branch and parks normally; the old local and
+origin refs remain intact, and the prior anchor stays in the audit history.
+
+A team task push rejected for a stale revision is recovered by one pull. The pull adopts the cloud's current revision and rebuilds the queued push from the local row, including when the local row is a parked or closed delivery that outranks the cloud's older Open state. A pull blocked by a store veto or a row owned by another project still leaves the push parked as an explicit conflict.
+
+A train-merge queue is held by its recorded supervisor only while that session is live. When the train's owner has changed and the prior supervisor has ended, the current train owner's train_merge adopts the queue, settles entries already merged and resumes it. A live prior owner still holds the queue, and only the current train owner may adopt it.
+
+Lane CI attributes failures against the newest target commit already contained in the delivery. A worker's later train merge therefore updates the comparison point instead of leaving inherited train failures blamed on that delivery. An unavailable target can still fall back to the recorded ancestor; genuine delivery-caused failures remain red.
+
+A close retry that completes its checks and evidence publication at the same parked tip confirms that durable park with a COMMITTED continuation while follow-up runs. It preserves the existing anchor and delivery cycle. A close still waiting for required pre-park evidence publication remains in progress; this confirmation does not bypass that review fence.
+
+A worker can shut down after close follow-up finishes: the continuation releases its ownership lock before signaling that its work is idle.
+
+After a supervisor approves blocked supplemental work in the same reviewed scope, the worker resumes directly with task start. An existing delivery or verification proof stays intact; progress notes carry supplemental findings. Changing that reviewed scope still requires the supervisor to recover its proof cycle first.
+
+Reminder admission tolerates transient write contention from other factory processes. A `coordination action=remind` request retries a held write lock within the store's bounded write budget and records the reminder exactly once; persistent contention is refused with no reminder stored.
+
+Push-branch delivery authority comes from the worker's pushed, parked anchor.
+An active task or missing anchor cannot authorize integration, even when a
+supervisor explicitly names it and CI is advisory. Clean, dirty and retired
+workers all use the live origin proof for that immutable anchor before Git can
+merge it. A local-only rebase remains on the worker, preserving the target.
+Local-merge tasks keep their local delivery policy; already-integrated receipts
+can still report containment without merging unfinished work.
+
+Approved completion receipts require the same live source-ref check before
+fresh integration. Receipt recovery can proceed without that ref only after
+live origin containment proves the delivery is already published.
+
+Lane CI records each own/ring invocation and replays it at the delivery head before building the base. This preserves archive identity, selection and partition while avoiding contamination from base dependencies in the shared target directory. Repeated delivery failures that pass at base are caused; failures that pass the identical head invocation remain unattributed and red. Older receipts without replay metadata and empty replays stay unresolved.
+
+A merge retry after a failed pre-merge candidate preparation reports that failure again. The retry resolves the same source, target and context as the first attempt, and each failed attempt sends its own failure notice to the supervisor, so a held merge never waits on a background preparation that has already ended. A successful preparation still reports one ready notice, and publication still requires the exact review.
+
+A coordination send that outlives its response deadline is never left without an identifier. It keeps running under a `send-` continuation id returned with `mutation_outcome=IN_PROGRESS`; `message_status id=<continuation id>` answers IN_PROGRESS, COMMITTED with the notification id, NOT_COMMITTED only when the send returned a refusal before any write, or UNKNOWN when no write was confirmed, and a `send_outcome` notice delivers the final outcome to the sender.
+
+### Revalidating an already-landed task
+
+When a supervisor reopens a task whose delivery already landed, the next cycle may only confirm that landed work on the current tree. That cycle can close with `no_delivery=true`. The prior cycle's retained commits are exempt only when every one of them is on the integration target. The new cycle must add no commit that names the task after its recorded start. Anything else keeps the ordinary close contract. Verification still applies. While the close waits for its verdict, the worker can start their next queued task, and Cassy resumes the close on the verdict.
+
+A replacement worker on a reassigned task reaches a bound lane without a supervisor override. When the predecessor's branch is untouched, start binds the replacement's own branch automatically. When the predecessor committed work, that branch is kept, the replacement keeps working and delivers, and the supervisor's `rebind_branch` then binds the replacement's branch.
+
+A QA ledger written on another machine keeps passing the evidence check after its evidence directory is restored. A capture cited by the writing machine's absolute artifacts path is found at the same place under the local task directory; it must still sit inside the ledger directory, and the ledger file is never rewritten.
+
+Historical integrated-delivery recovery accepts the prescribed supervisor
+command when the receipt resolves to the task's exact recorded anchor already
+contained in its declared target. A completed reviewer ERROR, either legacy or
+bound to the resolved dispatch, does not trap that recovery in G-70. The audit
+records the supervisor, receipt, target and original error; the original verdict
+and dispatch remain intact, and the new record is a verification skip rather
+than a pre-merge approval. Pending or rejected reviews retain their authority.
+
+Literal supervisor messages resolve the worker's live session owner from one registry snapshot. Unavailable or competing owners return structured reasons and supervisor status, session and heartbeat details. Same-name restart ordering and legitimate sessionless fallback remain supported, while metadata cannot borrow an explicitly different factory's supervisor.
+
+A factory worker owns two kinds of branch: `factory/<name>` and `factory/<name>-<task-id>`. The tool guard and the installed pre-commit and pre-push hooks all apply this one rule, from the branch name alone. A branch's owner is never guessed from its name: a refusal names another worker only when that worker is registered. When the branch isn't yours, the refusal prints how to save your edits and switch back. Registration keeps worker namespaces exclusive: a worker name cannot extend another worker's name across a hyphen (`ab-owner` beside `ab` is refused), while `eager-panda-2` and `eager-panda-27` both register. Supervisors own no factory branches and are exempt.
+
+`transfer adopt_branch` adopts the delivery a task actually holds, never anything past it. It works when the receiver already sits on one of the task's branches. It also works when the receiver is at a newer train tip with no work of its own, and after a review return has moved the task's anchor into history.
+
+Finding label updates that claim main reach without a declared live main journey emit gate `G-161`. The existing `finding_main_journey_required` rule data and preservation of task fields remain unchanged.
+
+- **Worker OS sandbox, per task** - a sandboxed worker's Bash writes reach only its current tasks' artifact directories and its own checkout's scratch, never a sibling task's evidence. The profile is fixed at launch, so starting a task it does not cover relaunches the worker with a new profile; the task stays started and the relaunched worker resumes it.
+
+A recorded capacity wait (an admission refusal with its scheduled retry, fenced to the worker's current task lease) counts as a worker wait, like a running build. The director withholds idle and detached-exit notices for it; the capacity-wait escalation after a long wait and notices for real check failures are unchanged.
+
+A worker with a spawn or recycle still in flight in the durable spawn queue is not idle. The director withholds its idle and pending-delivery notices until the replacement registers, then resumes the normal one-notice-per-episode behaviour.
+
+The recorded start boundary decides which branch close measures. After a rebind, the rebound lane is the close-measured branch whether its tip is local, only on origin, or not yet committed, and the merge-reality check judges that same lane. The old per-task branch is never measured in its place.
+
+Spawn keeps worker namespaces exclusive across machines too. A new worker name is refused (`WORKER_NAME_OVERLAPS`) when it would share a `factory/` namespace with a registered worker or with an existing local or origin `factory/*` branch. A name's own task branches never block it. `cas factory` applies the same check to its initial names, including `--worker-spec` names, and workers added later from the GUI or WebSocket go through it before they are bound or launched. It stops when the registry cannot be read. Generated names, including the daemon's fallback names, skip such candidates, and overflow minion names read `kevin2`, not `kevin-2`. `cas doctor` reports any overlap that already exists in a `worker names` row, with the way back, and changes nothing.
+
+A changed Playwright helper with no tests of its own is proved through the specs that import it. Worker-check runs each importing spec under the Playwright config that lists it, and park accepts the helper only when every importing spec has a passing capped run at the tip. A spec run on its own under its config counts the same way, and so does its ordinary five-pass stability run when that run covered every test of the spec; a partial selection, a missing spec or an unrelated spec does not.
+
+Park evidence publication is limited to declared evidence: top-level files in the task evidence directory, LEDGER.md and the paths its rows cite (read exactly as the ledger gate reads an evidence cell, including absolute and other-machine paths), files the close reason cites, and the `qa/` bundle and `terminal-qa/` receipt trees Cassy's verifier reads. Nested files nothing cites are listed in the evidence report as "uncited; not published" and are never uploaded, so a source snapshot or raw capture tree kept beside the proof cannot flood the task with artifact notes or exhaust the close deadline. Routed builds still require their ledger citations, and a cited file that is missing still refuses the park.
+
+Worker ready handoffs, blockers and merge requests bypass the supervisor message wake cap and burst debounce. Status messages retain the sender-pair cap, and quiet messages stay readable without starting a turn.
+
+- **Home-gateway worker transport** - a project can route its Claude and Codex workers through the operator's own model hub with `factory.gateway.enabled = true`. The hub endpoint and client key file usually live in the user-level `~/.cas/config.toml` (`factory.gateway.endpoint`, `factory.gateway.key_file`); only the project's own `enabled` turns it on, and `clients` limits which harnesses are routed. Only loopback and tailnet endpoints are accepted, and the key file must be mode 0600. Workers keep the account directory native selection chose, so hooks, MCP and sessions are unchanged; Claude gets the hub as its base URL and Codex a per-launch provider override, with no write to the account directory. The key is read from its file when the worker process starts and never appears in argv, configs or logs. Before launch, the hub's model listing must answer for the key; if it does not, the worker starts direct on the same account. `worker_status` shows `transport: gateway <endpoint>` or `transport: direct (gateway fallback: <reason>)`. Requests carry a `cassy/<worker>` client identifier in the user agent. With the setting absent or false, worker launches are unchanged.
+
+- **Home-gateway routing in Commander** - New session offers a **Worker route** for the chosen project: Direct or Home gateway. Its preselection follows the project's `factory.gateway.enabled`, so it is off unless the project opted in. The step names the routed workers (Claude and Codex, or the project's `clients`) and says the supervisor and other workers stay direct. The gateway option is disabled, with the readiness reason, when the hub's private endpoint, mode-0600 key or model listing fails. The choice is sent as `routing` and pinned on the session's factory daemon (`CAS_FACTORY_GATEWAY`), so worker spawns follow it rather than a later config edit. A session started outside Commander pins the project's setting when its daemon starts, so a later config edit never changes that session's workers. Each Team lane shows the worker's effective route: Home gateway, Direct, or Direct · gateway fallback with its reason. The hub address is never sent. Accounts adds a read-only **Home gateway** section per machine with hub readiness and the hub's upstream accounts: masked label, provider, state, and requests and failures in the recent window. A machine with only the dashboard keys (no routing endpoint) shows routing off and still lists these accounts read-only. They come from the hub's existing dashboard, configured by the user-level `factory.gateway.dashboard` and `factory.gateway.dashboard_key_file` settings. Cassy uses that key only to GET the dashboard's auth-file listing and refuses every other path. A native profile does not pin a hub account; the hub picks per request. Codex Team accounts are counted, never listed, and nothing in the section is selectable. **Shared quota:** with those dashboard keys set, Accounts and New session read each login's quota from the hub's per-login rate-limit signals, matched by provider and login email on the machine. Every machine reading the same hub shows one number for the same login. An unreachable hub shows no number, never a local read in its place. A ↻ check while a hub is configured is drawn muted and named as that machine's own check. The keys are read-only and separate from routing: without `factory.gateway.endpoint`, a machine never routes its workers.
+
+- **Operations-only epic close** - an epic whose children are all terminal, with no code delivery on the epic or any child, and whose epic verification is approved closes through ordinary `task action=close`, including when its branch has no structural delivery range (for example, a repository's root commit). The close records an audit note naming the approved verdict and child count. Any child code delivery keeps the pre-close structural lint and its refusal.
+
+**Runnable test-proof prescriptions.** Park never demands a capped run that can't happen. The runner comes from the test API a file imports, so a Vitest spec that drives a browser with Playwright's library gets a Vitest run. Any JavaScript selection that runs no test (for example `vitest related` for a page no test imports, or a named changed-test run that matches no runtime name) runs the owning package instead, and park accepts that package's passing run for the changed tests and inputs inside it. `cas factory worker-check -- <runner> <package>/package.json` runs a package directly, and it is what park prescribes when a package has no JavaScript change to name. A named Rust selection that runs zero tests (nextest's "no tests to run") runs its crate once instead, and park accepts that crate pass for the changed tests; a failing run still refuses. Deleted files owe no proof. Journey specs the QA registry declares against a deployed host (their Playwright config starts no local `webServer`), and helpers only those journeys import, follow the journey lane (batch QA), not worker capped passes; a registered journey against a locally served app, such as hub-web's, is still owed by the worker. A passing receipt at the exact commit counts from any worktree of the repository, so a supervisor can prove a stopped worker's delivery from that worker's worktree.
+
+- **AC checklist at park** - A factory delivery whose task has acceptance criteria or supervisor decision notes parks only with `AC-CHECKLIST.md` in its task artifacts. It holds one row per acceptance criterion (`AC<n>`) and per supervisor ruling (`D<n>`): `MET` with a `file:line` and a receipt, or `NOT MET`/`NARROWED` with a reason. A narrowing parks only when a supervisor decision note names its item, so scope is asked, never narrowed silently. Supervisor decision notes are recognised from the notes tool's authenticated record, not from note text a worker could write. Task start lists the required rows, and one park refusal lists every failing row.
+
+- **Doc fragments at park** - Park refuses a delivery that changes product source without its `docs/product-overview.d/<task>.md` fragment (G-167), and a bug fix that changes files a live journey owns without a `docs/qa/bug-families/<slug>.yaml` naming the task (G-168). Both misses appear in the same park reply. A decision note `no overview: <reason>` or `no bug family: <reason>` waives each; docs- and test-only deliveries owe neither.
+
+When Cassy's automatic verifier approves a saved no-code or no-delivery close, Cassy runs that close for the review's owning supervisor, so a release-train task closes without supervisor action. If a real gate holds the close, Cassy saves the gate's code and message on the task, and the supervisor's five-minute alert names it instead of reporting a generic hold.
+
+- **Every finding in one verdict** - The task verifier runs every phase (acceptance criteria, plan fit, ruling fit, fake seams and simplicity) on every review, including after a completeness failure or a missing or invalid QA ledger. One rejection lists all blocking findings, so a worker fixes them in one round. Approval rules are unchanged: any blocking finding still rejects.
+
+- **Worker lanes** - `lane=` resolves a registry route in order. `standard` is GPT-6.2 Sol at xhigh, then high, then Claude Sonnet 5.5 at high when no Codex account is eligible; `light` is GPT-6.2 Sol at low, then Luna 6, then Opus 5.5 low; `heavy` and `taste` are Claude Fable 5.2 at high, then Opus 5.5. The supervisor lane and every explicit recipe, including gpt-6.1-sol, keep working. `heavy` is for tasks the supervisor marks heavy; QA passes, release mechanics and docs use `standard`.
+
+- **Fresh hub quota without traffic** - Besides the rate-limit signals on proxied requests, Accounts and New session read the hub's latest completed codex-inspection run. Its timer reads each account through the provider's zero-cost usage endpoint. For each login the newer of the two reads wins, so a Codex login stays current while no Codex work routes through the hub, and every machine still shows one number. Cassy reads the runs list and one run by id with the dashboard's read-only key; starting or cancelling a run is refused.
+
+- **Parent-plan artifacts in child verification** - A child task's pre-merge verifier receives the artifacts its parent epic cites. Each cited `art-` ID resolves against the task that owns it within the project's scope, so an epic can mention another task's artifact. A mention that no task in scope owns reaches the verifier as missing context and never refuses the merge. A resolved artifact must still be available and unrevoked, and its bytes must match before the verifier reads them.
+
+- **Dead-code sweep at park** - park compares the delivery's diff with its head tree and refuses, in one list, every TS/JS function, method, export or type, Rust `pub` item and CSS class whose last reference the delivery removed (gate G-169). Base counts come from the head counts and the diff, so symbols already unused at the base are never blamed. A new definition with no caller yet is left to compilers and linters, and a class that markup builds from its prefix (`status-chip--${tone}`) counts as used. The sweep reads source files outside `dist/`, `node_modules/`, `vendor/` and minified bundles, runs in seconds and needs no build or model call. A supervisor override with a reason waives it.
+
+- **Reexec behind a busy external lane** - the worker-task-queue reconcile read is replaceable work: while a slow job holds the external lane, resubmits coalesce into one waiting rerun and `cas factory reexec` abandons it instead of refusing.
+
+- **Queued capped runs** - A backgrounded capped run (a Cargo check, a named nextest selection or a Vitest/Jest/Playwright file) that meets a capacity refusal waits in its own detached session instead of exiting. It records the refusal in the durable capacity wait, so priority order and the 20-minute supervisor notice still apply, re-checks admission every 10 seconds, starts when admitted and wakes its worker once with the log that holds the result and receipt. Waiting sends the worker no wake. If the worker is gone the run exits with the refusal; if the run is killed while waiting, the daemon's detached-run scan reports it to the worker once. A foreground capped run is refused at once and the refusal names the exact backgrounded command to run instead.
+
+When Violet's lookup has no record of a post for this caller (`not_posted` with reason `request_not_found`), Cassy resends it once on its own after a closed connection. Otherwise the error is retryable and says to resend with the same request ID and arguments.
+
+A no-code spike's or demo's report is its deliverable. One gate runs before every exemption on close, `task update status=closed`, pre-merge review and release close: the report closes or merges only on an approved independent verdict whose dispatch recorded the proof reference and every committed artifact's id and SHA-256, and only while that record still equals the report. The verifier is handed the recorded proof, and a changed or revoked report retires the stale dispatch so the next attempt requests a new review. The final write and merge admission check the approval again, and a release preview only reads.
+
+Replies to cross-machine peer supervisors use the incoming peer message's inbox ID. A local supervisor notice is not a peer reply target; omit `in_reply_to` to send a new message.
+
+Before fixing a test-first task, run its failing test through the capped worker runner at the task's start base or on a red checkpoint commit. Cassy also accepts a capped `cargo check --tests` failure at the start base. Park checks that record alongside the passing proof for the fix.
+
+**Repeated verification rejections (G-172).** After two rejected verdicts across the task's lifetime, Cassy holds further repairs, reassignments, and new starts. An independent reviewer publishes a Markdown artifact on the task with an Actor, Operation, Design, and Observed matrix, followed by a Mismatches section listing every discrepancy. A live supervisor links the review with the decision note `whole-flow review: <artifact-id>`. Cassy verifies the published bytes and includes the review in the next repair brief. A later rejection requires a fresh review.
+
+At the same threshold, Cassy detaches the task from its release train, retargets it to the integration branch without discarding its recorded source, and notifies the supervisor. The daemon recovers a missed notice. To keep it on the train, record `keep release train: <train-id>: <reason>` as a supervisor decision before the threshold is reached. Keeping the task on the train does not waive review.
+
+When a peer replaces a stale worker, Cassy syncs the reset and the new delivery binding to the train owner. An earlier park no longer hides the new assignee and branch.
+
+If a no-code report review has no recorded proof, Cassy stops the review without a verdict and asks you to reconnect or restart the requesting MCP session on the installed binary before retrying.
+
+Task close shares one delivery-proof budget across merge-state and content checks. If that budget runs out, the task keeps its delivery state and the reply names the gate to retry instead of reporting background close work.
+
+- **Interrupted work after supervisor exit** - a confirmed stopped worker's started task is no longer released to the ready queue. It stays Blocked under that worker, with a session-end hold and its worktree, branch, dirty and unpushed counts and checkpoint tip in the task notes. Spawn pre-assignment refuses it; the successor supervisor recovers it with `recover_branch` and `transfer adopt_branch=true`, or discards it with `task reset`. Unstarted pre-assignments are still released.
+
+- **Full task reads** — The MCP `task show` and `get` actions return the same complete text with `full=true` whether the client displays plain or structured content. Structured results also retain the QA impact or its diagnostic. The summary and byte-cursor pages remain available for shorter reads.
+
+- **One shell reading for factory guards** - the credential, workspace-write and commit guards judge the same projected statements. These cover `-c` payloads, `eval` and quoted substitutions, each with its working-directory alternatives and variable values. The projection reads `sh`-family options and binds `$0`, `$1`, … for a `-c` payload. A child shell receives only exported variables. `pushd`, `popd`, `cd -` and `$OLDPWD` are followed for writes and pushes as well as reads. Numeric counters, `$(date +%s)` arithmetic, array literals and unlinking a worktree symlink resolve. Command output inside arithmetic, a computed working directory and a glob-chosen write root still refuse. An unresolved working directory is reported as unresolved, not as a credential request.
+
+**One scope per uncertain input.** Park's focused-proof demand and `worker-check` resolve an input that static selection cannot classify through the same function, so the command park prints is one the runner accepts and records. A changed spec keeps its own stability proof and is never an input that another spec must read. A Vue component whose Vitest config inherits `plugin-vue` from `./vite.config` proves through `vitest related --run`. A changed JSON file widens a test file only when that file's collection-time code uses it: a table, a loop, a test title or any call at module or `describe` level, including an imported helper such as `registerCases(rows)`. Reads inside a test, a hook, or a helper that only tests call do not widen it, which covers most locale dictionary readers. A module outside test files registers no tests from data. A test API is recognised only at the root of a callee, so `/re/.test(x)` elsewhere in a module no longer blocks classification. Runner configs and `.d.ts` files register no tests and owe no run of their own; the tests a config lists keep their proof, run under it. A package with no test file, such as a Maizzle email package, owes no run. A Playwright fixture module that no spec imports proves through the suite of the config that owns its directory, run under that config.
+
+**Honest runner verdicts.** `worker-check` admits a run only when both the process and its report pass. A nonzero exit beside a passing report is refused with the exit status, not as an assertion failure. A selected test that the run reports skipped is refused as not run. An `it.each` table written with `as const` or `satisfies` names its rows. A table whose rows cannot be named runs its whole spec five times with no name filter, and every iteration must report the same rows. A Playwright setup project that a related run depends on passes without counting toward the proof.
+
+Park records missing local proof and delivery upkeep as warnings. Green lane CI on the delivered tip and named passing tests provide test proof; tests run once without red-first receipts. Risk notes are optional. Repeated verifier rejections advise an independent flow review without blocking repairs on a published table; request_changes accepts missing class selectors. Delivery close does not wait for a batch QA receipt. Fixture and integration receipts suffice for review; unrun rows need no supervisor decision. Independent review owns screenshots, and lane CI runs selected journeys. Release budget misses remain measurements rather than automatically filed tasks.
+
+Cassy no longer creates memory entries from Stop-buffer summaries or copies of incoming prompts. Prompt attribution and tool tracing retain their own history. Upgrade migration m303 removes legacy entries tagged `synthesized` or `user-prompt` and their queued sync copies.
+
+- **Nothing owns main** - an open, cut or frozen release train no longer refuses `worktree_merge` into main or any other branch; only a merge into a cut or frozen train's own lane is refused, and a `release-repair` task still merges while the train is red. A freeze is read only by that merge gate: worker spawns, task starts, CI retries and the supervisor's automatic context clear ignore it. The freeze label still syncs with the train's task row, so a peer machine refuses merges into that lane and nothing else. This replaces the earlier statements that an open train refuses direct main/trunk targets and that a freeze refuses staffing and CI retries.
+
+### Recorded factory windows
+
+`cas scorecard --since <RFC3339> --until <RFC3339>` (also `cas ledger report`)
+reads recorded local facts for `[since, until)`. Both bounds are required and
+cannot be combined with `--release`. Explicit windows make no Cloud or GitHub
+requests, including when `--offline` is omitted. Use `--json` for automation.
+
+The factory section reports distinct recorded refusal calls per observed merge,
+distinct calls by recorded actor (including `unknown`), counts by code,
+supervisor wake injection/start median and nearest-rank p90 per
+harness, proven agent filings, unattributed filings and unique closed issues in
+reconcile receipts updated during the window. Historical refusal facts without
+a call id count individually and are identified. Missing actor, harness and wake
+start evidence stays visible. Receipt update time is an observation, so the true
+issue-close-time count remains unknown. Empty and missing sources are distinct;
+zero merges leaves the refusal ratio unknown. These are retained local records,
+not an assertion of complete fleet coverage.
+
+Native turn identity survives re-registration. The native scanner persists wake
+starts as soon as it sees the authenticated input; it no longer depends on a
+diagnostic report to supply that timestamp. New MCP refusal facts include the
+authenticated caller, role, harness, tool and action, including uncoded errors.
+New issue filings through Cassy retain the caller; historical backfills remain
+unattributed.
+
+Factory workers own one task. Parking, closing or cancelling that task retires the session; supervisors spawn a fresh worker for further work. Existing task queue replacement requests refuse reuse. Claude and Codex workers reaching 200,000 latest-call input tokens checkpoint to their task's artifact directory and restart through the existing recycle lifecycle, preserving the worktree and task binding. Recycling waits for a saved handoff and clean checkout; native token accounting includes cached input and does not use lifetime totals or guessed model windows.
+
+### Codex supervisor delivery and continuity
+
+Codex supervisors receive queued messages at turn start within the existing
+10-row / 5,000-character budget. Overflow remains pending for the next turn;
+new messages also arrive after Cassy MCP calls. Idle wake decisions read the
+supervisor's own account and rollout, including recipient ownership for an
+unbound native session, and preserve the in-flight tool veto.
+
+At an idle boundary, context pressure saves lane facts and gives the supervisor
+one turn to add judgement before restarting its pane. Workers and the factory
+continue running; the replacement receives the saved handoff. The threshold is
+the lower of 80% of the reported window and the configured input cap, which
+defaults to 300,000 tokens; zero disables this automatic reset.
+
+Factory worker and automatic verifier launches omit optional context they do not
+need for their assignment. Codex disables plugin, app and native memory context;
+automatic Codex verifiers also omit the native skill catalog. Claude skips its
+local auto-memory index and imported Exa skill documents. Existing worker skill
+selection and Cassy's on-demand skill tools remain available. The settings apply
+to launches only, preserving shared account files and supervisor configuration.
+
+`system action=report_cas_bug` records every report in the local `bug-reports.jsonl` ledger beside the Cassy store (dedup key, gate codes, actor, task, time). The operator's report files on GitHub at once; an agent's report files, or adds evidence and a +1 to the matching open issue, only once the same refusal key has five ledger rows inside seven days.
+
+### Bounded tool reads
+
+`factory action=worker_status`, `factory action=epic_status id=<epic>` and `factory action=gc_report` default to summaries under 1,500 bytes. `coordination action=remind_list` uses the same budget. Each answer includes its `full=true` command; full views retain the complete existing detail. Explicit worker `summary_mode=true` retains the fast diagnostic view, and `detail=true` retains deferred relay inspection. GC JSON and inventory pages remain available.
+
+Task show and notes keep their 2,000-byte default budget and lead with status, assignee, recorded source branch and next action. `full=true` and UTF-8 byte cursors remain lossless. The coordination schema publishes the reminder full-detail flag.
+
+Compact worker status also retains prior factory session labels for workers carried forward after a supervisor restart. Those labels use the same scoped, deduplicated worker registrations as the roster count.
+
+Default worker status uses the same recovery and state collection as the full view, including stale worker cleanup and orphan task recovery. Compact rows retain assignments, inbox depth, usage limits and reset times, clone paths and supervisor epic attribution. Epic summaries retain the integration target, merge verdict and stacked landing order.
+
+### Recorded factory time sinks
+
+The nightly `cas scorecard --since … --until …` view includes per-task phase intervals and completed median/p90 durations, phase tokens, worker/fleet minute buckets, refusal recovery by code, supervisor no-op rates and wake reasons, CI queue/run timing, review rounds and execution minutes, peer admission latency, tokens per shipped bug fix, observed issue closures, and the five largest recorded time sinks. It reads recorded local observations and retained Actions captures, with censored waits, missing attribution, capture gaps, and overlapping cost categories visible.
+
+- **Playwright authoring and diagnosis** — Builtin skills consolidate twelve reported testing techniques into their existing authoring/configuration references: source staleness inventories, version-aware network facts, header-preserving sabotage, isolated auth state, page-response fixtures, persisted Cancel/Save proof, stretched-link targets, optional dialog handlers, fake media and product timers. The debugging skill points stale-route failures back to the same source inventory.
+
+Review findings declare their impact. Correctness, safety, lost or false signals, and real user-experience gaps block delivery; simplicity, style and fixture-fidelity improvements are consolidated into one follow-up. The user lens covers expected function, clear outcomes and next actions, visual quality against project design/craft guidance, and speed. Missing screenshots warn. Repair reviews receive prior blocking findings, the prior SHA, its diff and consumer search inputs; changed acceptance criteria or modules restore full review. The existing independent review remains the only review gate.
+
+An epic’s verification owner routes notifications and remote worker publications. It does not reserve authority over the train: any live registered project supervisor can resume its merge queue, answer a local verification dispatch or close its deliveries. Queue revisions and advancement leases still protect concurrent publication, and remote park admission still checks the delivery identity and evidence. Owner updates resolve authenticated live peers of the same account and project through the existing Cloud directory as well as local supervisor identities.
+
+Concurrency-risk deliveries and deliveries without a matching scoped-proof receipt previously refused close. Close now records a warning and a counted G-76 or G-79 fact for each missing receipt, and continues through the remaining delivery checks. Integration CI owns the proof.
+
+### Claude supervisor state snapshots
+
+Claude supervisors receive one bounded `<cas-state>` block through UserPromptSubmit, PostToolUse fallback or the MCP response appendix. Its seven fields show open asks, merge holds/conflicts, unresolved CI alerts, worker counts, train state, the next reminder and observed context usage. A shared locked hash receipt suppresses unchanged blocks and resets at SessionStart and PreCompact. Displaying an ask does not resolve it: a linked reply or a task action that resolves its blocker does. Operator messages and blockers retain their full bodies; typed wakes carry message handles; legacy untyped mail retains its full body. The separate Stop no-wake-source notice is removed. Legacy digest delivery remains compatible until the state delivery class is available.
+
+CI reds stay listed until a recorded later green on their branch or train, or closure of the delivery at its alerted tip. Snapshot and receipt failures show a bounded `state: unavailable` diagnostic; a separate reset generation forces refresh even when the previous receipt cannot be deleted.
+
+Factory delivery identity comes from the task's pushed branch tip. Stored anchors retain history, and legacy completion receipts are informational. A takeover worker can push the continued delivery and park it without a supervisor rebind. G-59 rejects empty deliveries and local changes absent from the pushed branch. Independent review and protection of unsaved local work continue to apply.
+
+- **Only reproduced findings block a merge** — A blocking review finding holds the delivery only when it records a reproduction (`triage.repro`) and reaches a main or secondary journey. A theoretical finding approves the merge; Cassy files one triaged follow-up task per theoretical finding, linked to the delivery as discovered-from work, and repeated verdicts do not duplicate it.
+
+- **Workers live until their task closes** — A factory worker that parks a delivery stays live and idle until the task merges, closes or is cancelled. A merge conflict or the supervisor’s `request_changes` wakes the same worker on its own branch so it can fix the delivery and park again. A verifier rejection reaches the worker through the supervisor’s `request_changes`. The worker takes no other task while parked.
+
+- Prepared-release admission on a frozen train uses the recorded delivery commit when present. The source branch supplies the delivery only when no current or historical commit is recorded.
+
+### Deliveries and releases
+
+New standalone tasks target main. Lane CI and pre-merge verification protect each delivery; the GitHub merge queue proves the landing tree with the full suite. Release preparation creates a version-bump PR from green main, and the publication workflow tags and publishes its landing. A supervisor migration retargets open legacy train children to main with an audit note and supersedes the train epics. Release freezes, successor trains and automatic train cuts are retired.
+
+### Factory stall watchdog
+
+The watchdog uses the same refresh snapshot for reminders, delivered child counts and task start gates. A covering reminder suppresses a stall wake; an epic with delivered children and no active children can prompt assembly; tasks awaiting a start prerequisite are excluded from assignment nudges.
+
+- **Release prep gets its binary from a candidate** — A worker preparing a release at the train tip requests a candidate at that full SHA with `factory action=candidate_request`, checks the reported revision and runs `cas update --sync` from it; a supervisor supplies `cas qa candidate build` output when the daemon cannot build. A worker's refused `cargo build`, `install` or `run` names this route, and its other Rust build limits are unchanged.
+
+- Repeated review rejection may remove a task from release-train membership while preserving its delivery target and recorded source boundary. Correction rounds, branch transfers and blocked/open resumes retain that target until a supervisor explicitly changes it.
+
+- **Kept rails deny at the hook, quoted or not** — The role-spoof, operator-only, config-write, build-cap and verifier-build guards judge every statement a Bash command can run, including quoted `$(…)` and backtick bodies, `eval`, `sh -c`, `env -S` and expanding heredocs. In worker sandbox shadow mode only the write-containment guards (H-22, H-28, H-29 and H-33 for denied secret names) log a would-deny and proceed; H-11, H-12, H-14 and H-16 deny as they do without the sandbox.
+
+- **Lane CI refuses an undeclared workflow job removal or step move** — The `workflow-job-graph` fast row compares the job graph of every changed `.github/workflows/*.yml` with the delivery base. A removed job, or steps whose owning job changed (a deleted job header absorbs its steps into the job above), fails with the job name unless the delivery's changelog fragment declares it (`<!-- ci-jobs-removed: <job> -->`, `<!-- ci-steps-moved: <job> -->`). The row also runs the pinned actionlint.
+
+Commander web deliveries keep focused unit-test evidence at park without requiring workers to rerun Playwright journeys. Lane CI and release batch QA own those journeys. Source-based web test receipts retain their tested commit when only the generated Commander bundle changes.
+
+Factory delivery classifies queue events as Wake, State or Delete through the public `cas_store::delivery_class` API. Unknown event kinds default to Wake. Each fallback records its source and original kind in the row's attribution JSON for counting, preserving the kind read by delivery consumers. Explicit State rows remain available by inbox handle without a transport or digest. Questions, answers, blockers, CI failures, operator messages, actionable reminders and folded actions retain delivery. Merge readiness producers share a task/tip boundary; an active automatic review does not reserve its eventual decision wake. Automatic context clears no longer send below-threshold skipped prompts, and retain the existing wake ledger. Owned verification waits stay readable as State receipts; the dispatch handoff, expiry and close-recovery alerts own the next actionable wake.
+
+Supervisor succession handoffs remain actionable and reach the successor at startup, preserving owned epics, worker leases and pending asks.
+
+### Retiring legacy release trains
+
+Train retirement fetches origin/main and each train branch before checking local and remote train commits. If either train tip contains unlanded commits, the result names the train, commit count and child task IDs and asks the supervisor to land the train through the merge queue before retrying. A failed check leaves that train and its children unchanged and reports the error. Landed trains can retire independently. Release-train configuration changes once all open trains retire.
+
+- QA daemon heartbeats and maintenance skip automatic host-wide retention. They do not open the inherited host repository registry or write host retention state.
+
+### Stranded parked deliveries
+
+Each minute the daemon checks parked deliveries that have not landed on their target. A delivery is stranded when its target branch is gone from origin, or when its release train is already on the trunk. The supervisor then gets one notice listing every stranded delivery with the `task action=update proof_scope_fix=true target_branch=<trunk>` command that retargets it. Deliveries that use local merge are skipped. A blast-radius task with no proof targets can still be retargeted.
+
+- **Staffing reservations** — Each requested worker occupies a slot until it registers or its spawn fails, including workers in bulk requests. Unattended staffing skips tasks that already have a spawn in flight.
+
+Managed Rust workers lease reusable Cargo build slots. A repair worker can continue with the same slot after its predecessor stops. Capped builds use sccache when installed.
+
+A supervisor is woken once per approved delivery candidate (task, tip, target and review context); a repeat approval of the same candidate is not a new event. While an automatic merge waits on pending CI with its retry armed, the hold is state: red or stopped CI wakes the supervisor, and the landing arrives as a receipt. Routine receipts (a spawn cancelled by the supervisor's own shutdown, unkeyed spawn-base warnings, a rapid-response window closing with nothing skipped, and worker target-seed provenance) are state, readable by `inbox_poll`. A wake line counts only when it starts its line, so a quoted handle in an operator's sentence stays the operator's.
+
+Supervisor panes (Claude and Codex) get one wake line per routine message from an agent or CAS: at most 120 characters, giving the kind, sender and message handle, with the body readable by handle. A Codex pane also receives the state snapshot after the line. A Claude pane gets the snapshot from its turn-start hook. Operator messages, blockers, urgent control payloads, session briefs, unattributed mail and any message whose text is refreshed at delivery still arrive whole, with provenance. Worker peer status and receipt messages are state for every recipient, and so are notices about ended recipients.
+
+- **Routed builds keep the worker recipe** - A build task routed to a peer machine carries the requester's `cli`, `model`, `effort` or `lane` in its route brief and `BUILD_ROUTE` note. The receiving `spawn_workers` for that task uses exactly that recipe, filling omitted fields and refusing a conflicting one; a route without a recipe is unchanged.
+
+### Factory build routing
+
+When a spawn reuses a peer build delivery, the reply includes its ID and age. If the task is still open and unassigned after 15 minutes, a new spawn retires the old route and checks capacity again, staffing locally when possible or sending a new peer ask.
+
+- **Failed CI holds delivery** — A supervisor cannot waive failing lane, train, or epic CI. Rerun a failed infrastructure check or repair the failure before retrying.
+
+- QA startup validates the actual store against its sandbox, including shared stores resolved through linked worktrees. Validated QA init, daemon and MCP startup suppress incidental host repository registration and maintenance. Codex MCP children receive and revalidate the same confinement marker; the marker grants no agent authority.
+
+- **Parked code deliveries** — Workers park their deliveries with task close. Supervisors start merge admission with `factory action=worktree_merge`; a supervisor close on an unmerged parked delivery without active review returns the exact merge command instead of re-parking it.
+
+### Factory build routing
+
+A spawn is routed to a peer only while that peer's heartbeat and capacity sample are fresh and it has a free builder slot. If no builder is available, a refusal names a stale peer and the age of its last presence when the directory still lists that peer. When a task already routed to a peer is spawned again and that peer is no longer live, an unclaimed task releases the route and staffs locally; a staffed or parked task is refused with the peer's name and the age of its last presence.
+
+- **MCP startup in restricted environments** — On Linux and macOS, `cas serve` verifies its private backend's owning front without spawning `ps`.
+
+An approved merge that is held while its merge candidate is still being prepared continues by itself when preparation finishes. The existing approval is reused when it still covers the prepared candidate, so no new review starts; a candidate whose target change touched the delivery gets its automatic review without a supervisor retry. The supervisor is woken for the landing or a failure, not for the hold.
+
+An approved delivery whose tip is already in its target branch counts as landed, even when it was merged outside Cassy (for example, through the PR merge queue) after the target changed one of its files. It closes on an ordinary task close, and a reconcile merge reuses the approval instead of starting another review.
+
+- **Unattended staffing** — When the supervisor stays silent with ready epic work and free worker capacity, the watchdog re-wakes it on its normal cadence, even with no worker live or with the focused epic waiting on the operator. After the third unanswered wake, the daemon queues one fresh worker per highest-priority ready task itself, within the worker cap. Supervisor activity hands staffing back to the supervisor.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -983,6 +1367,68 @@ Every delivery park publishes its cited local evidence for the reviewing machine
 On ordinary deliveries, local QA artifacts that the close reason does not cite remain optional for publication, preserving log-only and evidence-waiver parks. Routed deliveries retain their required ledger evidence.
 
 Train owners can answer a peer-machine verifier's `supervisor_call` without moving train ownership. Read the public question in task notes, then use `verification action=add` with its task, dispatch, `status=supervisor_call` and answer in `summary`. Cassy queues an authenticated authorization to the dispatch's builder supervisor; that supervisor records the identical payload and the independent verifier continues. The authorization does not grant a final verdict, merge or close permission. Changed questions, deliveries, responders and train owners require fresh authorization.
+
+Cross-machine and in-factory messages report delays honestly. A supervisor's peer message that the peer still has not received two minutes after Cloud accepted it alerts the sender once, with the Cloud message id to check. A message to a worker that is being recycled waits for the worker's successor instead of being abandoned. A lifecycle event queued late says how late it was queued. An idle notice never names a task the worker received after the idle state was detected.
+
+A directed message to a recipient that is mid tool call, such as a worker's blocker to its supervisor, waits until the call ends. The daemon offers a wake again every 10–30 seconds, and the recipient's next tool-call boundary shows the message. Each re-offer claims the message briefly. Releasing that claim, whether by parking behind the busy recipient, by a token release or by a restart sweep, signals the recipient's inbox again. A tool boundary that checked during the claim therefore still reads the message at the next boundary.
+
+Personal and team Cloud pulls can reconcile an owner's older close over a receiver's stale Blocked or AwaitingMerge status when both records identify the same approved, merged delivery cycle, anchor and target. This projection retains the receiver's newer body and notes while dependency gates observe the closed blocker. Later body-only refreshes retain their configured conflict policy. Reconciliation respects explicit rework, changed cycles and targets, LocalWins policy, and the store's atomic mutation and live-delivery guards.
+
+Commander relay delivery rechecks a prepared claim on the store lane before handing it to the pane. Inbox reads and explicit acknowledgements that happen while the claim waits retire that prepared delivery without inventing a transport or confirmation receipt. Unobserved successor messages and fresh messages still reach the pane.
+
+A builder receiving request_changes can complete a corrective delivery and re-park it through team sync. When the owner retains an Open replica with a newer bookkeeping clock, reconciliation requires the owner's exact latest request_changes audit followed by the builder's canonical park, with the same delivery cycle, recorded start, target and assignee. The shared park reconciliation retains newer owner body and notes while preserving ordinary Open and rework holds. Train publication and exact pushed-anchor checks remain unchanged.
+
+A live supervisor can hold a parked delivery that waits on an external review, such as a product owner's GitHub approval. The hold names an owner, a reason and a deadline of at most 7 days. Cassy stamps the supervisor and the parked anchor and records the owner and reason in the task notes. Until the deadline, the progress watchdog leaves that delivery out of its stall count, so it neither wakes the supervisor nor pages the operator for it. A lapsed deadline or a re-park at another anchor makes the delivery actionable again, and genuinely stalled work still escalates. Workers cannot set the hold.
+
+Task transfer reports when a receiver belongs to another machine, including a live worker found through the existing scoped peer roster. The receiving machine's supervisor must perform adoption in that worker's own checkout. Peer discovery is read-only and does not register the receiver locally or change assignment, lease or branch state. Local transfer and adoption retain their existing validation.
+
+A delayed lifecycle message names a recorded hold as its cause only for the time that hold covers. Queue rows record when their first hold began, and a repeated decline keeps that start. When the hold began more than nine minutes after the message was queued, the label states how long the earlier wait went unrecorded instead of crediting the late hold with the whole delay. Operator drafts in the supervisor composer stay protected as before.
+
+Child verifiers receive local paths for cited parent epic plan and sequence artifacts. The receiver resolves each reference within the parent task's project scope and downloads verified bytes into that parent's evidence directory. Missing, revoked, foreign or corrupt proof stops preparation with an explicit artifact error. A bare artifact ID grants no access, and an added parent proof reference invalidates the candidate context.
+
+Personal and team Cloud pulls reconcile a peer's completed park over an older InProgress or Blocked lifecycle whose row clock advanced through local bookkeeping. The park must match the recorded start, assignee, delivery cycle and target, include its canonical park audit, and bind the recorded branch to a full commit anchor. The receiver retains its newer body and notes. Train ownership, verification, remote park admission and exact pushed-anchor checks continue to govern publication.
+
+Automatic verification resolves a delivery's committed artifact references through the existing Cloud fetch path before starting its review command. Each download is task-scoped, checked against its published size and SHA-256, and placed under the reviewing machine's project namespace. Structured review inputs name the artifact ID and local path. Unavailable or corrupt evidence holds verifier startup with the artifact ID and Cloud error, leaving the same dispatch available for retry.
+
+Commander's live regions and controls carry accessible names: the conversation's connection chip ("Connection"), message status, notices, the command palette ("Commands"), pairing status, fleet progress and results, and the outage banner. Screen readers can therefore tell each announcement apart. Elements that journey tests check, but that have no meaningful role, carry stable `data-testid` attributes. The Commander journey suite finds the interface by role, accessible name and test id.
+
+When a worker parks a task, Cassy requires an evidence file only when the close reason cites a concrete file; ordinary words such as "target" never make a park wait on a missing file. Copies of artifacts fetched from Cloud are never published again, so evidence folders no longer grow on each park. A retried park replaces its earlier evidence summary in the task notes instead of adding another one.
+
+Reload Cassy works for Claude and Codex supervisors, from the card, the command menu, `/mcp` or `/reload-cassy`. It first reads the live MCP process: when it already runs the installed `cas --version`, Commander shows its loaded-build badge and sends nothing. Otherwise the reload waits, with a small animation, for the supervisor's turn to end and its prompt to be empty, so a running tool call is never interrupted. Claude reconnects with `/mcp reconnect cas`. Codex has no MCP reconnect, so after a one-line confirmation its supervisor restarts on the installed build while workers keep running. The in-place MCP front cannot replace this: it refuses a backend swap whose tool schemas differ from the harness's initialized catalog, which nearly every release changes. Success requires a replacement live MCP process whose version equals the installed build; a mismatch or timeout names the next step. The supervisor card, the open conversation's header and the factory status bar then show the loaded build and its Eastern load time, for example "cassy 4.52.0 · loaded 5:44 PM ET", read from the live process until the next reload. Command receipt writes take their own short wait budget, so a brief database hold no longer turns a working reload into a failure.
+
+A task briefed onto a release train or epic and later moved to a successor train keeps that train's reviewed history as upstream, so its close parks instead of being refused for another task's commits; an ordinary branch with no owning epic is still refused. The history survives a supervisor's branch rebind and a hand-off to another worker. After a hand-off, the receiving worker can start the task on its adopted branch, and the commit it pushes is the delivery that parks. If the task's target branch has been deleted, the refusal names it.
+
+When a project's Codex workers route through the home hub gateway, `spawn_workers lane=…` verifies each Codex recipe's model against the hub's model listing instead of the local account's `auth.json` and `models_cache.json`; a worker that would start direct still uses its account's own catalogue.
+
+While the session's daemon link reconnects, for example during a Codex Reload Cassy restart, a status check that cannot reach the daemon leaves a command the daemon already holds at its own queued or submitted status; Commander keeps reading and shows the real outcome. A command the daemon never acknowledged still reads as not sent.
+
+Reload Cassy identifies a build by its version and its build hash: each MCP backend records the hash `cas --version` prints in parentheses beside its version. A hotfix or dev build installed at the same version is therefore a reload target rather than "Already current", and a reload succeeds only once the replacement process runs the installed version and build.
+
+`cas scorecard --release vX.Y.Z` (also `cas ledger report`) opens with a sensor-health list: every sensor is OK, EMPTY (no samples in the window) or BROKEN (missing or impossible input), each with its reason. It then shows spend per task and per harness, model and effort, with cached input kept apart; turns recorded before the producer stored model identity show as `unknown`. Wakes without a notice kind are grouped by cause, and another project's actor is never blamed on this project's agent store.
+
+Before a worker parks a delivery it runs the `cas-no-comments` skill on its own diff: comments outside a short keep list are deleted, and code that needed a comment is flagged for a reshape instead. Doc comments that clap or schemars turn into CLI help or MCP descriptions are never deleted.
+
+- **Stable macOS identity on install and update** — Previously, a new Cassy build could ask again for granted privacy permissions. Now per-user installs reuse an automatically created local signing identity in a separate keychain, without a login password or Apple Developer account. If signing fails, Cassy keeps the installed binary and warns that macOS may ask for access again.
+
+- Commander offers Reload Cassy when the installed build differs from the supervisor's loaded version or commit.
+
+The `cas-update` shell helper honors `NO_COLOR` and uses contrasting status and warning marks on light and dark terminals. The install path appears on its own indented line below the target label.
+
+On a Codex supervisor, the typed `/reload-cassy` confirmation keeps its focused action through session list updates. After confirmation, Commander prevents a duplicate send while taking pane control. A successful request clears the matching command draft; a refusal keeps it and identifies the current controller when available. Back and the header toggle dismiss the header confirmation without sending it.
+
+- **Commander conversation recovery** — Commander shows the last known conversations during a machine outage. When the machine answers again, old cached conversations missing from its session list no longer appear to be waiting for a supervisor.
+
+- **Heavy and taste worker routing** — Heavy defaults to Claude Opus 5.5 at `xhigh`; taste remains on Claude Fable 5.2 at `high`. Explicit recipes accept supported effort levels without changing lane defaults.
+
+On a fresh macOS installation, bare `cas` points the user to `cas setup` even if the installer has already created local signing state. A configured host or project still takes the factory launch path.
+
+Release train readiness from cut polling, green CI and the progress watchdog uses one durable notice identity: train, tip and sorted child statuses. Notes and repeated polls do not re-arm it. A new tip or child status set can wake the owner again; the watchdog keeps its separate forty-five-minute supervisor escalation and ninety-minute operator page.
+
+### Factory reliability and managed updates
+
+The next train carries the retired train’s runtime fixes: durable spawn admission, launch-specific readiness across sibling MCP fronts, compatible mux spawning, linked-hook configuration and protected-branch update deferral, isolated preflight downloads, link metadata discovery, stale blocker suppression, replicated rollover decisions, collision-free standalone task allocation, origin-only parked delivery admission, and affected locale registration discovery. Release-content proof and frozen QA binding changes from the retired train are excluded.
+
+The Rust hub exports checked-in wire schemas for session catalogs, leases, session endings, supervisor command receipts and machine events. A focused Commander test checks the journey double at its HTTP, SSE and WebSocket output boundaries.
 
 ## Authoritative Sources
 

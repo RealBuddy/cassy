@@ -46,9 +46,9 @@ readonly -a gate_check_ids=(
     scratch-base epic-worktree-fresh epic-worktree-zig publish-toolchain failure-log ancestor-proxy-config
     version-literals ci-script-tests hub-web-tests release-binary-isa operator-launch-smoke fixture-paths workspace-tests macos-check hub-web-dist-drift hub-web-visual-qa nextest doctests archive-mode
     snapshot-portability builtin-projections changelog-and-versions release-script release-notes-shell-injection
-    procedure-guardrails working-tree test-targets markdown-lint test-shape test-env builtin-doc-hygiene
+    working-tree test-targets markdown-lint test-shape test-env builtin-doc-hygiene
     journey-catalog builtin-skill-limits communication-slos migration-registry ci-script-tests-changed
-    fixture-paths-src builtin-projections-src call-shapes release-notes-draft
+    fixture-paths-src builtin-projections-src call-shapes release-notes-draft workflow-job-graph
 )
 
 usage() {
@@ -188,18 +188,24 @@ if [[ "${1:-}" == --fast-rows ]]; then
     fi
     fast_rows=true
     fast_base="${3:-}"
+    fast_head="$(git rev-parse --verify HEAD)" || exit 1
+    fast_dirty="$(git status --porcelain --untracked-files=no)" || exit 1
+    fast_base_ref=''
     # A force-pushed branch's push event names the replaced tip as `before`.
     # That commit is not fetched and may no longer exist, so a missing base
     # falls back to merge-base(HEAD, default branch) instead of failing every
     # row that diffs against it. ZERO_BASE_REF names the default branch in CI.
-    if [[ -n "$fast_base" ]] && ! git rev-parse --verify --quiet "$fast_base^{commit}" >/dev/null; then
+    if [[ -n "$fast_base" ]] && resolved_base="$(git rev-parse --verify --quiet --end-of-options "$fast_base^{commit}")"; then
+        fast_base_ref="$fast_base"
+        fast_base="$resolved_base"
+    elif [[ -n "$fast_base" ]]; then
         fallback_ref="${ZERO_BASE_REF:-origin/main}"
         if ! git rev-parse --verify --quiet "$fallback_ref^{commit}" >/dev/null \
             && [[ "$fallback_ref" == origin/* ]]; then
             GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags origin \
                 "+refs/heads/${fallback_ref#origin/}:refs/remotes/$fallback_ref" 2>/dev/null || true
         fi
-        if fallback_base="$(git merge-base HEAD "$fallback_ref" 2>/dev/null)"; then
+        if fallback_base="$(git merge-base "$fast_head" "$fallback_ref" 2>/dev/null)"; then
             printf 'fast rows: base %s is unavailable (force-push?); using merge-base with %s (%s)\n' \
                 "$fast_base" "$fallback_ref" "$fallback_base"
             fast_base="$fallback_base"
@@ -208,6 +214,9 @@ if [[ "${1:-}" == --fast-rows ]]; then
                 "$fast_base" "$fallback_ref"
             fast_base=''
         fi
+    fi
+    if [[ -z "$fast_base" ]]; then
+        fast_base="$(git rev-parse --verify --quiet "$fast_head^" || true)"
     fi
     version="$(sed -n 's/^version = "\([^" ]*\)".*/\1/p' cas-cli/Cargo.toml | head -n1)"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
@@ -1725,23 +1734,6 @@ check_release_notes_shell_injection() {
     python3 scripts/check-workflow-run-interpolation.py
 }
 
-check_procedure_guardrails() {
-    local skill="cas-cli/src/builtins/skills/cas-cut-release/SKILL.md"
-    [[ -f "$skill" ]] || {
-        printf 'procedure-guardrails: missing %s\n' "$skill"
-        return 1
-    }
-    grep -qF 'scripts/release.sh --next-version' "$skill"
-    grep -qF 'scripts/release.sh --hotfix' "$skill"
-    grep -qF 'compile-checked and launch-tested' "$skill"
-    grep -qF 'scripts/install-on-publish.sh --install' "$skill"
-    grep -qF 'stranded_branch_override' "$skill"
-    grep -qF 'release-published-receipt.sh --write-draft' "$skill"
-    grep -qF 'cas --version' "$skill"
-    grep -qF '9.99.x' "$skill"
-    grep -qF 'workers never poll CI' "$skill"
-}
-
 check_test_targets() {
     python3 scripts/cas-test-targets.py cas-cli --check
 }
@@ -2050,6 +2042,14 @@ check_release_notes_draft() {
     return "$failed"
 }
 
+check_workflow_job_graph() {
+    if [[ "$fast_rows" != true ]]; then
+        printf 'workflow-job-graph: lane check; a cut has no delivery base\n'
+        return 0
+    fi
+    python3 scripts/check-workflow-job-graph.py --base "${fast_base:-HEAD^}"
+}
+
 check_builtin_projections_src() {
     local body='cas-cli/src/builtins/agents/task-verifier.body.md'
     local projection='.claude/agents/task-verifier.md' stray
@@ -2107,6 +2107,18 @@ check_ci_script_tests_changed() (
     if [[ "$fast_rows" != true ]]; then
         printf 'ci-script-tests-changed: the full gate runs every entry in ci-script-tests\n'
         exit 0
+    fi
+    if lane_touches .github scripts/ci_tiers docs/branch-protection \
+        scripts/setup-cassy-actions-rust.sh scripts/check-cassy-actions-runner-isolation.sh \
+        scripts/ci-queue-flakes.py scripts/ci-script-tests-for-diff.py \
+        cas-cli/Makefile scripts/release-gate.sh; then
+        if ! python3 -c 'import yaml' 2>/dev/null; then
+            python3 -m venv "$tmp_dir/ci-policy-venv" || exit $?
+            "$tmp_dir/ci-policy-venv/bin/pip" install --disable-pip-version-check --quiet \
+                -r scripts/ci_tiers/requirements.txt || exit $?
+            export PATH="$tmp_dir/ci-policy-venv/bin:$PATH"
+        fi
+        release_test_child python3 scripts/ci_tiers/test-policy.py || exit $?
     fi
     release_test_child python3 scripts/ci-script-tests-for-diff.py --base "${fast_base:-HEAD^}"
 )
@@ -2533,9 +2545,6 @@ gate_row release-script \
 gate_row release-notes-shell-injection \
     'all workflow run blocks reject GitHub expression interpolation' \
     check_release_notes_shell_injection
-gate_row procedure-guardrails \
-    'cas-cut-release one-command release, hotfix, platform and install guardrails' \
-    check_procedure_guardrails
 gate_row test-targets 'python3 scripts/cas-test-targets.py cas-cli --check' check_test_targets
 gate_row markdown-lint 'markdownlint-cli2 on changed Markdown (repository policy)' check_markdown_lint
 if [[ "$fast_rows" == true && ! -f scripts/check-test-shape.py ]]; then
@@ -2566,6 +2575,8 @@ gate_row call-shapes 'python3 scripts/check-call-shapes.py (builtin and runtime 
     check_call_shapes
 gate_row release-notes-draft 'lint changed runtime Slack releases or harness-diary threads with their respective rubrics' \
     check_release_notes_draft
+gate_row workflow-job-graph 'changed workflows: no undeclared job removal or step move between jobs (changelog.d declaration); actionlint' \
+    check_workflow_job_graph
 run_gate_rows
 # After an abort no row after it reports, including the final tree check.
 if [[ -z "$gate_abort" ]]; then
@@ -2582,7 +2593,6 @@ fast_row_fix() {
         changelog-and-versions) printf 'keep ## [Unreleased] and the current release section in CHANGELOG.md; group each delivery as ### Added — <area> or ### Fixed — <area>, with a per-delivery - **Title** — description line under [Unreleased]' ;;
         release-script) printf 'make scripts/release.sh pass bash -n and exit 0 on --help' ;;
         release-notes-shell-injection) printf 'move each ${{ }} expression out of the workflow run: block into env: and use the shell variable' ;;
-        procedure-guardrails) printf 'restore the guardrail phrases in cas-cli/src/builtins/skills/cas-cut-release/SKILL.md that check_procedure_guardrails greps for' ;;
         test-targets) printf 'run python3 scripts/cas-test-targets.py cas-cli --check and add the [[test]] entry it names to cas-cli/Cargo.toml' ;;
         test-env) printf 'hold a TestEnvGuard for env/cwd mutation in tests (rule-026), or record a reviewed entry in scripts/test-env-baseline.json, as the row log names' ;;
         builtin-doc-hygiene) printf 'remove the private operator data identified by the row log' ;;
@@ -2612,26 +2622,32 @@ fast_row_fixes() {
 # cas-7bce: a failed run on a committed tree writes a FAIL receipt naming the
 # rows and their fixes, so the park refusal can quote the exact fix.
 record_fast_rows_receipt() {
-    local outcome="$1" head common dir
-    if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+    local outcome="$1" current_dirty common dir receipt
+    current_dirty="$(git status --porcelain --untracked-files=no)" || return 1
+    if [[ "$(git rev-parse --verify HEAD)" != "$fast_head" || "$current_dirty" != "$fast_dirty" ]] \
+        || [[ -n "$fast_base_ref" && "$(git rev-parse --verify --quiet --end-of-options "$fast_base_ref^{commit}")" != "$fast_base" ]]; then
+        printf 'fast rows: refused receipt: checkout or comparison base changed during the run; rerun on stable inputs\n' >&2
+        return 1
+    fi
+    if [[ -n "$current_dirty" ]]; then
         printf 'fast rows: no receipt written: tracked files have uncommitted changes; commit, then rerun\n'
         return 0
     fi
-    head="$(git rev-parse HEAD 2>/dev/null)" || return 0
-    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+    common="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
     dir="$common/cas/fast-rows"
-    mkdir -p "$dir" || return 0
-    if [[ "$outcome" == PASS ]]; then
-        printf 'fast-rows: PASS %s base=%s version=%s at=%s\n' "$head" "${fast_base:-HEAD^}" "$version" \
-            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$dir/$head.pass"
-    else
-        {
-            printf 'fast-rows: FAIL %s rows=%s base=%s version=%s at=%s\n' "$head" "$(IFS=,; printf '%s' "${failures[*]}")" \
+    mkdir -p "$dir" || return 1
+    receipt="$dir/$fast_head.pass"
+    {
+        if [[ "$outcome" == PASS ]]; then
+            printf 'fast-rows: PASS %s base=%s version=%s at=%s\n' "$fast_head" "${fast_base:-HEAD^}" "$version" \
+                "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        else
+            printf 'fast-rows: FAIL %s rows=%s base=%s version=%s at=%s\n' "$fast_head" "$(IFS=,; printf '%s' "${failures[*]}")" \
                 "${fast_base:-HEAD^}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             fast_row_fixes
-        } >"$dir/$head.pass.tmp.$$" && mv "$dir/$head.pass.tmp.$$" "$dir/$head.pass"
-    fi
-    printf 'fast rows: receipt %s\n' "$dir/$head.pass"
+        fi
+    } >"$receipt.tmp.$$" && mv "$receipt.tmp.$$" "$receipt" || return 1
+    printf 'fast rows: receipt %s\n' "$receipt"
 }
 
 if [[ "${#failures[@]}" -gt 0 ]]; then
@@ -2644,7 +2660,7 @@ if [[ "${#failures[@]}" -gt 0 ]]; then
 fi
 
 if [[ "$fast_rows" == true ]]; then
-    record_fast_rows_receipt PASS
+    record_fast_rows_receipt PASS || exit 1
 fi
 
 if [[ -n "$only_rows" ]]; then

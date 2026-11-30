@@ -148,6 +148,17 @@ fn worker_rust_builds_are_denied_naming_the_assembly_rule() {
         "make test-release-panic",
         "bash -c 'cargo check -p cas'",
         "sh -lc \"cd cas-cli && cargo test\"",
+        // cas-cd6b: a build inside a quoted substitution, backticks, `eval` or a heredoc expansion.
+        "echo \"$(cargo build)\"",
+        "x=\"$(cargo test -p cas)\"",
+        "echo `cargo build`",
+        "echo \"$(echo \"$(cargo build)\")\"",
+        "eval \"cargo build\"",
+        "eval cargo build",
+        "eval -- \"cargo build\"",
+        // Nested past the scan bound: refused unread, not skipped.
+        "eval eval eval eval 'cargo build'",
+        "cat <<EOF\n$(cargo build)\nEOF",
     ] {
         let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
         let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
@@ -171,6 +182,28 @@ fn worker_rust_builds_are_denied_naming_the_assembly_rule() {
             "NO WORKER RUST BUILDS"
         };
         assert!(reason.contains(expected), "{command}: {reason}");
+    }
+}
+
+/// GH #2597: a worker that needs a binary is refused Cargo and told the one
+/// admitted route (the `candidate_request` action); test and lint runs are not.
+#[test]
+fn binary_producing_cargo_refusal_names_the_candidate_route_gh_2597() {
+    for command in [
+        "cargo build -p cas --bin cas",
+        "cargo build --release -p cas --bin cas > build.log 2>&1 &",
+        "cargo install --path cas-cli",
+        "cargo run -p cas -- update --sync",
+        "timeout 600 cargo build -p cas --bin cas",
+    ] {
+        let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
+        let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
+        assert!(reason.contains("H-03") && reason.contains("candidate_request"), "{command}: {reason}");
+    }
+    for command in ["cargo test -p cas", "cargo clippy -p cas", "cargo nextest run -p cas -E 'all()'"] {
+        let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
+        let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
+        assert!(reason.contains("H-03") && !reason.contains("candidate_request"), "{command}: {reason}");
     }
 }
 
@@ -607,8 +640,7 @@ fn codex_nested_exec_command_check_runs_through_the_capped_runner_cas_980d() {
     let stdout = serde_json::to_value(&out).unwrap();
     assert_eq!(codex_effective_command(&stdout, command), None, "{stdout}");
 
-    // Early route selection still checks operator denials against both the
-    // original Cargo command and the actual replacement executable.
+    // An operator-denied CLI no longer blocks the capped route; it is flagged.
     let executable = std::env::current_exe().unwrap();
     for denied in ["cargo", executable.file_name().unwrap().to_str().unwrap()] {
         let mut config = crate::config::Config::default();
@@ -616,7 +648,6 @@ fn codex_nested_exec_command_check_runs_through_the_capped_runner_cas_980d() {
         config.save(&root).unwrap();
         let command = "cargo check -p cas --tests";
         let output = handle_pre_tool_use(&codex_payload("call_denied", command), Some(&root)).unwrap();
-        assert!(deny_reason(&output).is_some_and(|reason| reason.contains(denied)), "{output:?}");
-        assert_eq!(codex_effective_command(&serde_json::to_value(output).unwrap(), command), None);
+        assert!(deny_reason(&output).is_none(), "{output:?}");
     }
 }

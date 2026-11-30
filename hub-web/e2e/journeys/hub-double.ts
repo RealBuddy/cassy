@@ -7,6 +7,7 @@
 // src/pairing-relay.ts. Evidence label: "real-bundle, protocol-double".
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
 import { runtime } from "./hub-double-runtime";
+import { assertHubWire } from "./hub-wire";
 export const LATEST_RELEASE_URL = "https://api.github.com/repos/Richards-LLC/cassy/releases/latest";
 
 export const RELAY = "https://petra-stella-cloud.vercel.app";
@@ -19,8 +20,10 @@ export type Session = {
   supervisor: string;
   project_dir: string;
   workers: string[];
+  epic_id?: string | null;
+  ws_port?: number | null;
   liveness: "live" | "stale_metadata";
-  ended?: import("../../src/types").SessionEndOutcome;
+  ended?: Required<import("../../src/types").SessionEndOutcome> & { worker_states: string[] };
   started_at?: string;
   dismissed?: boolean;
   dormant?: boolean;
@@ -40,6 +43,7 @@ export type Session = {
   machine_online?: boolean;
   mcp_version?: string;
   installed_version?: string;
+  mcp_reload_needed?: boolean;
 };
 
 export type Machine = { id: string; label: string; sessions: Session[] };
@@ -196,8 +200,24 @@ const PANE_EPOCH = 1_788_970_165_000;
 /** The real hub's operator text for `upstream_unavailable` (hub/server.rs). */
 const UPSTREAM_UNAVAILABLE_MESSAGE = "The session's daemon connection is reconnecting, so the message was not sent. Retry once the session is live again.";
 type InstallationRow = { machine: string; device_id: string; credential_id: string; credential_generation: number; credential: string; scopes: string[]; device_label: string; operator_label: string; controller_origin: string; public_key_jwk: JsonWebKey; revoked_at: string | null };
+type LeaseHolder = { id: string; label: string; expiresAt: string };
 const { hash, verifyInstallation } = runtime;
 const fingerprint = (key: JsonWebKey) => hash(JSON.stringify({ crv: key.crv, kty: key.kty, x: key.x, y: key.y }));
+
+function fulfillWire(route: Route, schema: Parameters<typeof assertHubWire>[0], response: NonNullable<Parameters<Route["fulfill"]>[0]> & { json: unknown }): Promise<void> {
+  const json = JSON.parse(JSON.stringify(response.json));
+  assertHubWire(schema, json);
+  return route.fulfill({ ...response, json });
+}
+
+function sendSessionFrame(socket: WebSocketRoute, message: Record<string, unknown>): void {
+  const frame = JSON.stringify(message);
+  if ("Welcome" in message) assertHubWire("DaemonWelcome", JSON.parse(frame));
+  if ("SupervisorCommandReceipt" in message) assertHubWire("SupervisorCommandReceiptFrame", JSON.parse(frame));
+  socket.send(frame);
+}
+
+type MachineEventFixture = Record<string, unknown> & { kind: string };
 
 export class HubDouble {
   readonly sends: SentMessage[] = [];
@@ -304,15 +324,11 @@ export class HubDouble {
   private readonly booting = new Map<string, { machine: string; session: Session; polls: number }>();
   /** Every session frame the page sent (SendMessage, InterruptPane, ...), in order (cas-0546). */
   readonly frames: Array<{ machine: string; session: string; kind: string; body: unknown }> = [];
-  /**
-   * Sessions another device controls, by its label (cas-0546). As the real
-   * hub (hub/auth.rs acquire_or_force_lease): a take is refused while it
-   * holds, unless forced by a hub-admin pairing, which takes it over.
-   */
-  private readonly leaseHolders = new Map<string, string>();
-  private readonly releasedLeases = new Set<string>();
+  private readonly leaseHolders = new Map<string, LeaseHolder>();
+  private readonly eventSequences = new Map<string, number>();
   /** One lease read can be held at the wire boundary to exercise stale-cache races. */
   private readonly leaseReadGates = new Map<string, { wait: Promise<void>; started: () => void }>();
+  private readonly leaseTakeGates = new Map<string, { wait: Promise<void>; started: () => void }>();
   /** POST /v1/sessions/<s>/lease calls, in order, with whether they forced. */
   readonly leaseTakes: Array<{ machine: string; session: string; force: boolean; status: number }> = [];
   /** Turns pushed live, replayed in history like a real hub after a reload. */
@@ -321,7 +337,10 @@ export class HubDouble {
   constructor(private readonly page: Page, private readonly options: DoubleOptions) {
     // Current hubs identify each daemon birth. Keep it stable across reads;
     // a replacement fixture changes started_at explicitly, just as the hub does.
-    for (const machine of options.machines) for (const session of machine.sessions) session.started_at ??= this.stamp(-60_000);
+    for (const machine of options.machines) for (const session of machine.sessions) {
+      session.started_at ??= this.stamp(-60_000);
+      this.grantLease(session.name, "journey-device", "Journey browser");
+    }
     this.composerUploads = options.composerUploads ?? new Map();
     for (const [session, rows] of Object.entries(options.pendingReplies ?? {})) this.pendingReplies.set(session, [...rows]);
   }
@@ -345,6 +364,25 @@ export class HubDouble {
 
   private now(): number { return this.options.time?.now() ?? runtime.now(); }
   private stamp(offset = 0): string { return new Date(this.now() + offset).toISOString(); }
+  private grantLease(session: string, id: string, label: string): void {
+    this.leaseHolders.set(session, { id, label, expiresAt: this.stamp(30_000) });
+  }
+
+  private activeLease(session: string): LeaseHolder | undefined {
+    const holder = this.leaseHolders.get(session);
+    return holder && Date.parse(holder.expiresAt) >= this.now() ? holder : undefined;
+  }
+
+  private leaseSummary(callerDeviceId: string, session: string) {
+    const controller = this.activeLease(session);
+    return {
+      controller_device_id: controller?.id ?? null,
+      controller_label: controller?.label ?? null,
+      expires_at: controller?.expiresAt ?? null,
+      held_by_me: controller?.id === callerDeviceId,
+    };
+  }
+
   private delay(callback: () => void, ms: number): void {
     if (this.options.time) this.options.time.delay(callback, ms);
     else setTimeout(callback, ms);
@@ -356,36 +394,40 @@ export class HubDouble {
     return [...this.catalogFetches.values()].reduce((sum, count) => sum + count, 0);
   }
 
-  /**
-   * The machine's session list changed (cas-9772): announce it on its event
-   * stream, as the hub does, and resolve once the page has fetched the
-   * catalog again. Commander refetches the catalog on every machine event
-   * (connection.ts consumeEvents) with no deadline; waiting for the 5 s
-   * heartbeat instead, whose fetch aborts after 3 s, is what timed out on a
-   * loaded CI host. A heartbeat fetch that lands first resolves this too.
-   *
-   * `session_added` and `pane_removed` are what the hub sends when sessions
-   * come and go; a `session_removed` would also file an Attention item,
-   * which these scaffolding changes must not leave behind.
-   */
   async announceCatalog(machineId: string, change: { added?: string[]; removed?: string[] } = {}): Promise<void> {
     const before = this.catalogFetchCount(machineId);
-    const events = [
-      ...(change.added ?? []).map((session) => ({ kind: "session_added", session })),
-      ...(change.removed ?? []).map((session) => ({ kind: "pane_removed", session })),
-    ];
-    if (!events.length) events.push({ kind: "session_added", session: "" });
-    for (const event of events) {
-      await this.page.evaluate(
-        ([host, data]) => (window as unknown as { __journeyMachineEvent: (host: string, data: string) => number }).__journeyMachineEvent(host, data),
-        [`${machineId}.test`, JSON.stringify(event)] as const,
-      );
-    }
+    for (const session of change.added ?? []) if (session) await this.emitMachineEvent(machineId, "session_added", session);
+    for (const session of change.removed ?? []) if (session) await this.emitMachineEvent(machineId, "session_removed", session);
     await this.waitFor(() => this.catalogFetchCount(machineId) > before);
   }
 
+  emitMachineEvent(machineId: string, kind: "session_added" | "session_removed" | "fleet_changed" | "pane_added", session: string, paneId: string | null = null): Promise<number> {
+    const sequence = (this.eventSequences.get(machineId) ?? 0) + 1;
+    return this.sendMachineEvents(machineId, [{ sequence, revision: 0, kind, session, pane_id: paneId, at: this.stamp() }]);
+  }
+
+  sendMachineEvents(machineId: string, events: readonly MachineEventFixture[]): Promise<number> {
+    let sequence = this.eventSequences.get(machineId) ?? 0;
+    const frames = events.map(event => {
+      const data = JSON.stringify(event);
+      const wire = JSON.parse(data);
+      if (wire.kind === "stream_metadata" || wire.kind === "replay_complete") return `event: ${wire.kind}\ndata: ${data}\n\n`;
+      assertHubWire("MachineEvent", wire);
+      sequence = Math.max(sequence, wire.sequence);
+      return `id: ${wire.sequence}.${wire.revision}\nevent: ${wire.kind.replaceAll("_", "")}\ndata: ${data}\n\n`;
+    });
+    this.eventSequences.set(machineId, sequence);
+    return this.page.evaluate(
+      ([host, frames]) => (window as unknown as { __journeyMachineEvent: (host: string, frames: string[]) => number }).__journeyMachineEvent(host, frames),
+      [`${machineId}.test`, frames] as const,
+    );
+  }
+
   /** Another device (named `label`) holds control of the session until a take overrides it. */
-  holdLease(session: string, label: string): void { this.leaseHolders.set(session, label); }
+  holdLease(session: string, label: string): void { this.grantLease(session, "other-journey-device", label); }
+  releaseOwnLease(session: string): void {
+    if (this.leaseHolders.get(session)?.id === "journey-device") this.leaseHolders.delete(session);
+  }
 
   /**
    * The session's stream gains a work event (cas-ff22). A live daemon then
@@ -402,11 +444,19 @@ export class HubDouble {
 
   /** Hold the next GET lease response until released, and expose when it reaches the hub. */
   holdNextLeaseRead(session: string): { started: Promise<void>; release: () => void } {
+    return this.holdLeaseResponse(this.leaseReadGates, session);
+  }
+
+  holdNextLeaseTake(session: string): { started: Promise<void>; release: () => void } {
+    return this.holdLeaseResponse(this.leaseTakeGates, session);
+  }
+
+  private holdLeaseResponse(gates: typeof this.leaseReadGates, session: string): { started: Promise<void>; release: () => void } {
     let begin!: () => void;
     let release!: () => void;
     const started = new Promise<void>((resolve) => { begin = resolve; });
     const wait = new Promise<void>((resolve) => { release = resolve; });
-    this.leaseReadGates.set(session, { wait, started: begin });
+    gates.set(session, { wait, started: begin });
     return { started, release };
   }
 
@@ -461,7 +511,7 @@ export class HubDouble {
       const streams = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>();
       const w = window as unknown as {
         __journeyOutage: (host: string, isDown: boolean, reset: boolean) => void;
-        __journeyMachineEvent: (host: string, data: string) => number;
+        __journeyMachineEvent: (host: string, frames: string[]) => number;
         __journeyResetEvents: (host: string) => void;
         __journeyEventStreamOpens: Record<string, number>;
       };
@@ -475,10 +525,14 @@ export class HubDouble {
       };
       // cas-9772: a machine event on the open streams, as the hub announces
       // a session list change. Returns how many streams carried it.
-      w.__journeyMachineEvent = (host, data) => {
+      w.__journeyMachineEvent = (host, frames) => {
+        const encoder = new TextEncoder();
         let delivered = 0;
-        for (const controller of streams.get(host) ?? []) {
-          try { controller.enqueue(new TextEncoder().encode(`data: ${data}\n\n`)); delivered += 1; } catch { /* closed */ }
+        for (const frame of frames) {
+          const bytes = encoder.encode(frame);
+          for (const controller of streams.get(host) ?? []) {
+            try { controller.enqueue(bytes); delivered += 1; } catch { /* closed */ }
+          }
         }
         return delivered;
       };
@@ -667,10 +721,7 @@ export class HubDouble {
     this.operationOutcomes.set(body.op_id, outcome);
     await answer(200, { op_id: body.op_id, outcome });
     // FleetChanged: every connected device refetches status.
-    await this.page.evaluate(
-      ([host, data]) => (window as unknown as { __journeyMachineEvent: (host: string, data: string) => number }).__journeyMachineEvent(host, data),
-      [`${machineId}.test`, JSON.stringify({ kind: "fleet_changed", session })] as const,
-    ).catch(() => undefined);
+    await this.emitMachineEvent(machineId, "fleet_changed", session).catch(() => undefined);
   }
 
   /**
@@ -772,7 +823,7 @@ export class HubDouble {
     const ws = this.sockets.get(session);
     if (!ws) throw new Error(`hub double: no socket open for ${session}`);
     if (this.stalledSockets.has(ws)) return;
-    ws.send(JSON.stringify(message));
+    sendSessionFrame(ws, message);
   }
 
   /** Acknowledge the latest send and answer it as the supervisor. */
@@ -982,7 +1033,7 @@ export class HubDouble {
       if (this.outages.get(machineId)?.http !== "auth_store_unavailable") return route.abort("internetdisconnected");
       if (path === "/v1/health") return route.fulfill({ json: { ok: true, installation_protocol: 1 } });
       const reason = "auth_store_unavailable";
-      return route.fulfill({ status: 503, headers: { "retry-after": "2", "x-cas-refusal": reason }, json: { error: reason, reason, retryable: true, server_time: Math.floor(this.now() / 1000) } });
+      return fulfillWire(route, "LeaseRefusal", { status: 503, headers: { "retry-after": "2", "x-cas-refusal": reason }, json: { error: reason, reason, retryable: true, server_time: Math.floor(this.now() / 1000) } });
     }
     if (path === "/v1/auth/pairing/protocol") return route.fulfill({ json: { installation_protocol: 1 } });
     if (path === "/v1/health") return route.fulfill({ json: { ok: true, installation_protocol: 1 } });
@@ -992,10 +1043,10 @@ export class HubDouble {
     const secret = route.request().headers()["authorization"]?.replace(/^DPoP /, "");
     if (secret && this.installationSecrets.has(secret) && !active) {
       this.staleInstallationRefusals.push(path);
-      return route.fulfill({ status: 401, json: { reason: "unknown_credential", retryable: false } });
+      return this.unauthorizedFor(route, "unknown_credential", false);
     }
     if (active && this.expiredInstallationSecrets.has(active.credential) && path !== "/v1/auth/refresh") {
-      return route.fulfill({ status: 401, json: { reason: "expired", retryable: false } });
+      return this.unauthorizedFor(route, "expired", false);
     }
     if (path === "/v1/auth/refresh" && active) {
       this.installationRefreshes++;
@@ -1023,11 +1074,7 @@ export class HubDouble {
       refusal.count -= 1;
       this.refusedProofs.push({ machine: machineId, path, reason: refusal.reason });
       this.observed();
-      return route.fulfill({
-        status: 401,
-        headers: { "www-authenticate": `DPoP error="${refusal.retryable ? "invalid_dpop_proof" : "invalid_token"}", error_description="${refusal.reason}"` },
-        json: { error: "unauthorized", reason: refusal.reason, retryable: refusal.retryable, server_time: Math.floor(this.now() / 1000) },
-      });
+      return this.unauthorizedFor(route, refusal.reason, refusal.retryable);
     }
     if (path === "/v1/usage" && method === "POST") {
       this.usagePosts.push({ machine: machineId, entries: (route.request().postDataJSON() as { entries: HubDouble["usagePosts"][number]["entries"] }).entries });
@@ -1074,12 +1121,22 @@ export class HubDouble {
       const index = sessions.findIndex((candidate) => candidate.name === session);
       if (index < 0) return route.fulfill({ status: 404 });
       sessions.splice(index, 1);
-      return route.fulfill({ json: { session, outcome: "ended" } });
+      return fulfillWire(route, "EndSessionReceipt", { json: { session, outcome: "ended" } });
     }
     if (path === "/v1/sessions") {
       this.tickBooting(machineId);
-      const sessions = this.sessionsFor(machineId);
-      await route.fulfill({ json: { freshness_threshold_secs: 30, sessions } });
+      const catalog = this.sessionsFor(machineId).map((session, index) => ({
+        ...session,
+        epic_id: session.epic_id ?? null,
+        ws_port: session.ws_port === undefined && !session.ended && session.liveness === "live" ? 48100 + index : session.ws_port ?? null,
+        dormant: session.dormant ?? false,
+        standby: session.standby ?? false,
+        dismissed: session.dismissed ?? false,
+        mcp_reload_needed: session.mcp_reload_needed ?? false,
+      }));
+      const sessions = catalog.filter(session => !session.ended && session.liveness === "live" && session.ws_port !== null && session.supervisor.trim());
+      const stopped_sessions = catalog.filter(session => session.ended || session.liveness === "stale_metadata");
+      await fulfillWire(route, "SessionsResponse", { json: { schema_version: 1, freshness_threshold_secs: 30, sessions, stopped_sessions } });
       // Counted once the page has the answer, so a waiter that resumes on it
       // never races the response it is waiting for.
       this.catalogFetches.set(machineId, (this.catalogFetches.get(machineId) ?? 0) + 1);
@@ -1170,20 +1227,34 @@ export class HubDouble {
     const leased = /^\/v1\/sessions\/([^/]+)\/lease$/.exec(path);
     if (leased) {
       const session = decodeURIComponent(leased[1]!);
-      const holder = this.leaseHolders.get(session);
+      const callerDeviceId = active?.device_id ?? "journey-device";
       if (method === "POST") {
         const force = (route.request().postDataJSON() as { force?: boolean } | null)?.force === true;
-        const status = !holder ? 200 : !force ? 409 : this.scopesFor(machineId).includes("hub-admin") ? 200 : 403;
+        const scopes = active?.scopes ?? this.scopesFor(machineId);
+        if (!scopes.includes(force ? "hub-admin" : "pane-input")) {
+          const status = force ? 401 : 403;
+          this.leaseTakes.push({ machine: machineId, session, force, status });
+          this.observed();
+          const json = force ? { error: "unauthorized" } : { error: "scope_denied", required_scope: "pane:input", message: "This device was paired without terminal typing. Pair this device again with pane:input to type in the terminal." };
+          return fulfillWire(route, "LeaseRefusal", { status, json });
+        }
+        const holder = this.activeLease(session);
+        const heldElsewhere = holder && holder.id !== callerDeviceId;
+        const status = heldElsewhere && !force ? 409 : 200;
         this.leaseTakes.push({ machine: machineId, session, force, status });
         this.observed();
-        if (status === 409) return route.fulfill({ status, json: { error: "lease_unavailable" } });
-        if (status === 403) return route.fulfill({ status, json: { error: "scope_denied", required_scope: "hub:admin" } });
-        this.leaseHolders.delete(session);
-        this.releasedLeases.delete(session);
+        const gate = this.leaseTakeGates.get(session);
+        if (gate) {
+          this.leaseTakeGates.delete(session);
+          gate.started();
+          await gate.wait;
+        }
+        if (status === 409) return fulfillWire(route, "LeaseRefusal", { status, json: { error: "lease_unavailable" } });
+        this.grantLease(session, callerDeviceId, active?.device_label ?? "Journey browser");
       } else if (method === "DELETE") {
         // Match the authenticated hub's idempotent cleanup contract, including
         // its empty 204 response; never release another device's control.
-        if (!holder) this.releasedLeases.add(session);
+        if (this.leaseHolders.get(session)?.id === callerDeviceId) this.leaseHolders.delete(session);
         return route.fulfill({ status: 204, body: "" });
       } else if (method === "GET") {
         const gate = this.leaseReadGates.get(session);
@@ -1192,11 +1263,8 @@ export class HubDouble {
           gate.started();
           await gate.wait;
         }
-        const currentHolder = this.leaseHolders.get(session);
-        if (currentHolder) return route.fulfill({ json: { held_by_me: false, controller_label: currentHolder } });
       }
-      const held = !this.releasedLeases.has(session);
-      return route.fulfill({ json: { held_by_me: held, controller_label: held ? "Journey browser" : null } });
+      return fulfillWire(route, "LeaseSummary", { json: this.leaseSummary(callerDeviceId, session) });
     }
     if (path.endsWith("/status")) {
       const session = decodeURIComponent(path.split("/")[3] ?? "");
@@ -1341,6 +1409,14 @@ export class HubDouble {
     return route.fulfill({ status: 404, json: { error: "unknown relay path" } });
   }
 
+  private unauthorizedFor(route: Route, reason: string, retryable: boolean): Promise<void> {
+    return fulfillWire(route, "LeaseRefusal", {
+      status: 401,
+      headers: { "www-authenticate": `DPoP error="${retryable ? "invalid_dpop_proof" : "invalid_token"}", error_description="${reason}"` },
+      json: { error: "unauthorized", reason, retryable, server_time: Math.floor(this.now() / 1000) },
+    });
+  }
+
   private socket(ws: WebSocketRoute): void {
     const session = decodeURIComponent(new URL(ws.url()).pathname.split("/")[3] ?? "");
     const machineId = this.machineIdFor(new URL(ws.url()));
@@ -1376,7 +1452,7 @@ export class HubDouble {
       }
       this.handleSessionFrame(machineId, session, ws, message, pages);
     });
-    const welcome = () => ws.send(JSON.stringify(this.welcomeFor(session)));
+    const welcome = () => sendSessionFrame(ws, this.welcomeFor(session));
     this.welcomeWhenReady(session, welcome);
     this.attaches.push(session);
     this.observed();
@@ -1385,7 +1461,13 @@ export class HubDouble {
   private welcomeFor(session: string): Record<string, unknown> {
     return {
       Welcome: {
-        state: { panes: [{ id: "supervisor", kind: "Supervisor", title: session, focused: true, exited: false }], cols: 100, rows: 28 },
+        session_name: session,
+        state: {
+          focused_pane: "supervisor",
+          panes: [{ id: "supervisor", kind: "Supervisor", title: session, focused: true, exited: false, input_bytes_received: 0, input_bytes_written: 0 }],
+          epic_id: null, epic_title: null, cols: 100, rows: 28,
+        },
+        scrollback: null,
         protocol_version: 3,
         capabilities: ["conversation_history", "paged_scrollback", ...(this.options.commands?.includes(session) ? ["supervisor_commands"] : []), ...(this.options.work?.[session] ? ["work_events", ...(this.options.work[session]!.live === false ? [] : ["work_events_live"])] : [])],
         // cas-f285: the pane's rows are paged, not replayed as bytes.
@@ -1433,7 +1515,7 @@ export class HubDouble {
         // The session's frames go to this socket from now on, as the hub's
         // per-session viewer does.
         this.sockets.set(session, channel(session));
-        const welcome = () => ws.send(JSON.stringify({ channel: `pty:${session}`, message: this.welcomeFor(session) }));
+        const welcome = () => sendSessionFrame(channel(session), this.welcomeFor(session));
         this.welcomeWhenReady(session, welcome);
         this.attaches.push(session);
         this.observed();
@@ -1474,7 +1556,7 @@ export class HubDouble {
       const row = this.sessionsFor(machineId).find((candidate) => candidate.name === session);
       if (request.command === "standby" && request.confirmed && row) {
         row.standby = true;
-        ws.send(JSON.stringify({ SupervisorCommandReceipt: { receipt: { client_ref: request.client_ref, command: "standby", phase: "observed", detail: "Standby", output: "", interactive: false } } }));
+        sendSessionFrame(ws, { SupervisorCommandReceipt: { receipt: { device_id: "journey-device", client_ref: request.client_ref, command: "standby", phase: "observed", detail: "Standby", output: "", interactive: false } } });
       }
     }
     if (message.SendMessage) {

@@ -35,27 +35,40 @@ fn branch_update_work_target(
     }
 }
 
-/// GH #1919: G-100 asks the supervisor to retarget unfinished work to the
-/// next train. When the corrected target is another open train's lane and the
-/// task's parent is a different train, the parent moves with the target, so
-/// the re-park start is not refused G-06 by the frozen train it left.
-/// Returns (old parent, new train).
-fn train_parent_move(
+/// A plain target edit cannot authorize replacing an untouched divergent base.
+/// Keep the old lane until the supervisor explicitly binds its replacement.
+fn divergent_unparked_target(
     cas_root: &std::path::Path,
-    store: &dyn cas_store::TaskStore,
-    task_id: &str,
+    task: &Task,
     target: &cas_types::WorkTarget,
-) -> Option<(String, String)> {
-    use super::release_train::is_release_train;
-    let parent = store.get_parent_epic(task_id).ok().flatten().filter(is_release_train)?;
-    let lane = target.target_branch.as_str();
-    store.list(None).ok()?.into_iter()
-        .filter(|train| is_release_train(train) && !train.is_terminal() && train.id != parent.id)
-        .find(|train| train.effective_epic_branch().is_some_and(|branch| {
-            branch == lane || super::repo_context::effective_epic_ref(cas_root, branch) == lane
-        }))
-        .map(|train| (parent.id, train.id))
+) -> Option<String> {
+    let start = task.deliverables.factory_branch_start.as_ref()?;
+    if !matches!(task.status, TaskStatus::Open | TaskStatus::InProgress | TaskStatus::Blocked)
+        || crate::qa_pass::is_no_code(task)
+        || start.work_target == *target
+        || start.work_target.repo_selector != target.repo_selector
+        || task.deliverables.parked_branch.is_some()
+        || task.deliverables.factory_branch_anchor.is_some()
+    { return None; }
+    let context = super::repo_context::resolve_repo_context(cas_root, target).ok()?;
+    // Nonempty or rewritten deliveries retain their start and use the existing
+    // explicit rebind checks. Only a known untouched source needs this refusal.
+    let source_tips: Vec<_> = ["refs/heads", "refs/remotes/origin"].into_iter()
+        .filter_map(|namespace| crate::git_evidence::resolve_branch_sha(
+            &context.repo_root, &format!("{namespace}/{}", start.branch),
+        ))
+        .collect();
+    if source_tips.is_empty() || source_tips.iter().any(|tip| tip != &start.base_sha) {
+        return None;
+    }
+    let reference = super::lifecycle::close_ops::preferred_diff_target_ref_for_delivery(
+        &context.repo_root, &target.target_branch, task.delivery_mode,
+    );
+    let tip = crate::git_evidence::resolve_branch_sha(&context.repo_root, &reference)?;
+    (!crate::git_evidence::git_commit_is_ancestor(&context.repo_root, &start.base_sha, &tip))
+        .then_some(reference)
 }
+
 
 fn refresh_epic_lane_binding(task: &mut Task) {
     if task.task_type == TaskType::Epic
@@ -84,7 +97,10 @@ const EMPTY_SOURCE_REBIND_REASON: &str =
 pub(super) fn rebind_empty_source(task: &mut Task, target: &cas_types::WorkTarget, audit: &RetargetedSourceRebind) {
     let mut rebound_start = audit.previous_start.clone();
     rebound_start.work_target = target.clone();
-    task.deliverables.factory_branch_start = Some(rebound_start.clone());
+    super::rebind::rebind_start(
+        task, rebound_start.clone(), &audit.actor, EMPTY_SOURCE_REBIND_REASON,
+        super::rebind::StartAudit::Recorded,
+    );
     let audit_row = serde_json::json!({
         "actor": &audit.actor,
         "reason": EMPTY_SOURCE_REBIND_REASON,
@@ -322,6 +338,11 @@ pub(crate) fn normalize_assignee_update_value(raw: &str) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+fn assignment_agent<'a>(agents: &'a [cas_types::Agent], assignee: &str) -> Option<(&'a cas_types::Agent, bool)> {
+    agents.iter().find(|agent| agent.name.eq_ignore_ascii_case(assignee)).map(|agent| (agent, true))
+        .or_else(|| agents.iter().find(|agent| agent.id.eq_ignore_ascii_case(assignee)).map(|agent| (agent, false)))
 }
 
 /// True when any caller identity facet matches the stored owner (after trim).
@@ -709,7 +730,40 @@ fn set_execution_state_patch_field(
         .insert(field.to_string(), value);
 }
 
+/// The longest a parked delivery may be held before the watchdog chases it again.
+const MERGE_HOLD_MAX_DAYS: i64 = 7;
+
 impl CasCore {
+    /// GH #2278: validate a supervisor's `merge_hold` request (owner, reason,
+    /// until) and return the stored hold, with an audit note on the task.
+    fn stamp_merge_hold(&self, task: &mut Task, requested: &serde_json::Value) -> Result<serde_json::Value, McpError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Requested { owner: String, reason: String, until: chrono::DateTime<chrono::Utc> }
+        let reject = |detail: String| Self::error(ErrorCode::INVALID_PARAMS, format!("MERGE HOLD REJECTED: {detail}"));
+        let supervisor = self.resolve_live_supervisor_authority()
+            .map_err(|_| reject("only a live registered supervisor may hold a parked delivery.".into()))?;
+        let anchor = task.deliverables.factory_branch_anchor.clone()
+            .filter(|anchor| task.status == TaskStatus::AwaitingMerge && crate::factory_delivery_wake::full_sha(anchor))
+            .ok_or_else(|| reject(format!("task {} is {}, not a parked delivery with a recorded anchor.", task.id, task.status)))?;
+        let Requested { owner, reason, until } = serde_json::from_value(requested.clone())
+            .map_err(|error| reject(format!("merge_hold takes owner, reason and until (RFC3339): {error}.")))?;
+        let now = chrono::Utc::now();
+        if until <= now || until > now + chrono::Duration::days(MERGE_HOLD_MAX_DAYS) {
+            return Err(reject(format!("until must be later than now and within {MERGE_HOLD_MAX_DAYS} days.")));
+        }
+        let hold = cas_types::TaskMergeHold {
+            owner: owner.trim().to_string(), reason: reason.trim().to_string(), until,
+            supervisor: supervisor.name.clone(), anchor,
+        };
+        let note = format!(
+            "[{}] ✅ DECISION merge hold for external review: owner {}; until {}; recorded by {}. Reason: {}",
+            now.format("%Y-%m-%d %H:%M"), hold.owner, until.to_rfc3339(), hold.supervisor, hold.reason,
+        );
+        task.notes = if task.notes.is_empty() { note } else { format!("{}\n\n{note}", task.notes) };
+        serde_json::to_value(hold).map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))
+    }
+
     /// Validate a typed review reference without granting any authority.
     pub(crate) fn normalize_review_dispatch_id(&self, value: Option<&str>) -> Result<Option<String>, McpError> {
         let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
@@ -748,9 +802,6 @@ impl CasCore {
     ) -> Result<String, String> {
         self.ensure_review_assignee(task.review_dispatch_id.as_deref(), Some(assignee))
             .map_err(|error| error.message.to_string())?;
-        if std::env::var("CAS_FACTORY_MODE").is_err() {
-            return Ok(assignee.to_string());
-        }
         let Ok(agent_store) = self.open_agent_store() else {
             return Ok(assignee.to_string());
         };
@@ -759,13 +810,7 @@ impl CasCore {
         };
         // Prefer display names, then normalize session IDs just as task mine
         // resolves worker identity. Unknown names remain valid for pre-spawn use.
-        let by_name = agents
-            .iter()
-            .find(|agent| agent.name.eq_ignore_ascii_case(assignee));
-        let worker = by_name.or_else(|| {
-            agents.iter().find(|agent| agent.id.eq_ignore_ascii_case(assignee))
-        });
-        let Some(worker) = worker else {
+        let Some((worker, by_name)) = assignment_agent(&agents, assignee) else {
             warnings.push(format!(
                 "⚠️ No registered factory agent found for assignee \
                  '{assignee}'. Verify the worker name with \
@@ -776,8 +821,10 @@ impl CasCore {
             ));
             return Ok(assignee.to_string());
         };
+        crate::worker_lifecycle::ensure_assignment(task_store, worker, &task.id)?;
+        if std::env::var("CAS_FACTORY_MODE").is_err() { return Ok(assignee.to_string()); }
         let worker_name = &worker.name;
-        if by_name.is_none() {
+        if !by_name {
             warnings.push(format!(
                 "⚠️ Assignee '{assignee}' is a session ID. \
                  Normalized to display name '{worker_name}' so \
@@ -975,6 +1022,23 @@ impl CasCore {
             message: Cow::from(format!("Task not found: {e}")),
             data: None,
         })?;
+        let assignment_changes = req.assignee.as_deref().is_some_and(|raw| {
+                let Some(assignee) = normalize_assignee_update_value(raw) else { return task.assignee.is_some() };
+                if let Some((agents, next)) = self.open_agent_store().ok().and_then(|store| {
+                    let agents = store.list(None).ok()?;
+                    let next = assignment_agent(&agents, &assignee)?.0.clone();
+                    Some((store, next))
+                }) {
+                    return !super::task_assignee_matches_agent(agents.as_ref(), task.assignee.as_deref(), &next);
+                }
+                task.assignee.as_deref() != Some(assignee.as_str())
+            });
+        let status_reentry = req.status.as_deref().and_then(|value| value.parse::<TaskStatus>().ok())
+            .is_some_and(|status| status != task.status && (status == TaskStatus::InProgress
+                || status == TaskStatus::Open && task.assignee.is_some()));
+        let repair_review = if assignment_changes || status_reentry || proof_scope_fix {
+            super::repeat_review::admit_repair(&self.cas_root, &task.id)?
+        } else { super::repeat_review::RepairAdmission::default() };
         let review_dispatch_update = req.review_dispatch_id.as_deref()
             .map(|value| self.normalize_review_dispatch_id(Some(value))).transpose()?;
         self.ensure_review_assignee(
@@ -1049,6 +1113,15 @@ impl CasCore {
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
             .map(ToOwned::to_owned);
+        // GH #2278: only a live supervisor holds a parked delivery for an
+        // external review; Cassy stamps who recorded it and for which anchor.
+        let state_patch = match state_patch {
+            Some(mut patch) if patch.get("merge_hold").is_some_and(|hold| !hold.is_null()) => {
+                patch["merge_hold"] = self.stamp_merge_hold(&mut task, &patch["merge_hold"])?;
+                Some(patch)
+            }
+            other => other,
+        };
         let mut execution_state_patch = state_patch.clone();
         if merged_into.is_some() && (target_repo.is_some() || target_branch.is_some() || req.epic.is_some() || req.status.is_some()) {
             return Err(McpError { code: ErrorCode::INVALID_PARAMS,
@@ -1082,18 +1155,6 @@ impl CasCore {
             .as_deref()
             .map(|targets| crate::mcp::tools::types::parse_proof_targets(Some(targets)))
             .unwrap_or_else(|| cas_types::normalize_proof_targets(&task.proof_targets));
-        if effective_risk.contains(&cas_types::TaskRisk::BlastRadius)
-            && effective_proof_targets.is_empty()
-        {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "TASK UPDATE REJECTED: risk=blast-radius requires at least one non-empty proof_targets entry."
-                        .to_string(),
-                ),
-                data: None,
-            });
-        }
         let origin_project = req
             .origin_project
             .as_deref()
@@ -1512,12 +1573,6 @@ impl CasCore {
             task.pending_verification = false;
             task.pending_worktree_merge = false;
         task.updated_at = chrono::Utc::now();
-            let train_move = corrected_target.as_ref()
-                .filter(|_| req.epic.is_none() && !proof_targets_fix && !risk_fix && !methodology_fix)
-                .and_then(|target| train_parent_move(&self.cas_root, task_store.as_ref(), &task.id, target));
-            let parent_moved = train_move.as_ref()
-                .map(|(old, new)| format!(" Parent moved from train {old} to train {new}."))
-                .unwrap_or_default();
             let target_description = if methodology_fix {
                 format!("Execution methodology corrected to {}.", task.execution_note.as_deref().unwrap_or("<cleared>"))
             } else if risk_fix {
@@ -1535,7 +1590,7 @@ impl CasCore {
                     .as_ref()
                     .map(|target| {
                         format!(
-                            "Work target is now {} @ {}.{parent_moved}",
+                            "Work target is now {} @ {}.",
                             target.repo_selector, target.target_branch
                         )
                     })
@@ -1598,7 +1653,7 @@ impl CasCore {
                     original_updated_at,
                     &supervisor.id,
                     reason,
-                    train_move.as_ref().map(|(old, new)| (old.as_str(), new.as_str())),
+                    None,
                 )
             };
             correction.map_err(|error| McpError {
@@ -1606,12 +1661,6 @@ impl CasCore {
                 message: Cow::from(format!("PROOF-SCOPE FIX REJECTED: {error}")),
                 data: None,
             })?;
-            if let Some((old_parent, new_parent)) = train_move.as_ref() {
-                let moved = |to: &String| Dependency::new(task.id.clone(), to.clone(), DependencyType::ParentChild);
-                if let Err(error) = task_store.publish_dependency_move(&moved(old_parent), &moved(new_parent)) {
-                    tracing::warn!(task_id = %task.id, %error, "cas-cc3a: parent move not queued for cloud sync");
-                }
-            }
             let _ = crate::store::publish_direct_task_write(&self.cas_root, &task.id);
             let result_target = if methodology_fix {
                 format!("Execution methodology corrected to {}. Ordinary delivery and close proofs still apply.", task.execution_note.as_deref().unwrap_or("<cleared>"))
@@ -1630,7 +1679,7 @@ impl CasCore {
                     .as_ref()
                     .map(|target| {
                         format!(
-                            "New work target: {} @ {}.{parent_moved}",
+                            "New work target: {} @ {}.",
                             target.repo_selector, target.target_branch
                         )
                     })
@@ -1730,6 +1779,8 @@ impl CasCore {
                 data: None,
             });
         }
+        let stored_task = matches!(req.status.as_deref().map(str::parse::<TaskStatus>), Some(Ok(TaskStatus::Closed)))
+            .then(|| task.clone());
         // A recorded receipt must never silently acquire a different epic or
         // target, including a declined delivery whose active proof was cleared.
         // Give the supported supervisor repair before the generic scope guard
@@ -2076,6 +2127,7 @@ impl CasCore {
         }
 
         if target_repo.is_some() || target_branch.is_some() {
+            let previous_target = task.deliverables.work_target.clone();
             if let Some(repo) = target_repo {
                 task.deliverables.work_target = super::repo_context::declare_work_target(
                     &self.cas_root,
@@ -2089,6 +2141,44 @@ impl CasCore {
                 })?;
             } else {
                 task.deliverables.work_target = branch_only_target;
+            }
+            if task.deliverables.work_target != previous_target
+                && let Some(target) = task.deliverables.work_target.as_ref()
+                && let Some(base) = divergent_unparked_target(&self.cas_root, &task, target)
+            {
+                let agents = self.open_agent_store()?;
+                let assignee = task.assignee.as_deref().unwrap_or_else(||
+                    &task.deliverables.factory_branch_start.as_ref().expect("validated start").assignee);
+                let worker = super::resolve_agent_identity(agents.as_ref(), assignee);
+                let name = worker.as_ref().map_or(assignee, |worker| worker.name.as_str());
+                let branch = format!("{}-retarget", crate::factory_isolation::worker_task_branch(name, &task.id));
+                let reason = "Approve divergent unparked target migration while preserving the old lane";
+                let target_update = serde_json::json!({
+                    "action":"update", "id":task.id, "proof_scope_fix":true,
+                    "target_branch":target.target_branch, "reason":reason,
+                });
+                let rebind = serde_json::json!({
+                    "action":"rebind_branch", "id":task.id, "branch":branch, "reason":reason,
+                });
+                let prefix = self.guidance_prefix();
+                let mut recovery = serde_json::json!({
+                    "target_update":target_update, "branch":branch, "base":base, "rebind":rebind,
+                });
+                let prepare = if task.status == TaskStatus::Open {
+                    recovery["start"] = serde_json::json!({"action":"start", "id":task.id});
+                    format!("The assigned worker first runs `{prefix}task action=start id={}` on the unchanged old lane. ", task.id)
+                } else { String::new() };
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(crate::gates::tag("G-151", format!(
+                        "WORK TARGET MIGRATION REQUIRED: task {} has a recorded start outside {base}. No task fields were changed. Preserve its old branch and any dirty or foreign work; do not reset it. {prepare}A live supervisor runs `{prefix}task action=update id={} proof_scope_fix=true target_branch={} reason=\"<approval>\"`. Create a clean replacement branch `{branch}` from `{base}`, then the supervisor runs `{prefix}task action=rebind_branch id={} branch={branch} reason=\"<approval>\"` before the worker starts again. Rebind refuses dirty work or an old lane with unpreserved delivery.",
+                        task.id, task.id, target.target_branch, task.id,
+                    ))),
+                    data: Some(serde_json::json!({
+                        "rule_id":"unparked_target_base_migration",
+                        "recovery":recovery,
+                    })),
+                });
             }
             // cas-7305: an explicit retarget off the parent epic's lane, such
             // as to trunk, is the task's own delivery authority, and
@@ -2155,9 +2245,7 @@ impl CasCore {
                             data: None,
                         })?;
 
-                    // cas-2f4d: a new assignment is staffing, so a frozen train
-                    // refuses it here, on the path MCP and Commander share.
-                    if task.assignee.as_deref() != Some(canonical_assignee.as_str()) {
+                    if assignment_changes {
                         crate::epic_design_review::ensure_staffing_allowed(&self.cas_root, &task.id)
                             .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
                     }
@@ -2167,12 +2255,16 @@ impl CasCore {
                     if let Some(prior) = task
                         .assignee
                         .clone()
-                        .filter(|prior| *prior != canonical_assignee)
+                        .filter(|_| assignment_changes)
                     {
                         task.deliverables
                             .record_handoff_branch(&format!("factory/{prior}"));
                     }
                     task.assignee = Some(canonical_assignee);
+                    if repair_review.artifact_id.is_some() {
+                        task.notes.push_str(&repair_review.brief());
+                        changes.push("notes");
+                    }
                     task.deliverables.split_takeover = split_takeover.clone();
                     if let Some(audit) = assignee_override_audit.take() {
                         if !task.notes.is_empty() {
@@ -2284,32 +2376,25 @@ impl CasCore {
                     )),
                     data: None,
                 })?;
-                let target = match find_agent_for_epic_owner(&agents, &new_owner) {
-                    Some(a) => a,
-                    None => {
-                        return Err(McpError {
-                            code: ErrorCode::INVALID_PARAMS,
-                            message: Cow::from(format!(
-                                "epic_verification_owner transfer refused: target \
-                                 '{new_owner}' is not a registered agent identity \
-                                 (fail closed, cas-cc74)."
-                            )),
-                            data: None,
-                        });
-                    }
-                };
-                if let Err(msg) =
+                let canonical_owner = if let Some(target) = find_agent_for_epic_owner(&agents, &new_owner) {
                     validate_epic_owner_target_agent(target, EPIC_OWNER_TARGET_STALE_SECS)
-                {
-                    return Err(McpError {
-                        code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(msg),
-                        data: None,
-                    });
-                }
-
-                // Prefer agent id (stable) — matches factory create preference.
-                let canonical_owner = target.id.clone();
+                        .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+                    target.id.clone()
+                } else {
+                    use crate::cloud::peers::{PeerDiscovery, discover_peers};
+                    let discovery = discover_peers(&self.cas_root, caller_id.as_deref())
+                        .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
+                    let peer = match &discovery {
+                        PeerDiscovery::Found { peers, .. } =>
+                            crate::cloud::peer_mailbox::resolve_peer_target(peers, &new_owner)
+                                .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?,
+                        _ => None,
+                    }.filter(|peer| peer.live && peer.own == Some(true))
+                        .ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, format!(
+                            "epic_verification_owner transfer refused: target '{new_owner}' is not a live registered local supervisor or authenticated same-account supervisor of this project."
+                        )))?;
+                    peer.agent_id.clone()
+                };
                 let by_caller = caller_id
                     .as_deref()
                     .or(caller_name.as_deref())
@@ -2334,6 +2419,7 @@ impl CasCore {
         // cas-062d: track status transition for supervisor lifecycle push.
         let mut lifecycle_status_change: Option<(TaskStatus, TaskStatus)> = None;
         let mut direct_close_hook_evidence = None;
+        let mut closing_report = super::lifecycle::report_proof::ReportGate::Exempt;
         if let Some(status_str) = req.status {
             use std::str::FromStr;
             let new_status =
@@ -2362,9 +2448,25 @@ impl CasCore {
             if new_status != task.status {
                 lifecycle_status_change = Some((task.status, new_status));
             }
-            if new_status == TaskStatus::Closed
-                && task.status != TaskStatus::Closed
-                && self.load_config().verification_enabled()
+            let closing = new_status == TaskStatus::Closed && task.status != TaskStatus::Closed;
+            let verification_on = closing && self.load_config().verification_enabled();
+            if closing {
+                use super::lifecycle::report_proof::{ReportGate, require_report_verdict};
+                closing_report = match require_report_verdict(
+                    &self.cas_root, verification_on, stored_task.as_ref().unwrap_or(&task), &task,
+                ) {
+                    Ok(gate @ (ReportGate::Exempt | ReportGate::Bound(_))) => gate,
+                    Ok(_) => return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
+                        "VERIFICATION REQUIRED: task {} is a no-code report without an approved independent verdict for its current report, so update status=closed cannot close it. \
+                         Use task action=close to request that review.",
+                        task.id
+                    )))),
+                    Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-68", message))),
+                };
+            }
+            if closing
+                && !closing_report.covered()
+                && verification_on
                 && task.depth != cas_types::TaskDepth::Light
                 && crate::harness_policy::verification_required_for_task_type(task.task_type)
             {
@@ -2947,7 +3049,26 @@ impl CasCore {
         } else {
             None
         };
-        task.updated_at = task_store.update(&task).map_err(|e| McpError {
+        task.updated_at = if closing_report.covered() {
+            #[cfg(test)]
+            super::lifecycle::close_ops::lifecycle_race_hook::fire(&task.id);
+            let current = task_store.get(&task.id).map_err(|e| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!("Failed to update: {e}")),
+                data: None,
+            })?;
+            if let Err(change) = closing_report.recheck(&self.cas_root, stored_task.as_ref().unwrap_or(&task), &task, &current) {
+                return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
+                    "VERIFICATION REQUIRED: task {} changed while this update was running ({change}), so update status=closed did not close it. \
+                     Use task action=close to request a review of the current report.",
+                    task.id
+                ))));
+            }
+            task_store.update_if_current(&task, &current)
+        } else {
+            task_store.update(&task)
+        }
+        .map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to update: {e}")),
             data: None,
@@ -3107,6 +3228,17 @@ impl CasCore {
             }
         }
 
+        if task.status == TaskStatus::InProgress
+            && (task.assignee != prior_assignee || lifecycle_status_change.is_some())
+            && let Some(assignee) = task.assignee.as_deref()
+            && let Ok(agents) = self.open_agent_store().and_then(|store| store.list(None)
+                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string())))
+            && let Some((worker, _)) = assignment_agent(&agents, assignee)
+            && let Some(notice) = crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, worker, &task.id)
+        {
+            warnings.push(notice);
+        }
+
         if task.assignee.is_some() && task.assignee != prior_assignee {
             let publication = super::lifecycle::epic_lane::assignment_branch_note(&self.cas_root, task_store.as_ref(), &task);
             if !publication.is_empty() { warnings.push(publication.trim().to_string()); }
@@ -3256,38 +3388,6 @@ mod status_transition_tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    #[tokio::test]
-    async fn update_labels_replaces_cut_train_set_gh1891() {
-        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
-        let temp = TempDir::new().unwrap();
-        let core = CasCore::with_daemon(temp.path().to_path_buf(), None, None);
-        let tasks = core.open_task_store().unwrap();
-        tasks.init().unwrap();
-        core.open_agent_store().unwrap().init().unwrap();
-        let mut train = Task::new("cas-cf795".into(), "Release train v4.21".into());
-        train.task_type = TaskType::Epic;
-        train.branch = Some("epic/release-train-v4.21".into());
-        train.labels = vec!["release-train".into(), "release-train-cut".into()];
-        tasks.add(&train).unwrap();
-        let target = super::super::repo_context::effective_epic_ref(
-            temp.path(), train.branch.as_deref().unwrap(),
-        );
-        assert!(super::super::release_train::check_cut_merge(temp.path(), &target, None).is_err());
-
-        for (labels, expected) in [
-            (Some("release-train"), vec!["release-train"]),
-            (Some(" release-train, release-train, ,incident,incident "), vec!["release-train", "incident"]),
-            (None, vec!["release-train", "incident"]),
-            (Some(""), vec![]),
-        ] {
-            let request: TaskUpdateRequest = serde_json::from_value(serde_json::json!({
-                "id": train.id, "labels": labels,
-            })).unwrap();
-            core.cas_task_update(Parameters(request)).await.unwrap();
-            assert_eq!(tasks.get(&train.id).unwrap().labels, expected);
-            assert!(super::super::release_train::check_cut_merge(temp.path(), &target, None).is_ok());
-        }
-    }
 
     #[tokio::test]
     async fn finding_priority_stays_derived_and_the_reply_says_why_gh1636() {
@@ -3768,6 +3868,59 @@ mod epic_owner_transfer_auth_tests {
         a.status = status;
         a.last_heartbeat = chrono::Utc::now();
         a
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peer_epic_owner_transfer_uses_project_directory_cas_90d3() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::matchers::{method, path};
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        core.set_agent_id_for_testing("local".into());
+        let agents = core.open_agent_store().unwrap();
+        agents.register(&Agent::new_with_role("local".into(), "local".into(), AgentRole::Supervisor)).unwrap();
+        let tasks = core.open_task_store().unwrap();
+        let mut epic = cas_types::Task::new("cas-peer-train".into(), "Peer transfer".into());
+        epic.task_type = cas_types::TaskType::Epic;
+        epic.epic_verification_owner = Some("local".into());
+        tasks.add(&epic).unwrap();
+        let server = MockServer::start().await;
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='github.com/acme/owner-transfer'\n").unwrap();
+        crate::cloud::CloudConfig {
+            endpoint: server.uri(), token: Some("fixture-token".into()), ..Default::default()
+        }.save_to_cas_dir(&root).unwrap();
+        let row = |id: &str, role: &str, project: &str, user: &str, age: i64| serde_json::json!({
+            "id": id, "name": id, "agent_type": "primary", "status": "active", "active_tasks": 0,
+            "last_heartbeat": (chrono::Utc::now()-chrono::Duration::seconds(age)).to_rfc3339(),
+            "machine_id": "peer-box", "user_id": user,
+            "metadata": {"role":role,"canonical_id":project,"factory_session":"peer-session","hostname":"peer-box"}
+        });
+        let project = "github.com/acme/owner-transfer";
+        Mock::given(method("GET")).and(path("/api/agents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"agents":[
+                row("local","supervisor",project,"account",0),
+                row("remote-a","supervisor",project,"account",0),
+                row("remote-b","supervisor",project,"account",0),
+                row("foreign","supervisor","github.com/acme/other","account",0),
+                row("teammate","supervisor",project,"other-account",0),
+                row("worker","worker",project,"account",0),
+                row("stale","supervisor",project,"account",600)
+            ]}))).mount(&server).await;
+        for (selector, canonical) in [("remote-a", "remote-a"), ("remote-b@peer-box", "remote-b")] {
+            let request = serde_json::from_value(serde_json::json!({"id":epic.id,"epic_verification_owner":selector})).unwrap();
+            let response = core.cas_task_update(Parameters(request)).await.unwrap();
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+            assert_eq!(tasks.get(&epic.id).unwrap().epic_verification_owner.as_deref(), Some(canonical));
+        }
+        for selector in ["foreign", "teammate", "worker", "stale", "missing"] {
+            let request = serde_json::from_value(serde_json::json!({"id":epic.id,"epic_verification_owner":selector})).unwrap();
+            assert!(core.cas_task_update(Parameters(request)).await.is_err(), "{selector}");
+            assert_eq!(tasks.get(&epic.id).unwrap().epic_verification_owner.as_deref(), Some("remote-b"));
+        }
+        assert_eq!(agents.list(None).unwrap().len(), 1);
     }
 
     #[test]
@@ -4515,5 +4668,71 @@ mod epic_move_work_target_tests {
 
         move_into(&core, &stale.id, "cas-c85e-epic").await;
         assert_eq!(branch_of(&store, &stale.id), "epic/live");
+    }
+}
+
+#[cfg(test)]
+mod merge_hold_tests {
+    use cas_types::{Agent, AgentRole, Task, TaskStatus};
+    use chrono::{Duration, Utc};
+
+    async fn update(core: &crate::mcp::CasCore, patch: serde_json::Value) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        core.cas_task_update_with_delivery_mode(
+            serde_json::from_value(serde_json::json!({"id": "cas-6f92"})).unwrap(),
+            None, None, false, None, Some(patch), None, None, false,
+        ).await
+    }
+
+    /// GH #2278: only a live supervisor holds a parked delivery, for a
+    /// bounded time. Cassy stamps the supervisor and the parked anchor and
+    /// records the owner and reason on the task.
+    #[tokio::test]
+    async fn only_a_supervisor_holds_a_parked_delivery_gh2278() {
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let lead = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
+        let agents = lead.open_agent_store().unwrap();
+        let supervisor = Agent::new_with_role("hold-supervisor".into(), "lead-2278".into(), AgentRole::Supervisor);
+        let worker = Agent::new_with_role("hold-worker".into(), "worker-2278".into(), AgentRole::Worker);
+        agents.register(&supervisor).unwrap();
+        agents.register(&worker).unwrap();
+        let store = crate::store::open_task_store_local(&root).unwrap();
+        let anchor = "6f92".repeat(10);
+        let mut parked = Task::new("cas-6f92".into(), "Awaiting an external review".into());
+        (parked.status, parked.assignee) = (TaskStatus::AwaitingMerge, Some(worker.name.clone()));
+        parked.deliverables.factory_branch_anchor = Some(anchor.clone());
+        store.add(&parked).unwrap();
+        let until = Utc::now() + Duration::hours(12);
+        let hold = |until: chrono::DateTime<Utc>| serde_json::json!({"merge_hold": {"owner": "Ben", "reason": "GitHub review of prompt text", "until": until}});
+        let held = || store.get_execution_state("cas-6f92").unwrap().and_then(|state| state.get("merge_hold").cloned());
+
+        let assignee = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
+        assignee.set_agent_id_for_testing(worker.id.clone());
+        assert!(update(&assignee, hold(until)).await.is_err(), "a worker cannot hold its own delivery");
+        lead.set_agent_id_for_testing(supervisor.id.clone());
+        for until in [Utc::now() - Duration::minutes(1), Utc::now() + Duration::days(8)] {
+            assert!(update(&lead, hold(until)).await.is_err(), "unbounded or past deadline {until}");
+        }
+        let forged = serde_json::json!({"merge_hold": {"owner": "Ben", "reason": "r", "until": until, "anchor": anchor}});
+        assert!(update(&lead, forged).await.is_err(), "the anchor is stamped, never supplied");
+        assert!(held().is_none());
+
+        update(&lead, hold(until)).await.unwrap_or_else(|error| panic!("{}", error.message));
+        let stored: cas_types::TaskMergeHold = serde_json::from_value(held().unwrap()).unwrap();
+        assert_eq!(stored, cas_types::TaskMergeHold {
+            owner: "Ben".into(), reason: "GitHub review of prompt text".into(), until,
+            supervisor: supervisor.name.clone(), anchor,
+        });
+        let notes = store.get("cas-6f92").unwrap().notes;
+        assert!(notes.contains("Ben") && notes.contains("GitHub review of prompt text"), "{notes}");
+
+        // Only a parked delivery can be held.
+        let mut working = store.get("cas-6f92").unwrap();
+        working.status = TaskStatus::InProgress;
+        store.update(&working).unwrap();
+        update(&lead, serde_json::json!({"merge_hold": null})).await.unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(update(&lead, hold(until)).await.is_err());
+        assert!(held().is_none());
     }
 }

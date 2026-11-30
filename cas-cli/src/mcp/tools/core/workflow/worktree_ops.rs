@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-mod frozen_train_ci;
 mod epic_ci;
 
 /// A bounded response from the `gh api` invocation used by the merge receipt.
@@ -83,22 +82,12 @@ struct BranchCiLookup {
 const BRANCH_CI_ENDPOINT: &str = "repos/<unresolved-repository>/commits/{sha}/check-runs";
 const BRANCH_CI_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 const CI_ADVISORY_POLICY_NOTICE: &str = "Merge policy: merge proceeded because CI is advisory.\n\n";
-const CI_OVERRIDE_POLICY_NOTICE: &str =
-    "Merge policy: red CI was explicitly overridden by a registered supervisor.\n\n[override G-108]\n\n";
-const CI_CODE_OVERRIDE_POLICY_NOTICE: &str =
-    "Merge policy: unconfirmed code CI was explicitly overridden by a registered supervisor.\n\n[override G-108]\n\n";
 const CI_VALIDATED_POLICY_NOTICE: &str =
     "Merge policy: merge proceeded on successful validation.\n\n";
 
 /// Decide admission from bounded evidence; never poll for pending CI.
-// gate[G-108 merge-admission as-of]: Lane CI admission (code CI required, CI red, CI pending, override)
-// gate-audit[override_requested]: bypass G-108 Producer tags only accepted red/unvalidated CI waivers; pending/unpushed sources remain refused.
-// gate-audit[accepted_by]: worktree_merge_attempt
-fn admit_branch_ci(
-    state: &BranchCiState,
-    override_requested: bool,
-    reason: Option<&str>,
-) -> Result<bool, String> {
+// gate[G-108 merge-admission as-of]: Lane CI admission (code CI required, CI red, CI pending)
+fn admit_branch_ci(state: &BranchCiState) -> Result<(), String> {
     // Missing remote commits are not absent checks or a transport outage.
     // No override can turn an unpublished source into a CI-reviewed delivery.
     // gate[G-107 merge-admission integrity]: Push first (missing remote commit)
@@ -107,27 +96,16 @@ fn admit_branch_ci(
             "PUSH FIRST: refusing worktree_merge for {sha}: {reason}. Push this commit first, confirm the origin repository and access, then retry after CI finishes. Missing-commit CI cannot be overridden. No merge was attempted."
         )));
     }
-    if override_requested && reason.is_none_or(|reason| reason.trim().is_empty()) {
-        return Err(crate::gates::tag("G-108",
-            "SUPERVISOR OVERRIDE REJECTED: supervisor_override=true requires a non-empty reason.",
-        ));
-    }
     if let BranchCiState::UnvalidatedCode { sha, reason } = state {
-        if !override_requested {
-            return Err(crate::gates::tag("G-108", format!(
-                "CODE CI REQUIRED: refusing worktree_merge for {sha}: {reason}. Require code CI or a local validation receipt for this code delivery. A registered supervisor may retry with supervisor_override=true, task_id=<task>, and a non-empty reason. No merge was attempted."
-            )));
-        }
-        return Ok(true);
+        return Err(crate::gates::tag("G-108", format!(
+            "CODE CI REQUIRED: refusing worktree_merge for {sha}: {reason}. Require code CI or a local validation receipt for this code delivery. No merge was attempted."
+        )));
     }
     if let BranchCiState::Red { sha, url } = state {
-        if !override_requested {
-            return Err(crate::gates::tag("G-108", format!(
-                "CI RED: refusing worktree_merge for {sha}. Failing run: {}. A registered supervisor may retry with supervisor_override=true, task_id=<task>, and a non-empty reason. No merge was attempted.",
-                url.as_deref().unwrap_or("unavailable")
-            )));
-        }
-        return Ok(true);
+        return Err(crate::gates::tag("G-108", format!(
+            "CI RED: refusing worktree_merge for {sha}. Failing run: {}. Rerun CI if infrastructure failed, or repair the failure and wait for green CI. No merge was attempted.",
+            url.as_deref().unwrap_or("unavailable")
+        )));
     }
     // cas-6c13: never merge code on pending lane CI. A pending run can still
     // fail (cas-38e7 went red 7 min after a merge on pending); no override.
@@ -137,7 +115,7 @@ fn admit_branch_ci(
             url.as_deref().unwrap_or("run URL unavailable")
         )));
     }
-    Ok(false)
+    Ok(())
 }
 
 impl BranchCiState {
@@ -162,7 +140,7 @@ impl BranchCiState {
 /// workflow completing, an empty response or an unavailable forge.
 pub(crate) fn retry_ci_status(root: Option<&Path>, sha: &str, target: &str, cwd: &Path, ci_sha: &str) -> crate::factory_ci_retry::CiStatus {
     use crate::factory_ci_retry::CiStatus;
-    let lookup = frozen_train_ci::lookup(root, sha, target, cwd);
+    let lookup = lookup_branch_ci(sha, target, cwd);
     // GH #1899: a timed-out or failed gh api call is no CI answer. Stay armed
     // for the next watch pass; the two-hour cap still bounds the wait.
     if lookup.gh_failed {
@@ -198,29 +176,6 @@ pub(crate) fn retry_ci_status(root: Option<&Path>, sha: &str, target: &str, cwd:
         | BranchCiState::MissingCommit { reason, .. } => CiStatus::Stopped(reason),
         BranchCiState::GhFailure { .. } => CiStatus::Pending,
     }
-}
-
-fn ci_override_note(
-    supervisor_id: &str,
-    branch: &str,
-    state: &BranchCiState,
-    reason: &str,
-) -> String {
-    let evidence = match state {
-        BranchCiState::Red { sha, url } => format!(
-            "red lane CI for {branch} (sha {sha}, failing run {})",
-            url.as_deref().unwrap_or("unavailable"),
-        ),
-        BranchCiState::UnvalidatedCode { sha, reason } => {
-            format!("unconfirmed lane code CI for {branch} (sha {sha}, {reason})")
-        }
-        _ => unreachable!("override note requires gated CI"),
-    };
-    format!(
-        "[{}] ✅ DECISION Supervisor {supervisor_id} overrode {evidence} before worktree_merge: {}",
-        chrono::Utc::now().format("%Y-%m-%d %H:%M"),
-        reason.trim(),
-    )
 }
 
 /// Match the docs-only policy in scripts/classify-ci-diff.sh. Embedded source
@@ -429,7 +384,7 @@ fn require_code_validation(state: BranchCiState) -> BranchCiState {
 /// supervisor-stall relay does not call it a ready merge (cas-6c13).
 pub(crate) fn delivery_ci_pending(root: Option<&Path>, branch: &str, target: &str, cwd: &Path) -> bool {
     matches!(
-        frozen_train_ci::lookup(root, branch, target, cwd).state,
+        lookup_branch_ci(branch, target, cwd).state,
         BranchCiState::Pending { .. } | BranchCiState::CodePending { .. }
     )
 }
@@ -438,29 +393,70 @@ pub(crate) fn delivery_ci_pending(root: Option<&Path>, branch: &str, target: &st
 /// lookup errors and any unfinished check all defer it, even if another
 /// check is already red. Do not borrow an older code commit's green result.
 pub(crate) fn delivery_tip_ci_conclusion(sha: &str, cwd: &Path) -> &'static str {
-    delivery_tip_ci_answer(sha, cwd).unwrap_or("unknown")
+    delivery_tip_ci_reading(sha, cwd).0
 }
 
-fn delivery_tip_ci_answer(sha: &str, cwd: &Path) -> Option<&'static str> {
+/// cas-2421 (GH #2051): the conclusion plus, for "unknown", the check-runs
+/// query it read and why that answer was not settled.
+pub(crate) fn delivery_tip_ci_reading(sha: &str, cwd: &Path) -> (&'static str, String) {
+    match delivery_tip_ci_answer(sha, cwd) {
+        Ok(conclusion) => (conclusion, String::new()),
+        Err(reason) => ("unknown", reason),
+    }
+}
+
+/// GH #2320: the exact tip's lane CI verdict, and whether a lane job that
+/// runs this delivery's Rust tests passed there (the slim lane's impact own
+/// tests, or a full-suite shard). A lint, typecheck or docs check never counts.
+pub(crate) fn delivery_tip_rust_tests(sha: &str, cwd: &Path) -> (&'static str, bool) {
+    match delivery_tip_ci_runs(sha, cwd) {
+        Ok((conclusion, runs)) => (conclusion, conclusion == "success" && runs.iter().any(|run|
+            run.get("conclusion").and_then(serde_json::Value::as_str) == Some("success")
+                && run.get("name").and_then(serde_json::Value::as_str).is_some_and(|name|
+                    name.contains("Scoped Validation — impact own tests") || name.contains("Fast Validation — suite shard")))),
+        Err(_) => ("unknown", false),
+    }
+}
+
+fn delivery_tip_ci_answer(sha: &str, cwd: &Path) -> Result<&'static str, String> {
+    delivery_tip_ci_runs(sha, cwd).map(|(conclusion, _)| conclusion)
+}
+
+fn delivery_tip_ci_runs(sha: &str, cwd: &Path) -> Result<(&'static str, Vec<serde_json::Value>), String> {
     let binary = crate::github_repo::gh_binary();
-    let repo = crate::github_repo::resolve_origin(cwd, &binary, BRANCH_CI_LOOKUP_TIMEOUT).ok()?;
+    let repo = crate::github_repo::resolve_origin(cwd, &binary, BRANCH_CI_LOOKUP_TIMEOUT)?;
+    let query = format!("repos/{}/commits/{sha}/check-runs", repo.canonical);
     let output = fetch_branch_ci(sha, cwd, &repo.canonical, &binary);
-    if !output.success { return None; }
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let runs = parsed.get("check_runs")?.as_array()?;
-    if runs.is_empty() { return None; }
+    let observed = |reason: String| format!("{query}: {reason}");
+    if !output.success {
+        return Err(observed(format!("lookup failed ({}): {}", output.status, first_stderr_line(&output.stderr))));
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| observed(format!("invalid JSON: {error}")))?;
+    let runs = parsed.get("check_runs").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| observed("response omitted check_runs".into()))?.clone();
+    if runs.is_empty() { return Err(observed("no check runs for this commit".into())); }
     if runs.iter().any(|run| matches!(run.get("status").and_then(serde_json::Value::as_str),
         Some("queued" | "in_progress" | "requested" | "waiting" | "pending"))) {
-        return Some("pending");
+        return Ok(("pending", runs));
     }
     if runs.iter().any(|run| {
         run.get("status").and_then(serde_json::Value::as_str) != Some("completed")
             || run.get("conclusion").and_then(serde_json::Value::as_str).is_none()
-    }) { return None; }
+    }) { return Err(observed("a check run has no completed conclusion".into())); }
     match classify_branch_ci_response("", sha, output) {
-        BranchCiState::Green { .. } => Some("success"),
-        BranchCiState::Red { .. } => Some("failure"),
-        _ => None,
+        BranchCiState::Green { .. } => Ok(("success", runs)),
+        BranchCiState::Red { .. } => Ok(("failure", runs)),
+        BranchCiState::NoChecks { reason, .. }
+        | BranchCiState::Unknown { reason, .. }
+        | BranchCiState::MissingCommit { reason, .. }
+        | BranchCiState::UnvalidatedCode { reason, .. }
+        | BranchCiState::CodeValidationUnconfirmed { reason, .. } => Err(observed(reason)),
+        BranchCiState::GhFailure { status, stderr, .. } => Err(observed(format!("lookup failed ({status}): {stderr}"))),
+        // Every run completed: only cancelled runs or a classifier with no
+        // test jobs remain, which has stayed unknown rather than pending.
+        BranchCiState::Pending { .. } | BranchCiState::CodePending { .. } =>
+            Err(observed("completed runs hold no test verdict (cancelled or classifier only)".into())),
     }
 }
 
@@ -730,10 +726,56 @@ fn fast_lane_ci(lane: &crate::fast_lane::FastLaneConfig, sha: &str, cwd: &Path) 
     Some(BranchCiLookup { state, repo: Some(repo), repository_lookup_attempted: true, gh_failed: false })
 }
 
+thread_local! {
+    static STANDING_CI_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// cas-0bc1: run `read` as a standing poll, one whose answer only informs a
+/// reminder, an alert or a hint, so its commit check reads may come from the
+/// machine-wide shared answer (a minute while a check is unfinished, ten once
+/// all finished). Every other read of a commit's checks is fresh: merge
+/// admission, a pending-CI merge retry, release close, epic CI and the
+/// post-merge proof decide on the exact commit and never see an older answer.
+/// The scope is the current thread; a read on a thread it did not start stays
+/// fresh.
+pub(crate) fn standing_ci_reads<T>(read: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STANDING_CI_READS.with(|standing| standing.set(self.0));
+        }
+    }
+    let _restore = Restore(STANDING_CI_READS.with(|standing| standing.replace(true)));
+    read()
+}
+
 /// API endpoints bind the canonical repository explicitly; gh api has no -R.
+/// Fresh unless the caller is inside [`standing_ci_reads`].
 #[track_caller]
 fn fetch_branch_ci(sha: &str, cwd: &Path, repo: &str, binary: &Path) -> GhApiOutput {
-    gh_api_get(&format!("repos/{repo}/commits/{sha}/check-runs"), cwd, binary)
+    let endpoint = format!("repos/{repo}/commits/{sha}/check-runs");
+    if !STANDING_CI_READS.with(std::cell::Cell::get) {
+        return gh_api_get(&endpoint, cwd, binary);
+    }
+    // Every parked delivery's tip was read again by each merge alert and
+    // idle-relay lookup, 988 core calls an hour. A failure is never kept.
+    let shared = crate::gh_budget::shared_read_by(
+        &crate::gh_budget::check_runs_key(repo, sha),
+        crate::gh_budget::check_runs_ttl,
+        || {
+            let output = gh_api_get(&endpoint, cwd, binary);
+            if output.success { Ok(output.stdout) } else { Err(output) }
+        },
+    );
+    match shared {
+        Ok(stdout) => GhApiOutput {
+            success: true,
+            status: "exit status: 0".to_string(),
+            stdout,
+            stderr: Vec::new(),
+        },
+        Err(failed) => failed,
+    }
 }
 
 #[track_caller]
@@ -1167,7 +1209,7 @@ fn describe_branch_ci_state(branch: &str, state: &BranchCiState) -> String {
         BranchCiState::UnvalidatedCode { sha, reason } => (
             sha,
             format!("CI state: unconfirmed code validation for {sha}: {reason}."),
-            "unconfirmed code CI (merge gated; supervisor override available)",
+            "unconfirmed code CI (merge requires validation)",
             "unavailable",
         ),
         BranchCiState::CodeValidationUnconfirmed { sha, reason } => (
@@ -1186,7 +1228,7 @@ fn describe_branch_ci_state(branch: &str, state: &BranchCiState) -> String {
     format!(
         "gh endpoint queried: GET {}\nCI SHA: {sha}\n{detail}\n\
          Branch: {branch}\nAdmission path: {admission_path}\nReceipt id: {receipt_id}\n\
-         Merge policy: missing commits must be pushed first and cannot be overridden; a code delivery is refused while its CI is pending; red CI and unexecuted validation for code deliveries require an explicit supervisor override; unavailable and no-checks receipts remain advisory.\n\n",
+         Merge policy: missing commits must be pushed first; pending code CI must finish; rerun or repair red CI; unvalidated code requires validation. Unavailable and no-checks receipts remain advisory.\n\n",
         BRANCH_CI_ENDPOINT.replace("{sha}", sha)
     )
 }
@@ -1222,64 +1264,6 @@ fn derive_delivery_supervisor_authority(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeliveryMergePreflight {
-    Execute,
-    Reconcile,
-}
-
-fn classify_delivery_merge_preflight(
-    repo_binding_matches: bool,
-    commit_exists: bool,
-    already_merged: bool,
-    source_tip_matches: bool,
-    target_tip_matches: bool,
-    merge_base_matches: bool,
-) -> Result<DeliveryMergePreflight, (cas_types::WorkerDeliveryState, &'static str, &'static str)> {
-    use cas_types::WorkerDeliveryState;
-    if !repo_binding_matches {
-        return Err((
-            WorkerDeliveryState::RepoMismatch,
-            "repo_mismatch",
-            "receipt repository/branch binding no longer matches the server-resolved worktree target",
-        ));
-    }
-    if !commit_exists {
-        return Err((
-            WorkerDeliveryState::Stale,
-            "stale_commit",
-            "receipt commit no longer resolves to a commit object",
-        ));
-    }
-    if already_merged {
-        return Ok(DeliveryMergePreflight::Reconcile);
-    }
-    if !source_tip_matches {
-        return Err((
-            WorkerDeliveryState::TipChanged,
-            "tip_changed",
-            "worker branch tip changed after immutable receipt submission",
-        ));
-    }
-    if !target_tip_matches {
-        // cas-0a21: target drift is a *tip* change, not a generic staleness.
-        // The typed TipChanged state is what tells a supervisor this is
-        // recoverable by re-reviewing against the new tip.
-        return Err((
-            WorkerDeliveryState::TipChanged,
-            "target_tip_changed",
-            "target branch tip changed after receipt submission",
-        ));
-    }
-    if !merge_base_matches {
-        return Err((
-            WorkerDeliveryState::Stale,
-            "merge_base_changed",
-            "live merge base differs from the immutable receipt",
-        ));
-    }
-    Ok(DeliveryMergePreflight::Execute)
-}
 
 /// Check whether `path` looks like a live git worktree (has a `.git` entry
 /// — a file for linked worktrees, pointing back at the main repo's
@@ -1823,12 +1807,7 @@ fn has_pending_delivery_observation_recovery(
     {
         return Ok(false);
     }
-    let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
-        return Ok(false);
-    };
-    let source_tip = git
-        .resolve_commit(anchor)
-        .unwrap_or_else(|| anchor.to_string());
+    let Some(source_tip) = git.resolve_commit(source_branch) else { return Ok(false); };
     cas_store::has_pending_observed_delivery_merge(
         cas_root,
         task_id,
@@ -2001,12 +1980,15 @@ struct RemoteMergeSource {
 /// Return the worktree owner and source ref for a System-B merge id.
 fn system_b_merge_source(id: &str, task_id: Option<&str>) -> (String, String) {
     let token = id.strip_prefix("factory/").unwrap_or(id);
-    if let Some(worker) = task_id.and_then(|task_id| token.strip_suffix(&format!("-{task_id}"))) {
-        if !worker.is_empty() {
-            return (worker.to_string(), format!("factory/{token}"));
-        }
+    let branch = format!("factory/{token}");
+    // cas-dc08: the worker is the name whose own task ref is the known task.
+    if let Some(worker) = task_id
+        .and_then(|task_id| token.strip_suffix(task_id)?.strip_suffix('-'))
+        .filter(|worker| crate::factory_isolation::own_task_branch_task_id(worker, &branch) == task_id)
+    {
+        return (worker.to_string(), branch);
     }
-    (token.to_string(), format!("factory/{token}"))
+    (token.to_string(), branch)
 }
 
 /// Delivery spellings are matched against an already-authorized worker/task;
@@ -2076,74 +2058,6 @@ fn requested_merge_source_tip(repo: &Path, branch: &str, origin_only: bool) -> R
         }))
 }
 
-/// cas-7ce6: the branch that holds a parked task's reviewed `anchor`.
-///
-/// - `Ok(None)`: merge `source` as asked.
-/// - `Ok(Some(branch))`: merge the task's own delivery branch
-///   `<source>-<task>` (local, or created from `origin/`). It is chosen when
-///   `source` no longer contains the anchor (the worker moved it on to its
-///   next task), or when `source` has moved past the anchor while the
-///   delivery branch sits exactly on it (stacked work on top).
-/// - `Err`: neither source nor its delivery branch sits exactly on the
-///   anchor. Containing the anchor is insufficient: later work was not parked.
-///
-/// An anchor or source that does not resolve here is left to the existing
-/// checks.
-fn parked_merge_source(
-    git: &crate::worktree::GitOperations,
-    source: &str,
-    task_id: &str,
-    anchor: &str,
-) -> Result<Option<String>, String> {
-    let (Some(tip), Some(anchor_sha)) = (git.resolve_commit(source), git.resolve_commit(anchor))
-    else {
-        return Ok(None);
-    };
-    let contains_anchor = git.is_ancestor(&anchor_sha, &tip);
-    if tip == anchor_sha {
-        return Ok(None);
-    }
-    let suffix = format!("-{task_id}");
-    let candidate = (!source.ends_with(&suffix)).then(|| format!("{source}{suffix}"));
-    let mut candidate_exists = false;
-    if let Some(candidate) = candidate.as_deref() {
-        let local = git.resolve_commit(&format!("refs/heads/{candidate}"));
-        let remote = git.resolve_commit(&format!("refs/remotes/origin/{candidate}"));
-        let found = local.clone().or(remote);
-        candidate_exists = found.is_some();
-        let usable = found.as_deref() == Some(anchor_sha.as_str());
-        if usable {
-            if local.is_none() {
-                git.create_branch_from(candidate, found.as_deref().unwrap_or_default())
-                    .map_err(|error| {
-                        format!("Cannot create local {candidate} from origin: {error}")
-                    })?;
-            }
-            return Ok(Some(candidate.to_string()));
-        }
-    }
-    if contains_anchor {
-        return Err(format!(
-            "PARKED DELIVERY SOURCE MOVED: {source} @ {tip} has advanced past {task_id}'s parked branch_tip {anchor_sha}. Re-park the pushed, validated source before merging, or use a delivery branch at the exact parked tip. No merge was attempted."
-        ));
-    }
-    let remedy = if candidate.is_none() {
-        format!(
-            "Restore this task's pushed delivery on the existing {source} branch, re-park it with checks, then retry (`worktree_merge id={source} task_id={task_id}`)."
-        )
-    } else if let Some(branch) = candidate.as_deref().filter(|_| candidate_exists) {
-        format!(
-            "Restore the reviewed delivery on the existing {branch} branch, re-park it with checks, then retry (`worktree_merge id={branch} task_id={task_id}`)."
-        )
-    } else {
-        "Restore the reviewed delivery on a pushed task-owned branch and re-park it with checks before retrying with that branch.".to_string()
-    };
-    Err(format!(
-        "⚠️ PARKED DELIVERY NOT ON SOURCE: {source} @ {} does not contain {task_id}'s reviewed \
-         anchor {anchor}. {remedy} No merge was attempted.",
-        &tip[..tip.len().min(12)]
-    ))
-}
 
 /// Whether a merge source is already integrated into its target.
 #[derive(Debug)]
@@ -2319,54 +2233,56 @@ fn contained_after_reconcile(
 impl CasCore {
     fn parked_merge_source_for_task(
         &self,
-        task_store: &dyn cas_store::TaskStore,
         repo: &Path,
         source: &str,
-        parent_branch: &str,
         task: &cas_types::Task,
+        pushed_tip: Option<&str>,
     ) -> Result<Option<String>, String> {
-        let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
+        if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
             return Ok(None);
-        };
+        }
+        let branch = source.strip_prefix("origin/").unwrap_or(source);
+        let pushed = match pushed_tip {
+            Some(tip) => Some(tip.to_string()),
+            None => requested_merge_source_tip(repo, branch, true)
+                .map_err(|error| format!("Cannot resolve pushed {branch}: {error}"))?,
+        }.ok_or_else(|| crate::gates::tag("G-59", format!("Delivery branch {branch} has not been pushed")))?;
         let git = crate::worktree::GitOperations::new(repo.to_path_buf());
-        let original = parked_merge_source(&git, source, &task.id, anchor);
-        if original.is_ok() || task.status != cas_types::TaskStatus::AwaitingMerge {
-            return original;
+        let local = git.resolve_commit(&format!("refs/heads/{branch}"));
+        if local.as_deref() == Some(pushed.as_str()) {
+            return Ok(None);
         }
-        let Some(tip) = git.resolve_commit(source) else {
-            return original;
-        };
-        let target = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
-            parent_branch.to_string()
-        } else {
-            crate::mcp::tools::core::task::lifecycle::close_ops::freshest_target_ref(repo, parent_branch)
-        };
-        let unchanged = if git.is_ancestor(anchor, &tip) {
-            crate::mcp::tools::core::task::lifecycle::close_ops::target_sync_only_advance(repo, task, &tip, &target)
-        } else {
-            crate::mcp::tools::core::task::lifecycle::close_ops::rebased_delivery_has_same_patches(
-                repo, anchor, &tip, &target, &task.id,
-            )
-        };
-        if !unchanged {
-            return original;
+        if local.as_deref().is_some_and(|tip| !git.is_ancestor(tip, &pushed)) {
+            return Err(crate::gates::tag("G-59", format!("Local {branch} contains work absent from its pushed tip")));
         }
-        self.advance_awaiting_merge_anchor(task_store, task, repo, parent_branch, Some(&tip))
-            .map_err(|error| format!("Cannot advance parked delivery anchor: {error}"))?;
-        let rebound = task_store.get(&task.id).map_err(|error| format!("Cannot reload parked delivery anchor: {error}"))?;
-        let Some(anchor) = rebound.deliverables.factory_branch_anchor.as_deref() else {
-            return original;
-        };
-        parked_merge_source(&git, source, &task.id, anchor)
+        let checkouts = git.list_worktrees().map_err(|error| format!("Cannot inspect checkouts of {branch}: {error}"))?;
+        if let Some(checkout) = checkouts.iter().find(|checkout| checkout.branch.as_deref() == Some(branch) && checkout.path.exists()) {
+            return Err(crate::gates::tag("G-59", format!("Local {branch} is checked out at {}; pull the worker checkout before merging", checkout.path.display())));
+        }
+        git.fetch_branch(branch).map_err(|error| format!("Cannot fetch {branch}: {error}"))?;
+        let expected = local.unwrap_or_else(|| "0".repeat(40));
+        let output = std::process::Command::new("git")
+            .args(["update-ref", &format!("refs/heads/{branch}"), &pushed, &expected])
+            .current_dir(repo)
+            .output()
+            .map_err(|error| format!("Cannot advance {branch}: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("Cannot advance {branch}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        Ok(None)
     }
 }
 
 /// A branch-only merge request can name its task through the canonical
-/// `factory/<worker>-<task-id>` suffix. The task row still authorizes it.
-fn per_task_merge_identity(id: &str) -> Option<(&str, &str)> {
-    let token = id.strip_prefix("factory/")?;
-    let (worker, suffix) = token.rsplit_once("-cas-")?;
-    (!worker.is_empty() && !suffix.is_empty()).then_some((worker, suffix))
+/// `factory/<worker>-<task-id>` suffix: every `(worker, task ref)` split the
+/// shared task-ref grammar accepts (cas-dc08; any task prefix, not only
+/// `cas-`). The task row, assigned to that worker, still authorizes it.
+fn per_task_merge_identities(id: &str) -> impl Iterator<Item = (&str, &str)> {
+    let token = id.strip_prefix("factory/").unwrap_or_default();
+    token.match_indices('-').filter_map(move |(at, _)| {
+        let worker = &token[..at];
+        crate::factory_isolation::own_task_branch_task_id(worker, id).map(|task| (worker, task))
+    })
 }
 
 /// Resolve whether an identity token (assignee field or agent id/name) belongs
@@ -3915,7 +3831,6 @@ impl CasCore {
 
     /// Resolve worker ownership synchronously so candidate Task values do not
     /// enlarge the async merge future or its transactional callers' stacks.
-    // gate[G-96 merge-admission integrity]: Parked-delivery binding (ambiguous, incomplete, unresolved, remote)
     fn parked_delivery_for_worker(&self, id: &str) -> Result<(Box<cas_types::Task>, String), McpError> {
         let agents = self.open_agent_store()?;
         let token = id.strip_prefix("factory/").unwrap_or(id);
@@ -3940,39 +3855,33 @@ impl CasCore {
             ids.sort_unstable();
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-96", format!(
+                message: Cow::from(format!(
                     "AMBIGUOUS PARKED DELIVERY: worker {worker} has {} parked tasks ({}). Supply task_id=<task> and its recorded delivery branch. No merge was attempted.",
                     parked.len(), if ids.is_empty() { "none".into() } else { ids.join(", ") },
-                ))),
+                )),
                 data: None,
             });
         }
         let task = parked.pop().expect("one parked task");
         if task.deliverables.parked_branch.as_deref().is_none_or(|branch| branch.trim().is_empty())
-            || task.deliverables.factory_branch_anchor.as_deref().is_none_or(|sha| sha.trim().is_empty())
         {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-96", format!(
+                message: Cow::from(format!(
                     "PARKED DELIVERY INCOMPLETE: task {} needs its recorded branch and branch_tip. Re-park the delivery or supply task_id explicitly. No merge was attempted.", task.id,
-                ))),
+                )),
                 data: None,
             });
         }
         Ok((Box::new(task), worker))
     }
 
-    /// An exact recorded branch is bound to its recorded owner and target.
     fn recorded_task_merge_source(task: &cas_types::Task, branch: &str) -> bool {
-        task.deliverables.factory_branch_start.as_ref().is_some_and(|start| {
-            start.branch == branch
-                && task.assignee.as_deref() == Some(start.assignee.as_str())
-                && task.deliverables.work_target.as_ref() == Some(&start.work_target)
-        })
+        task.deliverables.factory_branch_start.as_ref().is_some_and(|start| start.branch == branch)
     }
 
-    /// An active task can rebind before parking. Its recorded start is the
-    /// source authority; a historical worker lane is only an identity alias.
+
+
     fn started_task_merge_source(
         &self,
         repo: &Path,
@@ -3990,41 +3899,35 @@ impl CasCore {
         }) else {
             return Ok(None);
         };
-        let Some(start) = task.deliverables.factory_branch_start.as_ref() else {
+        let Some(target) = task.deliverables.work_target.as_ref() else {
             return Ok(None);
         };
+        let Some(source) = crate::mcp::tools::core::task::lifecycle::close_ops::task_delivery_branch(repo, task) else {
+            return Ok(None);
+        };
+        let branch = source.strip_prefix("origin/").unwrap_or(&source);
         let refuse = |reason: String| McpError {
             code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(crate::gates::tag("G-96", format!(
-                "DELIVERY BRANCH UNRESOLVED: task {} recorded source {} cannot be validated: {reason}. No merge was attempted. Restore the approved binding or use task action=rebind_branch before retrying.",
-                task.id, start.branch,
-            ))),
+            message: Cow::from(format!(
+                "DELIVERY BRANCH UNRESOLVED: task {} source {branch} cannot be validated: {reason}. No merge was attempted.",
+                task.id,
+            )),
             data: None,
         };
-        if !Self::recorded_task_merge_source(task, &start.branch) {
-            return Err(refuse(
-                "assignment or work target conflicts with the recorded start".into(),
-            ));
-        }
+        let Some(identity) = task.assignee.as_deref() else { return Ok(None); };
         let agents = self.open_agent_store()?;
         let worker =
-            crate::mcp::tools::core::task::resolve_agent_identity(agents.as_ref(), &start.assignee);
+            crate::mcp::tools::core::task::resolve_agent_identity(agents.as_ref(), identity);
         let peer_machine = worker.as_ref().and_then(|agent| agent.machine_id.clone()).filter(|machine| {
             !machine.trim().is_empty() && *machine != cas_types::Agent::get_or_generate_machine_id()
         });
         let worker_known = worker.is_some();
         let assignee = worker
-                .map(|agent| agent.name)
-                .unwrap_or_else(|| {
-                    start
-                        .assignee
-                        .strip_prefix("factory/")
-                        .unwrap_or(&start.assignee)
-                        .to_string()
-                });
+            .map(|agent| agent.name)
+            .unwrap_or_else(|| identity.strip_prefix("factory/").unwrap_or(identity).to_string());
         authorize_explicit_task_for_system_b_worker(task, &assignee, agents.as_ref())?;
         let requested = id.strip_prefix("origin/").unwrap_or(id);
-        if requested != start.branch && !worker_name_token_matches(requested, &assignee) {
+        if requested != branch && !worker_name_token_matches(requested, &assignee) {
             return Err(refuse(format!(
                 "requested source {id} conflicts with the approved branch"
             )));
@@ -4034,31 +3937,28 @@ impl CasCore {
         // it; name the next action instead.
         let not_parked_here = |next: String| McpError {
             code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(crate::gates::tag("G-96", format!(
+            message: Cow::from(format!(
                 "DELIVERY NOT PARKED HERE: task {} is {:?} in this store; {next}. No merge was attempted.",
                 task.id, task.status,
-            ))),
+            )),
             data: None,
         };
         if let Some(machine) = peer_machine {
             return Err(not_parked_here(format!("merge on {machine} (peer {assignee})")));
         }
         let git = crate::worktree::GitOperations::new(repo.to_path_buf());
-        let Some(mut tip) = git.resolve_commit(&format!("refs/heads/{}", start.branch)) else {
+        let Some(mut tip) = git.resolve_commit(&format!("refs/heads/{branch}")) else {
             return Err(if !worker_known {
                 not_parked_here("not parked here yet; retry after sync".into())
             } else {
                 refuse("the approved local branch is missing".into())
             });
         };
-        if !git.is_ancestor(&start.base_sha, &tip) {
-            return Err(refuse("the recorded base is no longer an ancestor".into()));
-        }
         // One ls-remote answers both the containment and the conflict check.
         let origin_tip = if task.delivery_mode != cas_types::DeliveryMode::LocalMerge
             && git.has_origin_remote()
         {
-            Some(requested_merge_source_tip(repo, &start.branch, true)?)
+            Some(requested_merge_source_tip(repo, branch, true)?)
         } else {
             None
         };
@@ -4069,9 +3969,9 @@ impl CasCore {
         // already-known objects leaves every ref untouched.
         if let Some(Some(live)) = origin_tip.as_ref()
             && *live != tip
-            && (git.resolve_commit(live).is_some() || git.fetch_branch(&start.branch).is_ok())
+            && (git.resolve_commit(live).is_some() || git.fetch_branch(branch).is_ok())
             && git.is_ancestor(&tip, live)
-            && git.advance_local_branch(&start.branch, &tip, live).is_ok()
+            && git.advance_local_branch(branch, &tip, live).is_ok()
         {
             tip = live.clone();
         }
@@ -4085,27 +3985,23 @@ impl CasCore {
         // A branch still at its start base delivered nothing: never "merged".
         // A reused lane's earlier merged work is another task's delivery, so
         // the delivered tip must also carry this task's own commit.
-        let delivered_tip = delivered.iter().copied().find(|delivered| *delivered != start.base_sha);
+        let delivered_tip = delivered.iter().copied().find(|delivered| {
+            task.deliverables.factory_branch_start.as_ref()
+                .is_none_or(|start| *delivered != start.base_sha)
+        });
         let task_claims = crate::mcp::tools::core::task::lifecycle::close_ops::task_attribution::branch_task_claims;
         let identity = crate::mcp::tools::core::task::lifecycle::close_ops::task_commit_identity(task, None);
         if let Some(delivered_tip) = delivered_tip
             && task_claims(repo, delivered_tip, &identity).is_some_and(|(own, _)| own.is_some())
             && let Some(target_tip) =
-                git.target_tip_containing(&start.work_target.target_branch, &delivered)
+                git.target_tip_containing(&target.target_branch, &delivered)
         {
             return Ok(Some(StartedMergeSource::AlreadyMerged {
-                branch: start.branch.clone(),
+                branch: branch.to_string(),
                 tip: delivered_tip.to_string(),
-                target: start.work_target.target_branch.clone(),
+                target: target.target_branch.clone(),
                 target_tip,
             }));
-        }
-        let attributed = crate::mcp::tools::core::task::lifecycle::close_ops::task_attribution::started_delivery(repo, task)
-            .map_err(&refuse)?;
-        if attributed.is_none() && !git.is_ancestor(&tip, &start.work_target.target_branch) {
-            return Err(refuse(
-                "the approved branch has no attributable task delivery".into(),
-            ));
         }
         if origin_tip.is_some_and(|origin| origin.as_deref() != Some(tip.as_str())) {
             return Err(refuse(
@@ -4115,7 +4011,7 @@ impl CasCore {
         }
         Ok(Some(StartedMergeSource::Merge(RemoteMergeSource {
             assignee,
-            branch: start.branch.clone(),
+            branch: branch.to_string(),
             anchor: tip,
         })))
     }
@@ -4130,8 +4026,10 @@ impl CasCore {
     ) -> Result<Option<RemoteMergeSource>, McpError> {
         let Some(task) = task.filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge)
         else { return Ok(None); };
-        let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref()
-        else { return Ok(None); };
+        let git = crate::worktree::GitOperations::new(repo.to_path_buf());
+        let anchor = task.deliverables.parked_branch.as_deref()
+            .and_then(|branch| requested_merge_source_tip(repo, branch, task.delivery_mode != cas_types::DeliveryMode::LocalMerge).ok().flatten());
+        let anchor = anchor.as_deref().unwrap_or_default();
         let agents = self.open_agent_store()?;
         let identity = task.assignee.clone().or_else(|| {
             agents.get_lease(&task.id).ok().flatten()
@@ -4154,7 +4052,6 @@ impl CasCore {
                 data: None,
             });
         }
-        let git = crate::worktree::GitOperations::new(repo.to_path_buf());
         let local_merge = task.delivery_mode == cas_types::DeliveryMode::LocalMerge;
         let recorded = task.deliverables.parked_branch.as_deref().filter(|b| !b.trim().is_empty());
         if let Some(branch) = recorded {
@@ -4170,12 +4067,13 @@ impl CasCore {
                 });
             }
             if git.resolve_commit(&format!("refs/heads/{branch}")).is_some()
-                || (!local_merge && git.has_origin_remote() && !merge_source_refs(repo, &[
-                    "ls-remote", "--heads", "origin", &format!("refs/heads/{branch}"),
-                ])?.is_empty())
+                || (!local_merge && !anchor.is_empty())
             {
                 return Ok(Some(RemoteMergeSource {
-                    assignee, branch: branch.into(), anchor: anchor.into(),
+                    assignee, branch: branch.into(),
+                    anchor: if local_merge {
+                        git.resolve_commit(&format!("refs/heads/{branch}")).unwrap_or_default()
+                    } else { anchor.to_string() },
                 }));
             }
         }
@@ -4189,22 +4087,29 @@ impl CasCore {
         branches.sort();
         branches.dedup();
         let bare = format!("factory/{assignee}");
+        if recorded.is_some() {
+            branches.retain(|branch| branch != &bare);
+            if branches.is_empty() {
+                return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-59",
+                    format!("Delivery branch {} is absent locally and on origin; no task branch was found. No merge was attempted.", recorded.unwrap()))));
+            }
+        }
         if branches.iter().any(|branch| branch != &bare) {
             branches.retain(|branch| branch != &bare);
         }
         if branches.len() != 1 {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-96", format!(
+                message: Cow::from(format!(
                     "AMBIGUOUS DELIVERY SOURCE: task {} has {} candidates: {}. Record the intended branch and anchor, then retry. No merge was attempted.",
                     task.id, branches.len(), if branches.is_empty() { "none".into() } else { branches.join(", ") },
-                ))),
+                )),
                 data: None,
             });
         }
-        Ok(Some(RemoteMergeSource {
-            assignee, branch: branches.pop().expect("one source"), anchor: anchor.into(),
-        }))
+        let branch = branches.pop().expect("one source");
+        let anchor = requested_merge_source_tip(repo, &branch, !local_merge)?.unwrap_or_default();
+        Ok(Some(RemoteMergeSource { assignee, branch, anchor }))
     }
 
     /// Recover a retired delivery through task and supervisor authority.
@@ -4234,19 +4139,11 @@ impl CasCore {
         }
         let refuse = |detail: String| McpError {
             code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(crate::gates::tag("G-96", format!(
+            message: Cow::from(format!(
                 "REMOTE DELIVERY REFUSED: {detail}. No merge was attempted."
-            ))),
+            )),
             data: None,
         };
-        if recorded_anchor.len() != 40
-            || !recorded_anchor.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(refuse(format!(
-                "task {} requires its recorded factory branch {branch} or exact anchor {recorded_anchor}",
-                task.id
-            )));
-        }
         if cleanup == Some(true) {
             return Err(refuse(
                 "a remote-only delivery has no local worker checkout to clean; use cleanup=false"
@@ -4283,63 +4180,12 @@ impl CasCore {
             .map_err(|error| refuse(format!("cannot fetch recorded origin/{branch}: {error}")))?;
         let pushed_tip = git.resolve_commit(&pushed_ref)
             .ok_or_else(|| refuse(format!("origin/{branch} did not resolve after fetch")))?;
-        let mut anchor = recorded_anchor.to_string();
-        if pushed_tip != anchor {
-            let parent_branch = &task.deliverables.work_target.as_ref()
-                .expect("filtered work target").target_branch;
-            let target = crate::mcp::tools::core::task::lifecycle::close_ops::freshest_target_ref(
-                manager.repo_root(), parent_branch,
-            );
-            let unchanged = if git.is_ancestor(recorded_anchor, &pushed_tip) {
-                crate::mcp::tools::core::task::lifecycle::close_ops::target_sync_only_advance(
-                    manager.repo_root(), task, &pushed_tip, &target,
-                )
-            } else {
-                crate::mcp::tools::core::task::lifecycle::close_ops::rebased_delivery_has_same_patches(
-                    manager.repo_root(), recorded_anchor, &pushed_tip, &target, &task.id,
-                )
-            };
-            if !unchanged {
-                return Err(refuse(format!(
-                    "origin/{branch} does not match task {} anchor {recorded_anchor}", task.id,
-                )));
-            }
-            let store = self.open_task_store()?;
-            self.advance_awaiting_merge_anchor(
-                store.as_ref(), task, manager.repo_root(), parent_branch, Some(&pushed_tip),
-            ).map_err(|error| refuse(format!("cannot advance parked delivery anchor: {error}")))?;
-            let rebound = store.get(&task.id)
-                .map_err(|error| refuse(format!("cannot reload parked delivery anchor: {error}")))?;
-            if rebound.deliverables.factory_branch_anchor.as_deref() != Some(pushed_tip.as_str()) {
-                return Err(refuse(format!(
-                    "origin/{branch} does not match task {} anchor {recorded_anchor}", task.id,
-                )));
-            }
-            anchor = pushed_tip;
-        }
+        let anchor = pushed_tip;
         let local_ref = format!("refs/heads/{branch}");
         match git.resolve_commit(&local_ref) {
-            Some(local) if local != anchor && anchor == recorded_anchor
-                && git.is_ancestor(&local, &anchor) => {
-                // A peer re-park may update task/origin before this hydrated ref.
-                // Advance only to that anchor, with CAS and checkout protection.
+            Some(local) if local != anchor && git.is_ancestor(&local, &anchor) => {
                 git.advance_local_branch(branch, &local, &anchor)
                     .map_err(|error| refuse(format!("cannot update local {branch}: {error}")))?;
-            }
-            Some(local) if local == recorded_anchor && anchor != recorded_anchor => {
-                // Only the exact retired anchor may be moved. Git refuses a
-                // branch checked out in any worktree; never reset that checkout.
-                let output = Command::new("git")
-                    .args(["branch", "-f", branch, &anchor])
-                    .current_dir(manager.repo_root())
-                    .output()
-                    .map_err(|error| refuse(format!("cannot update local {branch}: {error}")))?;
-                if !output.status.success() {
-                    return Err(refuse(format!(
-                        "cannot update local {branch}: {}",
-                        String::from_utf8_lossy(&output.stderr).trim(),
-                    )));
-                }
             }
             Some(local) if local != anchor => {
                 return Err(refuse(format!(
@@ -4374,22 +4220,29 @@ impl CasCore {
         error: &crate::worktree::WorktreeError,
         worktree: &cas_types::Worktree,
         target_tip: Option<&str>,
-    ) -> String {
+    ) -> Result<String, McpError> {
         use crate::worktree::{GitError, WorktreeError};
         let paths = match error {
             WorktreeError::Git(GitError::MergeConflictPaths(paths)) => paths.clone(),
             WorktreeError::Git(GitError::MergeConflict) => vec!["not reported by Git".into()],
-            _ => return String::new(),
+            _ => return Ok(String::new()),
         };
         let Some(task) = task.filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge)
-        else { return String::new(); };
-        let Some(target_tip) = target_tip else { return String::new(); };
+        else { return Ok(String::new()); };
+        let Some(target_tip) = target_tip else { return Ok(String::new()); };
         let actor = self.get_agent_id().unwrap_or_else(|_| "cassy".into());
         match crate::mcp::tools::core::task::lifecycle::parked_conflicts::return_to_worker(
             &self.cas_root, task, &worktree.parent_branch, target_tip, &paths, &actor,
         ) {
-            Ok(detail) => format!("\n{detail}"),
-            Err(error) => format!("\nCassy could not return task {} to its worker ({error}); run task action=request_changes id={}.", task.id, task.id),
+            Ok(detail) => Ok(format!("\n{detail}")),
+            Err(error) => {
+                if let Some(hold) = error.downcast_ref::<McpError>()
+                    .filter(|hold| crate::mcp::tools::core::task::repeat_review::is_repair_hold(hold))
+                {
+                    return Err(hold.clone());
+                }
+                Ok(format!("\nCassy could not return task {} to its worker ({error}); run task action=request_changes id={}.", task.id, task.id))
+            }
         }
     }
 
@@ -4447,11 +4300,11 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
+        _supervisor_override: bool,
+        _reason: Option<&str>,
     ) -> Result<CallToolResult, McpError> {
         crate::async_runtime::heap_future(|| {
-            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, supervisor_override, reason, None)
+            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, None)
         })
         .await
     }
@@ -4463,26 +4316,14 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
     ) -> Result<CallToolResult, McpError> {
         crate::async_runtime::heap_future(|| self.worktree_merge_admitted(
-            id, force, task_id, allow_trunk, cleanup, supervisor_override, reason,
-            expected_delivery, None,
-        )).await
-    }
-
-    pub(crate) async fn worktree_merge_queued(
-        &self, expected: &crate::factory_ci_retry::Retry, queue: &str,
-    ) -> Result<CallToolResult, McpError> {
-        crate::async_runtime::heap_future(|| self.worktree_merge_admitted(
-            &expected.branch, false, Some(&expected.task), false, Some(false), false, None, Some(expected), Some(queue),
+            id, force, task_id, allow_trunk, cleanup, expected_delivery,
         )).await
     }
 
     // gate-audit[force]: bypass G-138 Consents to dirty source worktree handling; shared-target residue is still refused.
-    // gate-audit[supervisor_override]: bypass G-108 Admits red/unvalidated lane CI with a durable supervisor decision.
     async fn worktree_merge_admitted(
         &self,
         id: &str,
@@ -4490,14 +4331,11 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
-        train_queue: Option<&str>,
     ) -> Result<CallToolResult, McpError> {
         let mut accepted_override_codes = Vec::new();
         let mut result = crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
-            id, force, task_id, allow_trunk, cleanup, supervisor_override, reason, expected_delivery, train_queue,
+            id, force, task_id, allow_trunk, cleanup, expected_delivery,
             &mut accepted_override_codes,
         )).await?;
         crate::gates::append_override_tags(&mut result, &accepted_override_codes);
@@ -4505,8 +4343,6 @@ impl CasCore {
     }
 
     // gate-audit[force]: bypass G-138 Accepts dirty source handling while preserving shared-target safety.
-    // gate-audit[supervisor_override]: bypass G-108 Accepts a measured red/unvalidated lane CI result with an audited reason.
-    // gate-audit[ci_override]: selector Derived accepted CI decision; external supervisor_override owns G-108.
     // gate-audit[dirty_override]: selector Derived accepted dirty handling; external force owns G-138.
     // gate-audit[allow_trunk]: input Passed to the G-140 resolver, which owns the bypass; read here only to name the trunk notice's authorization (cas-7305).
     async fn worktree_merge_attempt(
@@ -4516,10 +4352,7 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        supervisor_override: bool,
-        reason: Option<&str>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
-        train_queue: Option<&str>,
         accepted_override_codes: &mut Vec<&'static str>,
     ) -> Result<CallToolResult, McpError> {
         use crate::config::Config;
@@ -4533,25 +4366,16 @@ impl CasCore {
                 crate::gates::tag("G-92", hold),
             ));
         }
-        if let Some(message) = reason
-            .and_then(crate::mcp::tools::core::task::caller_note_marker_rejection)
-        {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: std::borrow::Cow::from(message),
-                data: None,
-            });
-        }
         let cas_root = self.cas_root.clone();
         let inferred_task_id = if task_id.is_none() {
-            per_task_merge_identity(id).and_then(|(worker, suffix)| {
-                let candidate = format!("cas-{suffix}");
-                self.open_task_store()
-                    .ok()?
-                    .get(&candidate)
-                    .ok()
-                    .filter(|task| task.assignee.as_deref() == Some(worker))
-                    .map(|_| candidate)
+            self.open_task_store().ok().and_then(|tasks| {
+                per_task_merge_identities(id).find_map(|(worker, task_ref)| {
+                    tasks
+                        .get(task_ref)
+                        .ok()
+                        .filter(|task| task.assignee.as_deref() == Some(worker))
+                        .map(|_| task_ref.to_string())
+                })
             })
         } else {
             None
@@ -4664,57 +4488,6 @@ impl CasCore {
             data: None,
         })?;
         let wt_config = config.worktrees();
-        let transactional_delivery =
-            match task_id {
-                Some(task_id) => cas_store::get_latest_worker_delivery(&cas_root, task_id)
-                    .map_err(|error| McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed to load transactional worker delivery for {task_id}: {error}"
-                        )),
-                        data: None,
-                    })?,
-                None => None,
-            };
-        let delivery_authority = if transactional_delivery.is_some() {
-            let caller_id = self.get_agent_id().map_err(|_| McpError {
-                code: ErrorCode::INVALID_REQUEST,
-                message: Cow::from(
-                    "Transactional delivery merge requires an authenticated registered supervisor.",
-                ),
-                data: None,
-            })?;
-            let caller = self
-                .open_agent_store()?
-                .get(&caller_id)
-                .map_err(|_| McpError {
-                    code: ErrorCode::INVALID_REQUEST,
-                    message: Cow::from(
-                        "Transactional delivery merge requires a live registered supervisor session.",
-                    ),
-                    data: None,
-                })?;
-            Some(
-                derive_delivery_supervisor_authority(&caller).map_err(|reason| McpError {
-                    code: ErrorCode::INVALID_REQUEST,
-                    message: Cow::from(format!(
-                        "Transactional delivery merge authority rejected: {reason}; request flags, environment role labels, and task ownership do not grant authority."
-                    )),
-                    data: None,
-                })?,
-            )
-        } else {
-            None
-        };
-        if let Some((_, transaction)) = transactional_delivery.as_ref()
-            && transaction.state == cas_types::WorkerDeliveryState::Delivered
-        {
-            return Ok(Self::success(format!(
-                "Transactional delivery {} is already delivered; no Git merge, event, or close was repeated.",
-                transaction.id
-            )));
-        }
-
         // Resolve an explicit task target before constructing any git-bound
         // object. The manager owns preflight, checkout, merge, and cleanup,
         // so constructing it from the spawn repo would mutate the wrong
@@ -4766,17 +4539,7 @@ impl CasCore {
             data: None,
         })?;
 
-        // Post-merge receipt resumes must reach ancestry/content checks even
-        // when legacy park metadata names a branch cleanup already removed.
-        let receipt_resume = transactional_delivery.as_ref().filter(|(_, transaction)| {
-            matches!(transaction.state,
-                cas_types::WorkerDeliveryState::Merged | cas_types::WorkerDeliveryState::CloseReady)
-        }).map(|(receipt, _)| RemoteMergeSource {
-            assignee: receipt.worker_name.clone(),
-            branch: receipt.source_branch.clone(),
-            anchor: receipt.commit_sha.clone(),
-        });
-        let active_source = if transactional_delivery.is_none() {
+        let active_source = {
             match self.started_task_merge_source(&cwd, scoped_task.as_deref(),
                 system_a.as_ref().map(|worktree| worktree.branch.as_str()).unwrap_or(id))?
             {
@@ -4791,14 +4554,18 @@ impl CasCore {
                 Some(StartedMergeSource::Merge(source)) => Some(source),
                 None => None,
             }
-        } else {
-            None
         };
+        let can_prepare_remote_source = system_a.is_none()
+            || (scoped_task.as_deref().is_some_and(|task| {
+                task.status == cas_types::TaskStatus::AwaitingMerge
+                    && task.delivery_mode == cas_types::DeliveryMode::PushBranch
+                    && task.deliverables.work_target.is_some()
+            }) && system_a.as_ref().is_some_and(|worktree| {
+                worktree.branch.starts_with("factory/") && !is_git_worktree(&worktree.path)
+            }));
         let task_source = if active_source.is_some() {
             active_source
-        } else if system_a.is_none() && receipt_resume.is_none()
-            && (transactional_delivery.is_none()
-                || scoped_task.as_deref().is_some_and(|task| task.deliverables.parked_branch.is_some()))
+        } else if can_prepare_remote_source
         {
             self.task_merge_source(&cwd, scoped_task.as_deref(), id)?
         } else {
@@ -4818,17 +4585,17 @@ impl CasCore {
         {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-97", format!(
+                message: Cow::from(format!(
                     "PARKED DELIVERY SOURCE CHANGED: requested branch {} at {} has a different tip. Retry with recorded branch {} at {}. No merge was attempted.",
                     crate::worktree::GitOperations::visible_git_label(requested_branch),
                     crate::worktree::GitOperations::visible_git_label(&requested_tip),
                     crate::worktree::GitOperations::visible_git_label(&source.branch),
                     crate::worktree::GitOperations::visible_git_label(&source.anchor),
-                ))),
+                )),
                 data: None,
             });
         }
-        let remote_source = if system_a.is_none() && receipt_resume.is_none() {
+        let remote_source = if can_prepare_remote_source {
             self.prepare_remote_merge_source(
                 &manager, scoped_task.as_deref(), id, cleanup, task_source.as_ref(),
             )?
@@ -4841,7 +4608,7 @@ impl CasCore {
         // or was waived for the exact tip being merged.
         if let Some(task_id) = task_id
             && let Some(refusal) = self.independent_qa_merge_refusal(
-                task_id, task_source.as_ref().or(receipt_resume.as_ref()).map(|source| source.branch.as_str()).unwrap_or(id), &cwd,
+                task_id, task_source.as_ref().map(|source| source.branch.as_str()).unwrap_or(id), &cwd,
             )
         {
             return Err(McpError {
@@ -4864,7 +4631,7 @@ impl CasCore {
         }
 
         let (mut worktree, is_system_b, source_worktree_live, target_reason, trunk_fallback) =
-            match system_a {
+            match system_a.filter(|_| remote_source.is_none()) {
                 Some(mut wt) => {
                     if let Some(source) = task_source.as_ref() {
                         wt.branch = source.branch.clone();
@@ -4880,18 +4647,13 @@ impl CasCore {
                     let (assignee, source_branch) = remote_source.as_ref()
                         .map(|source| (source.assignee.clone(), source.branch.clone()))
                         .or_else(|| task_source.as_ref().map(|source| (source.assignee.clone(), source.branch.clone())))
-                        .or_else(|| receipt_resume.as_ref().filter(|source| {
-                            let requested = id.strip_prefix("origin/").unwrap_or(id);
-                            requested == source.branch || requested == source.anchor
-                                || requested == source.assignee || requested == format!("factory/{}", source.assignee)
-                        }).map(|source| (source.assignee.clone(), source.branch.clone())))
                         .or_else(|| implicit_delivery.as_ref().map(|(task, worker)| (
                             worker.clone(), task.deliverables.parked_branch.clone().expect("validated parked branch"),
                         )))
                         .unwrap_or_else(|| system_b_merge_source(id, task_id));
                     let path = manager.worktree_path_for_worker(&assignee);
                     let source_worktree_live = is_git_worktree(&path);
-                    if !source_worktree_live && remote_source.is_none() && transactional_delivery.is_none() {
+                    if !source_worktree_live && remote_source.is_none() {
                         return Err(McpError {
                             code: ErrorCode::INVALID_PARAMS,
                             message: Cow::from(crate::gates::tag("G-102", format!(
@@ -4951,53 +4713,6 @@ impl CasCore {
         worktree.parent_branch = crate::mcp::tools::core::task::repo_context::effective_epic_ref(
             &self.cas_root, &worktree.parent_branch,
         );
-        crate::mcp::tools::core::task::release_train::check_cut_merge(
-            &cas_root, &worktree.parent_branch, task_id,
-        ).map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
-        super::train_merge::admit(self, &cwd, &worktree.parent_branch, task_id, train_queue)
-            .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
-
-        // Both stored and inferred worktrees pass here. An explicit trunk
-        // override cannot move main around an open train; the release script
-        // publishes the train through its normal PR/merge-queue path instead.
-        let target = worktree.parent_branch.strip_prefix("refs/heads/")
-            .unwrap_or(&worktree.parent_branch);
-        let target = target.strip_prefix("origin/").unwrap_or(target);
-        let integration = Config::configured_epic_base_branch(&cwd)
-            .unwrap_or_else(|| manager.git().detect_default_branch());
-        // gate[G-99 merge-admission integrity]: Release train open (trunk merge refused)
-        if matches!(target, "main" | "master" | "trunk")
-            || target == integration || target == manager.git().detect_default_branch()
-        {
-            let tasks = self.open_task_store()?;
-            let trains = tasks.list(None).map_err(|error| Self::error(
-                ErrorCode::INTERNAL_ERROR,
-                format!("Cannot check open release trains before worktree_merge: {error}"),
-            ))?;
-            if let Some(train) = trains.iter().filter(|task| {
-                crate::mcp::tools::core::task::release_train::is_release_train(task)
-                    && !task.is_terminal()
-                    && task.deliverables.work_target.as_ref().is_some_and(|target| {
-                        crate::mcp::tools::core::task::repo_context::repo_answers_to(
-                            &cwd, &target.repo_selector,
-                        )
-                    })
-            }).min_by_key(|task| (
-                crate::mcp::tools::core::task::release_train::is_cut_train(task), task.created_at,
-            )) {
-                let guidance = if crate::mcp::tools::core::task::release_train::is_cut_train(train) {
-                    "This train is cut and accepts no further merges. Wait for it to land or open the next train before merging work."
-                } else {
-                    "Merge work into the train. For a one-item hotfix train, run `scripts/release.sh --hotfix` from its lane; it uses the normal release PR and publication path."
-                };
-                return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-99", format!(
-                    "RELEASE TRAIN OPEN: {} ({}) owns {target}; worktree_merge cannot advance \
-                     trunk while this train is open, including with allow_trunk=true. \
-                     {guidance}",
-                    train.id, train.effective_epic_branch().unwrap_or(&train.title),
-                ))));
-            }
-        }
 
         // Bind this mutation to the task's declared work repository before
         // merge/reachability checks. A cleaned-up source is the sole
@@ -5070,21 +4785,21 @@ impl CasCore {
         // the branch tip is not the parked task's reviewed SHA. Merge the
         // task's own delivery branch when it holds that SHA, and refuse rather
         // than merge another task's work under this task's name.
-        // gate[G-97 merge-admission integrity]: Parked source drift (source changed, moved, stacked lane)
-        if transactional_delivery.is_none()
-            && let Some(task_id) = task_id
+        if let Some(task_id) = task_id
             && let Ok(store) = self.open_task_store()
             && let Ok(task) = store.get(task_id)
         {
             match self.parked_merge_source_for_task(
-                store.as_ref(), &cwd, &worktree.branch, &worktree.parent_branch, &task,
+                &cwd, &worktree.branch, &task,
+                task_source.as_ref().filter(|source| source.branch == worktree.branch)
+                    .map(|source| source.anchor.as_str()),
             ) {
                 Ok(Some(delivery_branch)) => worktree.branch = delivery_branch,
                 Ok(None) => {}
                 Err(refusal) => {
                     return Err(McpError {
                         code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(crate::gates::tag("G-97", refusal)),
+                        message: Cow::from(refusal),
                         data: None,
                     });
                 }
@@ -5101,7 +4816,7 @@ impl CasCore {
         // A stale System-A row is not a live worktree. Preserve the legacy
         // no-receipt failure while transactional delivery continues into the
         // immutable receipt/ancestry reconciliation below.
-        if !source_worktree_live && remote_source.is_none() && transactional_delivery.is_none() {
+        if !source_worktree_live && remote_source.is_none() {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(crate::gates::tag("G-102", format!(
@@ -5113,15 +4828,7 @@ impl CasCore {
             });
         }
 
-        // Return conflicting deliveries before candidate preparation can hide
-        // merge-tree's exit 1 behind a verification refusal (cas-225b). A
-        // train reservation keeps its strict probe. A single task-scoped merge
-        // probes advisorily (cas-e1db). Both use the cached origin ref; a
-        // missing target, an unresolvable source or a diverged origin leave
-        // the ordinary merge path to report them.
-        let strict = train_queue.is_some();
-        // gate[G-103 train-merge integrity]: Queued train conflict preflight and target diverged
-        if strict || scoped_task.is_some() {
+        if scoped_task.is_some() {
             let probe = (|| -> Result<Option<(String, Vec<String>)>, McpError> {
                 let remote = if scoped_task.as_deref().is_some_and(|task| task.delivery_mode == cas_types::DeliveryMode::LocalMerge) {
                     None
@@ -5129,20 +4836,17 @@ impl CasCore {
                     manager.git().resolve_commit(&format!("refs/remotes/origin/{}", worktree.parent_branch))
                 };
                 let Some(local) = manager.git().resolve_commit(&worktree.parent_branch) else {
-                    return if strict { Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-103", "merge target missing"))) } else { Ok(None) };
+                    return Ok(None);
                 };
                 let target_tip = match remote {
                     Some(remote) if manager.git().is_ancestor(&local, &remote) => remote,
                     Some(remote) if !manager.git().is_ancestor(&remote, &local) => {
-                        return if strict {
-                            Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-103", "merge target diverged from origin; reconcile before retrying the merge")))
-                        } else { Ok(None) };
+                        return Ok(None);
                     }
                     _ => local,
                 };
                 match manager.git().preflight_merge_conflicts(&target_tip, &worktree.branch) {
                     Ok(paths) => Ok(Some((target_tip, paths))),
-                    Err(error) if strict => Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-103", error.to_string()))),
                     Err(_) => Ok(None),
                 }
             })()?;
@@ -5150,10 +4854,11 @@ impl CasCore {
                 let error = crate::worktree::WorktreeError::Git(crate::worktree::GitError::MergeConflictPaths(paths));
                 let recovery = self.return_conflicted_parked_delivery(
                     scoped_task.as_deref(), &error, &worktree, Some(&target_tip),
-                );
+                )?;
                 let mut error = worktree_merge_mcp_error(
                     error, &worktree.branch, &worktree.parent_branch,
                 );
+                // gate[G-103 merge-admission integrity]: Queued delivery conflict preflight
                 error.message = Cow::Owned(crate::gates::tag("G-103", format!("{}{recovery}", error.message)));
                 return Err(error);
             }
@@ -5216,13 +4921,8 @@ impl CasCore {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Could not acquire merge target lock: {error}")), data: None,
         })?;
-        crate::mcp::tools::core::task::release_train::check_cut_merge(
-            &cas_root, &worktree.parent_branch, task_id,
-        ).map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
-        super::train_merge::admit(self, &cwd, &worktree.parent_branch, task_id, train_queue)
-            .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
 
-        let pending_observation_recovery = if transactional_delivery.is_none() {
+        let pending_observation_recovery = {
             has_pending_delivery_observation_recovery(
                 &cas_root,
                 &worktree.id,
@@ -5232,15 +4932,13 @@ impl CasCore {
                 &worktree.parent_branch,
                 manager.git(),
             )?
-        } else {
-            false
         };
 
         // LocalMerge uses its local target. Pushed deliveries need fresh
         // origin containment, or the existing fallback when origin is absent.
         // gate[G-110 merge-admission integrity]: Fresh target from the merge's one origin read (containment, prepare, diverged)
         let mut target_fetched = false;
-        if transactional_delivery.is_none() {
+        {
             let refreshed = if scoped_task.as_deref()
                 .is_some_and(|task| task.delivery_mode == cas_types::DeliveryMode::LocalMerge)
             { Ok(None) } else { manager.git().fetch_merge_target(&worktree.parent_branch) };
@@ -5285,11 +4983,7 @@ impl CasCore {
 
         // Validate the retry's immutable identity before authorizing a new
         // transaction. A moved delivery must not acquire MergeAuthorized.
-        let parked_source_tip = transactional_delivery.as_ref()
-            .map(|(receipt, _)| receipt.commit_sha.clone())
-            .or_else(|| scoped_task.as_deref()
-                .and_then(|task| task.deliverables.factory_branch_anchor.clone()))
-            .map(|tip| manager.git().resolve_commit(&tip).unwrap_or(tip));
+        let parked_source_tip = manager.git().resolve_commit(&worktree.branch);
         if let Some(expected) = expected_delivery
             && (parked_source_tip.as_deref() != Some(expected.sha.as_str())
                 || worktree.branch != expected.branch
@@ -5298,178 +4992,12 @@ impl CasCore {
         {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-97", "CI RETRY SOURCE MOVED: \
-                    parked delivery changed after authorization; no merge was attempted.")),
+                message: Cow::from("CI RETRY SOURCE MOVED: \
+                    parked delivery changed after authorization; no merge was attempted."),
                 data: None,
             });
         }
 
-        let mut reconciled_delivery = false;
-        let mut delivery_close_result = None;
-        if let (Some((receipt, transaction)), Some(authority)) =
-            (transactional_delivery.as_ref(), delivery_authority.as_ref())
-        {
-            let fail = |state: cas_types::WorkerDeliveryState,
-                        code: &'static str,
-                        detail: String|
-             -> Result<CallToolResult, McpError> {
-                cas_store::transition_worker_delivery(
-                    &cas_root,
-                    &transaction.id,
-                    &[
-                        cas_types::WorkerDeliveryState::AwaitingMerge,
-                        cas_types::WorkerDeliveryState::MergeAuthorized,
-                    ],
-                    state,
-                    &authority.agent_id,
-                    Some(&authority.agent_id),
-                    None,
-                    None,
-                    Some((code, &detail)),
-                )
-                .map_err(|error| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!(
-                        "Failed to persist delivery failure state: {error}"
-                    )),
-                    data: None,
-                })?;
-                Ok(Self::tool_error(crate::gates::tag("G-106", format!(
-                    "TRANSACTIONAL DELIVERY {state}: {detail}\n\nNo merge was attempted. A registered supervisor may recover after correcting the exact cause."
-                ))))
-            };
-            // gate[G-106 merge-admission integrity]: Transactional delivery state machine, target CAS and content proof
-            if !matches!(
-                transaction.state,
-                cas_types::WorkerDeliveryState::AwaitingMerge
-                    | cas_types::WorkerDeliveryState::MergeAuthorized
-                    | cas_types::WorkerDeliveryState::Merged
-                    | cas_types::WorkerDeliveryState::CloseReady
-            ) {
-                return Ok(Self::tool_error(crate::gates::tag("G-106", format!(
-                    "Transactional delivery {} is in state {}; merge/resume is not authorized from this state.",
-                    transaction.id, transaction.state
-                ))));
-            }
-            let Some(expected) = declared_repo_context.as_ref() else {
-                return fail(
-                    cas_types::WorkerDeliveryState::RepoMismatch,
-                    "repo_mismatch",
-                    "receipt requires a declared task RepoContext, but none resolved".to_string(),
-                );
-            };
-            let repo_binding_matches = receipt.repo_selector == expected.repo_selector
-                && receipt.target_branch == expected.target_branch
-                && receipt.source_branch == worktree.branch
-                && receipt.target_branch == worktree.parent_branch;
-            let commit_exists =
-                crate::mcp::tools::core::task::lifecycle::close_ops::resolve_branch_sha(
-                    &cwd,
-                    &receipt.commit_sha,
-                )
-                .is_some();
-            let target_tip =
-                crate::mcp::tools::core::task::lifecycle::close_ops::resolve_branch_sha(
-                    &cwd,
-                    &receipt.target_branch,
-                );
-            let reachable_from_target = target_tip.as_deref().is_some_and(|target| {
-                crate::mcp::tools::core::task::lifecycle::close_ops::git_commit_is_ancestor(
-                    &cwd,
-                    &receipt.commit_sha,
-                    target,
-                )
-            });
-            let already_merged = if reachable_from_target {
-                match crate::mcp::tools::core::task::lifecycle::close_ops::delivery_content_presence_on_target(
-                    &cwd,
-                    &receipt.commit_sha,
-                    target_tip.as_deref().expect("reachable target tip"),
-                ) {
-                    crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Present { .. }
-                    | crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Superseded { .. } => true,
-                    crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Dropped { paths } => {
-                        return fail(
-                            cas_types::WorkerDeliveryState::Conflict,
-                            "delivery_content_dropped",
-                            format!(
-                                "receipt commit is reachable from the target, but its content is absent from path(s): {}",
-                                paths.join(", ")
-                            ),
-                        );
-                    }
-                    crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Unknown { reason } => {
-                        return fail(
-                            cas_types::WorkerDeliveryState::Conflict,
-                            "delivery_content_unverifiable",
-                            format!(
-                                "receipt commit is reachable from the target, but its content could not be proven: {reason}"
-                            ),
-                        );
-                    }
-                }
-            } else {
-                false
-            };
-            let source_tip =
-                crate::mcp::tools::core::task::lifecycle::close_ops::resolve_branch_sha(
-                    &cwd,
-                    &receipt.source_branch,
-                );
-            let live_base = crate::mcp::tools::core::task::lifecycle::close_ops::git_merge_base(
-                &cwd,
-                &receipt.source_branch,
-                &receipt.target_branch,
-            );
-            let preflight = classify_delivery_merge_preflight(
-                repo_binding_matches,
-                commit_exists,
-                already_merged,
-                source_tip.as_deref() == Some(receipt.commit_sha.as_str()),
-                target_tip.as_deref() == Some(receipt.target_sha.as_str()),
-                live_base.as_deref() == Some(receipt.merge_base_sha.as_str()),
-            );
-            let preflight = match preflight {
-                Ok(preflight) => preflight,
-                Err((state, code, detail)) => {
-                    return fail(state, code, detail.to_string());
-                }
-            };
-            if preflight == DeliveryMergePreflight::Execute {
-                cas_store::transition_worker_delivery(
-                    &cas_root,
-                    &transaction.id,
-                    &[cas_types::WorkerDeliveryState::AwaitingMerge],
-                    cas_types::WorkerDeliveryState::MergeAuthorized,
-                    &authority.agent_id,
-                    Some(&authority.agent_id),
-                    None,
-                    None,
-                    None,
-                )
-                .map_err(|error| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!("Failed to persist delivery merge intent: {error}")),
-                    data: None,
-                })?;
-            } else {
-                reconciled_delivery = true;
-            }
-        }
-
-        if !source_worktree_live && remote_source.is_none() && !reconciled_delivery {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-102", format!(
-                    "Worktree not found: {id} (checked System A worktree store and \
-                     the System B path {}). Transactional delivery cannot continue \
-                     without a live source unless the authenticated receipt commit \
-                     is already an ancestor of its declared target.",
-                    worktree.path.display()
-                ))),
-                data: None,
-            });
-        }
 
         // cas-369f: force (dirty) ≠ cleanup (remove). System-B factory
         // workers default to preserving the worktree mid-session.
@@ -5479,8 +5007,7 @@ impl CasCore {
             && !scoped_task.as_deref().is_some_and(|task| task.delivery_mode == cas_types::DeliveryMode::LocalMerge);
         // A default-branch publication may require a PR even without a task
         // verifier. Keep its source until publication, including cleanup=true.
-        let defer_reviewed_cleanup = transactional_delivery.is_none()
-            && (premerge_approval.is_some() || publish_before_ref);
+        let defer_reviewed_cleanup = (premerge_approval.is_some() || publish_before_ref);
 
         // Inspect the delivery range before Git changes the target. Never poll
         // for unfinished CI or let a docs-only tip mask earlier code.
@@ -5515,9 +5042,8 @@ impl CasCore {
         let fast_lane_notice = fast_lane.as_ref()
             .map(|(_, _, _, note)| format!("{note}\n\n"))
             .unwrap_or_default();
-        let (branch_ci_lookup, frozen_shortcut) = fast_lane_lookup
-            .map(|lookup| (lookup, false))
-            .unwrap_or_else(|| frozen_train_ci::lookup_with_shortcut(Some(&cas_root), ci_source, &worktree.parent_branch, &cwd));
+        let branch_ci_lookup = fast_lane_lookup
+            .unwrap_or_else(|| lookup_branch_ci(ci_source, &worktree.parent_branch, &cwd));
         let unparked_notice = scoped_task.as_deref()
             .filter(|task| task.status == cas_types::TaskStatus::InProgress
                 && task.task_type != cas_types::TaskType::Epic)
@@ -5531,145 +5057,71 @@ impl CasCore {
         let branch_ci_state = branch_ci_lookup.state;
         // cas-fd0a: CI state alone admits the merge; the daemon's red-epic
         // integration gate (cas-6f48) is retired with the rolling sweep.
-        let admission = admit_branch_ci(&branch_ci_state, supervisor_override, reason);
-        let ci_override = match admission {
-            Ok(accepted) => accepted,
-            Err(message) => {
-                let refusal_kind = "ci_refused";
-                crate::quality_ledger::check_run(&cas_root, crate::quality_ledger::Check {
-                    natural_key: format!(
-                        "merge_gate|{}|{}|refused",
-                        worktree.branch,
-                        branch_ci_state.sha()
-                    ),
-                    check_id: crate::quality_ledger::MERGE_GATE_CHECK,
-                    stage: cas_store::CheckStage::Lane,
-                    outcome: cas_store::CheckOutcome::Fail,
-                    task_id,
-                    sha: Some(branch_ci_state.sha()),
-                    minutes: None,
-                    link: None,
-                    actor: None,
-                });
-                // cas-d1eb: CI refuses before Git runs. Withdraw the durable
-                // intent, including one stranded by an earlier attempt, while
-                // retaining the approved receipt for a supervisor retry.
-                // An already-merged reconciliation must never be downgraded.
-                if !reconciled_delivery
-                    && let (Some((_, transaction)), Some(authority)) =
-                        (transactional_delivery.as_ref(), delivery_authority.as_ref())
-                {
-                    cas_store::transition_worker_delivery(
-                        &cas_root,
-                        &transaction.id,
-                        &[cas_types::WorkerDeliveryState::MergeAuthorized],
-                        cas_types::WorkerDeliveryState::AwaitingMerge,
-                        &authority.agent_id,
-                        Some(&authority.agent_id),
-                        None,
-                        None,
-                        Some((refusal_kind, &message)),
-                    )
-                    .map_err(|error| McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "{ci_prefix}{message}\nFailed to persist retryable delivery state: {error}"
-                        )),
-                        data: None,
-                    })?;
-                }
-                let mut retry_notice = String::new();
-                if train_queue.is_none()
-                    && matches!(branch_ci_state, BranchCiState::CodePending { .. })
-                    && let Some(task) = scoped_task.as_deref()
-                    && task.status == cas_types::TaskStatus::AwaitingMerge
-                    && let Some(source_sha) = parked_source_tip.as_deref()
-                    && let Ok(supervisor) = self.resolve_live_supervisor_authority()
-                    && self.has_server_internal_identity(&supervisor.id)
-                    && let Some(session) = supervisor.factory_session.as_deref()
-                {
-                    let request = crate::factory_ci_retry::Retry {
-                        task: task.id.clone(), worktree: id.to_string(),
-                        branch: worktree.branch.clone(), sha: source_sha.to_string(),
-                        ci_sha: branch_ci_state.sha().to_string(),
-                        target: worktree.parent_branch.clone(), repo: cwd.clone(),
-                        supervisor: supervisor.id.clone(), session: session.to_string(),
-                        force, allow_trunk, cleanup,
-                        // A Green → Pending race must not renew the wait's age.
-                        armed_at: Some(expected_delivery.and_then(|retry| retry.armed_at)
-                            .unwrap_or_else(chrono::Utc::now)),
-                        ci_rerun: expected_delivery.map(|retry| retry.ci_rerun.clone()).unwrap_or_default(),
-                    };
-                    match crate::factory_ci_retry::arm(&cas_root, &request) {
-                        Ok(()) => retry_notice = format!("\nAutomatic retry armed for {source_sha}; green CI retries this merge, red CI or a moved lane sends one notice."),
-                        Err(error) => retry_notice = format!("\nAutomatic retry could not be saved: {error}. Retry this merge manually."),
+        if let Err(message) = admit_branch_ci(&branch_ci_state) {
+            crate::quality_ledger::check_run(&cas_root, crate::quality_ledger::Check {
+                natural_key: format!(
+                    "merge_gate|{}|{}|refused",
+                    worktree.branch,
+                    branch_ci_state.sha()
+                ),
+                check_id: crate::quality_ledger::MERGE_GATE_CHECK,
+                stage: cas_store::CheckStage::Lane,
+                outcome: cas_store::CheckOutcome::Fail,
+                task_id,
+                sha: Some(branch_ci_state.sha()),
+                minutes: None,
+                link: None,
+                actor: None,
+            });
+            // cas-d1eb: CI refuses before Git runs. Withdraw the durable
+            // intent, including one stranded by an earlier attempt, while
+            // retaining the approved receipt for a supervisor retry.
+            // An already-merged reconciliation must never be downgraded.
+
+            let mut retry_notice = String::new();
+            let mut data = None;
+            if matches!(branch_ci_state, BranchCiState::CodePending { .. })
+                && let Some(task) = scoped_task.as_deref()
+                && task.status == cas_types::TaskStatus::AwaitingMerge
+                && let Some(source_sha) = parked_source_tip.as_deref()
+                && let Ok(supervisor) = self.resolve_live_supervisor_authority()
+                && self.has_server_internal_identity(&supervisor.id)
+                && let Some(session) = supervisor.factory_session.as_deref()
+            {
+                let request = crate::factory_ci_retry::Retry {
+                    task: task.id.clone(), worktree: id.to_string(),
+                    branch: worktree.branch.clone(), sha: source_sha.to_string(),
+                    ci_sha: branch_ci_state.sha().to_string(),
+                    target: worktree.parent_branch.clone(), repo: cwd.clone(),
+                    supervisor: supervisor.id.clone(), session: session.to_string(),
+                    force, allow_trunk, cleanup,
+                    // A Green → Pending race must not renew the wait's age.
+                    armed_at: Some(expected_delivery.and_then(|retry| retry.armed_at)
+                        .unwrap_or_else(chrono::Utc::now)),
+                    ci_rerun: expected_delivery.map(|retry| retry.ci_rerun.clone()).unwrap_or_default(),
+                };
+                match crate::factory_ci_retry::arm(&cas_root, &request) {
+                    Ok(()) => {
+                        retry_notice = format!("\nAutomatic retry armed for {source_sha}; green CI retries this merge, red CI or a moved lane sends one notice.");
+                        data = Some(serde_json::json!({"reason": "ci_pending_retry_armed"}));
                     }
+                    Err(error) => retry_notice = format!("\nAutomatic retry could not be saved: {error}. Retry this merge manually."),
                 }
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
-                    data: None,
-                });
             }
-        };
-        let override_authority = if supervisor_override {
-            Some(self.resolve_live_supervisor_authority().map_err(|error| McpError {
+            return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-108", format!("SUPERVISOR OVERRIDE REJECTED: a live registered supervisor is required ({error:?})."))),
-                data: None,
-            })?)
-        } else {
-            None
-        };
-        let ci_policy_notice = if ci_override {
-            let supervisor = override_authority
-                .as_ref()
-                .expect("CI override has authority");
-            let task_id = task_id.ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-108",
-                    "SUPERVISOR OVERRIDE REJECTED: task_id is required to log the CI decision.",
-                )),
-                data: None,
-            })?;
-            let task_store = self.open_task_store()?;
-            task_store.get(task_id).map_err(|error| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-108", format!(
-                    "SUPERVISOR OVERRIDE REJECTED: task {task_id} not found: {error}"
-                ))),
-                data: None,
-            })?;
-            let note = ci_override_note(
-                &supervisor.id,
-                &worktree.branch,
-                &branch_ci_state,
-                reason.unwrap_or_default(),
-            );
-            task_store.append_note(task_id, &note).map_err(|error| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(crate::gates::tag("G-108", format!("SUPERVISOR OVERRIDE REJECTED: failed to log decision on task {task_id}: {error}"))),
-                data: None,
-            })?;
-            if matches!(branch_ci_state, BranchCiState::Red { .. }) {
-                CI_OVERRIDE_POLICY_NOTICE
-            } else {
-                CI_CODE_OVERRIDE_POLICY_NOTICE
-            }
-        } else if matches!(branch_ci_state, BranchCiState::Green { .. }) {
+                message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
+                data,
+            });
+        }
+        let ci_policy_notice = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
             CI_VALIDATED_POLICY_NOTICE
         } else {
             CI_ADVISORY_POLICY_NOTICE
         };
         let dirty_override = force && source_worktree_live && manager.git().classify_dirty_status(&worktree.path)
             .is_ok_and(|dirty| dirty.is_blocked() || do_cleanup && !dirty.warnings.is_empty());
-        let observed_source_tip = transactional_delivery
-            .is_none()
-            .then(|| remote_source.as_ref()
-                .map(|source| source.anchor.clone())
-                .or_else(|| parked_source_tip.clone())
-                .or_else(|| manager.git().resolve_commit(&worktree.branch)))
-            .flatten();
+        let observed_source_tip = parked_source_tip.clone();
         let pending_observation = match (
             task_id,
             declared_repo_context.as_ref(),
@@ -5696,12 +5148,7 @@ impl CasCore {
         let mut pushed_source_note = String::new();
         let mut unpublished_merge_base = None;
         let mut early_target_push = None;
-        let mut merge_commit = if reconciled_delivery {
-            crate::mcp::tools::core::task::lifecycle::close_ops::resolve_branch_sha(
-                &cwd,
-                &worktree.parent_branch,
-            )
-        } else {
+        let mut merge_commit = {
             reject_closed_epic_merge_target(
                 self.open_task_store()?.as_ref(),
                 &worktree.parent_branch,
@@ -5711,36 +5158,7 @@ impl CasCore {
             // under the target lock immediately before Git runs. Any drift
             // that landed since preflight is refused here, so the common case
             // never reaches Git at all and needs no rollback.
-            if let (Some((receipt, transaction)), Some(authority)) =
-                (transactional_delivery.as_ref(), delivery_authority.as_ref())
-            {
-                let live_target = manager.git().resolve_commit(&receipt.target_branch);
-                if live_target.as_deref() != Some(receipt.target_sha.as_str()) {
-                    let _ = cas_store::transition_worker_delivery(
-                        &cas_root,
-                        &transaction.id,
-                        &[
-                            cas_types::WorkerDeliveryState::AwaitingMerge,
-                            cas_types::WorkerDeliveryState::MergeAuthorized,
-                        ],
-                        cas_types::WorkerDeliveryState::TipChanged,
-                        &authority.agent_id,
-                        Some(&authority.agent_id),
-                        None,
-                        None,
-                        Some((
-                            "target_tip_changed",
-                            "target ref moved after preflight; no merge was attempted",
-                        )),
-                    );
-                    return Ok(Self::tool_error(crate::gates::tag("G-106",
-                        "TRANSACTIONAL DELIVERY tip_changed: the target ref moved between \
-                         preflight and merge.\n\nNo merge was attempted and no delivery was \
-                         recorded. Re-review the worker commit against the new target tip, \
-                         then retry.",
-                    )));
-                }
-            }
+
 
             // cas-42e1 (GH #703): reconcile the local target with origin
             // BEFORE merging. Merging into a target whose origin has already
@@ -5790,8 +5208,7 @@ impl CasCore {
 
             // Origin may have delivered this source while the local target
             // was behind. Re-check the reconciled ref before merge side effects.
-            if transactional_delivery.is_none()
-                && !pending_observation_recovery
+            if !pending_observation_recovery
                 && let Some(receipt) = contained_after_reconcile(
                     manager.git(), &worktree.branch, &worktree.parent_branch, &reconcile,
                 )
@@ -5806,10 +5223,10 @@ impl CasCore {
             {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(crate::gates::tag("G-97", format!(
+                    message: Cow::from(format!(
                         "PARKED DELIVERY SOURCE MOVED: {} no longer matches parked branch_tip {anchor}. Re-park the pushed, validated source before retrying. No merge was attempted.",
                         worktree.branch,
-                    ))),
+                    )),
                     data: None,
                 });
             }
@@ -5817,12 +5234,9 @@ impl CasCore {
             // A parked pushed ref is independent of the worker's next task.
             // Only the preserving path may bypass the source checkout gate;
             // exact origin/anchor agreement is verified inside the manager.
-            let parked_anchor = transactional_delivery.as_ref()
-                .map(|(receipt, _)| receipt.commit_sha.as_str())
-                .or_else(|| scoped_task.as_deref()
-                    .filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge)
-                    .and_then(|task| task.deliverables.factory_branch_anchor.as_deref()));
-            let dirty_pushed_anchor = if !force && !do_cleanup && source_worktree_live {
+            let parked_anchor = parked_source_tip.as_deref();
+            let dirty_pushed_anchor = if !force && !do_cleanup && source_worktree_live
+                && scoped_task.as_deref().is_some_and(|task| task.status == cas_types::TaskStatus::AwaitingMerge) {
                 let dirty = manager.git().classify_dirty_status(&worktree.path)
                     .map_err(|error| worktree_merge_mcp_error(error.into(), &worktree.branch, &worktree.parent_branch))?;
                 parked_anchor.filter(|_| dirty.is_blocked())
@@ -5890,7 +5304,8 @@ impl CasCore {
                             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
                         if current.is_terminal() || current.assignee != task.assignee
                             || current.deliverables.work_target != task.deliverables.work_target
-                            || current.deliverables.factory_branch_anchor.as_deref().is_some_and(|head| head != source)
+                            || crate::mcp::tools::core::task::lifecycle::close_ops::delivery_branch_tip(
+                                &cwd, &current, &worktree.branch).as_deref() != Some(source.as_str())
                         {
                             return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-111", "Delivery changed before PR auto-merge; no auto-merge was enabled")));
                         }
@@ -5955,23 +5370,7 @@ impl CasCore {
                 let branch = worktree.parent_branch.clone();
                 let publication_source = parked_source_tip.as_deref().unwrap_or(&worktree.branch).to_string();
                 let mut publish = |head: &str, base: &str| {
-                    if let Some((receipt, _)) = transactional_delivery.as_ref() {
-                        if base != receipt.target_sha {
-                            return Err(crate::worktree::GitError::TargetTipChanged {
-                                branch: branch.clone(), expected: receipt.target_sha.clone(), actual: base.into(),
-                            });
-                        }
-                        if !manager.git().is_ancestor(&receipt.commit_sha, head)
-                            || !matches!(crate::mcp::tools::core::task::lifecycle::close_ops::delivery_content_presence_on_target(
-                                &cwd, &receipt.commit_sha, head,
-                            ), crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Present { .. }
-                                | crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Superseded { .. })
-                        {
-                            return Err(crate::worktree::GitError::CommandFailed(
-                                "Transactional delivery candidate does not preserve its receipt content".into(),
-                            ));
-                        }
-                    }
+
                     if let Some(approval) = premerge_approval.as_ref() {
                         approval.verify_landing(head).map_err(crate::worktree::GitError::CommandFailed)?;
                     }
@@ -5983,7 +5382,7 @@ impl CasCore {
                         return Err(crate::worktree::GitError::CommandFailed(crate::gates::tag("G-110", message)));
                     }
                     let outcome = manager.git().publish_merge_candidate(
-                        &branch, head, premerge_approval.is_none() && transactional_delivery.is_none(),
+                        &branch, head, premerge_approval.is_none(),
                     );
                     let published = match &outcome {
                         crate::worktree::git::TargetPushOutcome::Pushed { sha }
@@ -6028,7 +5427,7 @@ impl CasCore {
                 // intact while every Git merge operation consumes that SHA.
                 manager.merge_preserving_worktree_at(&mut worktree, force, do_cleanup, source_sha)
                     .and_then(|commit| {
-                        if do_cleanup && transactional_delivery.is_none() && !defer_reviewed_cleanup {
+                        if do_cleanup && !defer_reviewed_cleanup {
                             if manager.git().resolve_commit(&worktree.branch).as_deref() != Some(source_sha) {
                                 do_cleanup = false;
                                 pushed_source_note.push_str("\nCleanup deferred: source branch advanced after validation; worker worktree and branch retained.");
@@ -6064,27 +5463,8 @@ impl CasCore {
                 Err(crate::worktree::WorktreeError::Git(
                     crate::worktree::GitError::TargetTipChanged { .. },
                 )) => {
-                    if let (Some((_, transaction)), Some(authority)) =
-                        (transactional_delivery.as_ref(), delivery_authority.as_ref())
-                    {
-                        let _ = cas_store::transition_worker_delivery(
-                            &cas_root,
-                            &transaction.id,
-                            &[
-                                cas_types::WorkerDeliveryState::AwaitingMerge,
-                                cas_types::WorkerDeliveryState::MergeAuthorized,
-                            ],
-                            cas_types::WorkerDeliveryState::TipChanged,
-                            &authority.agent_id,
-                            Some(&authority.agent_id),
-                            None,
-                            None,
-                            Some((
-                                "target_tip_changed",
-                                "target ref moved while the merge ran; the merge was discarded",
-                            )),
-                        );
-                    }
+
+                    // gate[G-106 merge-admission integrity]: Concurrent target update preserved during merge
                     return Ok(Self::tool_error(crate::gates::tag("G-106",
                         "TRANSACTIONAL DELIVERY tip_changed: the target ref moved while the \
                          merge was running.\n\nThe merge was computed in an ephemeral worktree \
@@ -6095,29 +5475,10 @@ impl CasCore {
                     )));
                 }
                 Err(error) => {
-                    if let (Some((_, transaction)), Some(authority)) =
-                        (transactional_delivery.as_ref(), delivery_authority.as_ref())
-                    {
-                        // Keep durable delivery events portable and diagnostic-only:
-                        // the user-facing MCP error below may name local paths, but
-                        // SQLite stores no path-bearing Git error payload.
-                        let detail =
-                            "Git merge did not complete; explicit conflict/recovery is required.";
-                        let _ = cas_store::transition_worker_delivery(
-                            &cas_root,
-                            &transaction.id,
-                            &[cas_types::WorkerDeliveryState::MergeAuthorized],
-                            cas_types::WorkerDeliveryState::Conflict,
-                            &authority.agent_id,
-                            Some(&authority.agent_id),
-                            None,
-                            None,
-                            Some(("merge_conflict", detail)),
-                        );
-                    }
+
                     let recovery = self.return_conflicted_parked_delivery(
                         scoped_task.as_deref(), &error, &worktree, attempted_target_tip.as_deref(),
-                    );
+                    )?;
                     let mut error = worktree_merge_mcp_error(
                         error,
                         &worktree.branch,
@@ -6128,337 +5489,6 @@ impl CasCore {
                 }
             }
         };
-
-        // A reconciled/local-only delivery skipped the Git-merge branch's
-        // freshness check above. Revalidate it under the same target lock before
-        // its publication attempt too; this does not dispatch another review.
-        let reconciled_publication = if reconciled_delivery && let Some(approval) = premerge_approval.as_ref() {
-            approval.confirmed_publication(manager.git())
-                .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?
-        } else { None };
-        if reconciled_delivery && reconciled_publication.is_none() && let Some(approval) = premerge_approval.as_ref() {
-            let current = self.open_task_store()?.get(&approval.candidate.task_id)
-                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
-            approval.validate_for_merge(&cas_root, &current)
-                .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
-        }
-
-        // cas-5ee0 (GH #137): the merge receipt must tell the truth about push
-        // state. Filled in by the transactional branch below (which has to
-        // publish *before* its internal close runs, or that close measures a
-        // target the rest of the world cannot see); otherwise resolved once in
-        // the shared tail.
-        let mut target_push: Option<(String, crate::worktree::git::TargetPushOutcome)> = None;
-
-        if let (Some((receipt, transaction)), Some(authority)) =
-            (transactional_delivery.as_ref(), delivery_authority.as_ref())
-        {
-            let target_tip = reconciled_publication.as_ref().map(|(landed, _)| landed.clone()).or_else(||
-                crate::mcp::tools::core::task::lifecycle::close_ops::resolve_branch_sha(
-                    &cwd,
-                    &receipt.target_branch,
-                ))
-                .ok_or_else(|| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(
-                        "Transactional delivery cannot resolve target tip after merge.",
-                    ),
-                    data: None,
-                })?;
-            if !crate::mcp::tools::core::task::lifecycle::close_ops::git_commit_is_ancestor(
-                &cwd,
-                &receipt.commit_sha,
-                &target_tip,
-            ) {
-                return Err(McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(crate::gates::tag("G-106",
-                        "Transactional delivery refused to mark merged: exact receipt commit is not an ancestor of the target after Git returned.",
-                    )),
-                    data: None,
-                });
-            }
-            match crate::mcp::tools::core::task::lifecycle::close_ops::delivery_content_presence_on_target(
-                &cwd,
-                &receipt.commit_sha,
-                &target_tip,
-            ) {
-                crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Present { .. }
-                | crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Superseded { .. } => {}
-                crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Dropped { paths } => {
-                    return Err(McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(crate::gates::tag("G-106", format!(
-                            "Transactional delivery refused to mark merged: receipt commit is reachable, but delivery content is absent from path(s): {}.",
-                            paths.join(", ")
-                        ))),
-                        data: None,
-                    });
-                }
-                crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Unknown { reason } => {
-                    return Err(McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(crate::gates::tag("G-106", format!(
-                            "Transactional delivery refused to mark merged: receipt commit is reachable, but delivery content could not be proven: {reason}."
-                        ))),
-                        data: None,
-                    });
-                }
-            }
-
-            // cas-0a21: ancestry alone cannot prove the merge was rooted at
-            // the *reviewed* target — a merge that swept in a concurrent
-            // commit still leaves the receipt commit an ancestor of the new
-            // tip. Only first-parent identity pins the topology. This is the
-            // check that catches drift landing inside the merge itself, which
-            // the target lock cannot prevent (a non-Cassy actor can always move
-            // the ref).
-            //
-            // `reconciled_delivery` resumes are exempt: they intentionally
-            // observe an already-merged history rather than creating one.
-            if !reconciled_delivery {
-                let first_parent = manager.git().first_parent(&target_tip);
-                if first_parent.as_deref() != Some(receipt.target_sha.as_str()) {
-                    // Undo exactly our merge and nothing else: reset the
-                    // target to the merge's own first parent via git's
-                    // compare-and-swap. That preserves the concurrent actor's
-                    // commit — resetting to receipt.target_sha would destroy
-                    // it. If the Cassy fails, the ref moved again; leave it
-                    // alone and report rather than clobber a third writer.
-                    let rollback = first_parent.as_deref().map(|parent| {
-                        manager.git().rollback_branch_to(
-                            &receipt.target_branch,
-                            parent,
-                            &target_tip,
-                        )
-                    });
-                    let rolled_back = matches!(rollback, Some(Ok(())));
-                    let _ = cas_store::transition_worker_delivery(
-                        &cas_root,
-                        &transaction.id,
-                        &[
-                            cas_types::WorkerDeliveryState::AwaitingMerge,
-                            cas_types::WorkerDeliveryState::MergeAuthorized,
-                        ],
-                        cas_types::WorkerDeliveryState::TipChanged,
-                        &authority.agent_id,
-                        Some(&authority.agent_id),
-                        None,
-                        None,
-                        Some((
-                            "target_tip_changed",
-                            if rolled_back {
-                                "target ref moved during the merge; the merge was rolled back"
-                            } else {
-                                "target ref moved during the merge; automatic rollback was declined"
-                            },
-                        )),
-                    );
-                    return Ok(Self::tool_error(crate::gates::tag("G-106", format!(
-                        "TRANSACTIONAL DELIVERY tip_changed: the target ref moved during the \
-                         merge, so the resulting merge was not rooted at the reviewed target.\n\n\
-                         {}\n\nNo delivery was recorded. Re-review the worker commit against \
-                         the new target tip, then retry.",
-                        if rolled_back {
-                            "The merge has been rolled back; the concurrent commit was preserved."
-                        } else {
-                            "The merge could NOT be rolled back automatically because the target \
-                             moved again. Inspect the target branch before retrying."
-                        }
-                    ))));
-                }
-            }
-            // cas-5ee0 (GH #137): publish the target ref HERE — after every
-            // drift/rollback check has cleared, and before the internal close
-            // below. The close merge-state guard measures ancestry against
-            // both `<target>` and `origin/<target>`; a merge that moved only
-            // the local ref is invisible to any other checkout and produced a
-            // guaranteed close-rejection loop that only a manual
-            // `git push origin <target>` could break. Publishing before the
-            // close is what makes the receipt and the guard agree.
-            // A protected-default-branch PR may have landed between attempts.
-            // Once a fresh `origin/<target>` contains the immutable receipt
-            // commit, do not retry the rejected direct push of the different
-            // local merge commit; the remote ancestry is the authoritative PR
-            // landing proof and the delivery can reconcile normally.
-            // Receipt identity and typed failure state above precede network
-            // access. A reconciled delivery still needs fresh publication evidence.
-            if reconciled_delivery && reconciled_publication.is_none() && early_target_push.is_none() {
-                manager.git().fetch_merge_target(&receipt.target_branch)
-                    .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-110",
-                        format!("Cannot refresh publication target {}: {error}. No target push was attempted.", receipt.target_branch))))?;
-            }
-            let default_branch = manager.git().detect_default_branch();
-            let remote_target = format!("origin/{}", receipt.target_branch);
-            let pr_landed_sha = (receipt.target_branch == default_branch)
-                .then(|| manager.git().resolve_commit(&remote_target))
-                .flatten()
-                .filter(|_| {
-                    matches!(
-                        crate::mcp::tools::core::task::lifecycle::close_ops::delivery_content_presence_on_target(
-                            &cwd,
-                            &receipt.commit_sha,
-                            &remote_target,
-                        ),
-                        crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Present { .. }
-                        | crate::mcp::tools::core::task::lifecycle::close_ops::DeliveryContentPresence::Superseded { .. }
-                    )
-                });
-            // An early publication was checked before its push and at promotion.
-            if reconciled_publication.is_none() && early_target_push.is_none()
-                && let Some(approval) = premerge_approval.as_ref()
-            {
-                approval.verify_landing(&target_tip)
-                    .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, restore_refused_landing(
-                        manager.git(), &receipt.target_branch, unpublished_merge_base.as_deref(), Some(&target_tip), error,
-                    )))?;
-            }
-            if reconciled_publication.is_none() && early_target_push.is_none() && pr_landed_sha.is_none()
-                && let Some(message) = unrelated_target_history(
-                    &cwd, manager.git(), &receipt.target_branch, &target_tip, &receipt.commit_sha,
-                )
-            {
-                return Ok(Self::tool_error(crate::gates::tag("G-110", message)));
-            }
-            let push_outcome = if let Some((_, outcome)) = early_target_push.take() {
-                outcome
-            } else if let Some((_, published)) = reconciled_publication.as_ref() {
-                crate::worktree::git::TargetPushOutcome::AlreadyCurrent { sha: published.clone() }
-            } else { match pr_landed_sha {
-                Some(sha) => crate::worktree::git::TargetPushOutcome::AlreadyCurrent { sha },
-                None => manager.git().publish_branch_to_origin(&receipt.target_branch),
-            } };
-            let protected_error = protected_default_branch_pr_error(
-                &receipt.source_branch, &receipt.target_branch, &push_outcome, task_id,
-            );
-            record_published_merge(manager.git(), None, &receipt.target_branch, &push_outcome);
-            if let Some(approval) = premerge_approval.as_ref()
-                && let Some(held) = approval.finish_publication(manager.git(), &push_outcome, &target_tip)
-                    .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?
-            {
-                let push = protected_error.unwrap_or_else(|| describe_target_push_state(&receipt.target_branch, &push_outcome));
-                return Ok(Self::tool_error(crate::gates::tag("G-112", format!("{ci_prefix}{push}\n{held}\nSource cleanup was deferred."))));
-            }
-            if let Some(error) = protected_error {
-                let restored = restore_unreviewed_protected_merge(
-                    manager.git(), &receipt.target_branch, unpublished_merge_base.as_deref(),
-                    Some(&target_tip), Some(&receipt.commit_sha), &push_outcome,
-                );
-                return Ok(Self::tool_error(crate::gates::tag("G-111", format!("{ci_prefix}{error}\n{restored}"))));
-            }
-            post_merge_test_delay().await;
-            target_push = Some((receipt.target_branch.clone(), push_outcome));
-
-            if transaction.state != cas_types::WorkerDeliveryState::CloseReady {
-                cas_store::transition_worker_delivery(
-                    &cas_root,
-                    &transaction.id,
-                    &[
-                        cas_types::WorkerDeliveryState::MergeAuthorized,
-                        cas_types::WorkerDeliveryState::AwaitingMerge,
-                        cas_types::WorkerDeliveryState::Merged,
-                    ],
-                    cas_types::WorkerDeliveryState::Merged,
-                    &authority.agent_id,
-                    Some(&authority.agent_id),
-                    None,
-                    Some(&target_tip),
-                    None,
-                )
-                .and_then(|_| {
-                    cas_store::transition_worker_delivery(
-                        &cas_root,
-                        &transaction.id,
-                        &[cas_types::WorkerDeliveryState::Merged],
-                        cas_types::WorkerDeliveryState::CloseReady,
-                        &authority.agent_id,
-                        Some(&authority.agent_id),
-                        None,
-                        Some(&target_tip),
-                        None,
-                    )
-                })
-                .map_err(|error| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!(
-                        "Failed to persist post-merge delivery state: {error}"
-                    )),
-                    data: None,
-                })?;
-            }
-
-            // Cleanup is destructive and follows the durable Merged →
-            // CloseReady transition. If the process stops after removal, the
-            // next call can reconcile the exact receipt from target ancestry;
-            // if it stops before removal, the next call safely retries cleanup.
-            if do_cleanup && source_worktree_live {
-                if manager.git().resolve_commit(&worktree.branch).as_deref()
-                    != Some(receipt.commit_sha.as_str())
-                {
-                    do_cleanup = false;
-                    pushed_source_note.push_str("\nCleanup deferred: source branch advanced after validation; worker worktree and branch retained.");
-                } else {
-                    manager
-                        .cleanup_merged_worktree(&mut worktree)
-                        .map_err(|error| {
-                            worktree_merge_mcp_error(error, &worktree.branch, &worktree.parent_branch)
-                        })?;
-                }
-            }
-
-            if let Some(task_id) = task_id {
-                let close_result = crate::async_runtime::heap_future(|| {
-                    self.cas_task_close(Parameters(TaskCloseRequest {
-                        no_delivery: None,
-                        stranded_branch_override: None,
-                        id: task_id.to_string(),
-                        reason: Some(receipt.scope_summary.clone()),
-                        supervisor_override: None,
-                        search_manifest: None,
-                        commit_receipt: Some(receipt.commit_sha.clone()),
-                    }))
-                })
-                .await
-                    .unwrap_or_else(|error| CallToolResult::error(vec![ContentBlock::text(error.message.to_string())]));
-                crate::mcp::tools::service::mutation_receipt::merge_followup(
-                    &close_result
-                        .content
-                        .iter()
-                        .find_map(|content| match content {
-                            rmcp::model::ContentBlock::Text(text) => Some(text.text.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_default(),
-                );
-                if self
-                    .open_task_store()?
-                    .get(task_id)
-                    .map(|task| task.status == cas_types::TaskStatus::Closed)
-                    .unwrap_or(false)
-                {
-                    cas_store::transition_worker_delivery(
-                        &cas_root,
-                        &transaction.id,
-                        &[cas_types::WorkerDeliveryState::CloseReady],
-                        cas_types::WorkerDeliveryState::Delivered,
-                        &authority.agent_id,
-                        Some(&authority.agent_id),
-                        None,
-                        Some(&target_tip),
-                        None,
-                    )
-                    .map_err(|error| McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed to mark worker delivery complete: {error}"
-                        )),
-                        data: None,
-                    })?;
-                } else {
-                    delivery_close_result = Some(close_result);
-                }
-            }
-        }
 
         // Update store — System B worktrees were never registered there, so
         // there's no row to update (and nothing worth persisting: the
@@ -6482,11 +5512,7 @@ impl CasCore {
 
         reconcile_note.push_str(&pushed_source_note);
 
-        // cas-5ee0 (GH #137): resolve push state for the non-transactional
-        // path (the transactional one already published, before its close).
-        // Every success receipt below carries this line — "Merged" alone is
-        // not a truthful receipt when origin never saw the merge.
-        let reviewed_attempt = if target_push.is_none() && let Some(approval) = premerge_approval.as_ref() {
+        let reviewed_attempt = if let Some(approval) = premerge_approval.as_ref() {
             let landed = manager.git().resolve_commit(&worktree.parent_branch)
                 .ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "Reviewed target no longer resolves"))?;
             if early_target_push.is_none() {
@@ -6505,10 +5531,7 @@ impl CasCore {
             }
             Some(landed)
         } else { None };
-        let (push_branch, push_outcome) = target_push.unwrap_or_else(|| {
-            if let Some(published) = early_target_push.take() {
-                return published;
-            }
+        let (push_branch, push_outcome) = early_target_push.unwrap_or_else(|| {
             let branch = worktree.parent_branch.clone();
             // Peer reconciliation would change the reviewed tree. A reviewed
             // candidate publishes exactly once; a raced push holds its lane.
@@ -6519,7 +5542,7 @@ impl CasCore {
             };
             (branch, outcome)
         });
-        if transactional_delivery.is_none() {
+        {
             if let crate::worktree::git::TargetPushOutcome::Pushed { sha }
                 | crate::worktree::git::TargetPushOutcome::AlreadyCurrent { sha } = &push_outcome {
                 // A publication retry may have added a peer reconciliation
@@ -6532,12 +5555,6 @@ impl CasCore {
             &worktree.branch, &push_branch, &push_outcome, task_id,
         );
         record_published_merge(manager.git(), merge_commit.as_deref(), &push_branch, &push_outcome);
-        frozen_train_ci::cancel_after_merge(
-            &cas_root, &push_branch, &cwd, branch_ci_lookup.repo.as_deref(), branch_ci_state.sha(),
-            matches!(push_outcome, crate::worktree::git::TargetPushOutcome::Pushed { .. }
-                | crate::worktree::git::TargetPushOutcome::AlreadyCurrent { .. }),
-            frozen_shortcut,
-        );
         if let (Some(approval), Some(attempted)) = (premerge_approval.as_ref(), reviewed_attempt.as_deref()) {
             if let Some(held) = approval.finish_publication(manager.git(), &push_outcome, attempted)
                 .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?
@@ -6644,47 +5661,45 @@ impl CasCore {
             })?;
         }
 
-        if !reconciled_delivery {
-            let epic_id = worktree.epic_id.clone().or_else(|| {
-                let task_store = self.open_task_store().ok()?;
-                if let Some(task_id) = task_id {
-                    let task = task_store.get(task_id).ok()?;
-                    if task.task_type == cas_types::TaskType::Epic {
-                        return Some(task.id);
-                    }
-                    return task_store
-                        .get_parent_epic(task_id)
-                        .ok()?
-                        .map(|epic| epic.id);
+        let epic_id = worktree.epic_id.clone().or_else(|| {
+            let task_store = self.open_task_store().ok()?;
+            if let Some(task_id) = task_id {
+                let task = task_store.get(task_id).ok()?;
+                if task.task_type == cas_types::TaskType::Epic {
+                    return Some(task.id);
                 }
-                task_store
-                    .list(None)
+                return task_store
+                    .get_parent_epic(task_id)
                     .ok()?
-                    .into_iter()
-                    .find(|task| {
-                        task.task_type == cas_types::TaskType::Epic
-                            && task.branch.as_deref() == Some(worktree.parent_branch.as_str())
-                    })
-                    .map(|task| task.id)
-            });
-            let epic_id = epic_id.as_deref().unwrap_or("none");
-            let task_id = task_id.unwrap_or("none");
-            let target_tip = merge_commit.as_deref().unwrap_or("none");
-            let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
-                &self.cas_root,
-                "worktree_merged",
-                &[
-                    ("worktree_id", &worktree.id),
-                    ("epic_id", epic_id),
-                    ("task_id", task_id),
-                    ("branch", &worktree.branch),
-                    ("target_branch", &worktree.parent_branch),
-                    ("commit", merge_commit.as_deref().unwrap_or("none")),
-                    ("target_tip", target_tip),
-                    ("cleanup", if do_cleanup { "true" } else { "false" }),
-                ],
-            );
-        }
+                    .map(|epic| epic.id);
+            }
+            task_store
+                .list(None)
+                .ok()?
+                .into_iter()
+                .find(|task| {
+                    task.task_type == cas_types::TaskType::Epic
+                        && task.branch.as_deref() == Some(worktree.parent_branch.as_str())
+                })
+                .map(|task| task.id)
+        });
+        let epic_id = epic_id.as_deref().unwrap_or("none");
+        let event_task_id = task_id.unwrap_or("none");
+        let target_tip = merge_commit.as_deref().unwrap_or("none");
+        let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
+            &self.cas_root,
+            "worktree_merged",
+            &[
+                ("worktree_id", &worktree.id),
+                ("epic_id", epic_id),
+                ("task_id", event_task_id),
+                ("branch", &worktree.branch),
+                ("target_branch", &worktree.parent_branch),
+                ("commit", merge_commit.as_deref().unwrap_or("none")),
+                ("target_tip", target_tip),
+                ("cleanup", if do_cleanup { "true" } else { "false" }),
+            ],
+        );
 
         // Before the close below, which reads this row to tell a tool merge from
         // a hand merge.
@@ -6700,27 +5715,13 @@ impl CasCore {
                 link: None,
                 actor: None,
             });
-            if ci_override {
-                crate::quality_ledger::intervention(
-                    &self.cas_root,
-                    cas_store::InterventionKind::OverrideMerge,
-                    format!("override_merge|{}|{merge_sha}", worktree.branch),
-                    task_id,
-                    None,
-                    reason,
-                );
-            }
         }
 
-        // A parked delivery merged and published without a CI override is
-        // closed by Cassy, including when CI was advisory. The ordinary close
+        // Cassy closes a parked delivery after publication, including when
+        // CI was advisory. The ordinary close
         // keeps every gate and dispatches a verdict still owed.
-        let auto_close_expected = transactional_delivery.is_none()
-            && !ci_override
-            && push_outcome.is_published();
-        let ci_admission = if ci_override {
-            cas_types::MergeCiAdmission::Override
-        } else if matches!(branch_ci_state, BranchCiState::Green { .. }) {
+        let auto_close_expected = push_outcome.is_published();
+        let ci_admission = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
             cas_types::MergeCiAdmission::Green
         } else {
             cas_types::MergeCiAdmission::Advisory
@@ -6728,9 +5729,8 @@ impl CasCore {
         let mut close_gate_held = false;
         let push_note = match (task_id, merge_commit.as_deref()) {
             (Some(task_id), Some(merge_sha))
-                if transactional_delivery.is_none() && push_outcome.is_published() => {
-                // cas-46ea: an unparked task merged from its pushed lane tip
-                // closes the same way as a parked one.
+                if push_outcome.is_published() => {
+                // Close the published delivery using its existing park receipt.
                 if let Some(head) = fast_lane_head.as_deref()
                     && ci_admission == cas_types::MergeCiAdmission::Green
                 {
@@ -6766,8 +5766,7 @@ impl CasCore {
         if let Some((task_id, source_branch, target_branch, source_tip, _)) =
             pending_observation.as_ref()
         {
-            // Override merges have no automatic close follow-up. Other
-            // published merges retain recovery intent until close or dispatch.
+            // Published merges retain recovery intent until close or dispatch.
             let followup_complete = if auto_close_expected {
                 let task_closed = self
                     .open_task_store()
@@ -6808,34 +5807,6 @@ impl CasCore {
             }
         }
 
-        if let Some(mut close_result) = delivery_close_result {
-            // Merge and close are separate outcomes. A published CloseReady
-            // delivery landed successfully even when a later task gate holds
-            // close. Keep that gate actionable without reporting merge failure.
-            if push_outcome.is_published() {
-                close_result.is_error = Some(false);
-                close_result.content.insert(0, ContentBlock::text(format!(
-                    "Merge landed; close held for {}. Target {} is published at {}. Follow the close gate below; no second merge is needed.",
-                    task_id.unwrap_or("task"), worktree.parent_branch, merge_commit.as_deref().unwrap_or("unknown")
-                )));
-            }
-            close_result.content.insert(
-                0,
-                ContentBlock::text(format!(
-                    "{ci_prefix}{trunk_notice}{ci_policy_notice}"
-                )),
-            );
-            if !pushed_source_note.is_empty() {
-                close_result.content.push(ContentBlock::text(pushed_source_note));
-            }
-            if !push_outcome.is_published() {
-                close_result.content.push(ContentBlock::text(push_note));
-            }
-            if !focus_note.is_empty() {
-                close_result.content.push(ContentBlock::text(focus_note));
-            }
-            return Ok(close_result);
-        }
 
         // Promote entries if configured.
         let promoted = if wt_config.promote_entries_on_merge {
@@ -6892,7 +5863,6 @@ impl CasCore {
         // their complete actionable diagnostics.
         if let Some(task_id) = task_id
             && trunk_notice.is_empty()
-            && !ci_override
             && unparked_notice.is_empty()
             && push_outcome.is_published()
             && !close_gate_held
@@ -6916,7 +5886,6 @@ impl CasCore {
             detail.push('\n');
             detail.push_str(&notice);
         }
-        if ci_override { detail = crate::gates::override_tag("G-108", detail); }
         if dirty_override { detail = crate::gates::override_tag("G-138", detail); }
         if trunk_fallback { detail = crate::gates::override_tag("G-140", detail); }
         detail.push_str(&focus_note);
@@ -7036,10 +6005,10 @@ impl CasCore {
 #[cfg(test)]
 mod tests {
     use super::{
-        BranchCiState, CI_ADVISORY_POLICY_NOTICE, DeliveryMergePreflight, GhApiOutput,
+        BranchCiState, CI_ADVISORY_POLICY_NOTICE, GhApiOutput,
         admit_branch_ci, require_code_validation,
-        authorize_explicit_task_for_system_b_worker, ci_override_note,
-        classify_delivery_merge_preflight, declared_system_b_merge_target,
+        authorize_explicit_task_for_system_b_worker,
+        declared_system_b_merge_target,
         derive_delivery_supervisor_authority, describe_branch_ci_state, describe_target_push_state,
         describe_target_reconcile, delivery_observation_failure_message,
         is_cas_pattern_worktree, is_factory_style_worktree,
@@ -7058,6 +6027,51 @@ mod tests {
             stdout: stdout.to_vec(),
             stderr: stderr.as_bytes().to_vec(),
         }
+    }
+
+    /// cas-0bc1: a pending-CI merge retry and merge admission decide on the
+    /// exact commit, so they read its checks as they are now. Only a standing
+    /// poll may be answered from the shared copy.
+    #[test]
+    fn only_standing_polls_may_read_a_shared_check_runs_answer_cas_0bc1() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_TEST_GH_BUDGET", "1");
+        let dir = env.home().join("gh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let gh = dir.join("gh");
+        crate::test_paths::warm_stub(
+            &gh,
+            &format!("#!/bin/sh\necho x >> '{d}/calls.log'\ncat '{d}/checks.json'\n", d = dir.display()),
+        );
+        let publish = |status: &str| {
+            std::fs::write(dir.join("checks.json"), format!(r#"{{"check_runs":[{{"status":"{status}"}}]}}"#)).unwrap();
+        };
+        let calls = || std::fs::read_to_string(dir.join("calls.log")).map_or(0, |log| log.lines().count());
+        let sha = "a".repeat(40);
+        let status = |output: GhApiOutput| {
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["check_runs"][0]["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        publish("in_progress");
+        assert_eq!(status(super::fetch_branch_ci(&sha, &dir, "org/repo", &gh)), "in_progress");
+        publish("completed");
+        assert_eq!(status(super::fetch_branch_ci(&sha, &dir, "org/repo", &gh)), "completed");
+        assert_eq!(calls(), 2, "an admission read asks GitHub every time");
+
+        super::standing_ci_reads(|| super::fetch_branch_ci(&sha, &dir, "org/repo", &gh));
+        publish("in_progress");
+        let standing = super::standing_ci_reads(|| super::fetch_branch_ci(&sha, &dir, "org/repo", &gh));
+        assert_eq!(status(standing), "completed", "a standing poll shares one answer");
+        assert_eq!(calls(), 3);
+        assert_eq!(
+            status(super::fetch_branch_ci(&sha, &dir, "org/repo", &gh)),
+            "in_progress",
+            "the scope ended: the next admission read is fresh again",
+        );
+        assert_eq!(calls(), 4);
     }
 
     #[test]
@@ -7167,10 +6181,10 @@ mod tests {
                     matches!(&state, BranchCiState::Green { test_checks, .. } if test_checks == &["PR gate".to_string()]),
                     "{state:?}"
                 );
-                assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                assert_eq!(admit_branch_ci(&state), Ok(()));
             } else {
                 assert!(matches!(state, BranchCiState::Red { .. }), "{state:?}");
-                assert!(admit_branch_ci(&state, false, None).is_err());
+                assert!(admit_branch_ci(&state).is_err());
             }
         }
     }
@@ -7208,15 +6222,15 @@ mod tests {
             match expected {
                 "green" => {
                     assert!(matches!(&state, BranchCiState::Green { sha, .. } if *sha == code_sha), "{state:?}");
-                    assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                    assert_eq!(admit_branch_ci(&state), Ok(()));
                 }
                 "unvalidated" => {
-                    let refusal = admit_branch_ci(&state, false, None).unwrap_err();
-
-                    assert_eq!(admit_branch_ci(&state, true, Some("reviewed")), Ok(true));
+                    assert!(matches!(state, BranchCiState::UnvalidatedCode { .. }));
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 _ => {
-                    let refusal = admit_branch_ci(&state, true, Some("ship it")).unwrap_err();
+                    assert!(matches!(state, BranchCiState::CodePending { .. }));
+                    assert!(admit_branch_ci(&state).is_err());
                 }
             }
         }
@@ -7281,7 +6295,7 @@ mod tests {
         env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
         let before = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
         assert!(matches!(before, BranchCiState::Red { ref sha, .. } if sha == &red_tip), "{before:?}");
-        assert!(admit_branch_ci(&before, false, None).is_err());
+        assert!(admit_branch_ci(&before).is_err());
 
         std::fs::write(repo.path().join("README.md"), "fixed release announcement\n").unwrap();
         git(&["add", "README.md"]);
@@ -7297,7 +6311,7 @@ mod tests {
         let after = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
         assert!(matches!(&after, BranchCiState::Green { sha, .. } if sha == &fixed_tip),
             "a superseded target-sync failure must not gate the fixed docs tip: {after:?}");
-        assert_eq!(admit_branch_ci(&after, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&after), Ok(()));
         let requests = std::fs::read_to_string(repo.path().join("fixed-requests.log")).unwrap();
         assert_eq!(requests.lines().count(), 1, "{requests}");
         assert!(requests.contains(&fixed_tip), "{requests}");
@@ -7384,19 +6398,14 @@ mod tests {
                 "unconfirmed" => {
                     assert!(matches!(&state, BranchCiState::UnvalidatedCode { sha, .. } if sha == &sync_tip), "{state:?}");
                     let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
-                    let refusal = admit_branch_ci(&state, false, None).unwrap_err();
-                    let note = ci_override_note("supervisor", "factory/ci-fixture", &state, "local code validation reviewed");
-                    for text in [&receipt, &refusal, &note] {
-                        assert!(text.contains("lane code never ran code CI"), "{text}");
+                    let refusal = admit_branch_ci(&state).unwrap_err();
+                    for text in [&receipt, &refusal] {
                         assert!(text.contains(classifier_url), "{text}");
-                        assert!(!text.contains("CI RED") && !text.contains("red lane CI"), "{text}");
                     }
-                    assert!(receipt.contains("unconfirmed"), "{receipt}");
-
-                    assert_eq!(admit_branch_ci(&state, true, Some("local code validation reviewed")), Ok(true));
                 }
                 "pending" => {
-                    let refusal = admit_branch_ci(&state, true, Some("ship it")).unwrap_err();
+                    assert!(matches!(state, BranchCiState::CodePending { .. }));
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 _ => assert!(matches!(state, BranchCiState::Red { .. }), "{state:?}"),
             }
@@ -7414,18 +6423,8 @@ mod tests {
                 repo.path().join("gh-fixture"),
             );
             let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-            if conclusion.is_some() {
-                assert!(admit_branch_ci(&state, false, None).is_err(), "{state:?}");
-            } else {
-                // cas-6c13: pending code CI is refused, even with an override.
-                for (override_requested, reason) in [(false, None), (true, Some("ship it"))] {
-                    let refusal = admit_branch_ci(&state, override_requested, reason).unwrap_err();
-                }
-                assert!(
-                    describe_branch_ci_state("factory/ci-fixture", &state)
-                        .contains("pending code; merge refused")
-                );
-            }
+            assert!(admit_branch_ci(&state).is_err(), "{state:?}");
+            assert_eq!(matches!(state, BranchCiState::Red { .. }), conclusion.is_some());
             let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
             assert!(
                 receipt.contains(&format!("CI SHA: {code_sha}")),
@@ -7445,7 +6444,7 @@ mod tests {
             repo.path().join("gh-fixture"),
         );
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&state), Ok(()));
         let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
         assert!(receipt.contains("CI state: green"), "{receipt}");
         assert!(receipt.contains("passed: Docs Lint"), "{receipt}");
@@ -7462,7 +6461,7 @@ mod tests {
             repo.path().join("gh-fixture"),
         );
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&state), Ok(()));
         let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
         assert!(
             receipt.contains(&format!("CI SHA: {code_sha}")),
@@ -7485,11 +6484,11 @@ mod tests {
             env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
             let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
             if response.contains("Docs Lint") {
-                let refusal = admit_branch_ci(&state, false, None).unwrap_err();
+                let refusal = admit_branch_ci(&state).unwrap_err();
 
                 assert!(refusal.contains(&code_sha), "{refusal}");
             } else {
-                assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                assert_eq!(admit_branch_ci(&state), Ok(()));
                 let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
                 assert!(
                     receipt.contains(&format!("code validation not confirmed for {code_sha}")),
@@ -7553,15 +6552,15 @@ mod tests {
             match expected {
                 "pending" => {
                     assert!(matches!(state, BranchCiState::Pending { .. } | BranchCiState::CodePending { .. }), "{state:?}");
-                    assert!(admit_branch_ci(&state, false, None).is_err());
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 "unvalidated" => {
                     assert!(matches!(state, BranchCiState::UnvalidatedCode { .. }), "{state:?}");
-                    assert!(admit_branch_ci(&state, false, None).is_err());
+                    assert!(admit_branch_ci(&state).is_err());
                 }
                 "advisory" => {
                     assert!(matches!(state, BranchCiState::CodeValidationUnconfirmed { .. }), "{state:?}");
-                    assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+                    assert_eq!(admit_branch_ci(&state), Ok(()));
                     let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
                     assert!(receipt.contains(&code_sha), "{receipt}");
                 }
@@ -7581,7 +6580,7 @@ mod tests {
         ));
         env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&state), Ok(()));
         let receipt = describe_branch_ci_state("factory/ci-fixture", &state);
         assert!(receipt.contains("CI state: green"), "{receipt}");
         assert!(receipt.contains(&format!("CI SHA: {tip}")), "{receipt}");
@@ -7599,7 +6598,7 @@ mod tests {
         crate::test_paths::warm_stub(&fake_gh, "#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '%s\\n' '{\"nameWithOwner\":\"acme/cas\"}'; exit 0; fi\nprintf '%s\\n' '{\"check_runs\":[{\"name\":\"Docs Lint\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"Scoped Validation\",\"status\":\"completed\",\"conclusion\":\"skipped\"}]}'\n");
         env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
         let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-        let refusal = admit_branch_ci(&state, false, None).unwrap_err();
+        let refusal = admit_branch_ci(&state).unwrap_err();
 
         assert!(refusal.contains(&code_sha), "{refusal}");
     }
@@ -7616,12 +6615,8 @@ mod tests {
             ));
             env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
             let state = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-            for override_requested in [false, true] {
-                let refusal = admit_branch_ci(&state, override_requested, Some("operator reason"))
-                    .expect_err("an unpushed tip cannot use an older green code receipt or an override");
-
-                assert!(refusal.contains(&tip), "{refusal}");
-            }
+            let refusal = admit_branch_ci(&state).expect_err("an unpushed tip cannot use an older green code receipt");
+            assert!(refusal.contains("[G-107]") && refusal.contains(&tip), "{refusal}");
         }
     }
 
@@ -7665,8 +6660,8 @@ mod tests {
             "{receipt}"
         );
         let state = lookup.state;
-        let refusal = admit_branch_ci(&state, false, None).unwrap_err();
-
+        let refusal = admit_branch_ci(&state).unwrap_err();
+        assert!(refusal.contains("[G-108]"), "{refusal}");
         let requests = std::fs::read_to_string(repo.path().join("canonical-requests.log")).unwrap();
         assert_eq!(
             requests
@@ -7696,7 +6691,7 @@ mod tests {
         ));
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path());
-        let _ = admit_branch_ci(&lookup.state, false, None)
+        let _ = admit_branch_ci(&lookup.state)
                 .unwrap_err();
         let receipt = super::describe_branch_ci_lookup("factory/ci-fixture", &lookup);
         assert!(
@@ -7764,7 +6759,7 @@ mod tests {
         );
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/alice", "main", &worker);
-        assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
         let receipt = super::describe_branch_ci_lookup("factory/alice", &lookup);
         assert!(
             receipt.contains(&format!(
@@ -7789,7 +6784,7 @@ mod tests {
         crate::test_paths::warm_stub(&gh, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> canonical-requests.log\nexit 7\n");
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path());
-        assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
         let receipt = super::describe_branch_ci_lookup("factory/ci-fixture", &lookup);
         assert!(
             receipt.contains(&format!("code validation not confirmed for {code_sha}")),
@@ -7808,7 +6803,7 @@ mod tests {
         crate::test_paths::warm_stub(&gh, "#!/bin/sh\nexit 1\n");
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
         let lookup = super::lookup_branch_ci("factory/ci-fixture", "main", docs.path());
-        assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
         let receipt = super::describe_branch_ci_lookup("factory/ci-fixture", &lookup);
         assert!(receipt.contains(&format!("CI SHA: {tip}")), "{receipt}");
         assert!(receipt.contains("CI state unknown"), "{receipt}");
@@ -7844,7 +6839,7 @@ mod tests {
             ("missing-branch", "main", "rev-parse"),
         ] {
             let lookup = super::lookup_branch_ci(branch, target, repo.path());
-            assert_eq!(admit_branch_ci(&lookup.state, false, None), Ok(false));
+            assert_eq!(admit_branch_ci(&lookup.state), Ok(()));
             let receipt = super::describe_branch_ci_lookup(branch, &lookup);
             assert!(!receipt.contains("CI state: green"), "{receipt}");
             assert!(receipt.contains("gh endpoint not queried: delivery Git inspection failed"), "{receipt}");
@@ -7927,7 +6922,7 @@ mod tests {
             no_checks_receipt.contains("Receipt id: none"),
             "{no_checks_receipt}"
         );
-        assert_eq!(admit_branch_ci(&no_checks, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&no_checks), Ok(()));
         assert!(
             format!("{no_checks_receipt}{CI_ADVISORY_POLICY_NOTICE}")
                 .contains("Merge policy: merge proceeded because CI is advisory."),
@@ -8078,7 +7073,7 @@ mod tests {
         assert!(!receipt.contains("CI state: green"), "{receipt}");
         assert!(receipt.contains("no test check-runs found"), "{receipt}");
         assert!(receipt.contains("Vercel Preview Comments"), "{receipt}");
-        assert_eq!(admit_branch_ci(&preview_only, false, None), Ok(false));
+        assert_eq!(admit_branch_ci(&preview_only), Ok(()));
 
         let with_tests = lookup_branch_ci_with("factory/fox", "80ce2914d", |_, _| {
             gh_output(
@@ -8109,18 +7104,6 @@ mod tests {
     }
 
     #[test]
-    fn red_ci_refuses_merge_with_failing_run_and_override_instruction() {
-        let red = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
-            gh_output(true, "exit status: 0", br#"{"check_runs":[{"status":"completed","conclusion":"failure","html_url":"https://github.com/acme/cas/actions/runs/42"}]}"#, "")
-        });
-        let refusal = admit_branch_ci(&red, false, None).unwrap_err();
-        assert!(
-            refusal.contains("https://github.com/acme/cas/actions/runs/42"),
-            "{refusal}"
-        );
-    }
-
-    #[test]
     fn pending_green_and_no_receipt_remain_admitted_without_wait() {
         for response in [
             br#"{"check_runs":[{"status":"in_progress","conclusion":null}]}"#.as_slice(),
@@ -8130,38 +7113,12 @@ mod tests {
             let state = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
                 gh_output(true, "exit status: 0", response, "")
             });
-            assert_eq!(admit_branch_ci(&state, false, None), Ok(false));
+            assert_eq!(admit_branch_ci(&state), Ok(()));
         }
         let unavailable = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
             gh_output(false, "timed out", b"", "gh api timed out")
         });
-        assert_eq!(admit_branch_ci(&unavailable, false, None), Ok(false));
-    }
-
-    #[test]
-    fn red_ci_override_requires_nonempty_reason() {
-        let red = lookup_branch_ci_with("factory/fox", "abc123", |_, _| {
-            gh_output(
-                true,
-                "exit status: 0",
-                br#"{"check_runs":[{"status":"completed","conclusion":"failure"}]}"#,
-                "",
-            )
-        });
-        assert_eq!(
-            admit_branch_ci(&red, true, Some("incident reviewed")),
-            Ok(true)
-        );
-        let note = ci_override_note("supervisor-1", "factory/fox", &red, " incident reviewed ");
-        assert!(
-            note.contains("✅ DECISION Supervisor supervisor-1"),
-            "{note}"
-        );
-        assert!(note.contains("sha abc123"), "{note}");
-        assert!(note.ends_with("incident reviewed"), "{note}");
-        for reason in [None, Some(" ")] {
-            let refusal = admit_branch_ci(&red, true, reason).unwrap_err();
-        }
+        assert_eq!(admit_branch_ci(&unavailable), Ok(()));
     }
 
     #[test]
@@ -8428,48 +7385,6 @@ mod tests {
         assert!(derive_delivery_supervisor_authority(&supervisor).is_err());
     }
 
-    #[test]
-    fn delivery_preflight_classifies_happy_retry_and_explicit_failures() {
-        assert_eq!(
-            classify_delivery_merge_preflight(true, true, false, true, true, true).unwrap(),
-            DeliveryMergePreflight::Execute
-        );
-        // Interrupted resume reconciles exact ancestry before checking drift.
-        assert_eq!(
-            classify_delivery_merge_preflight(true, true, true, false, false, false).unwrap(),
-            DeliveryMergePreflight::Reconcile
-        );
-        assert_eq!(
-            classify_delivery_merge_preflight(false, true, false, true, true, true)
-                .unwrap_err()
-                .0,
-            cas_types::WorkerDeliveryState::RepoMismatch
-        );
-        assert_eq!(
-            classify_delivery_merge_preflight(true, false, false, true, true, true)
-                .unwrap_err()
-                .0,
-            cas_types::WorkerDeliveryState::Stale
-        );
-        assert_eq!(
-            classify_delivery_merge_preflight(true, true, false, false, true, true)
-                .unwrap_err()
-                .0,
-            cas_types::WorkerDeliveryState::TipChanged
-        );
-        // cas-0a21: target drift is typed as a recoverable tip change.
-        let target_drift =
-            classify_delivery_merge_preflight(true, true, false, true, false, true).unwrap_err();
-        assert_eq!(target_drift.0, cas_types::WorkerDeliveryState::TipChanged);
-        assert!(target_drift.0.is_recoverable_failure());
-        assert_eq!(target_drift.1, "target_tip_changed");
-        assert_eq!(
-            classify_delivery_merge_preflight(true, true, false, true, true, false)
-                .unwrap_err()
-                .1,
-            "merge_base_changed"
-        );
-    }
 
     #[test]
     fn is_git_worktree_true_when_git_entry_present() {
@@ -8575,9 +7490,14 @@ mod tests {
 
     #[test]
     fn per_task_merge_id_uses_worker_worktree_and_task_branch_gh_1040() {
-        assert_eq!(
-            super::per_task_merge_identity("factory/daring-jay-42-cas-1e7d"),
-            Some(("daring-jay-42", "1e7d")),
+        assert!(
+            super::per_task_merge_identities("factory/daring-jay-42-cas-1e7d")
+                .any(|split| split == ("daring-jay-42", "cas-1e7d")),
+        );
+        assert!(
+            super::per_task_merge_identities("factory/daring-jay-42-gh-77")
+                .any(|split| split == ("daring-jay-42", "gh-77")),
+            "a task prefix other than cas- parses too",
         );
         assert_eq!(
             super::system_b_merge_source("factory/daring-jay-42-cas-1e7d", Some("cas-1e7d")),
@@ -9024,366 +7944,6 @@ mod stale_checkout_receipt_tests {
     }
 }
 
-#[cfg(test)]
-mod cas_7ce6_parked_merge_source_tests {
-    use super::parked_merge_source;
-    use crate::worktree::GitOperations;
-    use std::path::Path;
-    use std::process::Command;
-
-    fn git(path: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(path)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
-            .expect("git runs");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    }
-
-    fn commit(path: &Path, file: &str) -> String {
-        std::fs::write(path.join(file), file).expect("write");
-        git(path, &["add", file]);
-        git(path, &["commit", "-qm", file]);
-        git(path, &["rev-parse", "HEAD"])
-    }
-
-    /// A worker lane with a parked anchor, then the worker's next task.
-    fn stacked_lane() -> (tempfile::TempDir, String) {
-        let repo = tempfile::tempdir().expect("repo");
-        let path = repo.path();
-        git(path, &["init", "-q", "-b", "main"]);
-        git(path, &["config", "user.email", "cas-test@example.invalid"]);
-        git(path, &["config", "user.name", "Cassy Test"]);
-        commit(path, "base");
-        git(path, &["checkout", "-qb", "factory/w"]);
-        let anchor = commit(path, "parked");
-        (repo, anchor)
-    }
-
-    fn rebased_lane() -> (tempfile::TempDir, cas_types::Task, String) {
-        let (repo, _) = stacked_lane();
-        let path = repo.path();
-        let anchor = commit(path, "parked-second");
-        git(path, &["checkout", "-q", "main"]);
-        commit(path, "target-update");
-        git(path, &["checkout", "-q", "factory/w"]);
-        git(path, &["rebase", "main"]);
-        let tip = git(path, &["rev-parse", "HEAD"]);
-        let mut task = cas_types::Task::new("cas-park".into(), "parked rebase".into());
-        task.status = cas_types::TaskStatus::AwaitingMerge;
-        task.assignee = Some("w".into());
-        task.deliverables.parked_branch = Some("factory/w".into());
-        task.deliverables.factory_branch_anchor = Some(anchor);
-        (repo, task, tip)
-    }
-
-    #[test]
-    fn target_sync_merge_advances_parked_anchor_without_reclose_cas_e5af() {
-        use cas_store::TaskStore;
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-        for shape in ["target-sync", "worker-on-next-task", "new-task-commit", "foreign-parent", "anchor-on-side", "unpushed"] {
-            let (repo, anchor) = stacked_lane();
-            let path = repo.path();
-            git(path, &["remote", "add", "origin", "unused-fixture-origin"]);
-            git(path, &["checkout", "-q", "main"]);
-            commit(path, "target-update");
-            git(path, &["update-ref", "refs/remotes/origin/main", "main"]);
-            if shape == "foreign-parent" {
-                git(path, &["checkout", "-qb", "foreign"]);
-                commit(path, "unmerged-foreign-work");
-            }
-            if shape == "anchor-on-side" {
-                git(path, &["checkout", "-qb", "integration", "main"]);
-                git(path, &["merge", "--no-ff", "-m", "integration merge", "factory/w"]);
-                git(path, &["branch", "-f", "factory/w", "HEAD"]);
-            } else {
-                git(path, &["checkout", "-q", "factory/w"]);
-                if shape == "new-task-commit" {
-                    commit(path, "fix(cas-park): new task-authored correction");
-                }
-                let target = if shape == "foreign-parent" { "foreign" } else { "main" };
-                git(path, &["merge", "--no-ff", "-m", "merge epic into parked delivery", target]);
-            }
-            let tip = git(path, &["rev-parse", "factory/w"]);
-            git(path, &["update-ref", "refs/remotes/origin/factory/w",
-                if shape == "unpushed" { &anchor } else { &tip }]);
-            let mut task = cas_types::Task::new("cas-park".into(), "parked delivery".into());
-            task.status = cas_types::TaskStatus::AwaitingMerge;
-            task.assignee = Some("w".into());
-            task.deliverables.parked_branch = Some("factory/w".into());
-            task.deliverables.factory_branch_anchor = Some(anchor.clone());
-            let mut next = cas_types::Task::new("cas-next".into(), "worker's next task".into());
-            next.status = cas_types::TaskStatus::InProgress;
-            next.assignee = task.assignee.clone();
-            let tasks = if shape == "worker-on-next-task" { vec![task.clone(), next.clone()] } else { vec![task.clone()] };
-            let store = crate::store::mock::MockTaskStore::with_tasks(tasks);
-            let core = crate::mcp::CasCore::with_daemon(path.join(".cas"), None, None);
-            let target_before = git(path, &["rev-parse", "main"]);
-            let result = core.parked_merge_source_for_task(&store, path, "factory/w", "main", &task);
-            let saved = store.get(&task.id).unwrap();
-            if matches!(shape, "target-sync" | "worker-on-next-task") {
-                assert_eq!(result, Ok(None), "{shape}");
-                assert_eq!(saved.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()), "{shape}");
-                assert!(saved.notes.contains(&anchor) && saved.notes.contains(&tip), "audit: {}", saved.notes);
-                assert_eq!(core.parked_merge_source_for_task(&store, path, "factory/w", "main", &saved), Ok(None));
-                assert_eq!(store.get(&task.id).unwrap().notes, saved.notes, "retry is idempotent");
-                if shape == "worker-on-next-task" {
-                    assert_eq!(store.get(&next.id).unwrap().status, next.status);
-                }
-            } else {
-                let refusal = result.expect_err(shape);
-
-                assert_eq!(serde_json::to_value(&saved).unwrap(), serde_json::to_value(&task).unwrap(), "{shape}");
-            }
-            assert_eq!(git(path, &["rev-parse", "main"]), target_before, "source validation never merges");
-        }
-    }
-
-    #[test]
-    fn rebased_same_patch_delivery_rebinds_and_merges_without_reclose_cas_e833() {
-        use cas_store::TaskStore;
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-        for worker_on_next_task in [false, true] {
-            let (repo, task, tip) = rebased_lane();
-            let target = git(repo.path(), &["rev-parse", "main"]);
-            let base = git(repo.path(), &["rev-parse", "main^"]);
-            // Both local-ahead and origin-ahead targets exclude imported work.
-            git(repo.path(), &[
-                "update-ref", "refs/remotes/origin/main",
-                if worker_on_next_task { &target } else { &base },
-            ]);
-            if worker_on_next_task {
-                git(repo.path(), &["update-ref", "refs/heads/main", &base]);
-            }
-            let mut tasks = vec![task.clone()];
-            if worker_on_next_task {
-                let mut next = cas_types::Task::new("cas-next".into(), "next task".into());
-                next.status = cas_types::TaskStatus::InProgress;
-                next.assignee = task.assignee.clone();
-                tasks.push(next);
-            }
-            let store = crate::store::mock::MockTaskStore::with_tasks(tasks);
-            let core = crate::mcp::CasCore::with_daemon(repo.path().join(".cas"), None, None);
-            assert_eq!(
-                core.parked_merge_source_for_task(&store, repo.path(), "factory/w", "main", &task),
-                Ok(None),
-            );
-            let rebound = store.get(&task.id).unwrap();
-            assert_eq!(rebound.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
-            assert_eq!(rebound.deliverables.parked_branch, task.deliverables.parked_branch);
-            assert!(rebound.notes.contains(task.deliverables.factory_branch_anchor.as_deref().unwrap()));
-            assert_eq!(
-                core.parked_merge_source_for_task(&store, repo.path(), "factory/w", "main", &rebound),
-                Ok(None),
-            );
-            assert_eq!(store.get(&task.id).unwrap().notes, rebound.notes, "retry is idempotent");
-            if worker_on_next_task {
-                assert_eq!(store.get("cas-next").unwrap().status, cas_types::TaskStatus::InProgress);
-            }
-            git(repo.path(), &["checkout", "-q", "main"]);
-            git(repo.path(), &["merge", "--no-ff", "-m", "integrate", "factory/w"]);
-            assert!(repo.path().join("parked").is_file());
-            assert!(repo.path().join("parked-second").is_file());
-            assert!(repo.path().join("target-update").is_file());
-        }
-    }
-
-    #[test]
-    fn rebased_task_branch_rebinds_and_refusal_names_existing_branch_cas_5517() {
-        use cas_store::TaskStore;
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-        let (repo, mut task, tip) = rebased_lane();
-        let branch = "factory/w-cas-park";
-        git(repo.path(), &["branch", branch, &tip]);
-        task.deliverables.parked_branch = Some(branch.into());
-        let git_ops = GitOperations::new(repo.path().to_path_buf());
-        let old_anchor = task.deliverables.factory_branch_anchor.as_deref().unwrap();
-        let refusal = parked_merge_source(&git_ops, branch, &task.id, old_anchor)
-            .expect_err("a stale anchor must not authorize a direct merge");
-
-        assert_eq!(git(repo.path(), &["rev-parse", branch]), tip);
-
-        let store = crate::store::mock::MockTaskStore::with_tasks(vec![task.clone()]);
-        let core = crate::mcp::CasCore::with_daemon(repo.path().join(".cas"), None, None);
-        assert_eq!(core.parked_merge_source_for_task(&store, repo.path(), branch, "main", &task), Ok(None));
-        assert_eq!(store.get(&task.id).unwrap().deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
-        git(repo.path(), &["checkout", "-q", "main"]);
-        git(repo.path(), &["merge", "--no-ff", "-m", "integrate", branch]);
-        assert!(repo.path().join("parked").is_file());
-        assert!(repo.path().join("parked-second").is_file());
-        assert!(repo.path().join("target-update").is_file());
-    }
-
-    #[test]
-    fn rebased_content_change_keeps_anchor_and_refuses_merge_cas_e833() {
-        use cas_store::TaskStore;
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-        for shape in ["earlier-changed", "extra", "dropped", "whitespace", "empty", "foreign-owner"] {
-            let (repo, task, tip) = rebased_lane();
-            match shape {
-                "earlier-changed" | "whitespace" => {
-                    git(repo.path(), &["reset", "--hard", &format!("{tip}~2")]);
-                    let content = if shape == "whitespace" { "parked \t" } else { "changed after review" };
-                    std::fs::write(repo.path().join("parked"), content).unwrap();
-                    git(repo.path(), &["add", "parked"]);
-                    git(repo.path(), &["commit", "-qm", "changed first patch"]);
-                    git(repo.path(), &["cherry-pick", &tip]); // Last patch still matches.
-                }
-                "extra" => { commit(repo.path(), "extra-work"); }
-                "dropped" => { git(repo.path(), &["reset", "--hard", "HEAD^"]); }
-                "empty" => {
-                    git(repo.path(), &["reset", "--hard", "main"]);
-                    git(repo.path(), &["commit", "--allow-empty", "-qm", "empty delivery"]);
-                }
-                "foreign-owner" => {
-                    git(repo.path(), &["commit", "--amend", "-qm", "fix(cas-b0b0): another task"]);
-                }
-                _ => unreachable!(),
-            }
-            let store = crate::store::mock::MockTaskStore::with_tasks(vec![task.clone()]);
-            let core = crate::mcp::CasCore::with_daemon(repo.path().join(".cas"), None, None);
-            let before = git(repo.path(), &["rev-parse", "main"]);
-            let refusal = core
-                .parked_merge_source_for_task(&store, repo.path(), "factory/w", "main", &task)
-                .expect_err("changed content is not the parked delivery");
-
-            assert_eq!(
-                serde_json::to_value(store.get(&task.id).unwrap()).unwrap(),
-                serde_json::to_value(&task).unwrap(),
-                "{shape} must preserve the parked task",
-            );
-            assert_eq!(git(repo.path(), &["rev-parse", "main"]), before);
-        }
-    }
-
-    /// cas-7ce6 AC: after the worker moves its branch on to the next task, a
-    /// merge for the parked task resolves its own delivery branch at the
-    /// reviewed SHA, never the moving worker tip.
-    #[test]
-    fn moved_worker_branch_merges_the_parked_delivery_branch() {
-        let (repo, anchor) = stacked_lane();
-        let path = repo.path();
-        let ops = GitOperations::new(path.to_path_buf());
-        assert_eq!(parked_merge_source(&ops, "factory/w", "cas-park", &anchor), Ok(None));
-
-        git(path, &["branch", "factory/w-cas-park", &anchor]);
-        git(path, &["reset", "-q", "--hard", "main"]);
-        commit(path, "next-task");
-        assert_eq!(
-            parked_merge_source(&ops, "factory/w", "cas-park", &anchor),
-            Ok(Some("factory/w-cas-park".to_string()))
-        );
-
-        // Only origin has it: a local branch is created at origin's tip.
-        git(path, &["update-ref", "refs/remotes/origin/factory/w-cas-park", &anchor]);
-        git(path, &["branch", "-D", "factory/w-cas-park"]);
-        assert_eq!(
-            parked_merge_source(&ops, "factory/w", "cas-park", &anchor),
-            Ok(Some("factory/w-cas-park".to_string()))
-        );
-        assert_eq!(git(path, &["rev-parse", "factory/w-cas-park"]), anchor);
-    }
-
-    /// cas-7ce6: work stacked on top of the parked SHA is never merged under
-    /// the parked task's name when its delivery branch sits on the anchor.
-    #[test]
-    fn stacked_work_on_top_prefers_the_exact_delivery_branch() {
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-        for local_sync in [false, true] {
-            let (repo, anchor) = stacked_lane();
-            let path = repo.path();
-            let ops = GitOperations::new(path.to_path_buf());
-            // Parked A is published; B is local-only. Include the incident's
-            // target-sync merge, which must not be rebound as a same-patch rebase.
-            git(path, &["update-ref", "refs/remotes/origin/factory/w", &anchor]);
-            let tip = if local_sync {
-                git(path, &["checkout", "-q", "main"]);
-                commit(path, "target-update");
-                git(path, &["checkout", "-q", "factory/w"]);
-                git(path, &["merge", "--no-ff", "-m", "local target sync", "main"]);
-                git(path, &["rev-parse", "HEAD"])
-            } else {
-                commit(path, "stacked-next-task")
-            };
-            let mut task = cas_types::Task::new("cas-park".into(), "parked delivery".into());
-            task.status = cas_types::TaskStatus::AwaitingMerge;
-            task.deliverables.factory_branch_anchor = Some(anchor.clone());
-            let store = crate::store::mock::MockTaskStore::with_tasks(vec![task.clone()]);
-            let core = crate::mcp::CasCore::with_daemon(path.join(".cas"), None, None);
-            let before = git(path, &["rev-parse", "main"]);
-            let refusal = core.parked_merge_source_for_task(&store, path, "factory/w", "main", &task)
-                .expect_err("local work after park must not replace the reviewed source");
-            assert!(refusal.contains(&anchor), "{refusal}");
-            assert!(refusal.contains(&tip), "{refusal}");
-            assert_eq!(git(path, &["rev-parse", "main"]), before);
-            git(path, &["branch", "factory/w-cas-park", &anchor]);
-            let source = core.parked_merge_source_for_task(&store, path, "factory/w", "main", &task)
-                .unwrap().expect("an exact delivery branch remains usable");
-            assert_eq!(git(path, &["rev-parse", &source]), anchor);
-            git(path, &["checkout", "-q", "main"]);
-            let manager = crate::worktree::WorktreeManager::new(path, crate::worktree::WorktreeConfig {
-                auto_merge: true,
-                ..Default::default()
-            }).unwrap();
-            // Simulate movement after preflight: branch still names B, but
-            // Git must consume the reviewed SHA, without changing branch identity.
-            let mut worktree = crate::types::Worktree::new(
-                "w".into(), "factory/w".into(), "main".into(), path.to_path_buf(),
-            );
-            let branch = worktree.branch.clone();
-            manager.merge_preserving_worktree_at(&mut worktree, false, false, &anchor).unwrap();
-            assert_eq!(worktree.branch, branch);
-            assert!(path.join("parked").is_file());
-            assert_eq!(git(path, &["rev-parse", "main^2"]), anchor);
-            assert!(!ops.is_ancestor(&tip, "main"), "unreviewed B must not be integrated");
-        }
-    }
-
-    /// cas-7ce6 (the cas-06f5 symptom): a source that lacks the task's
-    /// anchor, with no delivery branch holding it, is refused instead of
-    /// being reported as a merge.
-    #[test]
-    fn source_without_the_anchor_is_refused() {
-        let (repo, anchor) = stacked_lane();
-        let path = repo.path();
-        let ops = GitOperations::new(path.to_path_buf());
-        git(path, &["reset", "-q", "--hard", "main"]);
-        commit(path, "next-task");
-        // A named task branch exists, but needs the reviewed delivery restored.
-        git(path, &["branch", "factory/w-cas-park"]);
-        let refusal = parked_merge_source(&ops, "factory/w", "cas-park", &anchor)
-            .expect_err("source lacks the anchor");
-        assert!(refusal.contains(&anchor), "{refusal}");
-
-        // An origin-only task branch is still an existing recovery branch.
-        git(path, &["branch", "-D", "factory/w-cas-park"]);
-        let wrong_tip = git(path, &["rev-parse", "HEAD"]);
-        git(path, &["update-ref", "refs/remotes/origin/factory/w-cas-park", &wrong_tip]);
-        let remote = parked_merge_source(&ops, "factory/w", "cas-park", &anchor)
-            .expect_err("origin task branch needs the reviewed delivery restored");
-        assert!(remote.contains("id=factory/w-cas-park task_id=cas-park"), "{remote}");
-
-        // No branch name is suggested when the task branch is absent.
-        git(path, &["update-ref", "-d", "refs/remotes/origin/factory/w-cas-park"]);
-        let missing = parked_merge_source(&ops, "factory/w", "cas-park", &anchor)
-            .expect_err("no task branch exists");
-        assert!(!missing.contains("id=factory/w-cas-park"), "{missing}");
-
-        // A per-task source is never re-suffixed.
-        git(path, &["checkout", "-qb", "factory/w-cas-park"]);
-        let per_task = parked_merge_source(&ops, "factory/w-cas-park", "cas-park", &anchor)
-            .expect_err("per-task source lacks the anchor");
-        assert!(per_task.contains("id=factory/w-cas-park task_id=cas-park"), "{per_task}");
-        assert!(!per_task.contains("factory/w-cas-park-cas-park"), "{per_task}");
-    }
-}
 
 #[cfg(test)]
 mod cas_6b42_peer_delivery_tests {
@@ -9407,6 +7967,124 @@ mod cas_6b42_peer_delivery_tests {
             .expect("git runs");
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn takeover_with_a_rebased_base_merges_the_pushed_tip() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        for key in ["CAS_ROOT", "CAS_CLONE_PATH", "CAS_AGENT_ROLE", "CAS_AGENT_NAME", "CAS_FACTORY_SESSION", "CAS_SESSION_ID"] {
+            env.remove(key);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-qb", "staging"]);
+        git(repo, &["config", "user.name", "Cassy Test"]);
+        git(repo, &["config", "user.email", "cas-test@example.invalid"]);
+        std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
+        git(repo, &["add", ".gitignore"]);
+        git(repo, &["commit", "-qm", "seed"]);
+        let lane = "epic/delivery-cas-89d85";
+        git(repo, &["branch", lane]);
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"),
+            "[project]\ncanonical_id='cas-src'\n[verification]\nenabled=false\n[qa]\nmode='batch'\n",
+        ).unwrap();
+        let origin = root.join("origin.git");
+        git(repo, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(repo, &["push", "-q", "origin", "staging", lane]);
+        let worker = "successor";
+        let predecessor_branch = "factory/predecessor-cas-89d85";
+        let branch = "factory/successor-cas-89d85";
+        let checkout = root.join("worktrees").join(worker);
+        git(repo, &["worktree", "add", "-qb", branch, checkout.to_str().unwrap(), lane]);
+        std::fs::write(checkout.join("old-base.md"), "discarded\n").unwrap();
+        git(&checkout, &["add", "old-base.md"]);
+        git(&checkout, &["commit", "-qm", "old base"]);
+        let old_base = git(&checkout, &["rev-parse", "HEAD"]);
+        std::fs::write(checkout.join("delivery.md"), "delivered\n").unwrap();
+        git(&checkout, &["add", "delivery.md"]);
+        git(&checkout, &["commit", "-qm", "fix(cas-89d85): deliver"]);
+        git(&checkout, &["rebase", "--onto", lane, &old_base]);
+        git(&checkout, &["push", "-q", "origin", branch]);
+        let tip = git(&checkout, &["rev-parse", "HEAD"]);
+        assert!(!crate::worktree::GitOperations::new(repo.to_path_buf()).is_ancestor(&old_base, &tip));
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        core.set_agent_id_for_testing("supervisor".into());
+        let agents = core.open_agent_store().unwrap();
+        agents.register(&Agent::new_with_role("supervisor".into(), "supervisor".into(), AgentRole::Supervisor)).unwrap();
+        agents.register(&Agent::new_with_role(worker.into(), worker.into(), AgentRole::Worker)).unwrap();
+        let target = WorkTarget { repo_selector: "project:cas-src".into(), target_branch: lane.into() };
+        let mut task = Task::new("cas-89d85".into(), "Delivery takeover".into());
+        task.depth = cas_types::TaskDepth::Light;
+        task.status = TaskStatus::InProgress;
+        task.assignee = Some(worker.into());
+        task.deliverables.work_target = Some(target);
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: WorkTarget { repo_selector: "project:cas-src".into(), target_branch: "retired-target".into() },
+            assignee: "predecessor".into(), branch: predecessor_branch.into(), base_sha: old_base.clone(),
+        });
+        for status in [TaskStatus::InProgress, TaskStatus::AwaitingMerge] {
+            let mut delivery = task.clone();
+            delivery.status = status;
+            delivery.deliverables.factory_branch_anchor = Some(old_base.clone());
+            let attributed = crate::mcp::tools::core::task::lifecycle::close_ops::task_attribution::started_delivery(repo, &delivery)
+                .unwrap().unwrap();
+            assert_eq!(attributed.branch, branch);
+            assert_eq!(attributed.commits, vec![tip.clone()]);
+        }
+        core.open_task_store().unwrap().add(&task).unwrap();
+
+        let merged = core.worktree_merge(branch, false, Some(&task.id), false, Some(false), false, None).await.unwrap();
+        assert_ne!(merged.is_error, Some(true), "{merged:?}");
+        assert_eq!(git(&origin, &["merge-base", lane, &tip]), tip);
+        assert_eq!(git(&origin, &["show", &format!("{lane}:delivery.md")]), "delivered");
+        git(&origin, &["diff", "--exit-code", &tip, lane]);
+        assert!(!checkout.join("old-base.md").exists());
+    }
+
+    #[test]
+    fn pushed_identity_merge_uses_live_tip_without_an_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        let repo = dir.path().join("work");
+        std::fs::create_dir(&repo).unwrap();
+        git(dir.path(), &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("feature"), "base").unwrap();
+        git(&repo, &["add", "feature"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+        git(&repo, &["checkout", "-qb", "factory/worker"]);
+        let prior = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("feature"), "delivery").unwrap();
+        git(&repo, &["commit", "-qam", "delivery"]);
+        git(&repo, &["push", "-q", "origin", "factory/worker"]);
+        let tip = git(&repo, &["rev-parse", "HEAD"]);
+        let core = CasCore::with_daemon(repo.clone(), None, None);
+        let mut task = Task::new("cas-89d85".into(), "Delivery identity".into());
+        task.status = TaskStatus::AwaitingMerge;
+        task.deliverables.parked_branch = Some("factory/worker".into());
+        for anchor in [None, Some(prior), Some("d".repeat(40))] {
+            task.deliverables.factory_branch_anchor = anchor;
+            assert_eq!(core.parked_merge_source_for_task(&repo, "factory/worker", &task, None), Ok(None));
+        }
+        git(&repo, &["update-ref", "refs/heads/factory/worker", "main"]);
+        std::fs::write(repo.join("unsaved"), "keep").unwrap();
+        let refusal = core.parked_merge_source_for_task(&repo, "factory/worker", &task, None).unwrap_err();
+        assert!(crate::gates::codes_in(&refusal).contains(&"G-59"));
+        assert_eq!(std::fs::read(repo.join("unsaved")).unwrap(), b"keep");
+        assert_eq!(git(&repo, &["rev-parse", "factory/worker"]), git(&repo, &["rev-parse", "main"]));
+        git(&repo, &["checkout", "--detach", &tip]);
+        for missing in [false, true] {
+            if missing {
+                git(&repo, &["update-ref", "-d", "refs/heads/factory/worker"]);
+            }
+            assert_eq!(core.parked_merge_source_for_task(&repo, "factory/worker", &task, None), Ok(None));
+            assert_eq!(git(&repo, &["rev-parse", "factory/worker"]), tip);
+            assert_eq!(std::fs::read(repo.join("unsaved")).unwrap(), b"keep");
+        }
     }
 
     /// cas-06f53, replaying cas-6a3e at 8:08 PM ET Nov 7: the pre-merge path
@@ -9610,6 +8288,8 @@ mod cas_6b42_peer_delivery_tests {
         std::fs::create_dir_all(&repo).unwrap();
         git(dir.path(), &["init", "-q", "--bare", origin.to_str().unwrap()]);
         git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Cassy Test"]);
+        git(&repo, &["config", "user.email", "cas-test@example.invalid"]);
         std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
         git(&repo, &["add", ".gitignore"]);
         git(&repo, &["commit", "-qm", "seed"]);
@@ -9629,7 +8309,10 @@ mod cas_6b42_peer_delivery_tests {
 
         let cas_dir = crate::store::init_cas_dir(&repo).unwrap();
         env.set("CAS_ROOT", &cas_dir);
-        std::fs::write(cas_dir.join("config.toml"), "[project]\ncanonical_id='cas-src'\n").unwrap();
+        std::fs::write(
+            cas_dir.join("config.toml"),
+            "[project]\ncanonical_id='cas-src'\n[verification]\nenabled=false\n[qa]\nindependent_pass=false\n",
+        ).unwrap();
         let agents = crate::store::open_agent_store(&cas_dir).unwrap();
         agents.register(&cas_types::Agent::new_with_role(
             "sup-soundwave".into(), "calm-koala-86".into(), cas_types::AgentRole::Supervisor,
@@ -9785,9 +8468,44 @@ mod cas_6b42_peer_delivery_tests {
         let source = core.task_merge_source(&repo, Some(&task), "lively-eagle-82").unwrap();
         let refused = core.prepare_remote_merge_source(&manager, Some(&task), "lively-eagle-82",
             Some(false), source.as_ref()).err().expect("divergent local work must be retained");
-        assert!(refused.message.contains("[G-96]"));
+        assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
         assert_eq!(git(&repo, &["rev-parse", branch]), local);
         assert_eq!(git(&repo, &["rev-parse", &format!("origin/{branch}")]), peer);
+
+        if !team {
+            let checkout = dir.path().join("worker-checkout");
+            let worktrees = crate::store::open_worktree_store(&cas_dir).unwrap();
+            worktrees.add(&cas_types::Worktree::new(
+                "peer-row".into(), branch.into(), "main".into(), checkout.clone(),
+            )).unwrap();
+            let merge = || core.worktree_merge(branch, false, Some(&task.id), false, None, false, None);
+            let target_before = git(&repo, &["rev-parse", "main"]);
+            git(&repo, &["worktree", "add", "-q", checkout.to_str().unwrap(), branch]);
+            let private = merge().await.expect_err("a live checkout with unpublished work must refuse");
+            assert_eq!(private.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), local);
+            git(&repo, &["worktree", "remove", checkout.to_str().unwrap()]);
+            git(&repo, &["branch", "-D", branch]);
+
+            std::fs::write(publisher.join("startup.rs"), "unparked remote change\n").unwrap();
+            git(&publisher, &["commit", "-qam", "unparked remote change"]);
+            git(&publisher, &["push", "-q", "origin", branch]);
+            let pushed_tip = git(&publisher, &["rev-parse", "HEAD"]);
+            git(&publisher, &["push", "-q", "origin", "--delete", branch]);
+            let missing = merge().await.expect_err("a missing origin ref must refuse");
+            assert_eq!(git(&repo, &["rev-parse", "main"]), target_before);
+            assert_eq!(git(&origin, &["rev-parse", "main"]), target_before);
+            assert_eq!(git(&repo, &["branch", "--list", branch]), "");
+            assert_eq!(tasks.get(&task.id).unwrap().deliverables.factory_branch_anchor.as_deref(), Some(peer.as_str()));
+
+            git(&publisher, &["push", "-q", "origin", &format!("{pushed_tip}:refs/heads/{branch}")]);
+            merge().await.expect("the stale row must not hide the live pushed delivery");
+            assert_eq!(git(&origin, &["merge-base", "main", &pushed_tip]), pushed_tip);
+            git(&origin, &["diff", "--exit-code", &pushed_tip, "main"]);
+            assert!(!checkout.exists());
+            assert_eq!(worktrees.get("peer-row").unwrap().status, cas_types::WorktreeStatus::Active);
+            assert_eq!(missing.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        }
         }
     }
 

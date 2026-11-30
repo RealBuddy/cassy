@@ -11,7 +11,7 @@ Tests assert behavior or stable machine identifiers such as error codes and rule
 
 Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, `memory`, `search`, `verification`). Call them with your harness's prefix: `mcp__cas__` in Claude Code, `mcp__cs__` in Codex, `cas__` in Grok, `cas_` in OpenCode.
 
-The launch contract carries start, one task at a time, push, close and the 80% checkpoint; this skill adds what it does not.
+The launch contract carries the lifecycle. Green lane CI on the exact tip plus named tests is the proof; missing local receipts and upkeep warn at park.
 
 ## Lifecycle
 
@@ -47,7 +47,7 @@ post-close summary; after a merge request, wait for the supervisor's response.
 | Test design/review | [Fewest tests](../cas-writing-tests/SKILL.md#fewest-tests) |
 | Before checks/tests | [discipline.md](references/discipline.md) |
 | Browser changes/journeys | [Browser checks](references/discipline.md#browser-checks) |
-| Delivery | [close-gate.md](references/close-gate.md); [Batch QA](references/details.md#batch-qa) when `qa.mode=batch` |
+| Delivery (pre-park comment pass, subtract check, same-surface proof) | [close-gate.md](references/close-gate.md); [Batch QA](references/details.md#batch-qa) when `qa.mode=batch` |
 | Capacity refusal (not a blocker) | [Capacity waits](references/discipline.md#capacity-waits) |
 | Review or other blocker | [Blockers and review waits](references/recovery.md#blockers-and-review-waits), before blocking the task or notifying the supervisor |
 | Queued, reused or returned branch | [recovery](references/recovery.md#queued-successor-and-branch-reuse); checkpoint before an allowed `git rebase <target>`; a checkpoint push alone is not a park |

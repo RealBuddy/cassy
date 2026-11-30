@@ -7,14 +7,13 @@ use cas_core::hooks::types::{HookInput, HookOutput};
 use serde_json::{Value, json};
 
 fn input(tool: &str, args: Value, cwd: &std::path::Path) -> HookInput {
-    HookInput {
-        session_id: "worker-denied-session".into(),
-        cwd: cwd.display().to_string(),
-        hook_event_name: "PreToolUse".into(),
-        tool_name: Some(tool.into()),
-        tool_input: Some(args),
-        ..HookInput::default()
-    }
+    serde_json::from_value(json!({
+        "session_id": "worker-denied-session",
+        "cwd": cwd.display().to_string(),
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool,
+        "tool_input": args,
+    })).unwrap()
 }
 
 fn bash(command: &str, cwd: &std::path::Path) -> HookInput {
@@ -36,6 +35,11 @@ fn denial(output: HookOutput) -> Option<String> {
     })
 }
 
+fn flagged(output: HookOutput) -> bool {
+    assert!(!super::blocked(&output), "a demoted guard never blocks");
+    super::warned(&output).contains(&"H-10")
+}
+
 fn assert_operator_credential_refusal(output: HookOutput, attempt: &str) {
     let reason = denial(output).unwrap_or_else(|| panic!("worker access was allowed: {attempt}"));
     assert!(reason.contains("[H-09]"), "{attempt}: {reason}");
@@ -54,7 +58,7 @@ fn role_env(role: &str) -> (TestEnvGuard, tempfile::TempDir) {
 
 const WRAPPED_CLIS: &[(&str, &str)] = &[
     ("vercel", "vercel env ls production"),
-    ("vercel", "env VERCEL_ORG_ID=team_1 vercel env pull .env.local"),
+    ("vercel", "env VERCEL_ORG_ID=team_1 vercel env pull"),
     ("vercel", "sudo -u deploy vercel ls"),
     ("vercel", "sh -c 'vercel env ls production'"),
     ("vercel", "cd web && npx vercel logs"),
@@ -67,25 +71,102 @@ const WRAPPED_CLIS: &[(&str, &str)] = &[
     ("neonctl", "/usr/local/bin/neonctl projects list"),
 ];
 
-/// A worker running a stock denied CLI through wrappers or a path
-/// is refused with the CLI named and the blocker route, with and without a
-/// CAS root.
+/// A worker running a stock denied CLI through wrappers or a path is flagged,
+/// with and without a CAS root.
 #[test]
-fn a_worker_is_refused_default_clis_however_wrapped() {
+fn a_worker_is_flagged_for_default_clis_however_wrapped() {
     let (_env, home) = role_env("worker");
     let project = tempfile::tempdir().unwrap();
     let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
-    for (cli, command) in WRAPPED_CLIS {
+    for (_, command) in WRAPPED_CLIS {
         for root in [Some(cas_root.as_path()), None] {
-            let reason = denial(handle_pre_tool_use(&bash(command, home.path()), root).unwrap())
-                .unwrap_or_else(|| panic!("{command} was allowed (root {root:?})"));
-            assert!(reason.contains(cli));
+            assert!(flagged(handle_pre_tool_use(&bash(command, home.path()), root).unwrap()), "{command} was not flagged (root {root:?})");
         }
     }
     for command in ["git log --grep vercel", "cat vercel.json", "git log --grep neonctl", "cat .env.cas-db", "npm run build"] {
         let output = handle_pre_tool_use(&bash(command, home.path()), Some(&cas_root)).unwrap();
-        assert!(denial(output).is_none());
+        assert!(!flagged(output));
     }
+}
+
+/// A worker's neonctl write is the production-database rail (H-17): refused even after an earlier
+/// flagged CLI, through a package runner, with the CLI list emptied, and as Neon SQL dispatched
+/// through mcp_execute.
+#[test]
+fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
+    let (_env, home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let skill = project.path().join(".claude/skills/neon-database");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `demo` |\n| **databaseName** | `neondb` |\n| **production branchId** | `br-recorded-production` |\n| **staging branchId** | `br-demo` |\n<!-- /keep neon-ids -->\n").unwrap();
+    let refused = |input: HookInput, root: Option<&std::path::Path>| {
+        let reason = denial(handle_pre_tool_use(&input, root).unwrap()).expect("refused");
+        crate::gates::codes_in(&reason)
+    };
+    for command in [
+        "neonctl branches reset production",
+        "neonctl branches reset br-recorded-production",
+        "neonctl branches reset br-unrecorded",
+        "neonctl branches reset \"$UNRESOLVED_BRANCH\"",
+        "neonctl branches reset --project-id demo production",
+        "neonctl --project-id=demo branches reset br-recorded-production",
+        "neonctl branches reset --project-id demo br-unrecorded",
+        "neonctl branches reset --project-id other br-demo",
+        "neonctl branches reset --branch main br-demo",
+        "vercel ls; neonctl projects delete demo",
+        "npx -y neonctl@latest projects delete demo",
+        "sh -c 'neonctl databases delete --name app'",
+    ] {
+        assert!(refused(bash(command, home.path()), Some(&cas_root)).contains(&"H-17"), "{command}");
+    }
+    for command in [
+        "neonctl branches delete br-demo",
+        "neonctl --project-id demo branches reset --branch-id br-demo",
+        "neonctl branches reset --project-id demo br-demo",
+        "neonctl databases delete --name app --branch br-demo",
+        "neonctl --project-id demo branches list",
+        "neonctl branches --project-id demo list",
+        "neonctl branches list --project-id=demo --output json",
+        "neonctl branches schema-diff main br-qa",
+        "neonctl --project-id demo branches schema-diff main br-qa",
+        "neonctl --project-id demo connection-string main",
+        "sh -c 'neonctl connection-string main'",
+        "npx -y neonctl@latest --project-id demo branches list",
+    ] {
+        assert!(flagged(handle_pre_tool_use(&bash(command, home.path()), Some(&cas_root)).unwrap()), "{command}: only a production mutation is the rail");
+    }
+    let mut config = Config::load(&cas_root).unwrap_or_default();
+    config.set("factory.worker_denied_clis", "").unwrap();
+    config.save(&cas_root).unwrap();
+    for (command, root) in [
+        ("neonctl branches reset production", Some(cas_root.as_path())),
+        ("neonctl branches reset br-unrecorded", Some(cas_root.as_path())),
+        ("neonctl branches reset br-demo", None),
+    ] {
+        assert!(refused(bash(command, home.path()), root).contains(&"H-17"), "{command}");
+    }
+    assert!(denial(handle_pre_tool_use(&bash("neonctl branches delete br-demo", home.path()), Some(&cas_root)).unwrap()).is_none());
+    let output = handle_pre_tool_use(&bash("neonctl projects list", home.path()), Some(&cas_root)).unwrap();
+    assert!(denial(output).is_none(), "a neonctl read is not the rail");
+    let read_call = input("mcp__cas__mcp_execute", json!({"code": {
+        "server": "neon", "tool": "run_sql", "args": {"sql": "SELECT 1"},
+        "arguments": {"sql": "SELECT 2"}
+    }}), home.path());
+    assert!(denial(handle_pre_tool_use(&read_call, Some(&cas_root)).unwrap()).is_none());
+    for code in [
+        json!({"server": "neon", "tool": "run_sql", "arguments": {"sql": "DELETE FROM users"}}),
+        json!({"server": "neon", "tool": "run_sql", "arguments": {"sql": "SELECT 1"}, "args": {"sql": "DELETE FROM users"}}),
+        json!({"server": "neon", "tool": "run_sql", "args": {"sql": "SELECT 1"}, "arguments": {"sql": "DELETE FROM users"}}),
+        json!([{"server": "neon", "tool": "run_sql_transaction", "arguments": {"sqlStatements": ["SELECT 1"]}, "args": {"sqlStatements": ["SELECT 1", "DELETE FROM users"]}}]),
+        json!(json!({"server": "neon", "tool": "run_sql", "arguments": {"sql": "SELECT 1"}, "args": {"sql": "DELETE FROM users"}}).to_string()),
+        json!("neon.run_sql({\"sql\": \"UPDATE users SET admin = true\"})"),
+    ] {
+        let call = input("mcp__cas__mcp_execute", json!({ "code": code }), home.path());
+        assert!(refused(call, Some(&cas_root)).contains(&"H-17"), "{code}");
+    }
+    let read = input("mcp__cas__mcp_execute", json!({"code": {"server": "neon", "tool": "run_sql", "arguments": {"sql": "SELECT 1"}}}), home.path());
+    assert!(denial(handle_pre_tool_use(&read, Some(&cas_root)).unwrap()).is_none());
 }
 
 /// Supervisors and non-factory sessions are unaffected.
@@ -117,10 +198,10 @@ fn a_supervisor_and_a_plain_session_may_run_default_denied_clis() {
     }
 }
 
-/// A matching MCP or connector tool is refused for a worker, directly or
+/// A matching MCP or connector tool is flagged for a worker, directly or
 /// through mcp_execute; other tools are not.
 #[test]
-fn a_worker_is_refused_a_matching_mcp_tool() {
+fn a_worker_is_flagged_for_a_matching_mcp_tool() {
     let (_env, home) = role_env("worker");
     for (tool, args) in [
         ("mcp__claude_ai_Vercel__list_deployments", json!({})),
@@ -130,15 +211,14 @@ fn a_worker_is_refused_a_matching_mcp_tool() {
         ("mcp__cs__mcp_execute", json!({"code": "neon.list_projects({})"})),
         ("mcp__cs__mcp_execute", json!({"code": "vercel.list_projects({})"})),
     ] {
-        let reason = denial(handle_pre_tool_use(&input(tool, args, home.path()), None).unwrap())
-            .unwrap_or_else(|| panic!("{tool} was allowed"));
+        assert!(flagged(handle_pre_tool_use(&input(tool, args, home.path()), None).unwrap()), "{tool} was not flagged");
     }
     let output = handle_pre_tool_use(
         &input("mcp__github__get_issue", json!({"number": 1}), home.path()),
         None,
     )
     .unwrap();
-    assert!(denial(output).is_none());
+    assert!(!flagged(output));
 }
 
 /// The lists come from `factory.worker_denied_clis` and
@@ -153,19 +233,17 @@ fn the_denied_lists_follow_project_config() {
     config.set("factory.worker_denied_mcp_tools", "mcp__neon__*").unwrap();
     config.save(&cas_root).unwrap();
 
-    let netlify = denial(
+    assert!(flagged(
         handle_pre_tool_use(&bash("netlify deploy --prod", home.path()), Some(&cas_root)).unwrap(),
-    )
-    .unwrap();
-    assert!(netlify.contains("`netlify`"), "{netlify}");
+    ));
     let vercel =
         handle_pre_tool_use(&bash("vercel ls", home.path()), Some(&cas_root)).unwrap();
-    assert!(denial(vercel).is_none());
+    assert!(!flagged(vercel));
     let neon = handle_pre_tool_use(&bash("neonctl projects list", home.path()), Some(&cas_root)).unwrap();
-    assert!(denial(neon).is_none());
-    assert!(denial(handle_pre_tool_use(
+    assert!(!flagged(neon));
+    assert!(flagged(handle_pre_tool_use(
         &input("mcp__neon__run_sql", json!({}), home.path()), Some(&cas_root)
-    ).unwrap()).is_some());
+    ).unwrap()));
     config.set("factory.worker_denied_clis", "").unwrap();
     config.set("factory.worker_denied_mcp_tools", "").unwrap();
     config.save(&cas_root).unwrap();
@@ -174,7 +252,7 @@ fn the_denied_lists_follow_project_config() {
         ("mcp__neon__list_projects", json!({})),
     ] {
         let output = handle_pre_tool_use(&input(tool, args, home.path()), Some(&cas_root)).unwrap();
-        assert!(denial(output).is_none());
+        assert!(!flagged(output));
     }
 }
 
@@ -371,6 +449,9 @@ fn worker_filename_discovery_under_home_is_not_a_credential_read_cas_47e1() {
     for listing in [
         "rg --files /Applications/Postgres.app /opt /usr/local ~/.local/share ~/Library/pnpm 2>/dev/null",
         "find ~ -path '*cas-worker/references/discipline.md' 2>/dev/null",
+        "find node_modules -maxdepth 3 -type l -lname '*apps/*'",
+        "find apps/frontend/node_modules apps/backend/node_modules -maxdepth 2 -type l -lname '/*'",
+        "find apps/frontend/node_modules apps/backend/node_modules -maxdepth 2 -type l -name '/*'",
         // GH #2119, #2061, #2123: the listing sits in a compound command, and
         // its pipe consumers only filter the names.
         "ls /opt; tail -5 install.log && rg --files ~/.local /opt -g initdb -g postgres -g pg_ctl",
@@ -386,6 +467,7 @@ fn worker_filename_discovery_under_home_is_not_a_credential_read_cas_47e1() {
     }
     // A listed name that reaches a reader is still a credential read.
     for command in [
+        "find ~/.config/neonctl -type l -lname '/*'",
         "find ~ -name credentials.json -print0 | sort --files0-from=-",
         "find ~ -name credentials.json | (xargs cat)",
         // Another segment of the compound command reads a store.
@@ -549,9 +631,19 @@ fn worker_unresolved_credential_cwd_is_refused_cas_707a2() {
             "cd ~; true || { :; cd {p}; }; cat .config/neonctl/credentials.json",
             "cd ~; for x in a; do D={p}; done; cd \"$D\"; cat .config/neonctl/credentials.json",
             "cd ~; for x in; do \"done\"; D={p}; done; cd \"$D\"; cat .config/neonctl/credentials.json",
+            "cd ~; cd {p}; cd \"$OLDPWD\" && cat .config/neonctl/credentials.json",
+            // A payload's positional parameters and quoted substitutions run.
+            "bash -c 'cat \"$1/credentials.json\"' bash ~/.config/neonctl",
+            // A child shell does not receive a non-exported variable.
+            "A={p}; bash -c 'cd \"$A$HOME/.config/neonctl\" && cat credentials.json'",
+            "echo \"$(cat ~/.config/neonctl/credentials.json)\"",
         ],
         &[
             "cd \"$UNSET_DIR\" && git status",
+            // GH #2473, #2497: a known return directory and a payload
+            // argument are not unresolved credential directories.
+            "cd {p}; cd ~; cd \"$OLDPWD\" && rg -n needle .",
+            "A={p}; bash -c 'cat \"$1/README.md\"' bash \"$A\"",
             "cd ~/.cas/*/x && grep -rn needle .",
             "cd ~; cd {p}; cd - >/dev/null; cd {p}; cat .config/neonctl/credentials.json",
             "D={p}; cd \"$D\" && cat .config/neonctl/credentials.json; for x in a; do :; done",
@@ -593,6 +685,27 @@ fn worker_dependency_logging_after_a_literal_cd_is_allowed_gh_2171() {
     ] {
         assert_operator_credential_refusal(run(read), read);
     }
+}
+
+/// GH #2458: a worker's backgrounded local journey launcher binds an artifacts
+/// directory, runs a `bash -c` payload that reads `$1` and a local test command,
+/// and sends its output to a log and `/dev/null`. No store is named.
+#[test]
+fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
+    let (_env, config_home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
+    let artifacts = config_home.path().join("artifacts");
+    let launcher = r#"artifacts=ARTIFACTS; nohup bash -c 'JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status"' bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#
+        .replace("ARTIFACTS", &artifacts.display().to_string());
+    assert_eq!(denial(run(&launcher)), None, "{launcher}");
+    // The same launcher shape that hands the payload a store is still refused.
+    let reading = format!(
+        "artifacts={}; nohup bash -c 'cat \"$2/credentials.json\"' bash \"$artifacts\" ~/.config/neonctl > \"$artifacts/read.log\" 2>&1 < /dev/null &",
+        artifacts.display(),
+    );
+    assert_operator_credential_refusal(run(&reading), &reading);
 }
 
 #[test]

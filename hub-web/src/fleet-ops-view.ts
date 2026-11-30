@@ -12,9 +12,6 @@ import {
   assignAction,
   awaitingMerge,
   focusEpicAction,
-  autoCutAction,
-  freezeTrainAction,
-  liftFreezeAction,
   gatedItems,
   idleWorkers,
   mergeRequestMessage,
@@ -95,6 +92,7 @@ function reasonLine(document: Document, gate: FleetControlGate, id: string, name
   if (gate.allowed) return undefined;
   const line = document.createElement("small");
   line.className = "fleet-ops-reason";
+  line.dataset.testid = "fleet-ops-reason";
   line.id = id;
   line.append(`${names ? `${names}: ` : ""}${gate.state}. ${gate.reason}`);
   // cas-97d58 F06: one remedy for both permissions. Paired machines shows
@@ -112,6 +110,7 @@ function noteLine(document: Document, context: FleetOpsViewContext, rowKey: stri
     const line = document.createElement("p");
     line.className = "fleet-ops-progress";
     line.setAttribute("role", "status");
+    line.setAttribute("aria-label", "Fleet progress");
     line.tabIndex = -1;
     line.dataset.fleetFocus = `${rowKey}:progress`;
     line.textContent = pending.progress;
@@ -121,6 +120,7 @@ function noteLine(document: Document, context: FleetOpsViewContext, rowKey: stri
   if (!note) return undefined;
   const line = document.createElement("p");
   line.className = `fleet-ops-note fleet-ops-note--${note.tone}`;
+  line.dataset.testid = "fleet-ops-note";
   line.tabIndex = -1;
   line.dataset.fleetFocus = `${rowKey}:note`;
   appendWithSubject(document, line, note.text, rowKey.slice(rowKey.indexOf(":") + 1));
@@ -150,6 +150,7 @@ function appendWithSubject(document: Document, line: HTMLElement, text: string, 
 function confirmation(document: Document, context: FleetOpsViewContext, rowKey: string, action: FleetAction): HTMLElement {
   const box = document.createElement("div");
   box.className = "fleet-ops-confirm";
+  box.dataset.testid = "fleet-ops-confirm";
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", action.question ?? action.label);
   const question = document.createElement("p");
@@ -217,7 +218,7 @@ function picker(document: Document, context: FleetOpsViewContext, rowKey: string
   const title = document.createElement("h2"); title.textContent = label;
   panel.append(title);
   if (subject) {
-    const current = document.createElement("p"); current.className = "fleet-picker-context"; current.textContent = subject;
+    const current = document.createElement("p"); current.className = "fleet-picker-context"; current.dataset.testid = "fleet-picker-context"; current.textContent = subject;
     panel.append(current);
   }
   const search = document.createElement("input");
@@ -265,27 +266,6 @@ export function agentControls(document: Document, context: FleetOpsViewContext, 
   return wrap;
 }
 
-/** cas-2f4d: the release card's one-tap Freeze, or Lift while frozen; cas-e060: Pause or Resume auto-cut. */
-export function trainControls(document: Document, context: FleetOpsViewContext, train: { readonly id: string; readonly freeze?: unknown; readonly auto_cut_paused?: boolean }): HTMLElement {
-  const rowKey = `train:${train.id}`;
-  const wrap = document.createElement("div");
-  wrap.className = "fleet-ops release-freeze-controls";
-  const actions: [string, FleetAction][] = [["freeze", train.freeze ? liftFreezeAction(train.id) : freezeTrainAction(train.id)]];
-  if (train.auto_cut_paused !== undefined) actions.push(["auto-cut", autoCutAction(train.id, train.auto_cut_paused)]);
-  for (const [slot, action] of actions) {
-    const node = button(document, action.label, "fleet-ops-ask", `${rowKey}:${slot}`, () => context.on.choose(rowKey, action));
-    const gate = fleetControlGate(context.scopes, action.operation, context.origin);
-    const reasonId = `fleet-reason-${safeId(rowKey)}-${slot}`;
-    gateDisabled(node, gate, reasonId);
-    wrap.append(node);
-    const reason = reasonLine(document, gate, reasonId);
-    if (reason) wrap.append(reason);
-  }
-  const note = noteLine(document, context, rowKey);
-  if (note) wrap.append(note);
-  return wrap;
-}
-
 /** Trailing controls for one task row: Assign… on a ready task, Ask supervisor to merge on an awaiting-merge one. */
 export function taskControls(document: Document, context: FleetOpsViewContext, task: FleetTask): HTMLElement | undefined {
   const rowKey = taskRowKey(task);
@@ -317,6 +297,7 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
     if (asked !== undefined && context.state.preview?.rowKey !== rowKey) {
       const line = document.createElement("p");
       line.className = "fleet-ops-asked";
+      line.dataset.testid = "fleet-ops-asked";
       line.textContent = `Asked ${context.relative(asked)}`;
       wrap.append(line);
     }
@@ -395,6 +376,7 @@ const permissionDisclosure = new WeakMap<FleetOpsState, boolean>();
 export function headerControls(document: Document, context: FleetOpsViewContext, panel: FleetHeaderPanel | undefined): HTMLElement {
   const wrap = document.createElement("div");
   wrap.className = "fleet-ops-header";
+  wrap.dataset.testid = "fleet-ops-header";
   const add = button(document, "Add worker…", "fleet-ops-add", "header:add", () => context.on.toggleHeader("add"));
   add.setAttribute("aria-expanded", String(panel === "add"));
   const addGate = fleetControlGate(context.scopes, "add-workers", context.origin);
@@ -422,10 +404,10 @@ export function headerControls(document: Document, context: FleetOpsViewContext,
   }
   const groups = [...byScope.values()];
   if (groups.length) {
-    const disclosure = document.createElement("details"); disclosure.className = "fleet-permissions";
+    const disclosure = document.createElement("details"); disclosure.className = "fleet-permissions"; disclosure.dataset.testid = "fleet-permissions";
     disclosure.open = permissionDisclosure.get(context.state) ?? false;
     disclosure.ontoggle = () => permissionDisclosure.set(context.state, disclosure.open);
-    const summary = document.createElement("summary");
+    const summary = document.createElement("summary"); summary.dataset.testid = "fleet-permissions-summary";
     summary.textContent = !addGate.allowed && !focusGate.allowed && (!context.writeAccess || !grantGate.allowed) ? "View only · Permissions" : "Limited access · Permissions";
     const explanation = document.createElement("p");
     explanation.textContent = headerInstruction(groups);
@@ -473,6 +455,7 @@ export function undoBar(document: Document, context: FleetOpsViewContext): HTMLE
   if (!offer || (context.phone && context.state.phoneNoticeDismissed(offer))) return undefined;
   const bar = document.createElement("div");
   bar.className = "fleet-ops-undo";
+  bar.dataset.testid = "fleet-ops-undo";
   const text = document.createElement("span"); text.textContent = offer.label;
   const undo = button(document, "Undo", "fleet-ops-undo-action", "undo", () => context.on.undo());
   // Shell focus restoration uses the control's id after replacing its nodes.
@@ -494,6 +477,7 @@ export function resultBar(document: Document, context: FleetOpsViewContext): HTM
   if (!result) return undefined;
   const bar = document.createElement("div");
   bar.className = "fleet-ops-result";
+  bar.dataset.testid = "fleet-ops-result";
   bar.tabIndex = -1;
   bar.dataset.fleetFocus = "result";
   const text = document.createElement("span"); text.textContent = result.label;

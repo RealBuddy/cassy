@@ -673,7 +673,7 @@ pub struct FactoryRequest {
     pub json: Option<bool>,
 
     /// Return the original unabridged GC report.
-    #[schemars(description = "gc_report/gc_cleanup: original full report including raw status; incompatible with limit/offset")]
+    #[schemars(description = "worker_status, epic_status, remind_list, gc_report/gc_cleanup: full detail. gc_report/gc_cleanup: incompatible with limit/offset")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 
@@ -740,7 +740,7 @@ pub struct FactoryRequest {
     pub task_id: Option<String>,
 
     /// Ordered task queue for one spawned worker, replacement pending IDs for
-    /// worker_queue, or exact parked delivery order for train_merge id=<epic>.
+    /// worker_queue.
     #[serde(default)]
     pub task_ids: Option<Vec<String>>,
 
@@ -815,8 +815,8 @@ pub struct FactoryRequest {
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub clear: Option<bool>,
 
-    /// Branch/ref target for sync operations
-    #[schemars(description = "Target branch/ref for sync actions (e.g., 'epic/my-epic')")]
+    /// Branch/ref target for sync, or a read-only task-target assertion at spawn.
+    #[schemars(description = "Target branch/ref for sync. spawn_workers with task_id: expected effective task target; refuses disagreement before enqueue, without retargeting. origin/<branch> and refs/heads/<branch> are accepted aliases. Persist target changes with task action=update target_branch= first; spawn_brief is not target authority.")]
     #[serde(default)]
     pub branch: Option<String>,
 
@@ -1052,7 +1052,7 @@ pub struct CoordinationRequest {
     pub json: Option<bool>,
 
     /// Original GC report including complete machine-status lines.
-    #[schemars(description = "gc_report/gc_cleanup: unabridged; not with limit/offset")]
+    #[schemars(description = "worker_status, epic_status, remind_list, gc_report/gc_cleanup: full detail; GC not with limit/offset")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 
@@ -1249,11 +1249,9 @@ pub struct CoordinationRequest {
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub cleanup: Option<bool>,
 
-    /// worktree_merge only: allow an already failed lane CI result to merge.
-    /// Requires a live registered supervisor and a non-empty reason; the
-    /// decision is appended to the task notes before Git changes the target.
+    /// Legacy worktree_merge input; it cannot waive CI.
     #[schemars(
-        description = "worktree_merge only: allow a red lane CI result to merge. Requires a live registered supervisor, an explicit task_id, and a non-empty reason; records a decision note on that task. Independent of force= (dirty worktree only)."
+        description = "Legacy worktree_merge input, ignored. Rerun or repair failing CI before merging."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub supervisor_override: Option<bool>,
@@ -1325,9 +1323,9 @@ pub struct CoordinationRequest {
     #[serde(default)]
     pub completion_promise: Option<String>,
 
-    /// Reason for loop_cancel or a worktree_merge CI override.
+    /// Reason for loop_cancel or train_freeze.
     #[schemars(
-        description = "Reason for loop_cancel; worktree_merge requires a non-empty audit reason with supervisor_override=true"
+        description = "Reason for loop_cancel or train_freeze."
     )]
     #[serde(default)]
     pub reason: Option<String>,

@@ -1,6 +1,74 @@
 use super::*;
 use cas_store::wait_budget;
 
+#[test]
+fn codex_supervisor_rollout_releases_idle_wake_and_keeps_tool_calls_busy() {
+    use super::super::prompt_queue_jobs::{QueueJobs, QueueSelection};
+    use super::super::queue_control_jobs::PromptPreparation;
+    let _env = crate::test_support::TestEnvGuard::temp_home();
+    for (busy, synthetic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let mut daemon = super::super::provisioning_tests::daemon(&root);
+        let name = daemon.app.supervisor_name().to_string();
+        let native = "019f84af-3121-7950-ba14-b01db2daa152";
+        let account = temp.path().join("codex-account");
+        let mut supervisor = cas_types::Agent::new_with_role("sup-8ff0".into(), name.clone(), cas_types::AgentRole::Supervisor);
+        supervisor.cc_session_id = Some(if synthetic { "codex-supervisor-8ff0" } else { native }.into());
+        supervisor.factory_session = Some(daemon.session_name.clone());
+        supervisor.metadata.insert("supervisor_cli".into(), "codex".into());
+        supervisor.metadata.insert("supervisor_account_dir".into(), account.to_string_lossy().into_owned());
+        crate::store::open_agent_store(&root).unwrap().register(&supervisor).unwrap();
+        let mut stale = supervisor.clone();
+        stale.id = "stale-supervisor-8ff0".into();
+        stale.status = cas_types::AgentStatus::Stale;
+        stale.cc_session_id = Some("old-native-8ff0".into());
+        stale.registered_at += chrono::Duration::minutes(1);
+        crate::store::open_agent_store(&root).unwrap().register(&stale).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let id = queue.enqueue_urgent_with_outcome(
+            super::SUPERVISOR_STARTUP_SOURCE, &name, "payload-wake", Some(&daemon.session_name),
+            None, None, false, Some(&cas_store::QueueOrigin::Daemon),
+        ).unwrap().id();
+        let path = account.join("sessions").join(format!("rollout-{native}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let foreign = account.join("sessions/rollout-foreign.jsonl");
+        std::fs::write(&foreign, format!("{}\n", serde_json::json!({"type":"session_meta","payload":{"id":"foreign","cwd":temp.path(),"source":"cli"}}))).unwrap();
+        assert!(super::super::supervisor_commands::supervisor_transcript(&root, &daemon.session_name, &name, cas_mux::SupervisorCli::Codex).is_none());
+        let at = (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
+        let mut records = vec![
+            serde_json::json!({"timestamp":at,"type":"session_meta","payload":{"id":native,"cwd":temp.path()}}),
+            serde_json::json!({"timestamp":at,"type":"event_msg","payload":{"type":"task_started","turn_id":"wake-8ff0"}}),
+            serde_json::json!({"timestamp":at,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("[cas #{id} director-generated 0s first]\npayload-wake")}]}}),
+            serde_json::json!({"timestamp":at,"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"call-8ff0","arguments":"{}"}}),
+        ];
+        if !busy {
+            records.extend([
+                serde_json::json!({"timestamp":at,"type":"response_item","payload":{"type":"function_call_output","call_id":"call-8ff0","output":"ok"}}),
+                serde_json::json!({"timestamp":(chrono::Utc::now() - chrono::Duration::seconds(9)).to_rfc3339(),"type":"event_msg","payload":{"type":"task_complete","turn_id":"wake-8ff0"}}),
+            ]);
+        }
+        std::fs::write(path, records.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+        let mut raw = Some(QueueSelection { rows: vec![queue.queued_prompt(id).unwrap().unwrap()], ..Default::default() });
+        let mut preparation = PromptPreparation::default();
+        let mut jobs = QueueJobs::inline();
+        let start = Instant::now();
+        let mut prepared = None;
+        for n in 0..3 {
+            prepared = preparation.advance(&mut jobs, raw.take(), root.clone(), name.clone(), vec![], start + Duration::from_millis(n * 101));
+            if prepared.is_some() { break; }
+        }
+        assert!(prepared.is_some());
+        daemon.queue_jobs.prompt_preparation = preparation;
+        let tool_call = daemon.prepared_tool_call_evidence(&name);
+        assert_eq!(tool_call, if busy { ToolCallEvidence::InFlight } else { ToolCallEvidence::Idle });
+        let decision = FactoryDaemon::supervisor_self_reminder_wake(&name, &name, daemon.prepared_turn_completed(&name), PaneWakeState {
+            composer_dirty: false, ready_for_injection: true, silent_for: Some(Duration::from_secs(2)), tool_call,
+        });
+        assert_eq!(decision.is_some_and(|decision| decision.allowed), !busy);
+    }
+}
+
 fn assert_unknown_grace_expires(mode: &str) {
     let temp = tempfile::tempdir().unwrap();
     let root = crate::store::init_cas_dir(temp.path()).unwrap();
@@ -1192,4 +1260,52 @@ fn cas_7b6b_wake_inputs_prefer_active_registration_over_newer_stale_namesake() {
             .awaiting_first_prompt,
         "GH #160: use the Active Claude session rather than a newer Stale Codex namesake"
     );
+}
+
+/// GH #1731 §1: an inject that fails while its worker is between recycle
+/// shutdown and relaunch abandoned the brief, although a successor was
+/// coming. Mail stays pending for the successor; with no successor queued
+/// the unknown target is still abandoned.
+#[tokio::test]
+async fn failed_inject_during_recycle_keeps_mail_for_the_successor_gh_1731() {
+    for successor_queued in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let id = queue.enqueue("supervisor", "worker-a", "task brief").unwrap();
+        let mut daemon = super::super::provisioning_tests::daemon(&root);
+        daemon.queue_jobs = super::super::prompt_queue_jobs::QueueJobs::start(root.clone(), None);
+        if successor_queued {
+            // The shape the recycle requeues while crash cleanup is pending.
+            daemon.pending_spawns.push_back(PendingSpawn::Recycle {
+                request_id: 1,
+                name: "worker-a".into(),
+                spec: Some(cas_mux::WorkerSpec::builtin_default()),
+                dead_worker_recovery: false,
+                stopped: true,
+            });
+        }
+        daemon.finish_direct_delivery(
+            super::super::inject_commands::DirectDelivery {
+                message_batch: Vec::new(),
+                message_senders: Vec::new(),
+                queued: queue.queued_prompt(id).unwrap().unwrap(),
+                pane_target: "worker-a".into(),
+                generation: 0,
+                wake_deferred: false,
+                prior_copy_unread: false,
+                nudge_only: false,
+                renudge_granted: false,
+                urgent_wake_probe_opened: false,
+                delivery_started_at_utc: chrono::Utc::now(),
+            },
+            Err(anyhow::anyhow!("pane 'worker-a' not found")),
+        );
+        assert!(daemon.queue_jobs.drain_for_shutdown(&root, Duration::from_secs(5)));
+        assert!(super::super::store_worker::global().wait_idle(Duration::from_secs(5)));
+        let row = queue.queued_prompt(id).unwrap().unwrap();
+        assert_eq!(row.processed_at.is_none(), successor_queued, "successor queued: {successor_queued}");
+        let notices = queue.peek_all(10).unwrap().into_iter().filter(|row| row.id != id).count();
+        assert_eq!(notices > 0, !successor_queued, "undelivered notice only without a successor");
+    }
 }

@@ -301,11 +301,8 @@ pub(crate) fn orphan_epics(root: &Path, ending: &Agent) -> Result<(), crate::err
     Ok(())
 }
 
-/// The release step a train's supervisor is woken for (cas-dcc9, cas-61e0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseNoticePhase {
-    CutReady,
-    RustRed,
     #[allow(dead_code)] // cas-61e0 sends it on publish.
     PostPublish,
     PostPublishFailed,
@@ -314,16 +311,12 @@ pub(crate) enum ReleaseNoticePhase {
 impl ReleaseNoticePhase {
     pub(crate) fn kind(self) -> &'static str {
         match self {
-            Self::CutReady => "release_cut_ready",
-            Self::RustRed => "train_ci_red",
             Self::PostPublish => "release_post_publish",
             Self::PostPublishFailed => "release_post_publish_failed",
         }
     }
 }
 
-/// One waking release action for the train's owning supervisor, sent once
-/// per `occurrence` (the train revision or version it is about).
 pub(crate) fn release_action(
     root: &Path,
     train: &cas_types::Task,
@@ -331,9 +324,21 @@ pub(crate) fn release_action(
     occurrence: &str,
     detail: &str,
 ) -> Result<(), crate::error::CasError> {
+    release_action_with_context(root, train, phase, occurrence, detail, None)
+}
+
+pub(crate) fn release_action_with_context(
+    root: &Path,
+    train: &cas_types::Task,
+    phase: ReleaseNoticePhase,
+    occurrence: &str,
+    detail: &str,
+    context: Option<serde_json::Value>,
+) -> Result<(), crate::error::CasError> {
     let agents = open_agent_store(root)?.list(None)?;
-    let recipient = resolve(&agents, train.epic_verification_owner.as_deref(), None);
-    enqueue(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id))
+    let owner = train.epic_verification_owner.as_deref();
+    let recipient = resolve(&agents, owner, None);
+    enqueue_with_context(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id), context)
 }
 
 /// Only CAS-authored rows use this envelope; the daemon checks origin too.
@@ -341,7 +346,7 @@ pub(crate) fn is_action_envelope(body: &str) -> bool {
     let Some((tag, _)) = body.split_once('\n') else {
         return false;
     };
-    let valid_kind = ["blocker", "premerge_verification", "premerge_candidate_ready", "premerge_candidate_failed", "train_ready", "batch_close_hold", "epic_orphaned", "integration_conflict", "capacity_wait", "epic_ready", "reminder_expiring", "reminder_cancelled", "release_cut_ready", "release_post_publish", "release_post_publish_failed", "release_closeout", "factory_binary_skew", "train_ci_red", "train_main_sync", "registration_outcome"]
+    let valid_kind = ["blocker", "premerge_verification", "verification_close_recovery", "repeat-review-train-detached", "premerge_candidate_ready", "premerge_candidate_failed", "train_ready", "batch_close_hold", "epic_orphaned", "retired_epic_target", "integration_conflict", "capacity_wait", "epic_ready", "reminder_expiring", "reminder_cancelled", "release_cut_ready", "release_post_publish", "release_post_publish_failed", "release_closeout", "factory_binary_skew", "train_ci_red", "train_main_sync", "registration_outcome", "send_outcome"]
         .iter()
         .any(|kind| {
             tag.starts_with(&format!(

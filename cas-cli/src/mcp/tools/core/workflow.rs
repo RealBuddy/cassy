@@ -2,15 +2,12 @@ mod loop_tools;
 pub(crate) mod shadow_review;
 pub(crate) mod verification_tools;
 mod worktree_ops;
-pub(crate) mod train_merge;
-pub(crate) mod release_freeze;
-pub(crate) mod release_auto_cut;
 mod protected_pr;
 pub(crate) mod premerge_verification;
 pub(crate) use worktree_ops::check_runs_still_running;
 pub(crate) use worktree_ops::{rerun_workflow_run, retry_ci_status};
 pub(crate) use worktree_ops::delivery_ci_pending;
-pub(crate) use worktree_ops::delivery_tip_ci_conclusion;
+pub(crate) use worktree_ops::{delivery_tip_ci_conclusion, delivery_tip_ci_reading, delivery_tip_rust_tests, standing_ci_reads};
 pub(crate) use worktree_ops::epic_tip_ci_proof;
 pub(crate) use worktree_ops::task_delivery_branch_matches;
 

@@ -272,6 +272,12 @@ impl CleanupPlan {
                 Duration::from_secs(2),
             )
         };
+        #[cfg(unix)]
+        if self.path.is_dir()
+            && let Err(error) = crate::factory_target_cache::owner::release_unlaunched_slot(&self.path)
+        {
+            tracing::warn!(path = %self.path.display(), %error, "could not release unlaunched build slot");
+        }
         let remove = run(&[
             "worktree".as_ref(),
             "remove".as_ref(),
@@ -386,6 +392,7 @@ pub fn run_internal_provisioner(input: &Path, output: &Path) -> anyhow::Result<(
         let worker_name = context.worker_name.clone();
         let project_path = context.project_path.clone();
         let cas_dir = context.cas_dir.clone();
+        let task_id = context.task_id.clone();
         let prep = context.resolve().with_context(|| {
             format!(
                 "resolving spawn context for '{worker_name}' (project {}, CAS {})",
@@ -407,7 +414,7 @@ pub fn run_internal_provisioner(input: &Path, output: &Path) -> anyhow::Result<(
         let receipt = super::render_and_ops::epic_workers::spawn_provision_receipt(&prep);
         let warnings = prep.warnings.clone();
         let base_provenance = prep.base_provenance.clone();
-        let result = prep.run().with_context(|| {
+        let result = prep.run_for_task(task_id.as_deref()).with_context(|| {
             format!(
                 "running spawn preparation for '{worker_name}' (project {}, CAS {})",
                 project_path.display(),

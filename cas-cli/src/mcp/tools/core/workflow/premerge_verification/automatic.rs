@@ -3,7 +3,9 @@
 use super::*;
 use std::process::Stdio;
 
-const OWNER_KEY: &str = "automatic_premerge_dispatch";
+const OWNER_KEY: &str = cas_store::AUTOMATIC_PREMERGE_OWNER_KEY;
+const PROOF_DRIFT_CODE: &str = "verifier_dispatch_proof_drift";
+const REPORT_PROOF_MISSING_CODE: &str = "verifier_dispatch_report_proof_missing";
 
 pub(super) fn owns(root: &Path, dispatch: &VerificationDispatch) -> bool {
     dispatch.verifier_agent_id.as_deref().is_some_and(|id| {
@@ -14,20 +16,53 @@ pub(super) fn owns(root: &Path, dispatch: &VerificationDispatch) -> bool {
     })
 }
 
-fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatch) -> Result<String, String> {
+pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatch) -> Result<String, String> {
     let store = core.open_task_store().map_err(|e| e.to_string())?;
     let parent = store.get_parent_epic(&task.id).map_err(|e| e.to_string())?;
+    let recorded = crate::mcp::tools::core::task::lifecycle::report_proof::ReportProof::recorded(&core.cas_root, &dispatch.id)?;
+    if recorded.is_none() && crate::mcp::tools::core::task::lifecycle::report_proof::is_report(task) {
+        return Err(format!("{REPORT_PROOF_MISSING_CODE}: dispatch {} has no recorded report proof", dispatch.id));
+    }
     // No-code close reviews bypass candidate preparation. Resolve committed
     // proof here, on the common launch path, before constructing the verifier
     // command. fetch_task checks task scope, revocation, size and SHA-256 and
     // derives this receiver's project namespace instead of a publisher path.
-    let published = crate::artifacts::proof::list_task_metadata(&core.cas_root, &task.id)
+    let committed = crate::artifacts::proof::committed_task_artifacts(&core.cas_root, &task.id)
         .map_err(|error| error.to_string())?;
+    let drift = |id: &str| format!(
+        "{PROOF_DRIFT_CODE}: artifact {id} no longer matches the proof recorded on dispatch {}", dispatch.id
+    );
+    let mut reviewed = task.clone();
+    let inventory = match recorded.as_ref() {
+        Some(proof) => {
+            reviewed.external_ref = proof.external_ref.clone();
+            if let Some((id, _)) = proof.artifacts.iter().find(|(id, sha256)| {
+                committed.iter().all(|artifact| &artifact.id != id || &artifact.sha256 != sha256)
+            }) {
+                return Err(drift(id));
+            }
+            proof.artifacts.clone()
+        }
+        None => committed.into_iter().map(|artifact| (artifact.id, artifact.sha256)).collect(),
+    };
+    let task = &reviewed;
     let mut artifacts = Vec::new();
-    for artifact in published.artifacts.into_iter().filter(|artifact|
-        artifact.status == "committed" && artifact.cloud_artifact_id.is_some()) {
-        let (record, path) = crate::artifacts::proof::fetch_task(&core.cas_root, &task.id, &artifact.id)
-            .map_err(|error| format!("Verifier artifact {} unavailable: {error:#}", artifact.id))?;
+    for (id, sha256) in inventory {
+        let (record, path) = crate::artifacts::proof::fetch_task(&core.cas_root, &task.id, &id)
+            .map_err(|error| {
+                let drifted = error.downcast_ref::<crate::artifacts::ArtifactRevoked>().is_some()
+                    || error.downcast_ref::<crate::artifacts::slack::PostError>().is_some_and(|download| {
+                        matches!(download.code.as_str(), "artifact_checksum_mismatch" | "artifact_size_mismatch")
+                    });
+                if recorded.is_some() && drifted {
+                    drift(&id)
+                } else {
+                    format!("Verifier artifact {id} unavailable: {error:#}")
+                }
+            })?;
+        if recorded.is_some() && (record.id != id || record.sha256 != sha256) {
+            return Err(drift(&id));
+        }
         artifacts.push(serde_json::json!({
             "task_id":record.task_id, "artifact_id":record.id, "path":path, "sha256":record.sha256,
         }));
@@ -40,17 +75,22 @@ fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatch) -> Resul
         .filter(|call| call.dispatch_id.as_deref() == Some(dispatch.id.as_str())
             && call.status == VerificationStatus::SupervisorCall)
         .collect::<Vec<_>>();
+    let review = super::review_scope::inputs(core, task, parent.as_ref(), dispatch)?;
+    let mut task_input = serde_json::to_value(task).map_err(|e| e.to_string())?;
+    let mut parent_input = serde_json::to_value(&parent).map_err(|e| e.to_string())?;
+    if review["mode"] == "delta" {
+        task_input = serde_json::json!({"id":task.id, "title":task.title, "acceptance_criteria":task.acceptance_criteria,
+            "close_reason":task.close_reason, "deliverables":task.deliverables});
+        parent_input = serde_json::Value::Null;
+    }
     let inputs = serde_json::json!({
-        "task": task, "parent": parent, "dispatch": dispatch,
+        "task": task_input, "parent": parent_input, "dispatch": dispatch, "review":review,
         "inherited_supervisor_call": inherited,
         "qa": {"mode": core.load_config().qa().mode},
         "supervisor_calls": supervisor_calls,
         "artifacts": artifacts,
     });
     let mut input = serde_json::to_string(&inputs).map_err(|e| e.to_string())?;
-    // GH #2047: history grows on every repair round. Keep every source byte,
-    // but move large context out of the harness's 1 MiB turn/start request.
-    // A content-addressed file keeps an attempt's exact inputs immutable.
     if input.len() > 262_144 {
         let directory = core.cas_root.join("verification-runs").join(&dispatch.id);
         std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -59,7 +99,7 @@ fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatch) -> Resul
         input = serde_json::json!({"review_input_file": path}).to_string();
     }
     let body = format!(
-        "{}\n\n{}\n\nDaemon-owned task-verifier invocation. The task and parent below include acceptance criteria, receipts and supervisor adversarial notes. Review the bound candidate using read-only filesystem commands. Do not edit, register, close, spawn agents, or call MCP. Return exactly one JSON object containing the arguments to verification action=add: status (approved, rejected, supervisor_call, or error), summary, confidence, files_reviewed (comma-separated), issues (JSON-encoded array). Omit task_id, dispatch_id and verifier_capability: the daemon supplies the immutable dispatch identity and records your verdict through the existing sealed handoff. This daemon-owned transport replaces the MCP identity check and recording steps above; the daemon authenticates your distinct child and exact dispatch. Use qa.mode in the structured review context below. In batch mode, approve when the only open evidence is a NOT EXERCISED journey assigned solely to release batch QA and every other criterion is VERIFIED; record each deferred row and its owner. Other missing evidence, per_task unexercised journeys and any question beyond that policy still require supervisor_call. Never waive rejection conditions or treat a deferred walk as PASS.\nAn inherited supervisor call is present only when inherited_supervisor_call is not null. It carries a prior answer for an unchanged delivery and must be applied only to that exact NOT EXERCISED row/question. Cite that inherited answer in your verdict; if the current question is different, make a new supervisor_call.\nTask evidence directory (LEDGER.md, logs and captures; read this exact path instead of deriving <project-key>): {}. If evidence is absent there, name this absolute path in the verdict.\nReview inputs:\n{}\nIf review_input_file is set, read that exact JSON file before reviewing; it contains the complete task, parent, dispatch, inherited answer and review context. Read large histories in sections as needed. The file replaces inline context, without dropping criteria or proof.\n",
+        "{}\n\n{}\n\nDaemon-owned task-verifier invocation. The task and parent below include acceptance criteria, receipts and supervisor adversarial notes. Review the bound candidate using read-only filesystem commands. When review.mode=delta, review only prior_blocking_findings, the supplied diff since prior_reviewed_sha, and its direct consumers. Resolve consumer_candidates and consumer_symbols to actual callers, including private or re-exported changed symbols found in the diff, then read those callers; candidate matches alone are not proof of a call. Do not repeat the original full review or reload task/parent history. Full review is selected when criteria or module scope changes. Apply this scope before the general full-file/plan-discovery instructions above. Do not edit, register, close, spawn agents, or call MCP. Return exactly one JSON object containing the arguments to verification action=add: status (approved, rejected, supervisor_call, or error), summary, confidence, files_reviewed (comma-separated), issues (JSON-encoded array). Omit task_id, dispatch_id and verifier_capability: the daemon supplies the immutable dispatch identity and records your verdict through the existing sealed handoff. This daemon-owned transport replaces the MCP identity check and recording steps above; the daemon authenticates your distinct child and exact dispatch. Use qa.mode in the structured review context below. In batch mode, approve when the only open evidence is a NOT EXERCISED journey assigned solely to release batch QA and every other criterion is VERIFIED; record each deferred row and its owner. Other missing evidence, per_task unexercised journeys and any question beyond that policy still require supervisor_call. Never waive rejection conditions or treat a deferred walk as PASS.\nAn inherited supervisor call is present only when inherited_supervisor_call is not null. It carries a prior answer for an unchanged delivery and must be applied only to that exact NOT EXERCISED row/question. Cite that inherited answer in your verdict; if the current question is different, make a new supervisor_call.\nTask evidence directory (LEDGER.md, logs and captures; read this exact path instead of deriving <project-key>): {}. If evidence is absent there, name this absolute path in the verdict.\nReview inputs:\n{}\nIf review_input_file is set, read that exact JSON file before reviewing; it contains the complete task, parent, dispatch, inherited answer and review context. Read large histories in sections as needed. The file replaces inline context, without dropping criteria or proof.\n",
         include_str!("../../../../../builtins/agents/task-verifier.body.md"),
         include_str!(
             "../../../../../builtins/skills/cas-qa-craft/references/verifier-evidence-gate.md"
@@ -76,83 +116,69 @@ fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatch) -> Resul
 
 /// The account spawn_workers would launch (cas-c386). With no eligible home,
 /// refuse with each home's state rather than blame the default home.
-fn launch_account(cli: cas_mux::SupervisorCli, root: &Path) -> Result<Option<String>, String> {
-    let provider = match cli {
-        cas_mux::SupervisorCli::Claude => crate::accounts::Provider::Claude,
-        cas_mux::SupervisorCli::Codex => crate::accounts::Provider::Codex,
-        _ => return Ok(None),
-    };
+fn launch_account(
+    provider: crate::accounts::Provider,
+    root: &Path,
+) -> Result<crate::account_registry::Account, (String, bool)> {
     let Some(accounts) = dirs::home_dir()
         .and_then(|home| crate::account_registry::collect_for(provider, &home, false).ok())
     else {
-        return Ok(None);
+        return Err((format!("{} accounts could not be read", provider.name()), false));
     };
     let policy = crate::account_selection::load_policy(Some(root));
-    let selection =
-        crate::account_selection::launch_choice(&accounts, provider, chrono::Utc::now(), &policy);
+    let now = chrono::Utc::now();
+    let selection = crate::account_selection::launch_choice(&accounts, provider, now, &policy);
     if let Some(choice) = selection.recommended {
-        return Ok(Some(choice.account.name.clone()));
+        return Ok(choice.account.clone());
     }
     let homes = selection
         .excluded
         .iter()
-        .map(|(account, why)| format!("{}: {why}", account.folder.display()))
+        .map(|(account, why)| {
+            let alias = account.folder.file_name().unwrap_or_default().to_string_lossy();
+            format!("{alias}: {why}")
+        })
         .collect::<Vec<_>>()
         .join("; ");
-    Err(format!(
+    Err((format!(
         "no eligible {} account ({})",
         provider.name(),
         if homes.is_empty() { "no accounts found" } else { &homes }
-    ))
+    ), !selection.exhausted.is_empty()))
 }
 
-/// The verifier command, plus a notice when it fell back to Claude.
-fn command(root: &Path, output: &Path) -> Result<(Command, Option<String>), String> {
-    let route = cas_factory::resolve_lane("standard", &cas_factory::CapabilitySnapshot::default())
-        .map_err(|e| e.to_string())?;
-    let mut cli = route.spec.cli;
-    let mut model = route.spec.model.ok_or("verifier route has no model")?;
-    let mut effort = route.spec.effort.ok_or("verifier route has no effort")?;
-    // A daemon may have no provider account selector, even when the host has
-    // authenticated named accounts. Choose the account spawn_workers would
-    // (cas-c386), then use the checked launch environment supervisors use,
-    // rather than inheriting the daemon's default home. With no eligible
-    // Codex home, the same verifier runs on an eligible Claude account
-    // (cas-bdde); only when neither has one is the supervisor asked.
-    let mut notice = None;
-    let account = match launch_account(cli, root) {
-        Ok(account) => account,
-        Err(codex) if cli == cas_mux::SupervisorCli::Codex => {
-            match launch_account(cas_mux::SupervisorCli::Claude, root) {
-                Ok(Some(account)) => {
-                    let recipe = cas_factory::routing::registry()
-                        .map_err(|e| e.to_string())?
-                        .recipes
-                        .get("claude_opus_5_5")
-                        .ok_or("verifier Claude recipe missing")?;
-                    cli = cas_mux::SupervisorCli::Claude;
-                    model = recipe.model.clone();
-                    effort = recipe.default_effort;
-                    notice = Some(format!(
-                        "Automatic verifier started on Claude account {account} ({model}, {}): {codex}.",
-                        effort.as_str()
-                    ));
-                    Some(account)
-                }
-                Ok(None) => {
-                    return Err(format!(
-                        "{codex}; Claude accounts could not be read"
-                    ));
-                }
-                Err(claude) => {
-                    return Err(format!("{codex}; {claude}"));
-                }
-            }
-        }
-        Err(_) => None,
+fn launch_accounts(root: &Path) -> Result<(cas_mux::SupervisorCli, crate::account_registry::Account, Option<String>), (String, bool)> {
+    use crate::accounts::Provider;
+    use cas_mux::SupervisorCli;
+    match launch_account(Provider::Codex, root) {
+        Ok(account) => Ok((SupervisorCli::Codex, account, None)),
+        Err((codex, codex_exhausted)) => match launch_account(Provider::Claude, root) {
+            Ok(account) => Ok((SupervisorCli::Claude, account, Some(codex))),
+            Err((claude, claude_exhausted)) => Err((format!("{codex}; {claude}"), codex_exhausted || claude_exhausted)),
+        },
+    }
+}
+
+fn command(
+    root: &Path,
+    output: &Path,
+    cli: cas_mux::SupervisorCli,
+    account: &str,
+) -> Result<Command, String> {
+    let recipe_name = match cli {
+        cas_mux::SupervisorCli::Codex => "codex_sol_6_1",
+        cas_mux::SupervisorCli::Claude => "claude_opus_5_5",
+        other => return Err(format!("unsupported verifier harness: {other:?}")),
     };
+    let recipe = cas_factory::registry()
+        .map_err(|e| e.to_string())?
+        .recipes
+        .get(recipe_name)
+        .ok_or_else(|| format!("verifier recipe {recipe_name} missing"))?;
+    let model = &recipe.model;
+    let effort = recipe.default_effort;
     let environment =
-        crate::hub::launch_env::resolve_for_project(cli, account.as_deref(), Some(root))
+        crate::hub::launch_env::resolve_for_project(cli, Some(account), Some(root))
             .map_err(|e| e.to_string())?;
     let mut command = Command::new(environment.executable);
     for key in environment.remove {
@@ -162,7 +188,7 @@ fn command(root: &Path, output: &Path) -> Result<(Command, Option<String>), Stri
     match cli {
         cas_mux::SupervisorCli::Codex => {
             sandbox_preflight()?;
-            command.args(codex_exec_args(&model, effort.as_str(), output));
+            command.args(codex_exec_args(model, effort.as_str(), output));
         }
         cas_mux::SupervisorCli::Claude => {
             command.args(["-p", "--model"]).arg(model).args([
@@ -173,15 +199,17 @@ fn command(root: &Path, output: &Path) -> Result<(Command, Option<String>), Stri
                 "--strict-mcp-config",
                 "--mcp-config",
                 "{\"mcpServers\":{}}",
+                "--settings",
+                r#"{"autoMemoryEnabled":false,"claudeMdExcludes":["**/skills/exa-search/**"]}"#,
             ]);
         }
-        other => return Err(format!("unsupported verifier harness: {other:?}")),
+        _ => unreachable!(),
     }
     crate::internal_llm::isolate_command(&mut command);
     for key in ["CAS_AGENT_ID", "CLAUDECODE", "CODEX_THREAD_ID"] {
         command.env_remove(key);
     }
-    Ok((command, notice))
+    Ok(command)
 }
 
 /// The Codex verifier's `exec` arguments, after the sandbox preflight.
@@ -193,6 +221,10 @@ fn codex_exec_args(model: &str, effort: &str, output: &Path) -> Vec<std::ffi::Os
     for value in [
         format!("model_reasoning_effort=\"{effort}\""),
         "project_doc_max_bytes=0".into(),
+        "skills.include_instructions=false".into(),
+        "features.apps=false".into(),
+        "features.plugins=false".into(),
+        "features.memories=false".into(),
         // GH #2023: `exec` runs with approval: never, which refuses every MCP
         // call that needs approval. Pre-approve only Cassy's canonical server;
         // its own identity checks still apply. Command and args keep the
@@ -276,7 +308,7 @@ pub(super) struct LaunchError {
 /// The daemon names each refusal with a leading code. The code, matched whole,
 /// is the classification; the message text after it is never searched.
 pub(super) fn retry_for_code(message: &str) -> Retry {
-    match message.split_once(':').map_or(message, |(code, _)| code).trim() {
+    match refusal_code(message) {
         "verifier_factory_scope"
         | "verifier_factory_task_terminal"
         | "verifier_factory_owner"
@@ -285,6 +317,10 @@ pub(super) fn retry_for_code(message: &str) -> Retry {
         "verifier_factory_store_busy" | "verifier_factory_launch_dropped" => Retry::Contended,
         _ => Retry::Backoff,
     }
+}
+
+fn refusal_code(message: &str) -> &str {
+    message.split_once(':').map_or(message, |(code, _)| code).trim()
 }
 
 /// A store refusal with its code, by the typed error: contention is named
@@ -346,8 +382,6 @@ fn request_with_retry(
     }
 }
 
-/// An owning supervisor's retry may release only a positively dead local child.
-/// The store fences the liveness observation against registration/claim races.
 pub(super) fn recover_expired_claim(core: &CasCore, dispatch: &VerificationDispatch) -> Result<VerificationDispatch, String> {
     recover_expired_claim_with_probes(core, dispatch,
         crate::mcp::daemon::pid_alive, crate::mcp::daemon::read_pid_starttime)
@@ -369,12 +403,16 @@ pub(super) fn recover_expired_claim_with_probes(
     let Some(child) = dispatch.verifier_agent_id.as_deref().and_then(|id| agents.get(id).ok()) else {
         return Ok(dispatch.clone());
     };
-    if child.machine_id.as_deref() != Some(cas_types::Agent::get_or_generate_machine_id().as_str()) {
+    let machine = cas_types::Agent::get_or_generate_machine_id();
+    let daemon_owned = child.metadata.get(OWNER_KEY) == Some(&dispatch.id);
+    let local = child.machine_id.as_deref() == Some(machine.as_str())
+        || (child.machine_id.is_none() && daemon_owned && owner.machine_id.as_deref() == Some(machine.as_str()));
+    if !local {
         return Ok(dispatch.clone());
     }
-    // Daemon liveness treats unreadable fingerprints as suspicious. Revoking
-    // review authority needs positive death evidence, not that ambiguity.
-    let confirmed_dead = child.status == cas_types::AgentStatus::Shutdown
+    let stalled = daemon_owned
+        && !crate::factory_review_scratch::verifier_progressing(&core.cas_root, dispatch, Some(&child), now);
+    let confirmed_dead = stalled || child.status == cas_types::AgentStatus::Shutdown
         || child.pid.is_some_and(|pid| {
             if !pid_alive(pid) { return true; }
             child.pid_starttime.or_else(|| child.metadata
@@ -470,24 +508,41 @@ pub(super) fn launch_local(
     };
     // A replacement must not read an earlier attempt's verdict or overwrite
     // its stderr. The exact dispatch and candidate remain unchanged.
-    let directory = core.cas_root.join("verification-runs").join(&dispatch.id)
-        .join(format!("attempt-{:032x}", rand::random::<u128>()));
-    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    let output = directory.join("verdict.json");
+    let output = attempt_output(&core.cas_root, dispatch)?;
     let root = core.cas_root.clone();
-    launch_with_preparation(core, task, dispatch, output, move |output| {
-        let (mut command, notice) = command(&root, output)?;
-        command.current_dir(worktree);
-        Ok((command, notice))
+    launch_with_runner(core, task, dispatch, output, move |dispatch, input, output| {
+        run_with_failover(&root, &worktree, dispatch, input, output)
     })
 }
 
-fn launch_with_preparation(
+fn attempt_output(root: &Path, dispatch: &VerificationDispatch) -> Result<PathBuf, String> {
+    let directory = root.join("verification-runs").join(&dispatch.id)
+        .join(format!("attempt-{:032x}", rand::random::<u128>()));
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    Ok(directory.join("verdict.json"))
+}
+
+#[cfg(test)]
+pub(crate) fn launch_with_preparation(
     core: &CasCore,
     task: &Task,
     dispatch: &VerificationDispatch,
     output: PathBuf,
     prepare: impl FnOnce(&Path) -> Result<(Command, Option<String>), String> + Send + 'static,
+) -> Result<Option<std::thread::JoinHandle<()>>, String> {
+    launch_with_runner(core, task, dispatch, output, move |dispatch, input, output| {
+        let (mut command, notice) = prepare(output)?;
+        let result = run_harness(dispatch, &mut command, input, output)?;
+        Ok((HarnessRun::Exited(result), notice))
+    })
+}
+
+fn launch_with_runner(
+    core: &CasCore,
+    task: &Task,
+    dispatch: &VerificationDispatch,
+    mut output: PathBuf,
+    run: impl FnOnce(&VerificationDispatch, &Path, &mut PathBuf) -> Result<(HarnessRun, Option<String>), String> + Send + 'static,
 ) -> Result<Option<std::thread::JoinHandle<()>>, String> {
     let live = cas_store::get_verification_dispatch(&core.cas_root, &dispatch.id)
         .map_err(|e| store_refusal(&e))?;
@@ -502,6 +557,7 @@ fn launch_with_preparation(
     // The daemon owns this identity and submits the harness's structured
     // verdict. The subprocess never receives a credential or this identity.
     child.pid = Some(std::process::id());
+    child.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
     crate::mcp::daemon::stamp_pid_fingerprint(&mut child, std::process::id());
     child.metadata.insert(OWNER_KEY.into(), live.id.clone());
     child.factory_session = core
@@ -534,19 +590,37 @@ fn launch_with_preparation(
             let body = prompt(&worker, &task, &live)?;
             let input = output.with_file_name("prompt.txt");
             std::fs::write(&input, body).map_err(|e| e.to_string())?;
-            let (mut command, notice) = prepare(&output)?;
+            let (result, notice) = run(&live, &input, &mut output)?;
             if let Some(notice) = notice
                 && let Err(error) = attention(&worker, &live, &notice)
             {
                 tracing::warn!(dispatch_id = %live.id, %error, "Verifier startup notice failed");
             }
-            review(&worker, &live, &child.id, &mut command, &input, &output)
+            review(&worker, &live, &child.id, result, &output)
         })();
         // The existing daemon expiry sweep owns timeout escalation and its
         // durable dedupe key; do not emit a second timeout wake here.
         if let Err(error) = result && chrono::Utc::now() < live.deadline_at && !resolved(&worker, &live) {
             let error = crate::mcp::tools::service::agent_search_system::system::redact_known_credentials(&error);
-            match cas_store::release_failed_verifier_dispatch(&worker.cas_root, &live.id, &child.id, &error) {
+            let code = refusal_code(&error);
+            if matches!(code, PROOF_DRIFT_CODE | REPORT_PROOF_MISSING_CODE) {
+                let retired = cas_store::invalidate_verification_dispatch_for_proof_drift(&worker.cas_root, &live.id);
+                let detail = match retired {
+                    Ok(_) => {
+                        let retry = retry_call(&worker.cas_root, &live);
+                        let recovery = if code == REPORT_PROOF_MISSING_CODE {
+                            format!("Reconnect or restart the Cassy MCP session that requested the review so it uses the installed binary, then retry {retry}.")
+                        } else {
+                            format!("Retry {retry} to request a new review of the current report.")
+                        };
+                        format!("Automatic verifier stopped: {error}. This dispatch was retired. {recovery}")
+                    }
+                    Err(retire) => format!("Automatic verifier stopped: {error}. Retiring this dispatch failed: {retire}. Inspect it before retrying."),
+                };
+                if let Err(notice) = attention(&worker, &live, &detail) {
+                    tracing::warn!(dispatch_id = %live.id, %notice, "{detail}");
+                }
+            } else { match cas_store::release_failed_verifier_dispatch(&worker.cas_root, &live.id, &child.id, &error) {
                 Ok(true) => {
                     let retry = recovery(&worker.cas_root, &live);
                     let _ = attention(&worker, &live, &format!(
@@ -557,7 +631,7 @@ fn launch_with_preparation(
                 Err(recovery) => {
                     let _ = attention(&worker, &live, &format!("Automatic verifier stopped: {error}. Claim recovery failed: {recovery}. Inspect this exact dispatch before retrying."));
                 }
-            }
+            } }
         }
         if let Ok(agents) = worker.open_agent_store() {
             let _ = agents.graceful_shutdown(&child.id);
@@ -590,17 +664,10 @@ pub(crate) fn recovery(root: &Path, dispatch: &VerificationDispatch) -> String {
 pub(crate) fn retry_call(root: &Path, dispatch: &VerificationDispatch) -> String {
     let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
     match candidate_for_dispatch(root, dispatch).ok().flatten() {
-        Some(candidate) => match crate::mcp::tools::core::workflow::train_merge::owner(
-            root,
-            &candidate.repository,
-            &candidate.target_branch,
-        ) {
-            Some(train) => format!("{prefix}factory action=train_merge id={train}"),
-            None => format!(
-                "{prefix}factory action=worktree_merge id={} task_id={}",
-                candidate.source_branch, dispatch.task_id
-            ),
-        },
+        Some(candidate) => format!(
+            "{prefix}factory action=worktree_merge id={} task_id={}",
+            candidate.source_branch, dispatch.task_id
+        ),
         None => format!("{prefix}task action=close id={}", dispatch.task_id),
     }
 }
@@ -626,14 +693,73 @@ fn resolved(core: &CasCore, dispatch: &VerificationDispatch) -> bool {
         .is_some_and(|t| t.is_terminal())
 }
 
-fn review(
-    core: &CasCore,
+enum HarnessRun {
+    Exited(std::process::Output),
+    AccountsExhausted(String),
+}
+
+fn run_with_failover(
+    root: &Path,
+    worktree: &Path,
     dispatch: &VerificationDispatch,
-    child: &str,
+    input: &Path,
+    output: &mut PathBuf,
+) -> Result<(HarnessRun, Option<String>), String> {
+    let mut attempted = std::collections::HashSet::new();
+    loop {
+        let (cli, account, fallback) = match launch_accounts(root) {
+            Ok(candidate) => candidate,
+            Err((detail, exhausted)) if exhausted || !attempted.is_empty() => {
+                return Ok((HarnessRun::AccountsExhausted(detail), None));
+            }
+            Err((detail, _)) => return Err(detail),
+        };
+        if !attempted.insert(account.folder.clone()) {
+            return Ok((HarnessRun::AccountsExhausted(format!(
+                "{} account {} reported exhausted credits or usage and was selected again",
+                account.provider.name(), account.name,
+            )), None));
+        }
+        if attempted.len() > 1 {
+            *output = attempt_output(root, dispatch)?;
+            std::fs::copy(input, output.with_file_name("prompt.txt")).map_err(|e| e.to_string())?;
+        }
+        let mut command = command(root, output, cli, &account.name)?;
+        command.current_dir(worktree);
+        let result = run_harness(dispatch, &mut command, input, output)?;
+        if !result.status.success()
+            && [result.stderr.as_slice(), result.stdout.as_slice()].into_iter().any(quota_refusal)
+        {
+            if let Err(error) = crate::account_selection::mark_exhausted(&account.folder, chrono::Utc::now()) {
+                return Ok((HarnessRun::AccountsExhausted(format!(
+                    "{} account {} reported exhausted credits or usage, but could not be marked unavailable: {error}",
+                    account.provider.name(), account.name,
+                )), None));
+            }
+            continue;
+        }
+        let notice = fallback.map(|reason| format!(
+            "Automatic verifier ran on Claude account {}: {reason}.", account.name,
+        ));
+        return Ok((HarnessRun::Exited(result), notice));
+    }
+}
+
+fn quota_refusal(output: &[u8]) -> bool {
+    String::from_utf8_lossy(output).lines().any(|line| {
+        let line = line.trim_start().to_ascii_lowercase();
+        let detail = line.strip_prefix("error: ").unwrap_or(&line);
+        ["your workspace is out of credits", "you've hit your usage limit", "you've hit your limit", "usage_limit_reached"]
+            .into_iter().any(|prefix| detail.starts_with(prefix))
+    })
+}
+
+fn run_harness(
+    dispatch: &VerificationDispatch,
     command: &mut Command,
     input: &Path,
     output: &Path,
-) -> Result<(), String> {
+) -> Result<std::process::Output, String> {
     let remaining = (dispatch.deadline_at - chrono::Utc::now())
         .to_std()
         .map_err(|_| "dispatch expired")?;
@@ -645,33 +771,51 @@ fn review(
         Stdio::from(stdin),
     )
     .map_err(|e| format!("harness failed or timed out: {e:?}"))?;
-    let stderr_log = output.with_file_name("harness.log");
-    let stdout_log = output.with_file_name("harness.stdout");
-    std::fs::write(&stderr_log, &result.stderr).map_err(|e| e.to_string())?;
+    std::fs::write(output.with_file_name("harness.log"), &result.stderr).map_err(|e| e.to_string())?;
     // cas-2b80b: keep what the harness printed, so a refused response can be
     // diagnosed from the dispatch audit instead of rerunning the review.
-    std::fs::write(&stdout_log, &result.stdout).map_err(|e| e.to_string())?;
+    std::fs::write(output.with_file_name("harness.stdout"), &result.stdout).map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+fn review(
+    core: &CasCore,
+    dispatch: &VerificationDispatch,
+    child: &str,
+    run: HarnessRun,
+    output: &Path,
+) -> Result<(), String> {
+    let stderr_log = output.with_file_name("harness.log");
+    let stdout_log = output.with_file_name("harness.stdout");
     // GH #2141: a provider safety refusal is this dispatch's infrastructure
     // ERROR, never a code verdict; the refused output stays in the logs.
-    let refused = !result.status.success()
-        && (provider_policy_refusal(&result.stderr) || provider_policy_refusal(&result.stdout));
-    if !result.status.success() && !refused {
-        return Err(format!(
-            "harness exited {}; stderr tail ({}):\n{}",
-            result.status,
-            stderr_log.display(),
-            tail(&result.stderr),
-        ));
-    }
-    let bytes = if refused {
-        serde_json::json!({"status": "error", "summary": format!(
-            "{PROVIDER_POLICY_CODE}: the provider's safety filter refused this review before any verdict; refused output kept at {}",
-            stderr_log.display(),
-        )}).to_string().into_bytes()
-    } else if output.exists() {
-        std::fs::read(output).map_err(|e| e.to_string())?
-    } else {
-        result.stdout
+    let (bytes, stderr, refused) = match run {
+        HarnessRun::AccountsExhausted(detail) => {
+            let detail = crate::mcp::tools::service::agent_search_system::system::redact_known_credentials(&detail);
+            (serde_json::json!({
+                "status": "supervisor_call", "summary": format!(
+                    "{ACCOUNTS_EXHAUSTED_CODE}: No verifier account is available. {detail}. {}",
+                    direct_verdict(dispatch),
+                ),
+            }).to_string().into_bytes(), Vec::new(), false)
+        }
+        HarnessRun::Exited(result) => {
+            let refused = !result.status.success()
+                && (provider_policy_refusal(&result.stderr) || provider_policy_refusal(&result.stdout));
+            let bytes = if refused {
+                serde_json::json!({"status": "error", "summary": format!(
+                    "{PROVIDER_POLICY_CODE}: the provider's safety filter refused this review before any verdict; refused output kept at {}",
+                    stderr_log.display(),
+                )}).to_string().into_bytes()
+            } else if !result.status.success() {
+                return Err(format!("harness exited {}; stderr tail ({}):\n{}", result.status, stderr_log.display(), tail(&result.stderr)));
+            } else if output.exists() {
+                std::fs::read(output).map_err(|e| e.to_string())?
+            } else {
+                result.stdout
+            };
+            (bytes, result.stderr, refused)
+        }
     };
     let mut arguments = final_json_object(&bytes).ok_or_else(|| {
         format!(
@@ -680,7 +824,7 @@ fn review(
             stdout_log.display(),
             tail(&bytes),
             stderr_log.display(),
-            tail(&result.stderr),
+            tail(&stderr),
         )
     })?;
     arguments.insert("task_id".into(), serde_json::json!(dispatch.task_id));
@@ -698,14 +842,6 @@ fn review(
         return Err("invalid terminal verifier status".into());
     }
     std::fs::write(output, &bytes).map_err(|e| e.to_string())?;
-    let held = (request.status != "approved").then(|| if refused {
-        format!("Automatic verifier recorded an infrastructure ERROR, not a code verdict: {}. {}", request.summary, direct_verdict(dispatch))
-    } else {
-        format!(
-            "Automatic verifier recorded {}: {}. Findings: {}. The close stays held; answer or resolve this exact verdict on dispatch {}.",
-            request.status, request.summary, request.issues.as_deref().unwrap_or("[]"), dispatch.id,
-        )
-    });
     let verifier = CasCore::with_daemon(core.cas_root.clone(), None, core.daemon.clone());
     verifier
         .bind_agent_identity(
@@ -725,11 +861,20 @@ fn review(
     if verdict.is_error == Some(true) {
         return Err(format!("verdict refused: {verdict:?}"));
     }
+    let recorded = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id)
+        .map_err(|e| e.to_string())?.ok_or("recorded verifier verdict missing")?;
+    let held = (recorded.status != VerificationStatus::Approved).then(|| if refused {
+        format!("Automatic verifier recorded an infrastructure ERROR, not a code verdict: {}. {}", recorded.summary, direct_verdict(dispatch))
+    } else {
+        format!("Automatic verifier recorded {}: {}. Findings: {}. The close stays held; answer or resolve this exact verdict on dispatch {}.",
+            recorded.status, recorded.summary, serde_json::to_string(&recorded.issues).unwrap_or_default(), dispatch.id)
+    });
     // A candidate verdict continues or holds its merge and notifies there.
     // A close dispatch's approval resumes its close; anything else needs
     // the owner, who would otherwise never see this daemon-recorded verdict.
     // A refusal holds either kind until the supervisor records the verdict.
     if let Some(held) = held
+        && !verdict.structured_content.as_ref().is_some_and(|data| data["repeat_review_held"].as_bool() == Some(true))
         && (refused || candidate_for_dispatch(&core.cas_root, dispatch)?.is_none())
     {
         attention(core, dispatch, &held)?;
@@ -742,6 +887,12 @@ fn review(
 /// decides that the run is infrastructure; it never becomes a code verdict.
 const PROVIDER_POLICY_REFUSAL: &str = "flagged for possible cybersecurity risk";
 const PROVIDER_POLICY_CODE: &str = "verifier_provider_policy";
+const ACCOUNTS_EXHAUSTED_CODE: &str = "verifier_accounts_exhausted";
+
+pub(crate) fn waiting_on_exhausted_accounts(verdict: &Verification) -> bool {
+    verdict.status == VerificationStatus::SupervisorCall
+        && refusal_code(&verdict.summary) == ACCOUNTS_EXHAUSTED_CODE
+}
 
 fn provider_policy_refusal(output: &[u8]) -> bool {
     String::from_utf8_lossy(output).lines()
@@ -786,13 +937,24 @@ pub(super) fn attention(
     dispatch: &VerificationDispatch,
     detail: &str,
 ) -> Result<(), String> {
+    notice(core, dispatch, detail, &format!("{}:{detail}", dispatch.id), "decision")
+}
+
+/// `delivery_status` "approved" is state; "decision" wakes once per `occurrence`.
+fn notice(
+    core: &CasCore,
+    dispatch: &VerificationDispatch,
+    detail: &str,
+    occurrence: &str,
+    delivery_status: &str,
+) -> Result<(), String> {
     let rows = core
         .open_agent_store()
         .map_err(|e| e.to_string())?
         .list(None)
         .map_err(|e| e.to_string())?;
     let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-    crate::supervisor_notices::enqueue(
+    crate::supervisor_notices::enqueue_with_context(
         &core.cas_root,
         &recipient,
         "premerge_verification",
@@ -800,7 +962,9 @@ pub(super) fn attention(
             "Task {} dispatch {}: {detail}",
             dispatch.task_id, dispatch.id
         ),
-        &format!("{}:{detail}", dispatch.id),
+        occurrence,
+        Some(serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id,
+            "delivery_status":delivery_status})),
     )
     .map_err(|e| e.to_string())
 }
@@ -830,6 +994,7 @@ pub(super) async fn approved(
         )
     })
     .await;
+    let landed = matches!(&result, Ok(result) if result.is_error != Some(true));
     let detail = match result {
         Ok(result) if result.is_error != Some(true) => {
             "Approved; the merge continued automatically.".to_string()
@@ -839,12 +1004,36 @@ pub(super) async fn approved(
         }
         other => {
             let detail = format!("Approved; automatic merge held: {other:?}");
-            attention(core, dispatch, &detail).map_err(fail)?;
+            let reason = other.as_ref().err().and_then(|error| error.data.as_ref())
+                .and_then(|data| data["reason"].as_str());
+            let sent = match reason {
+                Some("ci_pending_retry_armed" | "candidate_preparation_pending" | "automatic_verifier_scheduled") =>
+                    notice(core, dispatch, &detail, &format!("{}:{detail}", dispatch.id), "approved"),
+                _ => attention(core, dispatch, &detail),
+            };
+            sent.map_err(fail)?;
             return Ok(detail);
         }
     };
-    // A readable receipt without a prompt: approval must not start another
-    // supervisor turn merely to acknowledge an automatic continuation.
+    // GH #2365: this merge runs from the verdict, inside no supervisor tool
+    // call, so no merge receipt reports it. Its landing opens the supervisor's
+    // next step (promotion, notes, dependents): one wake per dispatch.
+    if landed {
+        let status = core.open_task_store().ok().and_then(|tasks| tasks.get(&dispatch.task_id).ok())
+            .map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
+        let woke = (|| -> Result<(), String> {
+            let rows = core.open_agent_store().map_err(|e| e.to_string())?.list(None).map_err(|e| e.to_string())?;
+            let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
+            crate::supervisor_notices::enqueue(&core.cas_root, &recipient, "merge_outcome",
+                &format!("Task {} dispatch {}: approved; the merge landed automatically and the task status is now `{status}`.",
+                    dispatch.task_id, dispatch.id),
+                &format!("automatic-approval:{}", dispatch.id)).map_err(|e| e.to_string())
+        })();
+        if let Err(error) = woke {
+            tracing::warn!(task = %dispatch.task_id, %error, "automatic merge landed; supervisor wake not recorded");
+        }
+    }
+    // A readable receipt without a prompt; a landed merge already woke the supervisor above.
     let queue = crate::store::open_supervisor_queue_store(&core.cas_root).map_err(fail)?;
     let notification = queue.notify_idempotent(&dispatch.owner_agent_id, "verification_approved",
         &serde_json::json!({"task_id":dispatch.task_id,"dispatch_id":dispatch.id,"detail":detail}).to_string(),
@@ -861,6 +1050,96 @@ pub(super) async fn approved(
 mod tests {
     use super::*;
 
+    #[test]
+    fn rereview_prompt_scopes_repair_and_expands_changed_scope_cas_8e19() {
+        use cas_store::VerificationStore;
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy"] {
+            let (dir, core, owner, mut rows) = contention_fixture(&["cas-8e19-fixture"]);
+            env.set("CAS_ROOT", &core.cas_root);
+            env.set("CAS_AGENT_ROLE", "supervisor");
+            let repo = dir.path();
+            let run = |args: &[&str]| super::super::tests::run(repo, args);
+            run(&["init", "-q", "-b", "main"]);
+            run(&["config", "user.name", "Test"]);
+            run(&["config", "user.email", "test@example.invalid"]);
+            std::fs::write(repo.join(".git/info/exclude"), ".cas\n").unwrap();
+            std::fs::create_dir_all(repo.join("src/review")).unwrap();
+            let commit = |file: &str, text: &str| super::super::tests::commit_file(repo, file, text, "fixture");
+            let base = commit("src/consumer.rs", "fn caller() { crate::review::apply(); }\n");
+            let head = commit("src/review/policy.rs", "pub fn apply() -> bool { false }\n");
+            let (mut task, mut dispatch) = rows.pop().unwrap();
+            task.status = cas_types::TaskStatus::AwaitingMerge;
+            task.acceptance_criteria = "Apply review policy".into();
+            task.notes = "history that must not enter delta context".repeat(100);
+            task.deliverables.factory_branch_anchor = Some(head.clone());
+            task.deliverables.parked_branch = Some("main".into());
+            task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                work_target: cas_types::WorkTarget { repo_selector:"project:fixture".into(), target_branch:"main".into() },
+                branch:"main".into(), assignee:owner.id.clone(), base_sha:base.clone(),
+            });
+            let mut parent = Task::new("cas-8e19-parent".into(), "Review parent".into());
+            parent.task_type = cas_types::TaskType::Epic;
+            parent.acceptance_criteria = "Parent obligations".into();
+            let tasks = core.open_task_store().unwrap();
+            tasks.add(&parent).unwrap();
+            tasks.update(&task).unwrap();
+            tasks.add_dependency(&cas_types::Dependency::new(task.id.clone(), parent.id.clone(), cas_types::DependencyType::ParentChild)).unwrap();
+            dispatch.repository = Some(RepositoryProofBoundary { repository_root:repo.to_string_lossy().into_owned(),
+                worktree_root:repo.to_string_lossy().into_owned(), head_commit:head.clone(), state_digest:String::new(),
+                target_branch:None, anchor_commits:vec![head.clone()], peer_premerge:None });
+            let context = |task: &Task, dispatch: &VerificationDispatch| {
+                prompt(&core, task, dispatch).unwrap().lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .find(|value| value.get("review").is_some()).unwrap()
+            };
+            assert_eq!(context(&task, &dispatch)["review"]["mode"], "full");
+            let mut rejected = Verification::new("ver-8e19".into(), task.id.clone());
+            rejected.status = VerificationStatus::Rejected;
+            rejected.dispatch_id = Some(dispatch.id.clone());
+            rejected.provenance = VerificationProvenance::SupervisorDirect;
+            rejected.agent_id = Some(owner.id.clone());
+            rejected.issuer_agent_id = Some(owner.id.clone());
+            rejected.issues.push(cas_types::VerificationIssue::new("src/review/policy.rs".into(), "correctness".into(), "Wrong result".into()));
+            core.open_verification_store().unwrap().add(&rejected).unwrap();
+            cas_store::request_changes_for_parked_delivery(&core.cas_root, &task.id, &owner.id, "Repair result").unwrap();
+            task = tasks.get(&task.id).unwrap();
+            if change == "merged_repair" { task.deliverables.factory_branch_start.as_mut().unwrap().base_sha = head.clone(); }
+            if change == "legacy" { std::fs::remove_file(core.cas_root.join("verification-scopes").join(format!("{}.json", dispatch.id))).unwrap(); }
+            let next = match change {
+                "new_module" => commit("src/consumer.rs", "fn caller() { crate::review::apply(); }\nfn unrelated() {}\n"),
+                "same_module" => commit("src/review/extra.rs", "pub fn extra() {}\n"),
+                _ => commit("src/review/policy.rs", "pub fn apply() -> bool { true }\n"),
+            };
+            if change == "criteria" { task.acceptance_criteria.push_str(" and changed behavior"); }
+            if change == "parent_criteria" { parent.acceptance_criteria.push_str(" and new obligation"); tasks.update(&parent).unwrap(); }
+            task.deliverables.factory_branch_anchor = Some(next.clone());
+            tasks.update(&task).unwrap();
+            let mut proof = dispatch.repository.clone().unwrap();
+            proof.head_commit = next.clone();
+            proof.anchor_commits = vec![next.clone()];
+            dispatch = cas_store::create_verification_dispatch_bound(
+                &core.cas_root, &task.id, &owner.id, &owner.id,
+                &cas_types::VerificationProofBoundary::task_at(proof),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false,
+            ).unwrap();
+            let input = context(&task, &dispatch);
+            if matches!(change, "repair" | "merged_repair" | "same_module") {
+                assert_eq!(input["review"]["mode"], "delta", "{change}");
+                assert_eq!(input["review"]["prior_reviewed_sha"], head);
+                assert_eq!(input["review"]["head"], next);
+                assert_eq!(input["review"]["prior_blocking_findings"].as_array().unwrap().len(), 1);
+                assert!(!input["review"]["diff"].as_str().unwrap().is_empty());
+                if change == "repair" { assert!(input["review"]["consumer_candidates"].as_array().unwrap().iter().any(|path| path == "src/consumer.rs")); }
+                assert!(input["task"].get("notes").is_none());
+                assert!(input["parent"].is_null());
+            } else {
+                assert_eq!(input["review"]["mode"], "full", "{change}");
+                assert!(input["task"].get("notes").is_some());
+            }
+        }
+    }
+
     /// A no-code close bypasses candidate preparation. Its real launcher must
     /// resolve peer proof before a verifier command can be prepared.
     #[tokio::test(flavor = "multi_thread")]
@@ -873,6 +1152,8 @@ mod tests {
             (true, "good"), (true, "corrupt"), (true, "missing"),
             (true, "revoked"), (true, "foreign-artifact"),
             (true, "foreign-project"), (true, "id-only"), (true, "unreferenced"),
+            // GH #2397 (Nov 23): the epic's prose names an artifact another in-scope task published.
+            (true, "other-task"),
         ] {
             let server = MockServer::start().await;
             let (_dir, core, _owner, mut rows) = contention_fixture(&["cas-f6ca-fixture"]);
@@ -893,8 +1174,11 @@ mod tests {
             // child; changing the receiver's pin afterwards makes it foreign.
             let project = crate::cloud::resolve_canonical_id(&core.cas_root).unwrap();
             parent.origin_project = Some(if mode == "foreign-project" { "foreign".into() } else { project });
+            let mut sibling = Task::new("cas-peer-sibling".into(), "Another task's design brief".into());
+            sibling.origin_project = parent.origin_project.clone();
+            let owner = if mode == "other-task" { &sibling } else { &parent };
             let record = cas_store::PublishedArtifact {
-                id:"art-peer-plan".into(), task_id:if parent_scope { parent.id.clone() } else { task.id.clone() }, name:"decision-brief.md".into(),
+                id:"art-peer-plan".into(), task_id:if parent_scope { owner.id.clone() } else { task.id.clone() }, name:"decision-brief.md".into(),
                 mime:"text/markdown".into(), size_bytes:bytes.len() as u64,
                 sha256:format!("{:x}", Sha256::digest(bytes)),
                 cloud_artifact_id:Some("cloud-peer-plan".into()), status:"committed".into(),
@@ -904,7 +1188,7 @@ mod tests {
                 // Only publication notes cross machines: the reviewer never
                 // shares the publisher's artifact database or cached bytes.
                 let publishing_tasks = crate::store::open_task_store(&publisher).unwrap();
-                publishing_tasks.add(&parent).unwrap();
+                publishing_tasks.add(owner).unwrap();
                 let publishing_artifacts = cas_store::SqliteArtifactStore::open(&publisher).unwrap();
                 publishing_artifacts.record_local(&cas_store::NewArtifact {
                     id:record.id.clone(), task_id:record.task_id.clone(), name:record.name.clone(),
@@ -913,14 +1197,19 @@ mod tests {
                 publishing_artifacts.mark_uploaded(&record.id, record.cloud_artifact_id.as_deref().unwrap()).unwrap();
                 publishing_artifacts.mark_committed(&record.id, None).unwrap();
                 crate::artifacts::proof::record_published(&publisher, &record).unwrap();
-                let mut synced = publishing_tasks.get(&parent.id).unwrap();
+                let mut synced = publishing_tasks.get(&owner.id).unwrap();
                 let mut notes = std::mem::take(&mut synced.notes);
                 if mode == "foreign-artifact" {
                     notes = notes.replace(&parent.id, "cas-unrelated-owner");
                 }
                 let receiving_tasks = core.open_task_store().unwrap();
                 receiving_tasks.add(&synced).unwrap();
-                receiving_tasks.append_trusted_note(&parent.id, &notes).unwrap();
+                receiving_tasks.append_trusted_note(&owner.id, &notes).unwrap();
+                if mode == "other-task" {
+                    // The epic only mentions the sibling's artifact in an appended note.
+                    receiving_tasks.add(&parent).unwrap();
+                    receiving_tasks.append_trusted_note(&parent.id, "Design sign-off cites art-peer-plan from the sibling task").unwrap();
+                }
                 receiving_tasks.add_dependency(&cas_types::Dependency::new(
                     task.id.clone(), parent.id.clone(), cas_types::DependencyType::ParentChild,
                 )).unwrap();
@@ -930,7 +1219,7 @@ mod tests {
             }
             task = core.open_task_store().unwrap().get(&task.id).unwrap();
             let expected = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(
-                &core.cas_root, if parent_scope { &parent } else { &task }).unwrap().join("art-peer-plan-decision-brief.md");
+                &core.cas_root, if parent_scope { owner } else { &task }).unwrap().join("art-peer-plan-decision-brief.md");
             assert!(!expected.exists());
             let view = if mode == "missing" { ResponseTemplate::new(404) } else if mode == "revoked" { ResponseTemplate::new(410) } else {
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -955,7 +1244,7 @@ mod tests {
                 }).unwrap().unwrap();
                 handle.join().unwrap();
                 let prepared = received.try_recv().ok();
-                if mode == "good" {
+                if matches!(mode, "good" | "other-task") {
                     assert!(prepared.as_ref().is_some_and(|result| result.is_ok()),
                         "parent={parent_scope} attempt={attempt}: {prepared:?}; notices={:?}",
                         crate::store::open_prompt_queue_store(&core.cas_root).unwrap().peek_all(10).unwrap());
@@ -968,9 +1257,9 @@ mod tests {
                     let reference = inputs["artifacts"].as_array().unwrap().iter()
                         .find(|reference| reference["artifact_id"] == record.id).unwrap();
                     assert_eq!(Path::new(reference["path"].as_str().unwrap()), expected);
-                    if parent_scope { assert_eq!(reference["task_id"], parent.id); }
+                    if parent_scope { assert_eq!(reference["task_id"], owner.id); }
                     std::fs::remove_file(&expected).unwrap();
-                    if parent_scope && attempt == 1 {
+                    if parent_scope && attempt == 1 && mode == "good" {
                         let before = context_digest(&core.cas_root, &task).unwrap();
                         let mut sequence = record.clone();
                         sequence.id = "art-peer-sequence".into();
@@ -985,10 +1274,21 @@ mod tests {
                     assert!(prepared.is_some());
                     assert!(!expected.exists());
                     assert!(server.received_requests().await.unwrap().is_empty());
+                } else if matches!(mode, "foreign-artifact" | "id-only") {
+                    // GH #2397: a mention no in-scope task owns is missing context, not a refusal.
+                    assert!(prepared.is_some(), "an unresolvable mention refused the merge: {mode}");
+                    assert!(!expected.exists());
+                    assert!(server.received_requests().await.unwrap().is_empty());
+                    let input = std::fs::read_to_string(core.cas_root.join("prompt.txt")).unwrap();
+                    let inputs: serde_json::Value = input.lines()
+                        .filter_map(|line| serde_json::from_str(line).ok())
+                        .find(|value: &serde_json::Value| value.get("artifacts").is_some()).unwrap();
+                    assert!(inputs["artifacts"].as_array().unwrap().iter()
+                        .any(|reference| reference["missing_context"].is_string()), "{mode}: {inputs}");
                 } else {
                     assert!(prepared.is_none(), "unverified bytes reached verifier preparation: {mode}");
                     assert!(!expected.exists());
-                    if matches!(mode, "foreign-project" | "foreign-artifact" | "id-only") {
+                    if mode == "foreign-project" {
                         assert!(server.received_requests().await.unwrap().is_empty());
                     }
                 }
@@ -1033,18 +1333,54 @@ mod tests {
         );
         assert_eq!(servers.map(|servers| servers.len()), Some(1), "{config:?}");
         assert!(args.windows(2).any(|pair| pair[0] == "--sandbox" && pair[1] == "read-only"));
+        for (section, key) in [("features", "apps"), ("features", "plugins"), ("features", "memories"), ("skills", "include_instructions")] {
+            assert_eq!(config[section][key].as_bool(), Some(false));
+        }
     }
 
-    /// GH #2023: after a harness failure, the merge retry starts exactly one
-    /// replacement through the factory daemon and reports it as scheduled.
     #[cfg(target_os = "linux")]
     #[test]
-    fn merge_retry_after_harness_failure_schedules_one_replacement_gh_2023() {
+    fn merge_retry_replaces_only_a_failed_or_stalled_verifier_gh_2023_gh_2325() {
+        for case in ["harness-failure", "stalled", "legacy-stalled", "heartbeat", "lane"] {
+            merge_retry(case);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn age_claim(root: &Path, claim: &VerificationDispatch, by: chrono::Duration) {
+        let aged = |at: &str| (chrono::DateTime::parse_from_rfc3339(at).unwrap() - by).to_rfc3339();
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        for (table, key, id, columns) in [
+            ("verification_dispatches", "id", Some(&claim.id), &["requested_at", "deadline_at"][..]),
+            ("verification_capabilities", "id", claim.capability_id.as_ref(), &["issued_at", "expires_at", "bound_at"][..]),
+            ("verification_handoffs", "capability_id", claim.capability_id.as_ref(), &["created_at", "bound_at"][..]),
+            ("agents", "id", claim.verifier_agent_id.as_ref(), &["registered_at", "last_heartbeat"][..]),
+        ] {
+            for column in columns {
+                let at: String = conn.query_row(
+                    &format!("SELECT {column} FROM {table} WHERE {key}=?1"), [id], |row| row.get(0),
+                ).unwrap();
+                conn.execute(&format!("UPDATE {table} SET {column}=?2 WHERE {key}=?1"),
+                    rusqlite::params![id, aged(&at)]).unwrap();
+            }
+        }
+        let checkout = Path::new(&claim.repository.as_ref().unwrap().worktree_root)
+            .parent().unwrap().join("owner.json");
+        let mut owner: serde_json::Value = serde_json::from_slice(&std::fs::read(&checkout).unwrap()).unwrap();
+        for field in ["created_at", "last_used_at"] {
+            owner[field] = aged(owner[field].as_str().unwrap()).into();
+        }
+        std::fs::write(&checkout, owner.to_string()).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn merge_retry(case: &'static str) {
         use crate::ui::factory::{
             ClientMessage, DaemonMessage, FRAME_HEADER_SIZE, PROTOCOL_VERSION, SessionState,
             decode_length, encode_message, gui_socket_path, local_gui_capabilities,
         };
         use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
@@ -1070,6 +1406,7 @@ mod tests {
             "owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
         );
         owner.factory_session = Some("gh-2023".into());
+        owner.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
         core.open_agent_store().unwrap().register(&owner).unwrap();
         core.bind_agent_identity(owner.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
         let mut task = Task::new("cas-2023-retry".into(), "Retry after harness failure".into());
@@ -1079,72 +1416,128 @@ mod tests {
         task.deliverables.factory_branch_anchor = Some(source);
         task.deliverables.parked_branch = Some("factory/worker".into());
         core.open_task_store().unwrap().add(&task).unwrap();
-        // The factory daemon's control socket: count each launch request.
         let socket = gui_socket_path("gh-2023");
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let (launched, launches) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while std::time::Instant::now() < deadline {
-                let Ok((mut client, _)) = listener.accept() else {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    continue;
-                };
-                client.set_nonblocking(false).unwrap();
-                client.write_all(&encode_message(&DaemonMessage::Welcome {
-                    session_name: "gh-2023".into(),
-                    state: SessionState { focused_pane: None, panes: vec![], epic_id: None,
-                        epic_title: None, cols: 80, rows: 24 },
-                    scrollback: None, protocol_version: PROTOCOL_VERSION,
-                    capabilities: local_gui_capabilities(), pane_bootstrap: vec![],
-                }).unwrap()).unwrap();
-                let mut header = [0; FRAME_HEADER_SIZE];
-                client.read_exact(&mut header).unwrap();
-                let mut body = vec![0; decode_length(&header)];
-                client.read_exact(&mut body).unwrap();
-                let ClientMessage::LaunchVerifier { dispatch_id } = serde_json::from_slice(&body).unwrap()
-                else {
-                    panic!("unexpected factory control");
-                };
-                client.write_all(&encode_message(&DaemonMessage::VerifierLaunched {
-                    dispatch_id: dispatch_id.clone(),
-                }).unwrap()).unwrap();
-                let _ = launched.send(dispatch_id);
-            }
-        });
-        let wait = std::time::Duration::from_secs(10);
+        let serve_launch = |attempt: usize, expected_dispatch: &str| {
+            let mut ready = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            assert!(unsafe { libc::poll(&mut ready, 1, 10000) } > 0, "{case}: launch {attempt}");
+            let (mut client, _) = listener.accept().unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.set_write_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(&encode_message(&DaemonMessage::Welcome {
+                session_name: "gh-2023".into(),
+                state: SessionState { focused_pane: None, panes: vec![], epic_id: None,
+                    epic_title: None, cols: 80, rows: 24 },
+                scrollback: None, protocol_version: PROTOCOL_VERSION,
+                capabilities: local_gui_capabilities(), pane_bootstrap: vec![],
+            }).unwrap()).unwrap();
+            let mut header = [0; FRAME_HEADER_SIZE];
+            client.read_exact(&mut header).unwrap();
+            let mut body = vec![0; decode_length(&header)];
+            client.read_exact(&mut body).unwrap();
+            let ClientMessage::LaunchVerifier { dispatch_id } = serde_json::from_slice(&body).unwrap()
+            else {
+                panic!("unexpected factory control");
+            };
+            assert_eq!(dispatch_id, expected_dispatch, "{case}");
+            let harness_fails = case == "harness-failure" && attempt == 1;
+            let output = root.join("verification-runs").join(&dispatch_id)
+                .join(format!("attempt-{attempt}")).join("verdict.json");
+            std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+            let (resume, provider_held) = std::sync::mpsc::channel::<()>();
+            let started = super::factory_launch::launch_with(&root, "gh-2023", &dispatch_id,
+                |core, task, dispatch| launch_with_preparation(core, task, dispatch, output, move |_| {
+                    if harness_fails {
+                        let mut harness = Command::new("sh");
+                        harness.args(["-c", "exit 1"]);
+                        return Ok((harness, None));
+                    }
+                    provider_held.recv().ok();
+                    Err("provider released".into())
+                }));
+            client.write_all(&encode_message(&match &started {
+                Ok(_) => DaemonMessage::VerifierLaunched { dispatch_id },
+                Err(message) => DaemonMessage::Error {
+                    message: message.clone(), client_ref: Some(dispatch_id),
+                },
+            }).unwrap()).unwrap();
+            started.unwrap().map(|review| (review, resume))
+        };
 
         assert!(core.prepare_premerge_verification(&task, repo, "factory/worker", "epic/train").is_err());
         let dispatch = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
-        assert_eq!(launches.recv_timeout(wait).unwrap(), dispatch.id);
-        // The attempt's harness fails; its claim is released for one retry.
-        let directory = root.join("verification-runs").join(&dispatch.id);
-        std::fs::create_dir_all(&directory).unwrap();
-        let mut failing = Command::new("sh");
-        failing.args(["-c", "exit 1"]);
-        launch_with_preparation(&core, &task, &dispatch, directory.join("verdict.json"),
-            move |_| Ok((failing, None)))
-            .unwrap()
-            .unwrap()
-            .join()
-            .unwrap();
-        let released = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
-        assert_eq!(released.state, cas_types::VerificationDispatchState::Pending);
+        let (first, resume_first) = serve_launch(1, &dispatch.id).expect("the first request claims the dispatch");
+        let stalled = if case == "harness-failure" {
+            first.join().unwrap();
+            None
+        } else {
+            let claimed = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
+            assert_eq!(claimed.state, cas_types::VerificationDispatchState::Claimed);
+            assert!(owns(&root, &claimed));
+            age_claim(&root, &claimed, chrono::Duration::minutes(11));
+            let child = claimed.verifier_agent_id.unwrap();
+            match case {
+                "legacy-stalled" => {
+                    rusqlite::Connection::open(root.join("cas.db")).unwrap()
+                        .execute("UPDATE agents SET machine_id=NULL WHERE id=?1", [&child]).unwrap();
+                }
+                "heartbeat" => core.open_agent_store().unwrap().heartbeat(&child).unwrap(),
+                "lane" => drop(crate::factory_review_scratch::create(
+                    &root, repo, &task.id, Some(&dispatch.id),
+                    &dispatch.repository.as_ref().unwrap().head_commit,
+                ).unwrap()),
+                _ => {}
+            }
+            Some(first)
+        };
+        let before = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
+        assert_eq!(before.state, if stalled.is_some() {
+            cas_types::VerificationDispatchState::Claimed
+        } else {
+            cas_types::VerificationDispatchState::Pending
+        });
 
         let held = core
             .prepare_premerge_verification(&task, repo, "factory/worker", "epic/train")
             .err()
             .expect("an unreviewed delivery stays held");
 
+        let second = serve_launch(2, &dispatch.id);
+        let after = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+        let count = |sql: &str| -> i64 {
+            rusqlite::Connection::open(root.join("cas.db")).unwrap()
+                .query_row(sql, [&dispatch.id], |row| row.get(0)).unwrap()
+        };
+        let recoveries = count("SELECT COUNT(*) FROM events WHERE json_extract(metadata,'$.code')='expired_verifier_claim_recovered' AND json_extract(metadata,'$.dispatch_id')=?1");
+        let claims = count("SELECT COUNT(*) FROM verification_capabilities WHERE dispatch_id=?1 AND verifier_agent_id IS NOT NULL");
+        if matches!(case, "heartbeat" | "lane") {
+            assert!(second.is_none(), "{case}");
+            assert_eq!(serde_json::to_value(&after).unwrap(), serde_json::to_value(&before).unwrap(), "{case}");
+            assert_eq!((recoveries, claims), (0, 1), "{case}");
+            assert!(held.data.is_none(), "{case}: {held:?}");
+            drop(resume_first);
+            stalled.unwrap().join().unwrap();
+            return;
+        }
         assert_eq!(
             held.data.as_ref().map(|data| data["reason"].clone()),
             Some(serde_json::json!("verifier_replacement_scheduled")),
-            "{held:?}"
+            "{case}: {held:?}"
         );
-        assert_eq!(launches.recv_timeout(wait).unwrap(), dispatch.id);
-        assert!(launches.recv_timeout(std::time::Duration::from_secs(2)).is_err());
+        let (replacement, finish) = second.expect("the retry's request claims the released dispatch");
+        assert_eq!((&after.id, &after.repository), (&dispatch.id, &dispatch.repository), "{case}");
+        assert_eq!(after.state, cas_types::VerificationDispatchState::Claimed, "{case}");
+        assert!(after.verifier_agent_id.is_some() && after.verifier_agent_id != before.verifier_agent_id, "{case}");
+        assert_eq!((recoveries, claims), (i64::from(stalled.is_some()), 2), "{case}");
+        if let Some(stalled) = stalled {
+            drop(resume_first);
+            stalled.join().unwrap();
+            let kept = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
+            assert_eq!(serde_json::to_value(&kept).unwrap(), serde_json::to_value(&after).unwrap(), "{case}");
+        }
+        drop(finish);
+        replacement.join().unwrap();
     }
 
     #[test]
@@ -1591,10 +1984,18 @@ mod tests {
         std::fs::write(
             &script,
             r#"#!/bin/sh
+codex_home=${CODEX_HOME:-"$HOME/.codex"}
 if [ "$1" = login ]; then
-    [ -f "$CODEX_HOME/auth.json" ] || exit 1
+    [ -f "$codex_home/auth.json" ] || exit 1
     echo 'Logged in using ChatGPT'
     exit 0
+fi
+if [ "$1" = exec ] && [ -n "$CAS_TEST_VERIFIER_ACCOUNTS" ]; then
+    printf '%s\n' "${codex_home##*/}" >> "$CAS_TEST_VERIFIER_ACCOUNTS"
+    if [ "${codex_home##*/}" = .codex ] || [ "$CAS_TEST_VERIFIER_STATUS" = all_exhausted ]; then
+        echo 'ERROR: Your workspace is out of credits. Add credits to continue.' >&2
+        exit 1
+    fi
 fi
 if [ "$CAS_TEST_VERIFIER_STATUS" = late_error ] || [ "$CAS_TEST_VERIFIER_STATUS" = harness_failed ] || [ "$CAS_TEST_VERIFIER_STATUS" = malformed ] || [ "$CAS_TEST_VERIFIER_STATUS" = target_move ] || [ "$CAS_TEST_VERIFIER_STATUS" = no_code ]; then
     while [ ! -f "$CAS_TEST_VERIFIER_GATE" ]; do sleep 0.05; done
@@ -1615,6 +2016,11 @@ if [ "$CAS_TEST_VERIFIER_STATUS" = harness_failed ]; then
 fi
 [ -f "$CODEX_HOME/auth.json" ] || { echo '401 Unauthorized: Missing bearer' >&2; exit 1; }
 [ "$CAS_INTERNAL_LLM" = 1 ] && [ -z "$CAS_AGENT_ROLE$CAS_AGENT_ID$CAS_SESSION_ID" ] || exit 2
+while [ "$#" -gt 1 ] && [ "$1" != --model ]; do shift; done
+[ "$2" = gpt-6.1-sol ] && [ "$3" = -c ] && [ "$4" = 'model_reasoning_effort="high"' ] || {
+    printf 'unexpected verifier route: %s\n' "$*" >&2
+    exit 2
+}
 cat "$CAS_TEST_VERIFIER_RESPONSE"
 "#,
         )
@@ -1622,10 +2028,15 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         // cas-bdde: a logged-in Claude CLI, written before any child runs.
         let claude = bin.join("claude");
-        std::fs::write(
-            &claude,
-            "#!/bin/sh\n[ \"$1\" = --version ] && { echo '9.9.9 (Claude Code)'; exit 0; }\necho '{\"loggedIn\":true}'\n",
-        )
+        std::fs::write(&claude, r#"#!/bin/sh
+[ "$1" = --version ] && { echo '9.9.9 (Claude Code)'; exit 0; }
+if [ "$1" = -p ] && [ -n "$CAS_TEST_VERIFIER_ACCOUNTS" ]; then
+    printf '%s\n' "${CLAUDE_CONFIG_DIR##*/}" >> "$CAS_TEST_VERIFIER_ACCOUNTS"
+    echo "You've hit your limit"
+    exit 1
+fi
+echo '{"loggedIn":true}'
+"#)
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         // cas-40040: the read-only sandbox preflight probes `bwrap` on PATH.
@@ -1705,6 +2116,8 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             )
             .unwrap();
             let mut task = Task::new("cas-381f-auto".into(), "Automatic verifier fixture".into());
+            // This fixture has a local-only target and no publication remote.
+            task.delivery_mode = cas_types::DeliveryMode::LocalMerge;
             task.status = cas_types::TaskStatus::AwaitingMerge;
             task.depth = cas_types::TaskDepth::Deep;
             task.assignee = Some("worker".into());
@@ -1810,7 +2223,8 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
                             .current_dir(repo)
                             .args(["merge-base", "--is-ancestor", &source, "epic/train"])
                             .status()
-                            .is_ok_and(|s| s.success()),
+                            .is_ok_and(|s| s.success())
+                            && !crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap().is_empty(),
                         "target_move" => cas_store::get_latest_verification_dispatch(&root, &task.id)
                             .unwrap().is_some_and(|latest| latest.id != dispatch.id
                                 && cas_store::get_verification_for_dispatch(&root, &latest.id).unwrap()
@@ -1896,12 +2310,10 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
                     )
                     .is_empty()
                 );
-                if status == "approved" {
-                    assert!(
-                        prompts.is_empty(),
-                        "approval must not wake the supervisor: {prompts:?}"
-                    );
-                }
+                // GH #2365: the landed merge opens the supervisor's next step,
+                // so it wakes it exactly once.
+                assert_eq!(prompts.len(), 1, "a landed automatic merge wakes the supervisor once: {prompts:?}");
+                assert!(prompts[0].prompt.contains(&dispatch.id), "{prompts:?}");
             } else if status == "late_error" {
                 // A late verifier error on a settled dispatch stays silent.
                 assert!(prompts.is_empty(), "no recovery notice: {prompts:?}");
@@ -2021,8 +2433,11 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
         }
         // GH #1867: a no-code close dispatch has no candidate proof. The same
         // daemon-owned verifier reviews it and records the exact verdict, and
-        // the owner hears about either outcome.
-        for status in ["approved", "rejected"] {
+        // the owner hears about either outcome. GH #2383: an approval of a
+        // train delivery whose worker blocked on the wait closes it for the
+        // train owner; a real gate stays held and is recorded on the task.
+        for case in ["approved", "foreign-train", "rejected"] {
+            let status = if case == "rejected" { "rejected" } else { "approved" };
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path();
             super::super::tests::run(repo, &["init", "-q", "-b", "main"]);
@@ -2105,6 +2520,13 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             task.execution_note = Some("no-code".into());
             task.external_ref = Some("artifact:cas-e50f/report".into());
             core.open_task_store().unwrap().add(&task).unwrap();
+            let mut train = Task::new("cas-2383-train".into(), "Train".into());
+            train.task_type = cas_types::TaskType::Epic;
+            train.epic_verification_owner = Some(if case == "foreign-train" { "other-owner".into() } else { owner.id.clone() });
+            core.open_task_store().unwrap().add(&train).unwrap();
+            core.open_task_store().unwrap().add_dependency(&cas_types::Dependency::new(
+                task.id.clone(), train.id.clone(), cas_types::DependencyType::ParentChild,
+            )).unwrap();
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let request = serde_json::from_value(serde_json::json!({
                 "id": task.id, "reason": "External artifact published; no source changes",
@@ -2123,6 +2545,12 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             assert!(owns(&root, &dispatch));
             assert_ne!(dispatch.verifier_agent_id.as_deref(), Some(worker.id.as_str()));
             assert_ne!(dispatch.verifier_agent_id.as_deref(), Some(owner.id.as_str()));
+            // The worker records the documented verification wait (GH #2383).
+            let wait = crate::mcp::tools::core::task::block_hold::verification_wait_note(&dispatch.id);
+            let blocked = runtime.block_on(core.cas_task_update(rmcp::handler::server::wrapper::Parameters(
+                serde_json::from_value(serde_json::json!({"id": task.id, "status": "blocked", "notes": wait})).unwrap(),
+            ))).unwrap();
+            assert_ne!(blocked.is_error, Some(true), "{blocked:?}");
             std::fs::write(&gate, "go").unwrap();
             broker.join().unwrap();
             let prompts = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
@@ -2133,35 +2561,19 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             assert_eq!(verdict.status.to_string(), status);
             assert_eq!(verdict.agent_id,
                 cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap().verifier_agent_id);
-            // Approval queues the ordinary close recovery; a held verdict
-            // queues its own notice. Either way the owner sees one row.
+            let closed = core.open_task_store().unwrap().get(&task.id).unwrap();
+            assert_eq!(closed.status == cas_types::TaskStatus::Closed, status == "approved",
+                "{case}: {:?} notes {}; notices {prompts:?}", closed.status, closed.notes);
+            // Approval closes and tells the worker; a held verdict queues its
+            // own notice. Either way one row names the dispatch.
             assert_eq!(
                 prompts.iter().filter(|row| row.prompt.contains(&dispatch.id)).count(),
                 1,
                 "{status}: {prompts:?}"
             );
-            eprintln!("NO_CODE_CLOSE status={status} dispatch={} verifier={:?} verdict={}",
+            eprintln!("NO_CODE_CLOSE case={case} status={status} dispatch={} verifier={:?} verdict={}",
                 dispatch.id, verdict.agent_id, verdict.id);
         }
-        // With no eligible home left, the refusal names each home's state
-        // instead of blaming only the logged-out default home.
-        std::fs::write(
-            account.join("sessions/usage.jsonl"),
-            serde_json::json!({
-                "timestamp": chrono::Utc::now(), "payload": {"rate_limits": {
-                    "primary": {"used_percent": 100.0, "window_minutes": 10080,
-                        "resets_at": (chrono::Utc::now() + chrono::Duration::days(2)).timestamp()}
-                }}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let refused = command(env.home(), &env.home().join("verdict.json")).unwrap_err();
-        for needle in [".codex-review", "100%", " ET", "not logged in"] {
-            assert!(refused.contains(needle), "{needle}: {refused}");
-        }
-        // cas-bdde: with every Codex home ineligible, an eligible Claude home
-        // runs the same verifier, and the notice names harness and account.
         let claude_home = env.home().join(".claude-review");
         std::fs::create_dir_all(&claude_home).unwrap();
         let reset = (chrono::Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
@@ -2174,15 +2586,40 @@ cat "$CAS_TEST_VERIFIER_RESPONSE"
             .to_string(),
         )
         .unwrap();
-        let (fallback, notice) = command(env.home(), &env.home().join("verdict.json")).unwrap();
-        assert!(fallback.get_args().any(|arg| arg == "-p"), "{fallback:?}");
-        assert!(
-            // HOME is the short socket alias (cas-3f0a); compare the directories.
-            fallback.get_envs().any(|(key, value)| key == "CLAUDE_CONFIG_DIR"
-                && value.is_some_and(|dir| std::fs::canonicalize(dir).ok() == std::fs::canonicalize(&claude_home).ok())),
-            "{fallback:?}"
-        );
-        let notice = notice.expect("fallback notice");
-        assert!(notice.contains("Claude") && notice.contains("review"), "{notice}");
+        std::fs::write(env.home().join(".codex/auth.json"), "{}").unwrap();
+        let launches = env.home().join("verifier-accounts");
+        let response = env.home().join("quota-response.json");
+        std::fs::write(&response, r#"{"status":"rejected","summary":"Fixture verdict"}"#).unwrap();
+        env.set("CAS_TEST_VERIFIER_ACCOUNTS", &launches);
+        env.set("CAS_TEST_VERIFIER_RESPONSE", &response);
+        let (_dir, core, _, dispatches) = contention_fixture(&["cas-credit-retry", "cas-credit-exhausted"]);
+        env.set("CAS_ROOT", &core.cas_root);
+        for ((task, dispatch), mode, attempts, status) in [
+            (&dispatches[0], "one_exhausted", vec![".codex", ".codex-review"], VerificationStatus::Rejected),
+            (&dispatches[1], "all_exhausted", vec![".codex-review", ".claude-review"], VerificationStatus::SupervisorCall),
+        ] {
+            env.set("CAS_TEST_VERIFIER_STATUS", mode);
+            std::fs::write(&launches, "").unwrap();
+            launch_local(&core, task, dispatch).unwrap().unwrap().join().unwrap();
+            assert_eq!(std::fs::read_to_string(&launches).unwrap().lines().collect::<Vec<_>>(), attempts);
+            let verdict = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id).unwrap().unwrap();
+            assert_eq!(verdict.status, status);
+            assert!(launch_local(&core, task, dispatch).unwrap().is_none());
+            let prompts = crate::store::open_prompt_queue_store(&core.cas_root).unwrap().peek_all(10).unwrap();
+            assert_eq!(prompts.iter().filter(|row| row.prompt.contains(&dispatch.id)).count(), 1);
+            if status == VerificationStatus::SupervisorCall {
+                assert!(waiting_on_exhausted_accounts(&verdict));
+                for name in attempts {
+                    assert!(verdict.summary.contains(name));
+                }
+            }
+        }
+        let provider = crate::accounts::Provider::Codex;
+        let accounts = crate::account_registry::collect_for(provider, env.home(), false).unwrap();
+        let policy = crate::account_selection::load_policy(Some(&core.cas_root));
+        let now = chrono::Utc::now();
+        assert!(crate::account_selection::launch_choice(&accounts, provider, now, &policy).recommended.is_none());
+        let eligible = crate::account_selection::launch_choice(&accounts, provider, now + chrono::Duration::hours(1), &policy);
+        assert_eq!(eligible.recommended.unwrap().account.name, "main");
     }
 }

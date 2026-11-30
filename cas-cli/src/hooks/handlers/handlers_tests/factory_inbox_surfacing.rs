@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 use crate::hooks::handlers::handle_user_prompt_submit;
 use crate::test_support::TestEnvGuard;
-use crate::types::{EntryType, Task, TaskStatus};
+use crate::types::{Task, TaskStatus};
 
 const SESSION: &str = "cas-src-happy-jay-91";
 const WORKER: &str = "ready-cheetah-71";
@@ -184,7 +184,9 @@ fn cas_0660_a_withdrawn_director_merge_alert_is_not_surfaced() {
             } else {
                 crate::hooks::handlers::handlers_middle::factory_inbox::surface_factory_inbox(Some(temp.path()), &hook)
             };
-            let shown = surfaced.as_deref().is_some_and(|text| text.contains(token));
+            // A stamped alert is an unclassified wake: the supervisor gets the
+            // one-line pointer naming its handle, not the body (cas-1a8e).
+            let shown = surfaced.as_deref().is_some_and(|text| text.contains(token) || text.contains(&format!("msg {id})")));
             assert_eq!(shown, !(withdrawn && stamped), "withdrawn={withdrawn} stamped={stamped} boundary={tool_boundary}: {surfaced:?}");
             if withdrawn && stamped {
                 // Receipted, so the next turn does not surface it again.
@@ -385,9 +387,8 @@ fn supervisor_turn_writes_receipts_for_every_inbox_alias() {
     assert_receipted_for_every_alias(&store, &aliases);
 }
 
-/// An empty supervisor inbox adds no per-prompt context.
 #[test]
-fn supervisor_turn_without_mail_adds_no_context() {
+fn supervisor_turn_without_mail_emits_initial_state_then_stays_quiet() {
     let mut env = TestEnvGuard::new();
     supervisor_env(&mut env);
     let temp = TempDir::new().unwrap();
@@ -395,7 +396,10 @@ fn supervisor_turn_without_mail_adds_no_context() {
 
     let context =
         context_of(&handle_user_prompt_submit(&input("supervisor"), Some(temp.path())).unwrap());
-    assert!(context.is_empty(), "{context}");
+    assert!(context.contains("<cas-state>"), "{context}");
+    assert!(!context.contains("[incoming messages]"), "{context}");
+    let unchanged = context_of(&handle_user_prompt_submit(&input("supervisor"), Some(temp.path())).unwrap());
+    assert!(unchanged.is_empty(), "{unchanged}");
 }
 
 #[test]
@@ -444,13 +448,8 @@ fn supervisor_terminal_input_enters_history_but_harness_envelopes_do_not() {
     assert!(history[0].processed_at.is_some());
 }
 
-/// cas-b657 (GH #375): the real UserPromptSubmit handler must preserve useful
-/// operator context in a factory worker session while rejecting every known
-/// machine origin. The test parses the actual hook wire shape and delivers it
-/// through the factory authority: hook dispatch enriches the raw prompt from
-/// typed sidecar metadata, never a marker parsed out of rendered display text.
 #[test]
-fn factory_worker_captures_operator_context_but_not_typed_machine_relays() {
+fn factory_worker_keeps_operator_and_machine_prompts_in_attribution_only() {
     let mut env = TestEnvGuard::new();
     let project = TempDir::new().unwrap();
     let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
@@ -527,19 +526,7 @@ fn factory_worker_captures_operator_context_but_not_typed_machine_relays() {
         .unwrap()
         .list()
         .unwrap();
-    assert!(
-        entries.iter().any(|entry| {
-            entry.entry_type == EntryType::Context
-                && entry.content.contains("preserve the operator instruction")
-        }),
-        "an absent typed provenance field is the explicit operator case: {entries:#?}"
-    );
-    assert!(
-        entries
-            .iter()
-            .all(|entry| !entry.content.contains("updatedAt changes only")),
-        "all three typed machine origins must be excluded without parsing their text: {entries:#?}"
-    );
+    assert!(entries.is_empty());
 }
 
 /// Session isolation must hold on the surfacing path exactly as it does on the
@@ -1521,6 +1508,76 @@ fn a_never_silent_worker_sees_a_claimed_message_at_its_next_tool_boundary_cas_b5
     assert!(again.hook_specific_output.is_none(), "a surfaced message is delivered once");
 }
 
+/// GH #2062: a worker's blocker reached a supervisor mid tool call and stayed
+/// gated with no wake attempt for 342 s. The daemon's re-offer claims the
+/// row, which hides it from hooks, so a tool boundary inside that window
+/// found nothing and advanced its mail cursor past the row's only inbox
+/// signal. When the declined wake parked the row and released the claim,
+/// no later tool boundary looked again.
+#[test]
+fn a_blocker_parked_behind_a_busy_supervisor_surfaces_at_its_next_tool_boundary_gh2062() {
+    const SUPERVISOR: &str = "loyal-bear-96";
+    let mut env = TestEnvGuard::new();
+    supervisor_env(&mut env);
+    let project = TempDir::new().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let store = store_at_root(&cas_root);
+    let transcript = project.path().join("session.jsonl");
+    let mut hook = input("supervisor");
+    hook.cwd = project.path().to_string_lossy().into_owned();
+    hook.transcript_path = Some(transcript.to_string_lossy().into_owned());
+    hook.prompt_id = Some("turn-1".into());
+    std::fs::write(
+        &transcript,
+        format!(
+            "{{\"type\":\"user\",\"sessionId\":\"{}\",\"promptId\":\"turn-1\",\"timestamp\":\"{}\",\"message\":{{\"content\":\"review the train\"}}}}\n",
+            hook.session_id,
+            (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339(),
+        ),
+    )
+    .unwrap();
+    crate::hooks::turn_context::record_prompt_hook(&cas_root, &hook);
+    hook.hook_event_name = "PostToolUse".into();
+    hook.tool_name = Some("Bash".into());
+
+    let initial = context_of(&handle_user_prompt_submit(&input("supervisor"), Some(&cas_root)).unwrap());
+    assert!(initial.contains("<cas-state>"), "{initial}");
+
+    let blocker = "Measurement report awaits credentialed result JSON";
+    let id = store.enqueue_with_session(WORKER, SUPERVISOR, blocker, SESSION).unwrap();
+    // A tool boundary inside the daemon's claim window sees nothing.
+    assert!(store.claim_recipient_transport(id, SUPERVISOR).unwrap());
+    assert!(crate::hooks::handle_post_tool_use(&hook, Some(&cas_root)).unwrap().hook_specific_output.is_none());
+    // The enqueue's signal predates that drain's cursor.
+    std::fs::write(
+        cas_root.join("inbox-signal").join(cas_store::inbox_signal_file_name(SUPERVISOR)),
+        "0",
+    )
+    .unwrap();
+    // The wake is declined for the in-flight tool call; the row is parked.
+    store.record_wake_gate_decline(id, "tool call in flight").unwrap();
+    store
+        .park_for_busy_recipient(id, Some("tool call in flight"), chrono::Utc::now() + chrono::Duration::seconds(30))
+        .unwrap();
+
+    let output = crate::hooks::handle_post_tool_use(&hook, Some(&cas_root)).unwrap();
+    let Some(HookSpecificOutput::PostToolUse { additional_context: Some(context) }) = output.hook_specific_output else {
+        panic!("the parked blocker must surface at the supervisor's next tool boundary");
+    };
+    assert!(context.contains(blocker), "{context}");
+    let report = store.message_delivery_report(id).unwrap().unwrap();
+    assert_eq!(report.recipient_receipt, Some(cas_store::SurfacingSource::HookSurfaced));
+    // A later re-signal makes the boundary read the store again, but a
+    // surfaced row never shows twice.
+    std::fs::write(
+        cas_root.join("inbox-signal").join(cas_store::inbox_signal_file_name(SUPERVISOR)),
+        i64::MAX.to_string(),
+    )
+    .unwrap();
+    let again = crate::hooks::handle_post_tool_use(&hook, Some(&cas_root)).unwrap();
+    assert!(!serde_json::to_string(&again).unwrap().contains(blocker), "surfaced once");
+}
+
 /// cas-7ce4: after cas-b5ad a busy Claude worker sees a claimed message at a
 /// tool boundary, and Claude Code then renders the teams copy it held as the
 /// next turn's teammate message. That turn must say the message was already
@@ -1953,7 +2010,8 @@ fn cas_6ccb_a_repeat_named_by_the_turn_pointer_gets_one_note() {
 }
 
 /// cas-bf890 (GH #1215 §3): write one CAS-stamped digest notice for the
-/// supervisor, as the abandonment producer does for an ended recipient.
+/// supervisor, as the abandonment producer did for an ended recipient before
+/// cas-7aca made those notices state. Stored rows keep this kind.
 fn insert_digest_notice(temp: &TempDir, n: usize) -> i64 {
     let conn = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
     conn.execute(

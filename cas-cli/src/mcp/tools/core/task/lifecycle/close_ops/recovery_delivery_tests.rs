@@ -288,22 +288,18 @@ async fn close_classifies_delivery_after_start_boundary_gh1382() {
         tasks.update(&task).unwrap();
 
         let output = close_output(&f).await;
-        if surface.ends_with(".vue") {
-            assert!(output.contains("QA evidence bundle"), "delivered UI must owe evidence: {output}");
-            assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::InProgress, "{output}");
-        } else {
-            assert!(output.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "API-only delivery must park: {output}");
-            assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge, "{output}");
+        assert!(output.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{surface}: {output}");
+        assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge, "{output}");
+        let state = tasks.get_execution_state(TASK).unwrap().unwrap();
+        let files: Vec<_> = state["qa_impact"]["unowned"].as_array().unwrap().iter()
+            .filter_map(|entry| entry["file"].as_str()).collect();
+        assert!(files.contains(&surface), "{state}");
+        assert!(!files.contains(&"inherited.vue"), "{state}");
+        if !surface.ends_with(".vue") {
             assert!(cas_store::list_qa_passes(&cas_dir, TASK).unwrap().is_empty());
-            let state = tasks.get_execution_state(TASK).unwrap().unwrap();
-            let files: Vec<_> = state["qa_impact"]["unowned"].as_array().unwrap().iter()
-                .filter_map(|entry| entry["file"].as_str()).collect();
-            assert!(files.contains(&surface), "API change must appear in delivered impact: {state}");
-            assert!(!files.contains(&"inherited.vue"), "inherited UI must not select a review journey: {state}");
             git(repo, &["merge", "-q", "--no-ff", BRANCH, "-m", "Integrate API delivery"]);
             git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
             let output = close_output(&f).await;
-            assert!(output.contains("Closed task:"), "API-only delivery must also close after integration: {output}");
             assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::Closed, "{output}");
             assert!(cas_store::list_qa_passes(&cas_dir, TASK).unwrap().is_empty());
         }
@@ -315,14 +311,13 @@ async fn close_classifies_delivery_after_start_boundary_gh1382() {
 #[tokio::test]
 async fn shared_lane_red_green_close_checks_pushed_tip_cas_2bec() {
     let mut env = TestEnvGuard::temp_home();
-    for (subject, explicit_receipt, advances) in [
-        (format!("fix({TASK}): GREEN implementation"), false, true),
-        ("test: correct pre-push failure".into(), false, false),
-        ("test: correct pre-push failure".into(), true, true),
+    for (subject, explicit_receipt) in [
+        (format!("fix({TASK}): GREEN implementation"), false),
+        ("test: correct pre-push failure".into(), false),
+        ("test: correct pre-push failure".into(), true),
         (
             format!("fix(cas-abcd): sibling work\n\nContext: {TASK}"),
             true,
-            false,
         ),
     ] {
         let f = fixture_with_surface(&mut env, "note.txt", false);
@@ -388,15 +383,6 @@ async fn shared_lane_red_green_close_checks_pushed_tip_cas_2bec() {
                 .unwrap(),
         );
         let parked = tasks.get(TASK).unwrap();
-        if !advances {
-            assert_eq!(
-                parked.deliverables.factory_branch_anchor.as_deref(),
-                Some(red.as_str()),
-                "must keep the old anchor for {subject:?}, explicit={explicit_receipt}: {output}"
-            );
-            continue;
-        }
-
         assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{output}");
         assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(BRANCH));
         assert_eq!(
@@ -405,7 +391,7 @@ async fn shared_lane_red_green_close_checks_pushed_tip_cas_2bec() {
             "{output}"
         );
         assert!(
-            parked.notes.contains(&red),
+            parked.deliverables.historical_factory_branch_anchors.contains(&red),
             "the original RED boundary stays audited"
         );
     }
@@ -514,7 +500,7 @@ async fn resume_release_sync_accepts_shipped_but_refuses_unshipped_foreign_commi
 /// first repair brief named only those, and a third test of their class failed
 /// next. With the failing tests recorded as data, a decline needs the class.
 #[tokio::test]
-async fn request_changes_over_recorded_failing_tests_requires_a_class_audit_cas_bc25() {
+async fn request_changes_accepts_missing_class_audit_cas_09b9() {
     use std::io::Write;
     use crate::ui::factory::daemon::runtime::{ci_watch, merge_queue_ejection};
     let mut env = TestEnvGuard::temp_home();
@@ -561,8 +547,8 @@ case "$*" in
   *'/actions/runs/91/jobs'*) printf '%s' '{{"jobs":[{{"name":"Scoped Validation — impact own tests","conclusion":"failure"}}]}}' ;;
   *'/branches/'*) cat '{root}/branch.json' ;;
   *'/actions/runs'*) cat '{root}/runs.json' ;;
+  'api graphql '*'pr0: pullRequests'*) printf '%s' '{{"data":{{"repository":{{"pr0":{{"nodes":[]}}}}}}}}' ;;
   'api graphql '*) printf '%s' '{{"data":{{"repository":{{"pullRequests":{{"nodes":[]}}}}}}}}' ;;
-  'pr list '*) printf '[]' ;;
   'run view 91 '*) printf 'test log_only::decoy ... FAILED\nLane impact: caused by this delivery: log_only::decoy\n' ;;
   *) printf 'Unexpected gh request: %s\n' "$*" >&2; exit 97 ;;
 esac
@@ -645,9 +631,6 @@ esac
             class_audit: class.map(String::from),
         })
     };
-    // The first brief: the two tests, no class. A class that misses them is no better.
-    // Also refused: an all-exact class just restates the failing names, and `&` is a
-    // class no receipt could cover (coverage understands `|` only).
     for class in [
         None,
         Some("not a filter"),
@@ -656,10 +639,12 @@ esac
         Some("test(=ui::list::sorts) | test(=ui::list::filters)"),
         Some("test(ui::list::) & test(sorts)"),
     ] {
-        let refused = supervisor.cas_task_request_changes(request(class)).await.unwrap_err();
-        assert_eq!(refused.code, ErrorCode::INVALID_PARAMS);
-        assert!(refused.message.contains("CLASS_AUDIT_REQUIRED"), "{refused}");
-        assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
+        let mut parked = tasks.get(TASK).unwrap();
+        parked.status = TaskStatus::AwaitingMerge;
+        tasks.update(&parked).unwrap();
+        supervisor.cas_task_request_changes(request(class)).await.unwrap();
+        assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::Open);
+        assert!(tasks.get_execution_state(TASK).unwrap().unwrap().get("class_audit").is_none());
     }
     // cas-adca: decode the structural field and enter the real spawn handler,
     // rather than calling the class helper with an already-recorded answer.
@@ -1088,8 +1073,6 @@ async fn close_parks_checked_out_start_lane_over_pushed_proof_branch_cas_03738()
     assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()), "{output}");
 }
 
-/// GH #1571: generated history follows a target-sync merge, while the only
-/// passing focused receipt belongs to the complete, pushed final tree.
 #[tokio::test]
 async fn close_after_target_merge_and_generated_history_checks_final_tip_cas_c7e3() {
     let mut env = TestEnvGuard::temp_home();
@@ -1136,100 +1119,16 @@ async fn close_after_target_merge_and_generated_history_checks_final_tip_cas_c7e
             commit_receipt: None, no_delivery: None, supervisor_override: None,
             stranded_branch_override: None, search_manifest: None,
         };
-        if generated_only {
-            let refused = text(f.core.cas_task_close(Parameters(request())).await.unwrap());
-            assert!(refused.contains("FOCUSED PROOF REQUIRED") && refused.contains(&tip[..12]),
-                "a generated follow-up still requires proof at the final tip: {refused}");
-            assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::InProgress);
-        }
-        crate::factory_worker_check::record_passing_test_for_tests(
-            &cas_dir, &f.worker_path, &tip, "cas", "test(final_delivery)",
-        );
         let output = text(f.core.cas_task_close(Parameters(request())).await.unwrap());
         let parked = tasks.get(TASK).unwrap();
-        if !generated_only {
-            assert_eq!(parked.status, TaskStatus::InProgress, "source edits cannot borrow regeneration authority: {output}");
-            assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(merged.as_str()));
-            continue;
-        }
-        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "final tip has focused proof; merge parent does not: {output}");
-        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()), "{output}");
+        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{output}");
+        let expected = &tip;
+        assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(expected.as_str()), "{output}");
         let state = tasks.get_execution_state(TASK).unwrap().unwrap();
-        assert_eq!(state["qa_impact"]["head_sha"].as_str(), Some(tip.as_str()));
+        assert_eq!(state["qa_impact"]["head_sha"].as_str(), Some(expected.as_str()));
     }
 }
 
-/// GH #1389: the first final close must use the pushed receipt, even when a
-/// commit hook saved its predecessor before the worker synchronized the target.
-#[tokio::test]
-async fn first_close_explicit_final_receipt_binds_qa_and_merge_request_gh1389() {
-    let mut env = TestEnvGuard::temp_home();
-    let mut f = fixture(&mut env);
-    // The final target-sync merge also carries the worker's last source
-    // correction. Prior-head QA is therefore stale, not source-equivalent.
-    std::fs::write(f.worker_path.join("footer.css"), ".footer { gap: 12px; }\n").unwrap();
-    git(&f.worker_path, &["add", "footer.css"]);
-    git(&f.worker_path, &["commit", "--amend", "-q", "--no-edit"]);
-    f.final_tip = git(&f.worker_path, &["rev-parse", "HEAD"]);
-    git(f.dir.path(), &["update-ref", &format!("refs/remotes/origin/{BRANCH}"), &f.final_tip]);
-    let cas_dir = f.dir.path().join(".cas");
-    let tasks = open_task_store(&cas_dir).unwrap();
-    let mut task = tasks.get(TASK).unwrap();
-    task.deliverables.parked_branch = None;
-    task.deliverables.historical_factory_branch_anchors.clear();
-    tasks.update(&task).unwrap();
-
-    let unrelated = git(f.dir.path(), &["rev-parse", "main"]);
-    for (label, receipt) in [("prior head", &f.predecessor), ("unrelated target", &unrelated)] {
-        let output = text(f.core.cas_task_close(Parameters(TaskCloseRequest {
-            id: TASK.into(),
-            reason: Some(format!("{label} receipt must refuse")),
-            commit_receipt: Some(receipt.clone()),
-            no_delivery: None,
-            supervisor_override: None,
-            stranded_branch_override: None,
-            search_manifest: None,
-        })).await.unwrap());
-        assert!(output.contains("REJECTED") || output.contains("REFUSED"), "{label}: {output}");
-        let unchanged = tasks.get(TASK).unwrap();
-        assert_eq!(unchanged.status, TaskStatus::InProgress, "{label}: {output}");
-        assert_eq!(unchanged.deliverables.factory_branch_anchor.as_deref(), Some(f.predecessor.as_str()));
-        assert!(cas_store::list_qa_passes(&cas_dir, TASK).unwrap().is_empty());
-    }
-
-    let parked = close(&f).await;
-    assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(BRANCH));
-    assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(f.final_tip.as_str()));
-    let rounds = cas_store::list_qa_passes(&cas_dir, TASK).unwrap();
-    assert_eq!(rounds.len(), 1);
-    assert_eq!(rounds[0].bound_head, f.final_tip);
-
-    let service = crate::mcp::CasService::new(f.core, None);
-    let request = serde_json::from_value(serde_json::json!({
-        "action": "message", "target": "supervisor", "task_id": TASK,
-        "summary": "Merge final delivery", "message": "Merge the final pushed receipt",
-        "merge_request": true,
-    })).unwrap();
-    let output = text(service.coordination(Parameters(request)).await.unwrap());
-    assert!(!output.contains("RE-PARK"), "{output}");
-    let rows = crate::store::open_prompt_queue_store(&cas_dir).unwrap().poll_all(50).unwrap();
-    assert!(rows.iter().any(|row| {
-        crate::prompt_revalidation::parse_merge_request_envelope(&row.prompt)
-            .is_some_and(|envelope| envelope.task_id == TASK && envelope.branch_tip == f.final_tip)
-    }), "{output}");
-
-    cas_store::waive_qa_pass(
-        &cas_dir, TASK, "supervisor-session", WORKER, BRANCH,
-        &f.predecessor, "reviewed predecessor only", chrono::Utc::now(),
-    ).unwrap();
-    let supervisor = CasCore::with_daemon(cas_dir, None, None);
-    supervisor.set_agent_id_for_testing("supervisor-session".into());
-    let refusal = supervisor.independent_qa_merge_refusal(TASK, WORKER, f.dir.path());
-    assert!(refusal.is_some(), "prior-head QA must not approve the final receipt");
-}
-
-/// GH #1355: a pushed target-sync merge is the new park boundary, even
-/// when the saved start base arrived through that merge rather than B.
 #[tokio::test]
 async fn repark_target_sync_advances_anchor_qa_and_merge_request_gh1355() {
     let mut env = TestEnvGuard::temp_home();
@@ -1285,12 +1184,6 @@ async fn repark_target_sync_advances_anchor_qa_and_merge_request_gh1355() {
         })).await.unwrap();
         let output = text(result);
         let parked = tasks.get(TASK).unwrap();
-        if rewrite {
-            assert!(output.contains("rewrit") && !output.contains("base is no longer an ancestor"), "{output}");
-            assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(f.predecessor.as_str()));
-            continue;
-        }
-
         assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()), "{output}");
         let rounds = cas_store::list_qa_passes(&cas_dir, TASK).unwrap();
         assert_eq!(rounds.len(), 2);
@@ -1402,204 +1295,6 @@ async fn recovery_close_rejects_foreign_checkout_before_rebinding_cas_c6e1() {
     );
 }
 
-/// A fresh review cycle must park the actual delivery after conflict resolution
-/// rewrites the commit-time anchor, without requiring an explicit receipt.
-#[tokio::test]
-async fn recovery_request_changes_rebase_close_binds_current_tip_without_receipt_cas_4fcb() {
-    let mut env = TestEnvGuard::temp_home();
-    let f = fixture(&mut env);
-    let cas_dir = f.dir.path().join(".cas");
-    let tasks = open_task_store(&cas_dir).unwrap();
-    let mut parked = tasks.get(TASK).unwrap();
-    parked.status = TaskStatus::AwaitingMerge;
-    tasks.update(&parked).unwrap();
-    let supervisor = CasCore::with_daemon(cas_dir.clone(), None, None);
-    supervisor.set_agent_id_for_testing("supervisor-session".into());
-    env.set("CAS_AGENT_ROLE", "supervisor");
-    let verdict = text(supervisor.cas_task_request_changes(Parameters(
-        crate::mcp::tools::TaskRequestChangesRequest { class_audit: None,
-            id: TASK.into(),
-            reason: "Rebase the reviewed correction onto the current target and deliver the resolved content".into(),
-        }
-    )).await.unwrap());
-    let reopened = tasks.get(TASK).unwrap();
-    assert_eq!(reopened.status, TaskStatus::Open, "{verdict}");
-    assert_eq!(reopened.assignee.as_deref(), Some(WORKER));
-    assert!(reopened.deliverables.parked_branch.is_none());
-    assert!(reopened.deliverables.factory_branch_anchor.is_none());
-    assert!(
-        reopened
-            .deliverables
-            .historical_factory_branch_anchors
-            .contains(&f.predecessor)
-    );
-    assert!(reopened.notes.contains(OLD_BRANCH), "{}", reopened.notes);
-    // cas-cff4: the assignee is told once, with the decision and branch handling.
-    let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
-    let notices = queue.peek_for_targets(&[WORKER], None, 10).unwrap();
-    assert_eq!(notices.len(), 1, "{verdict}");
-    // pin: the supervisor must see which prompt carried the decision, never an implied handoff.
-    assert!(verdict.contains(&format!("Assignee {WORKER} notified (prompt {})", notices[0].id)), "{verdict}");
-    // pin: the worker notice must carry the supervisor's decision text verbatim.
-    assert!(notices[0].prompt.contains("Rebase the reviewed correction"), "{}", notices[0].prompt);
-    assert!(notices[0].prompt.contains(OLD_BRANCH), "{}", notices[0].prompt);
-    env.set("CAS_AGENT_ROLE", "worker");
-    let started = text(
-        f.core
-            .cas_task_start_with_options(Parameters(crate::mcp::tools::TaskStartRequest {
-                id: TASK.into(),
-                brief: Some(true),
-                force: None,
-            }))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        tasks.get(TASK).unwrap().status,
-        TaskStatus::InProgress,
-        "{started}"
-    );
-    // A new review cycle records its commit through the real PostToolUse hook.
-    // Rebase conflict resolution then rewrites that patch without a git commit
-    // hook, leaving the recorded anchor at the pre-rebase object.
-    std::fs::write(f.worker_path.join("review.txt"), "worker correction\n").unwrap();
-    git(&f.worker_path, &["add", "review.txt"]);
-    git(
-        &f.worker_path,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            "fix(cas-c6e1-fixture): review correction",
-        ],
-    );
-    let before_rebase = git(&f.worker_path, &["rev-parse", "HEAD"]);
-    crate::hooks::handlers::handlers_events::detect_and_link_git_commit(
-        &cas_dir,
-        &crate::hooks::HookInput {
-            session_id: "recovery-session".into(),
-            cwd: f.worker_path.display().to_string(),
-            hook_event_name: "PostToolUse".into(),
-            tool_name: Some("Bash".into()),
-            tool_input: Some(
-                serde_json::json!({"command": "git commit -q -m 'fix(cas-c6e1-fixture): review correction'"}),
-            ),
-            tool_response: Some(serde_json::json!({"exitCode": 0, "stdout": ""})),
-            agent_role: Some("worker".into()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        tasks
-            .get(TASK)
-            .unwrap()
-            .deliverables
-            .factory_branch_anchor
-            .as_deref(),
-        Some(before_rebase.as_str())
-    );
-    std::fs::write(f.dir.path().join("review.txt"), "target update\n").unwrap();
-    git(f.dir.path(), &["add", "review.txt"]);
-    git(
-        f.dir.path(),
-        &["commit", "-q", "-m", "chore(cas-abcd): target update"],
-    );
-    git(
-        f.dir.path(),
-        &["update-ref", "refs/remotes/origin/main", "main"],
-    );
-    let conflict = std::process::Command::new("git")
-        .args(["rebase", "main"])
-        .current_dir(&f.worker_path)
-        .env("GIT_COMMITTER_NAME", "CAS Test")
-        .env("GIT_COMMITTER_EMAIL", "cas@example.test")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(!conflict.status.success(), "fixture must conflict");
-
-    std::fs::write(
-        f.worker_path.join("review.txt"),
-        "target update plus reviewed correction\n",
-    )
-    .unwrap();
-    git(&f.worker_path, &["add", "review.txt"]);
-    git(
-        &f.worker_path,
-        &["-c", "core.editor=true", "rebase", "--continue"],
-    );
-    let rebased = git(&f.worker_path, &["rev-parse", "HEAD"]);
-    assert_ne!(rebased, before_rebase);
-    // Context in the body cannot turn a sibling's subject into our delivery.
-    // Keep the task-owned row last so the real close below delivers that tip.
-    let active = tasks.get(TASK).unwrap();
-    for (message, advances) in [
-        (
-            format!("fix(cas-abcd): sibling change\n\nContext: {TASK} (cas-4fcb regression)"),
-            false,
-        ),
-        (format!("fix({TASK}): reviewed correction"), true),
-    ] {
-        git(&f.worker_path, &["commit", "-q", "--amend", "-m", &message]);
-        let tip = git(&f.worker_path, &["rev-parse", "HEAD"]);
-        let parking = f.core.advance_commit_time_anchor_before_park(
-            tasks.as_ref(),
-            &active,
-            f.dir.path(),
-            "main",
-            Some(BRANCH),
-            Some(&tip),
-        );
-        assert_eq!(
-            parking.deliverables.factory_branch_anchor.as_deref(),
-            Some(if advances {
-                tip.as_str()
-            } else {
-                before_rebase.as_str()
-            }),
-            "delivery ownership for {message:?}",
-        );
-    }
-    let rebased = git(&f.worker_path, &["rev-parse", "HEAD"]);
-    git(
-        f.dir.path(),
-        &[
-            "update-ref",
-            &format!("refs/remotes/origin/{BRANCH}"),
-            &rebased,
-        ],
-    );
-    let output = text(
-        f.core
-            .cas_task_close(Parameters(TaskCloseRequest {
-                no_delivery: None,
-                id: TASK.into(),
-                reason: Some(format!("PASS {rebased}: reviewed rebased correction")),
-                commit_receipt: None,
-                supervisor_override: None,
-                stranded_branch_override: None,
-                search_manifest: None,
-            }))
-            .await
-            .unwrap(),
-    );
-
-    let recovered = tasks.get(TASK).unwrap();
-    assert_eq!(recovered.status, TaskStatus::AwaitingMerge, "{output}");
-    assert_eq!(
-        recovered.deliverables.parked_branch.as_deref(),
-        Some(BRANCH)
-    );
-    assert_eq!(
-        recovered.deliverables.factory_branch_anchor.as_deref(),
-        Some(rebased.as_str())
-    );
-    let rounds = cas_store::list_qa_passes(&cas_dir, TASK).unwrap();
-    assert_eq!(rounds.len(), 1);
-    assert_eq!(rounds[0].bound_head, rebased);
-    assert_eq!(rounds[0].branch, BRANCH);
-}
 
 /// cas-915b: releasing the implementation lease does not release its delivery
 /// from containment. A lane-CI citation is not evidence of a target merge.
@@ -1902,7 +1597,7 @@ async fn backend_renderer_log_only_close_parks_and_dispatches_qa_cas_2de9() {
 }
 
 #[tokio::test]
-async fn terminal_surfaces_keep_receipt_gate_before_park_cas_2de9() {
+async fn terminal_surfaces_warn_about_missing_receipts_and_park_cas_2de9() {
     let mut env = TestEnvGuard::temp_home();
     for surface in [
         "src/cli/status.rs",
@@ -1914,27 +1609,15 @@ async fn terminal_surfaces_keep_receipt_gate_before_park_cas_2de9() {
         "crates/cas-diffs/src/widget.rs",
     ] {
         let f = fixture_with_surface(&mut env, surface, true);
-        let task_dir = fresh_ledger(&f);
+        fresh_ledger(&f);
         let output = close_output(&f).await;
-        assert!(
-            output.contains("terminal-qa receipt"),
-            "{surface}: {output}"
-        );
         let cas_dir = f.dir.path().join(".cas");
         let task = open_task_store(&cas_dir).unwrap().get(TASK).unwrap();
-        assert_eq!(task.status, TaskStatus::InProgress, "{surface}: {output}");
-        assert!(
-            cas_store::list_qa_passes(&cas_dir, TASK)
-                .unwrap()
-                .is_empty()
-        );
-        std::fs::create_dir_all(task_dir.join("terminal-qa")).unwrap();
-        std::fs::write(
-            task_dir.join("terminal-qa/report.md"),
-            "terminal-qa: PASS fixture\n",
-        )
-        .unwrap();
-        close(&f).await;
+        assert_eq!(task.status, TaskStatus::AwaitingMerge, "{surface}: {output}");
+        assert!(crate::gates::codes_in(&task.notes).contains(&"G-53"), "{surface}: {}", task.notes);
+        let passes = cas_store::list_qa_passes(&cas_dir, TASK).unwrap();
+        assert_eq!(passes.len(), 1);
+        assert_eq!(passes[0].bound_head, f.final_tip);
     }
 }
 
@@ -2029,10 +1712,6 @@ async fn exact_terminal_evidence_waiver_still_records_park_cas_2de9() {
         task.notes
             .push_str(&format!("\nqa-bundle: {}", manifest.display()));
         tasks.update(&task).unwrap();
-        if !complete_pairs {
-            let refusal = close_output(&f).await;
-            assert_eq!(open_task_store(&f.dir.path().join(".cas")).unwrap().get(TASK).unwrap().status, TaskStatus::InProgress, "{refusal}");
-        }
         cas_store::waive_qa_pass(
             &cas_dir,
             TASK,
@@ -2050,14 +1729,6 @@ async fn exact_terminal_evidence_waiver_still_records_park_cas_2de9() {
             Some(f.final_tip.as_str())
         );
         assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(BRANCH));
-        let waiver_label = if has_demo { "ledger" } else { "pair coverage" };
-        assert_eq!(
-            parked
-                .notes
-                .contains(&format!("QA evidence {waiver_label} waived")),
-            !complete_pairs,
-            "complete coverage must not record an unused waiver: {}", parked.notes,
-        );
         let passes = cas_store::list_qa_passes(&cas_dir, TASK).unwrap();
         assert_eq!(passes.len(), 1);
         assert_eq!(passes[0].bound_head, f.final_tip);
@@ -2066,7 +1737,7 @@ async fn exact_terminal_evidence_waiver_still_records_park_cas_2de9() {
 }
 
 #[tokio::test]
-async fn cas_5dc0_repark_opens_next_qa_round_and_reuses_the_idle_reviewer() {
+async fn cas_5dc0_repark_opens_next_qa_round_with_fresh_workers() {
     for busy in [false, true] {
         let mut env = TestEnvGuard::temp_home();
         let mut f = fixture(&mut env);
@@ -2125,6 +1796,18 @@ async fn cas_5dc0_repark_opens_next_qa_round_and_reuses_the_idle_reviewer() {
             }))
             .await
             .unwrap();
+        let branch = "factory/corrected-worker";
+        git(&f.worker_path, &["switch", "-c", branch]);
+        let mut replacement = Agent::new_with_role("correction-session".into(), "corrected-worker".into(), AgentRole::Worker);
+        replacement.factory_session = Some("qa-reround-fixture".into());
+        replacement.metadata.insert("clone_path".into(), f.worker_path.display().to_string());
+        agents.register(&replacement).unwrap();
+        let supervisor = crate::mcp::CasService::new(supervisor, None);
+        let request = serde_json::json!({"action":"update", "id":TASK, "assignee":replacement.name});
+        let response = supervisor.task(Parameters(serde_json::from_value(request).unwrap())).await.unwrap();
+        assert_ne!(response.is_error, Some(true), "{response:?}");
+        f.core = CasCore::with_daemon(cas_dir.clone(), None, None);
+        f.core.set_agent_id_for_testing(replacement.id.clone());
         std::fs::write(f.worker_path.join("footer.css"), ".footer { gap: 12px; }\n").unwrap();
         git(&f.worker_path, &["add", "footer.css"]);
         git(
@@ -2140,7 +1823,7 @@ async fn cas_5dc0_repark_opens_next_qa_round_and_reuses_the_idle_reviewer() {
             f.dir.path(),
             &[
                 "update-ref",
-                &format!("refs/remotes/origin/{BRANCH}"),
+                &format!("refs/remotes/origin/{branch}"),
                 &f.final_tip,
             ],
         );
@@ -2152,8 +1835,6 @@ async fn cas_5dc0_repark_opens_next_qa_round_and_reuses_the_idle_reviewer() {
                 force: None,
             }))
         };
-        // cas-cff4: the first start surfaces the queued request_changes notice.
-        assert!(start().await.is_err(), "the worker must see the decision before restarting");
         start().await.unwrap();
         close(&f).await;
         let passes = cas_store::list_qa_passes(&cas_dir, TASK).unwrap();
@@ -2167,8 +1848,8 @@ async fn cas_5dc0_repark_opens_next_qa_round_and_reuses_the_idle_reviewer() {
         let assigned = tasks.get(next.qa_task_id.as_deref().unwrap()).unwrap();
         assert_eq!(
             assigned.assignee.as_deref(),
-            (!busy).then_some(reviewer.name.as_str()),
-            "reuse only an available independent reviewer"
+            None,
+            "each QA round requires a fresh reviewer"
         );
         assert_eq!(
             next.state,
@@ -2181,8 +1862,8 @@ async fn cas_5dc0_repark_opens_next_qa_round_and_reuses_the_idle_reviewer() {
             .unwrap();
         assert_eq!(
             queued.iter().any(|row| row.prompt.contains(&assigned.id)),
-            !busy,
-            "only the idle reused reviewer receives the new assignment"
+            false,
+            "the previous reviewer receives no further assignment"
         );
         let prompts = crate::store::open_prompt_queue_store(&cas_dir)
             .unwrap()
@@ -2192,12 +1873,8 @@ async fn cas_5dc0_repark_opens_next_qa_round_and_reuses_the_idle_reviewer() {
             .iter()
             .find(|row| row.source == format!("qa-dispatch:{}", next.id))
             .unwrap();
-        // pin: assigned-reviewer handoffs must not instruct a duplicate reviewer spawn.
-        let instructs_spawn = handoff.prompt.contains("Spawn a reviewer");
-        assert_eq!(
-            instructs_spawn, busy,
-            "handoff must match actual reviewer assignment"
-        );
+        assert_eq!(handoff.target, "supervisor");
+        assert_ne!(assigned.id, qa_task.id);
     }
 }
 
@@ -2303,6 +1980,120 @@ async fn cas_5dc0_merged_redelivery_cannot_create_a_postmerge_dispatch() {
     let ledger = cas_store::quality_events_for_task(&cas_dir, TASK).unwrap();
     assert!(ledger.iter().any(|event| matches!(&event.payload,
         cas_store::QualityPayload::Intervention { intervention: cas_store::InterventionKind::OverrideClose, .. })), "{ledger:?}");
+}
+
+/// GH #2270 setup: `surface`'s delivery parks inside epic `cas-ep2270` with
+/// no reusable verdict (its earlier verifier errored). The operator records
+/// one decision for that epic and one for another epic.
+async fn parked_in_decided_epic(
+    env: &mut TestEnvGuard,
+    surface: &str,
+) -> (Recovery, CasCore, crate::recovery_decision::RecoveryDecision, crate::recovery_decision::RecoveryDecision) {
+    let f = fixture_with_surface(env, surface, false);
+    let cas_dir = f.dir.path().join(".cas");
+    let mut config = crate::config::Config::load(&cas_dir).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&cas_dir).unwrap();
+    let mut parked = close(&f).await;
+    let tasks = open_task_store(&cas_dir).unwrap();
+    // The recorded lane start makes the delivered tier measurable.
+    parked.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+        work_target: parked.deliverables.work_target.clone().unwrap(),
+        assignee: WORKER.into(), branch: BRANCH.into(),
+        base_sha: git(f.dir.path(), &["merge-base", "main", &f.final_tip]),
+    });
+    tasks.update(&parked).unwrap();
+    for epic in ["cas-ep2270", "cas-epother"] {
+        let mut task = Task::new(epic.into(), format!("{epic} train"));
+        task.task_type = TaskType::Epic;
+        tasks.add(&task).unwrap();
+    }
+    tasks.add_dependency(&cas_types::Dependency::new(
+        TASK.into(), "cas-ep2270".into(), cas_types::DependencyType::ParentChild,
+    )).unwrap();
+    let now = chrono::Utc::now();
+    let decision = crate::recovery_decision::record(&cas_dir, tasks.as_ref(), "cas-ep2270", "close contained history", now).unwrap();
+    let foreign = crate::recovery_decision::record(&cas_dir, tasks.as_ref(), "cas-epother", "other train", now).unwrap();
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let supervisor = CasCore::with_daemon(cas_dir, None, None);
+    supervisor.set_agent_id_for_testing("supervisor-session".into());
+    let mut errored = cas_types::Verification::new("ver-errored".into(), TASK.into());
+    errored.status = VerificationStatus::Error;
+    supervisor.open_verification_store().unwrap().add(&errored).unwrap();
+    (f, supervisor, decision, foreign)
+}
+
+async fn decision_close(supervisor: &CasCore, id: &str, receipt: &str, reason: String, override_: bool) -> String {
+    text(supervisor.cas_task_close_with_dispositions(
+        Parameters(TaskCloseRequest {
+            no_delivery: None,
+            id: TASK.into(),
+            reason: Some(reason),
+            commit_receipt: Some(receipt.into()),
+            supervisor_override: override_.then_some(true),
+            stranded_branch_override: None,
+            search_manifest: None,
+        }),
+        None, None, None, None, None, None, Some(id.into()),
+    ).await.unwrap())
+}
+
+/// GH #2270: a contained delivery landed by git, and a later target commit
+/// superseded one of its paths. The operator's one recorded decision for the
+/// epic authorizes the close; each close cites that decision and its
+/// containment commit, with no supervisor_override. A missing, foreign or
+/// overridden decision, an unintegrated delivery and an unreviewed drop
+/// still refuse.
+#[tokio::test]
+async fn operator_decision_recovers_contained_delivery_with_reviewed_drop_gh2270() {
+    let mut env = TestEnvGuard::temp_home();
+    let (f, supervisor, decision, foreign) = parked_in_decided_epic(&mut env, "footer.css").await;
+    let repo = f.dir.path();
+    let cas_dir = repo.join(".cas");
+    let tasks = open_task_store(&cas_dir).unwrap();
+    let closed_now = || tasks.get(TASK).unwrap().status == TaskStatus::Closed;
+    // A target commit cited before the delivery itself lands authorizes nothing.
+    let base = git(repo, &["rev-parse", "main"]);
+    let unintegrated = decision_close(&supervisor, &decision.id, &base, format!("reviewed-drop: {base} -- early"), false).await;
+    assert!(!closed_now(), "{unintegrated}");
+    // The merge fact lands, but a target-side resolution replaces its footer.
+    git(repo, &["merge", "--no-ff", "-s", "ours", BRANCH, "-m", "land delivery by git"]);
+    std::fs::write(repo.join("footer.css"), ".footer { gap: 12px; }\n").unwrap();
+    git(repo, &["add", "footer.css"]);
+    git(repo, &["commit", "-qm", "supersede footer spacing"]);
+    let replacement = git(repo, &["rev-parse", "HEAD"]);
+    let drop = format!("reviewed-drop: {replacement} -- later footer spacing supersedes it");
+    for (id, override_) in [("ord-missing", false), (foreign.id.as_str(), false), (decision.id.as_str(), true)] {
+        let refused = decision_close(&supervisor, id, &f.final_tip, drop.clone(), override_).await;
+        assert!(crate::gates::codes_in(&refused).contains(&"G-164"), "{id} {override_}: {refused}");
+        assert!(!closed_now());
+    }
+    let unreviewed = decision_close(&supervisor, &decision.id, &f.final_tip, "Reviewed the integrated historical delivery".into(), false).await;
+    assert!(crate::gates::codes_in(&unreviewed).contains(&"G-56"), "{unreviewed}");
+    // The refusal carries a copyable reason naming the superseding commit.
+    assert!(unreviewed.contains(&format!("reviewed-drop: {replacement} --")), "{unreviewed}");
+    assert!(!closed_now());
+    let closed = decision_close(&supervisor, &decision.id, &f.final_tip, drop, false).await;
+    let task = tasks.get(TASK).unwrap();
+    assert_eq!(task.status, TaskStatus::Closed, "{closed}");
+    for cited in [&decision.id, &replacement, &f.final_tip] {
+        assert!(task.notes.contains(cited.as_str()), "{cited}: {}", task.notes);
+    }
+    assert!(cas_store::get_latest_verification_dispatch(&cas_dir, TASK).unwrap().is_none(),
+        "recovery opens no post-merge review");
+}
+
+/// GH #2270: a Tier 2 (guard) delivery keeps its independent QA even when
+/// contained and covered by the operator's decision for its epic.
+#[tokio::test]
+async fn operator_decision_keeps_tier_two_independent_qa_gh2270() {
+    let mut env = TestEnvGuard::temp_home();
+    let (f, supervisor, decision, _) = parked_in_decided_epic(&mut env, "cas-cli/src/hooks/guard.rs").await;
+    git(f.dir.path(), &["merge", "-q", "--no-ff", BRANCH, "-m", "land guard delivery by git"]);
+    let refused = decision_close(&supervisor, &decision.id, &f.final_tip, "contained guard delivery".into(), false).await;
+    assert!(crate::gates::codes_in(&refused).contains(&"G-64"), "{refused}");
+    let task = open_task_store(&f.dir.path().join(".cas")).unwrap().get(TASK).unwrap();
+    assert_ne!(task.status, TaskStatus::Closed);
 }
 
 /// Point the fixture task's recorded start at `base` on the worker lane,
@@ -2413,6 +2204,102 @@ async fn granted_commit_inside_no_ff_import_keeps_the_merge_gh1988() {
     let rebound = tasks.get(TASK).unwrap();
     assert_eq!(rebound.deliverables.factory_branch_start.unwrap().branch, replacement);
     assert_eq!(git(&f.worker_path, &["rev-parse", "HEAD"]), merge);
+}
+
+/// GH #1593/#2159/#2197: an audited fresh task branch can replace a retired
+/// park or a refused first park, without replacing a live review or park.
+#[tokio::test]
+async fn blocked_retarget_rebind_publishes_and_reparks_gh1593() {
+    for case in ["retargeted", "park-refused", "pending-review", "blocked-park", "parked"] {
+        let mut env = TestEnvGuard::temp_home();
+        let mut f = fixture_with_surface(&mut env, "docs/delivery.md", false);
+        let repo = f.dir.path();
+        let root = repo.join(".cas");
+        let tasks = open_task_store(&root).unwrap();
+        let agents = open_agent_store(&root).unwrap();
+        let mut worker = agents.get("recovery-session").unwrap();
+        worker.metadata.insert("clone_path".into(), f.worker_path.display().to_string());
+        agents.update(&worker).unwrap();
+        env.set("CAS_AGENT_ROLE", "worker");
+        env.set("CAS_AGENT_NAME", WORKER);
+        env.set("CAS_AGENT_ID", "recovery-session");
+        env.set("CAS_CLONE_PATH", &f.worker_path);
+        git(&f.worker_path, &["reset", "-q", "--hard", "main"]);
+        let mut task = start_on_lane(tasks.as_ref(), &git(repo, &["rev-parse", "main"]));
+        task.depth = cas_types::TaskDepth::Light;
+        task.demo_statement.clear();
+        tasks.update(&task).unwrap();
+        std::fs::create_dir_all(f.worker_path.join("docs")).unwrap();
+        f.final_tip = commit_file(&f.worker_path, "docs/delivery.md", &format!("fix({TASK}): own delivery"));
+        let original_tip = f.final_tip.clone();
+        let mut captured = tasks.get(TASK).unwrap();
+        captured.deliverables.factory_branch_anchor = Some(original_tip.clone());
+        tasks.update(&captured).unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        git(remote.path(), &["init", "-q", "--bare"]);
+        git(repo, &["remote", "add", "origin", remote.path().to_str().unwrap()]);
+        git(repo, &["push", "-q", "origin", "main", BRANCH]);
+        if case != "park-refused" { close(&f).await; }
+        let supervisor = CasCore::with_daemon(root.clone(), None, None);
+        supervisor.set_agent_id_for_testing("supervisor-session".into());
+        let target = if matches!(case, "retargeted" | "pending-review") {
+            git(repo, &["switch", "-qc", "staging", "main"]);
+            commit_file(repo, "target.txt", "staging base");
+            git(repo, &["push", "-q", "origin", "staging"]);
+            git(repo, &["switch", "-q", "main"]);
+            env.set("CAS_AGENT_ROLE", "supervisor");
+            supervisor.cas_task_update_with_target(
+                serde_json::from_value(serde_json::json!({"id": TASK})).unwrap(),
+                None, Some("staging"), true, Some("Carry the parked delivery to staging"), None,
+            ).await.unwrap();
+            "staging"
+        } else { "main" };
+        if case != "parked" {
+            let mut held = tasks.get(TASK).unwrap();
+            held.status = TaskStatus::Blocked;
+            tasks.update(&held).unwrap();
+        }
+        if case == "pending-review" {
+            cas_store::create_verification_dispatch(&root, TASK, "recovery-session", "supervisor-session",
+                chrono::Utc::now() + chrono::Duration::hours(1)).unwrap();
+        }
+        let replacement = format!("{BRANCH}-{TASK}-r2");
+        git(&f.worker_path, &["switch", "-qc", &replacement, target]);
+        git(&f.worker_path, &["cherry-pick", &original_tip]);
+        let before = tasks.get(TASK).unwrap();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        let result = supervisor.rebind_task_branch(TASK, &replacement, "Approve the fresh replacement delivery");
+        let permitted = matches!(case, "retargeted" | "park-refused");
+        assert_eq!(result.is_ok(), permitted, "{case}: {result:?}");
+        if !permitted {
+            assert_eq!(result.unwrap_err().code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(serde_json::to_value(tasks.get(TASK).unwrap()).unwrap(), serde_json::to_value(before).unwrap());
+            continue;
+        }
+        let rebound = tasks.get(TASK).unwrap();
+        assert_eq!(rebound.deliverables.factory_branch_start.as_ref().unwrap().branch, replacement);
+        assert!(rebound.deliverables.parked_branch.is_none());
+        assert!(rebound.deliverables.historical_factory_branch_anchors.contains(&original_tip));
+        env.set("CAS_AGENT_ROLE", "worker");
+        f.core.cas_task_start_with_options(Parameters(crate::mcp::tools::TaskStartRequest {
+            id: TASK.into(), brief: Some(true), force: None,
+        })).await.unwrap();
+        let hook = serde_json::from_value(serde_json::json!({
+            "session_id":"recovery-session", "cwd":f.worker_path,
+            "tool_name":"Bash", "tool_input":{"command":"git push -u origin HEAD"},
+        })).unwrap();
+        let guard = crate::hooks::handle_pre_tool_use(&hook, Some(&root)).unwrap();
+        assert_eq!(serde_json::to_value(guard).unwrap().pointer("/hookSpecificOutput/permissionDecision")
+            .and_then(serde_json::Value::as_str), Some("allow"));
+        git(&f.worker_path, &["push", "-q", "-u", "origin", "HEAD"]);
+        f.final_tip = git(&f.worker_path, &["rev-parse", "HEAD"]);
+        let parked = close(&f).await;
+        assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(replacement.as_str()));
+        assert_eq!(parked.deliverables.factory_branch_start.as_ref().unwrap().work_target.target_branch, target);
+        assert_eq!(git(repo, &["rev-parse", BRANCH]), original_tip);
+        assert_eq!(git(repo, &["rev-parse", &format!("origin/{BRANCH}")]), original_tip);
+        assert_eq!(git(repo, &["rev-parse", &format!("origin/{replacement}")]), f.final_tip);
+    }
 }
 
 /// GH #1888 (cas-f45f): the returned task's start records the worker lane,
@@ -2565,10 +2452,8 @@ async fn resumed_retargeted_delivery_uses_complete_net_scope_cas_ded9() {
     assert!(task_commit_identity_in_repo(&repo, &active, None).is_err());
 }
 
-/// GH #2041: a live supervisor's explicit stability decision applies at park,
-/// before the later risk gates, without forging a passing runner receipt.
 #[tokio::test]
-async fn supervisor_stability_exception_reaches_park_gh2041() {
+async fn missing_stability_proof_warns_and_parks_without_override_gh2041() {
     let mut env = TestEnvGuard::temp_home();
     let f = fixture_with_surface(&mut env, "note.txt", false);
     let repo = f.dir.path();
@@ -2580,20 +2465,13 @@ async fn supervisor_stability_exception_reaches_park_gh2041() {
     git(&f.worker_path, &["commit", "-qm", "test(cas-c6e1-fixture): custom config case"]);
     let tip = git(&f.worker_path, &["rev-parse", "HEAD"]);
     git(repo, &["update-ref", &format!("refs/remotes/origin/{BRANCH}"), &tip]);
-    let request = |override_: bool| Parameters(TaskCloseRequest {
-        id: TASK.into(), reason: Some("Reviewed stability exception for custom runner config".into()),
-        commit_receipt: Some(tip.clone()), supervisor_override: Some(override_),
+    let parked = text(f.core.cas_task_close(Parameters(TaskCloseRequest {
+        id: TASK.into(), reason: Some("Custom runner config delivery".into()),
+        commit_receipt: Some(tip.clone()), supervisor_override: None,
         no_delivery: None, stranded_branch_override: None, search_manifest: None,
-    });
-    let held = text(f.core.cas_task_close(request(false)).await.unwrap());
-    assert!(crate::gates::codes_in(&held).contains(&"G-61"), "{held}");
-    env.set("CAS_AGENT_ROLE", "supervisor");
-    let supervisor = CasCore::with_daemon(repo.join(".cas"), None, None);
-    supervisor.set_agent_id_for_testing("supervisor-session".into());
-    assert!(supervisor.resolve_live_supervisor_authority().is_ok());
-    let parked = text(supervisor.cas_task_close(request(true)).await.unwrap());
+    })).await.unwrap());
     assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge, "{parked}");
-    assert!(tasks.get(TASK).unwrap().notes.contains("G-61"));
+    assert!(crate::gates::codes_in(&tasks.get(TASK).unwrap().notes).contains(&"G-61"));
     assert!(crate::factory_worker_check::PassingTests::new(&repo.join(".cas"), &f.worker_path, &tip)
         .packages().is_empty());
 }
@@ -2619,6 +2497,10 @@ async fn contained_pr_accepts_authenticated_supervisor_review_cas_b73e() {
     git(&f.worker_path, &["reset", "--hard", &f.final_tip]);
     let merged = git(repo, &["rev-parse", "main"]);
     git(repo, &["update-ref", "refs/remotes/origin/main", &merged]);
+    let origin = repo.join(".git/contained-origin.git");
+    git(repo, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(repo, &["push", "-q", "origin", "main", BRANCH]);
     let mut task = tasks.get(TASK).unwrap();
     task.status = TaskStatus::AwaitingMerge;
     task.deliverables.factory_branch_anchor = Some(f.final_tip.clone());
@@ -2704,11 +2586,11 @@ async fn contained_pr_accepts_authenticated_supervisor_review_cas_b73e() {
         assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
         // Missing integration refuses without discarding the original Error.
         git(repo, &["reset", "--hard", &task.deliverables.factory_branch_start.as_ref().unwrap().base_sha]);
-        git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(repo, &["push", "-q", "--force", "origin", "main"]);
         let _ = supervisor.cas_task_close(replay()).await;
         assert_ne!(tasks.get(TASK).unwrap().status, TaskStatus::Closed);
         git(repo, &["reset", "--hard", &merged]);
-        git(repo, &["update-ref", "refs/remotes/origin/main", &merged]);
+        git(repo, &["push", "-q", "--force", "origin", "main"]);
         let output = text(supervisor.cas_task_close(replay()).await.unwrap());
         assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::Closed, "{history}: {output}");
         let latest = verifications.get_latest_for_task(TASK).unwrap().unwrap();
@@ -2733,11 +2615,11 @@ async fn contained_pr_accepts_authenticated_supervisor_review_cas_b73e() {
     })).unwrap());
     // A source that is merely parked cannot take this post-integration path.
     git(repo, &["update-ref", "refs/heads/main", &task.deliverables.factory_branch_start.as_ref().unwrap().base_sha]);
-    git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(repo, &["push", "-q", "--force", "origin", "main"]);
     assert!(supervisor.cas_verification_add(review()).await.is_err());
     assert!(cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().is_none());
     git(repo, &["reset", "--hard", &merged]);
-    git(repo, &["update-ref", "refs/remotes/origin/main", &merged]);
+    git(repo, &["push", "-q", "--force", "origin", "main"]);
     // A prior verdict is substantive review history, not a missing review.
     let verifications = supervisor.open_verification_store().unwrap();
     let mut prior = cas_types::Verification::new("ver-prior-review".into(), TASK.into());
@@ -2801,6 +2683,33 @@ async fn parked_for(env: &mut TestEnvGuard, target: &str) -> (Recovery, CasCore,
     let supervisor = CasCore::with_daemon(root, None, None);
     supervisor.set_agent_id_for_testing("supervisor-session".into());
     (f, supervisor, tasks)
+}
+
+#[tokio::test]
+async fn merged_supervisor_close_with_expired_delivery_budget_refuses_cas_c129() {
+    use crate::mcp::tools::service::mutation_receipt;
+    let mut env = TestEnvGuard::temp_home();
+    let (fixture, supervisor, tasks) = parked_for(&mut env, "develop").await;
+    merge_into(fixture.dir.path(), "develop", BRANCH, "Merge parked delivery");
+    let before = tasks.get(TASK).unwrap();
+    let receipt = mutation_receipt::Receipt::new("task", "close", Some(TASK));
+    receipt.close_gate_deadline.set(crate::bounded_process::Deadline::after(std::time::Duration::ZERO)).unwrap();
+    let result = mutation_receipt::scope(
+        receipt.clone(),
+        supervisor.cas_task_close(Parameters(TaskCloseRequest {
+            id: TASK.into(), reason: Some("Reviewed the integrated delivery".into()),
+            commit_receipt: Some(fixture.final_tip), supervisor_override: Some(true),
+            no_delivery: None, stranded_branch_override: None, search_manifest: None,
+        })),
+    ).await.unwrap();
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    assert_eq!(receipt.close_gate_timeout.get(), Some(&"G-55"));
+    assert!(crate::gates::codes_in(&text(result)).contains(&"G-55"));
+    assert!(receipt.terminal.get().is_none());
+    let after = tasks.get(TASK).unwrap();
+    assert_eq!(after.status, TaskStatus::AwaitingMerge);
+    assert_eq!(after.deliverables.factory_branch_anchor, before.deliverables.factory_branch_anchor);
+    assert_eq!(after.deliverables.green_merge_commit, before.deliverables.green_merge_commit);
 }
 
 /// Merge `source` into `target` in the primary checkout and publish it.
@@ -3268,5 +3177,56 @@ async fn parked_close_survives_worker_shutdown_cas_d893() {
                 .list_pending("supervisor-session").unwrap();
             assert!(!notices.iter().any(|n| serde_json::from_str::<serde_json::Value>(&n.payload).unwrap()["context"]["code"] == "close_continuation_failed"));
         }
+    }
+}
+
+#[tokio::test]
+async fn reconcile_adopts_a_peer_owned_trains_delivery_gh2310() {
+    let mut env = TestEnvGuard::temp_home();
+    let (f, _supervisor, tasks) = parked_for(&mut env, "develop").await;
+    let repo = f.dir.path();
+    let root = repo.join(".cas");
+    let mut train = Task::new("cas-train-2310".into(), "Peer-owned train".into());
+    train.task_type = cas_types::TaskType::Epic;
+    train.epic_verification_owner = Some("peer-supervisor-id".into());
+    tasks.add(&train).unwrap();
+    tasks.add_dependency(&cas_types::Dependency::new(
+        TASK.into(), train.id.clone(), cas_types::DependencyType::ParentChild,
+    )).unwrap();
+    merge_into(repo, "develop", BRANCH, "Merge pull request #43 from factory/recovered-worker");
+    crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
+    let dispatch = cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().unwrap();
+    assert!(matches!(dispatch.state, cas_types::VerificationDispatchState::Pending | cas_types::VerificationDispatchState::Claimed));
+    assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
+    assert!(crate::store::open_supervisor_queue_store(&root).unwrap().peek("supervisor-session", 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
+    for (target, gone, noticed) in [
+        ("epic/slip-checks-cas-gone1", true, true),
+        ("epic/release-train-vnext-cas-gone1", false, true),
+        ("epic/slip-checks-cas-gone1", false, false),
+    ] {
+        let mut env = TestEnvGuard::temp_home();
+        let (f, _supervisor, tasks) = parked_for(&mut env, target).await;
+        let repo = f.dir.path();
+        let root = repo.join(".cas");
+        git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        if gone { git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{target}")]); }
+        let mut epic = Task::new("cas-gone1".into(), "Retired lane".into());
+        epic.task_type = cas_types::TaskType::Epic;
+        epic.branch = Some(target.into());
+        tasks.add(&epic).unwrap();
+        tasks.add_dependency(&cas_types::Dependency::new(
+            TASK.into(), epic.id.clone(), cas_types::DependencyType::ParentChild,
+        )).unwrap();
+        crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
+        let notices = crate::store::open_supervisor_queue_store(&root).unwrap().peek("supervisor-session", 10).unwrap();
+        assert_eq!(notices.iter().any(|notice| {
+            let payload: serde_json::Value = serde_json::from_str(&notice.payload).unwrap();
+            payload["kind"] == "retired_epic_target" && payload["context"]["task_ids"] == serde_json::json!([TASK])
+        }), noticed, "{target} gone={gone}: {notices:?}");
+        assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
     }
 }

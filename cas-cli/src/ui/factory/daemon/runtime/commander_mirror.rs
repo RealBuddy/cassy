@@ -1245,6 +1245,14 @@ mod tests {
                 let prefix = if role == AgentRole::Supervisor { "supervisor" } else { "worker" };
                 agent.metadata.insert(format!("{prefix}_cli"), cli.backend().name().into());
                 agent.metadata.insert(format!("{prefix}_account_dir"), account.to_string_lossy().into_owned());
+                agent.metadata.insert(format!("{prefix}_effort"), "high".into());
+                if role == AgentRole::Worker {
+                    let tasks = crate::store::open_task_store_local(&root).unwrap();
+                    let mut task = cas_types::Task::new("cas-held".into(), "held".into());
+                    task.status = cas_types::TaskStatus::InProgress;
+                    task.assignee = Some(agent.name.clone());
+                    tasks.add(&task).unwrap();
+                }
                 let id = queue.enqueue_urgent_with_outcome(
                     "director", &agent.name, "Review the task", Some("factory-1"),
                     None, None, false, Some(&cas_store::QueueOrigin::Daemon),
@@ -1277,19 +1285,20 @@ mod tests {
                 let mut lines = if cli == cas_mux::SupervisorCli::Claude {
                     vec![
                         serde_json::json!({"type":"user","uuid":"turn-1","timestamp":at(0),"message":{"content":prompt}}),
-                        serde_json::json!({"type":"assistant","timestamp":at(1),"message":{"id":"msg-1","role":"assistant","usage":{"input_tokens":30,"output_tokens":5},"content":[{"type":"tool_use","id":"call-1","name":"mcp__cs__task","input":call}]}}),
+                        serde_json::json!({"type":"assistant","timestamp":at(1),"message":{"id":"msg-1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":20,"cache_read_input_tokens":10,"output_tokens":5},"content":[{"type":"tool_use","id":"call-1","name":"mcp__cs__task","input":call}]}}),
                         serde_json::json!({"type":"user","timestamp":at(2),"message":{"content":[{"type":"tool_result","tool_use_id":"call-1","is_error":false,"content":"updated"}]}}),
-                        serde_json::json!({"type":"assistant","timestamp":at(3),"message":{"id":"msg-1","role":"assistant","usage":{"input_tokens":30,"output_tokens":5},"content":[{"type":"text","text":"Updated."}],"stop_reason":"end_turn"}}),
+                        serde_json::json!({"type":"assistant","timestamp":at(3),"message":{"id":"msg-1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":20,"cache_read_input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Updated."}],"stop_reason":"end_turn"}}),
                         serde_json::json!({"type":"system","timestamp":at(3),"subtype":"turn_duration"}),
                     ]
                 } else {
                     vec![
                         serde_json::json!({"type":"session_meta","payload":{"id":"native-ledger-session","cwd":cwd,"source":"cli"}}),
                         serde_json::json!({"type":"event_msg","timestamp":at(0),"payload":{"type":"task_started","turn_id":"turn-1"}}),
+                        serde_json::json!({"type":"turn_context","timestamp":at(0),"payload":{"turn_id":"turn-1","model":"gpt-6.1-sol","effort":"xhigh"}}),
                         serde_json::json!({"type":"response_item","timestamp":at(0),"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}}),
                         serde_json::json!({"type":"response_item","timestamp":at(1),"payload":{"type":"function_call","call_id":"call-1","name":"mcp__cs__task","arguments":call.to_string()}}),
                         serde_json::json!({"type":"response_item","timestamp":at(2),"payload":{"type":"function_call_output","call_id":"call-1","output":"updated"}}),
-                        serde_json::json!({"type":"event_msg","timestamp":at(3),"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30,"output_tokens":5}}}}),
+                        serde_json::json!({"type":"event_msg","timestamp":at(3),"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30,"cached_input_tokens":10,"output_tokens":5}}}}),
                         serde_json::json!({"type":"event_msg","timestamp":at(3),"payload":{"type":"task_complete","turn_id":"turn-1"}}),
                     ]
                 };
@@ -1324,6 +1333,15 @@ mod tests {
                 assert_eq!(payload["input_tokens"], 30);
                 assert_eq!(payload["output_tokens"], 5);
                 assert_eq!(payload["minutes"], 0.05);
+                // What the turn ran on and which task it was spent on, recorded at the producer.
+                let claude = cli == cas_mux::SupervisorCli::Claude;
+                assert_eq!(payload["spend"], serde_json::json!({
+                    "harness": if claude { "claude" } else { "codex" },
+                    "model": if claude { "claude-opus-5-5" } else { "gpt-6.1-sol" },
+                    "effort": if claude { "high" } else { "xhigh" },
+                    "cached_input_tokens": 10,
+                }));
+                assert_eq!(turns[0].task_id.as_deref(), (role == AgentRole::Worker).then_some("cas-held"));
                 // An incremental incomplete turn cannot create a row; failed
                 // mutations, reads and outgoing status/receipt messages are no-op.
                 let read = serde_json::json!({"action":"mine"});
@@ -1595,6 +1613,69 @@ mod tests {
         let bytes = f.state.turns.bytes_read(); assert!(bytes > 0);
         f.scan();
         assert_eq!(f.state.turns.bytes_read(), bytes, "an append read in the first pass must not trigger a full replay");
+    }
+
+    #[test]
+    fn native_turn_reregistration_does_not_duplicate_usage() {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        for cli in [cas_mux::SupervisorCli::Claude, cas_mux::SupervisorCli::Codex] {
+            for legacy in [false, true] {
+                let mut f = TurnFixture::new(cli);
+                if legacy {
+                    let mut event = cas_store::NewQualityEvent::new("turn|turn-agent|native-ledger-session|first", cas_store::QualityPayload::Turn {
+                        supersedes: None, notice_kind: Some("terminal_input".into()), woken_by: cas_store::WakeChannel::Terminal,
+                        no_op: true, actions: vec![], input_tokens: None, output_tokens: None, minutes: Some(1.0 / 60.0), spend: None,
+                    });
+                    event.actor = Some(f.agents[0].id.clone());
+                    event.occurred_at = DateTime::parse_from_rfc3339("2026-11-02T12:00:01Z").unwrap().with_timezone(&Utc);
+                    crate::quality_ledger::emit_checked(&f.root, &event).unwrap();
+                }
+                f.append(&f.input("first", "input", 0));
+                f.append(&f.end("first", "Finished.", 1));
+                f.scan();
+                assert_eq!(f.rows().len(), 1);
+                let bytes = f.state.turns.bytes_read();
+                f.agents.push(f.agents[0].clone());
+                f.agents[0].id = "replacement-agent".into();
+                f.agents[0].registered_at += chrono::Duration::seconds(1);
+                f.scan();
+                assert_eq!(f.rows().len(), 1, "{cli:?}");
+                assert_eq!(f.state.turns.bytes_read(), bytes);
+                f.append(&f.input("second", "input", 2));
+                f.append(&f.end("second", "Finished.", 3));
+                f.scan();
+                assert_eq!(f.rows().len(), 2, "{cli:?}");
+                f.state = MirrorScanState::default();
+                f.scan();
+                assert_eq!(f.rows().len(), 2, "{cli:?} legacy={legacy}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_turn_scanner_records_wake_start_before_completion() {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        for cli in [cas_mux::SupervisorCli::Claude, cas_mux::SupervisorCli::Codex] {
+            let mut f = TurnFixture::new(cli);
+            let agent = &mut f.agents[0];
+            agent.role = AgentRole::Supervisor;
+            for suffix in ["cli", "account_dir"] {
+                let value = agent.metadata.remove(&format!("worker_{suffix}")).unwrap();
+                agent.metadata.insert(format!("supervisor_{suffix}"), value);
+            }
+            let id = f.queue.enqueue_urgent_with_outcome("director", &agent.name, "input", Some("factory-1"),
+                None, None, false, Some(&cas_store::QueueOrigin::Daemon)).unwrap().id();
+            let started = DateTime::parse_from_rfc3339("2026-11-02T12:00:00Z").unwrap().with_timezone(&Utc);
+            crate::supervisor_message_wakes::record(&f.root, id, &agent.name, &[], started, started).unwrap();
+            let prompt = format!("Message from director: [cas #{id} agent-authored 0s first]\ninput");
+            f.append(&f.input("first", &prompt, 0));
+            f.scan();
+            assert!(f.rows().is_empty());
+            let conn = rusqlite::Connection::open(f.root.join("cas.db")).unwrap();
+            let at: Option<String> = conn.query_row("SELECT started_at FROM supervisor_message_wakes WHERE lead_id=?1",
+                [id], |row| row.get(0)).unwrap();
+            assert_eq!(at.and_then(|at| DateTime::parse_from_rfc3339(&at).ok()).map(|at| at.with_timezone(&Utc)), Some(started), "{cli:?}");
+        }
     }
 
     #[test]
@@ -2993,8 +3074,9 @@ mod tests {
         ] {
             let now = Utc::now();
             // cas-7cd1: a real typed message that pastes harness-shaped text
-            // after its own words is still the operator's.
-            let question = "Message from lifecycle team: please check this capture\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
+            // after its own words is still the operator's (cas-7aca: so is
+            // one quoting a wake line mid-sentence).
+            let question = "Message from lifecycle team: please check this capture, it said wake: status from w (msg 9) · state below\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
             let input = |id: &str, text: &str, at: DateTime<Utc>| match cli {
                 cas_mux::SupervisorCli::Claude if queued => vec![serde_json::json!({
                     "timestamp":at.to_rfc3339(),"type":"attachment","uuid":id,"userType":"external",
@@ -3047,6 +3129,8 @@ mod tests {
                 "<environment_context>\n  <current_date>2026-10-30</current_date>\n</environment_context>",
                 "Message from director: [cas #2 agent-authored 5s first]\n\nCodex supervisor startup: 0 current workers.",
                 "Message from lifecycle-wake:delivery-watchdog: Cassy delivery watchdog: a normal supervisor message may be waiting",
+                // cas-7aca: a typed supervisor wake line plus its snapshot.
+                "wake: status from w (msg 78) · state below\n<cas-state>\nworkers: 1\n</cas-state>",
             ].into_iter().enumerate() {
                 values.extend(input(&format!("envelope-{index}"), text, now));
             }

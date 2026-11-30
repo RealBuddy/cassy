@@ -1,6 +1,3 @@
-//! Owner-issued delegation for one exact peer verifier question and answer.
-//! Synced question notes are public context, never authority. Only authenticated
-//! owner mail admits an answer, and the existing verification transaction records it.
 use super::*;
 use crate::mcp::tools::VerificationAddRequest;
 use cas_types::{
@@ -10,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 const NOTE: &str = "PEER_VERIFICATION_QUESTION: ";
 const TAG: &str = "CAS_PEER_VERIFICATION_ANSWER_V1 ";
-pub(crate) const RECOVERY: &str = "For a peer-machine supervisor_call, the train owner reads PEER_VERIFICATION_QUESTION in task notes and authorizes its exact dispatch with verification action=add task_id=<task> dispatch_id=<dispatch> status=supervisor_call summary=\"<answer>\". Authenticated peer mail lets only the named builder supervisor record that identical answer; independent review then continues. This grants no merge or close authority.";
+pub(crate) const RECOVERY: &str = "A live registered supervisor on the builder can answer this dispatch directly with verification action=add task_id=<task> dispatch_id=<dispatch> status=supervisor_call summary=\"<answer>\". The train's routing owner may also send its answer through authenticated peer mail. Independent review then continues.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Question {
@@ -219,13 +216,6 @@ pub(crate) fn queue_answer(
     )))
 }
 
-fn answer_path(root: &Path, dispatch: &str) -> std::path::PathBuf {
-    root.join("peer-verification-answers").join(format!(
-        "{}.json",
-        hex::encode(Sha256::digest(dispatch.as_bytes()))
-    ))
-}
-
 fn current(root: &Path, task: &Task, actor: &Agent, answer: &Answer) -> Result<bool, String> {
     let q = &answer.question;
     if actor.role != AgentRole::Supervisor
@@ -290,97 +280,6 @@ fn current(root: &Path, task: &Task, actor: &Agent, answer: &Answer) -> Result<b
     )
 }
 
-pub(crate) fn authorized(
-    root: &Path,
-    task: &Task,
-    actor: &Agent,
-    req: &VerificationAddRequest,
-    summary: &str,
-) -> Result<bool, String> {
-    if !answer_only(req) {
-        return Ok(false);
-    }
-    let Some(id) = req.dispatch_id.as_deref() else {
-        return Ok(false);
-    };
-    let Some(answer) = stored_answer(root, id)? else {
-        return Ok(false);
-    };
-    Ok(answer.question.dispatch == id
-        && answer.summary == summary
-        && current(root, task, actor, &answer)?)
-}
-
-fn stored_answer(root: &Path, id: &str) -> Result<Option<Answer>, String> {
-    let bytes = match std::fs::read(answer_path(root, id)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| e.to_string())
-}
-
-/// Recheck on the already-held writer transaction. Opening a store here can
-/// initialize schema on another connection and deadlock against this writer.
-pub(crate) fn recheck(
-    root: &Path,
-    conn: &rusqlite::Connection,
-    task: &Task,
-    actor: &Agent,
-    req: &VerificationAddRequest,
-    summary: &str,
-) -> Result<bool, String> {
-    if !answer_only(req) {
-        return Ok(false);
-    }
-    let Some(id) = req.dispatch_id.as_deref() else {
-        return Ok(false);
-    };
-    let Some(answer) = stored_answer(root, id)? else {
-        return Ok(false);
-    };
-    let q = &answer.question;
-    if q.task != task.id
-        || q.dispatch != id
-        || answer.summary != summary
-        || actor.id != q.responder
-        || actor.role != AgentRole::Supervisor
-        || actor.machine_id.as_deref() != Some(&q.machine)
-        || actor.factory_session.as_deref() != Some(&q.session)
-        || crate::cloud::resolve_canonical_id(root).as_deref() != Some(&q.project)
-    {
-        return Ok(false);
-    }
-    let valid: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tasks task JOIN tasks train ON train.id=?2
-         WHERE task.id=?1 AND train.epic_verification_owner=?3
-           AND train.status NOT IN ('closed','cancelled') AND task.status NOT IN ('closed','cancelled')
-           AND COALESCE(json_extract(task.deliverables,'$.delivery_cycle'),0)=?4
-           AND train.id=(SELECT parent.id FROM tasks parent JOIN dependencies d ON d.to_id=parent.id
-               WHERE d.from_id=task.id AND d.dep_type='parent-child' AND parent.task_type='epic'
-               ORDER BY (parent.status IN ('closed','cancelled')),d.created_at DESC,parent.id ASC LIMIT 1)
-           AND ?5=(SELECT id FROM verifications WHERE dispatch_id=?6 ORDER BY created_at DESC,id DESC LIMIT 1)
-           AND EXISTS(SELECT 1 FROM verifications WHERE id=?5 AND task_id=?1 AND dispatch_id=?6
-               AND status=?9 AND status_detail IS ?10 AND provenance='task_verifier' AND agent_id=?7 AND summary=?8))",
-        rusqlite::params![q.task,q.train,q.owner,task.deliverables.delivery_cycle,q.question,q.dispatch,q.verifier,q.summary,
-            VerificationStatus::SupervisorCall.storage_status(), VerificationStatus::SupervisorCall.storage_detail()],
-        |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
-    let dispatch =
-        cas_store::get_verification_dispatch_with_conn(conn, id).map_err(|e| e.to_string())?;
-    Ok(valid
-        && boundary(task, &dispatch)? == q.boundary
-        && dispatch.state == cas_types::VerificationDispatchState::Claimed
-        && dispatch.deadline_at == q.deadline
-        && dispatch.deadline_at > chrono::Utc::now()
-        && dispatch.verifier_agent_id.as_deref() == Some(&q.verifier)
-        && cas_store::get_latest_verification_dispatch_with_conn(conn, &task.id)
-            .map_err(|e| e.to_string())?
-            .is_some_and(|latest| latest.id == id))
-}
-
 pub(crate) fn ingest(
     root: &Path,
     recipient: &Agent,
@@ -412,15 +311,5 @@ pub(crate) fn ingest(
     if !current(root, &task, recipient, &answer)? {
         return reject;
     }
-    let path = answer_path(root, &q.dispatch);
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let temporary = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-    std::fs::write(
-        &temporary,
-        serde_json::to_vec(&answer).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    std::fs::rename(temporary, path).map_err(|e| e.to_string())?;
-    // Normal mailbox admission wakes the exact delegate with the tool payload.
     Ok(None)
 }

@@ -1698,14 +1698,11 @@ fn spawn_worker_entries_len(raw: Option<&str>) -> Result<Option<usize>, String> 
     Ok(Some(values.len()))
 }
 
-/// Fill only unresolved worker accounts. The queue persists the selected directory;
-/// the receipt explains the choice even when no account is eligible. A Codex
-/// lane keeps its requester's account unless factory.codex_home is configured.
 fn recommend_spawn_accounts(
     specs: &mut [cas_mux::WorkerSpec], lane_request: bool, factory: &crate::config::FactoryConfig, policy: &crate::config::AccountsConfig,
     now: chrono::DateTime<chrono::Utc>,
     mut collect: impl FnMut(crate::accounts::Provider) -> std::io::Result<Vec<crate::account_registry::Account>>,
-) -> String {
+) -> Result<String, String> {
     let mut notices = Vec::new();
     if let Some(directory) = factory.codex_home.as_deref().map(str::trim).filter(|dir| !dir.is_empty()) {
         for (slot, spec) in specs.iter_mut().enumerate() {
@@ -1715,21 +1712,35 @@ fn recommend_spawn_accounts(
             }
         }
     }
-    let unresolved = |spec: &cas_mux::WorkerSpec| {
-        spec.config_dir.is_none()
-            && !(lane_request && spec.cli == cas_mux::SupervisorCli::Codex
-                && spec.requester_config_dir.as_deref().is_some_and(|dir| !dir.trim().is_empty()))
-    };
     for (provider, cli) in [(crate::accounts::Provider::Claude, cas_mux::SupervisorCli::Claude),
         (crate::accounts::Provider::Codex, cas_mux::SupervisorCli::Codex)] {
-        if !specs.iter().any(|s| s.cli == cli && unresolved(s)) { continue }
+        let automatic = |spec: &cas_mux::WorkerSpec| spec.cli == cli && spec.config_dir.is_none();
+        if !specs.iter().any(automatic) { continue }
         let accounts = match collect(provider) {
             Ok(rows) => rows,
-            Err(error) => { notices.push(format!("{} recommendation unavailable: {error}; using default/inherited account", provider.name())); continue },
+            Err(error) => {
+                notices.push(format!("{} recommendation unavailable: {error}", provider.name()));
+                Vec::new()
+            }
         };
         let selection = crate::account_selection::launch_choice(&accounts, provider, now, policy);
-        if let Some(recommended) = selection.recommended {
-            for spec in specs.iter_mut().filter(|s| s.cli == cli && unresolved(s)) {
+        let inherited = |spec: &cas_mux::WorkerSpec| spec.requester_config_dir.as_deref()
+            .map(str::trim).filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from);
+        let exhausted = |spec: &cas_mux::WorkerSpec| {
+            inherited(spec).or_else(|| accounts.iter().find(|account| account.name == "main")
+                .map(|account| account.folder.clone()))
+                .filter(|dir| selection.exhausted_folder(dir, now))
+        };
+        let unresolved = |spec: &cas_mux::WorkerSpec| automatic(spec)
+            && !(lane_request && cli == cas_mux::SupervisorCli::Codex
+                && inherited(spec).is_some() && exhausted(spec).is_none());
+        let excluded = || selection.excluded.iter().map(|(account, why)| format!("{}: {why}", account.folder.display())).collect::<Vec<_>>().join("; ");
+        if selection.all_exhausted() {
+            return Err(format!("No {} worker can start: all configured accounts are exhausted ({}). Wait for capacity or select an eligible account.", provider.name(), excluded()));
+        }
+        if let Some(recommended) = selection.recommended.as_ref() {
+            if !specs.iter().any(unresolved) { continue }
+            for spec in specs.iter_mut().filter(|spec| unresolved(spec)) {
                 if let Some(inherited) = spec.requester_config_dir.as_deref() {
                     notices.push(format!("{} recommended over inherited {inherited}", provider.name()));
                 }
@@ -1738,11 +1749,16 @@ fn recommend_spawn_accounts(
             notices.push(format!("{} recommended account={} ({}): {}", provider.name(), recommended.account.display_name,
                 recommended.account.folder.display(), recommended.reason));
         } else {
-            let why = selection.excluded.iter().map(|(a, why)| format!("{}: {why}", a.display_name)).collect::<Vec<_>>().join("; ");
+            if let Some(folder) = specs.iter().filter(|spec| automatic(spec)).find_map(exhausted) {
+                return Err(format!("No {} worker can start: {} has exhausted capacity and no eligible alternate is available ({}). Wait for capacity or select an eligible account.",
+                    provider.name(), folder.display(), excluded()));
+            }
+            if !specs.iter().any(unresolved) { continue }
+            let why = excluded();
             notices.push(format!("{}: no eligible account ({}); using default/inherited account", provider.name(), if why.is_empty() { "no accounts found" } else { &why }));
         }
     }
-    notices.into_iter().map(|notice| format!("\nAccount selection: {notice}")).collect()
+    Ok(notices.into_iter().map(|notice| format!("\nAccount selection: {notice}")).collect())
 }
 
 /// Automatic accounts may fall through to another eligible subscription;
@@ -1752,11 +1768,12 @@ fn resolve_spawn_lane_accounts(
     specs: &mut [cas_mux::WorkerSpec],
     automatic: &[bool],
     snapshot: &cas_factory::CapabilitySnapshot,
+    hub_models: Option<&[String]>,
     policy: &crate::config::AccountsConfig,
     now: chrono::DateTime<chrono::Utc>,
     collect: impl FnOnce() -> std::io::Result<Vec<crate::account_registry::Account>>,
 ) -> Result<(String, Vec<String>), String> {
-    let original = match resolve_lane_account_models(lane, specs, snapshot) {
+    let original = match resolve_lane_account_models(lane, specs, snapshot, hub_models) {
         Ok(decision) => return Ok(decision),
         Err(error) => error,
     };
@@ -1771,14 +1788,14 @@ fn resolve_spawn_lane_accounts(
             let mut candidate = spec.clone();
             candidate.config_dir = Some(account.folder.to_string_lossy().into_owned());
             account.provider == crate::accounts::Provider::Codex
-                && resolve_lane_account_models(lane, std::slice::from_mut(&mut candidate), snapshot).is_ok()
+                && resolve_lane_account_models(lane, std::slice::from_mut(&mut candidate), snapshot, hub_models).is_ok()
         }).cloned().collect::<Vec<_>>();
         if let Some(choice) = crate::account_selection::launch_choice(&supported, crate::accounts::Provider::Codex, now, policy).recommended {
             account_notices.push(format!("Automatic Codex account {} verifies lane {lane}", choice.account.folder.display()));
             spec.config_dir = Some(choice.account.folder.to_string_lossy().into_owned());
         }
     }
-    let (recipe, mut warnings) = resolve_lane_account_models(lane, specs, snapshot)?;
+    let (recipe, mut warnings) = resolve_lane_account_models(lane, specs, snapshot, hub_models)?;
     warnings.extend(account_notices);
     Ok((recipe, warnings))
 }
@@ -2716,6 +2733,10 @@ impl CasService {
         ctx: &crate::ops::fleet::FleetContext,
         mut req: FactoryRequest,
     ) -> Result<CallToolResult, McpError> {
+        if req.task_ids.as_ref().is_some_and(|ids| ids.len() != 1) {
+            return Err(Self::error(ErrorCode::INVALID_PARAMS,
+                "Each worker owns one task; spawn a fresh worker with task_id for each task"));
+        }
         let tasks = self.inner.open_task_store()?;
         for id in req.task_ids.as_deref().unwrap_or_default().iter().map(String::as_str)
             .chain(req.task_id.as_deref())
@@ -2777,7 +2798,7 @@ impl CasService {
         provisioner_build: Option<&str>,
     ) -> Result<CallToolResult, McpError> {
         self.factory_spawn_workers_in_with_name_source(ctx, req, provisioner_build,
-            &mut || crate::orchestration::names::generate_unique(1).remove(0)).await
+            &mut crate::orchestration::names::generate).await
     }
 
     // gate-audit[force_build_guard]: bypass G-135 Admits a spawn despite measured builder-capacity refusal.
@@ -2785,7 +2806,7 @@ impl CasService {
     async fn factory_spawn_workers_in_with_name_source(
         &self,
         ctx: &crate::ops::fleet::FleetContext,
-        req: FactoryRequest,
+        mut req: FactoryRequest,
         provisioner_build: Option<&str>,
         next_name: &mut (dyn FnMut() -> String + Send),
     ) -> Result<CallToolResult, McpError> {
@@ -2819,6 +2840,10 @@ impl CasService {
         })?;
         let requested_delivery_mode = validate_delivery_mode(req.delivery_mode.as_deref())
             .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+        if req.branch.is_some() && req.task_id.is_none() {
+            return Err(Self::error(ErrorCode::INVALID_PARAMS,
+                "spawn_workers branch requires task_id; persist the task target before requesting its launch branch"));
+        }
 
         let workers_len = spawn_worker_entries_len(req.workers.as_deref())
             .map_err(|e| Self::error(ErrorCode::INVALID_PARAMS, e))?;
@@ -2919,6 +2944,22 @@ impl CasService {
                     ),
                 )
             })?;
+            if let Some(requested) = req.branch.as_deref() {
+                let epic = task_store.get_parent_epic(task_id)
+                    .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
+                let target = crate::mcp::tools::core::task::repo_context::effective_task_work_target(&task, epic.as_ref());
+                let effective = target.as_ref().map(|target| target.target_branch.as_str());
+                let normalize = crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch;
+                if requested.trim().is_empty() || effective.is_none_or(|target| normalize(requested) != normalize(target)) {
+                    let mut error = Self::error(ErrorCode::INVALID_PARAMS, format!(
+                        "Spawn target mismatch for {task_id}: requested branch {requested:?}, effective task target {}. Nothing was queued. Persist the intended target with task action=update id={task_id} target_branch=<branch>, then retry spawn_workers. A spawn brief does not change delivery authority.",
+                        effective.unwrap_or("(undeclared)"),
+                    ));
+                    error.data = Some(serde_json::json!({"code":"spawn_target_mismatch", "task_id":task_id,
+                        "requested_branch":requested, "effective_target":effective}));
+                    return Err(error);
+                }
+            }
             // cas-bc25: a repair for recorded failing tests needs its class audit.
             if let Some(class) = crate::mcp::tools::core::task::repair_class::require_class(
                 task_store.as_ref(),
@@ -2931,6 +2972,16 @@ impl CasService {
                     .patch_execution_state(task_id, &serde_json::json!({"class_audit": class}))
                     .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
             }
+            let mut recipe = crate::factory_build_routing::Recipe::from_request(&req);
+            crate::factory_build_routing::apply_route_recipe(&task, &mut recipe, req.workers.as_deref())
+                .map_err(|mismatch| {
+                    let mut error = Self::error(ErrorCode::INVALID_PARAMS, mismatch.to_string());
+                    error.data = Some(serde_json::json!({"code": crate::factory_build_routing::RecipeMismatch::CODE,
+                        "task_id": mismatch.task_id, "field": mismatch.field, "slot": mismatch.slot,
+                        "routed": mismatch.routed, "requested": mismatch.requested}));
+                    error
+                })?;
+            (req.cli, req.model, req.effort, req.lane) = (recipe.cli, recipe.model, recipe.effort, recipe.lane);
             preassigned_task = Some(task.clone());
             if task.is_terminal() {
                 return Err(Self::error(
@@ -3234,11 +3285,12 @@ impl CasService {
                     self.inner.cas_root.clone(), task_id.to_string(), spawn_brief.clone(),
                     factory_config.clone(), build_guard.clone(),
                 );
+                let recipe = crate::factory_build_routing::Recipe::from_request(&req);
                 let routed = tokio::task::spawn_blocking(move || {
                     let mut config = config;
                     // A forced local spawn releases a prior automatic route.
                     config.auto_route_builds &= !force_build_guard;
-                    crate::factory_build_routing::route(&root, &sender, &id, brief.as_deref(), &config, &guard)
+                    crate::factory_build_routing::route(&root, &sender, &id, brief.as_deref(), &recipe, &config, &guard)
                 }).await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
                     .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
                 if let Some(receipt) = routed { return Ok(Self::success(receipt)) }
@@ -3352,10 +3404,10 @@ impl CasService {
         let mut account_selection_notice = recommend_spawn_accounts(&mut specs, req.lane.is_some(), &factory_config, &account_policy, chrono::Utc::now(), |provider| {
             let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home directory unavailable"))?;
             crate::account_registry::collect_for(provider, &home, false)
-        });
+        }).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
         if let (Some(lane), Some(snapshot)) = (req.lane.as_deref(), lane_snapshot.as_ref()) {
             let previous_harnesses = specs.iter().map(|spec| spec.cli).collect::<Vec<_>>();
-            (lane_recipe, lane_warnings) = resolve_spawn_lane_accounts(lane, &mut specs, &lane_automatic_accounts, snapshot, &account_policy, chrono::Utc::now(), || {
+            (lane_recipe, lane_warnings) = resolve_spawn_lane_accounts(lane, &mut specs, &lane_automatic_accounts, snapshot, cas_mux::gateway::codex_hub_models(&self.inner.cas_root).as_deref(), &account_policy, chrono::Utc::now(), || {
                 let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home directory unavailable"))?;
                 crate::account_registry::collect_for(crate::accounts::Provider::Codex, &home, false)
             })
@@ -3370,7 +3422,7 @@ impl CasService {
                 account_selection_notice.push_str(&recommend_spawn_accounts(&mut specs, true, &factory_config, &account_policy, chrono::Utc::now(), |provider| {
                     let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home directory unavailable"))?;
                     crate::account_registry::collect_for(provider, &home, false)
-                }));
+                }).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?);
             }
         }
         let account_error = |error: String| Self::error(ErrorCode::INVALID_PARAMS,
@@ -3632,6 +3684,7 @@ impl CasService {
                     format!("Failed to queue spawn request: {e}"),
                 )
             })?;
+        super::mutation_receipt::spawn_queued(request_id);
 
         // cas-ea9c (GH #1005): prefetch the issues the pre-assigned task
         // cites while the worker boots. The supervisor holds the GitHub
@@ -5030,8 +5083,11 @@ impl CasService {
     pub(super) async fn factory_worker_queue(&self, req: FactoryRequest) -> Result<CallToolResult, McpError> {
         let worker = req.id.as_deref().or(req.target.as_deref()).ok_or_else(|| Self::error(
             ErrorCode::INVALID_PARAMS, "worker_queue requires id=<worker>"))?;
-        if let Some(ids) = req.task_ids.as_ref() { self.refresh_task_sources(ids).await?; }
-        self.inner.configure_worker_task_queue(worker, req.task_ids, req.expected_generation).await.map(Self::success)
+        if req.task_ids.is_some() {
+            return Err(Self::error(ErrorCode::INVALID_PARAMS,
+                "Worker task queues are retired; spawn a fresh worker with task_id for each task"));
+        }
+        self.inner.inspect_worker_task_queue(worker).map(Self::success)
     }
 
     pub(super) async fn factory_worker_status(
@@ -5078,7 +5134,7 @@ impl CasService {
                     let queue = queues.get(session, &worker.name).map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
                     if queue.revision > 0 {
                         let tasks = self.inner.open_task_store()?;
-                        let report = crate::worker_task_queue::render(&worker, &queue, tasks.as_ref())
+                        let report = crate::worker_task_queue::render(&worker, &queue, tasks.as_ref(), store.as_ref())
                             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
                         binary_versions.push_str(&format!("\n{report}"));
                     }
@@ -5086,12 +5142,15 @@ impl CasService {
             },
             Err(error) => binary_versions.push_str(&format!("\nTask queues unavailable: {error}")),
         }
-        let (scoped_worker_count, outside_scope_worker_count) =
-            worker_status_scope_counts(store.as_ref(), factory_session.as_deref())
+        let (scoped_workers, outside_scope_worker_count) =
+            worker_status_scope_workers(store.as_ref(), factory_session.as_deref())
                 .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
-        if req.summary.unwrap_or(false) {
+        let scoped_worker_count = scoped_workers.len();
+        let compact = req.full != Some(true) && req.detail != Some(true) && req.summary != Some(true);
+        if req.summary == Some(true) && req.full != Some(true) {
             let mut summary = render_worker_liveness_summary_scoped(
                 &liveness_rows,
+                &scoped_workers,
                 factory_session.as_deref(),
                 scoped_worker_count,
                 outside_scope_worker_count,
@@ -5139,11 +5198,12 @@ impl CasService {
             let shutdown = crate::cloud::shutdown::health(&self.inner.cas_root, chrono::Utc::now());
             let session_ends = crate::supervisor_continuity::status_section(&self.inner.cas_root);
             let mailbox_health = format!("{presence}{shutdown}{mailbox_health}{session_ends}");
-            return Ok(Self::success(if health.is_empty() {
+            let answer = if health.is_empty() {
                 format!("{summary}\n{}", mailbox_health.trim_end())
             } else {
                 format!("{}\n{summary}\n{}", health.trim_end(), mailbox_health.trim_end())
-            }));
+            };
+            return Ok(Self::success(answer));
         }
 
         // cas-e477: supervisors of this repo on other machines or sessions,
@@ -5526,7 +5586,9 @@ impl CasService {
                 ));
             }
             msg.push_str(&format!("\n{binary_versions}\n"));
-            return Ok(Self::success(msg));
+            return Ok(Self::success(if compact {
+                bounded_tool_summary(&msg, "factory action=worker_status full=true")
+            } else { msg }));
         }
 
         let owned = supervisor_owned_workers();
@@ -6121,6 +6183,10 @@ impl CasService {
                     || "\n    account: default/inherited".to_string(),
                     |account| format!("\n    account: {account}"),
                 );
+                let account_info = match agent.metadata.get("worker_transport") {
+                    Some(transport) => format!("{account_info}\n    transport: {transport}"),
+                    None => account_info,
+                };
                 let account_info = if usage_limited {
                     format!("{account_info}{}", worker_usage_reset_lines(agent, transcript_path_for_worker.as_deref(), now))
                 } else { account_info };
@@ -6425,7 +6491,7 @@ impl CasService {
                 // the verdict with evidence makes every row lose its alert,
                 // which hides both healthy turn boundaries and real stalls.
                 let activity_info = if let Some((_, observation)) =
-                    liveness_rows.iter().find(|(name, _)| name == &agent.name)
+                    liveness_rows.iter().filter(|_| !compact).find(|(name, _)| name == &agent.name)
                 {
                     format!("{activity_info}\n    evidence: {}", observation.evidence)
                 } else {
@@ -6468,34 +6534,50 @@ impl CasService {
                     .find(|(name, _)| name == &agent.name)
                     .map(|(_, observation)| observation.state.as_str())
                     .unwrap_or("stalled");
-                output.push_str(&format!(
-                    "  liveness: {execution} | {} (heartbeat: {}){}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n    session: {}\n",
-                    &agent.name,
-                    since,
-                    if usage_limited {
+                if compact {
+                    let availability = if usage_limited {
                         match worker_cli {
                             cas_mux::SupervisorCli::Claude => " [UNAVAILABLE: Claude usage limit]",
                             _ => " [UNAVAILABLE: Codex usage limit]",
                         }
-                    } else {
-                        liveness_label
-                    },
-                    held_label,
-                    clone_info,
-                    git_info,
-                    transcript_info,
-                    model_info,
-                    account_info,
-                    context_info,
-                    compaction_info,
-                    activity_info,
-                    progress_timestamps,
-                    harness_turn_info,
-                    task_info,
-                    inbox_info,
-                    rehome_info,
-                    session_uuid
-                ));
+                    } else { liveness_label };
+                    let resets = if usage_limited {
+                        worker_usage_reset_lines(agent, transcript_path_for_worker.as_deref(), now)
+                    } else { String::new() };
+                    output.push_str(&format!(
+                        "  liveness: {execution} | {} (heartbeat: {since}){availability}{held_label}{clone_info}{model_info}{context_info}{activity_info}{task_info}{inbox_info}{rehome_info}{resets}\n",
+                        agent.name,
+                    ));
+                } else {
+                    output.push_str(&format!(
+                        "  liveness: {execution} | {} (heartbeat: {}){}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n    session: {}\n",
+                        &agent.name,
+                        since,
+                        if usage_limited {
+                            match worker_cli {
+                                cas_mux::SupervisorCli::Claude => " [UNAVAILABLE: Claude usage limit]",
+                                _ => " [UNAVAILABLE: Codex usage limit]",
+                            }
+                        } else {
+                            liveness_label
+                        },
+                        held_label,
+                        clone_info,
+                        git_info,
+                        transcript_info,
+                        model_info,
+                        account_info,
+                        context_info,
+                        compaction_info,
+                        activity_info,
+                        progress_timestamps,
+                        harness_turn_info,
+                        task_info,
+                        inbox_info,
+                        rehome_info,
+                        session_uuid
+                    ));
+                }
                 if worker_cli == cas_mux::SupervisorCli::OpenCode {
                     let opencode_info =
                         crate::mcp::tools::service::opencode_liveness::render_status(
@@ -6531,7 +6613,9 @@ impl CasService {
 
         output.push_str(&format!("\n{binary_versions}\n"));
         output.push_str(&crate::supervisor_continuity::status_section(&self.inner.cas_root));
-        Ok(Self::success(output))
+        Ok(Self::success(if compact {
+            bounded_tool_summary(&output, "factory action=worker_status full=true")
+        } else { output }))
     }
 
     pub(super) async fn factory_worker_activity(
@@ -8254,19 +8338,17 @@ impl CasService {
         report.push_str(&retained.render());
         // cas-9452: merged-to-epic is not shipped. Same determination epic
         // close refuses on, printed as one token.
-        report.push_str(&format!(
-            "\n{}\n",
-            crate::mcp::tools::core::task::lifecycle::close_ops::epic_shipping(
-                &close_project_root,
-                epic.branch.as_deref(),
-                declared_repo_context.as_ref().map(|context| context.target_branch.as_str()),
-            ).status_token()
-        ));
+        let shipping = crate::mcp::tools::core::task::lifecycle::close_ops::epic_shipping(
+            &close_project_root, epic.branch.as_deref(),
+            declared_repo_context.as_ref().map(|context| context.target_branch.as_str()),
+        ).status_token();
+        report.push_str(&format!("\n{shipping}\n"));
         if let Some(gain) = crate::mcp::tools::core::task::lifecycle::review_loop::epic_loop_gain(&self.inner.cas_root, epic_id) {
             report.push_str(&gain.status_line());
         }
         // cas-fd4c: a successor stacked on an open predecessor epic must not
         // silently fall behind it until the predecessor lands.
+        let mut stale_base = String::new();
         if let Some(branch) = epic.branch.as_deref().filter(|branch| !branch.trim().is_empty()) {
             use crate::mcp::tools::core::task::lifecycle::epic_lane;
             let blockers: Vec<String> = task_store
@@ -8278,14 +8360,15 @@ impl CasService {
             if let Some((predecessor, predecessor_branch)) =
                 epic_lane::open_predecessor_epic(task_store.as_ref(), &blockers)
             {
-                report.push_str(&epic_lane::stale_base_note(
+                stale_base = epic_lane::stale_base_note(
                     &close_project_root,
                     branch,
                     &predecessor,
                     &predecessor_branch,
-                ));
+                );
             }
         }
+        report.push_str(&stale_base);
         let staged: Vec<_> = subtasks.iter().filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge).filter_map(|task| task.deliverables.integration_batch.as_ref().map(|batch| (task, batch))).collect();
         if !staged.is_empty() {
             report.push_str("\nStaged integration batch receipts:\n");
@@ -8307,8 +8390,43 @@ impl CasService {
                 format!("Failed to list encode chores: {error}"),
             )
         })?;
-        report.push_str(&crate::mcp::tools::core::rules::render_pending_encode_chores(&project_tasks));
+        let encode_chores = crate::mcp::tools::core::rules::render_pending_encode_chores(&project_tasks);
+        report.push_str(&encode_chores);
 
+        if req.full != Some(true) && req.limit.is_none() && req.offset.is_none() && req.summary.is_none() {
+            let count = |state| subtasks.iter().filter(|task| task.status == state).count();
+            let unknown = collection.statuses.iter().filter(|row| row.refs_unresolved).count();
+            let unmerged = collection.statuses.iter().filter(|row| row.unmerged_count > 0).count();
+            let content_issues = collection.statuses.iter().filter(|row| !row.dropped_paths.is_empty() || row.content_check_error.is_some()).count();
+            let mut summary = format!(
+                "Epic {epic_id}: {} children; {} open, {} in progress, {} blocked, {} awaiting merge, {} terminal\nParent branch: {parent_branch}\nChecked: {}/{}; partial={}\nUnmerged: {unmerged}; unreadable refs: {unknown}; content issues: {content_issues}\nRetained local work: {}; inventory partial={}\n{}\nNext: inspect full detail before merging or closing.\n",
+                subtasks.len(), count(cas_types::TaskStatus::Open), count(cas_types::TaskStatus::InProgress),
+                count(cas_types::TaskStatus::Blocked), count(cas_types::TaskStatus::AwaitingMerge),
+                subtasks.iter().filter(|task| task.is_terminal()).count(),
+                collection.statuses.len(), collection.total_children, collection.budget_exhausted,
+                retained_tasks.len(), retained.is_partial(),
+                shipping,
+            );
+            summary.push_str(&stale_base);
+            summary.push_str(&encode_chores);
+            if !stacked_on.is_empty() {
+                let quoted: Vec<_> = stacked_on.iter().map(|branch| format!("'{branch}'")).collect();
+                let mut order = quoted.clone();
+                order.push(format!("'{parent_branch}'"));
+                summary.push_str(&format!(
+                    "Stacked on: {} unlanded epic branch(es) — {}\nLanding order: {}\n",
+                    stacked_on.len(), quoted.join(" → "), order.join(" → "),
+                ));
+            }
+            if !collection.statuses.is_empty()
+                && unmerged == 0 && content_issues == 0
+                && unknown == 0 && retained_tasks.is_empty()
+                && !retained.is_partial() && !collection.budget_exhausted
+            {
+                summary.push_str("✓ All child factory branches are merged into the parent epic branch.\n");
+            }
+            return Ok(Self::success(bounded_tool_summary(&summary, &format!("factory action=epic_status id={epic_id} full=true"))));
+        }
         Ok(Self::success(report))
     }
 
@@ -8856,6 +8974,19 @@ fn serve_memory_report(agents: &[cas_types::Agent]) -> String {
     )
 }
 
+pub(super) fn bounded_tool_summary(summary: &str, detail: &str) -> String {
+    let footer = format!("\nFull: {detail}");
+    let budget = 1499usize.saturating_sub(footer.len());
+    let mut end = summary.len().min(budget);
+    if end < summary.len() {
+        end = end.saturating_sub(3);
+        while !summary.is_char_boundary(end) { end -= 1; }
+        format!("{}...{footer}", summary[..end].trim_end())
+    } else {
+        format!("{}{footer}", summary.trim_end())
+    }
+}
+
 const GC_REPORT_PAGE_SIZE: usize = 100;
 const GC_REPORT_PAGE_MAX: usize = 100;
 const GC_REPORT_PAGE_MAX_BYTES: usize = 32 * 1024;
@@ -8938,12 +9069,16 @@ fn render_gc_report_response(full_report: &str, view: GcReportView) -> String {
                 "{}\n",
                 serde_json::json!({
                     "schema_version": 1,
-                    "report_text": summarize_gc_report(full_report, detail, cleanup),
+                    "report_text": render_gc_report_response(full_report, GcReportView::Summary),
                     "full_report": full_report,
                     "machine_status": machine_status,
                 })
             )
         }
+        _ if !cleanup => bounded_tool_summary(
+            &summarize_gc_report(full_report, detail, cleanup),
+            "factory action=gc_report full=true",
+        ),
         _ => summarize_gc_report(full_report, detail, cleanup),
     }
 }
@@ -9278,6 +9413,73 @@ mod resume_brief_sender_tests {
 mod gc_report_render_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn tool_output_size_receipt_cas_06b1() {
+        use cas_types::{Agent, AgentRole, Dependency, DependencyType, Task, TaskType};
+        let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        env.remove("CAS_FACTORY_SESSION");
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "--allow-empty", "-m", "fixture"]] {
+            assert!(std::process::Command::new("git").args(args).current_dir(dir.path()).status().unwrap().success());
+        }
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        core.register_agent("size-caller".into(), "size-caller".into(), None).unwrap();
+        let agents = core.open_agent_store().unwrap();
+        let mut caller = agents.get("size-caller").unwrap();
+        caller.role = AgentRole::Supervisor;
+        agents.update(&caller).unwrap();
+        let tasks = core.open_task_store().unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        let fixed_time: chrono::DateTime<chrono::Utc> = "2035-01-01T00:00:00Z".parse().unwrap();
+        let mut epic = Task::new("cas-size-epic".into(), "Output budget".into());
+        epic.task_type = TaskType::Epic;
+        epic.branch = Some("main".into());
+        epic.created_at = fixed_time;
+        epic.updated_at = fixed_time;
+        tasks.add(&epic).unwrap();
+        let payload = "caller-payload-α🧪".repeat(200);
+        for index in 0..20 {
+            let mut task = Task::new(format!("cas-size-child-{index:02}"), payload.clone());
+            task.created_at = fixed_time;
+            task.updated_at = fixed_time;
+            tasks.add(&task).unwrap();
+            tasks.add_dependency(&Dependency::new(task.id, epic.id.clone(), DependencyType::ParentChild)).unwrap();
+            let mut agent = Agent::new_with_role(format!("size-worker-{index}"), format!("worker-{index}-{}", "x".repeat(100)), AgentRole::Worker);
+            agent.last_heartbeat = fixed_time;
+            agent.registered_at = fixed_time;
+            agents.register(&agent).unwrap();
+            reminders.create("size-caller", None, &payload, cas_store::ReminderTriggerType::Event,
+                None, Some("worker_idle"), None, 3600, None).unwrap();
+        }
+        let service = CasService::new(core, None);
+        let mut measurements = serde_json::Map::new();
+        for (tool, action) in [("factory", "worker_status"), ("coordination", "remind_list"), ("factory", "epic_status")] {
+            let mut args = serde_json::json!({"action": action});
+            if action == "epic_status" { args["id"] = epic.id.clone().into(); }
+            let result = if tool == "coordination" {
+                service.coordination(Parameters(serde_json::from_value(args.clone()).unwrap())).await.unwrap()
+            } else {
+                service.factory(Parameters(serde_json::from_value(args.clone()).unwrap())).await.unwrap()
+            };
+            let text = result.content.iter().filter_map(|block| block.as_text().map(|value| value.text.as_str())).collect::<Vec<_>>().join("\n");
+            measurements.insert(action.into(), serde_json::json!({"tool": tool, "arguments": args, "bytes": text.len(), "chars": text.chars().count(), "text": text}));
+        }
+        let gc_input = format!("Factory GC Report\n=================\n\nStale agents: 0\n\n{}",
+            (0..40).map(|index| format!("Inventory {index}:\n  - /fixture/cache-{index} bytes=1234\n\n")).collect::<String>());
+        let gc_text = render_gc_report_response(&gc_input, GcReportView::Summary);
+        measurements.insert("gc_report".into(), serde_json::json!({"view": "summary", "bytes": gc_text.len(), "chars": gc_text.chars().count(), "text": gc_text}));
+        let capture = serde_json::json!({
+            "fixture": {"workers": 20, "children": 20, "reminders": 20, "payload": payload,
+                "agent_time": fixed_time, "worker_name_suffix": "x".repeat(100), "gc_report": gc_input},
+            "measurements": measurements,
+        });
+        let output = crate::test_paths::workspace_root().join("target/tool-output-size-receipt.json");
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::write(output, serde_json::to_vec_pretty(&capture).unwrap()).unwrap();
+    }
+
     #[test]
     fn cleanup_summary_bounds_inventory_and_keeps_largest_items() {
         let artifacts = (0..1_000).map(|index| format!("  - /artifact-{index}")).collect::<Vec<_>>().join("\n");
@@ -9305,27 +9507,46 @@ mod gc_report_render_tests {
     fn summary_bounds_inventory_and_preserves_opt_in_machine_status() {
         let caches = (0..1_000)
             .map(|index| {
-                serde_json::json!({
-                    "path": format!("/tmp/factory/cache-{index}"),
-                    "bytes": index,
-                    "disposition": "selected",
-                    "reason": "stale regenerable cache; review before cleanup",
-                })
+                serde_json::from_value::<crate::factory_target_cache::TargetCacheRecord>(
+                    serde_json::json!({
+                        "path": format!("/tmp/factory/cache-{index}"),
+                        "worktree": "/tmp/factory",
+                        "bytes": index,
+                        "newest_write_unix_secs": null,
+                        "disposition": "selected",
+                        "reason": "stale regenerable cache; review before cleanup",
+                        "interrupted_cleanup": false,
+                    }),
+                )
+                .unwrap()
             })
             .collect::<Vec<_>>();
-        let status = serde_json::json!({
-            "schema_version": 1,
-            "filesystem": {"total_bytes": 10_000, "available_bytes": 5_000},
-            "candidate_bytes": 499_500,
-            "selected_bytes": 499_500,
-            "reclaimed_bytes": 0,
-            "dry_run": true,
-            "remediation": "Review gc_report before cleanup.",
-            "caches": caches,
-            "lane_previews": [],
-        });
+        let machine_json = crate::factory_target_cache::TargetCacheReport {
+            schema_version: 1,
+            filesystem: crate::factory_target_cache::FilesystemCapacity {
+                total_bytes: 10_000,
+                available_bytes: 5_000,
+                used_percent: 50,
+                high_watermark_percent: 85,
+                low_watermark_percent: 70,
+                pressure: false,
+            },
+            filesystem_path: "/tmp/factory".into(),
+            reserved_builders: 0,
+            candidate_bytes: 499_500,
+            inventory_complete: true,
+            selected_bytes: 499_500,
+            reclaimed_bytes: 0,
+            pending_reclaim_bytes: 0,
+            dry_run: true,
+            remediation: "Review gc_report before cleanup.".into(),
+            caches,
+            lane_previews: Vec::new(),
+        }
+        .machine_json();
+        let status: serde_json::Value = serde_json::from_str(&machine_json).unwrap();
         let report = format!(
-            "Factory GC Report\n=================\n\nStale agents: 0\n\nCargo target cache pressure:\n  - /tmp/factory/cache-0 bytes=0\nTARGET_CACHE_STATUS_JSON={status}\n"
+            "Factory GC Report\n=================\n\nStale agents: 0\n\nCargo target cache pressure:\n  - /tmp/factory/cache-0 bytes=0\nTARGET_CACHE_STATUS_JSON={machine_json}\n"
         );
 
         let report = format!("{report}\nPaths \u{00e9}:\n  - /{}\n\nNote: these are not auto-deleted. Inspect, then commit/salvage/discard.\n", "a".repeat(200));
@@ -9348,6 +9569,10 @@ mod gc_report_render_tests {
         assert!(summary.contains("Cargo target cache pressure"));
         assert!(summary.contains("Note: these are not auto-deleted."));
 
+        assert!(summary.len() < 1_500);
+        let many = format!("{report}{}", "\n\nExtra inventory:\n  - /tmp/α🧪\n".repeat(200));
+        assert!(render_gc_report_response(&many, GcReportView::Summary).len() < 1_500);
+        assert_eq!(render_gc_report_response(&many, GcReportView::Full), many);
         assert_eq!(
             render_gc_report_response(&report, GcReportView::Full),
             report
@@ -12794,10 +13019,10 @@ pub(crate) fn worker_liveness_rows(
     Ok(rows)
 }
 
-fn worker_status_scope_counts(
+fn worker_status_scope_workers(
     store: &dyn cas_store::AgentStore,
     session: Option<&str>,
-) -> Result<(usize, usize), String> {
+) -> Result<(Vec<cas_types::Agent>, usize), String> {
     let workers: Vec<cas_types::Agent> = store
         .list(None)
         .map_err(|e| format!("Cannot read worker roster for session scope: {e}"))?
@@ -12818,7 +13043,7 @@ fn worker_status_scope_counts(
         .collect();
     let (scoped, _) = dedupe_authoritative_agents(scoped);
     let (outside_scope, _) = dedupe_authoritative_agents(outside_scope);
-    Ok((scoped.len(), outside_scope.len()))
+    Ok((scoped, outside_scope.len()))
 }
 
 fn render_worker_status_scope(
@@ -12838,6 +13063,7 @@ fn render_worker_status_scope(
 
 fn render_worker_liveness_summary_scoped(
     rows: &[(String, super::worker_liveness::Observation)],
+    agents: &[cas_types::Agent],
     session: Option<&str>,
     scoped_worker_count: usize,
     outside_scope_worker_count: usize,
@@ -12846,7 +13072,14 @@ fn render_worker_liveness_summary_scoped(
         render_worker_status_scope(session, scoped_worker_count, outside_scope_worker_count);
     let workers = rows
         .iter()
-        .map(|(name, observation)| observation.summary(name))
+        .map(|(name, observation)| {
+            let rehome = agents
+                .iter()
+                .find(|agent| &agent.name == name)
+                .map(factory_rehome_label)
+                .unwrap_or_default();
+            format!("{}{rehome}", observation.summary(name))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     if workers.is_empty() {
@@ -13133,7 +13366,7 @@ pub(crate) fn worker_context_usage(
     path: &std::path::Path,
 ) -> Option<ContextUsage> {
     let cli = worker_cli_from_agent(agent);
-    if cli == cas_mux::SupervisorCli::Codex
+    if matches!(cli, cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex)
         && let Some(boundary) = agent.factory_session.as_deref().and_then(|session| {
             crate::factory_context_reset::worker_recycle_boundary(root, session, &agent.name)
         })
@@ -13873,9 +14106,9 @@ mod spawn_lifecycle_tests {
         std::fs::write(repo.join("base"), "fixture").unwrap();
         git(&["add", "base"]);
         git(&["commit", "-m", "fixture"]);
-        let local = "occupied-local";
-        let remote = "occupied-origin";
-        let fresh = "fresh-worker";
+        let local = "quick-otter-12";
+        let remote = "jolly-panda-42";
+        let fresh = "brave-owl-88";
         git(&["branch", &format!("factory/{local}")]);
         git(&["update-ref", &format!("refs/remotes/origin/factory/{remote}"), "HEAD"]);
         let root = crate::store::init_cas_dir(repo).unwrap();
@@ -13892,7 +14125,17 @@ mod spawn_lifecycle_tests {
             "action":"spawn_workers","count":1,"cli":"grok","isolate":true,"worker_names":name
         })).unwrap();
         let ctx = crate::ops::fleet::FleetContext::operator("collision-fixture");
-        let mut candidates = [local, remote, fresh].into_iter();
+        // cas-dc08 (N1): generated names also skip any that would share a
+        // custom-named worker's namespace (registered `swift`, origin
+        // `factory/brave-hawk`) or own another's branch
+        // (`factory/calm-lark-3-hotfix`); a branch of the same name's own
+        // known task does not block it.
+        crate::store::open_agent_store(&root).unwrap().register(&cas_types::Agent::new_with_role(
+            "swift-id".into(), "swift".into(), cas_types::AgentRole::Worker)).unwrap();
+        git(&["update-ref", "refs/remotes/origin/factory/brave-hawk", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/factory/calm-lark-3-hotfix", "HEAD"]);
+        git(&["update-ref", &format!("refs/remotes/origin/factory/{fresh}-cas-spawn-epic"), "HEAD"]);
+        let mut candidates = [local, remote, "brave-hawk-5", "swift-falcon-7", "calm-lark-3", fresh].into_iter();
         service.factory_spawn_workers_in_with_name_source(&ctx, request(None), None,
             &mut || candidates.next().expect("bounded fixture candidates").to_owned()).await.expect("spawn is admitted");
         let queue = crate::store::open_spawn_queue_store(&root).unwrap();
@@ -13907,6 +14150,9 @@ mod spawn_lifecycle_tests {
         let explicit = service.factory_spawn_workers_in_with_name_source(&ctx, request(Some(local)), None,
             &mut || panic!("an explicit name must not be regenerated")).await.expect_err("explicit collisions refuse before enqueue");
         assert!(explicit.message.contains(&format!("factory/{local}")), "{explicit}");
+        let overlap = service.factory_spawn_workers_in_with_name_source(&ctx, request(Some("swift-hawk-3")), None,
+            &mut || panic!("an explicit name must not be regenerated")).await.expect_err("explicit overlaps refuse before enqueue");
+        assert!(overlap.message.contains("WORKER_NAME_OVERLAPS"), "{overlap}");
         assert_eq!(queue.peek(10).unwrap().len(), 1, "explicit refusal creates no second queue row");
     }
 
@@ -13974,7 +14220,7 @@ mod spawn_lifecycle_tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("auth.json"), r#"{"auth_mode":"chatgpt","tokens":{}}"#).unwrap();
         std::fs::write(other.join("models_cache.json"), serde_json::json!({
-            "fetched_at": chrono::Utc::now(), "client_version":"99.0.0", "models":[{"slug":"gpt-6.1-sol"}]
+            "fetched_at": chrono::Utc::now(), "client_version":"99.0.0", "models":[{"slug":"gpt-6.2-sol"}]
         }).to_string()).unwrap();
         let core = CasCore::with_daemon(root.clone(), None, None);
         #[cfg(feature = "mcp-proxy")]
@@ -13985,10 +14231,9 @@ mod spawn_lifecycle_tests {
         let queue = crate::store::open_spawn_queue_store(&root).unwrap();
         for (case, age, models, explicit, expected) in [
             ("stale", 8, vec!["gpt-6-sol"], false, None),
-            ("fallback", 0, vec!["gpt-6-sol"], false, Some("gpt-6-sol")),
             ("unsupported", 0, vec!["gpt-5.6-sol"], false, None),
             ("explicit", 0, vec!["gpt-6-sol"], true, None),
-            ("primary", 0, vec!["gpt-6.1-sol"], false, Some("gpt-6.1-sol")),
+            ("primary", 0, vec!["gpt-6.2-sol"], false, Some("gpt-6.2-sol")),
         ] {
             std::fs::write(account.join("models_cache.json"), serde_json::json!({
                 "fetched_at": chrono::Utc::now() - chrono::Duration::days(age),
@@ -14008,12 +14253,6 @@ mod spawn_lifecycle_tests {
                 let spec: cas_mux::WorkerSpec = serde_json::from_str(rows.last().unwrap().worker_spec.as_deref().unwrap()).unwrap();
                 assert_eq!(spec.model.as_deref(), Some(model));
                 assert_eq!(spec.config_dir.as_deref(), account.to_str());
-                if case == "fallback" {
-                    let mut resolved = vec![spec];
-                    let (recipe, warnings) = resolve_lane_account_models("standard", &mut resolved, &Default::default()).unwrap();
-                    assert_eq!(recipe, "codex_sol_6");
-                    assert!(!warnings.is_empty());
-                }
             } else {
                 assert!(result.is_err(), "{case}: unverified or unsupported lane must refuse before queueing");
                 assert_eq!(queue.peek(10).unwrap().len(), before);
@@ -14025,10 +14264,29 @@ mod spawn_lifecycle_tests {
         alternate.folder = other.clone();
         for automatic in [false, true] {
             let mut specs = build_lane_spawn_specs(1, "standard", Some(account.to_str().unwrap()), None, &Default::default()).unwrap().0;
-            let result = resolve_spawn_lane_accounts("standard", &mut specs, &[automatic], &Default::default(), &Default::default(), chrono::Utc::now(), || Ok(vec![alternate.clone()]));
+            let result = resolve_spawn_lane_accounts("standard", &mut specs, &[automatic], &Default::default(), None, &Default::default(), chrono::Utc::now(), || Ok(vec![alternate.clone()]));
             assert_eq!(result.is_ok(), automatic);
             assert_eq!(specs[0].config_dir.as_deref(), Some(if automatic { &other } else { &account }.to_str().unwrap()));
         }
+    }
+
+    /// GH #2415: Codex workers routed through the hub have no local
+    /// `auth.json`, so a lane verifies its recipes against the hub's model
+    /// listing instead of refusing every one.
+    #[test]
+    fn lane_recipes_verify_against_the_hub_catalogue_when_workers_route_through_it() {
+        let home = tempfile::tempdir().unwrap();
+        let account = home.path().to_str().unwrap();
+        let resolve = |hub: Option<&[String]>| {
+            let mut specs = build_lane_spawn_specs(1, "standard", Some(account), None, &Default::default()).unwrap().0;
+            resolve_lane_account_models("standard", &mut specs, &Default::default(), hub)
+        };
+        assert!(resolve(None).is_err(), "no auth.json and no hub: nothing verifies the model");
+        let hub = |models: &[&str]| models.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        assert_eq!(resolve(Some(&hub(&["gpt-6.2-sol", "gpt-6-sol"]))).unwrap().0, "codex_sol_6_2");
+        let refusal = resolve(Some(&hub(&["gpt-6.1-sol", "gpt-6-sol"]))).unwrap_err();
+        assert!(refusal.contains(crate::factory_auth_health::HUB_CATALOGUE_EVIDENCE), "refusal must cite the hub catalogue: {refusal}");
+        assert!(!refusal.contains("auth.json"), "the local account file is not the evidence: {refusal}");
     }
 
     /// cas-c8de: at the spawn preflight, a catalogue cached by an older codex
@@ -14119,7 +14377,7 @@ mod spawn_lifecycle_tests {
             &Default::default(),
             chrono::Utc::now(),
             |provider| crate::account_registry::collect_for(provider, env.home(), false),
-        );
+        ).unwrap();
         assert_eq!(unresolved[0].config_dir.as_deref(), logged_in.to_str(), "{selection_notice}");
         assert!(selection_notice.contains("usage unknown"), "{selection_notice}");
         preflight_account_auth(&unresolved)
@@ -14174,7 +14432,7 @@ mod spawn_lifecycle_tests {
         let resolve = || {
             let mut specs = vec![spec_for(cas_mux::SupervisorCli::Codex, None)];
             let notice = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(),
-                chrono::Utc::now(), |provider| crate::account_registry::collect_for(provider, &home, false));
+                chrono::Utc::now(), |provider| crate::account_registry::collect_for(provider, &home, false))?;
             preflight_account_auth(&specs).map(|()| specs[0].config_dir.clone()).map_err(|error| format!("{error}{notice}"))
         };
         // A single spawn is the baseline; the parallel ones then overlap
@@ -14692,7 +14950,7 @@ mod spawn_lifecycle_tests {
         assert!(text.contains("Supervisor brief: stored on cas-brief1"), "{text}");
         assert!(text.contains(&main.id), "{text}");
         let prompt = crate::ui::factory::daemon::runtime::queue_and_events::worker_spawn_prompt(
-            &cas_root, "worker-1", "cas-brief1", "Fix the sweep", cas_mux::SupervisorCli::Claude,
+            &cas_root, "worker-1", "cas-brief1", "Fix the sweep", cas_mux::SupervisorCli::Claude, None,
         );
         assert!(prompt.contains(focus), "{prompt}");
         let notes = task_store.get("cas-brief1").expect("task").notes;
@@ -16958,23 +17216,6 @@ mod tests {
     }
 
     #[test]
-    fn heavy_lane_spawn_specs_use_claude_opus_primary() {
-        let (specs, recipe, warnings) = build_lane_spawn_specs(
-            1,
-            "heavy",
-            None,
-            None,
-            &cas_factory::CapabilitySnapshot::default(),
-        )
-        .unwrap();
-        assert_eq!(recipe, "claude_opus_5_5");
-        assert!(warnings.is_empty());
-        assert_eq!(specs[0].cli, cas_mux::SupervisorCli::Claude);
-        assert_eq!(specs[0].model.as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(specs[0].effort, Some(cas_mux::Effort::High));
-    }
-
-    #[test]
     fn spawn_receipt_links_worker_accounts_and_records_real_items() {
         let home = tempfile::tempdir().unwrap();
         let h = home.path();
@@ -17041,7 +17282,7 @@ mod tests {
             specs[1].requester_config_dir = Some("/fixture/.codex-personal".into());
             let receipt = recommend_spawn_accounts(&mut specs, lane, &config.factory(), &Default::default(), now, |provider| {
                 Ok(vec![crate::account_selection::tests::row(provider, "personal", 6, 0.0, 0.0)])
-            });
+            }).unwrap();
             assert_eq!(specs[0].config_dir.as_deref(), Some("~/.codex-support"));
             assert_eq!(specs[1].config_dir, specs[0].config_dir);
             assert_eq!(specs[2].config_dir.as_deref(), Some("~/.codex-explicit"));
@@ -17072,7 +17313,7 @@ mod tests {
             let daniel = row(provider, "daniel", 150, 3.0, 40.0);
             let pippenz = row(provider, "pippenz", 120, 6.0, 0.0);
             Ok(vec![support, daniel, pippenz])
-        });
+        }).unwrap();
         assert_eq!(specs[0].config_dir.as_deref(), Some("/fixture/.codex-pippenz"), "{receipt}");
     }
 
@@ -17086,11 +17327,11 @@ mod tests {
             let mut requester = base.clone(); requester.requester_config_dir = Some("/requester/account".into());
             specs.extend([base, explicit, requester]);
         }
-        let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
+        recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
             let mut idle = crate::account_selection::tests::row(provider, "chosen", 6, 59.0, 0.0);
             idle.windows.remove(0);
             Ok(vec![idle, crate::account_selection::tests::row(provider, "later", 48, 80.0, 0.0)])
-        });
+        }).unwrap();
         for (offset, provider) in [(0, crate::accounts::Provider::Claude), (3, crate::accounts::Provider::Codex)] {
             assert_eq!(specs[offset].config_dir.as_deref(), Some(format!("/fixture/{}chosen", provider.prefix()).as_str()));
             assert_eq!(specs[offset + 1].config_dir.as_deref(), Some("/explicit/account"));
@@ -17103,12 +17344,6 @@ mod tests {
         assert!(preflight_codex_config_dir(specs[3].config_dir.as_deref().unwrap()).unwrap_err().contains("auth.json"));
         specs[0].config_dir = None;
         specs[0].requester_config_dir = Some("/fallback/account".into());
-        let fallback = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
-            let mut row = crate::account_selection::tests::row(provider, "full", 6, 100.0, 100.0);
-            row.login_state = crate::account_registry::LoginState::LoggedIn;
-            Ok(vec![row])
-        });
-        assert!(specs[0].config_dir.is_none());
 
         // Registry -> persisted disabled flag -> selection -> spawn. Capacity is
         // fixture data; discovery and the policy write use their real paths.
@@ -17134,7 +17369,7 @@ mod tests {
             assert!(selection.excluded.iter().any(|(row, reason)| row.name == "soonest"
                 && row.flags.disabled && reason == "disabled"));
             Ok(rows)
-        });
+        }).unwrap();
         for (offset, provider) in [(0, crate::accounts::Provider::Claude), (3, crate::accounts::Provider::Codex)] {
             assert_eq!(specs[offset].config_dir.as_deref(),
                 Some(home.path().join(format!("{}later", provider.prefix())).to_str().unwrap()));
@@ -17152,13 +17387,28 @@ mod tests {
             assert_eq!(p, provider);
             Ok(vec![crate::account_selection::tests::row(p, "a-low", 6, 84.0, 0.0),
                 crate::account_selection::tests::row(p, "z-headroom", 6, 34.0, 0.0)])
-        });
+        }).unwrap();
         assert!(lane_specs[0].config_dir.is_none(), "a lane must not override the requester's account");
         assert_eq!(lane_specs[0].requester_config_dir.as_deref(), Some("/fixture/.codex-a-low"));
         assert_eq!(lane_specs[1].config_dir.as_deref(), Some("/fixture/.codex-z-headroom"),
             "without a requester, use shared quota policy rather than path order");
         assert!(receipt.contains("codex recommended account=z-headroom") && receipt.contains("66% left"),
             "account substitution must name the recommended account and headroom: {receipt}");
+
+        let full = crate::account_selection::tests::row(provider, "a-low", 6, 100.0, 0.0);
+        let alternate = crate::account_selection::tests::row(provider, "z-headroom", 6, 34.0, 0.0);
+        for (accounts, refused, chosen) in [
+            (vec![], false, None),
+            (vec![full.clone()], true, None),
+            (vec![full, alternate], false, Some("/fixture/.codex-z-headroom")),
+        ] {
+            let mut lane_slot = lane_specs[0].clone();
+            let result = recommend_spawn_accounts(std::slice::from_mut(&mut lane_slot), true,
+                &Default::default(), &Default::default(), now, |_| Ok(accounts.clone()));
+            assert_eq!(result.is_err(), refused);
+            assert_eq!(lane_slot.config_dir.as_deref(), chosen);
+            assert_eq!(lane_slot.requester_config_dir, lane_specs[0].requester_config_dir);
+        }
     }
 
     #[test]
@@ -17227,20 +17477,17 @@ mod tests {
         .expect("lane should resolve");
 
         assert_eq!(specs.0.len(), 2);
-        assert_eq!(specs.1, "codex_luna_6");
+        assert_eq!(specs.1, "codex_sol_6_2_low");
         assert_eq!(specs.0[0].name.as_deref(), Some("research"));
         assert_eq!(specs.0[1].name.as_deref(), Some("review"));
         assert_eq!(specs.0[0].config_dir.as_deref(), Some("~/.claude-alt"));
-        assert_eq!(
-            specs.0[0].model.as_deref(),
-            Some("gpt-6-luna")
-        );
-        assert_eq!(specs.0[0].effort, Some(cas_mux::Effort::XHigh));
+        assert_eq!(specs.0[0].model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(specs.0[0].effort, Some(cas_mux::Effort::Low));
         assert!(specs.2.is_empty(), "static primary should not warn");
     }
 
     #[test]
-    fn taste_lane_spawn_specs_use_opus_and_explicit_fable_remains_valid() {
+    fn taste_lane_spawn_specs_use_fable_5_2_and_explicit_fable_5_1_remains_valid() {
         let _home = TestEnvGuard::temp_home();
         let (specs, recipe, warnings) = build_lane_spawn_specs(
             2,
@@ -17250,14 +17497,14 @@ mod tests {
             &cas_factory::CapabilitySnapshot::default(),
         )
         .unwrap();
-        assert_eq!(recipe, "claude_opus_5_5");
+        assert_eq!(recipe, "claude_fable_5_2_high");
         assert!(warnings.is_empty());
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].name.as_deref(), Some("taste-a"));
         assert_eq!(specs[1].name.as_deref(), Some("taste-b"));
         for spec in specs {
             assert_eq!(spec.cli, cas_mux::SupervisorCli::Claude);
-            assert_eq!(spec.model.as_deref(), Some("claude-opus-5-5"));
+            assert_eq!(spec.model.as_deref(), Some("claude-fable-5-2"));
             assert_eq!(spec.effort, Some(cas_mux::Effort::High));
             assert_eq!(spec.config_dir.as_deref(), Some("~/.claude-alt"));
         }
@@ -17295,18 +17542,18 @@ mod tests {
         let mut snapshot = cas_factory::CapabilitySnapshot::default();
         snapshot.record(
             cas_factory::recipe_route_identity(
-                &registry.recipes["claude_opus_5_5"],
+                &registry.recipes["claude_fable_5_2_high"],
                 "default",
             ),
             cas_factory::CapabilityEvidence::new(
                 cas_factory::CapabilityAvailability::Unavailable,
                 now,
             )
-            .with_reason("Claude Opus account unavailable"),
+            .with_reason("Claude Fable account unavailable"),
         );
         snapshot.record(
             cas_factory::recipe_route_identity(
-                &registry.recipes["claude_opus"],
+                &registry.recipes["claude_opus_5_5"],
                 "default",
             ),
             cas_factory::CapabilityEvidence::new(
@@ -17323,8 +17570,8 @@ mod tests {
             &snapshot,
         )
         .expect("taste fallback should resolve");
-        assert_eq!(recipe, "claude_opus");
-        assert_eq!(specs[0].model.as_deref(), Some("claude-opus-5"));
+        assert_eq!(recipe, "claude_opus_5_5");
+        assert_eq!(specs[0].model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(specs[0].effort, Some(cas_mux::Effort::High));
         assert!(!warnings.is_empty());
     }
@@ -17376,14 +17623,12 @@ mod tests {
     }
 
     #[test]
-    fn spawn_spec_rejects_haiku_and_points_to_light_lane() {
+    fn spawn_spec_rejects_haiku() {
         let _home = TestEnvGuard::temp_home();
         for cli in [None, Some("claude")] {
             for model in ["haiku", "claude-haiku-4-5-20251001"] {
-                let err = build_spawn_spec_json(cli, Some(model), Some("low"))
+                build_spawn_spec_json(cli, Some(model), Some("low"))
                     .expect_err("Haiku may not reach the spawn queue");
-
-                assert!(err.contains("gpt-6-luna"), "{err}");
             }
         }
     }
@@ -17402,14 +17647,29 @@ mod tests {
     }
 
     #[test]
-    fn spawn_spec_rejects_luna_below_maximum_effort() {
+    fn spawn_spec_accepts_supported_opus_5_5_efforts_and_rejects_minimal() {
         let _home = TestEnvGuard::temp_home();
-        let err = build_spawn_spec_json(Some("codex"), Some("gpt-5.6-luna"), Some("high"))
-            .expect_err("Luna must not be spawned below xhigh");
-
-        assert!(err.contains("gpt-5.6-luna"), "{err}");
-
-        assert!(err.contains("codex_luna"), "{err}");
+        for effort in [
+            cas_mux::Effort::Low,
+            cas_mux::Effort::Medium,
+            cas_mux::Effort::High,
+            cas_mux::Effort::XHigh,
+            cas_mux::Effort::Max,
+        ] {
+            let json = build_spawn_spec_json(
+                Some("claude"),
+                Some("claude-opus-5-5"),
+                Some(&effort.to_string()),
+            )
+            .unwrap();
+            let spec = decoded_spawn_spec(&json);
+            assert_eq!(spec.model.as_deref(), Some("claude-opus-5-5"));
+            assert_eq!(spec.effort, Some(effort));
+        }
+        assert!(
+            build_spawn_spec_json(Some("claude"), Some("claude-opus-5-5"), Some("minimal"))
+                .is_err()
+        );
     }
 
     /// The live #71 case: no `cli=` at all. The model slug is unambiguous, so

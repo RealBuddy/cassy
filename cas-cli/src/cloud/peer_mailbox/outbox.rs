@@ -5,6 +5,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub const OUTBOX_TTL_SECS: i64 = 15 * 60;
 const SEND_LEASE_SECS: i64 = 120;
 const BUILD_ROUTE_SEND_ATTEMPTS: u32 = 3;
+const STALE_BUILD_ROUTE: &str = "build route unstaffed past its lifetime";
+/// GH #1731 §4: an accepted send still undelivered this long alerts its sender.
+const DELIVERY_ALERT_SECS: i64 = 120;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PeerSendError {
@@ -31,20 +34,29 @@ pub(crate) fn build_route_recent_peers(root: &Path, since: i64) -> Result<std::c
 
 /// Accepted asks and active transport leases withhold local dispatch. This is
 /// task-keyed, independent of a replacement source supervisor or peer directory.
-pub(crate) fn build_route_ownership(root: &Path, key: &str) -> Result<Option<(String, String)>, String> {
+pub(crate) struct BuildRouteOwnership {
+    pub row_id: i64,
+    pub recipient: String,
+    pub delivery: String,
+    pub created_at: i64,
+}
+
+pub(crate) fn build_route_ownership(root: &Path, key: &str) -> Result<Option<BuildRouteOwnership>, String> {
     let read = || -> anyhow::Result<_> {
         route_ownership(&connection(root)?, key)
     };
     read().map_err(|error| error.to_string())
 }
 
-fn route_ownership(conn: &Connection, key: &str) -> anyhow::Result<Option<(String, String)>> {
+fn route_ownership(conn: &Connection, key: &str) -> anyhow::Result<Option<BuildRouteOwnership>> {
     Ok(conn.query_row(
-        "SELECT recipient,COALESCE(cloud_id,'peer-outbox:' || id) FROM peer_message_outbox
+        "SELECT id,recipient,COALESCE(cloud_id,'peer-outbox:' || id),created_at FROM peer_message_outbox
          WHERE json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.dedupe_key')=?1
          AND state!='abandoned' AND (cloud_id IS NOT NULL OR state='sent' OR
               (state='retrying' AND last_error IS NULL AND next_attempt_at>?2)) LIMIT 1",
-        params![key, chrono::Utc::now().timestamp()], |row| Ok((row.get(0)?, row.get(1)?)),
+        params![key, chrono::Utc::now().timestamp()], |row| Ok(BuildRouteOwnership {
+            row_id: row.get(0)?, recipient: row.get(1)?, delivery: row.get(2)?, created_at: row.get(3)?,
+        }),
     ).optional()?)
 }
 
@@ -65,10 +77,18 @@ pub(crate) fn retire_build_route(root: &Path, key: &str, recipient: &str) -> Res
 }
 
 /// False means a transport lease or accepted ask won the race with cancellation.
-pub(crate) fn cancel_build_route(root: &Path, sender: &str, key: &str) -> Result<bool, String> {
+pub(crate) fn cancel_build_route(root: &Path, sender: &str, key: &str, stale_row: Option<i64>) -> Result<bool, String> {
     let cancel = || -> anyhow::Result<bool> {
         let mut conn = connection(root)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(row_id) = stale_row {
+            let retired = tx.execute("UPDATE peer_message_outbox SET state='abandoned',last_error=?3,notice_sent=1
+                WHERE id=?1 AND state='sent' AND cloud_id IS NOT NULL
+                AND json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.dedupe_key')=?2",
+                params![row_id, key, STALE_BUILD_ROUTE])? > 0;
+            tx.commit()?;
+            return Ok(retired);
+        }
         if route_ownership(&tx, key)?.is_some() { return Ok(false); }
         tx.execute("UPDATE peer_message_outbox SET state='abandoned',last_error='build route expired; local admission restored' WHERE sender_agent_id=?1 AND json_valid(payload) AND json_extract(payload,'$.dedupe_key')=?2 AND cloud_id IS NULL AND state IN ('pending','retrying')", params![sender,key])?;
         tx.commit()?;
@@ -149,17 +169,21 @@ fn enqueue(
     let result = (|| -> anyhow::Result<(i64, Option<String>)> {
         let mut conn = connection(root)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut replacement = false;
         if !message.dedupe_key.is_empty() {
-            let existing: Option<(i64, Option<String>)> = tx.query_row(
-                "SELECT id,cloud_id FROM peer_message_outbox
+            let existing: Option<(i64, Option<String>, bool)> = tx.query_row(
+                "SELECT id,cloud_id,COALESCE(state='abandoned' AND last_error=?5,0) FROM peer_message_outbox
                  WHERE (sender_agent_id=?1 OR ?4)
                  AND json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.dedupe_key')=?2
-                 AND (json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.recipient_agent_id')=?3 OR ?4) LIMIT 1",
-                params![message.sender_agent_id, message.dedupe_key, message.recipient_agent_id, message.dedupe_key.starts_with("build-route:")],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                 AND (json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.recipient_agent_id')=?3 OR ?4) ORDER BY id DESC LIMIT 1",
+                params![message.sender_agent_id, message.dedupe_key, message.recipient_agent_id, message.dedupe_key.starts_with("build-route:"), STALE_BUILD_ROUTE],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             ).optional()?;
-            if let Some((id, cloud_id)) = existing {
-                return Ok((id, cloud_id));
+            if let Some((id, cloud_id, stale)) = existing {
+                if !stale {
+                    return Ok((id, cloud_id));
+                }
+                replacement = true;
             }
         }
         let now = chrono::Utc::now().timestamp();
@@ -184,9 +208,13 @@ fn enqueue(
                 Sha256::digest(identity)
             );
         }
+        let mut payload = serde_json::to_value(&message)?;
+        if replacement {
+            payload["build_route_delivery_key"] = format!("build-route-retry:{}", uuid::Uuid::new_v4()).into();
+        }
         tx.execute(
             "UPDATE peer_message_outbox SET payload=?1 WHERE id=?2",
-            params![serde_json::to_string(&message)?, id],
+            params![serde_json::to_string(&payload)?, id],
         )?;
         tx.commit()?;
         Ok((id, None))
@@ -196,13 +224,23 @@ fn enqueue(
             PeerSendError::BuildRouteCooldown(cooldown.0.clone())
         } else { failed(error, None) }
     })?;
-    if let Some(id) = sent {
-        return Ok(SendReceipt { id, status: "duplicate".into() });
+    let receipt = if let Some(cloud_id) = sent {
+        Ok(SendReceipt { id: cloud_id, status: "duplicate".into() })
+    } else if defer_send {
+        Ok(SendReceipt { id: format!("peer-outbox:{id}"), status: "queued".into() })
+    } else {
+        retry_peer_send(root, id)
+    };
+    // cas-cd0f: a row that is not abandoned is the send. The daemon retries it
+    // even when this attempt failed, so a resend would duplicate it; only a
+    // permanently refused row was never delivered. An unreadable state counts
+    // as written.
+    let abandoned = connection(root).and_then(|conn| Ok(conn.query_row(
+        "SELECT state='abandoned' FROM peer_message_outbox WHERE id=?1", [id], |row| row.get::<_, bool>(0))?));
+    if !abandoned.unwrap_or(false) {
+        crate::mcp::tools::service::mutation_receipt::message_ref_committed(&format!("peer-outbox:{id}"));
     }
-    if defer_send {
-        return Ok(SendReceipt { id: format!("peer-outbox:{id}"), status: "queued".into() });
-    }
-    retry_peer_send(root, id)
+    receipt
 }
 
 /// Retry one persisted logical send; every HTTP attempt uses its original key.
@@ -233,22 +271,23 @@ fn attempt(
     }
     // Atomic lease prevents simultaneous MCP and daemon retries from owning a
     // row. The cloud key also protects against a crash after cloud acceptance.
-    let claimed: Option<(String, u32)> = conn
+    let claimed: Option<(String, u32, Option<String>)> = conn
         .query_row(
             "UPDATE peer_message_outbox SET state='retrying',attempts=attempts+1,next_attempt_at=?2,last_error=NULL
          WHERE id=?1 AND state IN ('pending','retrying') AND next_attempt_at<=?3 AND created_at>?4
-         RETURNING payload,attempts",
+         RETURNING payload,attempts,json_extract(payload,'$.build_route_delivery_key')",
             params![id, now + SEND_LEASE_SECS, now, now - OUTBOX_TTL_SECS],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((payload, attempts)) = claimed else {
+    let Some((payload, attempts, delivery_key)) = claimed else {
         return Ok(None);
     };
     let message: PeerSend = serde_json::from_str(&payload)?;
+    let delivery = delivery_key.map(|dedupe_key| PeerSend { dedupe_key, ..message.clone() });
     let result = http_mailbox(root)
         .ok_or_else(|| "not logged in to Cassy Cloud".to_string())
-        .and_then(|m| m.send(&message));
+        .and_then(|m| m.send(delivery.as_ref().unwrap_or(&message)));
     match result {
         Ok(receipt) => {
             conn.execute("UPDATE peer_message_outbox SET state='sent',cloud_id=?2,last_error=NULL WHERE id=?1 AND state='retrying' AND attempts=?3", params![id,receipt.id,attempts])?;
@@ -378,6 +417,48 @@ fn tick_at(root: &Path, _session: &str, now: i64) -> anyhow::Result<()> {
     };
     for id in due {
         let _ = attempt(root, id, now)?;
+    }
+    alert_undelivered(root, &conn, now)
+}
+
+/// GH #1731 §4: Cloud's "queued" receipt reads as sent, so a peer that has
+/// not claimed the message leaves its sender waiting unawares. Each accepted
+/// ordinary send gets one Cloud status read once it is due; any outcome but
+/// delivery alerts the sender. `notice_sent` records that the read settled.
+fn alert_undelivered(root: &Path, conn: &Connection, now: i64) -> anyhow::Result<()> {
+    let held = {
+        let mut stmt = conn.prepare("SELECT id,cloud_id,sender_agent_id,sender_name,sender_session,recipient,created_at FROM peer_message_outbox WHERE state='sent' AND notice_sent=0 AND cloud_id IS NOT NULL AND created_at<=?1 AND created_at>?2 AND json_valid(payload) AND json_extract(payload,'$.dedupe_key') LIKE 'peer:%' ORDER BY id LIMIT 2")?;
+        stmt.query_map(params![now - DELIVERY_ALERT_SECS, now - OUTBOX_TTL_SECS], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let Some(mailbox) = held.first().and_then(|_| http_mailbox(root)) else { return Ok(()) };
+    for (id, cloud_id, sender, name, session, recipient, created_at) in held {
+        let status = match mailbox.status(&cloud_id) {
+            Ok(status) => status.status,
+            Err(error) => {
+                tracing::warn!(outbox_id = id, %error, "peer delivery status unavailable; rechecking next tick");
+                continue;
+            }
+        };
+        if status != "delivered" {
+            let (target, session) = match crate::store::open_agent_store(root)?.get(&sender) {
+                Ok(agent) if matches!(agent.status, AgentStatus::Active | AgentStatus::Idle) => (agent.name, agent.factory_session),
+                _ => (name, session),
+            };
+            let body = format!(
+                "Peer message {cloud_id} to {recipient} is still {status} in Cassy Cloud {}s after it was sent; the peer has not received it. Check message_status id={cloud_id}, or reach the peer another way if it is urgent.",
+                now - created_at,
+            );
+            crate::store::open_prompt_queue_store(root)?.enqueue_idempotent(
+                "delivery-watchdog", &target, &body, session.as_deref(),
+                Some(&format!("Peer message {cloud_id} still {status}")), None,
+                &format!("peer-delivery-delayed:{cloud_id}"), Some(&QueueOrigin::Daemon),
+            )?;
+        }
+        conn.execute("UPDATE peer_message_outbox SET notice_sent=1 WHERE id=?1", [id])?;
     }
     Ok(())
 }

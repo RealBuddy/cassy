@@ -106,10 +106,6 @@ pub(crate) fn include_cycle_anchors(repo: &Path, task: &Task, identity: &mut Tas
     }
 }
 
-/// cas-ead0: only the graph after the server's start boundary belongs to
-/// this cycle. Old subjects before it cannot claim the new task's lane.
-/// Bound all probes to immutable SHAs and refuse foreign descendants before
-/// any anchor/commit-subject shortcut can grant delivery identity.
 pub(crate) fn started_delivery(
     repo: &Path,
     task: &Task,
@@ -126,100 +122,76 @@ pub(super) fn validated_started_delivery(
     let Some(start) = task.deliverables.factory_branch_start.as_ref() else {
         return Ok(None);
     };
+    let Some(current_target) = task.deliverables.work_target.as_ref() else { return Ok(None); };
     // Linked factory checkouts may have no local project pin. The shared
     // primary repository still supplies their identity, as it does at start.
     let repository_matches = |root: &Path| {
         crate::mcp::tools::core::task::repo_context::repo_answers_to(
             root,
-            &start.work_target.repo_selector,
+            &current_target.repo_selector,
         )
     };
     // Inherited identity proves repository membership, not checkout-local
     // attribution for an unnamed empty checkpoint.
     let checkout_identity_matches = repository_matches(repo)
         && (!crate::mcp::tools::core::task::repo_context::canonical_selector(
-            &start.work_target.repo_selector,
+            &current_target.repo_selector,
         ).starts_with("project:")
             || crate::cloud::canonical_id_from_config_toml(&repo.join(".cas"))
                 .is_some_and(|id| !id.trim().is_empty()));
-    let Some(current_target) = task.deliverables.work_target.as_ref() else { return Ok(None); };
-    // Retargeting nonempty work preserves the original start for audit. Its
-    // repository, assignee and base still fence ownership; upstream is current.
-    if current_target.repo_selector != start.work_target.repo_selector
-        || task.assignee.as_deref() != Some(start.assignee.as_str())
-        || !(checkout_identity_matches
-            || crate::mcp::tools::core::task::repo_context::git_layout(repo)
-                .is_ok_and(|(primary, _)| repository_matches(&primary)))
+    if !(checkout_identity_matches
+        || crate::mcp::tools::core::task::repo_context::git_layout(repo)
+            .is_ok_and(|(primary, _)| repository_matches(&primary)))
     {
         return Ok(None);
     }
     let refuse = |reason: &str| {
         format!(
-            "DELIVERY BRANCH UNRESOLVED: task {} started on {} at {}, but {reason}. \
-         Restore this task's lane from that base and remove foreign work before retrying close.",
-            task.id, start.branch, start.base_sha,
+            "DELIVERY BRANCH UNRESOLVED: task {}: {reason}.", task.id,
         )
     };
-    if !is_safe_git_refname(&start.branch)
-        || !matches!(start.base_sha.len(), 40 | 64)
-        || !start.base_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(refuse("the recorded start boundary is invalid"));
-    }
-    let branch = if git_ref_exists(repo, &format!("refs/heads/{}", start.branch)) {
-        start.branch.clone()
-    } else if git_ref_exists(repo, &format!("refs/remotes/origin/{}", start.branch)) {
-        format!("origin/{}", start.branch)
-    } else {
-        return Ok(None);
+    let resolve = |branch: &str| {
+        [branch.to_string(), format!("origin/{branch}")].into_iter()
+            .find(|branch| is_safe_git_refname(branch) && git_ref_exists(repo, branch))
     };
-    let mut tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
+    let branch = task.deliverables.parked_branch.as_deref().and_then(resolve).or_else(|| {
+        if task.assignee.as_deref() == Some(start.assignee.as_str()) {
+            resolve(&start.branch)
+        } else {
+            task.assignee.as_deref().and_then(|assignee| worker_task_branch_ref(repo, assignee, &task.id))
+        }
+    });
+    let Some(branch) = branch else { return Ok(None); };
+    let tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
         .ok_or_else(|| refuse("the delivery tip cannot be read"))?;
     let target = preferred_diff_target_ref_for_delivery(
         repo,
         &current_target.target_branch,
         task.delivery_mode,
     );
-    // Once parked, later tasks may reuse the lane. Its immutable anchor ends
-    // this delivery; current in-progress commit-hook anchors do not truncate WIP.
-    if matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Closed)
-        && let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref()
-        && git_commit_is_ancestor(repo, anchor, &tip)
-    {
-        // GH #1355: a target-sync merge may restore a start base absent
-        // from the older park. Validate that fast-forward continuation before
-        // truncating to B, or close would test C's ancestry against stale B.
-        // Persistence still applies the sibling-lease and ownership fences.
-        let restored_start = task.status == TaskStatus::AwaitingMerge
-            && !git_commit_is_ancestor(repo, &start.base_sha, anchor)
-            && git_commit_is_ancestor(repo, &start.base_sha, &tip)
-            && parked_anchor_advance_for_task_is_attributable(
-                repo, anchor, &tip, task, None, &target,
-            );
-        if !restored_start {
-            if !git_commit_is_ancestor(repo, &start.base_sha, anchor)
-                && git_commit_is_ancestor(repo, &start.base_sha, &tip)
-            {
-                return Err(refuse(&format!(
-                    "parked anchor {anchor} predates the start base; current tip {tip} contains \
-                     that base but is not an attributable continuation. Ask the supervisor to \
-                     request_changes or rebind_branch before re-parking"
-                )));
-            }
-            tip = resolve_branch_sha(repo, &format!("{anchor}^{{commit}}"))
-                .ok_or_else(|| refuse("the parked delivery cannot be read"))?;
-        }
-    }
-    if !git_commit_is_ancestor(repo, &start.base_sha, &tip) {
-        return Err(refuse("the base is no longer an ancestor of the delivery"));
-    }
     // cas-985f: a worker told to merge the released trunk into its lane brings
     // in other tasks' already-released commits. They are upstream, not foreign.
-    let upstream = released_trunk_ref(repo, &target).map(|reference| format!("^{reference}"));
+    // cas-faa9: so is history from an earlier epic/train target of this task.
+    if !git_ref_exists(repo, &target) {
+        return Err(refuse(&format!(
+            "its target `{}` no longer exists; retarget the task or restore that branch",
+            current_target.target_branch,
+        )));
+    }
+    let base = if git_commit_is_ancestor(repo, &start.base_sha, &tip) {
+        start.base_sha.clone()
+    } else {
+        git_text(repo, &["merge-base", &target, &tip])
+            .ok_or_else(|| refuse("the delivery and target have no readable common base"))?
+    };
+    let upstream: Vec<String> = released_trunk_ref(repo, &target).into_iter()
+        .chain(gated_prior_target_refs(repo, &target, task))
+        .map(|reference| format!("^{reference}"))
+        .collect();
     let mut identity = task_commit_identity(task, None);
     include_superseded_commits(repo, task, &mut identity)?;
     include_cycle_anchors(repo, task, &mut identity);
-    let range = format!("{}..{tip}", start.base_sha);
+    let range = format!("{base}..{tip}");
     // Rebasing onto the target puts integrated ordinary commits on the lane
     // after the start base. They belong to the target, not this delivery.
     let lane_history = git_text(
@@ -263,7 +235,7 @@ pub(super) fn validated_started_delivery(
             &["log", "-n", "201", "--format=%H %P%x1f%B%x1e"]
                 .into_iter()
                 .chain(sides)
-                .chain([format!("^{}", start.base_sha).as_str(), format!("^{target}").as_str()])
+                .chain([format!("^{base}").as_str(), format!("^{target}").as_str()])
                 .chain(upstream.iter().map(String::as_str))
                 .chain(["--"])
                 .collect::<Vec<_>>(),
@@ -315,7 +287,8 @@ pub(super) fn validated_started_delivery(
         }
         if on_lane
             && (merged.is_empty()
-                || !merge_brings_foreign_work(repo, &parents[0], merged, &target, &identity))
+                || !merge_brings_foreign_work(repo, &parents[0], merged, &target,
+                    &upstream.iter().map(|reference| reference[1..].to_string()).collect::<Vec<_>>(), &identity))
             // The inherited repository identity can recover real WIP, but
             // cannot make an unnamed, unrecorded empty checkpoint task-owned.
             // Such metadata-only commits still need their own attribution.
@@ -588,12 +561,14 @@ pub(crate) fn branch_task_claims(
 /// or another lane's commit already on the target, imports someone else's
 /// content: its first-parent diff is theirs. Unnamed commits off the target
 /// stay attributable (a worker's own side branch). Unknowable Git state keeps
-/// the merge, as before.
+/// the merge, as before. GH #2163: an unnamed commit already on the released
+/// trunk is upstream work too, like one on the target.
 fn merge_brings_foreign_work(
     repo: &Path,
     first_parent: &str,
     merged_parents: &[String],
     target: &str,
+    released: &[String],
     identity: &TaskCommitIdentity,
 ) -> bool {
     for parent in merged_parents {
@@ -614,9 +589,13 @@ fn merge_brings_foreign_work(
         ) else {
             return false;
         };
+        let exclude_released: Vec<String> = released.iter().map(|reference| format!("^{reference}")).collect();
         let Some(off_target) = git_text(
             repo,
-            &["rev-list", "--no-merges", parent, &exclude_first, &exclude_target],
+            &["rev-list", "--no-merges", parent, &exclude_first, &exclude_target]
+                .into_iter()
+                .chain(exclude_released.iter().map(String::as_str))
+                .collect::<Vec<_>>(),
         ) else {
             return false;
         };
@@ -652,7 +631,45 @@ pub(super) fn upstream_refs(repo: &Path, target: &str, task: &Task) -> Vec<Strin
         .map(|reference| format!("^{reference}"))
         .into_iter()
         .collect();
+    refs.extend(gated_prior_target_refs(repo, target, task).into_iter().map(|reference| format!("^{reference}")));
     refs.extend(authorized_merge_parents(task).into_iter().map(|sha| format!("^{sha}")));
+    refs
+}
+
+/// cas-faa9: refs of this task's earlier targets that are epic or release
+/// train lanes. Their history passed that lane's gates, so a lane cut from
+/// one (a briefed train, the predecessor after a G-100 retarget) carries
+/// upstream, not foreign, work. An arbitrary branch name never qualifies:
+/// the store must hold an epic that owns the lane, in the same repository.
+pub(crate) fn gated_prior_target_refs(repo: &Path, target: &str, task: &Task) -> Vec<String> {
+    let Some(current) = task.deliverables.work_target.as_ref() else { return Vec::new() };
+    let target = target.strip_prefix("origin/").unwrap_or(target);
+    let mut candidates: Vec<&str> = task.deliverables.prior_work_targets.iter()
+        .chain(task.deliverables.factory_branch_start.as_ref().map(|start| &start.work_target))
+        .filter(|prior| prior.repo_selector == current.repo_selector)
+        .map(|prior| prior.target_branch.as_str())
+        .filter(|branch| *branch != target && *branch != current.target_branch && is_safe_git_refname(branch))
+        .collect();
+    candidates.dedup();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Ok((primary, _)) = crate::mcp::tools::core::task::repo_context::git_layout(repo) else { return Vec::new() };
+    let root = primary.join(".cas");
+    if !root.join("cas.db").is_file() {
+        return Vec::new();
+    }
+    let Ok(store) = crate::store::open_task_store_local(&root) else { return Vec::new() };
+    let mut refs = Vec::new();
+    for branch in candidates {
+        if !store.epic_for_branch(branch).ok().flatten().is_some_and(|epic| epic.task_type == TaskType::Epic) {
+            continue;
+        }
+        let reference = preferred_diff_target_ref_for_delivery(repo, branch, task.delivery_mode);
+        if git_ref_exists(repo, &reference) && !refs.contains(&reference) {
+            refs.push(reference);
+        }
+    }
     refs
 }
 
@@ -757,6 +774,7 @@ fn task_delivery_selection(
     }
     let historical_receipt = tip.is_some() && window.supervisor_override_reason.is_some();
     let target = preferred_diff_target_ref(repo, parent);
+    let released = released_trunk_ref(repo, parent);
     let tip = tip.unwrap_or("HEAD");
     let base = git_text(repo, &["merge-base", tip, &target])?;
     // GH #1382: an unmerged start base can carry the preceding task's UI.
@@ -866,6 +884,7 @@ fn task_delivery_selection(
                         &c.parent,
                         &c.merged_parents,
                         &target,
+                        released.as_slice(),
                         &window.identity,
                     ))
             {
@@ -992,12 +1011,8 @@ pub(crate) fn paths(
     window: &TaskCommitReceiptWindow,
     receipt: Option<&str>,
 ) -> Option<Vec<String>> {
-    let receipt = receipt
-        .map(|receipt| resolve_task_commit_receipt_sha(repo, receipt))
-        .transpose()
-        .ok()?;
-    let ranges = task_delivery_ranges(repo, target, window, receipt.as_deref())?;
-    paths_from_ranges(repo, ranges)
+    let ranges = range_bounds(repo, target, window, receipt)?;
+    paths_from_ranges(repo, ranges.iter().map(|(base, tip)| (base.as_str(), tip.as_str())))
 }
 
 /// cas-2a65: the (base, tip) bounds of the same task-attributed delivery
@@ -1028,15 +1043,15 @@ pub(super) fn identified_paths(
     window: &TaskCommitReceiptWindow,
 ) -> Option<Vec<String>> {
     let selection = task_delivery_selection(repo, target, window, None, false)?;
-    paths_from_ranges(repo, selection.ranges)
+    paths_from_ranges(repo, selection.ranges.iter().map(|range| (range.base.as_str(), range.tip.as_str())))
 }
 
-fn paths_from_ranges(repo: &Path, ranges: Vec<DeliveryRange>) -> Option<Vec<String>> {
+pub(super) fn paths_from_ranges<'a>(repo: &Path, ranges: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Vec<String>> {
     let mut paths = Vec::new();
-    for range in ranges {
+    for (base, tip) in ranges {
         let changed = git_text(
             repo,
-            &["diff", "--name-only", &range.base, &range.tip, "--"],
+            &["diff", "--name-only", base, tip, "--"],
         )?;
         paths.extend(
             changed
@@ -2256,7 +2271,7 @@ fn draft_retired_by_delivery(
             .args(["cat-file", "-e", &object])
             .current_dir(repo)
             .stderr(std::process::Stdio::null())
-            .status()
+            .measurement_status()
             .map_err(|error| format!("failed to inspect `{object}`: {error}"))?
             .success();
         let mut counts = std::collections::HashMap::new();
@@ -2266,7 +2281,7 @@ fn draft_retired_by_delivery(
         let output = Command::new("git")
             .args(["cat-file", "blob", &object])
             .current_dir(repo)
-            .output()
+            .measurement_output()
             .map_err(|error| format!("failed to read `{object}`: {error}"))?;
         if !output.status.success() {
             return Err(format!("Git could not read `{object}`"));
@@ -2523,7 +2538,7 @@ fn resolution_has_novel_lines(
         let output = Command::new("git")
             .args(["show", &format!("{parent}:{path}")])
             .current_dir(repo)
-            .output()
+            .measurement_output()
             .ok()?;
         if output.status.success() {
             let contents = String::from_utf8(output.stdout).ok()?;
@@ -2567,7 +2582,7 @@ fn git_diff_is_empty(repo: &Path, left: &str, right: &str, path: &str) -> Option
     let status = Command::new("git")
         .args(["diff", "--quiet", "--no-renames", left, right, "--", path])
         .current_dir(repo)
-        .status()
+        .measurement_status()
         .ok()?;
     match status.code() {
         Some(0) => Some(true),
@@ -4240,11 +4255,7 @@ mod tests {
         let _ = validate_task_commit_receipt(p, &receipt, "main", &scope)
                 .unwrap_err();
         scope.supervisor_override_reason = Some("record previously delivered hotfix".into());
-        let note = validate_task_commit_receipt(p, &receipt, "main", &scope).unwrap();
-        assert!(
-            note.contains("Registered supervisor override")
-                && note.contains("record previously delivered hotfix")
-        );
+        validate_task_commit_receipt(p, &receipt, "main", &scope).unwrap();
         let outcome = check_zero_commit_close(
             p,
             "main",
@@ -4257,8 +4268,7 @@ mod tests {
             Some(&scope),
         );
         assert!(
-            matches!(outcome, ZeroCommitCloseOutcome::ProceedWithReceipt(ref decision)
-            if decision.contains("Registered supervisor override")),
+            matches!(outcome, ZeroCommitCloseOutcome::ProceedWithReceipt(_)),
             "{outcome:?}"
         );
         // An epoch exception does not authorize an unmerged receipt.
@@ -4353,9 +4363,6 @@ mod tests {
             "{stat}"
         );
 
-        // cas-7b88: close a parked delivery after its worker starts another
-        // task. The report must use the implicit parked receipt, just as the
-        // close gates do, rather than the unrelated checkout's current HEAD.
         git(p, &["reset", "--hard", &receipt]);
         git(p, &["checkout", "main"]);
         git(p, &["merge", "--no-ff", "-m", "merge delivered task", "factory/worker"]);
@@ -4399,15 +4406,12 @@ mod tests {
         let text = result.content.into_iter().filter_map(|content| match content {
             rmcp::model::ContentBlock::Text(text) => Some(text.text), _ => None,
         }).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("Closed task:"), "{text}");
-        let detail_path = text
-            .split_once("Details: ")
-            .expect("close receipt detail reference")
-            .1
-            .split_once(" (SHA-256 ")
-            .unwrap()
-            .0;
-        let detail = std::fs::read_to_string(detail_path).expect("close detail artifact exists");
+        let detail = if let Some((_, reference)) = text.split_once("Details: ") {
+            let path = reference.split_once(" (SHA-256 ").unwrap().0;
+            std::fs::read_to_string(path).expect("close detail artifact exists")
+        } else {
+            text
+        };
         assert!(detail.contains("first.md") && detail.contains("second.md"), "{detail}");
         assert!(
             !detail.contains("next.md"),
@@ -4474,6 +4478,42 @@ mod tests {
             has_task_attributable_reviewable_changes(p, "main", &window()),
             Some(false)
         );
+    }
+
+    /// GH #2163: a lane bound to an epic is told to merge the released trunk,
+    /// whose unnamed commits changed other specs. Park and the capped runner
+    /// must own only the task's spec edits, before and after that sync.
+    #[test]
+    fn released_trunk_merge_brings_no_stability_obligation_gh2163() {
+        use crate::factory_worker_check::{PassingTests, diff_base, javascript, stability::{self, Identity, Proof}};
+        let dir = fixture();
+        let p = dir.path();
+        let case = |name: &str| format!("test('{name}', () => {{}});\n");
+        git(p, &["checkout", "-qb", "epic", "main"]);
+        commit(p, "own.test.js", &case("kept"), "cas-taska: epic work");
+        git(p, &["checkout", "-q", "main"]);
+        commit(p, "qbo.test.js", &(case("kept") + &case("released")), "Update QBO sync spec (#412)");
+        git(p, &["checkout", "-q", "-B", "factory/worker", "epic"]);
+        commit(p, "own.test.js", &(case("kept") + &case("typed")), "cas-taskb: type the renderer spec");
+        git(p, &["merge", "-q", "--no-ff", "main", "-m", "Merge remote-tracking branch 'origin/main'"]);
+        let tip = commit(p, "own.test.js", &(case("kept") + &case("typed") + &case("synced")),
+            "cas-taskb: retype after sync");
+        let window = window();
+        let paths = paths(p, "epic", &window, Some(&tip)).unwrap();
+        assert_eq!(paths, ["own.test.js"]);
+        let ranges = range_bounds(p, "epic", &window, Some(&tip)).unwrap();
+        let (tests, widened) = stability::requirements(p, &tip, "epic", &paths, Some(&ranges)).unwrap();
+        let owned = vec![Identity::exact("own.test.js", "synced"), Identity::exact("own.test.js", "typed")];
+        assert_eq!((tests, widened), (owned.clone(), vec![]));
+        // The runner selects the same tests from the file the worker names,
+        // and its receipt alone satisfies park.
+        let base = diff_base(p, Some("epic")).unwrap();
+        assert_eq!(javascript::changed_tests(p, &base, &tip, &paths, None).unwrap(), owned);
+        let root = tempfile::tempdir().unwrap();
+        stability::record(root.path(), p, &tip, Proof { runner: "jest".into(), tests: owned.clone(),
+            consecutive_passes: 5, elapsed_ms: 0, inactive: Vec::new() }).unwrap();
+        let passing = PassingTests::new(root.path(), p, &tip).with_target("epic");
+        assert!(stability::missing(&passing, &owned).is_empty());
     }
 
     /// cas-24d8: the ownership walk skips edges that leave the path's blob

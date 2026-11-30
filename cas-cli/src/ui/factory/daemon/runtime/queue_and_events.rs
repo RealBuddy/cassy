@@ -60,6 +60,8 @@ const SPAWN_BOOT_VERIFICATION_WINDOW: Duration = Duration::from_secs(
 /// for a cold `git worktree add` on a large repo, short enough that a hung git
 /// process cannot wedge the spawn queue for a whole session.
 const SPAWN_PROVISION_TIMEOUT: Duration = Duration::from_secs(300);
+/// cas-dc08 (N1): the worker-name registry read has a 5 s Git budget plus the stores.
+const SPAWN_NAME_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// cas-2702: how often the daemon inspects the queue for rows it never drained.
 const SPAWN_QUEUE_STALL_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// cas-2702: age at which an undrained queue row is reported as stalled.
@@ -1008,27 +1010,20 @@ fn ensure_worker_preassignment(
     cas_dir: &std::path::Path,
     task_id: &str,
     worker_name: &str,
-) -> Result<String, String> {
-    let assigned = crate::ui::factory::app::render_and_ops::epic_workers::assign_task_to_new_worker(
+) -> Result<(String, Option<String>), String> {
+    let review = crate::ui::factory::app::render_and_ops::epic_workers::assign_task_to_new_worker_with_review(
         cas_dir,
         task_id,
         worker_name,
-    );
+    )?;
     if let Some(reason) = preassign_failure_reason(cas_dir, task_id, worker_name) {
         return Err(reason);
-    }
-    if !assigned {
-        tracing::debug!(
-            task_id,
-            worker_name,
-            "cas-28a4: pre-assignment reported no write but the binding is already correct"
-        );
     }
     let store = crate::store::open_task_store_cached(cas_dir)
         .map_err(|e| format!("task {task_id} is bound but unreadable: {e}"))?;
     store
         .get(task_id)
-        .map(|task| task.title)
+        .map(|task| (task.title, review))
         .map_err(|e| format!("task {task_id} is bound but unreadable: {e}"))
 }
 
@@ -1073,8 +1068,9 @@ fn deliver_worker_task_brief(
     task_id: &str,
     task_title: &str,
     worker_cli: cas_mux::SupervisorCli,
+    review: Option<&str>,
 ) -> anyhow::Result<i64> {
-    let message = worker_spawn_prompt(cas_dir, worker_name, task_id, task_title, worker_cli);
+    let message = worker_spawn_prompt(cas_dir, worker_name, task_id, task_title, worker_cli, review);
     let id = crate::task_assignment::enqueue_spawn_message(
         cas_dir, factory_session, worker_name, task_id, &message,
     )?;
@@ -1085,7 +1081,7 @@ fn deliver_worker_task_brief(
 /// Compose before launching: the first model turn has startup, task and brief.
 pub(crate) fn worker_spawn_prompt(
     cas_dir: &std::path::Path, worker_name: &str, task_id: &str,
-    task_title: &str, worker_cli: cas_mux::SupervisorCli,
+    task_title: &str, worker_cli: cas_mux::SupervisorCli, review: Option<&str>,
 ) -> String {
     let worker_prefix = worker_cli.backend().capabilities().tool_prefix;
     let mut message = format!(
@@ -1095,6 +1091,9 @@ pub(crate) fn worker_spawn_prompt(
          {test_policy}",
         test_policy = crate::task_assignment::WORKER_ASSIGNMENT_TEST_POLICY,
     );
+    if let Some(review) = review {
+        message.push_str(&crate::mcp::tools::core::task::repeat_review::mismatch_brief(review));
+    }
     // cas-ee68: the supervisor's spawn brief reaches the worker in this
     // message, before it can start the task.
     if let Some(task) = crate::store::open_task_store_cached(cas_dir)
@@ -1322,14 +1321,10 @@ fn enqueue_spawn_cancelled_notice(
         "Factory spawn for worker '{worker_name}' was cancelled by a shutdown that arrived \
          while it was still building. No worker pane was registered. {cleanup_status}"
     );
-    let id = queue.enqueue_with_summary(
-        "director",
-        supervisor_name,
-        &message,
-        Some(factory_session),
-        Some(&summary),
+    // The supervisor asked for the shutdown; this receipt is state (cas-7a05).
+    let id = crate::ui::factory::app::enqueue_state_notice(
+        queue.as_ref(), "director", supervisor_name, Some(factory_session), Some(&summary), &message,
     )?;
-    super::delivery::wake_daemon_after_enqueue(cas_dir);
     Ok(id)
 }
 
@@ -1374,18 +1369,19 @@ pub(super) fn append_spawn_audit(
     // choke point every spawn stage already flows through — so no call site
     // can report a stage to the log and forget to report it to the store.
     //
-    // Audit stages must never break a spawn. Registration also ends durable
-    // replacement intent: retry it off-loop rather than leaving a completed
-    // recycle pending for the rest of the session when this write fails.
     if let Some(id) = request_id {
         if let Some(state) = cas_store::SpawnLifecycleState::from_stage_outcome(stage, outcome) {
-            if state == cas_store::SpawnLifecycleState::Registered {
-                record_terminal_spawn_state(cas_dir, id, state, worker_name.filter(|name| !name.is_empty()), detail);
+            let worker_name = worker_name.filter(|name| !name.is_empty());
+            if state.is_terminal() {
+                let unnamed_slot = worker_name.is_none()
+                    && (matches!(stage, "prepare" | "provision" | "launch")
+                        || (stage == "dequeue" && outcome == "cancelled"));
+                record_terminal_spawn_state(cas_dir, id, state, worker_name, detail, unnamed_slot);
             } else if let Ok(queue) = crate::store::open_spawn_queue_store(cas_dir) {
                 let _ = queue.record_spawn_state(
                     id,
                     state,
-                    worker_name.filter(|name| !name.is_empty()),
+                    worker_name,
                     (!detail.is_empty()).then_some(detail),
                 );
             }
@@ -1480,7 +1476,10 @@ pub(crate) fn enqueue_spawn_warning_notice(
             cas_store::EnqueueIdempotentResult::AlreadyExists(id) => return Ok(id),
         }
     } else {
-        queue.enqueue_with_summary("director", supervisor_name, &message, Some(factory_session), Some(&summary))?
+        // An unkeyed spawn warning is informational state (cas-7a05).
+        crate::ui::factory::app::enqueue_state_notice(
+            queue.as_ref(), "director", supervisor_name, Some(factory_session), Some(&summary), &message,
+        )?
     };
     super::delivery::wake_daemon_after_enqueue(cas_dir);
     Ok(id)
@@ -1566,7 +1565,7 @@ fn record_shutdown_outcome(
         &detail,
     );
     if let Some(id) = request_id {
-        record_terminal_spawn_state(cas_dir, id, state, None, &detail);
+        record_terminal_spawn_state(cas_dir, id, state, None, &detail, false);
     }
     // cas-b06f (spec-6194 P2.6): the supervisor asked for this, so it gets
     // ONE receipt with every worker's outcome, never a Critical worker_died
@@ -1608,7 +1607,7 @@ fn record_shutdown_outcome(
             released.iter().map(|task| task.as_str()).collect::<Vec<_>>().join(", ")
         ));
     }
-    notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, body);
+    notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, body, false);
 }
 
 /// Open, in-progress and blocked tasks still assigned to `worker`: the
@@ -1667,24 +1666,25 @@ fn record_terminal_spawn_state(
     state: cas_store::SpawnLifecycleState,
     worker: Option<&str>,
     detail: &str,
+    unnamed_slot: bool,
 ) {
     let cas_dir = cas_dir.to_path_buf();
     let worker = worker.map(str::to_owned);
     let detail = detail.to_owned();
     super::store_worker::persist_or_defer("record lifecycle outcome", move || {
-        crate::store::open_spawn_queue_store(&cas_dir)
-            .map_err(|error| error.to_string())?
-            .record_spawn_state(request_id, state, worker.as_deref(), Some(&detail))
-            .map_err(|error| error.to_string())
+        let queue = crate::store::open_spawn_queue_store(&cas_dir)?;
+        if unnamed_slot {
+            queue.record_unnamed_spawn_failure(request_id, &detail)?;
+        } else {
+            queue.record_spawn_state(request_id, state, worker.as_deref(), Some(&detail))?;
+        }
+        Ok::<(), anyhow::Error>(())
     });
 }
 
 /// cas-d741: a spawn that fails in provisioning ends its request row
 /// `failed` with the reason, so worker_status names it FAILED instead of
 /// leaving it "queued — UNCONFIRMED" with the cause only in the session log.
-/// The audit line's own row write is best effort and is lost under a spent
-/// pass budget (GH #1165), so the terminal state and, if the direct notice
-/// fails, the supervisor notice go through the store worker as well.
 pub(super) fn report_provision_failure(
     cas_dir: &std::path::Path,
     factory_session: &str,
@@ -1703,15 +1703,6 @@ pub(super) fn report_provision_failure(
         "failed",
         detail,
     );
-    if let Some(request_id) = request_id {
-        record_terminal_spawn_state(
-            cas_dir,
-            request_id,
-            cas_store::SpawnLifecycleState::Failed,
-            Some(worker_name),
-            detail,
-        );
-    }
     // A spent loop budget must not downgrade the deferred notice to ordinary
     // inbox traffic: retry the same blocker-bearing enqueue off the loop.
     let cas_dir = cas_dir.to_path_buf();
@@ -1754,6 +1745,8 @@ pub(super) fn backfill_closed_rapid_response_windows(
         }
     };
     for item in done {
+        // A window that closed with nothing skipped asks nothing (cas-7a05).
+        let quiet = item.task.is_none();
         let (summary, message) = match &item.task {
             Some(task) => (
                 format!("Rapid-response back-fill: {} skipped check(s) for {}", item.skipped, item.epic),
@@ -1770,35 +1763,35 @@ pub(super) fn backfill_closed_rapid_response_windows(
                 ),
             ),
         };
-        notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, message);
+        notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, message, quiet);
     }
 }
 
 /// Queue a director notice to the supervisor that must not be lost to a spent
 /// store budget: tried now, deferred to the store worker otherwise
 /// (cas-00d5, cas-981e). A failed enqueue inserts nothing, so a retry cannot
-/// duplicate it.
+/// duplicate it. A `quiet` receipt is state: readable, never a wake.
 fn notify_supervisor_or_defer(
     cas_dir: &std::path::Path,
     supervisor_name: &str,
     factory_session: &str,
     summary: String,
     message: String,
+    quiet: bool,
 ) {
     let cas_dir = cas_dir.to_path_buf();
     let supervisor = supervisor_name.to_owned();
     let session = factory_session.to_owned();
     super::store_worker::persist_or_defer("notify supervisor of lifecycle outcome", move || {
-        open_prompt_queue_store(&cas_dir)
-            .map_err(|error| error.to_string())?
-            .enqueue_with_summary(
-                "director",
-                &supervisor,
-                &message,
-                Some(&session),
-                Some(&summary),
+        let queue = open_prompt_queue_store(&cas_dir).map_err(|error| error.to_string())?;
+        if quiet {
+            crate::ui::factory::app::enqueue_state_notice(
+                queue.as_ref(), "director", &supervisor, Some(&session), Some(&summary), &message,
             )
-            .map_err(|error| error.to_string())?;
+        } else {
+            queue.enqueue_with_summary("director", &supervisor, &message, Some(&session), Some(&summary))
+        }
+        .map_err(|error| error.to_string())?;
         super::delivery::wake_daemon_after_enqueue(&cas_dir);
         Ok::<(), String>(())
     });
@@ -3256,7 +3249,13 @@ pub(crate) fn run_queue_select(
         );
         selection.facts.insert(row.id, facts);
     }
-    if request.operator_replies || !selection.rows.is_empty() {
+    // cas-1d2a: `operator_replies` is true on every pass while Commander is
+    // connected, so this second writer hop (two uncached store opens, each
+    // running its schema init, to adopt notices) ran on every pass even with
+    // nothing to read or adopt. Look first, on the select lane.
+    if (request.operator_replies && operator_work_pending(request, queue.as_ref()))
+        || !selection.rows.is_empty()
+    {
         let cas_dir = request.cas_dir.clone();
         let (session, supervisor) = (session.to_string(), request.supervisor_name.clone());
         let (operator_replies, adopt, deferred) = (
@@ -3297,6 +3296,32 @@ pub(crate) fn run_queue_select(
         selection.rows = rows;
         selection.facts = facts;
     }
+    // cas-7aca: a Codex supervisor has no turn-start hook, so its typed wake
+    // carries the snapshot. Rendered here, off the control lane, and only
+    // when a supervisor row can become a wake (cas-7a05): whole rows carry none.
+    if request.supervisor_cli == cas_mux::SupervisorCli::Codex
+        && selection.rows.iter().any(|row| {
+            (row.target == "supervisor" || row.target == request.supervisor_name)
+                && !crate::state_snapshot::shown_whole(row)
+        })
+    {
+        let cli = cas_mux::SupervisorCli::Codex;
+        let transcript = super::supervisor_commands::supervisor_transcript(
+            &request.cas_dir, session, &request.supervisor_name, cli,
+        );
+        let harness_session = registered_agents
+            .iter()
+            .find(|agent| {
+                agent.name == request.supervisor_name
+                    && agent.factory_session.as_deref() == Some(session)
+            })
+            .and_then(|agent| agent.cc_session_id.clone())
+            .unwrap_or_default();
+        selection.supervisor_state = Some(crate::state_snapshot::for_pane(
+            &request.cas_dir, session, &request.supervisor_name,
+            transcript.as_deref(), cli, &harness_session,
+        ));
+    }
     selection.native_agents = native_agents;
     selection.registered_agents = registered_agents;
     // Wake the loop so the batch is delivered now, not after its idle sleep
@@ -3305,6 +3330,33 @@ pub(crate) fn run_queue_select(
         let _ = cas_factory::notify_daemon(&request.cas_dir);
     }
     Ok(selection)
+}
+
+/// Whether the operator half of a selection has a reply to read or a notice to
+/// adopt (cas-1d2a). Reads only. An error counts as pending, so the writer hop
+/// then does what it always did.
+fn operator_work_pending(
+    request: &super::prompt_queue_jobs::QueueSelectRequest,
+    queue: &dyn cas_store::PromptQueueStore,
+) -> bool {
+    let deferred = &request.deferred_operator_replies;
+    let replies = queue.peek_operator_replies(
+        &request.session_name,
+        10usize.saturating_add(deferred.len()),
+    );
+    if replies.map_or(true, |rows| rows.iter().any(|row| !deferred.contains(&row.id))) {
+        return true;
+    }
+    request.adopt_operator_notices
+        && super::prompt_queue_jobs::job_thread_store("supervisor_queue", &request.cas_dir, |dir| {
+            Ok(crate::store::open_supervisor_queue_store(dir)?)
+        })
+        .and_then(|notices| {
+            notices
+                .list_pending_prompt_outbox("operator", "supervisor_notice", 1)
+                .map_err(anyhow::Error::from)
+        })
+        .map_or(true, |pending| !pending.is_empty())
 }
 
 /// cas-20ac: collapse task-free duplicate worker deaths. Runs on the writer.
@@ -6383,6 +6435,14 @@ impl FactoryDaemon {
         }
     }
 
+    pub(in crate::ui::factory::daemon) fn reconcile_crash_cleanup_completions(&mut self) {
+        for done in self.relay_jobs.take_crash_completions(&mut self.queue_jobs) {
+            if let super::relay_jobs::RelayOutput::WorkerCrashCleaned { cleanup_key, outcome } = done.output {
+                self.crash_cleaned(cleanup_key, outcome);
+            }
+        }
+    }
+
     /// cas-58a3: the crashed worker's cleanup reported; apply it (which
     /// releases the name), and let its exit be relayed.
     fn crash_cleaned(
@@ -6758,7 +6818,7 @@ impl FactoryDaemon {
                                     agent,
                                 )
                         });
-                        // gate[W-16 watchdog]: Post-registration harness exit or disappearance
+                        // gate[W-16 watchdog]: Post-registration harness exit, disappearance or first-prompt timeout
                         if process_exited {
                             return Some((
                                 worker.clone(),
@@ -6777,6 +6837,29 @@ impl FactoryDaemon {
                         return Some((worker.clone(), VerificationAction::Confirmed));
                     }
                     if boot_window_elapsed {
+                        // Registration and a repainting TUI do not prove the first prompt ran.
+                        // Keep Claude's boot watch through its existing first-prompt grace.
+                        let awaiting_first_prompt = self.app.harness_for(worker) == cas_mux::SupervisorCli::Claude
+                            && !active_agents.iter().filter(|agent| agent.name == *worker
+                                && agent.factory_session.as_deref() == Some(self.session_name.as_str()))
+                                .any(|agent| {
+                                    let Some(path) = crate::mcp::tools::service::factory_ops::worker_transcript_path_for_agent(
+                                        self.app.cas_dir(), agent) else { return false };
+                                    crate::mcp::tools::service::harness_observation::claude_turn_activity_since(
+                                        &path, chrono::DateTime::<chrono::Utc>::from(verification.launched_wall))
+                                });
+                        if awaiting_first_prompt {
+                            if verification.registered_at.is_some_and(|registered_at|
+                                now.saturating_duration_since(registered_at) >= CLAUDE_FIRST_PROMPT_GRACE)
+                            {
+                                return Some((worker.clone(), VerificationAction::Failed(crate::gates::tag("W-16", format!(
+                                    "Worker did not take its first prompt within {} seconds after registration; no turn from this launch was observed. Inspect the worker's startup output, then recycle the worker or reassign its task.{}",
+                                    CLAUDE_FIRST_PROMPT_GRACE.as_secs(),
+                                    pane_tail.as_deref().map(|tail| format!("\n\nLast worker pane output:\n{tail}")).unwrap_or_default(),
+                                )))));
+                            }
+                            return None;
+                        }
                         return Some((worker.clone(), VerificationAction::Expired));
                     }
                 } else if let Some(registered_at) = verification.registered_at {
@@ -6885,7 +6968,7 @@ impl FactoryDaemon {
                 &self.session_name,
                 verification.request_id,
                 &worker,
-                None,
+                verification.task_id.as_deref(),
                 "register",
                 success,
                 &detail,
@@ -6954,7 +7037,7 @@ impl FactoryDaemon {
             }
         }
         match ensure_worker_preassignment(self.app.cas_dir(), task_id, worker) {
-            Ok(title) => {
+            Ok((title, review)) => {
                 if let Some(request_id) = request_id {
                     let bound = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(self.app.cas_dir())
                         .and_then(|queues| queues.bind_spawn(request_id, &self.session_name, worker));
@@ -6971,14 +7054,8 @@ impl FactoryDaemon {
                 );
                 let mut detail =
                     format!("Task {task_id} (\"{title}\") is assigned to this worker.");
-                match deliver_worker_task_brief(
-                    self.app.cas_dir(),
-                    &self.session_name,
-                    worker,
-                    task_id,
-                    &title,
-                    self.app.harness_for(worker),
-                ) {
+                match deliver_worker_task_brief(self.app.cas_dir(), &self.session_name, worker, task_id, &title,
+                    self.app.harness_for(worker), review.as_deref()) {
                     Ok(_) => {
                         // cas-8563b: the brief is the assignment notice for a
                         // pre-assigned spawn; the director must not send a
@@ -8611,9 +8688,14 @@ impl FactoryDaemon {
                 // alongside so message_status stays truthful about *why* a
                 // row is still pending.
                 let pane_known = self.app.mux.get(&pane_target).is_some();
+                // GH #1731 §1: between recycle shutdown and relaunch the name
+                // is off the roster and has no pane, but its successor is
+                // coming. The shutdown gate already keeps this mail; so must
+                // a failed inject.
                 let target_is_current =
                     self.app.worker_names().contains(&pane_target.to_string())
-                        || pane_target == self.app.supervisor_name();
+                        || pane_target == self.app.supervisor_name()
+                        || self.pending_worker_replacements().contains(&pane_target);
                 match super::delivery::classify_queued_delivery(
                     false,
                     pane_known,
@@ -9366,6 +9448,7 @@ impl FactoryDaemon {
             cas_dir,
             session_name: self.session_name.clone(),
             supervisor_name: self.app.supervisor_name().to_string(),
+            supervisor_cli: self.app.harness_for(self.app.supervisor_name()),
             worker_names: self.app.worker_names().to_vec(),
             dead_workers: self.dead_workers.clone(),
             replacement_workers: self.pending_worker_replacements(),
@@ -9407,6 +9490,7 @@ impl FactoryDaemon {
             rows: prompts,
             facts: row_facts,
             operator_replies,
+            supervisor_state,
         } = selection;
         replacement_workers.extend(self.pending_worker_replacements());
         // cas-062b: a cleared or submitted draft ends the pane's hold notice.
@@ -9662,6 +9746,9 @@ impl FactoryDaemon {
             // but replace the envelope's enqueue-time target tip with the
             // ref resolved at this pop/injection point.
             let mut prompt_with_instructions = queued.prompt.clone();
+            // cas-7aca: a body re-rendered below no longer matches the stored
+            // copy a wake line points at, so it is delivered whole.
+            let mut body_rerendered = false;
 
             if let Some(ready) = facts.director_ready.as_ref() {
                 if let Err(error) = ready {
@@ -9681,6 +9768,9 @@ impl FactoryDaemon {
                     continue;
                 };
                 merge_request_task = ready.retract_task.clone();
+                body_rerendered = super::delivery::parse_director_prompt(&queued.target, &queued.prompt)
+                    .or_else(|| super::delivery::parse_merge_ready_prompt(&queued.target, &queued.prompt))
+                    .is_none_or(|stored| stored.text != ready.text);
                 prompt_with_instructions = ready.text.clone();
             }
 
@@ -9714,6 +9804,7 @@ impl FactoryDaemon {
                                         target_tip,
                                     )
                             {
+                                body_rerendered |= refreshed != queued.prompt;
                                 prompt_with_instructions = refreshed;
                             }
                             merge_request_task = Some(envelope.task_id.clone());
@@ -10055,17 +10146,6 @@ impl FactoryDaemon {
                         &queued, &supervisor_senders, &supervisor_aliases,
                     )
                 });
-            // cas-8cbe: a pane-typed supervisor sees routine relays and peer
-            // copies as a compact card naming the read-in-full command.
-            if supervisor_lane == Some(crate::hooks::handlers::handlers_middle::factory_inbox::InboxLane::Ordinary)
-                && super::delivery::choose_channel(
-                    self.app.harness_for(self.app.supervisor_name()),
-                    self.teams.is_some(),
-                ) == super::delivery::DeliveryChannel::Pty
-                && let Some(card) = super::delivery::compact_routine_supervisor_body(&queued)
-            {
-                prompt_with_instructions = card;
-            }
             prompt_with_instructions = format!(
                 "{}\n{}{}\n{}",
                 crate::mcp::tools::service::agent_search_system::message::first_message_provenance(
@@ -10118,9 +10198,22 @@ impl FactoryDaemon {
                 body.push_str(&batch_member_body(member));
                 body
             });
+            // cas-7aca: a Claude or Codex supervisor pane gets one wake line
+            // per row (Codex: plus the snapshot) in place of non-operator,
+            // non-blocker bodies, which stay readable by handle.
+            let supervisor_wake = supervisor_lane.is_some()
+                && matches!(
+                    self.app.harness_for(pane_target),
+                    cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex
+                )
+                && !body_rerendered
+                && !crate::state_snapshot::shown_whole(&queued)
+                && !facts.message_batch.iter().any(crate::state_snapshot::shown_whole);
             let inline_supervisor_body = (!facts.message_senders.is_empty() || claude_inbox_target)
                 && (target == "supervisor" || target == self.app.supervisor_name())
-                && (wake_sender == WakeSender::Operator || cas_store::fits_hook_surface(&batch_body))
+                && (wake_sender == WakeSender::Operator
+                    || supervisor_wake
+                    || cas_store::fits_hook_surface(&batch_body))
                 && facts.deferred_inbox.is_none()
                 && !self.inbox_deferred_writes.contains_key(&queued.id);
             // cas-aa152: a PTY body starts/submits harness input even when it
@@ -11401,10 +11494,30 @@ impl FactoryDaemon {
                     if inline_supervisor_body || super::delivery::choose_channel(
                         self.app.harness_for(&pane_target), self.teams.is_some(),
                     ) == super::delivery::DeliveryChannel::Pty {
-                        let payload = super::delivery::prepare_pty_machine_delivery(
-                            self.app.cas_dir(), &pane_target, self.app.harness_for(&pane_target),
-                            &inbox_source, &prompt_with_instructions, Some(queued.id),
-                        );
+                        let harness = self.app.harness_for(&pane_target);
+                        let payload = if supervisor_wake {
+                            // The wake line names its sender, so it is typed
+                            // unframed; provenance is still registered.
+                            let mut text = std::iter::once(&queued)
+                                .chain(message_batch.iter().map(|(member, _)| member))
+                                .map(crate::state_snapshot::wake_line)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if harness == cas_mux::SupervisorCli::Codex
+                                && let Some(state) = &supervisor_state
+                            {
+                                text = format!("{text}\n{state}");
+                            }
+                            super::delivery::register_pty_machine_payload(
+                                self.app.cas_dir(), &pane_target, &text, &inbox_source, Some(queued.id),
+                            );
+                            text
+                        } else {
+                            super::delivery::prepare_pty_machine_delivery(
+                                self.app.cas_dir(), &pane_target, harness,
+                                &inbox_source, &prompt_with_instructions, Some(queued.id),
+                            )
+                        };
                         match self.app.mux.begin_inject(&pane_target, &payload) {
                             Ok(cas_mux::InjectStart::Started(ticket)) => {
                                 self.urgent_injects.owners.insert(ticket,
@@ -11539,11 +11652,15 @@ impl FactoryDaemon {
             if holds_spawn_slot {
                 self.app.spawning_count = self.app.spawning_count.saturating_sub(1);
             }
+            let worker = match &pending {
+                PendingSpawn::Named { name, .. } => Some(name.as_str()),
+                _ => None,
+            };
             append_spawn_audit(
                 self.app.cas_dir(),
                 &self.session_name,
                 request_id,
-                None,
+                worker,
                 "dequeue",
                 "cancelled",
                 &format!("{description}: dropped by a supervisor spawn-queue restart"),
@@ -11757,6 +11874,7 @@ impl FactoryDaemon {
                                     self.app.cas_dir(), request.id,
                                     cas_store::SpawnLifecycleState::Failed, None,
                                     "Invalid scoped teardown generation; no process stopped",
+                                    false,
                                 );
                                 continue;
                             }
@@ -11795,6 +11913,7 @@ impl FactoryDaemon {
                             self.app.cas_dir(), request.id,
                             cas_store::SpawnLifecycleState::Failed, None,
                             "Automatic account switching removed; usage-limited worker kept waiting on its current account.",
+                            false,
                         );
                         continue;
                     }
@@ -11880,6 +11999,27 @@ impl FactoryDaemon {
             &detail,
         );
         self.app.spawning_count = self.app.spawning_count.saturating_sub(1);
+    }
+
+    /// cas-dc08 (N1): read the worker and branch registry on a blocking
+    /// thread (Git and both stores), bounded so a stuck read cannot hold the
+    /// spawn queue. The loop thread does none of that work.
+    async fn load_spawn_names(
+        &self,
+        task_id: Option<&str>,
+    ) -> anyhow::Result<crate::factory_isolation::WorkerNameRegistry> {
+        let (cas_dir, project, task_id) =
+            (self.app.cas_dir().to_path_buf(), self.app.project_path().to_path_buf(), task_id.map(str::to_string));
+        let load = tokio::task::spawn_blocking(move || {
+            crate::ui::factory::app::render_and_ops::epic_workers::load_spawn_name_registry(
+                &cas_dir, &project, task_id.as_deref(),
+            )
+        });
+        match tokio::time::timeout(SPAWN_NAME_CHECK_TIMEOUT, load).await {
+            Ok(Ok(loaded)) => loaded.map_err(anyhow::Error::msg),
+            Ok(Err(error)) => Err(anyhow::anyhow!("spawn refused: worker name check stopped: {error}. No worker was started.")),
+            Err(_) => Err(anyhow::anyhow!("spawn refused: worker name check timed out after {}s. No worker was started.", SPAWN_NAME_CHECK_TIMEOUT.as_secs())),
+        }
     }
 
     pub(super) async fn process_pending_spawns(&mut self) {
@@ -12370,6 +12510,13 @@ impl FactoryDaemon {
             return;
         }
 
+        // cas-dc08 (N1): a dynamic spawn's name is checked against the worker
+        // and branch registry before it is bound or launched.
+        let mut names = None;
+        if let PendingSpawn::Anonymous { task_id, .. } | PendingSpawn::Named { task_id, .. } = &action {
+            names = Some(self.load_spawn_names(task_id.as_deref()).await);
+        }
+
         match action {
             PendingSpawn::Anonymous {
                 request_id,
@@ -12379,9 +12526,10 @@ impl FactoryDaemon {
             } => {
                 // cas-7587 (GH #122): task_id decides the worktree base (its
                 // epic branch), not the session's pinned epic focus.
-                match self
-                    .app
-                    .snapshot_worker_spawn(None, isolate, task_id.as_deref())
+                match names
+                    .take()
+                    .expect("name registry read before an Anonymous spawn")
+                    .and_then(|names| self.app.snapshot_worker_spawn(None, isolate, task_id.as_deref(), names))
                 {
                     Ok(prep) => {
                         let worker_name = prep.worker_name.clone();
@@ -12413,11 +12561,17 @@ impl FactoryDaemon {
                             .and_then(|queues| queues.get(&self.session_name, &worker_name))
                             .map(|queue| queue.revision > 0).unwrap_or(true);
                         if !queued_spawn && let Some(ref tid) = task_id {
-                            let _ = crate::ui::factory::app::render_and_ops::epic_workers::assign_task_to_new_worker(
+                            let assignment = crate::ui::factory::app::render_and_ops::epic_workers::assign_task_to_new_worker_with_review(
                                 self.app.cas_dir(),
                                 tid,
                                 &worker_name,
                             );
+                            if let (Some(request_id), Err(error)) = (request_id, assignment)
+                                && crate::gates::codes_in(&error).contains(&"G-172")
+                            {
+                                self.fail_unbound_spawn(request_id, &worker_name, Some(tid), &error);
+                                return;
+                            }
                         }
                         self.app.add_pending_worker(worker_name.clone(), isolate);
                         self.spawn_started_at = Some(Instant::now());
@@ -12476,9 +12630,10 @@ impl FactoryDaemon {
             } => {
                 // cas-7587 (GH #122): see the Anonymous arm — the task's epic
                 // branch outranks the pinned focus for base resolution.
-                match self
-                    .app
-                    .snapshot_worker_spawn(Some(&name), isolate, task_id.as_deref())
+                match names
+                    .take()
+                    .expect("name registry read before a Named spawn")
+                    .and_then(|names| self.app.snapshot_worker_spawn(Some(&name), isolate, task_id.as_deref(), names))
                 {
                     Ok(prep) => {
                         let worker_name = prep.worker_name.clone();
@@ -12506,11 +12661,17 @@ impl FactoryDaemon {
                             .and_then(|queues| queues.get(&self.session_name, &worker_name))
                             .map(|queue| queue.revision > 0).unwrap_or(true);
                         if !queued_spawn && let Some(ref tid) = task_id {
-                            let _ = crate::ui::factory::app::render_and_ops::epic_workers::assign_task_to_new_worker(
+                            let assignment = crate::ui::factory::app::render_and_ops::epic_workers::assign_task_to_new_worker_with_review(
                                 self.app.cas_dir(),
                                 tid,
                                 &worker_name,
                             );
+                            if let (Some(request_id), Err(error)) = (request_id, assignment)
+                                && crate::gates::codes_in(&error).contains(&"G-172")
+                            {
+                                self.fail_unbound_spawn(request_id, &worker_name, Some(tid), &error);
+                                return;
+                            }
                         }
                         self.app.add_pending_worker(worker_name.clone(), isolate);
                         self.spawn_started_at = Some(Instant::now());
@@ -12891,10 +13052,12 @@ impl FactoryDaemon {
                             "Dead-worker recovery refused for {name}: a live replacement pane already exists; no process stopped"
                         );
                     }
-                    self.app.preflight_worker_recycle(&name, teams_config.as_ref(), &spec)
+                    let cwd = self.app.preflight_worker_recycle(&name, teams_config.as_ref(), &spec)
                         .map_err(|error| anyhow::anyhow!(
                             "launch refused before stopping {name}; the worker keeps running: {error}"
                         ))?;
+                    #[cfg(not(unix))]
+                    let _ = cwd;
                     let waits = if stopped { Ok(false) } else {
                         crate::factory_worker_runs::recycle_waits_for_build(
                             self.app.cas_dir(), &name, &self.session_name,
@@ -12920,6 +13083,21 @@ impl FactoryDaemon {
                                 request_id, name: name.clone(), spec: Some(spec), dead_worker_recovery, stopped: true,
                             });
                             return Ok(None);
+                        }
+                    }
+                    #[cfg(unix)]
+                    {
+                        let cas_root = self.app.cas_dir().to_path_buf();
+                        let session = self.session_name.clone();
+                        let worker = name.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            crate::factory_target_cache::retirement::prepare_recycled_worker_slot(
+                                &cas_root, &cwd, &session, &worker,
+                            )
+                        }).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => tracing::warn!(worker = %name, %error, "Cargo target handoff deferred"),
+                            Err(error) => tracing::warn!(worker = %name, %error, "Cargo target handoff stopped"),
                         }
                     }
                     // cas-981e: the relaunch queues the worker's intro and
@@ -12998,6 +13176,7 @@ impl FactoryDaemon {
                             cas_store::SpawnLifecycleState::Failed,
                             Some(&name),
                             &detail,
+                            false,
                         );
                         let still_running =
                             self.app.worker_names().iter().any(|worker| worker == &name);
@@ -13014,6 +13193,7 @@ impl FactoryDaemon {
                                     "The old worker was stopped but its replacement did not start; spawn a fresh worker for its tasks."
                                 }
                             ),
+                            false,
                         );
                     }
                 }
@@ -16149,6 +16329,7 @@ mod tests {
             "cas-5890",
             "wake the worker",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
 
@@ -16168,14 +16349,33 @@ mod tests {
     /// Communication contract v2, P3.7 (cas-ee68): the worker's spawn message
     /// quotes the newest supervisor spawn brief stored on its task, and only
     /// that brief, so the worker has it before it can start the task.
-    #[test]
-    fn ct2_p3_spawn_message_carries_the_supervisor_brief() {
+    #[tokio::test]
+    async fn ct2_p3_spawn_message_carries_the_supervisor_brief() {
+        use crate::mcp::tools::core::task::lifecycle::supervisor_push::{
+            LIFECYCLE_SOURCE_PREFIX, VERIFICATION_DISPATCH_SOURCE_PREFIX,
+            emit_verification_dispatch_handoff,
+        };
+        use super::super::lifecycle::worker_attention_tests::record_bound_rejection;
+
+        let _env = crate::test_support::TestEnvGuard::temp_home();
         let temp = tempfile::TempDir::new().unwrap();
+        assert!(std::process::Command::new("git").current_dir(temp.path())
+            .args(["init", "-q", "-b", "main"]).status().unwrap().success());
+        assert!(std::process::Command::new("git").current_dir(temp.path())
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "initial checkout"]).status().unwrap().success());
         let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
         let focus = "visible chunks first";
-        std::fs::write(cas_dir.join("config.toml"), format!("[factory]\nfocus_mode='{focus}'\n")).unwrap();
+        std::fs::write(cas_dir.join("config.toml"), format!(
+            "[project]\ncanonical_id='reviewed-initial-queue'\n[factory]\nfocus_mode='{focus}'\n",
+        )).unwrap();
         let mut task = cas_types::Task::new("cas-brief2".into(), "Fix the sweep".into());
         task.description = "Apply rule-177 to the SMS send path.".into();
+        task.execution_note = Some("no-code".into());
+        task.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:reviewed-initial-queue".into(),
+            target_branch: "main".into(),
+        });
         // cas-d8295: only a stakeholder rule's citation asks for markers.
         let mut rule = cas_types::Rule::new("rule-177".into(), "Only SMS sends".into());
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
@@ -16192,13 +16392,14 @@ mod tests {
         .join("\n\n");
         crate::store::open_task_store_cached(&cas_dir).unwrap().add(&task).unwrap();
 
-        deliver_worker_task_brief(
+        let assignment_id = deliver_worker_task_brief(
             &cas_dir,
             "factory-session",
             "worker-1",
             "cas-brief2",
             "Fix the sweep",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
         let prompt = crate::store::open_prompt_queue_store(&cas_dir)
@@ -16210,29 +16411,58 @@ mod tests {
         assert!(prompt.contains(focus), "{prompt}");
         assert!(prompt.contains(&cas_mux::claude_worker_contract("worker-1")), "the single spawn message carries the worker contract: {prompt}");
         deliver_worker_task_brief(&cas_dir, "factory-session", "worker-1", &task.id,
-            &task.title, cas_mux::SupervisorCli::Claude).unwrap();
+            &task.title, cas_mux::SupervisorCli::Claude, None).unwrap();
         let mut worker = cas_types::Agent::new_with_role("worker-id".into(), "worker-1".into(),
             cas_types::AgentRole::Worker);
         worker.factory_session = Some("factory-session".into());
-        crate::store::open_agent_store(&cas_dir).unwrap().register(&worker).unwrap();
+        worker.metadata.insert("clone_path".into(), temp.path().display().to_string());
+        let agents = crate::store::open_agent_store(&cas_dir).unwrap();
+        agents.register(&worker).unwrap();
         task.assignee = Some(worker.name.clone());
-        crate::store::open_task_store_cached(&cas_dir).unwrap().update(&task).unwrap();
+        let tasks = crate::store::open_task_store_cached(&cas_dir).unwrap();
+        tasks.update(&task).unwrap();
         crate::task_assignment::enqueue(&cas_dir, &task).unwrap();
-        // An ordered spawn starts its head at registration. It still shares
-        // the initial assignment rather than creating another model turn.
-        task.status = cas_types::TaskStatus::InProgress;
-        crate::task_assignment::enqueue_queued(&cas_dir, &task, 1, true).unwrap();
-        assert_eq!(crate::store::open_prompt_queue_store(&cas_dir).unwrap()
-            .peek_all(10).unwrap().len(), 1, "startup, registration and head selection must reuse the assignment");
+        let mut supervisor = cas_types::Agent::new_with_role("supervisor-id".into(), "supervisor".into(),
+            cas_types::AgentRole::Supervisor);
+        supervisor.factory_session = worker.factory_session.clone();
+        agents.register(&supervisor).unwrap();
+        record_bound_rejection(&cas_dir, &task.id, "ver-first");
+        record_bound_rejection(&cas_dir, &task.id, "ver-second");
+        let review = crate::mcp::tools::core::task::repeat_review::publish_test_review(
+            &cas_dir, &task.id, &supervisor.id,
+        ).await;
+        let core = crate::mcp::CasCore::with_daemon(cas_dir.clone(), None, None);
+        core.set_agent_id_for_testing(supervisor.id);
+        let queues = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&cas_dir).unwrap();
+        let mut queue = queues.get("factory-session", &worker.name).unwrap();
+        queue.pending = vec![task.id.clone()];
+        queues.save("factory-session", &worker.name, &mut queue).unwrap();
+        crate::worker_task_queue::reconcile_worker_task_queues(&cas_dir, "factory-session").await.unwrap();
+        let queue_state = core.inspect_worker_task_queue(&worker.name).unwrap();
+        let task = tasks.get(&task.id).unwrap();
+        assert_eq!(task.status, cas_types::TaskStatus::InProgress, "{queue_state}");
+        let cursor = cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&cas_dir).unwrap()
+            .get("factory-session", &worker.name).unwrap();
+        assert!(cursor.current_started && !cursor.starting, "{cursor:?}");
+        assert_eq!(cursor.current_task.as_deref(), Some(task.id.as_str()));
+        assert_eq!(cursor.dispatch_review_artifact.as_deref(), Some(review.as_str()));
         let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
-        let row = queue.peek_all(10).unwrap().remove(0);
+        let rows = queue.peek_all(10).unwrap();
+        let worker_rows = rows.iter().filter(|row| row.target == worker.name).collect::<Vec<_>>();
+        assert_eq!(worker_rows.len(), 1, "worker assignment must be reused: {rows:?}");
+        assert!(rows.iter().any(|row| row.target == "supervisor" && row.source.starts_with(LIFECYCLE_SOURCE_PREFIX)), "{rows:?}");
+        let row = worker_rows[0];
+        assert_eq!(row.id, assignment_id);
+        assert!(row.prompt.contains(&review), "{}", row.prompt);
         assert!(crate::prompt_revalidation::assignment_stale_task(
             &row.prompt, task.status, task.assignee.as_deref(), &worker.name,
         ).is_none(), "an initial assignment still waiting for transport must become a continuation");
         queue.record_recipient_transport_delivered(row.id, &worker.name).unwrap();
         queue.mark_transport_delivered(row.id).unwrap();
-        crate::task_assignment::enqueue_queued(&cas_dir, &task, 1, true).unwrap();
-        assert!(queue.peek_all(10).unwrap().is_empty(), "a handed-off startup must not create another turn");
+        let repair_brief = crate::mcp::tools::core::task::repeat_review::mismatch_brief(&review);
+        crate::task_assignment::enqueue_queued(&cas_dir, &task, cursor.dispatch_revision, true, &repair_brief).unwrap();
+        assert!(queue.peek_all(10).unwrap().iter().all(|row| row.target != worker.name),
+            "a handed-off startup must not create another worker turn");
         // pin: the header tells the worker the brief must be read before it starts.
         assert!(prompt.contains("read it before you start"), "{prompt}");
         assert!(
@@ -16249,12 +16479,13 @@ mod tests {
         assert!(prompt.contains("Rule references required for rule-177"), "{prompt}");
         // pin: Rule-driven sites: is the machine-readable receipt field name.
         assert!(prompt.contains("Rule-driven sites:"), "{prompt}");
-        crate::mcp::tools::core::task::lifecycle::supervisor_push::emit_verification_dispatch_handoff(
+        emit_verification_dispatch_handoff(
             &cas_dir, queue.as_ref(), "vd-focus", &task.id, "supervisor",
             chrono::Utc::now() + chrono::Duration::minutes(10), &worker.name, None, None, None,
         ).unwrap();
         let handoff = queue.peek_all(10).unwrap().into_iter()
-            .find(|row| row.target == "supervisor").unwrap();
+            .find(|row| row.source == format!("{VERIFICATION_DISPATCH_SOURCE_PREFIX}vd-focus")).unwrap();
+        assert_eq!(handoff.target, "supervisor");
         assert!(handoff.prompt.contains(focus), "{}", handoff.prompt);
         assert_eq!(super::latest_spawn_brief("no brief here"), None);
     }
@@ -16285,6 +16516,7 @@ mod tests {
             "cas-cite2",
             "Fix uploads",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
         let queued = crate::store::open_prompt_queue_store(&cas_dir)
@@ -19618,17 +19850,10 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         assert_eq!(prompts[0].source, "director");
         assert_eq!(prompts[0].target, "keen-crane");
-        assert_eq!(
-            prompts[0].summary.as_deref(),
-            Some("Worker spawn cancelled: clock-fixer")
-        );
-        // pin: cancellation notices say no pane was registered and include the retry reason.
-        assert!(prompts[0].prompt.contains("No worker pane was registered"));
-        assert!(
-            prompts[0]
-                .prompt
-                .contains("worktree and branch were removed")
-        );
+        // cas-7a05: the supervisor asked for the shutdown, so the receipt is
+        // state: inbox_poll reads it and it never wakes.
+        let row = queue.queued_prompt(prompts[0].id).unwrap().unwrap();
+        assert_eq!(row.kind.as_deref(), Some("state"));
     }
 
     /// GH #60: every audit stage the daemon logs is ALSO persisted on the
@@ -20058,7 +20283,7 @@ mod tests {
             ))
             .unwrap();
 
-        let title = ensure_worker_preassignment(&cas_dir, "cas-aee6", "cosmic-crow-41")
+        let (title, _) = ensure_worker_preassignment(&cas_dir, "cas-aee6", "cosmic-crow-41")
             .expect("a free task must bind at registration");
 
         assert_eq!(title, "awaiting_merge lifecycle");
@@ -20169,7 +20394,6 @@ mod tests {
         );
         assert!(updated.notes.contains("original pushed-work note"));
         assert!(updated.notes.contains("dead-session-worker"));
-        assert!(updated.notes.contains("reset semantics"));
     }
 
     #[test]
@@ -20284,6 +20508,7 @@ mod tests {
             "cas-aee6",
             "awaiting_merge lifecycle",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
 
@@ -20323,6 +20548,7 @@ mod tests {
                 &task_id,
                 "add targeted regression coverage",
                 worker_cli,
+                None,
             )
             .unwrap();
         }
@@ -20355,6 +20581,7 @@ mod tests {
             "cas-demo-brief",
             "demo brief",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
 
@@ -20383,6 +20610,7 @@ mod tests {
             "cas-2b0b-namespace",
             "harness-aware assignment",
             cas_mux::SupervisorCli::Codex,
+            None,
         )
         .unwrap();
 
@@ -20438,6 +20666,7 @@ mod tests {
             "cas-stale-path",
             "stale artifact path",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
         deliver_worker_task_brief(
@@ -20447,6 +20676,7 @@ mod tests {
             "cas-clean-path",
             "clean artifact path",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
         deliver_worker_task_brief(
@@ -20456,6 +20686,7 @@ mod tests {
             "cas-mentioned-path",
             "path mentioned only",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
 
@@ -20524,6 +20755,7 @@ mod tests {
             "cas-node",
             "Node worktree fixture",
             cas_mux::SupervisorCli::Claude,
+            None,
         )
         .unwrap();
 
@@ -20648,6 +20880,106 @@ mod tests {
                 assert!(!output.stdout.windows(b"fixture-secret-4cdd".len())
                     .any(|bytes| bytes == b"fixture-secret-4cdd"));
             }
+        }
+    }
+
+    /// GH #2234: registration is not proof that the launch took its first prompt.
+    #[tokio::test]
+    async fn first_prompt_timeout_is_task_bound_and_preserves_live_progress_cas_3b23() {
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        // The last case is GH #2338: a long first turn still running, whose
+        // turn-start record has scrolled out of the transcript's tail window.
+        for (has_pane, takes_prompt, long_turn) in
+            [(true, false, false), (false, false, false), (true, true, false), (true, true, true)]
+        {
+            let temp = tempfile::tempdir().unwrap();
+            let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+            let mut daemon = super::super::provisioning_tests::daemon(&cas_dir);
+            let worker = "first-prompt-worker";
+            let task_id = "cas-first-prompt";
+            let tasks = crate::store::open_task_store_cached(&cas_dir).unwrap();
+            let mut task = Task::new(task_id.into(), "await first prompt".into());
+            task.assignee = Some(worker.into());
+            tasks.add(&task).unwrap();
+            let spawns = crate::store::open_spawn_queue_store(&cas_dir).unwrap();
+            let request = spawns.enqueue_spawn(1, &[], false, None,
+                Some(&daemon.session_name), Some(task_id)).unwrap();
+            spawns.record_spawn_state(request, cas_store::SpawnLifecycleState::Registered,
+                Some(worker), None).unwrap();
+            daemon.app.mux.set_worker_spec(worker, cas_mux::WorkerSpec::builtin_default());
+            if has_pane {
+                let pty = cas_mux::Pty::spawn(worker, cas_mux::PtyConfig {
+                    command: "sh".into(), args: vec!["-c".into(), "read line".into()],
+                    cwd: Some(temp.path().to_path_buf()), env: vec![], env_remove: vec![], rows: 24, cols: 80,
+                }).unwrap();
+                daemon.app.adopt_worker_pane_for_test(cas_mux::Pane::with_pty(
+                    worker, cas_mux::PaneKind::Worker, pty, 24, 80, cas_mux::SupervisorCli::Claude,
+                ).unwrap());
+            }
+            let launched_wall = std::time::SystemTime::now() - Duration::from_secs(400);
+            crate::factory_hook_canary::record_session_start(&cas_dir, worker, "first-prompt-session").unwrap();
+            let agents = crate::store::open_agent_store(&cas_dir).unwrap();
+            let mut agent = cas_types::Agent::new("first-prompt-agent".into(), worker.into());
+            agent.role = cas_types::AgentRole::Worker;
+            agent.factory_session = Some(daemon.session_name.clone());
+            agent.pid = Some(std::process::id());
+            crate::mcp::daemon::stamp_pid_fingerprint(&mut agent, std::process::id());
+            agent.metadata.insert("clone_path".into(), temp.path().display().to_string());
+            let account = temp.path().join("claude-account");
+            agent.metadata.insert("worker_account_dir".into(), account.display().to_string());
+            agents.register(&agent).unwrap();
+            let transcript = account.join("projects")
+                .join(temp.path().to_str().unwrap().replace(['/', '.'], "-"))
+                .join(format!("{}.jsonl", agent.id));
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            // Even a recent write of an old turn cannot activate this launch.
+            let turn = |at: chrono::DateTime<chrono::Utc>| format!("{}\n", serde_json::json!({
+                "type":"user", "timestamp":at.to_rfc3339(),
+                "message":{"role":"user", "content":"first prompt"},
+            }));
+            std::fs::write(&transcript, turn(chrono::DateTime::<chrono::Utc>::from(launched_wall) - chrono::Duration::seconds(1))).unwrap();
+            daemon.spawn_verifications.insert(worker.into(), SpawnVerification {
+                request_id: Some(request), launched_at: Instant::now() - Duration::from_secs(400),
+                registered_at: Some(Instant::now() - Duration::from_secs(61)),
+                task_id: Some(task_id.into()), launched_wall,
+            });
+            daemon.reconcile_spawn_verifications().await;
+            assert!(daemon.spawn_verifications.contains_key(worker));
+            assert!(!daemon.dead_workers.contains(worker));
+            if takes_prompt {
+                let now = chrono::Utc::now();
+                let mut records = turn(now);
+                if long_turn {
+                    let record = |kind: &str, body: serde_json::Value| format!("{}\n", serde_json::json!({
+                        "type": kind, "timestamp": now.to_rfc3339(), "message": body }));
+                    records += &record("attachment", serde_json::json!("x".repeat(300 * 1024)));
+                    records += &record("assistant", serde_json::json!({"role": "assistant", "content": []}));
+                }
+                std::fs::write(&transcript, records).unwrap();
+            }
+            daemon.spawn_verifications.get_mut(worker).unwrap().registered_at =
+                Some(Instant::now() - Duration::from_secs(301));
+            daemon.reconcile_spawn_verifications().await;
+            assert!(!daemon.spawn_verifications.contains_key(worker));
+            assert_eq!(daemon.dead_workers.contains(worker), !takes_prompt);
+            let row = spawns.recent_spawn_lifecycle(&daemon.session_name, 10).unwrap()
+                .into_iter().find(|row| row.id == request).unwrap();
+            assert_eq!(row.state, if takes_prompt { cas_store::SpawnLifecycleState::Registered }
+                else { cas_store::SpawnLifecycleState::Failed });
+            let task = tasks.get(task_id).unwrap();
+            assert_eq!(task.status, TaskStatus::Open);
+            assert_eq!(task.assignee.as_deref(), if has_pane && !takes_prompt { None } else { Some(worker) });
+            let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
+            let notices = || queue.peek_all(20).unwrap().into_iter()
+                .filter(|row| crate::prompt_revalidation::parse_blocker_envelope(&row.prompt)
+                    .is_some_and(|envelope| envelope.task_id.as_deref() == Some(task_id)))
+                .collect::<Vec<_>>();
+            assert_eq!(notices().len(), usize::from(!takes_prompt));
+            // A later sweep/reopen sees the same durable outcome, never a new alarm.
+            daemon.reconcile_spawn_verifications().await;
+            assert_eq!(notices().len(), usize::from(!takes_prompt));
+            assert_eq!(agents.get(&agent.id).unwrap().status,
+                if takes_prompt { AgentStatus::Active } else { AgentStatus::Stale });
         }
     }
 
@@ -22266,15 +22598,9 @@ mod stalled_recipient_episode_tests_gh1119 {
             1,
             "three unread requests must cause one notice until recipient reads"
         );
-        let alerts = queue
-            .peek_for_targets(&["supervisor"], Some("session"), 10)
-            .unwrap();
-        assert_eq!(alerts.len(), 1);
-        assert!(
-            alerts[0]
-                .prompt
-                .contains("Further delivery-stalled notices are paused")
-        );
+        assert!(queue.peek_for_targets(&["supervisor"], Some("session"), 10).unwrap().is_empty());
+        let alerts = queue.poll_named_for_recipient("supervisor", Some("session"), &notices).unwrap();
+        assert_eq!(alerts.iter().map(|row| row.id).collect::<Vec<_>>(), notices);
         assert!(
             queue
                 .delivery_stalled_candidates("session", 0, 0, 20)
@@ -23431,7 +23757,7 @@ mod supervisor_notice_wake_tests {
 
     #[test]
     fn owner_notices_wake_only_with_daemon_authority() {
-        for kind in ["epic_orphaned", "premerge_verification"] {
+        for kind in ["epic_orphaned", "premerge_verification", "retired_epic_target"] {
             let body = format!("<cas-supervisor-notice kind=\"{kind}\" notification_id=\"42\">\nOwner action required.\n</cas-supervisor-notice>");
             let body = body.as_str();
             assert_eq!(

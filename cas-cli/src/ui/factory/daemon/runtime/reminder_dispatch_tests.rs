@@ -89,7 +89,7 @@ fn dispatch(daemon: &mut FactoryDaemon, ci: bool, takeover: bool) -> (i64, Strin
         let reminder = reminders.list_pending(owner).unwrap().pop().unwrap();
         let run = serde_json::from_value(serde_json::json!({"id": 42, "name": "CI", "head_branch": "factory/test",
             "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "html_url": "https://github.test/runs/42",
-            "status": "completed", "conclusion": "success", "event": "push"})).unwrap();
+            "status": "completed", "conclusion": "failure", "event": "push"})).unwrap();
         daemon
             .pending_ci_wakes
             .push(super::super::ci_watch::CiWake {
@@ -154,7 +154,7 @@ async fn idle_supervisor_reminder_wakes_once(ci: bool) {
     let agent = daemon.app.director_data().agents.iter().find(|a| a.id == "single-sup").unwrap();
     assert!(agent.latest_activity.is_some());
     assert!(agent.last_heartbeat.is_some_and(|at| (chrono::Utc::now() - at).num_seconds() < 60));
-    let (id, body) = dispatch(&mut daemon, ci, false);
+    let (id, _) = dispatch(&mut daemon, ci, false);
     if ci {
         // cas-6e355: a busy pane holds the CI wake with nothing delivered...
         let name = daemon.app.supervisor_name().to_string();
@@ -170,7 +170,8 @@ async fn idle_supervisor_reminder_wakes_once(ci: bool) {
         daemon.pane_silent_since.insert(name, Instant::now() - Duration::from_secs(600));
     }
     daemon.process_prompt_queue().await.unwrap();
-    let typed = typed_once(&root, &mut daemon, &body).await;
+    // cas-7aca: a routine reminder is typed as its one-line wake.
+    let typed = typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
     daemon.process_prompt_queue().await.unwrap();
     assert_eq!(std::fs::read_to_string(root.path().join("input")).unwrap(), typed, "ci={ci}");
 }
@@ -254,7 +255,7 @@ async fn idle_supervisor_with_replayed_call_wakes(stalled: bool) {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (root, mut daemon) = fixture().await;
     idle_transcript_replaying_a_finished_call(&root, &daemon);
-    let body = if stalled {
+    let needle = if stalled {
         let body = crate::prompt_revalidation::attach_blocker_envelope(
             "<worker-attention kind=\"supervisor_stalled\" worker=\"supervisor\" notification_id=\"21387\">\n\
              Supervisor actionable-idle for 10m. Merge cas-675a.\n\
@@ -278,7 +279,8 @@ async fn idle_supervisor_with_replayed_call_wakes(stalled: bool) {
             .unwrap();
         body
     } else {
-        dispatch(&mut daemon, true, false).1
+        // cas-7aca: a routine reminder is typed as its one-line wake.
+        format!("(msg {})", dispatch(&mut daemon, true, false).0)
     };
     if stalled {
         let cas = daemon.app.cas_dir().to_path_buf();
@@ -299,7 +301,7 @@ async fn idle_supervisor_with_replayed_call_wakes(stalled: bool) {
             .execute("UPDATE prompt_queue SET next_attempt_at=NULL WHERE id=?", [held[0].id]).unwrap();
     }
     daemon.process_prompt_queue().await.unwrap();
-    typed_once(&root, &mut daemon, &body).await;
+    typed_once(&root, &mut daemon, &needle).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -328,12 +330,12 @@ async fn cas_c0d0_repainting_idle_supervisor_wakes_once_for_its_own_reminder() {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (root, mut daemon) = fixture().await;
     idle_transcript_replaying_a_finished_call(&root, &daemon);
-    let (_, body) = dispatch(&mut daemon, false, false);
+    let (id, _) = dispatch(&mut daemon, false, false);
     let name = daemon.app.supervisor_name().to_string();
     daemon.pane_silent_since.insert(name.clone(), Instant::now());
     daemon.process_prompt_queue().await.unwrap();
     daemon.pane_silent_since.insert(name, Instant::now());
-    let typed = typed_once(&root, &mut daemon, &body).await;
+    let typed = typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
     daemon.process_prompt_queue().await.unwrap();
     assert_eq!(std::fs::read_to_string(root.path().join("input")).unwrap(), typed, "no second injection");
 }
@@ -386,7 +388,7 @@ async fn cas_e6d7_mid_turn_busy_supervisor_keeps_self_reminder_held() {
 async fn busy_self_reminder_is_never_abandoned(takeover: bool) {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (root, mut daemon) = fixture().await;
-    let (id, body) = dispatch(&mut daemon, true, takeover);
+    let (id, _) = dispatch(&mut daemon, true, takeover);
     let name = daemon.app.supervisor_name().to_string();
     daemon.pane_silent_since.insert(name.clone(), Instant::now());
     daemon.lifecycle_redelivery_counts.insert(id, LIFECYCLE_MAX_RENUDGE_ATTEMPTS);
@@ -410,7 +412,7 @@ async fn busy_self_reminder_is_never_abandoned(takeover: bool) {
         .unwrap();
     daemon.pane_silent_since.insert(name, Instant::now() - Duration::from_secs(600));
     daemon.process_prompt_queue().await.unwrap();
-    typed_once(&root, &mut daemon, &body).await;
+    typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
 }
 
 #[tokio::test(flavor = "current_thread")]

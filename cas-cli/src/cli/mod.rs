@@ -41,6 +41,7 @@ mod qa_impact;
 mod qa_polish;
 pub(crate) mod qa_post_release;
 pub(crate) mod qa_rapid_response;
+pub(crate) mod task_cmd;
 mod provider_default;
 pub(crate) mod release_report;
 mod release_precheck;
@@ -123,6 +124,8 @@ pub use setup::SetupArgs;
 pub use status::StatusArgs;
 pub use statusline::StatusLineArgs;
 pub use sync::SyncCommands;
+#[cfg(target_os = "macos")]
+pub use update::sign_installed_macos;
 pub use update::{UpdateArgs, startup_config_notices};
 
 /// Build version string including git hash and date
@@ -372,7 +375,10 @@ pub enum Commands {
     #[command(name = "release-report", hide = true)]
     ReleaseReport(ReleaseReportArgs),
 
-    /// Friction ledger: interventions, speed, escapes and feature verdicts per release
+    /// Scorecard: spend, sensor health, interventions, speed, escapes and feature verdicts per release
+    Scorecard(ledger::ScorecardArgs),
+
+    /// Ledger records: backfill, estimates (the report is `cas scorecard`)
     Ledger(ledger::LedgerArgs),
 
     /// Branded deliverables: resolve a project's brand from its DESIGN.md
@@ -414,6 +420,10 @@ pub enum Commands {
     /// Project QA registry and checks
     #[command(subcommand)]
     Qa(qa::QaCommand),
+
+    /// Operator-only task decisions
+    #[command(subcommand)]
+    Task(task_cmd::TaskCommands),
 
     /// Structural git-history index (backfill/status)
     #[command(subcommand)]
@@ -470,10 +480,8 @@ pub enum Commands {
 
 #[derive(Subcommand)]
 pub enum ReleaseCommands {
-    /// Resolve the canonical train, or read a previous cut receipt
-    Context(release_automation::ContextArgs),
-    /// Arm durable release landing and publication reminders
-    Track(release_automation::TrackArgs),
+    /// Migrate open legacy train children to main once; run after retirement lands
+    RetireTrains,
     /// Resolve shipped deliveries and portable proof references at an exact SHA
     Inventory(release_automation::InventoryArgs),
     /// Preview per-member close decisions without changing existing release-store data
@@ -486,8 +494,6 @@ pub enum ReleaseCommands {
     Installed(release_automation::InstalledArgs),
     /// Backfill shipped release trains from their published tags
     Backfill(release_automation::BackfillArgs),
-    /// Record a cut refused on a green train tip, so a release-repair may merge
-    Refused(release_automation::RefusedArgs),
     /// Validate any commit with the merge queue job set on hosted CI
     Precheck(release_precheck::ReleasePrecheckArgs),
     /// Assemble a Markdown, standalone HTML, and optional PDF release report
@@ -524,6 +530,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Changelog(_)
         | Commands::Release(_)
         | Commands::ReleaseReport(_)
+        | Commands::Scorecard(_)
         | Commands::Ledger(_)
         | Commands::Deliverable(_)
         | Commands::Hook(_)
@@ -550,6 +557,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Queue(_)
         | Commands::ClaudeMd(_)
         | Commands::Qa(_)
+        | Commands::Task(_)
         | Commands::Codemap(_)
         | Commands::Gates(_)
         | Commands::History(_)
@@ -897,6 +905,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Changelog(_) => "changelog".to_string(),
         Commands::Release(_) => "release".to_string(),
         Commands::ReleaseReport(_) => "release-report".to_string(),
+        Commands::Scorecard(_) => "scorecard".to_string(),
         Commands::Ledger(_) => "ledger".to_string(),
         Commands::Deliverable(_) => "deliverable".to_string(),
         Commands::Mcp(_) => "mcp".to_string(),
@@ -906,6 +915,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Sync(_) => "sync".to_string(),
         Commands::ClaudeMd(_) => "claude-md".to_string(),
         Commands::Qa(_) => "qa".to_string(),
+        Commands::Task(_) => "task".to_string(),
         Commands::Codemap(_) => "codemap".to_string(),
         Commands::Gates(_) => "gates".to_string(),
         Commands::History(_) => "history".to_string(),
@@ -1057,18 +1067,23 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Whoami => auth::execute(&AuthCommands::Whoami, cli),
         Commands::Update(args) => update::execute(args, cli, cas_root),
         Commands::Changelog(args) => changelog::execute(args, cli),
-        Commands::Release(ReleaseCommands::Context(args)) => release_automation::context(args, require_cas_root(cas_root)?),
+        Commands::Release(ReleaseCommands::RetireTrains) => {
+            let root = require_cas_root(cas_root)?;
+            let core = crate::mcp::CasCore::for_cli(root.to_path_buf());
+            let actor = core.resolve_live_supervisor_authority().map_err(|e| anyhow::anyhow!("retiring trains requires a live registered supervisor: {e:?}"))?;
+            println!("{}", crate::mcp::tools::core::task::retired_trains::retire(root, &actor.id)?);
+            Ok(())
+        }
         Commands::Release(ReleaseCommands::Inventory(args)) => release_automation::inventory(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Preview(args)) => release_automation::preview(args, require_cas_root(cas_root)?),
-        Commands::Release(ReleaseCommands::Track(args)) => release_automation::track(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Published(args)) => release_adapters::published(args, cas_root),
         Commands::Release(ReleaseCommands::Promoted(args)) => release_adapters::promoted(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Installed(args)) => release_automation::installed(args, cas_root),
         Commands::Release(ReleaseCommands::Backfill(args)) => release_automation::backfill(args, require_cas_root(cas_root)?),
-        Commands::Release(ReleaseCommands::Refused(args)) => release_automation::refused(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Precheck(args)) => release_precheck::execute(args, cli),
         Commands::Release(ReleaseCommands::Report(args)) => release_report::execute(args, cli),
         Commands::ReleaseReport(args) => release_report::execute(args, cli),
+        Commands::Scorecard(args) => ledger::execute_scorecard(args, cli, require_cas_root(cas_root)?),
         Commands::Ledger(args) => ledger::execute(args, cli, require_cas_root(cas_root)?),
         Commands::Deliverable(cmd) => deliverable::execute(cmd, cli),
         Commands::Mcp(cmd) => mcp_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
@@ -1081,6 +1096,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Sync(cmd) => sync::execute(cmd, cli),
         Commands::ClaudeMd(args) => claude_md::execute(args, cli),
         Commands::Qa(cmd) => qa::execute(cmd, cli, cas_root),
+        Commands::Task(cmd) => task_cmd::execute(cmd, cas_root),
         Commands::Codemap(cmd) => codemap_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Gates(cmd) => gates_cmd::execute(cmd, cli, cas_root),
         Commands::History(cmd) => history_cmd::execute(cmd, cli, require_cas_root(cas_root)?),

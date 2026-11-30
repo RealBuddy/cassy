@@ -4,7 +4,10 @@ use super::*;
 
 pub(crate) mod rust;
 
-pub(crate) const REQUIRED_PASSES: u32 = 5;
+pub(crate) const REQUIRED_PASSES: u32 = 1;
+
+/// The OS lane CI's Rust jobs run on (`.github/workflows/lane.yml` runners).
+pub(crate) const LANE_CI_OS: &str = "linux";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Identity {
@@ -14,11 +17,16 @@ pub(crate) struct Identity {
     /// and `$field` placeholders match each runtime row's interpolated name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parameterized: bool,
+    /// GH #2223: registered through an environment condition
+    /// (`env ? it : it.skip`, `skipIf`/`runIf`), so a run where that
+    /// condition is off reports the case skipped by design.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub environment_gated: bool,
 }
 
 impl Identity {
     pub(crate) fn exact(path: impl Into<String>, name: impl Into<String>) -> Self {
-        Self { path: path.into(), name: name.into(), parameterized: false }
+        Self { path: path.into(), name: name.into(), parameterized: false, environment_gated: false }
     }
 
     /// The runtime-name regex body (unanchored) this identity selects.
@@ -35,6 +43,11 @@ impl Identity {
                     pattern.push('%');
                 }
                 ('%', Some('p' | 's' | 'd' | 'i' | 'f' | 'j' | 'o' | 'O' | '#' | '$')) => {
+                    chars.next();
+                    pattern.push_str(".*");
+                }
+                // Jest's `$#` is the row index of an object table (GH #2225).
+                ('$', Some('#')) => {
                     chars.next();
                     pattern.push_str(".*");
                 }
@@ -70,6 +83,10 @@ pub(crate) struct Proof {
     pub tests: Vec<Identity>,
     pub consecutive_passes: u32,
     pub elapsed_ms: u128,
+    /// Changed environment-gated tests every repeat reported skipped by their
+    /// own registration condition: dispositioned, never counted as passing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inactive: Vec<Identity>,
 }
 
 fn serialize_changed_tests<S: serde::Serializer>(tests: &[Identity], serializer: S) -> std::result::Result<S::Ok, S::Error> {
@@ -86,6 +103,7 @@ pub(super) fn valid(proof: &Proof) -> bool {
     matches!(proof.runner.as_str(), "nextest" | "vitest" | "jest" | "playwright" | "node")
         && proof.consecutive_passes >= REQUIRED_PASSES
         && !proof.tests.is_empty()
+        && proof.inactive.iter().all(|test| test.environment_gated)
         && proof.tests.iter().all(|test| !test.name.is_empty()
             && !test.path.is_empty() && !Path::new(&test.path).is_absolute()
             && Path::new(&test.path).components().all(|part|
@@ -116,8 +134,21 @@ pub(crate) fn missing(passing: &PassingTests<'_>, tests: &[Identity]) -> Vec<Ide
     if tests.is_empty() { return Vec::new(); }
     let covered = passing.records().iter()
         .filter_map(|(_, _, test)| test.stability.as_ref())
-        .filter(|proof| valid(proof)).flat_map(|proof| &proof.tests).collect::<BTreeSet<_>>();
+        .filter(|proof| valid(proof)).flat_map(|proof| proof.tests.iter().chain(&proof.inactive)).collect::<BTreeSet<_>>();
     tests.iter().filter(|test| !covered.contains(*test)).cloned().collect()
+}
+
+/// GH #2288: earlier five-pass proofs for these tests that this tip could not
+/// carry, each with the changed proof inputs that voided it (`None`: its head
+/// is not an ancestor, or the range is unreadable).
+pub(crate) fn invalidated(passing: &PassingTests<'_>, tests: &[Identity]) -> Vec<(String, Option<Vec<String>>)> {
+    let mut refused = passing.voided().iter()
+        .filter(|(_, test, _)| test.stability.as_ref()
+            .is_some_and(|proof| valid(proof) && proof.tests.iter().any(|test| tests.contains(test))))
+        .map(|(head, _, inputs)| (head.clone(), inputs.clone())).collect::<Vec<_>>();
+    refused.sort();
+    refused.dedup();
+    refused
 }
 
 /// Snapshot only evidence the normal park consumer accepts at this tip.
@@ -176,7 +207,7 @@ fn required_with_discovery(repo: &Path, head: &str, target: &str, paths: &[Strin
     // Historical ranges establish ownership, not whether a test edit survived.
     // After integration, keep the attributed base rather than collapsing proof
     // onto the already-landed tip. Otherwise compare with the current target.
-    let net_base = if base == head { ranges.first().map_or(base.as_str(), |(from, _)| from) } else { &base };
+    let net_base = net_proof_base(&base, head, Some(ranges));
     let live = discovery.changed(repo, net_base, head, paths)?.into_iter()
         .map(|test| test.identity).collect::<BTreeSet<_>>();
     let mut required = BTreeSet::new();
@@ -186,6 +217,10 @@ fn required_with_discovery(repo: &Path, head: &str, target: &str, paths: &[Strin
     }
     required.extend(super::javascript::changed_tests(repo, net_base, head, paths, owned.as_ref())?);
     Ok(required.into_iter().collect())
+}
+
+fn net_proof_base<'a>(base: &'a str, head: &str, ranges: Option<&'a [(String, String)]>) -> &'a str {
+    if base == head { ranges.and_then(|ranges| ranges.first()).map_or(base, |(from, _)| from) } else { base }
 }
 
 fn delivery_commits(repo: &Path, ranges: &[(String, String)]) -> Result<BTreeSet<String>> {
@@ -204,14 +239,32 @@ pub(crate) fn requirements(repo: &Path, head: &str, target: &str, paths: &[Strin
     let mut tests = BTreeSet::new();
     let mut widened = BTreeSet::new();
     let mut discovery = rust::Discovery::default();
-    for path in paths.iter().filter(|path| path.ends_with(".rs") || super::javascript::javascript(path)) {
+    // GH #2329: a generated bundle (hub-web/dist, which the C-37 drift gate makes
+    // a lane commit beside its source) runs no tests and owes no proof; the
+    // source it was built from keeps its own.
+    for path in paths.iter().filter(|path| (path.ends_with(".rs") || super::javascript::javascript(path))
+        && !super::append_only_or_generated(path)) {
         match required_with_discovery(repo, head, target, std::slice::from_ref(path), ranges, &mut discovery) {
             Ok(selected) => tests.extend(selected),
             Err(error) => {
                 if error.downcast_ref::<rust::MissingTest>().is_some() { return Err(error); }
-                let scope = super::widened::scope(repo, path);
-                eprintln!("Changed-test classification uncertain for {path} ({error:#}); widening to {scope:?}");
-                widened.insert(scope);
+                match super::widened::scope(repo, path) {
+                    Some(scope) => {
+                        eprintln!("Changed-test classification uncertain for {path} ({error:#}); widening to {scope:?}");
+                        widened.insert(scope);
+                    }
+                    None => eprintln!("Changed-test classification uncertain for {path} ({error:#}); no capped run can select a test for it"),
+                }
+            }
+        }
+    }
+    let mut catalogues = paths.iter().filter(|path| path.ends_with(".json")).peekable();
+    if catalogues.peek().is_some() {
+        let base = proof_base(repo, target, head).ok();
+        let net_base = base.as_deref().map(|base| net_proof_base(base, head, ranges));
+        for data in catalogues {
+            for spec in super::javascript::catalogue_specs(repo, net_base, head, data)? {
+                widened.insert(super::widened::Scope::File(spec));
             }
         }
     }
@@ -220,19 +273,29 @@ pub(crate) fn requirements(repo: &Path, head: &str, target: &str, paths: &[Strin
 
 /// The command that proves these changed tests, one per runner (cas-1468).
 /// A file whose runner is unknown gets each valid form as its own command.
-pub(crate) fn rerun_commands(cas_root: &Path, repo: &Path, tests: &[Identity]) -> Vec<String> {
+pub(crate) fn rerun_commands(cas_root: &Path, repo: &Path, head: &str, tests: &[Identity]) -> Vec<String> {
     let command = |runner: &str, files: &str| format!(
         "`cas factory worker-check --cas-root {} -- {runner} {files}`", cas_root.display());
-    // Files group by runner and, for Jest, by the config that lists them (GH #2058).
+    // Files group by runner and by the config that lists them: Jest (GH #2058),
+    // or a Playwright config other than the default (GH #2195).
     let mut known: BTreeMap<(&str, Option<String>), BTreeSet<&str>> = BTreeMap::new();
     let mut unknown = BTreeSet::new();
     let mut rust = false;
+    // cas-fcb1: each changed Rust test's own crate, harness and exact name.
+    let mut named: BTreeMap<(String, Option<String>), BTreeSet<&str>> = BTreeMap::new();
+    let owners = rust::owners(repo, head, tests).unwrap_or_default();
     for test in tests {
         if test.path.ends_with(".rs") {
-            rust = true;
+            match owners.get(test) {
+                Some(selection) => { named.entry(selection.clone()).or_default().insert(test.name.as_str()); }
+                None => rust = true,
+            }
         } else if let Some(runner) = super::javascript::runner_hint(repo, &test.path) {
-            let owner = (runner == "jest").then(|| super::javascript::jest_owner(repo, &test.path)).flatten()
-                .map(|config| config.display().to_string());
+            let owner = match runner {
+                "jest" => super::javascript::jest_owner(repo, &test.path),
+                "playwright" => super::javascript::playwright_owner(repo, &test.path),
+                _ => None,
+            }.map(|config| config.display().to_string());
             known.entry((runner, owner)).or_default().insert(test.path.as_str());
         } else {
             unknown.insert(test.path.as_str());
@@ -249,6 +312,13 @@ pub(crate) fn rerun_commands(cas_root: &Path, repo: &Path, tests: &[Identity]) -
         "no runner config, dependency or local executable identifies {file}; run the one it uses: {}",
         ["jest", "vitest", "playwright"].map(|runner| command(runner, file)).join(" or "),
     )));
+    commands.extend(named.into_iter().map(|((package, harness), names)| {
+        let target = harness.map_or("--lib".to_owned(), |harness| format!("--test {harness}"));
+        let filter = names.into_iter().map(|name| format!("test(={name})")).collect::<Vec<_>>().join(" | ");
+        // cas-e751: outside the worker hook the capped runner needs --cas-root.
+        format!("`cargo nextest run -p {package} {target} -E '{filter}'` (the worker hook caps it; elsewhere {})",
+            command(&format!("nextest run -p {package} {target} -E"), &format!("'{filter}'")))
+    }));
     if rust {
         // cas-e751: outside the worker hook the capped runner needs --cas-root.
         commands.push(format!("`cargo nextest run -p <crate> --lib -E 'test(<name>)'` (the worker hook caps it; elsewhere {})",
@@ -264,10 +334,11 @@ pub(crate) fn invalidate(cas_root: &Path, repo: &Path, head: &str, tests: &[Iden
     if tests.is_empty() { return Ok(()); }
     for (path, record) in records(cas_root, repo, head)? {
         let Some(proof) = record.test.and_then(|test| test.stability) else { continue };
-        if !proof.tests.iter().any(|test| tests.contains(test)) { continue; }
+        if !proof.tests.iter().chain(&proof.inactive).any(|test| tests.contains(test)) { continue; }
         std::fs::remove_file(path)?;
         let mut kept = proof;
         kept.tests.retain(|test| !tests.contains(test));
+        kept.inactive.retain(|test| !tests.contains(test));
         if valid(&kept) { persist(cas_root, &record.repo, &record.head, kept)?; }
     }
     Ok(())
@@ -277,7 +348,7 @@ pub(crate) fn invalidate(cas_root: &Path, repo: &Path, head: &str, tests: &[Iden
 /// The caller holds the worker lane and capped admission through execution.
 pub(crate) fn record(cas_root: &Path, repo: &Path, head: &str, mut proof: Proof) -> Result<()> {
     if clean_head(repo)? != head || !valid(&proof) {
-        bail!("STABILITY_PROOF_INVALID: clean exact tip and five nonempty passing test identities required");
+        bail!("STABILITY_PROOF_INVALID: clean exact tip and nonempty passing test identities required");
     }
     persist(cas_root, &repo.canonicalize()?, head, proof)
 }

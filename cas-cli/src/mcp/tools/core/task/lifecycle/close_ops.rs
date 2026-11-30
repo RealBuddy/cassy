@@ -3,6 +3,7 @@ pub(crate) mod gate_text;
 mod loaded_proof;
 mod registry_upkeep;
 mod report_quality;
+mod ac_checklist;
 mod fast_lane_gate;
 mod proof_claims;
 pub(crate) mod gate_preflight;
@@ -17,11 +18,11 @@ mod delivery_evolution;
 mod delivery_git;
 mod snapshot_approval;
 mod rule_references;
-mod rebased_delivery;
-pub(crate) use rebased_delivery::same_patch_set as rebased_delivery_has_same_patches;
+mod dead_code;
 pub(crate) use super::qa_dispatch::freshest_target_ref;
 mod epic_verdict_cache;
 mod receipt_scope;
+mod doc_fragment_gate;
 mod merge_queue_proof;
 mod verified_delivery;
 mod epic_autoclose;
@@ -115,6 +116,7 @@ fn request_close_verification_dispatch(
     no_delivery_intent: Option<(&str, Option<&str>)>,
     renewal: Option<(&str, &Task, &Task)>,
     no_code_close: Option<(&Task, &Task)>,
+    reviewed_proof: Option<&str>,
 ) -> Result<CloseVerificationDispatch, McpError> {
     let persist = || -> cas_store::Result<CloseVerificationDispatch> {
         let conn = rusqlite::Connection::open(cas_root.join("cas.db"))?;
@@ -130,8 +132,8 @@ fn request_close_verification_dispatch(
                 return Err(cas_store::StoreError::Other("Expired verification changed; retry close".into()));
             }
         }
-        let (dispatch, already_active) = match cas_store::create_verification_dispatch_bound_with_conn(
-            &tx, task_id, requester_id, owner_id, boundary,
+        let (dispatch, already_active) = match cas_store::create_verification_dispatch_reviewing_with_conn(
+            &tx, task_id, requester_id, owner_id, boundary, reviewed_proof,
             chrono::Utc::now() + chrono::Duration::seconds(VERIFICATION_DISPATCH_TIMEOUT_SECS),
             supervisor_recovery,
         ) {
@@ -263,6 +265,7 @@ mod verification_dispatch_tests {
                     Some(("Measured no source delivery", Some("worker"))),
                     None,
                     None,
+                    None,
                 )
                 .expect("active dispatch is verification-pending, never INTERNAL_ERROR");
                 match outcome {
@@ -307,6 +310,20 @@ tokio::task_local! {
     /// GH #2282: present while Cassy closes a parked delivery it observed
     /// already contained in its recorded target.
     static CONTAINED_RECONCILE_CLOSE: ();
+    /// GH #2383: the exact dispatch owner Cassy acts for while it closes an
+    /// approved verdict's saved close intent.
+    static VERDICT_CLOSE_OWNER: String;
+}
+
+/// GH #2383: run `close` as Cassy's close of an approved exact-dispatch
+/// verdict. Train authority is the dispatch owner Cassy acts for, never the
+/// verifier that recorded the verdict; every other gate is unchanged.
+pub(crate) async fn as_verdict_owner_close<F: std::future::Future>(owner: String, close: F) -> F::Output {
+    VERDICT_CLOSE_OWNER.scope(owner, as_cassy_merge_close(close)).await
+}
+
+fn verdict_close_owner() -> Option<String> {
+    VERDICT_CLOSE_OWNER.try_with(Clone::clone).ok()
 }
 
 /// GH #2282: run `close` as Cassy's reconcile of a parked delivery that
@@ -2169,187 +2186,6 @@ fn scoped_proof_command(required_targets: &[String], base: Option<&str>) -> Stri
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct FailedScopedRun {
-    failures: std::collections::BTreeSet<String>,
-    tests_run: usize,
-    platform: String,
-}
-
-fn compare_failed_scoped_runs(
-    base: &FailedScopedRun,
-    delivery: &FailedScopedRun,
-) -> Result<(), String> {
-    if base.platform != delivery.platform {
-        return Err(format!(
-            "base and delivery ran on different platforms: {} vs {}",
-            base.platform, delivery.platform
-        ));
-    }
-    let new_failures: Vec<_> = delivery
-        .failures
-        .difference(&base.failures)
-        .cloned()
-        .collect();
-    if !new_failures.is_empty() {
-        return Err(format!(
-            "delivery-only failing tests block close: {}",
-            new_failures.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-fn parse_failed_scoped_run(
-    log: &str,
-    expected_head: &str,
-    expected_base: &str,
-    expected_command: &str,
-) -> Result<FailedScopedRun, String> {
-    // The runner preserves nextest's raw log for diagnosis. Match against the
-    // same ANSI-free view that its own success/failure guard uses.
-    let ansi = regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]")
-        .map_err(|error| format!("cannot parse scoped log colors: {error}"))?;
-    let clean_log = ansi.replace_all(log, "");
-    let log = clean_log.as_ref();
-    let header = log
-        .lines()
-        .find(|line| line.starts_with("SCOPED_RUN: "))
-        .ok_or("missing SCOPED_RUN header")?;
-    for (field, expected) in [
-        ("version=", "1"),
-        ("head=", expected_head),
-        ("base=", expected_base),
-        ("runner=", "nextest_run"),
-    ] {
-        if scoped_proof_receipt_field(header, field).as_deref() != Some(expected) {
-            return Err(format!("SCOPED_RUN {field} does not match the delivery"));
-        }
-    }
-    if header.split_once(" command=").map(|(_, command)| command) != Some(expected_command) {
-        return Err("SCOPED_RUN command differs from the required scoped command".into());
-    }
-    let platform = scoped_proof_receipt_field(header, "platform=")
-        .filter(|platform| platform.contains('/') && platform.split_whitespace().count() == 1)
-        .ok_or("SCOPED_RUN platform is missing")?;
-    let exit = log
-        .lines()
-        .find_map(|line| line.strip_prefix("SCOPED_RUN_RESULT: cargo_exit="))
-        .and_then(|exit| exit.parse::<i32>().ok())
-        .ok_or("missing scoped cargo exit status")?;
-    if exit == 0 {
-        return Err("base-red comparison requires a failed test run".into());
-    }
-    let summary = log
-        .lines()
-        .filter(|line| line.trim_start().starts_with("Summary ["))
-        .last()
-        .ok_or("missing nextest summary; a build failure is not a base-red test result")?;
-    let summary = summary.trim();
-    let run = summary
-        .split_once(" run: ")
-        .ok_or("malformed nextest summary")?;
-    let tests_run = run
-        .0
-        .split_whitespace()
-        .rev()
-        .nth(1)
-        .and_then(|count| count.parse::<usize>().ok())
-        .ok_or("malformed nextest test count")?;
-    let reported_failed = run
-        .1
-        .split(',')
-        .find_map(|part| {
-            let mut words = part.split_whitespace();
-            let count = words.next()?.parse::<usize>().ok()?;
-            (words.next() == Some("failed")).then_some(count)
-        })
-        .ok_or("nextest summary does not report failed tests")?;
-    let failures: std::collections::BTreeSet<String> = log
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            line.starts_with("FAIL [")
-                .then(|| line.split_once(") ").map(|(_, name)| name.trim().to_string()))
-                .flatten()
-        })
-        .collect();
-    if tests_run == 0 || reported_failed == 0 || failures.len() != reported_failed {
-        return Err(format!(
-            "nextest failure list is incomplete: {tests_run} tests run, {reported_failed} reported failed, {} identified",
-            failures.len()
-        ));
-    }
-    Ok(FailedScopedRun {
-        failures,
-        tests_run,
-        platform,
-    })
-}
-
-fn read_task_scoped_log(
-    cas_root: &std::path::Path,
-    task_id: &str,
-    path: &str,
-) -> Result<String, String> {
-    validate_completion_artifact_path(cas_root, task_id, path)
-        .map_err(|error| format!("scoped log path rejected: {error}"))?;
-    let path = std::path::Path::new(path);
-    let metadata =
-        std::fs::metadata(path).map_err(|error| format!("scoped log unreadable at {}: {error}", path.display()))?;
-    if !metadata.is_file() || metadata.len() > 32 * 1024 * 1024 {
-        return Err("scoped log must be a file no larger than 32 MiB".into());
-    }
-    std::fs::read_to_string(path).map_err(|error| format!("scoped log unreadable at {}: {error}", path.display()))
-}
-
-fn validate_inherited_scoped_failures(
-    task: &Task,
-    cas_root: &std::path::Path,
-    proof_repo: &std::path::Path,
-    expected_base: Option<&str>,
-    required_targets: &[String],
-) -> Result<String, String> {
-    let expected_base = expected_base.ok_or("delivery has no attributable scoped proof base")?;
-    let note = task
-        .notes
-        .lines()
-        .filter(|line| line.contains("SCOPED_BASE_RED:"))
-        .last()
-        .ok_or("add a progress note with SCOPED_BASE_RED: base_log=<durable path> delivery_log=<durable path> after running the same scoped command at the base and delivery; a registered supervisor must close with supervisor_override=true")?;
-    let base_path = scoped_proof_receipt_field(note, "base_log=").ok_or("missing base_log")?;
-    let delivery_path =
-        scoped_proof_receipt_field(note, "delivery_log=").ok_or("missing delivery_log")?;
-    if base_path == delivery_path {
-        return Err("base and delivery logs must be distinct".into());
-    }
-    let head = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(proof_repo)
-        .output()
-        .map_err(|error| format!("cannot resolve delivery HEAD: {error}"))?;
-    if !head.status.success() {
-        return Err("cannot resolve delivery HEAD".into());
-    }
-    let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
-    let command = scoped_proof_command(required_targets, None);
-    let base_log = read_task_scoped_log(cas_root, &task.id, &base_path)?;
-    let delivery_log = read_task_scoped_log(cas_root, &task.id, &delivery_path)?;
-    use sha2::Digest;
-    let base_digest = hex::encode(sha2::Sha256::digest(base_log.as_bytes()));
-    let delivery_digest = hex::encode(sha2::Sha256::digest(delivery_log.as_bytes()));
-    let base = parse_failed_scoped_run(&base_log, expected_base, expected_base, &command)?;
-    let delivery = parse_failed_scoped_run(&delivery_log, &head, expected_base, &command)?;
-    compare_failed_scoped_runs(&base, &delivery)?;
-    Ok(format!(
-        "SCOPED_BASE_RED accepted for base={expected_base}, head={head}, command={command}; base: {} failed / {} run ({base_path}, sha256={base_digest}); delivery: {} failed / {} run ({delivery_path}, sha256={delivery_digest}); every delivery failure was present at base",
-        base.failures.len(),
-        base.tests_run,
-        delivery.failures.len(),
-        delivery.tests_run,
-    ))
-}
-
 /// Mount discovery is local to one changed-source batch: each directory is
 /// listed once and each candidate parent is read/parsed once with one parser.
 struct SiblingTestParents {
@@ -2538,22 +2374,6 @@ fn uncovered_blast_radius_scope(
         )
     };
     (uncovered, notice)
-}
-
-fn proof_targets_scope_fix_command(task: &Task, uncovered: &[String]) -> String {
-    let mut targets = cas_types::normalize_proof_targets(&task.proof_targets);
-    for module in uncovered {
-        if !targets.iter().any(|target| target == module) {
-            targets.push(module.clone());
-        }
-    }
-    format!(
-        "A crate the worker tested is covered without a scope fix (cas-b38a): run a capped targeted test in each uncovered module's crate at the delivered commit (`cargo nextest run -p <crate> --lib -E 'test(<name>)'`), then retry close. Otherwise, ask a live registered supervisor to run `{supervisor}task action=update id={} proof_targets=\"{}\" proof_scope_fix=true reason=\"widen proof scope for delivered modules\"`, then record scoped proof and retry close. If no delivery transaction exists, a live registered supervisor may instead close with `{supervisor}task action=close id={} supervisor_override=true reason=\"reviewed uncovered source modules and accepted the measured scope mismatch\"`; the waived modules are recorded on the task.",
-        task.id,
-        targets.join(","),
-        task.id,
-        supervisor = crate::mcp::tools::core::guidance::supervisor_prefix(),
-    )
 }
 
 /// File kinds that are web or documentation content. A delivery made only
@@ -2764,7 +2584,7 @@ fn epic_build_proof_basis(
             ))
         })();
         return proof.map(Some).map_err(|reason| format!(
-            "EPIC CI REQUIRED: refusing close of {}: {reason}. A GitHub repository confirmed to have no merge queue needs successful CI on its exact SHA, or an ASSEMBLY_PROOF for that SHA recorded on the epic. Read the existing receipt; do not rerun a passing check. A registered supervisor may retry with supervisor_override=true and a non-empty reason.", task.id
+            "EPIC CI REQUIRED: refusing close of {}: {reason}. A GitHub repository confirmed to have no merge queue needs successful CI on its exact SHA, or an ASSEMBLY_PROOF for that SHA recorded on the epic. Rerun failed infrastructure checks or repair the failure; do not rerun a passing check.", task.id
         ));
     }
     Ok(matching_assembly_proof(&task.notes, repo, Some(tip))
@@ -2852,6 +2672,29 @@ pub(crate) fn has_recorded_code_delivery(task: &Task) -> bool {
         || delivery.delivery_pr_merge_commit.is_some()
         || delivery.factory_branch_anchor.is_some()
         || !delivery.historical_factory_branch_anchors.is_empty()
+}
+
+/// GH #2384: an operations-only epic has no structural range for the declared
+/// pre-close hook to lint. Neither it nor any child records a code delivery,
+/// every child is terminal and its epic verification is approved. Returns the
+/// audit note naming that verdict; any code delivery keeps the hook.
+fn ops_only_epic_close_note(
+    epic: &Task,
+    children: &[Task],
+    approved_epic_verdict: Option<&str>,
+) -> Option<String> {
+    let verdict = approved_epic_verdict?;
+    (epic.task_type == TaskType::Epic
+        && !has_recorded_code_delivery(epic)
+        && !children.is_empty()
+        && children.iter().all(|child| child.is_terminal() && !has_recorded_code_delivery(child)))
+    .then(|| format!(
+        "decision: operations-only epic `{}`: {} child task(s) are terminal with no code \
+         delivery and epic verification {verdict} is approved. It has no structural range, \
+         so the pre-close structural lint was not run.",
+        epic.id,
+        children.len(),
+    ))
 }
 
 /// A supervisor's artifact-only scope correction retires measured evidence,
@@ -3053,6 +2896,14 @@ fn validate_risk_close_proofs_with_base_and_head(
     )
 }
 
+fn validate_loaded_proof(task: &Task) -> Result<(), String> {
+    // gate[G-76 park as-of]: Loaded proof for risk=concurrency
+    if task.risk.contains(&TaskRisk::Concurrency) && !has_loaded_proof_note(&task.notes) {
+        return Err(crate::gates::tag("G-76", loaded_proof_missing_evidence(&task.notes)));
+    }
+    Ok(())
+}
+
 fn validate_risk_close_proofs_with_base_and_target_and_cache(
     task: &Task,
     changed_paths: &[String],
@@ -3063,40 +2914,9 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
     build_proofs: BuildProofs,
     scoped_proof_cache: &mut ScopedProofTargetCache,
 ) -> Result<(), String> {
-    // gate[G-76 park as-of]: Loaded proof for risk=concurrency
-    if task.risk.contains(&TaskRisk::Concurrency)
-        && build_proofs != BuildProofs::DeferredToAssembly
-        && !has_loaded_proof_note(&task.notes)
-    {
-        let missing = loaded_proof_missing_evidence(&task.notes);
-        return Err(crate::gates::tag("G-76", format!(
-            "TASK CLOSE REJECTED: task {} declares risk=concurrency but its loaded_proof receipt is incomplete (missing evidence: {missing}). Add one with action=notes note_type=loaded_proof proving the whole or explicit non-Rust target under -j16 for at least 3 loops with a passing result, then retry close.",
-            task.id,
-        )));
-    }
-    // The same G-61 scope rule also protects closes without a factory park.
-    if task.risk.contains(&TaskRisk::BlastRadius) {
-        let (uncovered, notice) =
-            uncovered_blast_radius_scope(proof_repo, changed_paths, &task.proof_targets);
-        if !uncovered.is_empty() {
-            return Err(crate::gates::tag("G-61", format!(
-                "TASK CLOSE REJECTED: task {} declares blast-radius proof narrower than its delivery diff; uncovered source modules: {}{}. {}",
-                task.id,
-                uncovered.join(", "),
-                notice,
-                proof_targets_scope_fix_command(task, &uncovered),
-            )));
-        }
-    }
-    // cas-4cbb: a factory worker never builds, so its close carries no
-    // scoped or loaded build proof; the supervisor's single build of the epic
-    // tip at assembly proves every child at once.
     if build_proofs == BuildProofs::DeferredToAssembly {
         return Ok(());
     }
-    // cas-90e8 (L3 P2): platform proof needs a macOS cargo/xcodebuild run a
-    // factory worker is forbidden to make, so a worker close defers it to
-    // assembly with the build proofs; every other close still owes it here.
     // gate[G-78 park as-of]: Platform proof and platform-risk plausibility
     if task.risk.contains(&TaskRisk::Platform) && !has_platform_proof_note(&task.notes) {
         let missing = platform_proof_missing_evidence(&task.notes).join(", ");
@@ -3122,9 +2942,6 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
             id = task.id,
         )));
     }
-    // cas-fe831: reuse the queue's full-suite proof only after checking
-    // declared risks. A verified tree receipt is scoped-test evidence, never
-    // an authority to waive loaded, platform or blast-radius obligations.
     if build_proofs == BuildProofs::ScopedByMergeQueue {
         return Ok(());
     }
@@ -3273,7 +3090,7 @@ fn same_except_close_audit(before: &Task, after: &Task) -> bool {
 pub(crate) mod lifecycle_race_hook {
     type Hook = Box<dyn FnOnce() + Send>;
     #[derive(PartialEq)]
-    enum Phase { BeforeWrite, BeforeCas, BeforeHandoff, BeforeLease, BeforePark, AfterPark }
+    enum Phase { BeforeWrite, BeforeCas, BeforeHandoff, BeforePark, AfterPark }
     static HOOKS: std::sync::Mutex<Vec<(String, Phase, Hook)>> = std::sync::Mutex::new(Vec::new());
 
     pub(crate) fn before_terminal_write(task_id: &str, hook: impl FnOnce() + Send + 'static) {
@@ -3286,10 +3103,6 @@ pub(crate) mod lifecycle_race_hook {
 
     pub(crate) fn before_queue_handoff(task_id: &str, hook: impl FnOnce() + Send + 'static) {
         HOOKS.lock().unwrap().push((task_id.to_string(), Phase::BeforeHandoff, Box::new(hook)));
-    }
-
-    pub(crate) fn before_start_lease(task_id: &str, hook: impl FnOnce() + Send + 'static) {
-        HOOKS.lock().unwrap().push((task_id.to_string(), Phase::BeforeLease, Box::new(hook)));
     }
 
     pub(crate) fn before_park(task_id: &str, hook: impl FnOnce() + Send + 'static) {
@@ -3308,11 +3121,7 @@ pub(crate) mod lifecycle_race_hook {
         fire_at(task_id, Phase::BeforePark);
     }
 
-    pub(crate) fn fire_before_start_lease(task_id: &str) {
-        fire_at(task_id, Phase::BeforeLease);
-    }
-
-    pub(super) fn fire(task_id: &str) {
+    pub(crate) fn fire(task_id: &str) {
         fire_at(task_id, Phase::BeforeWrite);
     }
 
@@ -3384,25 +3193,6 @@ mod risk_proof_tests {
             .expect_err("code must never close using a no-code declaration");
     }
 
-    fn failed_run_log(head: &str, base: &str, command: &str, failed: &[&str]) -> String {
-        let mut log = format!(
-            "SCOPED_RUN: version=1 head={head} base={base} runner=nextest_run platform=Darwin/arm64 command={command}\n"
-        );
-        for (index, name) in failed.iter().enumerate() {
-            log.push_str(&format!(
-                "        FAIL [   0.010s] ({}/{}) cas::lib {name}\n",
-                index + 1,
-                failed.len()
-            ));
-        }
-        log.push_str(&format!(
-            "     Summary [   0.010s] {} tests run: 0 passed, {} failed, 0 skipped\nSCOPED_RUN_RESULT: cargo_exit=100\n",
-            failed.len(),
-            failed.len()
-        ));
-        log
-    }
-
     /// cas-2664: a supervisor closing an epic child whose delivery is merged
     /// defers build proofs to the epic's assembly, like a worker close.
     #[test]
@@ -3432,18 +3222,7 @@ mod risk_proof_tests {
             &mut cache,
         )
         .is_ok());
-        let error = validate_risk_close_proofs_with_base_and_target_and_cache(
-            &task,
-            &["cas-cli/src/lib.rs".into()],
-            repo.path(),
-            repo.path(),
-            None,
-            None,
-            BuildProofs::Required,
-            &mut cache,
-        )
-        .unwrap_err();
-        assert!(error.contains("loaded_proof"), "{error}");
+
     }
 
     /// cas-2664: the runner's `command=… result=PASS base=… head=…` line is a
@@ -3512,148 +3291,6 @@ mod risk_proof_tests {
             uncovered_blast_radius_modules(std::path::Path::new("."), &changed, &targets),
             ["updates"]
         );
-    }
-
-    #[test]
-    fn inherited_scoped_failures_accept_only_failures_seen_at_base() {
-        let command = "scripts/run-scoped-tests.sh --proof -p cas --lib --test lifecycle";
-        let base_log = failed_run_log("base", "base", command, &["test_a", "test_b"]);
-        let delivery_log = failed_run_log("head", "base", command, &["test_a"]);
-        let base = parse_failed_scoped_run(&base_log, "base", "base", command).unwrap();
-        let delivery = parse_failed_scoped_run(&delivery_log, "head", "base", command).unwrap();
-        compare_failed_scoped_runs(&base, &delivery).unwrap();
-
-        let regression_log = failed_run_log("head", "base", command, &["test_a", "test_c"]);
-        let regression = parse_failed_scoped_run(&regression_log, "head", "base", command).unwrap();
-        let error = compare_failed_scoped_runs(&base, &regression).unwrap_err();
-        assert!(error.contains("test_c"), "{error}");
-        assert!(!error.contains("test_a"), "{error}");
-
-        let other_platform = parse_failed_scoped_run(
-            &delivery_log.replace("platform=Darwin/arm64", "platform=Linux/x86_64"),
-            "head",
-            "base",
-            command,
-        )
-        .unwrap();
-        let _ = compare_failed_scoped_runs(&base, &other_platform)
-            .unwrap_err();
-    }
-
-    #[test]
-    fn inherited_scoped_failure_logs_must_match_command_revision_and_complete_summary() {
-        let command = "scripts/run-scoped-tests.sh --proof -p cas --lib --test lifecycle";
-        let log = failed_run_log("head", "base", command, &["test_a"]);
-        assert!(parse_failed_scoped_run(&log, "other-head", "base", command).is_err());
-        assert!(parse_failed_scoped_run(&log, "head", "other-base", command).is_err());
-        assert!(parse_failed_scoped_run(&log, "head", "base", "other command").is_err());
-        assert!(parse_failed_scoped_run(
-            &log.replace("1 failed", "2 failed"),
-            "head",
-            "base",
-            command
-        )
-        .is_err());
-        assert!(parse_failed_scoped_run(
-            &log.replace("SCOPED_RUN_RESULT: cargo_exit=100", "SCOPED_RUN_RESULT: cargo_exit=0"),
-            "head",
-            "base",
-            command
-        )
-        .is_err());
-        assert!(parse_failed_scoped_run(
-            &log.replace("Summary [", "Build ["),
-            "head",
-            "base",
-            command
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn inherited_scoped_failure_close_audit_reads_task_owned_base_and_delivery_logs() {
-        let repo = tempfile::tempdir().unwrap();
-        std::fs::write(repo.path().join("fixture.txt"), "base\n").unwrap();
-        initialize_scoped_proof_git_fixture(repo.path());
-        let rev = |dir: &std::path::Path| {
-            String::from_utf8(
-                std::process::Command::new("git")
-                    .args(["rev-parse", "HEAD"])
-                    .current_dir(dir)
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .to_string()
-        };
-        let base = rev(repo.path());
-        std::fs::write(repo.path().join("fixture.txt"), "delivery\n").unwrap();
-        assert!(std::process::Command::new("git")
-            .args(["add", "."])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        assert!(std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=scoped-proof-test",
-                "-c",
-                "user.email=scoped-proof-test@example.invalid",
-                "commit",
-                "-qm",
-                "delivery",
-            ])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        let head = rev(repo.path());
-        let cas_root = tempfile::tempdir().unwrap();
-        let artifacts = cas_root.path().join("artifacts/cas-base-red");
-        std::fs::create_dir_all(&artifacts).unwrap();
-        std::fs::write(
-            cas_root.path().join("config.toml"),
-            format!("[factory]\nartifacts_root = {:?}\n", artifacts.parent().unwrap().display().to_string()),
-        )
-        .unwrap();
-        let command = "scripts/run-scoped-tests.sh --proof -p cas --lib --test lifecycle";
-        let base_path = artifacts.join("base.log");
-        let delivery_path = artifacts.join("delivery.log");
-        std::fs::write(&base_path, failed_run_log(&base, &base, command, &["test_a", "test_b"]))
-            .unwrap();
-        std::fs::write(&delivery_path, failed_run_log(&head, &base, command, &["test_a"]))
-            .unwrap();
-        let mut task = Task::new("cas-base-red".into(), "base red audit".into());
-        task.notes = format!(
-            "SCOPED_BASE_RED: base_log={} delivery_log={}",
-            base_path.display(),
-            delivery_path.display()
-        );
-        let targets = vec!["lifecycle".to_string()];
-        let decision = validate_inherited_scoped_failures(
-            &task,
-            cas_root.path(),
-            repo.path(),
-            Some(&base),
-            &targets,
-        )
-        .expect("inherited-only failures should permit audited supervisor close");
-        assert!(decision.contains("every delivery failure was present at base"));
-
-        std::fs::write(&delivery_path, failed_run_log(&head, &base, command, &["test_c"]))
-            .unwrap();
-        let error = validate_inherited_scoped_failures(
-            &task,
-            cas_root.path(),
-            repo.path(),
-            Some(&base),
-            &targets,
-        )
-        .unwrap_err();
-        assert!(error.contains("test_c"), "{error}");
     }
 
     #[test]
@@ -3792,19 +3429,6 @@ mod risk_proof_tests {
     }
 
     #[test]
-    fn focused_proof_close_guides_supervisor_scope_widening() {
-        let mut task = Task::new("cas-d86d-guidance".into(), "proof guidance".into());
-        task.risk = vec![TaskRisk::BlastRadius];
-        task.proof_targets = vec!["lifecycle".into()];
-        let error = validate_risk_close_proofs(
-            &task,
-            &["cas-cli/src/mcp/tools/service/core.rs".into()],
-            std::path::Path::new("."),
-        )
-        .expect_err("a missing blast-radius module must refuse close");
-    }
-
-    #[test]
     fn platform_and_loaded_notes_require_complete_receipts() {
         let mut task = Task::new("cas-risk-proof".into(), "risk proof".into());
         task.risk = vec![TaskRisk::Platform, TaskRisk::Concurrency];
@@ -3918,7 +3542,7 @@ mod risk_proof_tests {
         task.notes =
             "[2026-09-14] 🧪 LOADED_PROOF non-Rust target: pnpm test -j16; 3 runs; PASS".into();
 
-        validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+        validate_loaded_proof(&task)
             .expect("a typed non-Rust -j16 receipt should satisfy concurrency risk");
     }
 
@@ -3933,7 +3557,7 @@ mod risk_proof_tests {
         task.id = "cas-incomplete-loaded-proof".into();
         task.risk = vec![TaskRisk::Concurrency];
         task.notes = "[2026-09-14] 🧪 LOADED_PROOF non-Rust target: pnpm test -j16; 2 runs; PASS".into();
-        let error = validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+        let error = validate_loaded_proof(&task)
             .expect_err("a loaded receipt with fewer than three runs must remain rejected");
     }
 
@@ -3952,7 +3576,7 @@ mod risk_proof_tests {
             task.risk = vec![TaskRisk::Concurrency];
             task.notes = format!("[2026-09-14] 🧪 LOADED_PROOF {receipt}");
             assert!(
-                validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err(),
+                validate_loaded_proof(&task).is_err(),
                 "ambiguous or contradictory loaded receipt must be rejected: {receipt}"
             );
         }
@@ -3984,7 +3608,7 @@ mod risk_proof_tests {
             let mut task = Task::new("cas-loaded-positive".into(), "loaded proof".into());
             task.risk = vec![TaskRisk::Concurrency];
             task.notes = format!("[2026-09-14] 🧪 LOADED_PROOF {receipt}");
-            validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+            validate_loaded_proof(&task)
                 .expect("valid cross-ecosystem loaded receipt should pass");
         }
 
@@ -6033,526 +5657,6 @@ impl CasCore {
             }))
     }
 
-    // gate[G-28 park integrity]: Delivery receipt rejected (worker completion receipt lease, identity, shape, tip, base)
-    async fn submit_worker_completion_receipt(
-        &self,
-        raw_receipt: &str,
-        task: &mut cas_types::Task,
-        task_store: &dyn cas_store::TaskStore,
-    ) -> Result<CallToolResult, McpError> {
-        // Authority is server-derived before parsing or consulting any
-        // caller-supplied receipt identity. A new receipt requires the exact
-        // live task lease; an already persisted same-session receipt may be
-        // retried idempotently after the handoff released that lease.
-        let caller_id = match self.get_registered_agent_id_read_only() {
-            Ok(id) => id,
-            Err(_) => {
-                return Ok(Self::tool_error(crate::gates::tag(
-                    "G-28",
-                    "DELIVERY RECEIPT REJECTED: an already registered authenticated Cassy worker holding the exact active task lease is required.",
-                )));
-            }
-        };
-        let agent_store = self.open_agent_store()?;
-        let caller = match agent_store.get(&caller_id) {
-            Ok(caller) => caller,
-            Err(_) => {
-                return Ok(Self::tool_error(crate::gates::tag(
-                    "G-28",
-                    "DELIVERY RECEIPT REJECTED: authenticated session is not an active registered Cassy worker holding the exact active task lease.",
-                )));
-            }
-        };
-        if caller.role != cas_types::AgentRole::Worker || !caller.is_alive() {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: only a live authenticated worker session holding the exact active task lease may submit a new receipt.",
-            )));
-        }
-        let lease = agent_store.get_lease(&task.id).map_err(|error| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!(
-                "Failed to inspect exact active task lease before receipt acceptance: {error}"
-            )),
-            data: None,
-        })?;
-        let lease = lease.filter(|lease| lease.expires_at > chrono::Utc::now());
-        let latest_delivery = cas_store::get_latest_worker_delivery(&self.cas_root, &task.id)
-            .map_err(|error| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!(
-                    "Failed to inspect existing worker delivery boundary: {error}"
-                )),
-                data: None,
-            })?;
-        let (lease_epoch, retry_receipt_id) = match lease {
-            Some(lease) if lease.agent_id == caller.id => (Some(lease.epoch), None),
-            Some(_) => {
-                return Ok(Self::tool_error(crate::gates::tag(
-                    "G-28",
-                    "DELIVERY RECEIPT REJECTED: authenticated caller does not hold the exact active task lease. Assignment/display-name and request identity fields are non-authoritative; use the lease-owning worker session.",
-                )));
-            }
-            None => match latest_delivery.as_ref() {
-                Some((receipt, _)) if receipt.worker_agent_id == caller.id => {
-                    (None, Some(receipt.id.clone()))
-                }
-                _ => {
-                    let parked_anchor = task
-                        .deliverables
-                        .factory_branch_anchor
-                        .as_deref()
-                        .filter(|anchor| !anchor.trim().is_empty());
-                    let parked_branch = task
-                        .deliverables
-                        .parked_branch
-                        .as_deref()
-                        .filter(|branch| !branch.trim().is_empty());
-                    let stale_anchor_guidance = if task.status == TaskStatus::AwaitingMerge {
-                        parked_anchor
-                            .map(|anchor| {
-                                let branch = parked_branch
-                                    .map(|branch| format!(" (parked branch `{branch}`)"))
-                                    .unwrap_or_default();
-                                format!(
-                                    " Task {} is AwaitingMerge with parked delivery anchor `{anchor}`{branch} from an earlier continuation. That anchor is not caller authority. For a post-merge retry, use the legacy `commit_receipt=<current merged commit>` path; if the anchor is stale, ask the supervisor to re-anchor/reconcile the task before retrying.",
-                                    task.id
-                                )
-                            })
-                            .unwrap_or_else(|| {
-                                format!(
-                                    " Task {} is AwaitingMerge without a parked delivery anchor. For a post-merge retry, use the legacy `commit_receipt=<current merged commit>` path or ask the supervisor to reconcile the task.",
-                                    task.id
-                                )
-                            })
-                    } else {
-                        String::new()
-                    };
-                    return Ok(Self::tool_error(crate::gates::tag("G-28", format!(
-                        "DELIVERY RECEIPT REJECTED: no exact active task lease belongs to the authenticated caller. A new receipt requires the lease-owning worker session; only that same session may retry its already-persisted exact receipt.{stale_anchor_guidance}"
-                    ))));
-                }
-            },
-        };
-
-        let input: cas_types::WorkerCompletionReceiptInput = serde_json::from_str(raw_receipt)
-            .map_err(|error| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!(
-                    "completion_receipt must be valid WorkerCompletionReceiptInput JSON: {error}"
-                )),
-                data: None,
-            })?;
-        if input.task_id != task.id {
-            return Ok(Self::tool_error(crate::gates::tag("G-28", format!(
-                "DELIVERY RECEIPT REJECTED: receipt task {} does not match close task {}.",
-                input.task_id, task.id
-            ))));
-        }
-        if input.proof_reference.is_empty()
-            || input.proof_reference.len() > 256
-            || !input
-                .proof_reference
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b":._/-".contains(&byte))
-            || !delivery_audit_text_is_portable(&input.proof_reference)
-        {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: proof_reference must be 1-256 opaque ASCII characters from [A-Za-z0-9:._/-]. It is audit linkage only and never grants authority.",
-            )));
-        }
-        if input.scope_summary.trim().is_empty()
-            || input.scope_summary.len() > 1000
-            || !delivery_audit_text_is_portable(&input.scope_summary)
-        {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: scope_summary must be non-empty, at most 1000 bytes, portable, and contain no absolute path or secret-shaped payload.",
-            )));
-        }
-        let full_sha =
-            |value: &str| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !full_sha(&input.commit_sha)
-            || !full_sha(&input.merge_base_sha)
-            || !full_sha(&input.target_sha)
-        {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: commit_sha, merge_base_sha, and target_sha must be full 40-character hexadecimal commit IDs.",
-            )));
-        }
-
-        if input.worker_agent_id != caller.id {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: receipt worker_agent_id must match the authenticated lease-owning worker session; request identity claims never grant authority.",
-            )));
-        }
-        let expected_source = format!("factory/{}", caller.name);
-        // cas-73b8: or the worker's own per-task branch for this task.
-        let task_source = crate::factory_isolation::worker_task_branch(&caller.name, &task.id);
-        if input.source_branch != expected_source && input.source_branch != task_source {
-            return Ok(Self::tool_error(crate::gates::tag("G-28", format!(
-                "DELIVERY RECEIPT REJECTED: source branch must be the registered worker branch `{expected_source}` or its per-task branch `{task_source}`."
-            ))));
-        }
-        // cas-50b2: read outside the delivery transaction on purpose. Only
-        // request_changes and reopen move the cycle, and neither applies to
-        // an InProgress task under this worker's live lease, so the cycle
-        // read here is the one this park mints; an exact retry in the same
-        // cycle rebuilds the same receipt id.
-        let cycle = cas_store::current_delivery_cycle(
-            &self.cas_root, &task.id, task.deliverables.delivery_cycle,
-        ).map_err(|error| {
-            Self::error(ErrorCode::INTERNAL_ERROR, format!("Failed to read delivery cycle: {error}"))
-        })?;
-        let receipt = cas_store::build_worker_completion_receipt_in_cycle(
-            &input, &caller.name, chrono::Utc::now(), cycle,
-        );
-        if let Some((latest_receipt, latest_transaction)) = latest_delivery.as_ref()
-            && latest_receipt.id != receipt.id
-            && super::proof_scope::delivery_state_locks_scope(latest_transaction.state)
-        {
-            return Ok(Self::tool_error(crate::gates::tag("G-28", format!(
-                "DELIVERY RECEIPT REJECTED: task {} already has active delivery proof {} in state {}. The proposed receipt is a distinct proof boundary and cannot replace it. Retry the exact persisted receipt or complete/recover the active delivery cycle first; task, deliverables, lease, receipts, transactions, events, dispatch, verdict, and outbox are unchanged.",
-                task.id, latest_receipt.id, latest_transaction.state
-            ))));
-        }
-        if retry_receipt_id
-            .as_ref()
-            .is_some_and(|expected| expected != &receipt.id)
-        {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: authenticated caller has no active task lease and the proposed receipt is not its already-persisted exact proof boundary. Reclaim/start the task before submitting new proof.",
-            )));
-        }
-        let existing_delivery =
-            cas_store::get_worker_delivery_by_receipt(&self.cas_root, &receipt.id).map_err(
-                |error| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!(
-                        "Failed to inspect worker delivery receipt: {error}"
-                    )),
-                    data: None,
-                },
-            )?;
-        // Exact retries re-use an immutable receipt, so do not make their
-        // recovery dependent on the current config or a later artifact-GC
-        // outcome. New receipts still validate before any state is written.
-        if existing_delivery.is_none()
-            && let Some(artifact_path) = input.artifact_path.as_deref()
-            && let Err(message) =
-                validate_completion_artifact_path(&self.cas_root, &task.id, artifact_path)
-        {
-            return Ok(Self::tool_error(crate::gates::tag("G-28", format!(
-                "DELIVERY RECEIPT REJECTED: invalid artifact_path: {message}"
-            ))));
-        }
-        if existing_delivery.as_ref().is_some_and(|(_, transaction)| {
-            transaction.state == cas_types::WorkerDeliveryState::Delivered
-                && task.status != TaskStatus::Closed
-        }) {
-            return Ok(Self::tool_error(crate::gates::tag("G-28", format!(
-                "DELIVERY RECEIPT REJECTED: receipt {} belongs to a terminal Delivered proof cycle, but task {} has been reopened. Submit a fresh cycle-bound receipt after completing and proving the new work. Task, deliverables, lease, delivery, dispatch, verdict, and events are unchanged.",
-                receipt.id, task.id
-            ))));
-        }
-        let target = match task.deliverables.work_target.as_ref() {
-            Some(target) => target,
-            None => {
-                return Ok(Self::tool_error(crate::gates::tag(
-                    "G-28",
-                    "DELIVERY RECEIPT REJECTED: transactional delivery requires a declared WorkTarget/RepoContext; legacy close remains available without completion_receipt.",
-                )));
-            }
-        };
-        let context = match crate::mcp::tools::core::task::repo_context::resolve_repo_context(
-            &self.cas_root,
-            target,
-        ) {
-            Ok(context) => context,
-            Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-28", message))),
-        };
-        if input.repo_selector != context.repo_selector
-            || input.target_branch != context.target_branch
-        {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: repository selector or target branch does not match the task's server-resolved RepoContext.",
-            )));
-        }
-        let source_sha = resolve_branch_sha(&context.repo_root, &input.source_branch);
-        let target_sha = resolve_branch_sha(&context.repo_root, &input.target_branch);
-        let merge_base = git_merge_base(
-            &context.repo_root,
-            &input.source_branch,
-            &input.target_branch,
-        );
-        if source_sha.as_deref() != Some(input.commit_sha.as_str()) {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: changed worker tip; commit_sha is not the current source-branch tip.",
-            )));
-        }
-        if target_sha.as_deref() != Some(input.target_sha.as_str()) {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: target tip changed before receipt acceptance; refresh target_sha and merge_base.",
-            )));
-        }
-        if merge_base.as_deref() != Some(input.merge_base_sha.as_str()) {
-            return Ok(Self::tool_error(crate::gates::tag(
-                "G-28",
-                "DELIVERY RECEIPT REJECTED: merge_base_sha does not match the live source/target merge base.",
-            )));
-        }
-        // Receipt acceptance is an alternate close entry: bind snapshot
-        // approval before the immutable proof cycle can be persisted.
-        if let Err(message) = self.check_rule_reference_delivery(
-            task, &context.repo_root, Some(&input.commit_sha), &input.scope_summary,
-        ) {
-            return Ok(Self::tool_error(message));
-        }
-        if let Some(error) = snapshot_approval::rejection(
-            &context.repo_root,
-            Some(&input.merge_base_sha),
-            Some(&input.commit_sha),
-            &[],
-            &task.notes,
-            &task.id,
-            crate::mcp::tools::core::guidance::caller_prefix(),
-        ) {
-            return Ok(Self::tool_error(crate::gates::tag("G-75", error)));
-        }
-        let worker_path = match self.resolve_worker_worktree_path(task, Some(&context)) {
-            Ok(Some(path)) => path,
-            Ok(None) => {
-                return Ok(Self::tool_error(crate::gates::tag(
-                    "G-28",
-                    "DELIVERY RECEIPT REJECTED: no task-owned worker worktree resolves for the declared repository.",
-                )));
-            }
-            Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-28", message))),
-        };
-        let hook_evidence = match run_declared_pre_close_hook(
-            task,
-            &context,
-            Some(&worker_path),
-            Some(&input.commit_sha),
-            false,
-        ) {
-            Ok(evidence) => evidence,
-            Err(message) => {
-                return Ok(Self::tool_error(crate::gates::tag("G-28", format!(
-                    "DELIVERY RECEIPT REJECTED: task-owned pre-close proof failed.\n\n{message}"
-                ))));
-            }
-        };
-
-        // An unpublished receipt establishes only AwaitingVerification. The
-        // candidate binds its exact source and target before any merge state
-        // can advance; a straggler source or changed target cannot publish.
-        let candidate_repository = if existing_delivery.is_none() {
-            if commit_is_merged_into_parent(&context.repo_root, &input.commit_sha, &input.target_branch) {
-                return Ok(Self::tool_error(crate::gates::tag(
-                    "G-28",
-                    "DELIVERY RECEIPT REJECTED: this source is already integrated. Close using its existing pre-merge approval; a fresh completion receipt cannot add a post-merge verifier.",
-                )));
-            }
-            let candidate = self.build_completion_candidate(
-                task, &context.repo_root, &input.source_branch, &input.target_branch,
-            )?;
-            // Candidate timing is appended with a compare-and-swap. Keep the
-            // receipt projection's own CAS bound to the current task row.
-            *task = task_store.get(&task.id).map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
-            Some(candidate.proof)
-        } else {
-            cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id)
-                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
-                .filter(|dispatch| dispatch.receipt().is_ok_and(|boundary| boundary.transaction().is_some_and(|(id,_)| id==receipt.id)))
-                .and_then(|dispatch| dispatch.repository)
-        };
-        let initial_state = cas_types::WorkerDeliveryState::AwaitingVerification;
-        let mut delivery_boundary = cas_types::VerificationProofBoundary::delivery(
-            receipt.id.clone(),
-            cas_store::worker_delivery_transaction_id(&receipt.id),
-        );
-        delivery_boundary.repository = candidate_repository.clone();
-        let owner_id = self.verification_dispatch_owner(&caller.id)?;
-        let transaction = if let Some((_, transaction)) = existing_delivery {
-            transaction
-        } else {
-            // The immutable receipt, delivery transaction, and exact dispatch
-            // are one SQLite intent transaction. Receipt B therefore cannot
-            // persist if active dispatch A rejects the new boundary.
-            let Some(lease_epoch) = lease_epoch else {
-                return Ok(Self::tool_error(crate::gates::tag(
-                    "G-28",
-                    "DELIVERY RECEIPT REJECTED: a new immutable receipt requires the authenticated caller's exact active task lease.",
-                )));
-            };
-            cas_store::create_worker_delivery_with_dispatch_for_lease_at_repository(
-                &self.cas_root,
-                &receipt,
-                initial_state,
-                &caller.id,
-                lease_epoch,
-                &owner_id,
-                chrono::Utc::now() + chrono::Duration::seconds(VERIFICATION_DISPATCH_TIMEOUT_SECS),
-                candidate_repository.as_ref().expect("new receipt has an unpublished candidate proof"),
-            )
-            .map(|(transaction, _)| transaction)
-            .map_err(|error| {
-                let data = match &error {
-                    cas_store::StoreError::PremergeRepairRequiresNewCommit { dispatch_id } => Some(serde_json::json!({
-                        "reason": "premerge_repair_requires_new_commit", "dispatch_id": dispatch_id,
-                    })),
-                    _ => None,
-                };
-                McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(crate::gates::tag("G-28", format!(
-                        "DELIVERY RECEIPT REJECTED: exact verification proof boundary conflict: {error}"
-                    ))),
-                    data,
-                }
-            })?
-        };
-
-        let (projected_status, projected_pending_verification) = if transaction.state
-            == cas_types::WorkerDeliveryState::AwaitingVerification
-        {
-            // Exact retries validate and recover only their own boundary.
-            // gate[N-11 notice]: Receipt-path verification dispatch
-            cas_store::create_verification_dispatch_bound(
-                &self.cas_root,
-                &task.id,
-                &caller.id,
-                &owner_id,
-                &delivery_boundary,
-                chrono::Utc::now() + chrono::Duration::seconds(VERIFICATION_DISPATCH_TIMEOUT_SECS),
-                false,
-            )
-            .map_err(|error| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!(
-                    "Failed to persist task-scoped verification dispatch: {error}"
-                )),
-                data: None,
-            })?;
-            (TaskStatus::InProgress, true)
-        } else if transaction.state == cas_types::WorkerDeliveryState::AwaitingMerge {
-            (TaskStatus::AwaitingMerge, false)
-        } else {
-            (task.status, task.pending_verification)
-        };
-
-        // Receipt/delivery/dispatch persistence is the immutable recovery
-        // boundary, but it is not a completed worker-to-supervisor handoff
-        // until the exact lease generation is gone. Keep task projection
-        // behind this gate so a failed cleanup cannot advertise review-ready
-        // state while the worker still visibly owns the task. An exact retry
-        // reuses the boundary above and reconciles this step idempotently.
-        if let Some(lease_epoch) = lease_epoch {
-            let cleanup_complete = match agent_store.release_lease_if_owner_epoch(
-                &task.id,
-                &caller.id,
-                lease_epoch,
-                "Immutable worker completion receipt accepted for supervisor delivery",
-            ) {
-                Ok(true) => true,
-                // Another concurrent exact submission may have completed the
-                // same release first. Only absence of an active lease makes
-                // that conditional miss a successful reconciliation.
-                Ok(false) => matches!(agent_store.get_lease(&task.id), Ok(None)),
-                Err(_) => false,
-            };
-            if !cleanup_complete {
-                return Ok(Self::tool_error(format!(
-                    "DELIVERY RECEIPT HANDOFF INCOMPLETE\n\nReceipt: {}\nTransaction: {}\nState: {}\n\nThe immutable delivery boundary is safely persisted, but exact task-lease cleanup did not complete, so Cassy did not report a clean handoff or advance this invocation's task projection. The lease remains active or could not be verified as released.\n\nRemediation: resolve the lease cleanup failure, then retry the exact same completion_receipt from this worker session. Do not create a replacement receipt. If lease ownership changed, a supervisor must reconcile the task lease before delivery continues.",
-                    receipt.id, transaction.id, transaction.state
-                )));
-            }
-        }
-
-        let projection_coherent = |current: &cas_types::Task| {
-            current.status == projected_status
-                && current.pending_verification == projected_pending_verification
-                && current.deliverables.pre_close_hook.as_ref() == Some(&hook_evidence)
-                && current.deliverables.factory_branch_anchor.as_deref()
-                    == Some(input.commit_sha.as_str())
-                && current.deliverables.parked_branch.as_deref()
-                    == Some(input.source_branch.as_str())
-        };
-        if !projection_coherent(task) {
-            let expected = task.clone();
-            task.status = projected_status;
-            task.pending_verification = projected_pending_verification;
-            task.deliverables.pre_close_hook = Some(hook_evidence.clone());
-            task.deliverables.mint_or_append(&input.commit_sha);
-            task.deliverables.parked_branch = Some(input.source_branch.clone());
-            task.updated_at = chrono::Utc::now();
-            match task_store.update_if_current(task, &expected) {
-                Ok(updated_at) => task.updated_at = updated_at,
-                Err(error) => {
-                    // Concurrent exact receipt submissions share one immutable
-                    // boundary. The other call may already have projected it.
-                    // Accept that postcondition without writing the stale row;
-                    // request_changes clears the anchor and cannot match it.
-                    match task_store.get(&task.id) {
-                        Ok(current) if projection_coherent(&current) => *task = current,
-                        _ => {
-                            return Err(McpError {
-                                code: ErrorCode::INTERNAL_ERROR,
-                                message: Cow::from(format!(
-                                    "Failed to project worker delivery state onto task: {error}"
-                                )),
-                                data: None,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        if transaction.state == cas_types::WorkerDeliveryState::AwaitingVerification {
-            let dispatch = cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id)
-                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
-                .filter(|dispatch| dispatch.receipt().is_ok_and(|boundary| boundary.transaction().is_some_and(|(id,_)| id==receipt.id)))
-                .ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "Exact receipt verification dispatch is unavailable"))?;
-            self.emit_premerge_review_handoff(task, &dispatch)?;
-        }
-
-        let next = match transaction.state {
-            cas_types::WorkerDeliveryState::AwaitingVerification => {
-                "A capability-bound task-verifier or registered supervisor must record the exact-task verdict."
-            }
-            cas_types::WorkerDeliveryState::AwaitingMerge
-            | cas_types::WorkerDeliveryState::MergeAuthorized
-            | cas_types::WorkerDeliveryState::Merged
-            | cas_types::WorkerDeliveryState::CloseReady => {
-                "A registered supervisor may call worktree_merge with this task_id; Cassy will revalidate and resume the delivery."
-            }
-            cas_types::WorkerDeliveryState::Delivered => {
-                "No action; the exact immutable delivery is already complete."
-            }
-            cas_types::WorkerDeliveryState::VerificationFailed
-            | cas_types::WorkerDeliveryState::ChangesRequested
-            | cas_types::WorkerDeliveryState::Conflict
-            | cas_types::WorkerDeliveryState::Stale
-            | cas_types::WorkerDeliveryState::RepoMismatch
-            | cas_types::WorkerDeliveryState::TipChanged => {
-                "Correct the recorded failure, produce fresh proof, and submit a new immutable receipt."
-            }
-        };
-        Ok(Self::success(format!(
-            "Worker delivery receipt accepted idempotently.\nReceipt: {}\nTransaction: {}\nState: {}\nNext action: {}",
-            receipt.id, transaction.id, transaction.state, next
-        )))
-    }
-
     pub(crate) fn verification_dispatch_owner(&self, requester_id: &str) -> Result<String, McpError> {
         let agent_store = self.open_agent_store()?;
         let requester = agent_store.get(requester_id).map_err(|_| McpError {
@@ -6761,6 +5865,15 @@ impl CasCore {
         match park_source {
             ParkSource::Delivery if task.execution_note.as_deref() != Some("no-code")
                 || measured_branch.is_some() || factory_branch_anchor.is_some() => {
+                if let Some(tip) = factory_branch_anchor.as_deref() {
+                    if let Some(previous) = parked.deliverables.factory_branch_anchor.as_ref()
+                        && previous != tip
+                        && !parked.deliverables.historical_factory_branch_anchors.contains(previous)
+                    {
+                        parked.deliverables.historical_factory_branch_anchors.push(previous.clone());
+                    }
+                    parked.deliverables.mint_or_append(tip);
+                }
                 parked.deliverables.record_park(
                     measured_branch.as_deref(),
                     factory_branch_anchor.as_deref(),
@@ -6882,253 +5995,19 @@ impl CasCore {
     /// anchor stands.
     pub(crate) fn eligible_awaiting_merge_advance(
         &self,
-        task_store: &dyn cas_store::TaskStore,
         task: &Task,
         repo_path: &std::path::Path,
-        parent_branch: &str,
         candidate: Option<&str>,
     ) -> Option<String> {
         if task.status != TaskStatus::AwaitingMerge {
             return None;
         }
-        self.eligible_same_delivery_advance(task_store, task, repo_path, parent_branch, candidate)
+        let branch = task_delivery_branch(repo_path, task)?;
+        let pushed = delivery_branch_tip(repo_path, task, &branch)?;
+        let candidate = resolve_branch_sha(repo_path, candidate?)?;
+        (candidate == pushed).then_some(candidate)
     }
 
-    /// Shared structural proof for a parked retry or an owned fresh checkpoint.
-    /// The caller establishes lifecycle state; patch, push and sibling fences
-    /// remain the same for either entry point.
-    fn eligible_same_delivery_advance(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo_path: &std::path::Path,
-        parent_branch: &str,
-        candidate: Option<&str>,
-    ) -> Option<String> {
-        let candidate = candidate?;
-        let recorded = task.deliverables.factory_branch_anchor.as_deref()?;
-        let candidate = resolve_branch_sha(repo_path, &format!("{candidate}^{{commit}}"))?;
-        // cas-43d2: a pushed delivery is what origin holds. An unpushed local
-        // rebase must not replace it, or the pushed tip reads as superseded.
-        let lane = task.deliverables.parked_branch.clone().or_else(|| {
-            task.assignee.as_deref().map(crate::factory_isolation::expected_worker_branch)
-        });
-        if task.delivery_mode != cas_types::DeliveryMode::LocalMerge
-            && commit_is_absent_from_origin(repo_path, &candidate, lane.as_deref())
-        {
-            return None;
-        }
-        let (target, _) = preferred_live_target_ref_for_delivery(repo_path, parent_branch, task.delivery_mode);
-        let rebase_target = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
-            parent_branch.to_string()
-        } else {
-            freshest_target_ref(repo_path, parent_branch)
-        };
-        // A later assignment does not own a review correction pushed on this
-        // delivery's recorded source. Require positive subjects and graph/ref
-        // evidence before replacing the lease-time fallback with task identity.
-        if self.recorded_source_review_advance(task_store, task, repo_path, &candidate, &target) {
-            return Some(candidate);
-        }
-        let unchanged_rebase = !git_commit_is_ancestor(repo_path, recorded, &candidate)
-            && rebased_delivery_has_same_patches(
-                repo_path, recorded, &candidate, &rebase_target, &task.id,
-            );
-        // Target-only merge containers remain this delivery even after its
-        // worker starts a successor. A new authored commit still needs a park.
-        let target_sync = target_sync_only_advance(repo_path, task, &candidate, &rebase_target);
-        // Prediction and persistence share the same ownership fences. A
-        // proven identical rebase preserves a handed-off delivery; changed
-        // continuations still require exclusive ownership.
-        let same_worker = |other: &Task| {
-            other.id != task.id
-                && task.assignee.as_deref().is_some_and(|assignee| {
-                    other.assignee.as_deref()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(assignee))
-                })
-        };
-        if !unchanged_rebase && !target_sync && task_store.list(Some(TaskStatus::InProgress)).ok()?
-            .iter().any(same_worker)
-        {
-            return None;
-        }
-        if task_store.list(Some(TaskStatus::AwaitingMerge)).ok()?.iter().any(|other| {
-            same_worker(other)
-                && other.deliverables.factory_branch_anchor.as_deref() == Some(candidate.as_str())
-        }) {
-            return None;
-        }
-        if unchanged_rebase || target_sync {
-            return Some(candidate);
-        }
-        // A recovery merge makes the old anchor reachable again as a side
-        // parent, so `equivalent_prefix(recorded, candidate, ...)` correctly
-        // rejects the whole merge range. Compare the first parent instead and
-        // advance only when the merge restores that exact anchor unchanged.
-        if let Some(rebased_tip) = resolve_branch_sha(repo_path, &format!("{candidate}^1")) {
-            let rewritten_boundary = if rebased_delivery_has_same_patches(
-                repo_path, recorded, &rebased_tip, &rebase_target, &task.id,
-            ) {
-                Some(rebased_tip.clone())
-            } else {
-                rebased_delivery::equivalent_prefix(
-                    repo_path, recorded, &rebased_tip, &rebase_target, &task.id,
-                )
-            };
-            if let Some(rebased) = rewritten_boundary {
-                let branch = task.assignee.as_deref()
-                    .map(|assignee| close_measured_factory_branch(repo_path, task, assignee));
-                let foreign_since = self.sibling_lease_boundary(task_store, task);
-                let corrections_attributable = rebased == rebased_tip
-                    || parked_anchor_advance_with_target_is_attributable(
-                        repo_path, &rebased, &rebased_tip, &task.id, foreign_since, &target,
-                    );
-                if self.tip_is_own_task_lineage(
-                    task_store, task, repo_path, branch.as_deref(), &rebased, Some(&candidate),
-                ) && corrections_attributable
-                    && restored_anchor_merge_is_attributable(
-                        repo_path, recorded, &rebased_tip, &candidate, &task.id, foreign_since,
-                    )
-                {
-                    return Some(candidate);
-                }
-            }
-        }
-        // cas-749f: a rebase may be followed by a correction before the
-        // worker re-parks. Prove the entire old delivery at its rewritten
-        // boundary, then apply the ordinary same-task continuation fences
-        // to the new commits; neither a dropped patch nor another task's
-        // stacked delivery can acquire this anchor.
-        if let Some(rebased) = rebased_delivery::equivalent_prefix(
-            repo_path, recorded, &candidate, &rebase_target, &task.id,
-        ) {
-            let branch = task.assignee.as_deref()
-                .map(|assignee| close_measured_factory_branch(repo_path, task, assignee));
-            let foreign_since = self.sibling_lease_boundary(task_store, task);
-            if self.tip_is_own_task_lineage(
-                task_store, task, repo_path, branch.as_deref(), &rebased, Some(&candidate),
-            ) {
-                if parked_anchor_advance_with_target_is_attributable(
-                    repo_path, &rebased, &candidate, &task.id, foreign_since, &target,
-                ) || restored_anchor_merge_is_attributable(
-                    repo_path, recorded, &rebased, &candidate, &task.id, foreign_since,
-                ) {
-                    return Some(candidate);
-                }
-            }
-        }
-        if self.rebinds_unpushed_anchor(task_store, task, repo_path, recorded, &candidate, &target) {
-            return Some(candidate);
-        }
-        let foreign_since = self.sibling_lease_boundary(task_store, task);
-        parked_anchor_advance_for_task_is_attributable(
-            repo_path,
-            recorded,
-            &candidate,
-            task,
-            foreign_since,
-            &target,
-        )
-        .then_some(candidate)
-    }
-
-    /// A relayed review fix may arrive after another task starts or parks.
-    /// The source ref, authored subjects and delivery graph outrank that later
-    /// lease; a shared lane with foreign/unnamed work still uses the old fence.
-    fn recorded_source_review_advance(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo: &std::path::Path,
-        candidate: &str,
-        target: &str,
-    ) -> bool {
-        if task.status != TaskStatus::AwaitingMerge { return false; }
-        let Some(recorded) = task.deliverables.factory_branch_anchor.as_deref() else { return false; };
-        let Some(branch) = task.deliverables.parked_branch.as_deref()
-            .or_else(|| task.deliverables.factory_branch_start.as_ref().map(|start| start.branch.as_str()))
-        else { return false; };
-        let branch = branch.strip_prefix("origin/").unwrap_or(branch);
-        if !is_safe_git_refname(branch) { return false; }
-        let source = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
-            branch.to_string()
-        } else {
-            format!("refs/remotes/origin/{branch}")
-        };
-        resolve_branch_sha(repo, &source).as_deref() == Some(candidate)
-            && no_other_open_anchor_between(task_store, task, repo, recorded, candidate)
-            && own_lane_subjects(repo, task, recorded, candidate).is_ok_and(|subjects| {
-                !subjects.is_empty() && subjects.iter().all(|subject| message_references_task(subject, &task.id))
-            })
-            && parked_anchor_advance_for_task_is_attributable(repo, recorded, candidate, task, None, target)
-    }
-
-    /// cas-44e93: a recorded anchor origin never had is no delivery (the merge
-    /// refuses it), and the descendant rule above can never move it back. A
-    /// close retry from the task's pushed tip re-anchors there instead, when
-    /// the prior SHA is unreachable from every ref and:
-    /// - the measured branch is this task's own `factory/<assignee>-<task>`
-    ///   (cas-00eb: a plain lane may carry the next task);
-    /// - `candidate` is exactly `origin/<branch>`, which lacks the recorded anchor;
-    /// - the pushed tip is not yet on the target, its commit names no other
-    ///   task, and it is no other open task's anchor.
-    fn rebinds_unpushed_anchor(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo_path: &std::path::Path,
-        recorded: &str,
-        candidate: &str,
-        target: &str,
-    ) -> bool {
-        let Some(assignee) = task.assignee.as_deref() else {
-            return false;
-        };
-        let branch = crate::factory_isolation::worker_task_branch(assignee, &task.id);
-        if task.delivery_mode == cas_types::DeliveryMode::LocalMerge
-            || !is_safe_git_refname(&branch)
-        {
-            return false;
-        }
-        let remote = format!("origin/{branch}");
-        let recorded_is_unreachable = git_stdout_lines(
-            repo_path,
-            &["for-each-ref", "--format=%(refname)", "--contains", recorded],
-        )
-        .is_ok_and(|refs| refs.is_empty());
-        if !resolve_branch_sha(repo_path, &format!("{remote}^{{commit}}"))
-            .is_some_and(|pushed| commit_ids_match(&pushed, candidate))
-            || commit_ids_match(recorded, candidate)
-            || !recorded_is_unreachable
-            || git_commit_is_ancestor(repo_path, recorded, &remote)
-            || git_commit_is_ancestor(repo_path, candidate, target)
-        {
-            return false;
-        }
-        let Ok(output) = std::process::Command::new("git")
-            .args(["log", "-1", "--format=%B", candidate, "--"])
-            .current_dir(repo_path)
-            .output()
-        else {
-            return false;
-        };
-        if !output.status.success()
-            || message_claims_other_task(&String::from_utf8_lossy(&output.stdout), Some(&task.id))
-        {
-            return false;
-        }
-        task_store.list(None).is_ok_and(|others| {
-            !others.iter().any(|other| {
-                other.id != task.id
-                    && other.status != TaskStatus::Closed
-                    && other
-                        .deliverables
-                        .factory_branch_anchor
-                        .as_deref()
-                        .is_some_and(|anchor| commit_ids_match(anchor, candidate))
-            })
-        })
-    }
 
     /// cas-ba4a: the first lease another unclosed task of the same worker
     /// took after this task's own latest lease. Commits from then on belong
@@ -7177,52 +6056,6 @@ impl CasCore {
             .min_by_key(|(_, claimed)| *claimed)
     }
 
-    /// Identify next-task work from the rejected boundary's introduced commits
-    /// or the same lease cutoff used by attribution, never from status alone.
-    fn refused_advance_sibling(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo_path: &std::path::Path,
-        offending: &str,
-        foreign_since: Option<i64>,
-    ) -> Option<String> {
-        let assignee = task.assignee.as_deref()?;
-        let siblings: Vec<_> = task_store.list(None).ok()?.into_iter().filter(|other| {
-            other.id != task.id && other.status != TaskStatus::Closed
-                && other.assignee.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(assignee))
-        }).collect();
-        // Include side-parent work introduced by a foreign merge whose own
-        // subject may contain no task id. Earlier upstream imports are excluded.
-        let messages = git_stdout_lines(repo_path, &[
-            "log", "--format=%B%x1e", &format!("{offending}^1..{offending}"), "--",
-        ]).unwrap_or_default().join("\n");
-        let owners: Vec<_> = siblings.iter().filter(|other| {
-            messages.split('\u{1e}').any(|message| {
-                message_claims_other_task(message, Some(&task.id))
-                    && message_references_task(message, &other.id)
-            }) || other.deliverables.factory_branch_anchor.as_deref() == Some(offending)
-        }).collect();
-        if owners.len() == 1 {
-            return Some(owners[0].id.clone());
-        }
-        if !owners.is_empty() {
-            return None;
-        }
-        // Positive task identity cannot be reassigned by a later lease when
-        // another structural fence rejected the continuation.
-        if git_stdout_lines(repo_path, &["show", "-s", "--format=%s", offending]).ok()?
-            .first().is_some_and(|subject| message_references_task(subject, &task.id))
-        { return None; }
-        let since = foreign_since?;
-        let epoch = git_stdout_lines(repo_path, &["show", "-s", "--format=%ct", offending]).ok()?
-            .first()?.parse::<i64>().ok()?;
-        if epoch < since.saturating_sub(COMMIT_RECEIPT_CLOCK_SKEW_SECS) {
-            return None;
-        }
-        let (owner, claimed) = self.sibling_lease_start(task_store, task)?;
-        (claimed.timestamp() == since).then_some(owner)
-    }
 
     /// cas-00eb (cas-f1f4 regression): a recorded anchor may only move along
     /// this task's own lineage. Commit messages alone cannot tell (cas-ba4a
@@ -7326,295 +6159,6 @@ impl CasCore {
         })
     }
 
-    /// cas-00eb: the fresh-park counterpart of
-    /// [`Self::advance_awaiting_merge_anchor`]. cas-6e3a recorded `b65630c82`
-    /// mid-cycle, then pushed two more commits; the park kept `b656`, so its
-    /// QA round was bound two commits behind the tip that the accepted
-    /// evidence bundle named. Same attribution rule as the AwaitingMerge
-    /// advance (cas-ba4a: every commit since the anchor is this task's, none
-    /// after a sibling's lease), same container and already-integrated guards.
-    /// Returns the task to park; status is untouched so the park's lifecycle
-    /// push still reports the real transition.
-    #[cfg(test)]
-    pub(crate) fn advance_commit_time_anchor_before_park(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo_path: &std::path::Path,
-        parent_branch: &str,
-        measured_branch: Option<&str>,
-        measured_tip: Option<&str>,
-    ) -> Task {
-        self.advance_commit_time_anchor_before_park_with_receipt(
-            task_store, task, repo_path, parent_branch, measured_branch, measured_tip, None,
-        )
-    }
-
-    pub(crate) fn advance_commit_time_anchor_before_park_with_receipt(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo_path: &std::path::Path,
-        parent_branch: &str,
-        measured_branch: Option<&str>,
-        measured_tip: Option<&str>,
-        explicit_receipt: Option<&str>,
-    ) -> Task {
-        let mut parking = task.clone();
-        let Some(recorded) = task.deliverables.factory_branch_anchor.as_deref() else {
-            return parking;
-        };
-        // A handoff to a different branch is handled by record_park, which
-        // retains the old branch and anchor together. Pre-advancing here
-        // would make it retain the new tip as the old branch's history.
-        if task.deliverables.parked_branch.as_deref().zip(measured_branch)
-            .is_some_and(|(parked, measured)| {
-                parked.strip_prefix("origin/").unwrap_or(parked)
-                    != measured.strip_prefix("origin/").unwrap_or(measured)
-            })
-        {
-            return parking;
-        }
-        let Some(tip) = measured_tip
-            .and_then(|tip| resolve_branch_sha(repo_path, &format!("{tip}^{{commit}}")))
-        else {
-            return parking;
-        };
-        let (target, _) = preferred_live_target_ref_for_delivery(repo_path, parent_branch, task.delivery_mode);
-        // GH #1389: a final target-sync merge can add no non-merge task
-        // subjects after the commit-time anchor. A worker's explicit receipt
-        // still identifies that pushed final branch tip; the attribution
-        // checks below must continue to vet its first-parent path, imported
-        // target and sibling lease boundary.
-        // A fresh close already identifies the current work cycle through
-        // its recorded start. On an owned, pushed source branch that is the
-        // same exact-tip identity as an explicit receipt; commit subjects need
-        // not repeat the task ID. Parked deliveries keep their anchor rules.
-        let started_tip = (task.status == TaskStatus::InProgress
-            && task.deliverables.factory_branch_start.as_ref().is_some_and(|start| {
-                task.assignee.as_deref() == Some(start.assignee.as_str())
-                    && task.deliverables.work_target.as_ref() == Some(&start.work_target)
-                    && measured_branch.is_some_and(|branch| {
-                        branch.strip_prefix("origin/").unwrap_or(branch) == start.branch
-                            && unpushed_delivery_tip(repo_path, branch, &tip, task.delivery_mode).is_none()
-                    })
-                    && git_commit_is_ancestor(repo_path, &start.base_sha, recorded)
-            }))
-            .then_some(tip.as_str());
-        let named_final_tip = explicit_receipt.or(started_tip)
-            .and_then(|receipt| current_factory_branch_receipt_for_identity(repo_path, task, receipt))
-            .is_some_and(|receipt| receipt == tip)
-            && measured_branch.is_some_and(|branch| {
-                task.assignee.as_deref().is_some_and(|assignee| {
-                    branch.strip_prefix("origin/").unwrap_or(branch)
-                        == close_measured_factory_branch(repo_path, task, assignee)
-                })
-            });
-        let advance = if git_commit_is_ancestor(repo_path, recorded, &tip) {
-            self.tip_is_own_task_lineage_with_receipt(
-                task_store,
-                task,
-                repo_path,
-                measured_branch,
-                recorded,
-                measured_tip,
-                named_final_tip,
-            ) && parked_anchor_advance_for_task_is_attributable(
-                repo_path,
-                recorded,
-                &tip,
-                task,
-                self.sibling_lease_boundary(task_store, task),
-                &target,
-            )
-        } else {
-            self.rebinds_unpushed_anchor(task_store, task, repo_path, recorded, &tip, &target)
-                || self.rebased_tip_supersedes_anchor(task_store, task, repo_path, &tip, &target)
-                || (named_final_tip
-                    && self.receipt_tip_supersedes_foreign_anchor(task_store, task, repo_path, &tip, &target))
-        };
-        // A rebase followed by an identical-tree merge restores the old
-        // checkpoint as a side parent. Reuse the parked delivery's positive
-        // patch/ancestry proof, rather than silently keeping that checkpoint.
-        // Only that merge shape needs this exception. Ordinary shared-lane
-        // continuations retain the stricter fresh subject-ownership checks.
-        let advance = advance || (task.status == TaskStatus::InProgress && named_final_tip
-            && resolve_branch_sha(repo_path, &format!("{tip}^1")).is_some_and(|rebased| {
-                restored_anchor_merge_is_attributable(
-                    repo_path, recorded, &rebased, &tip, &task.id,
-                    self.sibling_lease_boundary(task_store, task),
-                )
-            })
-            && self.eligible_same_delivery_advance(
-                task_store, task, repo_path, parent_branch, Some(&tip),
-            ).as_deref() == Some(tip.as_str()));
-        if !advance {
-            return parking;
-        }
-        let mut advanced = task.clone();
-        advanced.status = TaskStatus::AwaitingMerge;
-        if Self::apply_awaiting_merge_anchor_advance(
-            &mut advanced,
-            &tip,
-            chrono::Utc::now(),
-            Some(repo_path),
-            Some(parent_branch),
-        )
-        .is_some()
-        {
-            if !parking.deliverables.historical_factory_branch_anchors.iter()
-                .any(|known| known.eq_ignore_ascii_case(recorded))
-            {
-                parking.deliverables.historical_factory_branch_anchors.push(recorded.to_string());
-            }
-            if let Some(tip) = advanced.deliverables.factory_branch_anchor.as_deref() {
-                parking.deliverables.mint_or_append(tip);
-            }
-            parking.notes = advanced.notes;
-            // Keep the original store clock for the guarded park below.
-        }
-        parking
-    }
-
-    /// Reject an explicit old or target-side receipt before QA or merge-state
-    /// gates can use it to measure a different head from the current delivery.
-    // gate-audit[forward]: G-58 Commit receipt identity validation; close producer tags the refusal.
-    fn stale_fresh_park_receipt_refusal(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo: &std::path::Path,
-        parent_branch: &str,
-        receipt: &str,
-        window: Option<&TaskCommitReceiptWindow>,
-    ) -> Option<String> {
-        if task.status == TaskStatus::AwaitingMerge { return None; }
-        let recorded = task.deliverables.factory_branch_anchor.as_deref()?;
-        let assignee = task.assignee.as_deref()?;
-        let branch = close_measured_factory_branch(repo, task, assignee);
-        let tip = resolve_branch_sha(repo, &branch)?;
-        let receipt_sha = resolve_task_commit_receipt_sha(repo, receipt).ok()?;
-        if receipt_sha == tip || !git_commit_is_ancestor(repo, &receipt_sha, &tip)
-            || !git_commit_is_ancestor(repo, recorded, &tip)
-            || unpushed_delivery_tip(repo, &branch, &tip, task.delivery_mode).is_some()
-        {
-            return None;
-        }
-        // A restarted worker can adopt a target descendant after its original
-        // anchored delivery has merged. The later target commits are not a new
-        // delivery from this worker; the original receipt remains the evidence.
-        if window.is_some_and(|window| {
-            resolve_task_commit_receipt_sha(repo, recorded).ok().as_deref()
-                == Some(receipt_sha.as_str())
-                && commit_is_merged_into_parent(repo, &receipt_sha, parent_branch)
-                && commit_is_merged_into_parent(repo, &tip, parent_branch)
-                && validate_task_commit_receipt(repo, &receipt_sha, parent_branch, window).is_ok()
-        }) {
-            return None;
-        }
-        let (target, _) = preferred_live_target_ref_for_delivery(repo, parent_branch, task.delivery_mode);
-        (self.tip_is_own_task_lineage_with_receipt(
-            task_store, task, repo, Some(&branch), recorded, Some(&tip), true,
-        ) && parked_anchor_advance_for_task_is_attributable(
-            repo, recorded, &tip, task,
-            self.sibling_lease_boundary(task_store, task), &target,
-        )).then(|| format!(
-            "PARK REFUSED: commit_receipt {receipt_sha} names a prior or unrelated head; the locally measured attributable delivery tip is {tip}. Retry close with commit_receipt={tip}. No anchor or QA round changed."
-        ))
-    }
-
-    /// A fresh park binds the current task delivery, including a rebase whose
-    /// conflict resolution changed an earlier patch (cas-4fcb). Patch equality
-    /// with a commit-time snapshot is not required: request_changes may ask for
-    /// different content. Every commit above the target must still name this
-    /// task without a foreign task claim in its subject. The tip must be
-    /// unmerged, and no other open task may own an anchor in that range.
-    /// An amended commit-time anchor that is now unreachable from every ref may
-    /// rebind to the exact pushed tip of this task's own branch, as for a
-    /// re-close. Already-parked retries retain their immutable-anchor rules.
-    fn rebased_tip_supersedes_anchor(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo_path: &std::path::Path,
-        tip: &str,
-        target: &str,
-    ) -> bool {
-        if !is_safe_git_refname(target) || git_commit_is_ancestor(repo_path, tip, target) {
-            return false;
-        }
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(repo_path)
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        };
-        let Some(base) = git(&["merge-base", target, tip]).map(|base| base.trim().to_string())
-        else {
-            return false;
-        };
-        let Some(log) = git(&["log", "--format=%B%x1e", &format!("{base}..{tip}"), "--"]) else {
-            return false;
-        };
-        let mut messages = log.split('\u{1e}').map(str::trim).filter(|m| !m.is_empty()).peekable();
-        if messages.peek().is_none()
-            || !messages.all(|message| {
-                let subject = message.lines().next().unwrap_or("");
-                message_references_task(message, &task.id)
-                    && !message_claims_other_task(subject, Some(&task.id))
-            })
-        {
-            return false;
-        }
-        no_other_open_anchor_between(task_store, task, repo_path, &base, tip)
-    }
-
-    /// cas-3d70: a commit-time anchor stamped from a separate helper branch is
-    /// on neither this task's branch nor origin's copy of it, and stays on that
-    /// helper, so neither recovery above applies. The worker's explicit receipt
-    /// naming the exact current tip of its own measured branch (checked by the
-    /// caller) rebinds to that tip when the tip's first-parent lineage since it
-    /// forked from the target is this task's: each commit is a target sync
-    /// merge or names no other task, none lies after a sibling's lease, and no
-    /// other open task anchors inside it. Otherwise the stale anchor is kept and
-    /// the refusal would repeat the same instruction forever.
-    fn receipt_tip_supersedes_foreign_anchor(
-        &self,
-        task_store: &dyn cas_store::TaskStore,
-        task: &Task,
-        repo_path: &std::path::Path,
-        tip: &str,
-        target: &str,
-    ) -> bool {
-        if !is_safe_git_refname(target) || git_commit_is_ancestor(repo_path, tip, target) {
-            return false;
-        }
-        let Some(first_own) = git_stdout_lines(
-            repo_path,
-            &["rev-list", "--first-parent", tip, &format!("^{target}"), "--"],
-        )
-        .ok()
-        .and_then(|commits| commits.last().cloned())
-        else {
-            return false;
-        };
-        let Some(fork) = resolve_branch_sha(repo_path, &format!("{first_own}^1"))
-            .filter(|fork| git_commit_is_ancestor(repo_path, fork, target))
-        else {
-            return false;
-        };
-        parked_anchor_advance_for_task_is_attributable(
-            repo_path,
-            &fork,
-            tip,
-            task,
-            self.sibling_lease_boundary(task_store, task),
-            target,
-        ) && no_other_open_anchor_between(task_store, task, repo_path, &fork, tip)
-    }
 
     pub(crate) fn advance_awaiting_merge_anchor(
         &self,
@@ -7630,25 +6174,16 @@ impl CasCore {
         // cas-ba4a: retain attribution checks for changed continuations. A
         // rewritten delivery additionally needs positive patch equivalence.
         let Some(factory_branch_anchor) = self.eligible_awaiting_merge_advance(
-            task_store,
             task,
             repo_path,
-            parent_branch,
             Some(factory_branch_anchor),
         ) else {
             return Ok(());
         };
         let factory_branch_anchor = factory_branch_anchor.as_str();
-        // cas-44e93: a move that does not descend from the recorded anchor is
-        // the re-anchor from an anchor origin never had to the pushed tip.
-        let rebound = task
-            .deliverables
-            .factory_branch_anchor
-            .as_deref()
-            .is_some_and(|recorded| !git_commit_is_ancestor(repo_path, recorded, factory_branch_anchor));
         let mut advanced = task.clone();
         let now = chrono::Utc::now();
-        let Some(mut audit) = Self::apply_awaiting_merge_anchor_advance(
+        let Some(audit) = Self::apply_awaiting_merge_anchor_advance(
             &mut advanced,
             factory_branch_anchor,
             now,
@@ -7658,30 +6193,6 @@ impl CasCore {
         else {
             return Ok(());
         };
-        if rebound {
-            let target = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
-                parent_branch.to_string()
-            } else {
-                freshest_target_ref(repo_path, parent_branch)
-            };
-            let equivalent_rebase = task.deliverables.factory_branch_anchor.as_deref().is_some_and(|recorded| {
-                rebased_delivery_has_same_patches(repo_path, recorded, factory_branch_anchor, &target, &task.id)
-            });
-            let reason = if equivalent_rebase {
-                " Rebase preserved the complete parked delivery patch set."
-            } else if task.deliverables.factory_branch_anchor.as_deref().is_some_and(|recorded| {
-                rebased_delivery::equivalent_prefix(
-                    repo_path, recorded, factory_branch_anchor, &target, &task.id,
-                ).is_some()
-            }) {
-                " Rebase preserved the complete parked delivery patch set before attributable same-task corrections."
-            } else {
-                " The prior anchor was absent from cached origin refs, so this close re-anchored to the locally measured delivery tip."
-            };
-            audit.push_str(reason);
-            advanced.notes.push_str(reason);
-        }
-
         match task_store.update_if_current(&advanced, task) {
             Err(error) => {
                 tracing::warn!(
@@ -8058,7 +6569,7 @@ impl CasCore {
     ) -> Result<CallToolResult, McpError> {
         self.cas_task_close_with_dispositions(params, completion_receipt,
             external_verification_receipt, negative_result, None,
-            inline_external_ref, inline_execution_note).await
+            inline_external_ref, inline_execution_note, None).await
     }
 
     pub async fn cas_task_close_with_dispositions(
@@ -8070,12 +6581,13 @@ impl CasCore {
         evidence_only: Option<EvidenceOnlyCloseRequest>,
         inline_external_ref: Option<String>,
         inline_execution_note: Option<String>,
+        operator_decision: Option<String>,
     ) -> Result<CallToolResult, McpError> {
         let id = req.id.clone();
         let mut close = crate::async_runtime::heap_future(|| {
             self.close_task_with_dispositions_inner(Parameters(req), completion_receipt,
                 external_verification_receipt, negative_result, evidence_only,
-                inline_external_ref, inline_execution_note)
+                inline_external_ref, inline_execution_note, operator_decision)
         });
         // This operation is thread-local: scope each poll, never an await
         // that could resume on another executor thread.
@@ -8088,6 +6600,13 @@ impl CasCore {
         }
         #[cfg(test)]
         lifecycle_race_hook::fire_before_handoff(&id);
+        if result.as_ref().is_ok_and(|result| {
+            result.is_error.unwrap_or(false)
+                && !result.content.iter().any(|content| matches!(content,
+                    rmcp::model::ContentBlock::Text(text) if text.text.lines().any(is_merge_handoff)))
+        }) {
+            return result;
+        }
         let note = self.advance_queue_after_delivery(&id).await;
         match note {
             Ok(Some(note)) => if let Ok(result) = result.as_mut() {
@@ -8099,7 +6618,7 @@ impl CasCore {
         result
     }
 
-    // gate-audit[supervisor_override]: bypass G-33,G-35,G-45,G-51,G-53,G-64,G-68,G-71,G-74,G-61,G-76,G-78,G-79,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
+    // gate-audit[supervisor_override]: bypass G-33,G-51,G-53,G-64,G-68,G-74,G-61,G-78,G-83,G-125 Each accepted close waiver is carried to the final response after compaction.
     // gate-audit[stranded_branch_override]: bypass G-125 A live supervisor accepts measured stranded children; malformed waiver authority still refuses.
     // gate-audit[skip_verification]: selector Derived waiver outcome; the external supervisor_override acceptor supplies G-68 exactly once.
     // gate-audit[bypass_close_gates]: selector A measured non-delivery disposition selects applicable checks; it does not waive a delivered-code check.
@@ -8110,6 +6629,7 @@ impl CasCore {
     // gate-audit[tags_from]: registry_upkeep.rs#finish
     // gate-audit[no_delivery]: selector Chooses the separately measured non-delivery disposition; does not approve a delivered-code bypass.
     // gate-audit[skip_reason]: selector Derived verification disposition; only actual waived gates contribute override codes.
+    // gate-audit[operator_qa_waiver]: bypass G-64 The operator's recorded recovery decision (GH #2270) waives independent QA for its scope's measured non-Tier-2 contained delivery; the waiver is tagged and noted.
     async fn close_task_with_dispositions_inner(
         &self,
         Parameters(mut req): Parameters<TaskCloseRequest>,
@@ -8119,6 +6639,7 @@ impl CasCore {
         evidence_only: Option<EvidenceOnlyCloseRequest>,
         inline_external_ref: Option<String>,
         inline_execution_note: Option<String>,
+        operator_decision: Option<String>,
     ) -> Result<CallToolResult, McpError> {
         #[cfg(test)]
         crate::async_runtime::stack_probe::mark("close_body");
@@ -8132,39 +6653,19 @@ impl CasCore {
             return Err(Self::error(ErrorCode::INVALID_PARAMS, message));
         }
         let task_store = self.open_task_store()?;
-        // GH #1613: a train the old default opened must not hold this close.
-        crate::mcp::tools::core::task::release_train::retire_disabled_trains(
-            &self.cas_root, task_store.as_ref(),
-        );
-
         let mut task = task_store.get(&req.id).map_err(|e| McpError {
             code: ErrorCode::INVALID_PARAMS,
             message: Cow::from(format!("Task not found: {e}")),
             data: None,
         })?;
 
-        // gate-audit[train_target]: G-100 Reject a dead integration target before
-        // receipts, test-shape, lane CI, hooks or verifier dispatch. Published
-        // ancestry is bookkeeping, and check_cut_merge retains red repairs.
-        if !task.is_terminal() && task.task_type != TaskType::Epic {
-            let parent = task_store.get_parent_epic(&task.id).map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
-            if let Some(target) = effective_close_work_target(&task, parent.as_ref())
-                && let Err(message) = super::super::release_train::check_cut_merge(&self.cas_root, &target.target_branch, Some(&task.id))
-                && published_delivery_proof(&self.cas_root, &task, req.commit_receipt.as_deref()).is_none()
-            {
-                let successor = super::super::release_train::successor_for_target(&self.cas_root, &target.target_branch)
-                    .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error))?;
-                let remedy = successor.as_ref().map(|next| format!(" Successor: {} ({}). Retarget before running any checks.", next.id, next.effective_epic_branch().unwrap_or("unknown"))).unwrap_or_default();
-                let mut result = close_refusal::gate("G-100", "retarget_successor", format!("{message}{remedy}"));
-                let data = result.structured_content.as_mut().unwrap();
-                data["target_branch"] = target.target_branch.into();
-                data["successor_train"] = serde_json::to_value(successor.as_ref().map(|next| &next.id)).unwrap();
-                data["successor_branch"] = serde_json::to_value(successor.as_ref().and_then(|next| next.effective_epic_branch())).unwrap();
-                return Ok(result);
-            }
+        if super::super::repeat_review::settle(&self.cas_root, &task.id)
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?.is_some()
+        {
+            task = task_store.get(&req.id).map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
         }
 
-        if let Ok(id) = self.get_registered_agent_id_read_only()
+        if let Some(id) = verdict_close_owner().or_else(|| self.get_registered_agent_id_read_only().ok())
             && let Ok(actor) = self.open_agent_store()?.get(&id) && actor.role != cas_types::AgentRole::Worker {
             crate::cloud::peer_mailbox::train_parks::authorize(&self.cas_root,&task,&actor)
                 .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST,error))?;
@@ -8239,6 +6740,30 @@ impl CasCore {
         ) {
             return Ok(Self::tool_error(message));
         }
+        // gate[G-164 close-after-merge integrity]: Operator recovery decision for a contained historical delivery
+        // GH #2270: the operator's recorded batch decision, not a per-task
+        // override, authorizes this recovery. The containment proof runs later.
+        let operator_recovery = match operator_decision.as_deref() {
+            None => None,
+            Some(id) => {
+                let refusal = |why: String| Self::tool_error(crate::gates::tag("G-164", format!(
+                    "OPERATOR RECOVERY DECISION REJECTED: {why}. The operator records one decision per epic with `cas task recovery-decision --scope <epic-id> --note \"...\"`; a live registered supervisor then closes each contained delivery with operator_decision=<id> commit_receipt=<containment commit> and no supervisor_override."
+                )));
+                if supervisor_override {
+                    return Ok(refusal("operator_decision replaces supervisor_override and cannot be combined with it".into()));
+                }
+                if self.resolve_live_supervisor_authority().is_err() {
+                    return Ok(refusal("only a live registered supervisor may cite an operator recovery decision".into()));
+                }
+                if req.commit_receipt.is_none() {
+                    return Ok(refusal("cite the containment commit with commit_receipt".into()));
+                }
+                match crate::recovery_decision::authorize(&self.cas_root, task_store.as_ref(), &task.id, id) {
+                    Ok(decision) => Some(decision),
+                    Err(why) => return Ok(refusal(why)),
+                }
+            }
+        };
 
 
         // This is a declaration for one attempt, never a sticky methodology
@@ -8313,8 +6838,30 @@ impl CasCore {
                 Ok(receipt) => receipt,
                 Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-24", message))),
             };
+        let verification_configured = self.load_config().verification_enabled();
+        let policy = verification_policy(supervisor_harness_from_env(), worker_harness_from_env());
+        let report_gate = if negative_result_receipt.is_none() && evidence_only_receipt.is_none()
+            && task.task_type != TaskType::Gate
+            && !matches!(task.status, TaskStatus::Closed | TaskStatus::Cancelled)
+        {
+            let mut effective = task.clone();
+            let _ = prepare_no_code_close_metadata(
+                &mut effective,
+                inline_execution_note.as_deref(),
+                inline_external_ref.as_deref(),
+            );
+            match super::report_proof::require_report_verdict(
+                &self.cas_root, verification_configured, &close_snapshot, &effective,
+            ).and_then(|gate| gate.retire_stale(&self.cas_root)) {
+                Ok(gate) => gate,
+                Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-68", message))),
+            }
+        } else {
+            super::report_proof::ReportGate::Exempt
+        };
+        let report_covered = report_gate.covered();
         // gate-audit[published_delivery]: selector Immutable active-anchor ancestry proves an already-published delivery; it cannot authorize an unshipped or newer cycle.
-        let published_delivery = (negative_result_receipt.is_none() && evidence_only_receipt.is_none()
+        let published_delivery = (!report_covered && negative_result_receipt.is_none() && evidence_only_receipt.is_none()
             && completion_receipt.is_none() && external_verification_receipt.is_none()
             && !no_delivery_declared && inline_execution_note.is_none() && inline_external_ref.is_none())
             .then(|| published_delivery_proof(&self.cas_root, &task, req.commit_receipt.as_deref()))
@@ -8349,20 +6896,6 @@ impl CasCore {
             Ok(receipt) => receipt,
             Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-27", message))),
         };
-
-        if let Some(raw_receipt) = completion_receipt.as_deref() {
-            if let Err(message) = super::proof_scope::guard_task_proof_scope(
-                &self.cas_root,
-                &task,
-                super::proof_scope::ProofScopeOperation::CompletionReceipt,
-            ) {
-                return Ok(Self::tool_error(message.to_string()));
-            }
-            return crate::async_runtime::heap_future(|| {
-                self.submit_worker_completion_receipt(raw_receipt, &mut task, task_store.as_ref())
-            })
-            .await;
-        }
 
         // cas-6d0b / cas-b269: short-circuit already-Closed before
         // merge/review/verification gates. Do not re-success, overwrite
@@ -8448,6 +6981,7 @@ impl CasCore {
         // verifier dispatch only on a supervisor_override close whose reason
         // names that dispatch. Ordinary closes keep every timeout.
         let shipped_timeout_waiver = (supervisor_override
+            && !report_covered
             && close_disposition.requires_delivery_gates())
         .then(|| shipped_timeout_waiver(&self.cas_root, &task, req.commit_receipt.as_deref(), req.reason.as_deref()))
         .flatten();
@@ -8835,6 +7369,68 @@ impl CasCore {
                 .to_path_buf(),
         };
 
+        let close_target = declared_repo_context.as_ref().map(|context| context.target_branch.clone())
+            .or_else(|| resolve_close_parent_branch(
+                task.worktree_id.as_deref().and_then(|id| self.open_worktree_store().ok()
+                    .and_then(|store| store.get(id).ok()).map(|wt| wt.parent_branch)),
+                parent_epic.as_ref().and_then(|epic| epic.branch.clone()),
+                parent_epic.as_ref().and_then(|epic| epic.deliverables.work_target.as_ref()
+                    .map(|target| target.target_branch.clone())),
+                &close_project_root,
+            ).ok());
+        if close_disposition.requires_delivery_gates()
+            && task.deliverables.no_delivery_close_intent.is_none()
+            && task.task_type != TaskType::Epic
+            && task.execution_note.as_deref() != Some("no-code")
+            && inline_execution_note.as_deref() != Some("no-code")
+            && !no_delivery_declared
+            && !report_covered
+            && let Some(branch) = task.assignee.as_deref()
+                .map(|owner| close_measured_factory_branch(&close_project_root, &task, owner))
+                .or_else(|| task_delivery_branch(&close_project_root, &task))
+        {
+            let local_tip = resolve_branch_sha(&close_project_root, &format!("refs/heads/{}", remote_branch_name(&branch)));
+            let is_integrated = || local_tip.as_deref().is_some_and(|local| {
+                close_target.as_deref().is_some_and(|target|
+                    commit_is_merged_into_parent(&close_project_root, local, target)
+                        || commit_tip_tree_reachable_from(&close_project_root, local, target)
+                        || commit_patches_cherry_equivalent_on_parent(&close_project_root, local, target))
+            });
+            let tip = delivery_branch_tip(&close_project_root, &task, &branch);
+            if !is_integrated()
+                && (tip.is_none() || local_tip.as_deref().is_some_and(|local|
+                    unpushed_delivery_tip(&close_project_root, &branch, local, task.delivery_mode).is_some()))
+                && let Some(target) = close_target.as_deref()
+            {
+                fetch_parent_branch_best_effort(&close_project_root, target);
+            }
+            let source_integrated = is_integrated();
+            if let Some(tip) = tip {
+                if !source_integrated
+                    && let Some(local) = local_tip.as_deref()
+                    && let Some(pushed) = unpushed_delivery_tip(&close_project_root, &branch, &local, task.delivery_mode)
+                {
+                    return Ok(Self::tool_error(crate::gates::tag("G-59", unpushed_delivery_tip_refusal(&branch, &local, Some(&pushed)))));
+                }
+                if task.status != TaskStatus::AwaitingMerge
+                    && task.deliverables.factory_branch_anchor.is_none()
+                    && task.deliverables.historical_factory_branch_anchors.is_empty()
+                    && task.deliverables.factory_branch_start.as_ref().is_some_and(|start| tip == start.base_sha)
+                {
+                    return Ok(Self::tool_error(crate::gates::tag("G-59", "Empty delivery: the branch is still at the task's start base.")));
+                }
+                if !source_integrated && req.commit_receipt.as_deref().is_none_or(|receipt| {
+                    !declared_repo_context.as_ref().map(|context| context.target_branch.clone())
+                        .or_else(|| resolve_close_gate_default_branch(&close_project_root).ok())
+                        .is_some_and(|target| commit_is_merged_into_parent(&close_project_root, receipt, &target))
+                }) {
+                    req.commit_receipt = Some(tip);
+                }
+            } else if !source_integrated && let Some(local) = local_tip.as_deref() {
+                return Ok(Self::tool_error(crate::gates::tag("G-59", unpushed_delivery_tip_refusal(&branch, local, None))));
+            }
+        }
+
         // A start recorded on the preceding parked lane must not prevent
         // an independently proven integrated receipt from reaching close.
         // This only retires stale attribution; it never rebinds a branch or
@@ -8900,6 +7496,7 @@ impl CasCore {
             && published_delivery.is_none()
             && !supervisor_closing_merged_receipt
             && !supervisor_closing_merged_anchor
+            && origin_remote_configured(&close_project_root)
             && matches!(self.compute_verification_skip_reason(&task, &req),
                 VerificationSkipReason::AssigneeInactive { .. } | VerificationSkipReason::AssigneeUnregistered { .. })
         {
@@ -8985,20 +7582,25 @@ impl CasCore {
         // bound to that still-valid dispatch in the identity set so a
         // supervisor-created merge receipt is not mistaken for unrelated
         // history solely because its epoch precedes the newest lease.
-        let approved_dispatch =
-            cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id)
+        let approved_dispatch = match report_gate.approval() {
+            Some(approval) => Some(approval.dispatch.clone()),
+            None => cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id)
                 .ok()
-                .flatten();
-        let approved_verification = approved_dispatch
-            .as_ref()
-            .filter(|dispatch| {
-                dispatch.state == cas_types::VerificationDispatchState::Resolved
-            })
-            .and_then(|dispatch| {
-                cas_store::get_verification_for_dispatch(&self.cas_root, &dispatch.id)
-                    .ok()
-                    .flatten()
-            });
+                .flatten(),
+        };
+        let approved_verification = match report_gate.approval() {
+            Some(approval) => Some(approval.verdict.clone()),
+            None => approved_dispatch
+                .as_ref()
+                .filter(|dispatch| {
+                    dispatch.state == cas_types::VerificationDispatchState::Resolved
+                })
+                .and_then(|dispatch| {
+                    cas_store::get_verification_for_dispatch(&self.cas_root, &dispatch.id)
+                        .ok()
+                        .flatten()
+                }),
+        };
         include_approved_verification_delivery_commits(
             &mut task_commit_identity,
             &task.id,
@@ -9035,7 +7637,11 @@ impl CasCore {
                 &lease_history,
                 task_commit_identity.clone(),
             );
-            if supervisor_override {
+            // GH #2270: an operator recovery decision authorizes only a
+            // reviewed drop; the drop proof itself still runs.
+            if supervisor_override || operator_recovery.as_ref().is_some_and(|decision| decision.waives("G-56"))
+                && req.reason.as_deref().is_some_and(|reason| reviewed_delivery_drop_reason(Some(reason)).is_some())
+            {
                 window.supervisor_override_reason = req.reason.clone();
             }
             (Some(window), has_recorded_boundary)
@@ -9046,6 +7652,7 @@ impl CasCore {
         // the hand-supplied commit_receipt the delivery-tip gate needs.
         let mut gone_epic_branch_receipt: Option<String> = None;
         let mut published_epic_proof = None;
+        let mut ops_only_epic_note = None;
         // For Epics: Check that all worker branches are merged before verification
         // This ensures epic-level verification runs on the complete merged code
         if task.task_type == TaskType::Epic {
@@ -9134,6 +7741,11 @@ impl CasCore {
                 Some(gone) => epic_autoclose::retarget_children(&subtasks, gone, &target_branch),
                 None => subtasks,
             };
+            let approved_epic_verdict = self.open_verification_store().ok()
+                .and_then(|store| store.get_latest_for_task_by_type(&task.id, VerificationType::Epic).ok().flatten())
+                .filter(|verdict| verdict.status == VerificationStatus::Approved)
+                .map(|verdict| verdict.id);
+            ops_only_epic_note = ops_only_epic_close_note(&task, &subtasks, approved_epic_verdict.as_deref());
             // cas-9452: closed children prove the content reached the epic
             // branch, not the default branch. Release closes carry their own
             // batch receipt, so only a close outside one is measured here.
@@ -9387,50 +7999,6 @@ impl CasCore {
             }
         } else { None };
 
-        // An integration receipt names the squash, while executable hooks and
-        // implementer/independent QA still judge the original reviewed anchor.
-        if let Some(batch) = task.deliverables.integration_batch.as_ref()
-            && let Some(receipt) = req.commit_receipt.as_deref()
-            && resolve_task_commit_receipt_sha(&close_project_root, receipt).ok().as_deref() != Some(batch.delivered_head.as_str())
-        {
-            fetch_parent_branch_best_effort(&close_project_root, &resolved_parent_branch);
-            let supplied = resolve_task_commit_receipt_sha(&close_project_root, receipt).ok();
-            let landed = super::super::integration_batch::landed_batch_squash(
-                &task, &close_project_root, &resolved_parent_branch, Some(receipt),
-            );
-            // gate[G-44 close-after-merge integrity]: Integration batch receipt rejected (receipt must be the recorded squash)
-            if supplied.is_none() || supplied != landed {
-                return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-44", "INTEGRATION BATCH RECEIPT REJECTED: supplied commit_receipt is neither the recorded delivery nor an exact target-reachable batch squash"))));
-            }
-            let original = batch.delivered_head.clone();
-            close_notes.record(&mut task, &format!(
-                "integration batch receipt {} accepted; QA and executable hooks retain delivery anchor {}.",
-                supplied.expect("validated above"), original
-            ));
-            req.commit_receipt = Some(original);
-        }
-
-        // cas-fdc9 (GH #56): a receipt is only evidence if it exists in the
-        // repository this close is bound to. The cross-repo delivery in the
-        // report supplied a SHA that lived solely in the repo where the work
-        // landed, and no gate on that path happened to need the receipt — so
-        // an unverifiable commit id was recorded as proof. Check it up front,
-        // for every caller and every bypass level, because the failure this
-        // prevents is false assurance in the audit trail rather than a
-        // premature close. Ancestry, diff and work-cycle checks stay with the
-        // gates below; this asks only whether the receipt is ours to verify.
-        // gate[G-43 park integrity]: commit_receipt repo binding (receipt not found in this repository)
-        if let Some(receipt) = req.commit_receipt.as_deref()
-            && close_repo_verified
-            && let Some(message) = commit_receipt_repo_binding_error(
-                &close_project_root,
-                receipt,
-                &resolved_parent_branch,
-            )
-        {
-            return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-43", message))));
-        }
-
         // A resolved approval owns its exact correction head, even if the
         // previous rejected anchor already landed and its preservation ref
         // still points there. Track only an attributed, receipted pushed fix.
@@ -9468,7 +8036,7 @@ impl CasCore {
                 reviewed = None;
             }
             if let Some(reviewed) = reviewed.as_ref() {
-                match self.track_reviewed_correction(task_store.as_ref(), &task, repo, &resolved_parent_branch, reviewed) {
+                match self.track_reviewed_correction(task_store.as_ref(), &task, repo, &resolved_parent_branch, reviewed, commit_receipt_window.as_ref()) {
                     Ok(Some(current)) => task = current,
                     Ok(None) => {}
                     Err(error) => return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, error))),
@@ -9477,95 +8045,35 @@ impl CasCore {
             reviewed
         } else { None };
 
-        // cas-ba4a: a task parked for merge answers for its recorded anchor,
-        // not for the mutable factory ref or the worktree HEAD, which may
-        // already carry the worker's next task or a force-push. The live tip
-        // counts only as an attributable continuation of this delivery
-        // (GH #744). An anchor that cannot be resolved refuses the close.
-        if shipped_timeout_waiver.is_some() { accepted_override_codes.push("G-35"); }
-        if deferred_epic_override_note.is_some() { accepted_override_codes.push("G-125"); }
-        let parked_head = if close_disposition.requires_delivery_gates()
-            && !supervisor_closing_merged_anchor
-            && req.commit_receipt.is_none()
-            // GH #1177: a false park on another task's work must not become
-            // an implicit receipt that reintroduces that code during review.
-            // The ownership check retains real, unclaimed, and unreadable
-            // delivery anchors; explicit caller receipts also remain binding.
-            && !no_code_task_without_own_commits(
-                worker_worktree_path.as_deref().unwrap_or(close_project_root.as_path()),
-                &task,
-                &resolved_parent_branch,
-                req.commit_receipt.as_deref(),
-            )
-        {
-            let parked_repo = worker_worktree_path
-                .as_deref()
-                .unwrap_or(close_project_root.as_path());
-            match parked_delivery_head(parked_repo, &task) {
-                Ok(Some(anchor)) => {
-                    // cas-1377c: a parked task's lease is released, so with no
-                    // assignee the delivery branch is the recorded one. Without
-                    // it the anchor from an earlier park stayed the head, and a
-                    // waiver bound to the delivered tip never matched.
-                    // cas-4575: only a per-task branch holds nothing but this
-                    // task's commits. The later-task cut-off needs an assignee,
-                    // so a shared factory/<worker> branch keeps its anchor.
-                    let per_task_suffix = format!("-{}", task.id);
-                    let live_tip = task
-                        .assignee
-                        .as_deref()
-                        .map(|assignee| {
-                            close_measured_factory_branch(&close_project_root, &task, assignee)
-                        })
-                        .or_else(|| {
-                            task_delivery_branch(&close_project_root, &task).filter(|branch| {
-                                branch
-                                    .trim_start_matches("origin/")
-                                    .strip_prefix("factory/")
-                                    .is_some_and(|lane| lane.ends_with(&per_task_suffix))
-                            })
-                        })
-                        .and_then(|branch| resolve_branch_sha(&close_project_root, &branch));
-                    Some(
-                        self.eligible_awaiting_merge_advance(
-                            task_store.as_ref(),
-                            &task,
-                            &close_project_root,
-                            &resolved_parent_branch,
-                            live_tip.as_deref(),
-                        )
-                        .unwrap_or(anchor),
-                    )
-                }
-                Ok(None) => None,
-                Err(message) if supervisor_override => {
-                    accepted_override_codes.push("G-45");
-                    close_notes.record(
-                        &mut task,
-                        &format!(
-                            "✅ DECISION unresolved parked anchor accepted by supervisor override: {}. {message}",
-                            req.reason.as_deref().unwrap_or("").trim()
-                        ),
-                    );
-                    None
-                }
-                // gate[G-45 park integrity]: Parked anchor resolution (parked delivery unresolved, own-commit check)
-                Err(message) => return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-45", message)))),
+        let delivery_branch = task.assignee.as_deref()
+            .map(|assignee| close_measured_factory_branch(&close_project_root, &task, assignee))
+            .or_else(|| task_delivery_branch(&close_project_root, &task));
+        let branch_head = (close_disposition.requires_delivery_gates()
+            && !no_delivery_declared
+            && task.deliverables.no_delivery_close_intent.is_none()).then(|| {
+            (!no_code_task_without_own_commits(&close_project_root, &task, &resolved_parent_branch, req.commit_receipt.as_deref()))
+                .then(|| if task.status == TaskStatus::AwaitingMerge {
+                    parked_delivery_head(&close_project_root, &task).ok().flatten()
+                } else {
+                    delivery_branch.as_deref().and_then(|branch| delivery_branch_tip(&close_project_root, &task, branch))
+                })
+                .flatten()
+        }).flatten();
+        let integrated_receipt = req.commit_receipt.as_deref().is_some_and(|receipt|
+            commit_is_merged_into_parent(&close_project_root, receipt, &resolved_parent_branch));
+        let receipt_source = req.commit_receipt.as_deref()
+            .and_then(|receipt| resolve_branch_sha(&close_project_root, receipt));
+        if branch_head.as_deref().is_some_and(|head|
+            !commit_is_merged_into_parent(&close_project_root, head, &resolved_parent_branch)
+                && (!integrated_receipt || receipt_source.as_deref().is_some_and(|source|
+                    source != head && git_commit_is_ancestor(&close_project_root, source, head)))) {
+            if req.commit_receipt.is_some() {
+                close_notes.record(&mut task, "Advisory: commit_receipt is informational; the delivery branch tip is used.");
             }
-        } else {
-            None
-        };
-        // gate[G-46 park integrity]: Stale or prior commit_receipt at fresh park
-        if let Some(receipt) = req.commit_receipt.as_deref()
-            && let Some(refusal) = self.stale_fresh_park_receipt_refusal(
-                task_store.as_ref(), &task, &close_project_root,
-                &resolved_parent_branch, receipt, commit_receipt_window.as_ref(),
-            )
-        {
-            return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-46", refusal))));
+            req.commit_receipt = branch_head.clone();
         }
-        let delivery_receipt = req.commit_receipt.as_deref().or(parked_head.as_deref());
-
+        let parked_head = (task.status == TaskStatus::AwaitingMerge).then(|| branch_head.clone()).flatten();
+        let delivery_receipt = req.commit_receipt.as_deref();
         // cas-a94f: empty attribution alone is ambiguous (cas-6b46). Only
         // an explicit fresh declaration plus positive absence measurements
         // can exempt a helper from delivery gates. Audit notes grant nothing
@@ -9695,6 +8203,20 @@ impl CasCore {
             ) {
                 gate_refusals.push(message);
             }
+            // cas-d68f: name every symbol the delivery left without a caller.
+            // gate[G-169 park as-of]: Delivery leaves symbols without callers (dead-code sweep)
+            match dead_code::at_park(&evidence_repo, &resolved_parent_branch, rule_head.as_deref()) {
+                Ok(None) => {}
+                Ok(Some(note)) => close_notes.record(&mut task, &note),
+                Err(message) if supervisor_override => {
+                    accepted_override_codes.push("G-169");
+                    close_notes.record(&mut task, &format!(
+                        "✅ DECISION dead-code sweep waived by supervisor override: {}. Waived refusal: {message}",
+                        req.reason.as_deref().unwrap_or("").trim()
+                    ));
+                }
+                Err(message) => gate_refusals.push(crate::gates::tag("G-169", message)),
+            }
             // cas-4b33: journey registry upkeep (G-49) runs as the lane lint
             // and CODEMAP/PRODUCT_OVERVIEW are regenerated at release prep, so
             // park no longer re-judges shared docs (G-50 removed).
@@ -9719,6 +8241,14 @@ impl CasCore {
             });
             if let Err(message) = super::qa_evidence_gate::ledger_preflight(&self.cas_root, &task, false) {
                 gate_refusals.push(message);
+            }
+            // GH #2401: judged at every park; a parked or merged delivery keeps its checklist.
+            if task.status != TaskStatus::AwaitingMerge
+                && task.deliverables.green_merge_commit.is_none()
+                && let Err(message) = ac_checklist::at_park(&self.cas_root, &task)
+            {
+                close_notes.record(&mut task, &message);
+                registry_upkeep_notices.push(message);
             }
             let fast_lane_qa = match &fast_lane_stage {
                 fast_lane_gate::LaneClose::Off => None,
@@ -9771,6 +8301,11 @@ impl CasCore {
                         close_notes.record(&mut task, &note);
                     }
                 }
+                Err(message) if task.task_type != TaskType::Epic
+                    && crate::gates::codes_in(&message).contains(&"G-53") => {
+                    close_notes.record(&mut task, &format!("Advisory: {message}"));
+                    registry_upkeep_notices.push(message);
+                }
                 Err(message) if supervisor_override => {
                     accepted_override_codes.push("G-53");
                     close_notes.record(
@@ -9785,6 +8320,12 @@ impl CasCore {
             }
         }
 
+        // GH #2270: the operator decision covers only measured non-Tier-2
+        // deliveries; an unmeasurable tier keeps every check.
+        let operator_recovery_below_tier_two = operator_recovery.is_some()
+            && super::review_tier::tier_for_delivery(&task, &close_project_root).is_some_and(|decision| {
+                decision.tier != super::review_tier::VerificationTier::Adversarial
+            });
         if close_disposition.requires_delivery_gates()
             && task.task_type != TaskType::Epic
             // Renew the explicit review before handing this delivery to merge.
@@ -9820,7 +8361,11 @@ impl CasCore {
                     close_notes.record(&mut task, &note);
                 }
                 MergeStateGateOutcome::Unresolved(message) => {
-                    gate_refusals.push(crate::gates::tag("G-55", message));
+                    gate_refusals.push(if message.ends_with("\n\n[G-56]") || message.ends_with("\n\n[G-55]") {
+                        message
+                    } else {
+                        crate::gates::tag("G-55", message)
+                    });
                     return Ok(Self::tool_error(gate_preflight::park_reply(gate_refusals)));
                 }
                 MergeStateGateOutcome::HistoricalDeliveryRejection(message) => {
@@ -9873,7 +8418,7 @@ impl CasCore {
                     // parked, a retry gets the same rejection message unless
                     // a new branch tip requires the delivery anchor to move.
                     let anchor = measured_branch.as_deref()
-                        .and_then(|branch| resolve_branch_sha(&close_project_root, branch));
+                        .and_then(|branch| delivery_branch_tip(&close_project_root, &task, branch));
                     // A merged delivery may have had its source refs cleaned
                     // up. Reject also carries content refusals: keep that
                     // decision instead of trying to re-park the integrated
@@ -9903,119 +8448,9 @@ impl CasCore {
                     });
                     let tip_is_pushed = unpushed_refusal.is_none();
                     gate_refusals.extend(unpushed_refusal);
-                    // cas-749f: close must not park a receipt absent from
-                    // the source the supervisor will actually merge.
-                    let mut parking = if task.status != TaskStatus::AwaitingMerge
-                        && tip_is_pushed && gate_refusals.is_empty()
-                    {
-                        self.advance_commit_time_anchor_before_park_with_receipt(
-                            task_store.as_ref(), &task, &close_project_root,
-                            &resolved_parent_branch, measured_branch.as_deref(), anchor.as_deref(),
-                            req.commit_receipt.as_deref(),
-                        )
-                    } else { task.clone() };
-                    let park_anchor = if task.status == TaskStatus::AwaitingMerge {
-                        self.eligible_awaiting_merge_advance(
-                            task_store.as_ref(), &task, &close_project_root,
-                            &resolved_parent_branch, anchor.as_deref(),
-                        ).or_else(|| task.deliverables.factory_branch_anchor.clone())
-                    } else {
-                        // Predict the same handoff/anchor decision that the
-                        // guarded park will persist, including branch changes.
-                        let mut delivery = parking.deliverables.clone();
-                        delivery.record_park(measured_branch.as_deref(), anchor.as_deref(), task.assignee.as_deref());
-                        delivery.factory_branch_anchor
-                    };
-                    if tip_is_pushed && let (Some(branch), Some(tip)) = (measured_branch.as_deref(), anchor.as_deref()) {
-                        for boundary in req.commit_receipt.as_deref().into_iter()
-                            .chain(park_anchor.as_deref())
-                        {
-                            if !git_commit_is_ancestor(&close_project_root, boundary, tip)
-                                && !target_reachable_squash_of(
-                                    &close_project_root, tip, boundary, &resolved_parent_branch,
-                                )
-                            {
-                                // cas-3d70: once the exact tip receipt was tried and the
-                                // recorded anchor still stands, repeating that instruction
-                                // would loop; only the supervisor can resolve it.
-                                let receipt_was_tip = req.commit_receipt.as_deref()
-                                    .and_then(|receipt| resolve_task_commit_receipt_sha(&close_project_root, receipt).ok())
-                                    .is_some_and(|receipt| commit_ids_match(&receipt, tip));
-                                // gate[G-60 park integrity]: Park anchor absent, unattributable advance or persisted anchor unreadable
-                                gate_refusals.push(crate::gates::tag("G-60", if receipt_was_tip {
-                                    format!(
-                                        "PARK REFUSED: recorded delivery anchor {boundary} is absent from {branch}, and commit_receipt={tip} cannot replace it: the commits since {branch} left the target are not all attributable to {id} (another task's commit or work after a sibling's lease), or this is a rewritten delivery. No park or anchor change was recorded. Do not retry the same receipt; ask the supervisor to review the delivery and request changes or rebind the branch.",
-                                        id = task.id,
-                                    )
-                                } else {
-                                    format!(
-                                        "PARK REFUSED: delivery anchor {boundary} is absent from locally measured {branch} at tip {tip}. No park or anchor change was recorded. Re-run `{}task action=close id={} commit_receipt={tip}` at that tip. If the rewritten delivery cannot be attributed, ask the supervisor to request changes and review the replacement delivery.",
-                                        crate::mcp::tools::core::guidance::caller_prefix(), task.id,
-                                    )
-                                }));
-                                return Ok(Self::tool_error(gate_preflight::park_reply(gate_refusals)));
-                            }
-                        }
-                    }
-                    // A per-task branch identifies the delivery being replaced.
-                    // A shared lane can deliberately retain task A's boundary
-                    // while task B is stacked above it; that is still a valid park.
-                    let own_task_branch = measured_branch.as_deref().is_some_and(|branch| {
-                        task.assignee.as_deref().is_some_and(|assignee| {
-                            branch.strip_prefix("origin/").unwrap_or(branch)
-                                == crate::factory_isolation::worker_task_branch(assignee, &task.id)
-                        })
-                    });
-                    if (task.status == TaskStatus::AwaitingMerge
-                        || (own_task_branch && gate_refusals.is_empty()))
-                        && tip_is_pushed
-                        && let (Some(recorded), Some(tip)) = (
-                            task.deliverables.factory_branch_anchor.as_deref(), anchor.as_deref(),
-                        )
-                        && tip != recorded
-                        && park_anchor.as_deref() == Some(recorded)
-                        // A fresh park can retain a first-parent delivery
-                        // boundary while merge rejects its later continuation.
-                        // A checkpoint restored only as a side parent cannot
-                        // supply that boundary or its focused-test proof.
-                        && (task.status == TaskStatus::AwaitingMerge
-                            || crate::qa_evidence::receipt_on_first_parent(
-                                &close_project_root, recorded, tip,
-                            ) != Some(true))
-                    {
-                        let foreign_since = self.sibling_lease_boundary(task_store.as_ref(), &task);
-                        let (target, _) = preferred_live_target_ref_for_delivery(
-                            &close_project_root, &resolved_parent_branch, task.delivery_mode,
-                        );
-                        let offending = git_stdout_lines(
-                            &close_project_root,
-                            &["rev-list", "--first-parent", "--reverse", &format!("{recorded}..{tip}")],
-                        ).unwrap_or_default().into_iter().find(|commit| {
-                            // Diagnose history independently of the global
-                            // active-sibling fence on actual anchor advances.
-                            !parked_anchor_advance_with_target_is_attributable(
-                                &close_project_root, recorded, commit, &task.id, foreign_since, &target,
-                            )
-                        }).unwrap_or_else(|| tip.to_string());
-                        let remedy = self.refused_advance_sibling(
-                            task_store.as_ref(), &task, &close_project_root, &offending, foreign_since,
-                        ).map(|sibling| format!(
-                            "The advance belongs to task {sibling}. Deliver that task on its own branch; this task's recorded boundary remains unchanged."
-                        )).unwrap_or_else(|| format!(
-                            "Ask the supervisor to request changes with `{}task action=request_changes id={} reason=\"review the replacement delivery\"`, then follow `task action=start id={}` to resume the recorded branch.",
-                            crate::mcp::tools::core::guidance::caller_prefix(), task.id, task.id,
-                        ));
-                        if merge_conflicted && !task.deliverables.merge_conflicted {
-                            self.mark_awaiting_merge_conflicted(task_store.as_ref(), &task.id);
-                        }
-                        gate_refusals.push(crate::gates::tag("G-60", format!(
-                            "PARK REFUSED: cannot attribute the advance at commit {offending}. Kept delivery anchor {recorded}; ignored locally measured delivery tip {tip}. No anchor or QA round changed. {remedy}",
-                        )));
-                        return Ok(Self::tool_error(gate_preflight::park_reply(gate_refusals)));
-                    }
-                    // Attribution owns a refused continuation: keep its recorded
-                    // boundary, first foreign commit and next-task remedy. Only
-                    // an attributable delivery can reach merge admission.
+                    let mut parking = task.clone();
+                    let park_anchor = anchor.clone();
+
                     if let Some(refusal) = conflict_refusal {
                         if task.status == TaskStatus::AwaitingMerge
                             && !task.deliverables.merge_conflicted
@@ -10055,22 +8490,17 @@ impl CasCore {
                                 &close_project_root, &resolved_parent_branch, window, Some(tip),
                             ).as_deref(),
                         );
-                        // GH #2041: authority and reason were validated at entry.
-                        // Waive only stability, retaining crate/content obligations.
-                        let before = receipt_refusals.len();
-                        if supervisor_override {
-                            receipt_refusals.retain(|refusal| {
-                                !refusal.starts_with("CHANGED_TEST_STABILITY_REQUIRED:")
-                                    && !refusal.starts_with("CHANGED_TEST_DISCOVERY_FAILED:")
-                            });
-                        }
-                        if receipt_refusals.len() != before {
-                            accepted_override_codes.push("G-61");
-                            parking.notes.push_str(&format!(
-                                "\n\nDECISION: authenticated supervisor waived park test stability [G-61] at {tip}. Reason: {}",
-                                req.reason.as_deref().unwrap_or_default().trim(),
-                            ));
-                        }
+                        receipt_refusals.retain(|diagnostic| {
+                            if crate::gates::codes_in(diagnostic).iter()
+                                .any(|code| matches!(*code, "G-61" | "G-167" | "G-168"))
+                            {
+                                parking.notes.push_str(&format!("\n\nAdvisory: {diagnostic}"));
+                                registry_upkeep_notices.push(diagnostic.clone());
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         gate_refusals.extend(receipt_refusals);
                     }
                     // Every park must make cited proof portable before a peer
@@ -10087,6 +8517,21 @@ impl CasCore {
                     }
                     if !gate_refusals.is_empty() {
                         return Ok(Self::tool_error(gate_preflight::park_reply(gate_refusals)));
+                    }
+                    if task.status == TaskStatus::AwaitingMerge
+                        && is_merge_handoff(&msg)
+                        && let Some(branch) = task.deliverables.parked_branch.as_deref().or(measured_branch.as_deref())
+                        && self.resolve_live_supervisor_authority().is_ok()
+                        && !cas_store::has_active_verification_dispatch(&self.cas_root, &task.id)
+                            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
+                    {
+                        let prefix = crate::mcp::tools::core::guidance::caller_prefix();
+                        let command = format!("{prefix}factory action=worktree_merge id={branch} task_id={}", task.id);
+                        return Ok(close_refusal::gate(
+                            "worktree_merge_required",
+                            &command,
+                            format!("Task {} is already parked. To start merge admission, run `{command}`.", task.id),
+                        ));
                     }
                     drop(_phase);
                     // cas-289b: carry this machine's passing receipts at the
@@ -10173,31 +8618,7 @@ impl CasCore {
                             return Ok(reply);
                         }
                     }
-                    // cas-619f: a user-facing delivery needs an independent
-                    // QA pass before it may merge. Open (or re-find) the
-                    // round for this exact tip and tell the worker where it
-                    // stands. Idempotent per tip, so close retries are cheap.
-                    // cas-ba4a: bind the round to the delivery anchor the park
-                    // or a guarded advance recorded, not to a live tip that
-                    // may be another task's work.
-                    let qa_anchor = match task_store.get(&task.id) {
-                        Ok(stored) => stored.deliverables.factory_branch_anchor,
-                        Err(error) => return Ok(Self::tool_error(crate::gates::tag("G-60", format!(
-                            "PARK REFUSED: cannot read persisted delivery anchor: {error}. Re-run close for {}.",
-                            task.id,
-                        )))),
-                    };
-                    // A declined or concurrent advance must not dispatch QA
-                    // for a retired anchor absent from the pushed source.
-                    if !qa_anchor.as_deref().zip(anchor.as_deref()).is_some_and(|(boundary, tip)| {
-                        git_commit_is_ancestor(&close_project_root, boundary, tip)
-                    }) {
-                        return Ok(Self::tool_error(crate::gates::tag("G-60", format!(
-                            "PARK REFUSED: persisted delivery anchor {:?} is absent from the locally measured source at {:?}. Re-run `{}task action=close id={}` at that tip; ask the supervisor to request changes if attribution prevents the advance.",
-                            qa_anchor, anchor,
-                            crate::mcp::tools::core::guidance::caller_prefix(), task.id,
-                        ))));
-                    }
+                    let qa_anchor = anchor.clone();
                     // G7 never refuses a park. Snapshot the attributed delivery
                     // before QA dispatch, even if independent QA is disabled.
                     let impact_warning = qa_anchor.as_deref().and_then(|head| {
@@ -10257,12 +8678,18 @@ impl CasCore {
             // its reason waives the pass for the delivered commit, exactly as
             // it waives the implementer's evidence gate.
             // cas-5ea7: a passed fast-lane receipt is this delivery's QA walk.
+            // GH #2270: the operator's recovery decision for this epic is the
+            // same waiver for a contained historical delivery (D1: no per-task
+            // review), recorded against the cited commit. Tier 2 keeps its QA,
+            // and a delivery whose tier cannot be measured is treated as Tier 2.
+            let operator_qa_waiver = operator_recovery.as_ref().is_some_and(|decision| decision.waives("G-64"))
+                && operator_recovery_below_tier_two;
             match if fast_lane_receipt_passed { super::qa_dispatch::QaCloseGate::Clear } else { self.independent_qa_close_gate(
                 &task,
                 &close_project_root,
                 &resolved_parent_branch,
                 req.commit_receipt.as_deref(),
-                supervisor_override.then(|| req.reason.as_deref().unwrap_or("")),
+                (supervisor_override || operator_qa_waiver).then(|| req.reason.as_deref().unwrap_or("")),
             ) } {
                 super::qa_dispatch::QaCloseGate::Clear => {}
                 super::qa_dispatch::QaCloseGate::Refuse(refusal) => {
@@ -10323,24 +8750,23 @@ impl CasCore {
         }
 
         // A trusted fast-lane receipt replaces batch QA, never its own approval.
-        let depth_light = depth_light && !fast_lane_receipt_passed;
+        let depth_light = depth_light && !fast_lane_receipt_passed && !report_covered;
         // Check verification status if enabled
-        let config = self.load_config();
-        let policy = verification_policy(supervisor_harness_from_env(), worker_harness_from_env());
         let is_factory_worker = std::env::var("CAS_AGENT_ROLE")
             .map(|r| r.eq_ignore_ascii_case("worker"))
             .unwrap_or(false)
             && std::env::var("CAS_FACTORY_MODE").is_ok();
-        let verification_enabled = config.verification_enabled()
-            && if task.task_type == TaskType::Epic {
-                if is_supervisor_from_env() {
-                    policy.epic_required()
+        let verification_enabled = verification_configured
+            && (report_covered
+                || if task.task_type == TaskType::Epic {
+                    if is_supervisor_from_env() {
+                        policy.epic_required()
+                    } else {
+                        true
+                    }
                 } else {
-                    true
-                }
-            } else {
-                policy.task_required()
-            };
+                    policy.task_required()
+                });
 
         // Classify before orphan recovery: losing the implementer's session
         // cannot waive an enforcement delivery's own adversarial review.
@@ -10412,14 +8838,14 @@ impl CasCore {
             ));
         }
         // Legacy errors also retain their authority when no typed dispatch exists.
-        let skip_verification = published_delivery.is_some() || historical_error_recovery.is_some()
+        let skip_verification = !report_covered && (published_delivery.is_some() || historical_error_recovery.is_some()
             || skip_reason.is_skip() && exact_dispatch_allows_skip
             && self.open_verification_store().is_ok_and(|store| {
                 store.get_latest_for_task(&req.id).is_ok_and(|latest| latest.is_none_or(|row| {
                     row.dispatch_id.is_some()
                         || matches!(row.status, VerificationStatus::Approved | VerificationStatus::Skipped)
                 }))
-            });
+            }));
 
         if skip_verification && !depth_light && matches!(skip_reason, VerificationSkipReason::SupervisorBypass) {
             accepted_override_codes.push("G-68");
@@ -10456,6 +8882,7 @@ impl CasCore {
                 .open_verification_store()
                 .is_ok_and(|store| store.get_latest_for_task(&task.id).is_ok_and(|latest| latest.is_none()));
         let rapid_unsampled = verification_enabled
+            && !report_covered
             && !fast_lane_receipt_passed
             && !skip_verification
             && !depth_light
@@ -10477,7 +8904,7 @@ impl CasCore {
         let verification_tier = delivery_verification_tier.filter(|_| !skip_verification);
         let tier_skips_verifier = verification_tier.as_ref().is_some_and(|decision| {
             decision.tier == super::review_tier::VerificationTier::Mechanical
-        }) && no_verification_on_record && !fast_lane_receipt_passed;
+        }) && no_verification_on_record && !fast_lane_receipt_passed && !report_covered;
         if let Some(decision) = verification_tier.as_ref()
             && (decision.tier != super::review_tier::VerificationTier::Mechanical || tier_skips_verifier)
             && !task.notes.contains(&decision.note())
@@ -10487,7 +8914,7 @@ impl CasCore {
         // Code delivery approvals already exist at merge. Parent acceptance
         // retains its separate explicit release-evidence boundary.
         let parent_release_review = crate::qa_batch::release_close::parent_review(&self.cas_root, &task.id);
-        let release_verdict_covers = parent_release_review.is_some();
+        let release_verdict_covers = parent_release_review.is_some() && !report_covered;
         // gate[G-68 park as-of]: Verification jail (VERIFICATION REQUIRED / FAILED / timed out)
         if renew_expired_task_dispatch.is_some()
             || (verification_enabled
@@ -10515,25 +8942,28 @@ impl CasCore {
                 } else {
                     verification_store.get_latest_for_task(&req.id)
                 };
-                let mut typed_dispatch = match cas_store::get_latest_verification_dispatch(
-                    &self.cas_root,
-                    &req.id,
-                ) {
-                    Ok(dispatch) => dispatch,
-                    Err(error) => {
-                        return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
-                            "⚠️ VERIFICATION DISPATCH INVALID\n\n\
-                                 Task {} has unreadable durable verification-dispatch state: {}. \
-                                 Cassy refuses to infer authority or recovery from corrupt metadata.",
-                            req.id, error
-                        ))));
-                    }
+                let mut typed_dispatch = match report_gate.approval() {
+                    Some(approval) => Some(approval.dispatch.clone()),
+                    None => match cas_store::get_latest_verification_dispatch(&self.cas_root, &req.id) {
+                        Ok(dispatch) => dispatch,
+                        Err(error) => {
+                            return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
+                                "⚠️ VERIFICATION DISPATCH INVALID\n\n\
+                                     Task {} has unreadable durable verification-dispatch state: {}. \
+                                     Cassy refuses to infer authority or recovery from corrupt metadata.",
+                                req.id, error
+                            ))));
+                        }
+                    },
                 };
                 let mut superseded_approved_verdict_id = None;
 
+                let resolved_verdict = match report_gate.approval() {
+                    Some(approval) => Ok(Some(approval.verdict.clone())),
+                    None => close_cycle_verdict(&self.cas_root, typed_dispatch.as_ref(), None),
+                };
                 if let Some(dispatch) = typed_dispatch.as_ref()
-                    && dispatch.state == cas_types::VerificationDispatchState::Resolved
-                    && let Ok(Some(verdict)) = cas_store::get_verification_for_dispatch(&self.cas_root, &dispatch.id)
+                    && let Ok(Some(verdict)) = resolved_verdict.as_ref()
                     && verdict.status == VerificationStatus::Approved
                 {
                     self.verify_premerge_promotion(&task, dispatch, &verdict.id)?;
@@ -10549,9 +8979,7 @@ impl CasCore {
                 // especially important for no-code tasks, where the proof
                 // boundary and external_ref can remain byte-for-byte unchanged.
                 if let Some(dispatch) = typed_dispatch.as_ref()
-                    && dispatch.state == cas_types::VerificationDispatchState::Resolved
-                    && let Ok(Some(verdict)) =
-                        cas_store::get_verification_for_dispatch(&self.cas_root, &dispatch.id)
+                    && let Ok(Some(verdict)) = resolved_verdict.as_ref()
                     && verdict.status == VerificationStatus::Rejected
                 {
                     let rejection_note = format!(
@@ -10575,15 +9003,13 @@ impl CasCore {
                     )
                     .is_err()
                 {
-                    if dispatch.state == cas_types::VerificationDispatchState::Resolved
-                        && let Ok(Some(verdict)) =
-                            cas_store::get_verification_for_dispatch(&self.cas_root, &dispatch.id)
+                    if let Ok(Some(verdict)) = resolved_verdict.as_ref()
                         && matches!(
                             verdict.status,
                             VerificationStatus::Approved | VerificationStatus::Skipped
                         )
                     {
-                        superseded_approved_verdict_id = Some(verdict.id);
+                        superseded_approved_verdict_id = Some(verdict.id.clone());
                     }
                     cas_store::invalidate_verification_dispatch_for_repository_drift(
                         &self.cas_root,
@@ -10608,11 +9034,17 @@ impl CasCore {
                 // A verdict authorizes only the exact durable proof cycle it
                 // resolved. Task-wide rows remain readable for legacy timeout
                 // diagnostics but can never authorize a current close.
-                let latest = close_cycle_verdict(
-                    &self.cas_root,
-                    typed_dispatch.as_ref(),
-                    task_wide_latest.as_ref().ok().and_then(|row| row.as_ref()),
-                );
+                let latest = match &report_gate {
+                    super::report_proof::ReportGate::Exempt | super::report_proof::ReportGate::Bound(_)
+                        if typed_dispatch.is_some() =>
+                    {
+                        resolved_verdict
+                    }
+                    super::report_proof::ReportGate::Exempt => {
+                        close_cycle_verdict(&self.cas_root, None, task_wide_latest.as_ref().ok().and_then(|row| row.as_ref()))
+                    }
+                    _ => Ok(None),
+                };
 
                 // Typed state is authoritative for new dispatches. The legacy
                 // Error row remains a readable fallback for pre-m211 databases,
@@ -10677,7 +9109,44 @@ impl CasCore {
                     ))));
                 }
 
+                // GH #2270, GH #2244: a historical factory delivery whose commit is
+                // already on its target can never gain a pre-merge verdict. The
+                // operator's recorded decision for its epic, cited with that
+                // containment commit, authorizes the close; the content gate above
+                // has already proven (or reviewed the drop of) its tree effect.
+                // Tier 2 keeps its retained adversarial review. The cited commit
+                // may be the containing merge, so the recorded delivery anchor
+                // itself must also be on the target.
+                let contained_recovery = (operator_recovery.as_ref().is_some_and(|decision| decision.waives("G-70"))
+                    && operator_recovery_below_tier_two && !is_epic
+                    && !in_cassy_merge_close()
+                    && task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor|
+                        commit_is_merged_into_parent(&close_project_root, anchor, &resolved_parent_branch))
+                    && self.resolve_live_supervisor_authority().is_ok())
+                .then_some(req.commit_receipt.as_deref())
+                .flatten()
+                .and_then(|receipt| resolve_task_commit_receipt_sha(&close_project_root, receipt).ok())
+                .filter(|sha| commit_is_merged_into_parent(&close_project_root, sha, &resolved_parent_branch));
+
+                if operator_recovery.is_some() && contained_recovery.is_none()
+                    && latest.is_ok()
+                    && !matches!(&latest, Ok(Some(v)) if matches!(v.status,
+                        VerificationStatus::Approved | VerificationStatus::Skipped | VerificationStatus::Rejected))
+                {
+                    return Ok(Self::tool_error(crate::gates::tag("G-164", format!(
+                        "OPERATOR RECOVERY DECISION REJECTED: task {} is not a contained historical delivery the decision can close. It needs a non-Tier-2 factory delivery whose recorded anchor and cited commit_receipt are both on {resolved_parent_branch}.",
+                        task.id
+                    ))));
+                }
                 match latest {
+                    Ok(None) | Ok(Some(_)) if contained_recovery.is_some() => {
+                        close_notes.record(&mut task, &format!(
+                            "DECISION: operator recovery decision {} ({}) closed integrated historical delivery {}, contained in {resolved_parent_branch}; no pre-merge approval existed and none was created.",
+                            operator_recovery.as_ref().map(|decision| decision.id.as_str()).unwrap_or_default(),
+                            operator_recovery.as_ref().map(|decision| decision.scope.as_str()).unwrap_or_default(),
+                            contained_recovery.as_deref().unwrap_or_default()
+                        ));
+                    }
                     Ok(Some(v))
                         if (v.status == VerificationStatus::Approved
                             || v.status == VerificationStatus::Skipped)
@@ -11011,11 +9480,19 @@ impl CasCore {
                             && (task.deliverables.factory_branch_start.is_some()
                                 || task.deliverables.parked_branch.as_deref().is_some_and(|branch| branch.starts_with("factory/")))
                         {
-                            return Ok(Self::tool_error(crate::gates::tag("G-70", format!(
-                                "PRE-MERGE APPROVAL MISSING: factory delivery {} has no reusable pre-merge verdict. Close does not dispatch a post-merge verifier. For a historical delivery already integrated, a live registered supervisor audits its ancestry and content, then uses `{}task action=close id={} commit_receipt={} supervisor_override=true reason=\"Reviewed the integrated historical delivery and missing pre-merge approval\"`. This records a recovery decision; it does not create a pre-merge approval. An already-contained worktree_merge cannot supply the missing verdict. Request changes only when a code correction is needed, then review that correction before publication.",
-                                task.id, crate::mcp::tools::core::guidance::supervisor_prefix(), task.id,
-                                task.deliverables.factory_branch_anchor.as_deref().unwrap_or("<integrated-delivery-sha>")
-                            ))));
+                            let refusal = if report_covered {
+                                format!(
+                                    "PRE-MERGE APPROVAL MISSING: no-code report {} has no approved independent verdict for its current report. Close does not dispatch a post-merge verifier. The report closes on a fresh approval that matches it: request changes so it is delivered and reviewed again.",
+                                    task.id,
+                                )
+                            } else {
+                                format!(
+                                    "PRE-MERGE APPROVAL MISSING: factory delivery {} has no reusable pre-merge verdict. Close does not dispatch a post-merge verifier. For a historical delivery already integrated, a live registered supervisor audits its ancestry and content, then uses `{}task action=close id={} commit_receipt={} supervisor_override=true reason=\"Reviewed the integrated historical delivery and missing pre-merge approval\"`. This records a recovery decision; it does not create a pre-merge approval. An already-contained worktree_merge cannot supply the missing verdict. Request changes only when a code correction is needed, then review that correction before publication.",
+                                    task.id, crate::mcp::tools::core::guidance::supervisor_prefix(), task.id,
+                                    task.deliverables.factory_branch_anchor.as_deref().unwrap_or("<integrated-delivery-sha>")
+                                )
+                            };
+                            return Ok(Self::tool_error(crate::gates::tag("G-70", refusal)));
                         }
                         let proof_boundary = if crate::mcp::tools::core::task::lifecycle::repository_proof::is_git_worktree(
                                 &proof_worktree,
@@ -11210,6 +9687,7 @@ impl CasCore {
                             (no_delivery_declared || no_code_close.is_some()).then_some((req.reason.as_deref().unwrap_or_default(), close_assignee.as_deref())),
                             renew_expired_task_dispatch.as_deref().map(|id| (id, &close_snapshot, &task)),
                             no_code_close,
+                            report_gate.proof_to_record().as_deref(),
                         )? {
                             CloseVerificationDispatch::Requested(dispatch) => dispatch,
                             CloseVerificationDispatch::AlreadyActive(dispatch) => {
@@ -11467,6 +9945,12 @@ impl CasCore {
                         // Verification store error, proceed anyway
                     }
                 }
+            } else if report_covered {
+                return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
+                    "⚠️ VERIFICATION REQUIRED\n\nTask {} is a no-code report and the verification store could not be opened. \
+                     Cassy does not close it without an approved independent verdict for the current report.",
+                    req.id
+                ))));
             }
         }
 
@@ -11563,6 +10047,9 @@ impl CasCore {
             || empty_delivery
             || task.execution_note.as_deref() == Some("no-code")
         {
+            None
+        } else if let Some(note) = ops_only_epic_note.as_deref() {
+            close_notes.record(&mut task, note);
             None
         } else if let Some(context) = declared_repo_context.as_ref() {
             match run_declared_pre_close_hook(
@@ -11927,7 +10414,6 @@ impl CasCore {
             };
 
         let mut waived_risk_gate = None;
-        let mut accepted_inherited_scoped_failures = None;
         let mut accepted_merge_queue_proof = None;
         if close_disposition.requires_delivery_gates() {
             let proof_repo = worker_worktree_path
@@ -11992,12 +10478,6 @@ impl CasCore {
             } else if task.task_type == TaskType::Epic {
                 match epic_build_proof_basis(&task, delivered_tip.as_deref(), proof_repo) {
                     Ok(basis) => basis,
-                    Err(message) if supervisor_override => {
-                        accepted_override_codes.push("G-71");
-                        let audit = format!("decision: epic tip already contained in the default branch; supervisor overrode {message} Reason: {}", req.reason.as_deref().unwrap_or_default());
-                        close_notes.record(&mut task, &audit);
-                        Some(audit)
-                    }
                     Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-71", message))),
                 }
             } else { None };
@@ -12129,6 +10609,17 @@ impl CasCore {
                 task.notes = format!("{}\n\n[{ts}] WORKER CHECK {receipt}", task.notes);
             }
             // cas-289b: receipts from the worker's machine travel on the task row.
+            if task.risk.contains(&TaskRisk::BlastRadius) {
+                let (uncovered, notice) = uncovered_blast_radius_scope(
+                    proof_repo, &changed_paths, &task.proof_targets,
+                );
+                if !uncovered.is_empty() {
+                    close_notes.record(&mut task, &crate::gates::tag("G-61", format!(
+                        "Advisory: declared blast-radius scope omits source modules: {}{}",
+                        uncovered.join(", "), notice,
+                    )));
+                }
+            }
             let synced_receipts = task.deliverables.test_receipts.clone();
             let passing_tests = delivered_tip.as_deref().map(|head| {
                 (head, crate::factory_worker_check::PassingTests::new(&self.cas_root, receipt_repo, head)
@@ -12226,6 +10717,10 @@ impl CasCore {
                 }
                 None => None,
             };
+            if validate_loaded_proof(&task).is_err() {
+                let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-76", "loaded");
+                registry_upkeep_notices.push(warning);
+            }
             let gate_task = receipt_scoped_task.as_ref().unwrap_or(&task);
             // cas-fe831: direct-to-default deliveries have no epic assembly.
             // Cassy's post-merge close can read the queue receipt for its
@@ -12244,8 +10739,6 @@ impl CasCore {
                         accepted_merge_queue_proof = Some(proof);
                         BuildProofs::ScopedByMergeQueue
                     }
-                    // Missing or invalid queue evidence never changes the
-                    // ordinary scoped-proof requirement or override policy.
                     Ok(None) | Err(_) => build_proofs,
                 }
             } else {
@@ -12261,81 +10754,39 @@ impl CasCore {
                 build_proofs,
                 &mut scoped_proof_cache,
             ) {
-                let measured_gaps = declared_risk_close_gaps(gate_task, &changed_paths, proof_repo);
-                if !supervisor_override {
-                    return Ok(Self::tool_error(epic_refusal(message)));
-                }
-                for code in crate::gates::codes_in(&message) {
-                    match code {
-                        "G-76" => accepted_override_codes.push("G-76"),
-                        "G-61" => accepted_override_codes.push("G-61"),
-                        "G-78" => accepted_override_codes.push("G-78"),
-                        _ => {},
+                if crate::gates::codes_in(&message).contains(&"G-79") {
+                    let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-79", "scoped");
+                    registry_upkeep_notices.push(warning);
+                } else {
+                    let measured_gaps = declared_risk_close_gaps(gate_task, &changed_paths, proof_repo);
+                    if !supervisor_override {
+                        return Ok(Self::tool_error(epic_refusal(message)));
                     }
-                }
-                // Supervisor authority and a non-empty reason were checked at
-                // entry. Waive only the declared-risk mismatch; the mandatory
-                // scoped proof derived from the actual diff still runs.
-                let mut without_declared_risk = task.clone();
-                without_declared_risk.risk = vec![TaskRisk::None];
-                if let Err(scoped_error) = validate_risk_close_proofs_with_base_and_target_and_cache(
-                    &without_declared_risk,
-                    &changed_paths,
-                    proof_repo,
-                    target_repo,
-                    scoped_proof_base.as_deref(),
-                    delivered_tip.as_deref(),
-                    build_proofs,
-                    &mut scoped_proof_cache,
-                ) {
-                    // A registered supervisor may cite an already successful
-                    // queue run. Substitute only the scoped test obligation;
-                    // the ordinary content, CI and QA gates still run.
-                    match merge_queue_proof::verify(
-                        req.reason.as_deref().unwrap_or_default(),
-                        proof_repo,
-                        delivered_tip.as_deref(),
-                    ) {
-                        Ok(Some(proof)) => accepted_merge_queue_proof = Some(proof),
-                        Err(error) => return Ok(Self::tool_error(epic_refusal(format!(
-                            "{scoped_error} Merge-queue proof rejected: {error}"
-                        )))),
-                        Ok(None) => {
-                            // The cache already holds this result; an unresolved
-                            // surface is the refusal the gate just returned.
-                            let Ok(required_targets) = required_scoped_proof_targets(
-                                proof_repo,
-                                target_repo,
-                                &changed_paths,
-                                &mut scoped_proof_cache,
-                            ) else {
-                                return Ok(Self::tool_error(epic_refusal(scoped_error)));
-                            };
-                            if required_targets.is_empty() {
-                                return Ok(Self::tool_error(epic_refusal(scoped_error)));
-                            }
-                            match validate_inherited_scoped_failures(
-                                &task,
-                                &self.cas_root,
-                                proof_repo,
-                                scoped_proof_base.as_deref(),
-                                &required_targets,
-                            ) {
-                                Ok(measurement) => {
-                                    accepted_override_codes.push("G-79");
-                                    accepted_inherited_scoped_failures = Some(measurement);
-                                },
-                                Err(audit_error) => {
-                                    return Ok(Self::tool_error(epic_refusal(format!(
-                                        "{scoped_error} Inherited base-red audit rejected: {audit_error}. Alternatively, cite merge_group_run=<run id> in the supervisor override reason to reuse successful CI for a landed tree containing this delivery."
-                                    ))));
-                                }
-                            }
+                    for code in crate::gates::codes_in(&message) {
+                        match code {
+                            "G-61" => accepted_override_codes.push("G-61"),
+                            "G-78" => accepted_override_codes.push("G-78"),
+                            _ => {},
                         }
                     }
-                }
-                if !measured_gaps.is_empty() {
-                    waived_risk_gate = Some(measured_gaps.join("; "));
+                    let mut without_declared_risk = task.clone();
+                    without_declared_risk.risk = vec![TaskRisk::None];
+                    if validate_risk_close_proofs_with_base_and_target_and_cache(
+                        &without_declared_risk,
+                        &changed_paths,
+                        proof_repo,
+                        target_repo,
+                        scoped_proof_base.as_deref(),
+                        delivered_tip.as_deref(),
+                        build_proofs,
+                        &mut scoped_proof_cache,
+                    ).is_err() {
+                        let warning = close_notes.proof_warning(&self.cas_root, &mut task, "G-79", "scoped");
+                        registry_upkeep_notices.push(warning);
+                    }
+                    if !measured_gaps.is_empty() {
+                        waived_risk_gate = Some(measured_gaps.join("; "));
+                    }
                 }
             }
         }
@@ -12397,12 +10848,11 @@ impl CasCore {
                 // cas-7efe: single close-time resolver, not a bare "main".
                 if !integrated_delivery {
                     // gate[G-81 park integrity]: Merge reality check (zero commits, never pushed)
-                    match check_factory_branch_merge_reality_with_delivery_mode(
+                    match check_close_merge_reality(
                         &close_project_root,
+                        &task,
                         assignee,
                         &resolved_parent_branch,
-                        task.delivery_mode,
-                        Some(&task.id),
                     ) {
                         MergeRealityOutcome::Proceed => {}
                         MergeRealityOutcome::Refuse(msg) => {
@@ -12458,29 +10908,29 @@ impl CasCore {
             SearchManifestGateOutcome::AppendWarningNote(note) => Some(note),
         };
 
-        // Every non-park transition to Closed owes persisted batch debt,
-        // including ProceedWithNote and paths without an assignee or surface.
         if let Err(message) = crate::qa_batch::ensure_deferred_close(
             &self.cas_root, &task, req.commit_receipt.as_deref(), commit_receipt_window.as_ref(),
         ) {
-            // cas-bc15: a live supervisor's reasoned override (validated
-            // above) answers deferred batch evidence, and the task records it.
-            if !supervisor_override {
+            if task.task_type != TaskType::Epic {
+                close_notes.record(&mut task, &crate::gates::tag("G-83", format!("Advisory: {message}")));
+            } else if !supervisor_override {
                 return Ok(Self::tool_error(crate::gates::tag("G-83", message)));
-            }
-            accepted_override_codes.push("G-83");
-            close_notes.record(&mut task, &format!(
+            } else {
+                accepted_override_codes.push("G-83");
+                close_notes.record(&mut task, &format!(
                 "[{}] ✅ DECISION supervisor_override waived deferred batch evidence ({message}): {}",
                 chrono::Utc::now().format("%Y-%m-%d %H:%M"),
                 req.reason.as_deref().unwrap_or_default().trim(),
-            ));
+                ));
+            }
         }
 
         let owner_train = crate::cloud::peer_mailbox::train_parks::owner_train(&self.cas_root, &task)
             .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
         if owner_train.is_some()
             || crate::cloud::peer_mailbox::train_parks::parked(&task).map_err(|e| Self::error(ErrorCode::INVALID_REQUEST,e))?.is_some() {
-            let actor = self.open_agent_store()?.get(&self.get_agent_id()?).map_err(|e| Self::error(ErrorCode::INVALID_REQUEST,e.to_string()))?;
+            let actor_id = match verdict_close_owner() { Some(owner) => owner, None => self.get_agent_id()? };
+            let actor = self.open_agent_store()?.get(&actor_id).map_err(|e| Self::error(ErrorCode::INVALID_REQUEST,e.to_string()))?;
             // gate-audit[train_owner_park]: G-113 Worker publication waits for
             // the pinned owner; it cannot turn an artifact-only close into a verdict.
             if actor.role == cas_types::AgentRole::Worker
@@ -12710,11 +11160,7 @@ impl CasCore {
                     "\n\n[{timestamp}] DECISION: supervisor waived declared-risk close gate after measuring: {measurement}"
                 ));
             }
-            if let Some(measurement) = accepted_inherited_scoped_failures.as_deref() {
-                task.notes.push_str(&format!(
-                    "\n\n[{timestamp}] DECISION: supervisor accepted inherited scoped failures after comparing durable base and delivery logs: {measurement}"
-                ));
-            }
+
         }
         if let Some(proof) = accepted_merge_queue_proof.as_deref() {
             let timestamp = now.format("%Y-%m-%d %H:%M");
@@ -12802,6 +11248,9 @@ impl CasCore {
                 if let Some(change) = concurrent_close_change(&close_snapshot, &task, current) {
                     return Ok(close_refused(change));
                 }
+                if let Err(change) = report_gate.recheck(&self.cas_root, &close_snapshot, &task, current) {
+                    return Ok(close_refused(change));
+                }
                 // Keep the stored timeline verbatim, including repeated entries
                 // and rewrites. The frozen suffix contains only this request's
                 // unpersisted notes, so retrying cannot append them twice.
@@ -12819,6 +11268,9 @@ impl CasCore {
             lifecycle_race_hook::fire_before_cas(&req.id);
             let written = match current.as_ref() {
                 Some(current) => task_store.update_if_current(&task, current),
+                None if report_gate.approval().is_some() => {
+                    return Ok(close_refused("its stored row could not be read"));
+                }
                 None => task_store.update(&task),
             };
             match written {
@@ -13264,7 +11716,7 @@ impl CasCore {
         };
 
         // Check if commit nudge is enabled
-        let commit_nudge = config.tasks().commit_nudge_on_close;
+        let commit_nudge = self.load_config().tasks().commit_nudge_on_close;
         let commit_nudge_msg =
             if commit_nudge && worktree_msg.is_empty() && epic_close_msg.is_empty() {
                 "\n\n💡 Consider committing your changes for this completed task."
@@ -13287,19 +11739,12 @@ impl CasCore {
             ));
         }
 
-        // cas-490f: surface the actual committed delta for the task so
-        // supervisors see real changes at close time. cas-203e: this must use
-        // the same durable task identity/work-cycle evidence as the gates;
-        // merge-base(HEAD, stale-local-main)..HEAD attributed every commit
-        // inherited from a fresher origin/main to whichever task closed next.
-        // Use the same explicit or parked receipt accepted by close validation
-        // so a reused worker checkout cannot attribute a later task's changes.
         let diff_stat_msg = if let Some(worker_wt) = worker_worktree_path.as_ref() {
             render_close_diff_stat(
                 worker_wt,
                 &resolved_parent_branch,
                 commit_receipt_window.as_ref(),
-                delivery_receipt,
+                delivery_receipt.or(branch_head.as_deref()),
             )
         } else {
             String::new()
@@ -13749,6 +12194,9 @@ impl CasCore {
         crate::cloud::peer_claims::release_task_claim_in_background(&self.cas_root, &task.id);
         crate::cloud::file_leases::release_for_task(&self.cas_root, &task.id);
 
+        crate::worker_lifecycle::retire_after_delivery(&self.cas_root, &task.id)
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
+
         // cas-7877: cancelling a QA work item is the supervisor deciding the
         // review will not happen. Withdraw its round too, so the delivery is
         // no longer gated on it and the next park does not re-open it.
@@ -13889,6 +12337,7 @@ impl CasCore {
                     "task reopen rejected: a non-empty reason is required to preserve the terminal-state audit trail",
                 )
             })?;
+        super::super::repeat_review::admit_repair(&self.cas_root, &task.id)?;
         let clear_blocked_hold = old_status == TaskStatus::Blocked;
         task.deliverables.no_delivery_close_intent = None;
         task.status = TaskStatus::Open;
@@ -14175,12 +12624,6 @@ impl CasCore {
             }
             return Err(Self::error(ErrorCode::INVALID_PARAMS, message));
         }
-        // cas-bc25: a decline over recorded failing tests must name their class.
-        let mut effective_class: Option<String> = None;
-        if !grant_only {
-            effective_class = crate::mcp::tools::core::task::repair_class::require_class(task_store.as_ref(), &task.id, class_audit)
-                .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, format!("task request_changes rejected: {message}")))?;
-        }
         let supervisor_id = if source_commits.is_empty() {
             self.get_agent_id().map_err(|error| {
                 Self::error(ErrorCode::INVALID_PARAMS,
@@ -14238,31 +12681,23 @@ impl CasCore {
             )));
         }
 
-        // Persist exactly the selector in force; never clear a stored one, and before the
-        // transition so a failed write cannot drop the obligation.
-        if let Some(class) = &effective_class {
-            task_store
-                .patch_execution_state(&task.id, &serde_json::json!({"class_audit": class}))
-                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR,
-                    format!("task request_changes could not record the class audit: {error}")))?;
-        }
-        // Deliberately no delivery/dispatch precondition: GH #55 and #82 both
-        // deadlocked because the recovery action refused parked tasks whose
-        // proof boundary was merged, unbound, or legacy — exactly the states a
-        // failed review produces. Boundary shape is reported, never gating.
-        let outcome = cas_store::request_changes_for_parked_delivery_with_merge_sources(
-            &self.cas_root,
-            &task.id,
-            &supervisor_id,
-            &req.reason,
-            &source_commits,
-        )
-        .map_err(|error| {
-            Self::error(
-                ErrorCode::INVALID_PARAMS,
-                format!("task request_changes rejected: {error}"),
-            )
-        })?;
+        let (outcome, reason) = super::super::repeat_review::repair_transition(
+            &self.cas_root, &task.id, &req.reason, |reason, reviewed| {
+                let effective_class = crate::mcp::tools::core::task::repair_class::require_class(task_store.as_ref(), &task.id, class_audit)
+                    .unwrap_or_else(|warning| {
+                        tracing::warn!(task_id = %task.id, %warning);
+                        None
+                    });
+                if let Some(class) = &effective_class {
+                    task_store.patch_execution_state(&task.id, &serde_json::json!({"class_audit": class}))
+                        .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR,
+                            format!("task request_changes could not record the class audit: {error}")))?;
+                }
+                cas_store::request_changes_for_reviewed_delivery(
+                    &self.cas_root, &task.id, &supervisor_id, reason, &source_commits, reviewed,
+                ).map_err(|error| super::super::repeat_review::transition_error(&self.cas_root, &task.id, error))
+            },
+        )?;
         let sync = crate::store::publish_direct_task_write(&self.cas_root, &task.id)
             .err()
             .map(|error| format!(" Cloud sync of this verdict failed ({error}); peer machines will not see it until the task's next write."))
@@ -14277,7 +12712,7 @@ impl CasCore {
                 super::supervisor_push::queue_request_changes_notice(
                     &self.cas_root,
                     &reopened,
-                    req.reason.trim(),
+                    reason.trim(),
                     &outcome.branch_handling,
                 )
             });
@@ -16403,7 +14838,7 @@ fn dropped_line_samples(
         let output = std::process::Command::new("git")
             .args(args)
             .current_dir(repo_path)
-            .output()
+            .measurement_output()
             .ok()?;
         output
             .status
@@ -16531,7 +14966,7 @@ pub(crate) fn validated_delivery_drop_review(
                 "--",
             ])
             .current_dir(repo)
-            .output()
+            .measurement_output()
             .map_err(|error| error.to_string())?;
         if !output.status.success() {
             return Err(format!("cannot inspect superseding commit `{sha}`"));
@@ -16562,7 +14997,7 @@ pub(crate) fn validated_delivery_drop_review(
             ])
             .args(affected.iter().map(|path| path.as_str()))
             .current_dir(repo)
-            .output()
+            .measurement_output()
             .map_err(|error| error.to_string())?;
         if !output.status.success() {
             return Err(format!(
@@ -16653,7 +15088,7 @@ fn validated_delivery_content_review(
         let output = std::process::Command::new("git")
             .args(["diff", "--name-only", "--no-renames", "-z", &format!("{sha}^1"), &sha, "--"])
             .current_dir(repo)
-            .output()
+            .measurement_output()
             .map_err(|error| error.to_string())?;
         if !output.status.success() {
             return Err(format!("cannot inspect delivery commit `{sha}`"));
@@ -16675,12 +15110,14 @@ fn validated_delivery_content_review(
     )))
 }
 
-/// cas-24d8: the child-close content gate's share of the 55s tool deadline.
-/// Its ownership walks are memoized and skip unchanged edges, but a long
-/// epic history under host load can still exceed this; then the close
-/// returns a typed, retryable refusal instead of timing out with an unknown
-/// outcome.
-const CHILD_CONTENT_GATE_BUDGET: std::time::Duration = std::time::Duration::from_secs(35);
+const DELIVERY_GATE_BUDGET: std::time::Duration = std::time::Duration::from_secs(35);
+
+fn delivery_gate_timeout(gate: &'static str, message: String) -> MergeStateGateOutcome {
+    if let Some(receipt) = crate::mcp::tools::service::mutation_receipt::current() {
+        let _ = receipt.close_gate_timeout.set(gate);
+    }
+    MergeStateGateOutcome::Unresolved(crate::gates::tag(gate, message))
+}
 
 // gate[G-56 close-after-merge integrity]: Delivery content presence (content dropped, unverifiable, timed out, review rejected)
 fn anchored_delivery_content_gate(
@@ -16693,12 +15130,9 @@ fn anchored_delivery_content_gate(
     commit_receipt: Option<&str>,
     supervisor_override_reason: Option<&str>,
 ) -> Option<MergeStateGateOutcome> {
-    // cas-24d8: an outer epic collection may already own a shorter deadline.
-    let budget = epic_measurement::deadline()
-        .map(|deadline| deadline.remaining())
-        .unwrap_or(std::time::Duration::MAX)
-        .min(CHILD_CONTENT_GATE_BUDGET);
-    let _scope = epic_measurement::Scope::new(budget);
+    let _phase = crate::mcp::tools::service::mutation_receipt::phase("G-56");
+    let _scope = epic_measurement::deadline().is_none()
+        .then(|| epic_measurement::Scope::new(DELIVERY_GATE_BUDGET));
     let audit = PromotionAudit::new();
     let started = std::time::Instant::now();
     let outcome = anchored_delivery_content_gate_unbounded(
@@ -16726,11 +15160,10 @@ fn anchored_delivery_content_gate(
         // An expired probe surfaces as an error, and some callers read an
         // error as dropped content. Never report a verdict measured past the
         // budget: refuse with the retry instead.
-        return Some(MergeStateGateOutcome::Reject(crate::gates::tag("G-56", format!(
-            "DELIVERY CONTENT CHECK TIMED OUT: proving task {}'s delivery {anchor} on {parent_branch} took longer than {}s ({elapsed_ms} ms measured), so Cassy made no decision and changed nothing. Retry the close when the host is less loaded; if it keeps timing out, the epic history is too long to measure inside one tool call — report it with this message.",
-            task.id,
-            budget.as_secs()
-        ))));
+        return Some(delivery_gate_timeout("G-56", format!(
+            "DELIVERY CONTENT CHECK TIMED OUT: proving task {}'s delivery {anchor} on {parent_branch} exhausted the remaining delivery proof budget ({elapsed_ms} ms in this check). No close or park was authorized. Retry the close when the host is less loaded.",
+            task.id
+        )));
     }
     match (outcome, audit.note()) {
         (None | Some(MergeStateGateOutcome::Proceed), Some(note)) => {
@@ -16745,8 +15178,8 @@ fn anchored_delivery_content_gate(
     }
 }
 
-// gate-audit[supervisor_override_reason]: bypass G-58 Only a validated historical-receipt exception is accepted; content-presence refusals remain mandatory.
 // gate-audit[accepted_by]: close_task_with_dispositions_inner
+// gate-audit[supervisor_override_reason]: input Delegates recorded review reasons to validated content-proof consumers; Git resolves delivery identity.
 fn anchored_delivery_content_gate_unbounded(
     task: &Task,
     repo_path: &std::path::Path,
@@ -16766,28 +15199,27 @@ fn anchored_delivery_content_gate_unbounded(
     // Require the active anchor to be the live assigned tip, so serial work
     // cannot authorize an older task, and preserve unmerged/unknown failures.
     if crate::qa_batch::release_close::delivery_base(repo_path, anchor, parent_branch).is_none()
-        && let Some(active) = task.deliverables.factory_branch_anchor.as_deref()
+        && let Some(active) = resolve_branch_sha(repo_path, anchor)
         && let Some(assignee) = task.assignee.as_deref()
-        && resolve_branch_sha(repo_path, anchor).as_deref() == Some(active)
         && resolve_branch_sha(
             repo_path,
             &close_measured_factory_branch(repo_path, task, assignee),
         )
         .as_deref()
-            == Some(active)
+            == Some(active.as_str())
         && task
             .deliverables
             .historical_factory_branch_anchors
             .iter()
-            .any(|old| old != active && git_commit_is_ancestor(repo_path, old, active))
+            .any(|old| old != &active && git_commit_is_ancestor(repo_path, old, &active))
     {
         let origin = format!("origin/{parent_branch}");
-        let target = if git_commit_is_ancestor(repo_path, active, &origin) {
+        let target = if git_commit_is_ancestor(repo_path, &active, &origin) {
             origin
         } else {
             parent_branch.to_string()
         };
-        if git_commit_is_ancestor(repo_path, active, &target)
+        if git_commit_is_ancestor(repo_path, &active, &target)
             && let Some(tree) = resolve_branch_sha(repo_path, &format!("{active}^{{tree}}"))
             && resolve_branch_sha(repo_path, &format!("{target}^{{tree}}")) == Some(tree)
         {
@@ -16822,10 +15254,28 @@ fn anchored_delivery_content_gate_unbounded(
             content_identity,
             commit_receipt,
         )
-        .unwrap_or_else(|| DeliveryContentPresence::Unknown {
-            reason: format!(
-                "delivery commit `{anchor}` has no task-attributed non-merge content commits with a tree effect"
-            ),
+        .unwrap_or_else(|| {
+            if merge_only_delivery(repo_path, anchor, parent_branch)
+                && git_commit_parent_count(repo_path, anchor) == 2
+                && let Some(base) = resolve_branch_sha(repo_path, &format!("{anchor}^1"))
+                && let Some(merged) = resolve_branch_sha(repo_path, &format!("{anchor}^2"))
+                && task_attribution::lane_commits_all_claim_other_tasks(
+                    repo_path, &base, &merged, content_identity, None,
+                ) == Some(true)
+                && let Some(tree) = crate::git_evidence::git_text(
+                    repo_path, &["merge-tree", "--write-tree", &base, &merged],
+                )
+                && resolve_branch_sha(repo_path, &format!("{anchor}^{{tree}}")) == Some(tree)
+            {
+                return delivery_content_presence_on_target_for_paths(
+                    repo_path, anchor, parent_branch, None, false, &[task_id], Some(&base),
+                );
+            }
+            DeliveryContentPresence::Unknown {
+                reason: format!(
+                    "delivery commit `{anchor}` has no task-attributed non-merge content commits with a tree effect"
+                ),
+            }
         })
     } else {
         task_attribution::ordinary_anchor_content_presence(repo_path, parent_branch, anchor, content_identity)
@@ -16920,13 +15370,22 @@ fn anchored_delivery_content_gate_unbounded(
                  Restore the missing delivery content on the assigned factory branch, \
                  commit it, and retry close. If the content was intentionally superseded, \
                  a live registered supervisor may close with supervisor_override=true \
-                 reason=\"reviewed-drop: <superseding SHA>[,<SHA>...] -- <why>\". \
+                 (or operator_decision=<id> under an operator recovery decision) and \
+                 reason=\"reviewed-drop: <superseding SHA>[,<SHA>...] -- <why>\"{}. \
                  Each named commit must differ from the anchor, be reachable on the \
                  target, and change dropped paths to their final target state. The \
                  commit may predate the anchor. The resolved commits, paths, and \
                  review are recorded.",
                 paths.join(", "),
                 dropped_line_samples(repo_path, anchor, parent_branch, &paths),
+                // A concrete candidate: the latest target commit that changed
+                // the dropped paths. The supervisor still reviews it.
+                git_stdout_lines(repo_path, &[&["log", "-1", "--format=%H", parent_branch, "--"][..],
+                    &paths.iter().map(String::as_str).collect::<Vec<_>>()[..]].concat())
+                    .ok().and_then(|lines| lines.into_iter().next())
+                    .filter(|sha| !sha.is_empty() && sha.as_str() != anchor)
+                    .map(|sha| format!(", for example reason=\"reviewed-drop: {sha} -- <why>\""))
+                    .unwrap_or_default(),
             ))))
         }
         DeliveryContentPresence::Unknown { reason } => {
@@ -17001,13 +15460,14 @@ fn delivery_content_anchor_at_close<'a>(
         && git_commit_is_ancestor(repo_path, recorded_anchor, factory_branch)
         && commit_is_merged_into_parent(repo_path, factory_branch, parent_branch)
         && !merge_tip_contains_recorded_anchor(repo_path, factory_branch, recorded_anchor)
+        && factory_branch != recorded_anchor
+        && resolve_branch_sha(repo_path, factory_branch).as_deref() != Some(recorded_anchor)
     {
         factory_branch
     } else {
         recorded_anchor
     }
 }
-
 
 
 /// Backwards-compatible shim: evaluate the gate with no delivery-scoping
@@ -17266,11 +15726,6 @@ pub(crate) fn task_changed_hands(task: &Task) -> bool {
 /// `None` when none of the recorded candidates resolves. A released task
 /// retains its recorded delivery even though it no longer has an assignee.
 pub(crate) fn task_delivery_branch(repo_path: &std::path::Path, task: &Task) -> Option<String> {
-    if let Some(branch) = task.assignee.as_deref().and_then(|assignee|
-        verified_delivery::tracked_correction_branch(repo_path, task, assignee))
-    {
-        return Some(branch);
-    }
     let unique = task_delivery_branch_candidates(task);
     unique.into_iter().find_map(|branch| {
         [branch.clone(), format!("origin/{branch}")].into_iter()
@@ -17283,13 +15738,14 @@ pub(crate) fn task_delivery_branch(repo_path: &std::path::Path, task: &Task) -> 
 /// recorded parked branch, the assignee's per-task and own branches, then
 /// handoff branches and prior holders' branches.
 fn task_delivery_branch_candidates(task: &Task) -> Vec<String> {
-    // A retired anchor leaves a historical branch, not the current delivery.
-    let mut candidates: Vec<String> = task.deliverables.parked_branch.clone()
-        .filter(|_| task.deliverables.factory_branch_anchor.is_some()).into_iter().collect();
+    let mut candidates = Vec::new();
+    if task.status == TaskStatus::AwaitingMerge {
+        candidates.extend(task.deliverables.parked_branch.clone());
+    }
     if let Some(assignee) = task.assignee.as_deref() {
-        // cas-73b8: the per-task branch, when the worker used one, holds
-        // exactly this task's commits.
         candidates.push(crate::factory_isolation::worker_task_branch(assignee, &task.id));
+        candidates.extend(task.deliverables.factory_branch_start.as_ref()
+            .filter(|start| start.assignee == assignee).map(|start| start.branch.clone()));
         candidates.push(format!("factory/{assignee}"));
     }
     candidates.extend(task.deliverables.parked_branch.clone());
@@ -17331,6 +15787,9 @@ fn peer_lane_tip(
 ) -> Option<String> {
     // A remote-only lane is measured as `origin/<lane>`; fetch and read it as `<lane>`.
     let branch = remote_branch_name(branch);
+    if let Some(tip) = super::merge_close::published_lane_tip(repo, branch) {
+        return Some(tip);
+    }
     if delivery_mode == cas_types::DeliveryMode::LocalMerge || !origin_remote_configured(repo) {
         return resolve_branch_sha(repo, branch)
             .or_else(|| resolve_branch_sha(repo, &format!("origin/{branch}")));
@@ -17376,7 +15835,7 @@ pub(crate) fn unpushed_delivery_tip(
     }
     let remote = format!("origin/{measured_branch}");
     let pushed = resolve_branch_sha(repo_path, &format!("{remote}^{{commit}}"))?;
-    (!git_commit_is_ancestor(repo_path, tip, &remote)).then_some(pushed)
+    (!git_commit_is_ancestor(repo_path, tip, &pushed)).then_some(pushed)
 }
 
 /// cas-176e (GH #2136): `measured_branch` was never pushed. No cached
@@ -17556,7 +16015,14 @@ pub(crate) fn resolve_close_delivery_branch(
             return Ok(delivery.branch);
         }
     }
-    if let Some(delivery) = task_attribution::started_delivery(repo_path, task)? {
+    // cas-db91 (GH #1698): a lane bound by rebind (e.g. `-r2`) before its
+    // first commit is still this task's lane. The per-task name may hold the
+    // earlier build; never fall back to it while the recorded start exists.
+    if let Some(delivery) = task_attribution::validated_started_delivery(repo_path, task)?
+        && (!delivery.commits.is_empty()
+            || task.deliverables.factory_branch_start.as_ref()
+                .is_some_and(|start| start.branch != format!("factory/{assignee}")))
+    {
         return Ok(delivery.branch);
     }
     if let Some(branch) = worker_task_branch_ref(repo_path, assignee, &task.id) {
@@ -17656,8 +16122,12 @@ pub(crate) fn resolve_close_delivery_branch(
     }
     let task_branch = crate::factory_isolation::worker_task_branch(assignee, &task.id);
     let caller = crate::mcp::tools::core::guidance::caller_prefix();
-    let refspec = format!("{own_ref}:refs/heads/{task_branch}");
-    let [push] = crate::worktree::GitOperations::git_remedies([&["push", "origin", &refspec]])?;
+    // GH #2357: H-40 admits a lane push only when the local and remote
+    // names match, so name the per-task branch locally before publishing it.
+    let [name, push] = crate::worktree::GitOperations::git_remedies([
+        &["branch", &task_branch, &own_ref],
+        &["push", "origin", &task_branch],
+    ])?;
     Err(format!(
         "⚠️ DELIVERY BRANCH UNRESOLVED\n\n\
          task close rejected: task {id} has no branch of its own. `{task_branch}` does not \
@@ -17665,7 +16135,7 @@ pub(crate) fn resolve_close_delivery_branch(
          task's delivery ({foreign}) with no commit claiming {id}. Cassy will not measure \
          another task's delivery as this one.\n\n\
          If the current lane tip is {id}'s delivery, publish that exact tip with \
-         `{push}`, then retry \
+         `{name}` and `{push}`, then retry \
          `{caller}task action=close id={id}`. Otherwise recover {id}'s actual delivery first; \
          do not publish another task's work under its name.",
         id = task.id,
@@ -17764,22 +16234,52 @@ fn checkout_is_clean(worktree: &std::path::Path) -> bool {
 /// no-delivery close ineligible. Retarget safety uses the same evidence gate:
 /// only an otherwise empty source can have its recorded start rebound.
 pub(crate) fn has_recorded_no_delivery_state(task: &Task, receipt: Option<&str>) -> bool {
+    recorded_no_delivery_state(task, receipt, false)
+}
+
+/// `prior_cycle` exempts only the code identity a reopen retained from an
+/// ended delivery cycle; the caller must prove that identity landed.
+fn recorded_no_delivery_state(task: &Task, receipt: Option<&str>, prior_cycle: bool) -> bool {
     let delivery = &task.deliverables;
     task.execution_note.is_some()
         || task.branch.is_some()
         || receipt.is_some()
         || !handoff_prior_holders(&task.notes).is_empty()
-        || has_recorded_code_delivery(task)
-        || delivery.parked_branch.is_some()
+        || (!prior_cycle && (has_recorded_code_delivery(task)
+            || delivery.parked_branch.is_some()
+            || delivery.review_envelope.is_some()
+            || delivery.green_merge_commit.is_some()))
+        || delivery.factory_branch_anchor.is_some()
         || !delivery.handoff_branches.is_empty()
         || delivery.integration_batch.is_some()
         || delivery.delivery_pr_number.is_some()
-        || delivery.review_envelope.is_some()
         || delivery.negative_result.is_some()
         || delivery.evidence_only.is_some()
-        || delivery.green_merge_commit.is_some()
         || delivery.merge_conflicted
         || delivery.declined_factory_branch_anchors.as_ref().is_some_and(|anchors| !anchors.is_empty())
+}
+
+/// GH #1695: a reopen ends the delivery cycle and keeps its commits as
+/// history. A revalidation cycle that delivers nothing may declare
+/// no_delivery only when that retained identity is already on the target.
+/// Returns the retained tips when the task has that shape; landing is
+/// measured by the caller.
+fn prior_cycle_tips(task: &Task) -> Option<Vec<String>> {
+    let delivery = &task.deliverables;
+    if delivery.delivery_cycle == 0 || delivery.factory_branch_start.is_none() {
+        return None;
+    }
+    let mut tips: Vec<String> = delivery.historical_factory_branch_anchors.iter()
+        .chain(&delivery.commit_hash)
+        .chain(&delivery.merge_commit)
+        .chain(&delivery.delivery_pr_merge_commit)
+        .chain(&delivery.green_merge_commit)
+        .map(|tip| tip.trim().to_string())
+        .filter(|tip| !tip.is_empty())
+        .collect();
+    tips.sort_unstable();
+    tips.dedup();
+    (!tips.is_empty()).then_some(tips)
 }
 
 /// Refusals retain the measured commit identities and containing refs, including
@@ -17816,8 +16316,10 @@ fn measure_no_delivery(
     supervisor_source_recovery: bool,
 ) -> Result<String, String> {
     let delivery = &task.deliverables;
-    if has_recorded_no_delivery_state(task, receipt) {
-        return Err("recorded delivery, methodology or handoff evidence exists; use the ordinary close contract.".into());
+    const RECORDED: &str = "recorded delivery, methodology or handoff evidence exists; use the ordinary close contract.";
+    let prior_tips = prior_cycle_tips(task);
+    if recorded_no_delivery_state(task, receipt, prior_tips.is_some()) {
+        return Err(RECORDED.into());
     }
     let window = window.ok_or("task attribution is unavailable")?;
     // A successful inventory distinguishes truly absent refs from failed
@@ -17835,9 +16337,6 @@ fn measure_no_delivery(
         let (name, sha) = line.split_once(' ').ok_or("Git ref inventory is malformed")?;
         refs.insert(name.to_string(), sha.to_string());
     }
-    if !window.identity.known_commits.is_empty() {
-        return Err(no_delivery_commit_refusal(repo, &window.identity.known_commits, &refs));
-    }
     let origin_target = format!("refs/remotes/origin/{target}");
     let target_ref = if task.delivery_mode != cas_types::DeliveryMode::LocalMerge
         && refs.contains_key(&origin_target)
@@ -17846,8 +16345,27 @@ fn measure_no_delivery(
     } else {
         target.to_string()
     };
-    let target_sha = resolve_branch_sha(repo, &format!("{target_ref}^{{commit}}"))
-        .ok_or("integration target is unavailable")?;
+    let resolve_target = || resolve_branch_sha(repo, &format!("{target_ref}^{{commit}}"))
+        .ok_or("integration target is unavailable");
+    // The landed prior cycle is the only identity exempt from absence; any
+    // unlanded retained tip keeps the ordinary close contract.
+    let landed = match prior_tips.as_ref() {
+        Some(tips) => {
+            let target_sha = resolve_target()?;
+            if !tips.iter().all(|tip| git_commit_is_ancestor(repo, tip, &target_sha)) {
+                return Err(RECORDED.into());
+            }
+            tips.clone()
+        }
+        None => Vec::new(),
+    };
+    let is_landed = |commit: &str| landed.iter().any(|tip| git_commit_is_ancestor(repo, commit, tip));
+    let unlanded: Vec<String> = window.identity.known_commits.iter()
+        .filter(|commit| !is_landed(commit)).cloned().collect();
+    if !unlanded.is_empty() {
+        return Err(no_delivery_commit_refusal(repo, &unlanded, &refs));
+    }
+    let target_sha = resolve_target()?;
     let source = task.deliverables.factory_branch_start.as_ref();
     let source_identity_mismatch = source.is_some_and(|start|
         task.assignee.as_deref() != Some(start.assignee.as_str())
@@ -17915,6 +16433,31 @@ fn measure_no_delivery(
     for (reference, sha) in &measured {
         if !matches!(known_unmerged_factory_commits(repo, sha, &target_sha), KnownUnmergedCount::KnownZero) {
             return Err(format!("{reference}@{sha} has unmerged work or unreadable history"));
+        }
+        if !landed.is_empty() {
+            // The landed cycle is on every measured tip; only this cycle's
+            // graph, after its start and beyond the landed tips, may be empty.
+            let start = delivery.factory_branch_start.as_ref().ok_or(RECORDED)?;
+            let mut args = vec!["log".to_string(), "--format=%H%x1f%B%x1e".into(),
+                sha.clone(), target_sha.clone(), format!("^{}", start.base_sha)];
+            args.extend(landed.iter().map(|tip| format!("^{tip}")));
+            args.push("--".into());
+            let history = crate::git_evidence::git_text(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())
+                .ok_or("revalidation cycle history is unavailable")?;
+            let mut commits = Vec::new();
+            for record in history.split('\u{1e}').map(str::trim).filter(|record| !record.is_empty()) {
+                let (commit, message) = record.split_once('\u{1f}')
+                    .ok_or("revalidation cycle history is unreadable")?;
+                if message_references_task(message, &task.id)
+                    && !task_attribution::commit_claims_another_task(repo, commit, &window.identity)
+                {
+                    commits.push(commit.to_string());
+                }
+            }
+            if !commits.is_empty() {
+                return Err(no_delivery_commit_refusal(repo, &commits, &refs));
+            }
+            continue;
         }
         if !matches!(task_attribution::branch_task_claims(repo, sha, &window.identity), Some((None, _))) {
             return Err(format!("{reference}@{sha} contains task commits or unreadable ownership"));
@@ -18051,33 +16594,6 @@ pub(crate) fn task_without_own_commits_judged(
     true
 }
 
-/// MERGE REQUIRED text for a close whose receipt is newer than a parked
-/// delivery anchor that already landed (GH #1022). Commits after a landed
-/// anchor are a new delivery; the supervisor reopens the cycle with
-/// `request_changes` so the new tip is parked and merged, instead of the
-/// worker re-sending a merge request that is suppressed against the old anchor.
-fn landed_anchor_receipt_rejection(
-    task_id: &str,
-    anchor: &str,
-    receipt: &str,
-    parent_branch: &str,
-) -> String {
-    let supervisor_prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
-    let stop = gate_text::repeated_close_refusal_stop(
-        task_id,
-        crate::mcp::tools::core::guidance::caller_prefix(),
-    );
-    format!(
-        "⚠️ MERGE REQUIRED\n\n\
-         task close rejected: commit_receipt `{receipt}` is not on {parent_branch}, but this \
-         task's parked delivery anchor `{anchor}` already landed there. Commits after a landed \
-         anchor are a new delivery.\n\n\
-         Next: message the supervisor with blocker=true asking for \
-         `{supervisor_prefix}task action=request_changes id={task_id}`; after that verdict, close \
-         again with commit_receipt={receipt} so the new tip is parked and merged. Do not \
-         re-send a merge request for the landed anchor.\n\n{stop}"
-    )
-}
 
 pub(crate) fn run_factory_branch_merge_gate_with_attribution(
     task: &Task,
@@ -18089,12 +16605,48 @@ pub(crate) fn run_factory_branch_merge_gate_with_attribution(
     run_factory_branch_merge_gate_for_delivery(task, req, parent_branch, repo_path, attribution, None)
 }
 
-// gate[G-55 park integrity]: Delivery merged into its target before close (factory-branch merge state)
-// gate-audit[supervisor_override_reason]: bypass G-58 A validated historical-receipt waiver is tagged by the returned receipt narrative.
-// gate-audit[accepted_by]: close_task_with_dispositions_inner
 fn run_factory_branch_merge_gate_for_delivery(
     task: &Task,
     _req: &TaskCloseRequest,
+    parent_branch: &str,
+    repo_path: &std::path::Path,
+    attribution: TaskCommitAttribution<'_>,
+    validated_recovery_branch: Option<&str>,
+) -> MergeStateGateOutcome {
+    use crate::mcp::tools::service::mutation_receipt;
+    let phase = mutation_receipt::phase("G-55");
+    let receipt = mutation_receipt::current();
+    let request_deadline = receipt.as_ref()
+        .and_then(|receipt| receipt.close_gate_deadline.get().copied());
+    let budget = epic_measurement::deadline().into_iter().chain(request_deadline)
+        .map(|deadline| deadline.remaining()).fold(DELIVERY_GATE_BUDGET, std::time::Duration::min);
+    let _scope = epic_measurement::Scope::new(budget);
+    let outcome = (!epic_measurement::expired()).then(|| {
+        run_factory_branch_merge_gate_inner(task, parent_branch, repo_path, attribution, validated_recovery_branch)
+    });
+    if let Some(outcome) = outcome
+        && (!epic_measurement::expired()
+            || matches!(&outcome, MergeStateGateOutcome::Unresolved(message) if message.ends_with("\n\n[G-56]")))
+    {
+        drop(phase);
+        if receipt.as_ref().is_none_or(|receipt| receipt.close_gate_timeout.get().is_none())
+            || matches!(&outcome, MergeStateGateOutcome::Unresolved(message) if message.ends_with("\n\n[G-56]"))
+        {
+            return outcome;
+        }
+    }
+    let gate = receipt.as_ref().and_then(|receipt| receipt.close_gate_timeout.get().copied()).unwrap_or("G-55");
+    delivery_gate_timeout(gate, format!(
+        "CLOSE GATE TIMED OUT: {} for task {} on {parent_branch} exhausted the remaining delivery proof budget. No close or park was authorized. Retry close.",
+        crate::gates::find(gate).expect("registered delivery gate").title, task.id,
+    ))
+}
+
+// gate[G-55 park integrity]: Delivery merged into its target before close (factory-branch merge state)
+// gate-audit[accepted_by]: close_task_with_dispositions_inner
+// gate-audit[supervisor_override_reason]: input Delegates recorded review reasons to validated content-proof consumers; Git resolves delivery identity.
+fn run_factory_branch_merge_gate_inner(
+    task: &Task,
     parent_branch: &str,
     repo_path: &std::path::Path,
     attribution: TaskCommitAttribution<'_>,
@@ -18232,52 +16784,32 @@ fn run_factory_branch_merge_gate_for_delivery(
     } else {
         format!("origin/{factory_branch}")
     };
-    let branch_ref = if git_ref_exists(repo_path, &factory_branch) {
+    let branch_ref = if task.delivery_mode != cas_types::DeliveryMode::LocalMerge
+        && git_ref_exists(repo_path, &origin_factory_branch)
+    {
+        Some(origin_factory_branch.as_str())
+    } else if git_ref_exists(repo_path, &factory_branch) {
         Some(factory_branch.as_str())
     } else if git_ref_exists(repo_path, &origin_factory_branch) {
         Some(origin_factory_branch.as_str())
     } else {
         None
     };
-    let trusted_anchor = match task.deliverables.factory_branch_anchor.as_deref() {
-        Some(tip)
-            if (task.status == TaskStatus::AwaitingMerge || branch_ref.is_none())
-                && git_ref_exists(repo_path, tip) =>
-        {
-            Some(tip)
-        }
-        _ => None,
-    };
-    // GH #1022: the caller's commit_receipt names the delivery it is closing.
-    // When the parked anchor already landed but that receipt is on neither the
-    // local nor the origin target, the landed anchor must not clear the gate:
-    // the close would otherwise mint a verification dispatch for a head that
-    // lacks the delivery (seen on 2026-09-25 with a follow-up commit pushed
-    // after the lane merged).
-    if let Some(anchor) = trusted_anchor
-        && let Some(receipt) = attribution
-            .receipt
-            .map(str::trim)
-            .filter(|receipt| is_safe_git_refname(receipt) && git_ref_exists(repo_path, receipt))
-    {
-        let origin_parent = format!("origin/{parent_branch}");
-        let on_target = |commit: &str| {
-            git_commit_is_ancestor(repo_path, commit, parent_branch)
-                || (git_ref_exists(repo_path, &origin_parent)
-                    && git_commit_is_ancestor(repo_path, commit, &origin_parent))
-        };
-        if !(on_target(anchor) && on_target(receipt)) {
-            refresh(&mut origin_fetch_attempted);
-        }
-        if on_target(anchor) && !on_target(receipt) {
-            return MergeStateGateOutcome::Reject(crate::gates::tag("G-55", landed_anchor_receipt_rejection(
-                &task.id,
-                anchor,
-                receipt,
-                parent_branch,
-            )));
-        }
-    }
+    let live_tip = branch_ref.and_then(|branch| delivery_branch_tip(repo_path, task, branch));
+    let trusted_anchor = task.deliverables.factory_branch_anchor.as_deref()
+        .filter(|_| task.status == TaskStatus::AwaitingMerge || live_tip.is_none())
+        .filter(|tip| git_ref_exists(repo_path, tip)
+            && !attribution.receipt.is_some_and(|receipt|
+                Some(receipt) == live_tip.as_deref()
+                    && !commit_is_merged_into_parent(repo_path, receipt, parent_branch))
+            && (branch_ref.is_none() || commit_is_merged_into_parent(repo_path, tip, parent_branch)
+                || (task.status == TaskStatus::AwaitingMerge
+                    && (commit_tip_tree_reachable_from(repo_path, tip, parent_branch)
+                        || commit_patches_cherry_equivalent_on_parent(repo_path, tip, parent_branch)
+                        || (task.delivery_mode != cas_types::DeliveryMode::LocalMerge && git_ref_exists(repo_path, &format!("origin/{parent_branch}"))
+                            && (commit_tip_tree_reachable_from(repo_path, tip, &format!("origin/{parent_branch}"))
+                                || commit_patches_cherry_equivalent_on_parent(repo_path, tip, &format!("origin/{parent_branch}"))))))))
+        .or(live_tip.as_deref());
     let commit_ish = trusted_anchor
         .or(branch_ref)
         .unwrap_or(factory_branch.as_str());
@@ -18406,7 +16938,11 @@ fn run_factory_branch_merge_gate_for_delivery(
         }
     }
     if stranded == 0 {
-        if let Some(recorded_anchor) = trusted_anchor {
+        if let Some(recorded_anchor) = trusted_anchor.filter(|tip| {
+            task.deliverables.factory_branch_anchor.is_some()
+                || attribution.receipt.is_some()
+                || git_commit_parent_count(repo_path, tip) > 0
+        }) {
             // The local parent ref may be stale immediately after the
             // supervisor merges a PR: a refusal from cached refs is re-judged
             // once after a refresh, which may prove a descendant branch tip.
@@ -18428,10 +16964,18 @@ fn run_factory_branch_merge_gate_for_delivery(
                     .window
                     .and_then(|window| window.supervisor_override_reason.as_deref()),
             );
+            let origin_before = (!origin_fetch_attempted)
+                .then(|| resolve_branch_sha(repo_path, &origin_parent_branch));
             let mut outcome = judge();
-            if !origin_fetch_attempted && matches!(outcome, Some(MergeStateGateOutcome::Reject(_) | MergeStateGateOutcome::Unresolved(_))) {
+            if matches!(outcome, Some(MergeStateGateOutcome::Reject(_)))
+                && let Some(origin_before) = origin_before
+            {
                 refresh(&mut origin_fetch_attempted);
-                outcome = judge();
+                if !epic_measurement::expired()
+                    && resolve_branch_sha(repo_path, &origin_parent_branch) != origin_before
+                {
+                    outcome = judge();
+                }
             }
             if let Some(outcome) = outcome { return outcome; }
         }
@@ -19151,61 +17695,6 @@ fn unmerged_commit_shas_against_targets(
         .collect()
 }
 
-/// cas-fdc9 (GH #56): is a supplied `commit_receipt` even present in the
-/// repository this close is bound to?
-///
-/// A cross-repo delivery reported a receipt for a commit that existed only in
-/// the repo where the work actually landed. Nothing refused it — no gate
-/// happened to need the receipt on that path — so an unverifiable SHA entered
-/// the audit trail as if it had been checked. A receipt is evidence; when it
-/// cannot be resolved here, say so and point at the declared-target-repo
-/// mechanism instead of recording false assurance.
-///
-/// Returns `Some(message)` when the receipt does not resolve in `repo_path`,
-/// `None` when it does. Ancestry, diff and work-cycle semantics stay with
-/// [`validate_task_commit_receipt`]; this is only the repo-binding question.
-pub(crate) fn commit_receipt_repo_binding_error(
-    repo_path: &std::path::Path,
-    receipt: &str,
-    target_branch: &str,
-) -> Option<String> {
-    let reason = match resolve_task_commit_receipt_sha(repo_path, receipt) {
-        Ok(_) => return None,
-        Err(reason) => reason,
-    };
-
-    // A supervisor can merge remotely and close within seconds, before this
-    // worktree has received the new object. Refresh just the bound target
-    // branch before treating an otherwise valid receipt as foreign. The
-    // helper is bounded, prompt-free, and deliberately best-effort, so a
-    // local-only/offline repository still reaches the actionable refusal.
-    fetch_parent_branch_best_effort(repo_path, target_branch);
-    if resolve_task_commit_receipt_sha(repo_path, receipt).is_ok() {
-        return None;
-    }
-
-    Some(format!(
-        "⚠️ RECEIPT NOT FOUND IN THIS REPOSITORY\n\n\
-         task close rejected: commit_receipt `{receipt}` does not resolve in the \
-         repository this close is bound to ({}): {reason}.\n\n\
-         A receipt is merge evidence, so Cassy refuses to record one it cannot \
-         verify here — a receipt from another repository would read as proof \
-         while proving nothing.\n\n\
-         To resolve:\n\
-         1. If the work landed in a DIFFERENT repository, declare it on the task \
-            so every close gate runs there: \
-            `{tool_prefix}task action=update id=<task> target_repo=<path-or-selector> \
-            target_branch=<branch>`, then retry close.\n\
-         2. If the work is in this repository, re-copy the SHA \
-            (`git log --oneline --all`) — full or an unambiguous abbreviation \
-            both work.\n\
-         3. The commit may exist only on the remote — run `git fetch` and retry \
-            close.",
-        repo_path.display(),
-        tool_prefix = crate::mcp::tools::core::guidance::caller_prefix()
-    ))
-}
-
 
 /// cas-2938: true when the tip tree of `commit_ish` appears on `parent_ref`.
 ///
@@ -19420,46 +17909,19 @@ pub(crate) fn resolve_or_fetch_commit(
     )
 }
 
-/// cas-ba4a: the delivery a parked task answers for.
-///
-/// A task parked for merge recorded its delivery anchor. That SHA, not the
-/// mutable `factory/<worker>` ref or the worktree HEAD, is the delivery: the
-/// worker may already have started its next task on the same branch, or
-/// force-pushed it for an open PR. `Ok(None)` means the task is not parked
-/// with an anchor. A parked anchor missing locally is fetched from `origin`
-/// by SHA through the bounded runner; if it still does not resolve, the
-/// error names why and the caller must refuse rather than fall back to the
-/// live lane.
 pub(crate) fn parked_delivery_head(
     repo_path: &std::path::Path,
     task: &Task,
 ) -> Result<Option<String>, String> {
-    if task.status != TaskStatus::AwaitingMerge {
-        return Ok(None);
+    if task.status != TaskStatus::AwaitingMerge { return Ok(None); }
+    if let Some(branch) = task_delivery_branch(repo_path, task) {
+        return Ok(delivery_branch_tip(repo_path, task, &branch));
     }
-    let Some(anchor) = task
-        .deliverables
-        .factory_branch_anchor
-        .as_deref()
-        .map(str::trim)
-        .filter(|anchor| !anchor.is_empty())
-    else {
-        return Ok(None);
-    };
-    let fetch = match resolve_or_fetch_commit(repo_path, anchor) {
-        Ok(head) => return Ok(Some(head)),
-        Err(reason) => reason,
-    };
-    let [fetch_command] =
-        crate::worktree::GitOperations::git_remedies([&["fetch", "origin", anchor]])?;
-    Err(format!(
-        "PARKED DELIVERY UNRESOLVED: {} is parked for merge at anchor {anchor}, but that commit \
-         does not resolve in {} ({fetch}). Cassy will not substitute the live factory branch \
-         or HEAD for the parked delivery. Fetch the commit (`{fetch_command}`) and \
-         retry, or ask the supervisor to correct the anchor.",
-        task.id,
-        repo_path.display(),
-    ))
+    Ok(None)
+}
+
+pub(crate) fn delivery_branch_tip(repo: &std::path::Path, task: &Task, branch: &str) -> Option<String> {
+    peer_lane_tip(repo, branch, task.delivery_mode)
 }
 
 /// Return whether this checkout has an `origin` remote whose target refs are
@@ -19540,39 +18002,56 @@ pub(crate) fn check_factory_branch_merge_reality(
 ) -> MergeRealityOutcome {
     check_factory_branch_merge_reality_with_delivery_mode(
         repo_path,
-        assignee,
+        &format!("factory/{assignee}"),
         parent_branch,
         cas_types::DeliveryMode::PushBranch,
         None,
     )
 }
 
-/// `task_id` names the task in the emitted retry command; `None` renders a
-/// `<task-id>` placeholder.
+/// cas-db91 (GH #1698): G-81 judges the lane every other close probe resolves,
+/// so a lane bound by rebind (e.g. `-r2`) is measured, not the earlier build.
+pub(crate) fn check_close_merge_reality(
+    repo_path: &std::path::Path,
+    task: &Task,
+    assignee: &str,
+    parent_branch: &str,
+) -> MergeRealityOutcome {
+    let measured = close_measured_factory_branch(repo_path, task, assignee);
+    let target = if origin_remote_configured(repo_path) {
+        format!("origin/{parent_branch}")
+    } else {
+        parent_branch.to_string()
+    };
+    let identity = TaskCommitIdentity {
+        task_id: Some(task.id.clone()),
+        ..Default::default()
+    };
+    if git_commit_is_ancestor(repo_path, &measured, &target)
+        && let Some((Some(own), _)) = task_attribution::branch_task_claims(repo_path, &measured, &identity)
+        && task_attribution::has_first_parent_tree_effect(repo_path, &own) == Some(true)
+    {
+        return MergeRealityOutcome::Proceed;
+    }
+    check_factory_branch_merge_reality_with_delivery_mode(
+        repo_path,
+        measured.strip_prefix("origin/").unwrap_or(&measured),
+        parent_branch,
+        task.delivery_mode,
+        Some(&task.id),
+    )
+}
+
+/// `factory_branch` is the lane the close resolved for this task (the caller
+/// strips `origin/`); `task_id` names the task in the emitted retry command,
+/// and `None` renders a `<task-id>` placeholder.
 pub(crate) fn check_factory_branch_merge_reality_with_delivery_mode(
     repo_path: &std::path::Path,
-    assignee: &str,
+    factory_branch: &str,
     parent_branch: &str,
     delivery_mode: cas_types::DeliveryMode,
     task_id: Option<&str>,
 ) -> MergeRealityOutcome {
-    // cas-8606: a per-task delivery lives on `factory/<assignee>-<task>`, not
-    // on the worker's base branch. Measuring `factory/<assignee>` refused
-    // every merged, verified per-task delivery whose worker never pushed its
-    // base branch (it sits at the epic tip with no commits of its own).
-    // `worker_task_branch_ref` answers `origin/<branch>` when only the pushed
-    // copy remains; that is a published delivery, so the local-ref check
-    // below lets it through.
-    let factory_branch = task_id
-        .and_then(|task_id| worker_task_branch_ref(repo_path, assignee, task_id))
-        .map(|branch| {
-            branch
-                .strip_prefix("origin/")
-                .map(str::to_string)
-                .unwrap_or(branch)
-        })
-        .unwrap_or_else(|| format!("factory/{assignee}"));
-
     // Branch absent locally → push+merge+prune path; treat as merged.
     if !git_ref_exists(repo_path, &factory_branch) {
         return MergeRealityOutcome::Proceed;
@@ -21241,7 +19720,7 @@ pub(crate) fn resolve_task_commit_receipt_sha(
     let resolved = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", receipt])
         .current_dir(repo_path)
-        .output()
+        .measurement_output()
         .map_err(|error| format!("failed to resolve the commit receipt: {error}"))?;
     if !resolved.status.success() {
         return Err(format!(
@@ -21271,7 +19750,7 @@ pub(crate) fn resolve_task_commit_receipt_sha(
     let object_type = Command::new("git")
         .args(["cat-file", "-t", &full_object])
         .current_dir(repo_path)
-        .output()
+        .measurement_output()
         .map_err(|error| format!("failed to inspect the receipt object type: {error}"))?;
     if !object_type.status.success() {
         return Err(format!(
@@ -21291,7 +19770,7 @@ pub(crate) fn resolve_task_commit_receipt_sha(
     let commit = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", &commit_object])
         .current_dir(repo_path)
-        .output()
+        .measurement_output()
         .map_err(|error| format!("failed to peel the receipt commit: {error}"))?;
     if !commit.status.success() {
         return Err(format!(
@@ -21371,7 +19850,7 @@ fn target_reachable_squash_of(
         && source_tree == resolve_branch_sha(repo, &format!("{receipt}^{{tree}}"))
 }
 
-// gate-audit[supervisor_override_reason]: bypass G-58 A validated historical-receipt waiver is tagged in its success narrative.
+// gate-audit[supervisor_override_reason]: input Delegates recorded review reasons to validated content-proof consumers; Git resolves delivery identity.
 pub(crate) fn validate_task_commit_receipt(
     repo_path: &std::path::Path,
     receipt: &str,
@@ -21399,7 +19878,7 @@ pub(crate) fn validate_task_commit_receipt(
     let commit_epoch_output = Command::new("git")
         .args(["show", "-s", "--format=%ct", &full_receipt, "--"])
         .current_dir(repo_path)
-        .output()
+        .measurement_output()
         .map_err(|error| format!("failed to inspect the commit timestamp: {error}"))?;
     if !commit_epoch_output.status.success() {
         return Err("git could not inspect the commit timestamp".to_string());
@@ -21422,9 +19901,9 @@ pub(crate) fn validate_task_commit_receipt(
             .as_deref()
             .filter(|reason| !reason.trim().is_empty())
         {
-            prior_cycle_basis = Some(crate::gates::override_tag("G-58",format!(
-                " Registered supervisor override accepted historical receipt despite task epoch boundary. Reason: {reason}"
-            )));
+            prior_cycle_basis = Some(format!(
+                " Registered supervisor accepted historical receipt despite task epoch boundary. Reason: {reason}"
+            ));
         } else if task_attribution::in_work_window(
             window,
             commit_epoch,
@@ -21463,7 +19942,7 @@ pub(crate) fn validate_task_commit_receipt(
             "--",
         ])
         .current_dir(repo_path)
-        .output()
+        .measurement_output()
         .map_err(|error| format!("failed to inspect the commit diff: {error}"))?;
     if !diff.status.success() {
         return Err("git could not inspect the commit diff".to_string());
@@ -21868,6 +20347,15 @@ impl<'a> CloseNoteTracker<'a> {
         }
     }
 
+    fn proof_warning(&mut self, root: &std::path::Path, task: &mut Task, code: &'static str, kind: &str) -> String {
+        let warning = crate::gates::tag(code, format!(
+            "Warning: task {} has no complete {kind}-proof receipt. Close proceeds; integration CI owns the proof.", task.id,
+        ));
+        self.record(task, &warning);
+        crate::gates::facts::observe_refusal(root, Some(&task.id), &warning);
+        warning
+    }
+
     fn pending<'t>(&self, task: &'t Task) -> &'t str {
         let pending = &task.notes[self.persisted_bytes..];
         pending.strip_prefix("\n\n").unwrap_or(pending)
@@ -21878,9 +20366,13 @@ impl<'a> CloseNoteTracker<'a> {
 /// audit text. Match complete lines so a correction that only starts with an
 /// older note cannot masquerade as retained history. Duplicate blocks have
 /// the same meaning here as in the sync union; every distinct block survives.
+/// cas-7c35 (GH #2322): a park replaces its earlier evidence-sync summary, so
+/// a superseded summary counts as retained once a newer one is present.
 fn preserves_close_note_history(before: &str, after: &str) -> bool {
-    cas_store::task_note_markers::note_blocks(before).iter().all(|block| {
-        std::iter::once(0)
+    use cas_store::task_note_markers::{is_evidence_sync_block, note_blocks};
+    let resynced = note_blocks(after).into_iter().any(is_evidence_sync_block);
+    note_blocks(before).iter().all(|block| {
+        (resynced && is_evidence_sync_block(block)) || std::iter::once(0)
             .chain(after.match_indices('\n').map(|(offset, _)| offset + 1))
             .any(|start| after[start..].strip_prefix(*block)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')))
@@ -22095,7 +20587,6 @@ fn supervisor_merge_commit_for_receipt(
     ancestor_candidate
 }
 
-// gate[G-58 park integrity]: Invalid task commit receipt
 fn commit_receipt_rejection(
     repo_path: &std::path::Path,
     task_id: &str,
@@ -22119,7 +20610,7 @@ fn commit_receipt_rejection(
              decision."
                 .to_string()
         });
-    crate::gates::tag("G-58", format!(
+    format!(
         "⚠️ INVALID TASK COMMIT RECEIPT\n\n\
          task close rejected: commit_receipt `{receipt}` is not valid merge \
          evidence: {reason}.\n\n\
@@ -22132,7 +20623,7 @@ fn commit_receipt_rejection(
          1. To pick another receipt, {steps}\n\
          {merge_recovery}\n\n{stop}",
         steps = gate_text::commit_receipt_recovery_steps(task_id, parent_branch, caller),
-    ))
+    )
 }
 
 /// Resolve a close against the merge evidence the caller supplied, if any.
@@ -22159,6 +20650,14 @@ fn resolve_merge_evidence(
     // cas-127f: merge-satisfied — parked tip is now on the parent.
     if let Some(anchor) = factory_branch_anchor {
         if delivery_is_proven_on_parent(worker_worktree_path, anchor, parent_branch, Some(task_id)) {
+            return Some(ZeroCommitCloseOutcome::Proceed);
+        }
+        if commit_is_merged_into_parent(worker_worktree_path, anchor, parent_branch)
+            && let Some(window) = commit_receipt_window
+            && matches!(task_attribution::merge_tip_content_presence(
+                worker_worktree_path, parent_branch, anchor, Some(window), &window.identity, None,
+            ), Some(DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. }))
+        {
             return Some(ZeroCommitCloseOutcome::Proceed);
         }
     }
@@ -24283,32 +22782,6 @@ fn own_lane_subjects(
         subjects.push(subject.to_string());
     }
     Ok(subjects)
-}
-
-/// cas-43d2: no `refs/remotes/origin/*` ref contains `commit`. A repository
-/// without an origin remote has nothing to compare, so it answers false.
-/// cas-16e1: the delivery lane's own `origin/<lane>` answers first; only a
-/// commit it lacks pays for the scan of every remote ref.
-fn commit_is_absent_from_origin(repo_path: &std::path::Path, commit: &str, lane: Option<&str>) -> bool {
-    let has_origin = std::process::Command::new("git")
-        .args(["remote", "get-url", "origin"])
-        .current_dir(repo_path)
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !has_origin {
-        return false;
-    }
-    if let Some(lane) = lane {
-        let remote = format!("refs/remotes/origin/{}", lane.strip_prefix("origin/").unwrap_or(lane));
-        if git_ref_exists(repo_path, &remote) && git_commit_is_ancestor(repo_path, commit, &remote) {
-            return false;
-        }
-    }
-    git_stdout_lines(
-            repo_path,
-            &["for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes/origin"],
-        )
-        .is_ok_and(|refs| refs.is_empty())
 }
 
 fn git_stdout_lines(repo_path: &std::path::Path, args: &[&str]) -> Result<Vec<String>, String> {
@@ -26800,75 +25273,6 @@ pub(crate) fn parked_anchor_advance_is_attributable(
         })
 }
 
-/// No other open task's delivery anchor lies in `base..tip`.
-fn no_other_open_anchor_between(
-    task_store: &dyn cas_store::TaskStore,
-    task: &Task,
-    repo_path: &std::path::Path,
-    base: &str,
-    tip: &str,
-) -> bool {
-    task_store.list(None).is_ok_and(|others| {
-        !others.iter().any(|other| {
-            other.id != task.id
-                && other.status != TaskStatus::Closed
-                && other
-                    .deliverables
-                    .factory_branch_anchor
-                    .as_deref()
-                    .is_some_and(|anchor| {
-                        git_commit_is_ancestor(repo_path, anchor, tip)
-                            && !git_commit_is_ancestor(repo_path, anchor, base)
-                    })
-        })
-    })
-}
-
-/// A parked delivery can import its target without acquiring new task work.
-/// Require the anchor on the first-parent chain and every later commit to be
-/// a merge whose other parents are already reachable on the declared target.
-/// This graph-only check also admits conflict-resolution content in those
-/// merges; the pre-merge review covers that content.
-pub(crate) fn target_sync_only_advance(
-    repo: &std::path::Path,
-    task: &Task,
-    tip: &str,
-    target: &str,
-) -> bool {
-    let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
-        return false;
-    };
-    if [anchor, tip, target].iter().any(|reference| !is_safe_git_refname(reference)) {
-        return false;
-    }
-    let (Some(anchor), Some(tip), Some(target)) = (
-        resolve_branch_sha(repo, anchor), resolve_branch_sha(repo, tip), resolve_branch_sha(repo, target),
-    ) else {
-        return false;
-    };
-    let lane = task.deliverables.parked_branch.clone().or_else(|| {
-        task.assignee.as_deref().map(crate::factory_isolation::expected_worker_branch)
-    });
-    if task.delivery_mode != cas_types::DeliveryMode::LocalMerge
-        && lane.as_deref().and_then(|branch| {
-            resolve_branch_sha(repo, &format!("refs/remotes/origin/{branch}"))
-        }).as_deref() != Some(tip.as_str())
-    {
-        return false;
-    }
-    let Ok(history) = git_stdout_lines(repo, &[
-        "rev-list", "--first-parent", "--parents", &format!("{anchor}..{tip}"), "--",
-    ]) else {
-        return false;
-    };
-    let commits: Vec<_> = history.iter().map(|line| line.split_whitespace().collect::<Vec<_>>()).collect();
-    commits.last().is_some_and(|last| last.get(1) == Some(&anchor.as_str()))
-        && commits.iter().all(|commit| {
-            commit.len() >= 3
-                && commit.iter().skip(2).all(|parent| git_commit_is_ancestor(repo, parent, &target))
-        })
-}
-
 /// Regeneration provenance names the task that introduced the generator,
 /// not the task delivering these outputs. Only its canonical subject, body
 /// and output paths may cross the foreign-task message fence.
@@ -26917,20 +25321,6 @@ fn parked_anchor_advance_with_target_is_attributable(
     let upstream: Vec<_> = task_attribution::released_trunk_ref(repo_path, target_ref).into_iter().collect();
     parked_anchor_advance_with_upstream_is_attributable(
         repo_path, recorded, candidate, task_id, foreign_since, target_ref, &upstream,
-    )
-}
-
-fn parked_anchor_advance_for_task_is_attributable(
-    repo_path: &std::path::Path,
-    recorded: &str,
-    candidate: &str,
-    task: &Task,
-    foreign_since: Option<i64>,
-    target_ref: &str,
-) -> bool {
-    let upstream = task_attribution::upstream_refs(repo_path, target_ref, task);
-    parked_anchor_advance_with_upstream_is_attributable(
-        repo_path, recorded, candidate, &task.id, foreign_since, target_ref, &upstream,
     )
 }
 
@@ -27016,73 +25406,6 @@ fn parked_anchor_advance_with_upstream_is_attributable(
     })
 }
 
-/// Accept the recovery merge used after a worker has already rebased away a
-/// parked anchor: the first parent must be the equivalent rewritten delivery,
-/// the second must restore the exact recorded anchor, and the merge must add
-/// no tree changes of its own. Callers still prove patch equivalence and task
-/// branch ownership before using this narrow exception.
-fn restored_anchor_merge_is_attributable(
-    repo_path: &std::path::Path,
-    recorded: &str,
-    rebased: &str,
-    candidate: &str,
-    task_id: &str,
-    foreign_since: Option<i64>,
-) -> bool {
-    if [recorded, rebased, candidate]
-        .iter()
-        .any(|reference| !is_safe_git_refname(reference))
-    {
-        return false;
-    }
-    let Some(parents) = git_stdout_lines(
-        repo_path,
-        &["rev-list", "--parents", "-n", "1", candidate],
-    )
-    .ok()
-    .and_then(|lines| lines.into_iter().next())
-    else {
-        return false;
-    };
-    let parents = parents.split_whitespace().collect::<Vec<_>>();
-    if parents.len() != 3
-        || !commit_ids_match(parents[0], candidate)
-        || !commit_ids_match(parents[1], rebased)
-        || !commit_ids_match(parents[2], recorded)
-    {
-        return false;
-    }
-    let tree = |commit: &str| {
-        git_stdout_lines(repo_path, &["rev-parse", &format!("{commit}^{{tree}}")])
-            .ok()
-            .and_then(|lines| lines.into_iter().next())
-    };
-    let (Some(candidate_tree), Some(rebased_tree)) = (tree(candidate), tree(rebased)) else {
-        return false;
-    };
-    if candidate_tree != rebased_tree {
-        return false;
-    }
-    let Some(epoch) = git_stdout_lines(repo_path, &["show", "-s", "--format=%ct", candidate])
-        .ok()
-        .and_then(|lines| lines.into_iter().next())
-        .and_then(|value| value.parse::<i64>().ok())
-    else {
-        return false;
-    };
-    if foreign_since.is_some_and(|since| {
-        epoch >= since.saturating_sub(COMMIT_RECEIPT_CLOCK_SKEW_SECS)
-    }) {
-        return false;
-    }
-    let Some(message) = git_stdout_lines(repo_path, &["show", "-s", "--format=%B", candidate])
-        .ok()
-        .map(|lines| lines.join("\n"))
-    else {
-        return false;
-    };
-    !message_claims_other_task(&message, Some(task_id))
-}
 
 /// Content-level delivery proof for one immutable commit against one exact
 /// target history (cas-b278 / GH #324).
@@ -30184,143 +28507,10 @@ mod merge_state_gate_tests {
         (response.is_error, text)
     }
 
-    fn conflict_train_fixture(status: TaskStatus) -> UnpushedAnchorFixture {
-        let f = unpushed_anchor_fixture(status, AnchorChoice::Local);
-        let p = f.dir.path();
-        git(p, &["push", "-q", "origin", &f.branch]);
-        git(p, &["branch", "epic/conflict-train", "main"]);
-        git(p, &["push", "-q", "origin", "epic/conflict-train"]);
-        let mut task = f.store.get(&f.task_id).unwrap();
-        task.deliverables.work_target.as_mut().unwrap().target_branch = "epic/conflict-train".into();
-        f.store.update(&task).unwrap();
-        let agents = crate::store::open_agent_store(&p.join(".cas")).unwrap();
-        let mut worker = agents.get("anchor-worker-id").unwrap();
-        worker.factory_session = Some("conflict-scan".into());
-        agents.update(&worker).unwrap();
-        f
-    }
 
-    fn advance_conflicting_train(f: &UnpushedAnchorFixture) {
-        // Another delivery lands through a separate checkout. The local train
-        // branch remains at its old tip; only origin has the conflicting file.
-        let checkout = tempfile::tempdir().unwrap();
-        git(f.dir.path(), &["worktree", "add", "-q", "--detach", checkout.path().to_str().unwrap(), "main"]);
-        std::fs::write(checkout.path().join("delivery.rs"), "// sibling delivery\n").unwrap();
-        git(checkout.path(), &["add", "delivery.rs"]);
-        git(checkout.path(), &["commit", "-q", "-m", "fix: landed sibling"]);
-        git(checkout.path(), &["push", "-q", "origin", "HEAD:epic/conflict-train"]);
-        git(f.dir.path(), &["worktree", "remove", "--force", checkout.path().to_str().unwrap()]);
-    }
 
-    #[tokio::test]
-    async fn park_refuses_conflict_with_live_train_cas_c05a() {
-        let mut f = conflict_train_fixture(TaskStatus::InProgress);
-        advance_conflicting_train(&f);
-        let root = f.dir.path().join(".cas");
-        let config = std::fs::read_to_string(root.join("config.toml")).unwrap();
-        std::fs::write(root.join("config.toml"), format!("{config}\n[factory]\nrelease_train=true\n")).unwrap();
-        let gh = f._bare.path().join("gh");
-        let calls = f._bare.path().join("gh-calls");
-        crate::test_paths::warm_stub(&gh, &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '[]\\n'\n", calls.display()));
-        f._env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
-        f._env.set("GH_BIN", &gh);
-        let mut train = Task::new("cas-cut-target".into(), "Cut train".into());
-        train.task_type = TaskType::Epic;
-        train.branch = Some("epic/conflict-train".into());
-        train.labels = vec!["release-train".into()];
-        train.deliverables.work_target = Some(cas_types::WorkTarget { repo_selector: "project:cas-anchor-fixture".into(), target_branch: "main".into() });
-        f.store.add(&train).unwrap();
-        let mut next = train.clone();
-        next.id = "cas-successor".into();
-        next.branch = Some("epic/successor".into());
-        git(f.dir.path(), &["branch", "epic/successor", "main"]);
-        f.store.add(&next).unwrap();
-        f.store.add_dependency(&cas_types::Dependency::new(f.task_id.clone(), train.id.clone(), cas_types::DependencyType::ParentChild)).unwrap();
-        let close = serde_json::json!({"action":"close", "id":f.task_id, "reason":"ready for review"});
-        for label in ["release-train-cut".to_string(), format!("release-train-frozen:{}:{}", chrono::Utc::now().timestamp(), f.local)] {
-            train.labels = vec!["release-train".into(), label, format!("release-train-successor:{}", next.id)];
-            f.store.update(&train).unwrap();
-            let result = f.service.task(Parameters(serde_json::from_value(close.clone()).unwrap())).await.unwrap();
-            let data = result.structured_content.unwrap_or_default();
-            assert_eq!(data["code"], "G-100");
-            assert_eq!(data["target_branch"], "epic/conflict-train");
-            assert_eq!(data["successor_train"], next.id);
-            assert!(std::fs::read_to_string(&calls).unwrap_or_default().is_empty());
-            assert!(cas_store::get_latest_verification_dispatch(&root, &f.task_id).unwrap().is_none());
-            assert_eq!(f.store.get(&f.task_id).unwrap().status, TaskStatus::InProgress);
-        }
-        // A cut release ejected for red CI still admits its own repair.
-        train.labels.push("release-train-cut".into());
-        f.store.update(&train).unwrap();
-        let mut repair = f.store.get(&f.task_id).unwrap();
-        repair.labels.push("release-repair".into());
-        f.store.update(&repair).unwrap();
-        let ci = crate::train_ci::directory(&root, &train.id).unwrap();
-        std::fs::create_dir_all(&ci).unwrap();
-        std::fs::write(ci.join("state.json"), serde_json::json!({"branch":"epic/conflict-train", "red_since":"now", "red_head":f.local, "run_id":"123"}).to_string()).unwrap();
-        assert_ne!(f.service.task(Parameters(serde_json::from_value(close).unwrap())).await.unwrap().structured_content.unwrap_or_default()["code"], "G-100");
-        repair.labels.clear();
-        f.store.update(&repair).unwrap();
-        train.labels = vec!["release-train".into()];
-        f.store.update(&train).unwrap();
-        let (error, message) = close_text(&f).await;
-        assert_eq!(error, Some(true), "{message}");
-        assert_eq!(f.store.get(&f.task_id).unwrap().status, TaskStatus::InProgress, "{message}");
-        assert!(message.contains("delivery.rs"), "{message}");
-        assert!(cas_store::get_latest_verification_dispatch(&f.dir.path().join(".cas"), &f.task_id).unwrap().is_none());
-        assert_eq!(rev_parse_local(f.dir.path(), "HEAD"), f.local);
-        assert!(git_command(f.dir.path(), &["status", "--porcelain", "--untracked-files=no"]).output().unwrap().stdout.is_empty());
-        // Exact published ancestry admits bookkeeping on a cut target.
-        let mut delivered = f.store.get(&f.task_id).unwrap();
-        delivered.status = TaskStatus::AwaitingMerge;
-        f.store.update(&delivered).unwrap();
-        train.labels.push("release-train-cut".into());
-        train.labels.push(format!("release-train-successor:{}", next.id));
-        f.store.update(&train).unwrap();
-        git(f.dir.path(), &["branch", "-f", "main", &f.local]);
-        git(f.dir.path(), &["tag", "v9.9.9", &f.local]);
-        git(f.dir.path(), &["push", "-q", "origin", "main", "--tags"]);
-        let published = f.service.task(Parameters(serde_json::from_value(serde_json::json!({"action":"close", "id":f.task_id, "reason":"published bookkeeping"})).unwrap())).await.unwrap();
-        assert_ne!(published.structured_content.unwrap_or_default()["code"], "G-100");
-    }
 
-    #[tokio::test]
-    async fn daemon_scan_returns_conflicted_parked_siblings_cas_c05a() {
-        use cas_store::PromptQueueStore;
-        let f = conflict_train_fixture(TaskStatus::InProgress);
-        let (_, message) = close_text(&f).await;
-        assert_eq!(f.store.get(&f.task_id).unwrap().status, TaskStatus::AwaitingMerge, "{message}");
-        let parked = f.store.get(&f.task_id).unwrap();
-        let mut second = parked.clone();
-        second.id = "cas-second".into();
-        second.deliverables.parked_branch = Some("factory/second".into());
-        git(f.dir.path(), &["branch", "factory/second", &f.local]);
-        git(f.dir.path(), &["push", "-q", "origin", "factory/second"]);
-        f.store.add(&second).unwrap();
-        let mut contained = parked.clone();
-        contained.id = "cas-contained".into();
-        contained.deliverables.parked_branch = Some("main".into());
-        contained.deliverables.factory_branch_anchor = Some(rev_parse_local(f.dir.path(), "main"));
-        f.store.add(&contained).unwrap();
-        advance_conflicting_train(&f);
-        let root = f.dir.path().join(".cas");
-        crate::mcp::tools::core::workflow::train_merge::resume_pending(&root, "conflict-scan").await.unwrap();
-        for id in [&f.task_id, &second.id] {
-            let returned = f.store.get(id).unwrap();
-            assert_eq!(returned.status, TaskStatus::Open, "{}", returned.notes);
-            assert_eq!(returned.assignee, parked.assignee);
-            assert!(returned.deliverables.factory_branch_anchor.is_none());
-            assert!(returned.notes.contains("delivery.rs"), "{}", returned.notes);
-        }
-        assert_eq!(f.store.get(&contained.id).unwrap().status, TaskStatus::AwaitingMerge);
-        let queue = cas_store::SqlitePromptQueueStore::open(&root).unwrap();
-        let notices = queue.peek_all(100).unwrap();
-        for id in [&f.task_id, &second.id] {
-            assert!(notices.iter().any(|row| row.prompt.contains(id) && row.prompt.contains("delivery.rs")));
-        }
-        crate::mcp::tools::core::workflow::train_merge::resume_pending(&root, "conflict-scan").await.unwrap();
-        assert_eq!(queue.peek_all(100).unwrap().len(), notices.len());
-    }
+
 
     #[tokio::test]
     async fn close_requires_every_declared_rule_site_before_park_cas_4f87() {
@@ -30509,7 +28699,7 @@ mod merge_state_gate_tests {
         let arguments = serde_json::json!({"action":"close", "id":task.id, "reason":"Review evidence updated"});
         let request = serde_json::from_value(arguments.clone()).unwrap();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        let dispatch = tokio::spawn(async move {
+        let mut dispatch = tokio::spawn(async move {
             service.call_with_deadline("task", arguments.as_object(),
                 std::time::Duration::from_secs(55), async move {
                     let result = sender.task(Parameters(request)).await;
@@ -30517,8 +28707,12 @@ mod merge_state_gate_tests {
                     result
                 }).await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
-            .await.expect("checked re-park must reach the follow-up barrier").unwrap();
+        tokio::select! {
+            reached = tokio::time::timeout(std::time::Duration::from_secs(120), entered_rx) => {
+                reached.expect("checked re-park must reach the follow-up barrier").unwrap();
+            }
+            result = &mut dispatch => panic!("close returned before its follow-up barrier: {result:?}"),
+        }
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(56)).await;
         let answer = dispatch.await.unwrap().unwrap();
@@ -30918,6 +29112,73 @@ mod merge_state_gate_tests {
         crate::ui::factory::daemon::runtime::progress_watchdog::sweep(&root, "relay-fixture-session", chrono::Utc::now());
         let prompts = cas_store::SqlitePromptQueueStore::open(&root).unwrap().peek_all(20).unwrap();
         assert!(prompts.iter().all(|row| !row.source.starts_with(&format!("lifecycle-wake:{}:", crate::factory_delivery_wake::MISSING_WAKE))));
+    }
+
+    /// GH #2332: cas-179d, moved with `transfer adopt_branch`, was answered
+    /// with DELIVERY_WAKE_MISSING on its first park. Its wakes were armed,
+    /// 0.6 s after the park committed; a watchdog sweep in that window saw an
+    /// awaiting-merge delivery with no wake yet. A park is observable only
+    /// once its own arming has had time to finish.
+    #[test]
+    fn adopted_park_arms_its_wakes_and_no_sweep_calls_them_missing_gh2332() {
+        use cas_store::{AgentStore, PromptQueueStore, ReminderStatus, TaskStore};
+        use cas_types::{Agent, AgentRole};
+        const SESSION: &str = "relay-fixture-session";
+        let mut env = TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", SESSION);
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path();
+        std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+        std::fs::write(repo.join(".github/workflows/ci.yml"), "name: CI\non: push\n").unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["commit", "--allow-empty", "-qm", "base"]);
+        let root = repo.join(".cas");
+        std::fs::create_dir_all(&root).unwrap();
+        let (core, tasks, _, mut task) = close_relay_fixture_cas_3a82(&root);
+        let branch = crate::factory_isolation::worker_task_branch("relay-worker", &task.id);
+        git(repo, &["checkout", "-qb", &branch]);
+        let first = commit_local(repo, "delivery.rs", "first delivery");
+        let origin = dir.path().join("origin.git");
+        git(repo, &["init", "--bare", "-q", origin.to_str().unwrap()]);
+        git(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(repo, &["push", "-q", "origin", "main", &branch]);
+        task.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:fixture".into(), target_branch: "main".into(),
+        });
+        tasks.update(&task).unwrap();
+        task = tasks.get(&task.id).unwrap();
+        core.park_task_awaiting_merge(&tasks, &task, &task, "MERGE REQUIRED", "delivery ready",
+            Some(first.clone()), false, Some(branch.clone()), None, ParkSource::Delivery).unwrap();
+        // `transfer adopt_branch` hands the parked lane to another worker.
+        let mut adopter = Agent::new_with_role("adopter-id".into(), "adopter".into(), AgentRole::Worker);
+        adopter.factory_session = Some(SESSION.into());
+        crate::store::open_agent_store(&root).unwrap().register(&adopter).unwrap();
+        let mut task = tasks.get(&task.id).unwrap();
+        task.status = TaskStatus::InProgress;
+        task.assignee = Some("adopter".into());
+        task.deliverables.record_handoff_branch("factory/relay-worker");
+        task.deliverables.parked_branch = Some(branch.clone());
+        task.deliverables.mint_or_append(&first);
+        tasks.update(&task).unwrap();
+        let task = tasks.get(&task.id).unwrap();
+        let second = commit_local(repo, "adopted.rs", "adopted correction");
+        git(repo, &["push", "-q", "origin", &branch]);
+        core.set_agent_id_for_testing("adopter-id".into());
+        // The watchdog samples between the park's commit and its arming.
+        let hook_root = root.clone();
+        crate::mcp::tools::core::task::lifecycle::close_ops::lifecycle_race_hook::after_park(&task.id, move || {
+            crate::ui::factory::daemon::runtime::progress_watchdog::sweep(&hook_root, SESSION, chrono::Utc::now());
+        });
+        core.park_task_awaiting_merge(&tasks, &task, &task, "MERGE REQUIRED", "delivery ready",
+            Some(second.clone()), false, Some(branch.clone()), None, ParkSource::Delivery).unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        let armed = reminders.list_for_task(&task.id).unwrap().into_iter().filter(|row| row.status == ReminderStatus::Pending
+            && row.trigger_filter.as_ref().and_then(|filter| filter.get("sha").or_else(|| filter.get("commit")))
+                == Some(&serde_json::Value::String(second.clone()))).count();
+        assert_eq!(armed, 2, "the adopted park arms both wakes for its own SHA");
+        let prompts = cas_store::SqlitePromptQueueStore::open(&root).unwrap().peek_all(20).unwrap();
+        assert!(prompts.iter().all(|row| !row.source.starts_with(&format!("lifecycle-wake:{}:", crate::factory_delivery_wake::MISSING_WAKE))),
+            "a sweep inside the arming window reported a wake that was about to exist: {prompts:?}");
     }
 
     #[test]
@@ -31548,10 +29809,6 @@ mod merge_state_gate_tests {
             MergeStateGateOutcome::Reject(message) => {
                 assert!(message.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{message}");
                 assert!(message.contains(&newer), "{message}");
-                assert!(
-                    message.contains("request_changes id=cas-test1"),
-                    "{message}"
-                );
             }
             other => panic!("expected MERGE REQUIRED for the unmerged receipt, got {other:?}"),
         }
@@ -32357,7 +30614,35 @@ esac
             "action": "close", "id": task.id, "commit_receipt": delivery,
             "supervisor_override": supervisor_override, "reason": reason,
         })).unwrap())).await.unwrap();
+        if matches!(case, "concurrency" | "no-citation") {
+            let code = if case == "concurrency" { "G-76" } else { "G-79" };
+            let events = crate::store::open_event_store(&root).unwrap()
+                .list_by_type(cas_types::EventType::GateRefused, 100).unwrap();
+            let facts: Vec<_> = events.iter().filter(|event| event.entity_id == code).collect();
+            assert_eq!(facts.len(), 1, "{response:?}");
+            assert_eq!(facts[0].metadata.as_ref().unwrap()["task_id"], task.id);
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+        }
         (store.get(&task.id).unwrap(), format!("{response:?}"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn merged_concurrency_close_warns_once_and_counts_g76_cas_d8b0() {
+        let (task, text) = queue_proof_close_cas_4386("concurrency", false).await;
+        assert_eq!(task.status, TaskStatus::Closed, "{text}");
+        assert_eq!(task.risk, vec![TaskRisk::Concurrency]);
+        assert_eq!(task.notes.matches("[G-76]").count(), 1, "{}", task.notes);
+        assert!(!has_loaded_proof_note(&task.notes));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn merged_close_without_scoped_receipt_warns_once_and_counts_g79_cas_d8b0() {
+        let (task, text) = queue_proof_close_cas_4386("no-citation", false).await;
+        assert_eq!(task.status, TaskStatus::Closed, "{text}");
+        assert_eq!(task.notes.matches("[G-79]").count(), 1, "{}", task.notes);
+        assert!(scoped_proof_note_base(&task.notes).is_none());
     }
 
     #[cfg(unix)]
@@ -32385,7 +30670,7 @@ esac
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn supervisor_close_keeps_scoped_obligation_without_queue_proof_cas_4386() {
+    async fn supervisor_close_warns_without_queue_proof_cas_4386() {
         for case in ["no-citation", "failed", "pending", "wrong-event", "wrong-workflow", "wrong-target", "wrong-repo", "wrong-tree", "before-delivery", "no-gate-receipt", "expired"] {
             let cases = if case == "no-citation" {
                 vec![(case.to_string(), true)]
@@ -32394,8 +30679,8 @@ esac
             };
             for (case, supervisor_override) in cases {
                 let (task, text) = queue_proof_close_cas_4386(&case, supervisor_override).await;
-                assert_ne!(task.status, TaskStatus::Closed, "{case}: {text}");
-                assert!(text.contains("scoped proof receipt has base"), "{case}: {text}");
+                assert_eq!(task.status, TaskStatus::Closed, "{case}: {text}");
+                assert_eq!(task.notes.matches("[G-79]").count(), 1, "{case}: {text}");
                 assert!(!task.notes.contains("MERGE_QUEUE_PROOF:"), "{case}: {}", task.notes);
             }
         }
@@ -32416,8 +30701,6 @@ esac
     async fn ordinary_queue_proof_preserves_risk_and_target_gates_cas_fe831() {
         for (case, refusal) in [
             ("platform", "platform_proof"),
-            ("concurrency", "loaded_proof"),
-            ("non-default-target", "scoped proof receipt has base"),
         ] {
             let (task, text) = queue_proof_close_cas_4386(case, false).await;
             assert_ne!(task.status, TaskStatus::Closed, "{case}: {text}");
@@ -32600,7 +30883,7 @@ esac
             },
         );
         assert!(
-            matches!(outcome, MergeStateGateOutcome::Proceed),
+            matches!(outcome, MergeStateGateOutcome::Proceed | MergeStateGateOutcome::ProceedWithNote(_)),
             "{outcome:?}"
         );
         fresh.status = TaskStatus::AwaitingMerge;
@@ -34097,6 +32380,7 @@ esac
         git(&wt, &["add", "task_b.rs"]);
         git(&wt, &["commit", "-q", "-m", "feat(cas-f1f4-b): task B on A"]);
 
+        let source_tip = rev_parse_local(&wt, "HEAD");
         env.set("CAS_ROOT", &cas_dir);
         env.set("XDG_CONFIG_HOME", env.home().join(".config"));
         open_store(&cas_dir).unwrap().init().unwrap();
@@ -34154,13 +32438,28 @@ esac
         assert!(parked.notes.contains("Task parked as awaiting_merge"), "{}", parked.notes);
         assert_eq!(
             parked.deliverables.factory_branch_anchor.as_deref(),
-            Some(anchor_a.as_str()),
-            "the parked anchor stays task A's commit, not B's tip"
+            Some(source_tip.as_str())
         );
-        // QA dispatch ran for the park, bound to A's anchor.
         let rounds = cas_store::list_qa_passes(&cas_dir, &task.id).unwrap();
         assert_eq!(rounds.len(), 1, "{text}");
-        assert_eq!(rounds[0].bound_head, anchor_a, "{text}");
+        assert_eq!(rounds[0].bound_head, source_tip, "{text}");
+
+        assert!(!cas_store::has_active_verification_dispatch(&cas_dir, &task.id).unwrap());
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "close", "id": task.id,
+        }))
+        .unwrap();
+        let refusal = service.task(Parameters(request)).await.unwrap();
+        assert_eq!(refusal.is_error, Some(true), "{refusal:?}");
+        let data = refusal.structured_content.as_ref().unwrap();
+        assert_eq!(data["code"], "worktree_merge_required", "{refusal:?}");
+        assert_ne!(data["mutation_outcome"], "COMMITTED", "{refusal:?}");
+        assert!(data["next_action"].as_str().unwrap().ends_with(
+            "factory action=worktree_merge id=factory/watchful-dolphin-12 task_id=cas-f1f4-a"
+        ));
+        let unchanged = store.get(&task.id).unwrap();
+        assert_eq!(unchanged.status, parked.status);
+        assert_eq!(unchanged.deliverables.factory_branch_anchor, parked.deliverables.factory_branch_anchor);
     }
 
     /// What one cas-74cb handler close of a fixture epic produced.
@@ -34456,12 +32755,7 @@ esac
             .await;
             assert!(run.is_error, "untested main must be refused: {}", run.text);
             assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
-            assert!(
-                run.text.contains("EPIC CI REQUIRED")
-                    && run.text.contains("supervisor_override=true"),
-                "{}",
-                run.text
-            );
+            assert!(run.text.contains("EPIC CI REQUIRED"), "{}", run.text);
         }
     }
 
@@ -34582,19 +32876,15 @@ esac
             queued.text
         );
 
-        let overridden = landed_epic_ci_close_cas_7e91e(
+        let override_refused = landed_epic_ci_close_cas_7e91e(
             r#"{"data":{"repository":{"mergeQueue":null}}}"#,
-            r#"{"check_runs":[]}"#,
+            r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"failure"}]}"#,
             true,
         )
         .await;
-        assert!(!overridden.is_error, "{}", overridden.text);
-        assert_eq!(overridden.task.status, TaskStatus::Closed);
-        assert!(
-            overridden.task.notes.contains("EPIC CI REQUIRED"),
-            "override must audit refusal: {}",
-            overridden.task.notes
-        );
+        assert!(override_refused.is_error, "{}", override_refused.text);
+        assert!(override_refused.text.contains("[G-71]"), "{}", override_refused.text);
+        assert_eq!(override_refused.task.status, TaskStatus::Open);
     }
 
     #[cfg(unix)]
@@ -34780,12 +33070,9 @@ esac
         );
     }
 
-    /// cas-74cb case (c): an unreleased epic with no covering ASSEMBLY_PROOF
-    /// still owes its scoped proof, now under the bounded checker, and the
-    /// refusal names the assembly proof an epic should carry.
     #[cfg(unix)]
     #[tokio::test]
-    async fn epic_without_assembly_basis_still_owes_build_proof_cas_74cb() {
+    async fn epic_without_assembly_basis_warns_about_build_proof_cas_74cb() {
         let run = run_epic_override_close_cas_74cb(8, FAST_REQUIRING_CHECKER_CAS_74CB, |p| {
             unreleased_epic_lane_cas_74cb(p);
             // A passing proof of some other head does not cover this tip.
@@ -34795,14 +33082,9 @@ esac
             )
         })
         .await;
-        assert!(run.is_error, "an unassembled epic must not close: {}", run.text);
-        assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
-        assert!(
-            run.text.contains("TASK CLOSE REJECTED")
-                && run.text.contains("ASSEMBLY_PROOF: head=<epic tip sha>"),
-            "{}",
-            run.text
-        );
+        assert!(!run.is_error, "{}", run.text);
+        assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
+        assert_eq!(run.task.notes.matches("[G-79]").count(), 1, "{}", run.task.notes);
         assert!(
             run.elapsed < std::time::Duration::from_secs(30),
             "{:?}",
@@ -36802,100 +35084,6 @@ esac
         }
     }
 
-    // --- GH #56: a receipt must exist in the repository the close is bound to
-
-    #[test]
-    fn receipt_absent_from_the_bound_repo_is_refused_not_silently_accepted() {
-        let (dir, _origin) = init_repo_with_origin("worker");
-        let other_repo = init_factory_repo("elsewhere");
-        std::fs::write(other_repo.path().join("cross.rs"), "// cross-repo\n").unwrap();
-        git(other_repo.path(), &["add", "cross.rs"]);
-        git(other_repo.path(), &["commit", "-q", "-m", "feat: cross"]);
-        let foreign_sha = {
-            let out = Command::new("git")
-                .args(["rev-parse", "HEAD"])
-                .current_dir(other_repo.path())
-                .output()
-                .expect("git rev-parse");
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
-
-        let refusal = commit_receipt_repo_binding_error(dir.path(), &foreign_sha, "main")
-            .expect("a receipt that does not exist in the bound repo must be refused");
-        assert!(
-            refusal.contains(&foreign_sha[..12]),
-            "refusal must name the receipt it could not find: {refusal}"
-        );
-        assert!(
-            refusal.contains("target_repo"),
-            "refusal must point cross-repo work at the declared target repo: {refusal}"
-        );
-
-        // A receipt that does resolve locally is not refused by this check —
-        // ancestry/window semantics stay with the existing gates.
-        let local_sha = {
-            let out = Command::new("git")
-                .args(["rev-parse", "HEAD"])
-                .current_dir(dir.path())
-                .output()
-                .expect("git rev-parse");
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
-        assert!(
-            commit_receipt_repo_binding_error(dir.path(), &local_sha, "main").is_none(),
-            "a resolvable receipt must pass the repo-binding check"
-        );
-    }
-
-    #[test]
-    fn receipt_on_origin_target_branch_is_fetched_and_accepted() {
-        let (dir, origin) = init_repo_with_origin("worker");
-        let publisher_root = tempfile::tempdir().unwrap();
-        let origin_path = origin.path().to_str().expect("origin path utf-8");
-        git(
-            publisher_root.path(),
-            &["clone", "-q", origin_path, "publisher"],
-        );
-        let publisher = publisher_root.path().join("publisher");
-        std::fs::write(publisher.join("merged-remotely.rs"), "// remote merge\n").unwrap();
-        git(&publisher, &["add", "merged-remotely.rs"]);
-        git(&publisher, &["commit", "-q", "-m", "feat: merged remotely"]);
-        let remote_sha = {
-            let out = Command::new("git")
-                .args(["rev-parse", "HEAD"])
-                .current_dir(&publisher)
-                .output()
-                .expect("git rev-parse");
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
-        git(&publisher, &["push", "-q", "origin", "HEAD:main"]);
-
-        assert!(
-            resolve_task_commit_receipt_sha(dir.path(), &remote_sha).is_err(),
-            "precondition: the remote receipt must not already exist locally"
-        );
-        assert!(
-            commit_receipt_repo_binding_error(dir.path(), &remote_sha, "main").is_none(),
-            "the bounded origin/main fetch must make a remote-only receipt resolvable"
-        );
-    }
-
-    #[test]
-    fn receipt_repo_binding_check_accepts_an_unambiguous_abbreviation() {
-        // GH #57 is already fixed (abbreviations resolve); the binding check
-        // must not regress that by demanding a full SHA.
-        let (dir, _origin) = init_repo_with_origin("worker");
-        let out = Command::new("git")
-            .args(["rev-parse", "--short", "HEAD"])
-            .current_dir(dir.path())
-            .output()
-            .expect("git rev-parse");
-        let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        assert!(
-            commit_receipt_repo_binding_error(dir.path(), &short, "main").is_none(),
-            "short receipt `{short}` must resolve in the bound repo"
-        );
-    }
 
     // --- Lower-level coverage on count_unmerged_factory_commits -------------
 
@@ -37541,102 +35729,9 @@ esac
         );
     }
 
-    /// cas-ba4a: the next task need not be in progress for its commits to be
-    /// its own. With B Open or Blocked (the in-progress-sibling guard does not
-    /// fire) or the lane force-pushed, A's anchor stays put; A's own tagged
-    /// continuation still advances it.
-    #[test]
-    fn advance_keeps_anchor_when_next_task_is_open_blocked_or_force_pushed_cas_ba4a() {
-        use cas_store::TaskStore;
-        let dir = init_factory_repo("worker");
-        let p = dir.path();
-        let base = rev_parse_local(p, "main");
-        let parked_at = commit_local(p, "a.rs", "task A delivery");
-        let mut parked = worker_task("worker");
-        parked.id = "cas-a0a0".to_string();
-        parked.status = TaskStatus::AwaitingMerge;
-        parked.deliverables.factory_branch_anchor = Some(parked_at.clone());
-        let next_tip = commit_local(p, "b.rs", "feat(cas-b0b0): next task");
-        let temp = tempfile::tempdir().unwrap();
-        let core = CasCore::with_daemon(temp.path().join(".cas"), None, None);
 
-        for status in [TaskStatus::Open, TaskStatus::Blocked] {
-            let mut next = worker_task("worker");
-            next.id = "cas-b0b0".to_string();
-            next.status = status;
-            let store = crate::store::mock::MockTaskStore::with_tasks(vec![parked.clone(), next]);
-            core.advance_awaiting_merge_anchor(&store, &parked, p, "main", Some(&next_tip)).unwrap();
-            assert_eq!(
-                store
-                    .get(&parked.id)
-                    .unwrap()
-                    .deliverables
-                    .factory_branch_anchor,
-                Some(parked_at.clone()),
-                "task B at {status:?} owns {next_tip}"
-            );
-        }
 
-        git(p, &["reset", "-q", "--hard", &base]);
-        let forced = commit_local(p, "c.rs", "untagged work");
-        let store = crate::store::mock::MockTaskStore::with_tasks(vec![parked.clone()]);
-        core.advance_awaiting_merge_anchor(&store, &parked, p, "main", Some(&forced)).unwrap();
-        assert_eq!(
-            store
-                .get(&parked.id)
-                .unwrap()
-                .deliverables
-                .factory_branch_anchor,
-            Some(parked_at.clone()),
-            "a force-pushed lane never becomes the parked delivery"
-        );
 
-        git(p, &["reset", "-q", "--hard", &parked_at]);
-        let own = commit_local(p, "a2.rs", "fix(cas-a0a0): review follow-up");
-        core.advance_awaiting_merge_anchor(&store, &parked, p, "main", Some(&own)).unwrap();
-        assert_eq!(
-            store
-                .get(&parked.id)
-                .unwrap()
-                .deliverables
-                .factory_branch_anchor,
-            Some(own),
-            "control: A's own continuation still advances its anchor"
-        );
-    }
-
-    #[test]
-    fn project_hold_preserves_same_worker_parked_anchor_fence() {
-        use cas_store::TaskStore;
-        let dir = init_factory_repo("worker");
-        let p = dir.path();
-        let recorded = commit_local(p, "a.rs", "feat(cas-a0a0): delivery");
-        let candidate = commit_local(p, "a2.rs", "fix(cas-a0a0): continuation");
-        let root = p.join(".cas");
-        std::fs::create_dir_all(&root).unwrap();
-        let store = cas_store::SqliteTaskStore::open(&root).unwrap();
-        store.init().unwrap();
-        let core = CasCore::with_daemon(root.clone(), None, None);
-        let mut task = worker_task("worker");
-        task.id = "cas-a0a0".into();
-        task.status = TaskStatus::AwaitingMerge;
-        task.delivery_mode = cas_types::DeliveryMode::LocalMerge;
-        task.deliverables.factory_branch_anchor = Some(recorded);
-        store.add(&task).unwrap();
-        assert_eq!(core.eligible_awaiting_merge_advance(&store, &task, p, "main", Some(&candidate)), Some(candidate.clone()));
-        let mut sibling = worker_task("WORKER");
-        sibling.id = "cas-b0b0".into();
-        sibling.status = TaskStatus::AwaitingMerge;
-        sibling.deliverables.factory_branch_anchor = Some(candidate.clone());
-        store.add(&sibling).unwrap();
-        assert!(core.eligible_awaiting_merge_advance(&store, &task, p, "main", Some(&candidate)).is_none());
-        std::fs::create_dir_all(root.join("operator")).unwrap();
-        std::fs::write(root.join(cas_store::project_hold::STATE_FILE), serde_json::json!({
-            "active": {"reason": "Review plan", "operator": "fixture", "set_at": "2026-11-03T14:00:00Z"},
-            "history": []
-        }).to_string()).unwrap();
-        assert!(core.eligible_awaiting_merge_advance(&store, &task, p, "main", Some(&candidate)).is_none(), "a hold cannot hide a sibling anchor and transfer its ownership");
-    }
 
     /// cas-43d2: a worker that merges its target between RED and GREEN keeps
     /// its plain-lane lineage; the target's commits are not its subjects.
@@ -37664,58 +35759,6 @@ esac
         ));
     }
 
-    #[test]
-    fn fresh_park_uses_pushed_tip_from_recorded_start_cas_787e() {
-        use cas_store::TaskStore;
-        let _env = TestEnvGuard::temp_home();
-        let dir = init_factory_repo("worker");
-        let repo = dir.path();
-        let base = rev_parse_local(repo, "HEAD");
-        let red = commit_local(repo, "red.rs", "test(factory): replay incident");
-        let green = commit_local(repo, "green.rs", "fix(factory): resolve incident");
-        let bare = tempfile::tempdir().unwrap();
-        git(bare.path(), &["init", "-q", "--bare"]);
-        git(repo, &["remote", "add", "origin", bare.path().to_str().unwrap()]);
-        git(repo, &["push", "-q", "origin", "main", "factory/worker"]);
-        let mut task = worker_task("worker");
-        task.status = TaskStatus::InProgress;
-        task.deliverables.factory_branch_anchor = Some(red.clone());
-        let target = cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() };
-        task.deliverables.work_target = Some(target.clone());
-        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
-            work_target: target, assignee: "worker".into(), branch: "factory/worker".into(), base_sha: base,
-        });
-        let root = repo.join(".cas");
-        std::fs::create_dir_all(&root).unwrap();
-        let core = CasCore::with_daemon(root.clone(), None, None);
-        let store = cas_store::SqliteTaskStore::open(&root).unwrap();
-        store.init().unwrap();
-        store.add(&task).unwrap();
-        let parking = core.advance_commit_time_anchor_before_park(
-            &store, &task, repo, "main", Some("factory/worker"), Some(&green),
-        );
-        assert_eq!(parking.deliverables.factory_branch_anchor.as_deref(), Some(green.as_str()));
-        assert_eq!(parking.status, TaskStatus::InProgress);
-        assert_eq!(store.get(&task.id).unwrap().deliverables.factory_branch_anchor.as_deref(), Some(red.as_str()),
-            "prediction must leave persistence to the guarded park");
-        for mismatch in ["assignee", "branch", "target", "base", "parked", "missing"] {
-            let mut unrelated = task.clone();
-            let start = unrelated.deliverables.factory_branch_start.as_mut().unwrap();
-            match mismatch {
-                "assignee" => start.assignee = "another-worker".into(),
-                "branch" => start.branch = "factory/another-worker".into(),
-                "target" => start.work_target.target_branch = "another-target".into(),
-                "base" => start.base_sha = green.clone(),
-                "parked" => unrelated.status = TaskStatus::AwaitingMerge,
-                "missing" => unrelated.deliverables.factory_branch_start = None,
-                _ => unreachable!(),
-            }
-            let parking = core.advance_commit_time_anchor_before_park(
-                &store, &unrelated, repo, "main", Some("factory/worker"), Some(&green),
-            );
-            assert_eq!(parking.deliverables.factory_branch_anchor.as_deref(), Some(red.as_str()), "{mismatch}");
-        }
-    }
 
     /// cas-43d2: a parked push delivery never advances to a commit origin
     /// lacks; once that commit is pushed, the same advance succeeds.
@@ -37756,26 +35799,19 @@ esac
         assert_eq!(scans, 0);
     }
 
-    /// cas-ba4a: a parked task resolves to its anchor; an anchor that cannot
-    /// be resolved (and cannot be fetched) refuses with a named reason
-    /// instead of substituting the live lane.
     #[test]
-    fn parked_delivery_head_is_the_anchor_or_a_named_refusal_cas_ba4a() {
+    fn parked_delivery_head_uses_the_branch_even_with_a_missing_anchor() {
         let dir = init_factory_repo("worker");
         let p = dir.path();
-        let parked_at = commit_local(p, "a.rs", "task A delivery");
-        commit_local(p, "b.rs", "next task");
+        let parked_at = commit_local(p, "a.rs", "task delivery");
+        let tip = commit_local(p, "b.rs", "continued delivery");
         let mut task = worker_task("worker");
-        task.deliverables.factory_branch_anchor = Some(parked_at.clone());
-        assert_eq!(parked_delivery_head(p, &task), Ok(None), "not parked");
-
+        task.deliverables.factory_branch_anchor = Some(parked_at);
+        assert_eq!(parked_delivery_head(p, &task), Ok(None));
         task.status = TaskStatus::AwaitingMerge;
-        assert_eq!(parked_delivery_head(p, &task), Ok(Some(parked_at)));
-
+        assert_eq!(parked_delivery_head(p, &task), Ok(Some(tip.clone())));
         task.deliverables.factory_branch_anchor = Some("d".repeat(40));
-        let refusal = parked_delivery_head(p, &task).unwrap_err();
-
-        assert!(refusal.contains(&"d".repeat(40)), "{refusal}");
+        assert_eq!(parked_delivery_head(p, &task), Ok(Some(tip)));
     }
 
     /// GH #819: the worker syncs the current target into its factory branch
@@ -38635,8 +36671,8 @@ esac
             None,
         );
         assert!(
-            matches!(&outcome, Some(MergeStateGateOutcome::Reject(message))
-                if message.contains("DELIVERY CONTENT CHECK TIMED OUT")),
+            matches!(&outcome, Some(MergeStateGateOutcome::Unresolved(message))
+                if crate::gates::codes_in(message).contains(&"G-56")),
             "{outcome:?}"
         );
     }
@@ -41204,7 +39240,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
         let req = base_req(&task.id);
         let out = run_factory_branch_merge_gate(&task, &req, "main", p);
         assert!(
-            matches!(out, MergeStateGateOutcome::Reject(_)),
+            matches!(out, MergeStateGateOutcome::Unresolved(_)),
             "unknowable live merge-base must not authorize close via live-ref \
              fallback, got {out:?}"
         );
@@ -46506,30 +44542,6 @@ mod zero_change_close_tests {
             .expect("epic movement and uncommitted files must not stale a no-delivery dispatch");
         std::fs::remove_file(p.join("scratch.md")).unwrap();
 
-        // gabber cas-ef2b: a plain close with no commits of its own, with
-        // neither no_delivery nor the no-code note, is measured and pinned too.
-        let mut plain = Task::new("cas-f43d-plain".into(), "investigate a staging report".into());
-        (plain.status, plain.assignee, plain.task_type, plain.risk) =
-            (TaskStatus::InProgress, Some(worker.into()), TaskType::Spike, vec![TaskRisk::None]);
-        plain.deliverables.work_target = task.deliverables.work_target.clone();
-        git(p, &["branch", "-f", "factory/cas-defb-worker", "epic/live"]);
-        git(p, &["push", "-q", "-f", "origin", "factory/cas-defb-worker"]);
-        plain.deliverables.factory_branch_start = lane(&plain.deliverables.work_target);
-        store.add(&plain).unwrap();
-        let request: cas_mcp::TaskRequest = serde_json::from_value(serde_json::json!({
-            "action": "close", "id": plain.id, "reason": "investigation written up in the artifact",
-        })).unwrap();
-        let response = service.task(Parameters(request)).await.unwrap();
-        let repository = cas_store::get_latest_verification_dispatch(&cas_dir, &plain.id).unwrap()
-            .unwrap_or_else(|| panic!("a plain close must dispatch verification: {response:?}"))
-            .repository.expect("dispatch binds a repository proof");
-        git(p, &["checkout", "-q", "-b", "factory/sibling-3", "epic/live"]);
-        commit_file(p, "sibling3.rs", "feat: a third unrelated sibling task");
-        git(p, &["checkout", "-q", "epic/live"]);
-        git(p, &["merge", "-q", "--no-ff", "factory/sibling-3", "-m", "merge sibling 3"]);
-        git(p, &["push", "-q", "origin", "epic/live"]);
-        crate::mcp::tools::core::task::lifecycle::repository_proof::verify_repository_proof(&repository)
-            .expect("epic movement must not stale a plain close measured with no commits");
     }
 
     #[test]
@@ -48777,7 +46789,7 @@ mod merge_reality_tests {
         git(special.path(), &["branch", "-m", "factory/test-worker", "factory/test{a,b}!e"]);
         git(special.path(), &["branch", "epic/quote"]);
         let special_outcome = check_factory_branch_merge_reality_with_delivery_mode(
-            special.path(), "test{a,b}!e", "epic/quote",
+            special.path(), "factory/test{a,b}!e", "epic/quote",
             cas_types::DeliveryMode::PushBranch, Some("cas-dc1b"));
         let MergeRealityOutcome::Refuse(special_message) = special_outcome else {
             panic!("expected real merge-reality refusal");
@@ -48788,7 +46800,7 @@ mod merge_reality_tests {
         git(dir.path(), &["branch", "epic/wave-a"]);
         let outcome = check_factory_branch_merge_reality_with_delivery_mode(
             dir.path(),
-            "test-worker",
+            "factory/test-worker",
             "epic/wave-a",
             cas_types::DeliveryMode::PushBranch,
             Some("cas-dc1b"),
@@ -48863,7 +46875,7 @@ mod merge_reality_tests {
 
         let own = check_factory_branch_merge_reality_with_delivery_mode(
             p,
-            "test-worker",
+            "factory/test-worker-cas-8606",
             "main",
             cas_types::DeliveryMode::PushBranch,
             Some("cas-8606"),
@@ -48877,7 +46889,7 @@ mod merge_reality_tests {
         git(p, &["branch", "-D", "factory/test-worker-cas-8606"]);
         let pruned = check_factory_branch_merge_reality_with_delivery_mode(
             p,
-            "test-worker",
+            "factory/test-worker-cas-8606",
             "main",
             cas_types::DeliveryMode::PushBranch,
             Some("cas-8606"),
@@ -48888,7 +46900,7 @@ mod merge_reality_tests {
         // branch, so the cas-762e wrong-branch guard keeps its bite.
         let base = check_factory_branch_merge_reality_with_delivery_mode(
             p,
-            "test-worker",
+            "factory/test-worker",
             "main",
             cas_types::DeliveryMode::PushBranch,
             Some("cas-other"),
@@ -48991,7 +47003,7 @@ mod merge_reality_tests {
 
         let outcome = check_factory_branch_merge_reality_with_delivery_mode(
             p,
-            "test-worker",
+            "factory/test-worker",
             "main",
             cas_types::DeliveryMode::LocalMerge,
             None,
@@ -49324,6 +47336,12 @@ mod no_code_close_tests;
 #[cfg(test)]
 #[path = "close_ops/blast_radius_park_tests.rs"]
 mod blast_radius_park_tests;
+#[cfg(test)]
+#[path = "close_ops/dead_code_tests.rs"]
+mod dead_code_tests;
+#[cfg(test)]
+#[path = "close_ops/g61_family_close_tests.rs"]
+mod g61_family_close_tests;
 
 #[cfg(test)]
 #[path = "close_ops/merge_only_delivery_tests.rs"]

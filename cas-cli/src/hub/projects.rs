@@ -455,7 +455,9 @@ mod tests {
         let sessions = vec![HubSession {
             name: "factory-main".into(),
             mcp_version: None,
+            mcp_loaded_at: None,
             installed_version: None,
+            mcp_reload_needed: false,
             harness: None,
             model: None,
             effort: None,

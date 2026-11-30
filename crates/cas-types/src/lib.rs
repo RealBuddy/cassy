@@ -49,6 +49,7 @@ mod preview;
 pub mod factory_scratch;
 pub mod factory_worker_policy;
 pub mod factory_claude;
+pub mod factory_gateway;
 mod prompt;
 pub mod provenance;
 mod public_identifier;
@@ -113,13 +114,13 @@ pub use spec::{Spec, SpecStatus, SpecType};
 pub use task::{
     MergeCiAdmission, NoDeliveryCloseIntent, PremergeRepair, PortablePremergeApproval, PortableTestReceipt,
     AuthorizedMergeSource, DeliveryMode, EpicBranchOrigin, FactoryBranchStart, IntegrationBatchEvidence, EvidenceOnlyEvidence, NegativeResultEvidence, PreCloseHookEvidence, Priority,
-    TASK_EXECUTION_STATE_MAX_BYTES, SourceClaimOverride, SplitTakeoverAuthorization, Task, TaskAnsweredBlocker, TaskBlockedHold, TaskCloseRefusal, TaskDeliverables, TaskDepth, TaskDoor, TaskRisk,
+    TASK_EXECUTION_STATE_MAX_BYTES, SourceClaimOverride, SplitTakeoverAuthorization, Task, TaskAnsweredBlocker, TaskBlockedHold, TaskCloseRefusal, TaskMergeHold, TaskDeliverables, TaskDepth, TaskDoor, TaskRisk,
     TaskStatus, TaskTerminalOutcome, TaskType, WorkTarget, merge_task_execution_state_patch,
     normalize_proof_targets, parse_proof_targets, proof_targets_to_string,
     validate_task_execution_state,
 };
 pub use verification::{
-    FindingReach, FindingSeverity, FindingTriage, IssueSeverity, PeerPremergeAttestation, PeerPremergeReceipt, RepositoryProofBoundary, Verification, VerificationDispatch,
+    FindingReach, FindingSeverity, FindingTriage, IssueSeverity, ReviewImpact, PeerPremergeAttestation, PeerPremergeReceipt, RepositoryProofBoundary, Verification, VerificationDispatch,
     VerificationDispatchState, VerificationIssue, VerificationProofBoundary,
     VerificationProvenance, VerificationReceipt, VerificationRecoveryAction, VerificationStatus, VerificationType,
     VerifierCapability,

@@ -30,6 +30,8 @@ npx playwright trace close
 
 The action records params, call log, source and available phases (before/action/after). Use --grep to narrow actions/requests; inspect error-context.md beside the trace. Serve snapshots only on a local fixture port and retain captures in task artifacts.
 
+For obsolete routes/selectors, apply the authoring skill's source inventory before rerunning. Missing network facts fail setup; repair observation against the current endpoint rather than grading a blind walk.
+
 Classify the failed action: locator ambiguity/missing match; actionability including inert controls; wrong contract value; missing/wrong-origin route/auth; or shared-resource interference. Compare base/tip under the same seed, runtime and target before calling a regression. When correct assertions expose a product bug, file it and keep the failure; an assertion rewrite cannot repair the product.
 
 ## Step through a named failure

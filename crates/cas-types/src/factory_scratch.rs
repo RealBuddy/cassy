@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 /// Directory under a project's scratch namespace holding worker targets.
 pub const TARGETS_DIR: &str = "targets";
+pub const WORKER_TARGET_OWNERS: &str = "worker-target-owners";
 /// Directory under a project's scratch namespace holding target baselines.
 pub const BUILD_CACHE_DIR: &str = "build-cache";
 /// Directory under a project's scratch namespace holding release scratch:
@@ -94,10 +95,40 @@ pub fn managed_worktree_store(worktree: &Path) -> Option<&Path> {
     parent.parent()
 }
 
-/// Private Cargo target for a worker checkout: `<worktree>/target` when the
-/// root is unset or the checkout is not managed, otherwise
-/// `<scratch_root>/<project-key>/targets/<worktree-name>`.
+pub fn target_slots_dir(scratch_root: Option<&Path>, cas_dir: &Path) -> PathBuf {
+    scratch_root.map_or_else(|| cas_dir.to_path_buf(), |root| project_scratch_dir(root, cas_dir))
+        .join(TARGETS_DIR)
+}
+
+pub fn is_target_slot(name: &str) -> bool {
+    name.strip_prefix("slot-")
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+pub fn target_slot_records(cas_dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    std::fs::read_dir(cas_dir.join(WORKER_TARGET_OWNERS)).into_iter().flatten().flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let name = file.to_str()?.strip_suffix(".json")?;
+            (is_target_slot(name) && entry.file_type().ok()?.is_file())
+                .then(|| (name.to_owned(), entry.path()))
+        })
+}
+
 pub fn worker_target_dir(scratch_root: Option<&Path>, worktree: &Path) -> PathBuf {
+    if let Some(cas_dir) = managed_worktree_store(worktree) {
+        let canonical = worktree.canonicalize().ok();
+        for (slot, record) in target_slot_records(cas_dir) {
+            #[derive(serde::Deserialize)]
+            struct Assignment { worktree: PathBuf, released: bool }
+            let assignment = std::fs::File::open(record).ok()
+                .and_then(|file| serde_json::from_reader::<_, Assignment>(file).ok());
+            if assignment.is_some_and(|assignment| !assignment.released
+                && (assignment.worktree == worktree || Some(&assignment.worktree) == canonical.as_ref())) {
+                return target_slots_dir(scratch_root, cas_dir).join(slot);
+            }
+        }
+    }
     let relocated = scratch_root.zip(managed_worktree_store(worktree));
     match (relocated, worktree.file_name()) {
         (Some((root, cas_dir)), Some(name)) => project_scratch_dir(root, cas_dir)
@@ -105,6 +136,18 @@ pub fn worker_target_dir(scratch_root: Option<&Path>, worktree: &Path) -> PathBu
             .join(name),
         _ => worktree.join("target"),
     }
+}
+
+/// Private temporary directory for one checkout under a temporary root:
+/// `<root>/t/<first 16 hex digits of sha256(canonical checkout)>`. Short
+/// enough to leave room for Unix socket filenames; the capped runner creates
+/// it and the worker sandbox grants exactly this directory.
+pub fn checkout_tmp_dir(root: &Path, worktree: &Path) -> PathBuf {
+    let checkout = worktree
+        .canonicalize()
+        .unwrap_or_else(|_| worktree.to_path_buf());
+    let key = format!("{:x}", Sha256::digest(checkout.as_os_str().as_encoded_bytes()));
+    root.join("t").join(&key[..16])
 }
 
 /// Parse a configured value: only an absolute path relocates anything.

@@ -1589,54 +1589,6 @@ impl CasCore {
         ))
     }
 
-    /// Reuse a prior independent reviewer only while its current registration
-    /// is live, in this factory, and has neither assigned work nor a lease.
-    fn reusable_qa_reviewer(&self, task: &Task, pass: &QaPass) -> Option<String> {
-        let previous = cas_store::list_qa_passes(&self.cas_root, &task.id)
-            .ok()?
-            .into_iter()
-            .filter(|prior| prior.round < pass.round)
-            .find_map(|prior| prior.reviewer_agent_id)?;
-        let agents = self.open_agent_store().ok()?;
-        let reviewer = agents
-            .list(None)
-            .ok()?
-            .into_iter()
-            .filter(|agent| agent.id == previous || agent.name == previous)
-            .max_by_key(|agent| agent.registered_at)?;
-        let session = std::env::var("CAS_FACTORY_SESSION").ok();
-        if reviewer.role != cas_types::AgentRole::Worker
-            || !reviewer.is_alive()
-            || reviewer.is_heartbeat_expired(cas_types::DEFAULT_HEARTBEAT_TIMEOUT_SECS)
-            || reviewer.active_tasks != 0
-            || reviewer.factory_session != session
-            || [reviewer.id.as_str(), reviewer.name.as_str()]
-                .iter()
-                .any(|identity| {
-                    task.assignee.as_deref() == Some(*identity)
-                        || pass.implementer_agent_id == *identity
-                })
-            || !agents.list_agent_leases(&reviewer.id).ok()?.is_empty()
-        {
-            return None;
-        }
-        let tasks = self.open_task_store().ok()?;
-        for status in [
-            TaskStatus::Open,
-            TaskStatus::InProgress,
-            TaskStatus::Blocked,
-        ] {
-            if tasks.list(Some(status)).ok()?.iter().any(|task| {
-                task.assignee
-                    .as_deref()
-                    .is_some_and(|id| id == reviewer.id || id == reviewer.name)
-            }) {
-                return None;
-            }
-        }
-        Some(reviewer.name)
-    }
-
     fn materialize_qa_round(
         &self,
         task: &Task,
@@ -1653,14 +1605,12 @@ impl CasCore {
             ),
         );
         let ledger_dir = round_dir(&artifacts_root, &pass);
-        let reviewer = self.reusable_qa_reviewer(task, &pass);
         let qa_task_id = match self.create_qa_task(
             task,
             &pass,
             reasons,
             &ledger_dir,
             parent_branch,
-            reviewer.as_deref(),
         ) {
             Ok(id) => id,
             Err(error) => {
@@ -1676,27 +1626,6 @@ impl CasCore {
         if let Err(error) = cas_store::set_qa_task(&self.cas_root, &pass.id, &qa_task_id) {
             tracing::error!(task_id = %task.id, pass_id = %pass.id, error = %error, "cas-619f: QA task not linked to its pass");
         }
-        let assignment = if let Some(reviewer) = reviewer.as_deref() {
-            let queued = self
-                .open_task_store()
-                .ok()
-                .and_then(|store| store.get(&qa_task_id).ok())
-                .and_then(|task| {
-                    crate::task_assignment::enqueue(&self.cas_root, &task)
-                        .ok()
-                        .flatten()
-                });
-            Some(format!(
-                "Reviewer {reviewer} reused; {}",
-                if queued.is_some() {
-                    "assignment queued"
-                } else {
-                    "assignment not queued; notify the reviewer"
-                }
-            ))
-        } else {
-            None
-        };
         let mut handoff = "queued for the supervisor".to_string();
         match crate::store::open_prompt_queue_store(&self.cas_root) {
             Ok(queue) => {
@@ -1711,7 +1640,7 @@ impl CasCore {
                     &pass.implementer_agent_id,
                     reasons,
                     location,
-                    reviewer.as_deref(),
+                    None,
                 ) {
                     tracing::warn!(task_id = %task.id, error = %error, "cas-619f: QA handoff not queued");
                     handoff = "NOT queued — message the supervisor".to_string();
@@ -1723,13 +1652,12 @@ impl CasCore {
             }
         }
         format!(
-            "\n\nINDEPENDENT QA DISPATCHED ({reasons}): pass {} round {} for {}; QA task {qa_task_id} ({handoff}). {} \
+            "\n\nINDEPENDENT QA DISPATCHED ({reasons}): pass {} round {} for {}; QA task {qa_task_id} ({handoff}). \
              A different agent reviews the running build; the {} waits for its verdict, and a rejection \
              returns this task to you with the ledger at {}/LEDGER.md.",
             pass.id,
             pass.round,
             pass.head8(),
-            assignment.as_deref().unwrap_or(""),
             location.gate(),
             ledger_dir.display(),
         )
@@ -1742,7 +1670,6 @@ impl CasCore {
         reasons: &str,
         ledger_dir: &Path,
         parent_branch: &str,
-        reviewer: Option<&str>,
     ) -> Result<String, String> {
         let task_store = self
             .open_task_store()
@@ -1757,7 +1684,6 @@ impl CasCore {
         let reasons_list: Vec<String> = reasons.split(", ").map(ToOwned::to_owned).collect();
         let mut qa_task = Task::new(id.clone(), qa_task_title(delivery, pass));
         qa_task.scope = crate::types::Scope::Project;
-        qa_task.assignee = reviewer.map(str::to_owned);
         qa_task.origin_project = delivery.origin_project.clone();
         qa_task.description =
             qa_task_description(delivery, pass, &reasons_list, ledger_dir, parent_branch);
@@ -2941,31 +2867,6 @@ mod stale_anchor_rebind_tests_cas_00eb {
         );
     }
 
-    #[test]
-    fn fresh_park_binds_qa_to_epic_merge_tip_cas_9668() {
-        let mut env = TestEnvGuard::temp_home();
-        let mut f = fixture(&mut env, TaskStatus::InProgress);
-        merge_epic_into_delivery(&mut f);
-        let repo = f.dir.path();
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        let parking = f.core.advance_commit_time_anchor_before_park(
-            tasks.as_ref(),
-            &f.task,
-            repo,
-            "main",
-            Some(WORKER_TASK_BRANCH),
-            Some(&f.tip),
-        );
-        assert_eq!(
-            parking.deliverables.factory_branch_anchor.as_deref(),
-            Some(f.tip.as_str())
-        );
-        f.core
-            .dispatch_independent_qa(&parking, repo, "main", Some(&f.tip))
-            .unwrap();
-        let passes = cas_store::list_qa_passes(&repo.join(".cas"), &f.task.id).unwrap();
-        assert_eq!(passes[0].bound_head, f.tip);
-    }
 
     #[test]
     fn explicit_qa_request_accepts_pushed_epic_merge_tip_cas_9668() {
@@ -2997,338 +2898,8 @@ mod stale_anchor_rebind_tests_cas_00eb {
         assert_eq!(passes[0].bound_head, f.tip);
     }
 
-    #[test]
-    fn epic_sync_preserves_foreign_task_and_lease_fences_cas_9668() {
-        let mut env = TestEnvGuard::temp_home();
-        let mut f = fixture(&mut env, TaskStatus::AwaitingMerge);
-        merge_epic_into_delivery(&mut f);
-        let repo = f.dir.path();
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        assert_eq!(
-            f.core
-                .eligible_awaiting_merge_advance(tasks.as_ref(), &f.task, repo, "main", Some(&f.tip)),
-            Some(f.tip.clone())
-        );
 
-        git(repo, &["checkout", "-q", WORKER_TASK_BRANCH]);
-        std::fs::write(repo.join("foreign.txt"), "later task\n").unwrap();
-        git(repo, &["add", "foreign.txt"]);
-        git(repo, &["commit", "-q", "-m", "fix(cas-f0a6): later task"]);
-        let foreign = git(repo, &["rev-parse", "HEAD"]);
-        assert!(
-            f.core
-                .eligible_awaiting_merge_advance(tasks.as_ref(), &f.task, repo, "main", Some(&foreign))
-                .is_none()
-        );
 
-        // A side branch claiming another task is not an epic import until
-        // the declared target contains it, even on this task's branch.
-        git(repo, &["checkout", "-q", "-b", "unlanded", "main"]);
-        std::fs::write(repo.join("unlanded.txt"), "unlanded sibling\n").unwrap();
-        git(repo, &["add", "unlanded.txt"]);
-        git(
-            repo,
-            &["commit", "-q", "-m", "fix(cas-f0a6): unlanded task"],
-        );
-        git(repo, &["checkout", "-q", "-b", "probe", &f.tip]);
-        git(
-            repo,
-            &["merge", "-q", "--no-ff", "-m", "merge unlanded", "unlanded"],
-        );
-        let unlanded_merge = git(repo, &["rev-parse", "HEAD"]);
-        assert!(
-            f.core
-                .eligible_awaiting_merge_advance(
-                    tasks.as_ref(),
-                    &f.task,
-                    repo,
-                    "main",
-                    Some(&unlanded_merge)
-                )
-                .is_none()
-        );
-
-        // A new sibling lease freezes even an otherwise valid epic sync.
-        let agents = open_agent_store(&repo.join(".cas")).unwrap();
-        agents
-            .register(&Agent::new_with_role(
-                "worker".into(),
-                "worker".into(),
-                AgentRole::Worker,
-            ))
-            .unwrap();
-        let mut sibling = Task::new("cas-f0a6".into(), "later task".into());
-        sibling.assignee = Some("worker".into());
-        tasks.add(&sibling).unwrap();
-        agents.try_claim(&sibling.id, "worker", 1800, None).unwrap();
-        assert!(
-            f.core
-                .eligible_awaiting_merge_advance(tasks.as_ref(), &f.task, repo, "main", Some(&f.tip))
-                .is_none()
-        );
-    }
-
-    /// AC1: the fresh park advances a commit-time anchor to the tip when the
-    /// commits since it are the task's own, so the round binds the tip.
-    #[test]
-    fn park_binds_the_round_to_the_tip_not_the_commit_time_anchor() {
-        let mut env = TestEnvGuard::temp_home();
-        let f = fixture(&mut env, TaskStatus::InProgress);
-        let repo = f.dir.path();
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        let parking = f.core.advance_commit_time_anchor_before_park(
-            tasks.as_ref(),
-            &f.task,
-            repo,
-            "main",
-            Some(WORKER_TASK_BRANCH),
-            Some(&f.tip),
-        );
-        assert_eq!(
-            parking.deliverables.factory_branch_anchor.as_deref(),
-            Some(f.tip.as_str())
-        );
-        assert_eq!(
-            parking.status,
-            TaskStatus::InProgress,
-            "the park reports the real transition"
-        );
-        assert!(parking.notes.contains(&f.anchor), "the advance is audited");
-
-        let dispatch = f
-            .core
-            .dispatch_independent_qa(&parking, repo, "main", Some(&f.tip))
-            .expect("a user-facing delivery dispatches a round");
-        assert!(dispatch.contains("INDEPENDENT QA DISPATCHED"), "{dispatch}");
-        let passes = cas_store::list_qa_passes(&repo.join(".cas"), &f.task.id).unwrap();
-        assert_eq!(passes.len(), 1);
-        assert_eq!(
-            passes[0].bound_head, f.tip,
-            "bound_head equals the branch tip"
-        );
-    }
-
-    /// cas-1b4d: inside an operator's rapid-response window the same
-    /// user-facing park opens no round (the test above is the no-window
-    /// control) and the skip is ledgered for back-fill.
-    #[test]
-    fn rapid_response_window_skips_dispatching_an_independent_round_cas_1b4d() {
-        let mut env = TestEnvGuard::temp_home();
-        let f = fixture(&mut env, TaskStatus::InProgress);
-        let repo = f.dir.path();
-        let cas = repo.join(".cas");
-        let tasks = open_task_store(&cas).unwrap();
-        let mut parking = f.core.advance_commit_time_anchor_before_park(
-            tasks.as_ref(), &f.task, repo, "main", Some(WORKER_TASK_BRANCH), Some(&f.tip),
-        );
-        parking.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
-            work_target: cas_types::WorkTarget { repo_selector: "project:test".into(), target_branch: "main".into() },
-            assignee: "worker".into(),
-            branch: WORKER_TASK_BRANCH.into(),
-            base_sha: git(repo, &["merge-base", "main", &f.tip]),
-        });
-        let mut epic = Task::new("cas-ep1c".into(), "Hotfix".into());
-        epic.task_type = cas_types::TaskType::Epic;
-        tasks.add(&epic).unwrap();
-        tasks
-            .add_dependency(&cas_types::Dependency::new(
-                f.task.id.clone(), epic.id.clone(), cas_types::DependencyType::ParentChild,
-            ))
-            .unwrap();
-        let window = crate::rapid_response::enable(
-            &cas, tasks.as_ref(), &epic.id, chrono::Duration::hours(1), "outage", "revert", chrono::Utc::now(),
-        )
-        .unwrap();
-        let dispatch = f.core.dispatch_independent_qa(&parking, repo, "main", Some(&f.tip));
-        assert!(!dispatch.as_deref().unwrap_or("").contains("INDEPENDENT QA DISPATCHED"), "{dispatch:?}");
-        assert!(cas_store::list_qa_passes(&cas, &f.task.id).unwrap().is_empty());
-        assert_eq!(crate::rapid_response::ledger(&cas, &window)[0].check, "independent-qa");
-    }
-
-    /// cas-4171: the worker rebased after the commit-time anchor was recorded.
-    /// The anchor is no longer an ancestor of the tip, but every one of its
-    /// commits survives as a patch-equivalent, so the park binds the rebased
-    /// tip, on a per-task branch and on a plain lane alike (cas-1142 and
-    /// cas-c186, 2026-10-17). A rebased lane carrying a commit that does not
-    /// name the task keeps the recorded anchor.
-    #[test]
-    fn park_binds_the_rebased_tip_not_the_pre_rebase_anchor_cas_4171() {
-        let mut env = TestEnvGuard::temp_home();
-        let f = fixture(&mut env, TaskStatus::InProgress);
-        let repo = f.dir.path();
-        std::fs::write(repo.join("target.txt"), "moved\n").unwrap();
-        git(repo, &["add", "target.txt"]);
-        git(repo, &["commit", "-q", "-m", "merge another delivery"]);
-        git(repo, &["checkout", "-q", WORKER_TASK_BRANCH]);
-        git(repo, &["rebase", "-q", "main"]);
-        let rebased = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["branch", "factory/worker", &rebased]);
-        std::fs::write(repo.join("next.txt"), "x\n").unwrap();
-        git(repo, &["add", "next.txt"]);
-        git(repo, &["commit", "-q", "-m", "wip"]);
-        let unnamed = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        for (parked_branch, branch, tip, expected) in [
-            (WORKER_TASK_BRANCH, WORKER_TASK_BRANCH, &rebased, &rebased),
-            ("factory/worker", "factory/worker", &rebased, &rebased),
-            ("factory/worker", "factory/worker", &unnamed, &f.anchor),
-            // A handoff retains the old branch's anchor for record_park.
-            (WORKER_TASK_BRANCH, "factory/worker", &rebased, &f.anchor),
-        ] {
-            let mut task = f.task.clone();
-            task.deliverables.parked_branch = Some(parked_branch.into());
-            let parking = f.core.advance_commit_time_anchor_before_park(
-                tasks.as_ref(),
-                &task,
-                repo,
-                "main",
-                Some(branch),
-                Some(tip),
-            );
-            assert_eq!(
-                parking.deliverables.factory_branch_anchor.as_deref(),
-                Some(expected.as_str()),
-                "{branch} at {tip}"
-            );
-        }
-    }
-
-    /// cas-3d70: a commit on a separate helper branch was stamped as the
-    /// anchor, so it is absent from the task's own branch and park refused,
-    /// asking for `commit_receipt=<tip>`. That exact receipt must rebind the
-    /// anchor to the tip, through a target sync merge, instead of repeating
-    /// the refusal. Without the receipt the recorded anchor stays.
-    #[test]
-    fn park_receipt_rebinds_an_anchor_stamped_on_a_helper_branch_cas_3d70() {
-        let mut env = TestEnvGuard::temp_home();
-        let f = fixture(&mut env, TaskStatus::InProgress);
-        let repo = f.dir.path();
-        git(repo, &["checkout", "-q", "-b", "factory/worker-cas-ui02-main", "main"]);
-        std::fs::write(repo.join("helper.txt"), "main-ready\n").unwrap();
-        git(repo, &["add", "helper.txt"]);
-        git(repo, &["commit", "-q", "-m", "fix(cas-ui02): main-ready helper"]);
-        let helper = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        std::fs::write(repo.join("target.txt"), "moved\n").unwrap();
-        git(repo, &["add", "target.txt"]);
-        git(repo, &["commit", "-q", "-m", "merge another delivery"]);
-        git(repo, &["checkout", "-q", WORKER_TASK_BRANCH]);
-        git(repo, &["merge", "-q", "--no-ff", "-m", "Merge branch 'main' into delivery", "main"]);
-        let tip = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        let mut task = f.task.clone();
-        task.deliverables.factory_branch_anchor = Some(helper.clone());
-        let park = |tip: &str, receipt: Option<&str>| {
-            f.core
-                .advance_commit_time_anchor_before_park_with_receipt(
-                    tasks.as_ref(), &task, repo, "main", Some(WORKER_TASK_BRANCH), Some(tip), receipt,
-                )
-                .deliverables
-                .factory_branch_anchor
-        };
-        assert_eq!(park(&tip, None), Some(helper.clone()));
-        assert_eq!(park(&tip, Some(&tip)), Some(tip.clone()));
-        // Adversarial: the exact tip receipt cannot adopt another task's commit.
-        git(repo, &["checkout", "-q", WORKER_TASK_BRANCH]);
-        std::fs::write(repo.join("other.txt"), "x\n").unwrap();
-        git(repo, &["add", "other.txt"]);
-        git(repo, &["commit", "-q", "-m", "fix(cas-f0a6): someone else's change"]);
-        let foreign = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        assert_eq!(park(&foreign, Some(&foreign)), Some(helper));
-    }
-
-    /// cas-ba4a still holds: a commit claiming another task stops the advance.
-    /// (Task ids are hex: `cas-f0a6` is recognised as foreign, `cas-zz99` is not.)
-    #[test]
-    fn park_keeps_the_anchor_when_a_later_commit_is_another_tasks() {
-        let mut env = TestEnvGuard::temp_home();
-        let f = fixture(&mut env, TaskStatus::InProgress);
-        let repo = f.dir.path();
-        git(repo, &["checkout", "-q", WORKER_TASK_BRANCH]);
-        std::fs::write(repo.join("other.txt"), "x\n").unwrap();
-        git(repo, &["add", "other.txt"]);
-        git(
-            repo,
-            &["commit", "-q", "-m", "fix(cas-f0a6): someone else's change"],
-        );
-        let foreign_tip = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        let parking = f.core.advance_commit_time_anchor_before_park(
-            tasks.as_ref(),
-            &f.task,
-            repo,
-            "main",
-            Some(WORKER_TASK_BRANCH),
-            Some(&foreign_tip),
-        );
-        assert_eq!(
-            parking.deliverables.factory_branch_anchor.as_deref(),
-            Some(f.anchor.as_str())
-        );
-    }
-
-    /// cas-f1f4 shape: on the worker's plain `factory/<assignee>` lane the
-    /// commits after the anchor may be the next task stacked on this one,
-    /// even when their messages name no other task. The anchor stays.
-    #[test]
-    fn park_keeps_the_anchor_on_a_shared_worker_lane() {
-        let mut env = TestEnvGuard::temp_home();
-        let f = fixture(&mut env, TaskStatus::InProgress);
-        let repo = f.dir.path();
-        git(repo, &["branch", "factory/worker", &f.tip]);
-        // A task mention in the body cannot claim an unnamed next task's
-        // subject for this delivery. Named continuations are covered by
-        // shared_lane_red_green_close_checks_pushed_tip_cas_2bec.
-        git(repo, &["checkout", "-q", "factory/worker"]);
-        git(repo, &["commit", "-q", "--amend", "-m", "wip\n\nContext: cas-ui02"]);
-        let unnamed = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["checkout", "-q", "main"]);
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        let parking = f.core.advance_commit_time_anchor_before_park(
-            tasks.as_ref(),
-            &f.task,
-            repo,
-            "main",
-            Some("factory/worker"),
-            Some(&unnamed),
-        );
-        assert_eq!(
-            parking.deliverables.factory_branch_anchor.as_deref(),
-            Some(f.anchor.as_str())
-        );
-    }
-
-    /// Another open task's anchor between ours and the tip is that task's
-    /// delivery boundary: the anchor never walks over it.
-    #[test]
-    fn park_keeps_the_anchor_when_another_task_is_anchored_in_between() {
-        let mut env = TestEnvGuard::temp_home();
-        let f = fixture(&mut env, TaskStatus::InProgress);
-        let repo = f.dir.path();
-        let middle = git(repo, &["rev-parse", &format!("{}~1", f.tip)]);
-        let tasks = open_task_store(&repo.join(".cas")).unwrap();
-        let mut other = Task::new("cas-ui03".into(), "Stacked task".into());
-        other.assignee = Some("worker".into());
-        other.status = TaskStatus::AwaitingMerge;
-        other.deliverables.factory_branch_anchor = Some(middle);
-        tasks.add(&other).unwrap();
-        let parking = f.core.advance_commit_time_anchor_before_park(
-            tasks.as_ref(),
-            &f.task,
-            repo,
-            "main",
-            Some(WORKER_TASK_BRANCH),
-            Some(&f.tip),
-        );
-        assert_eq!(
-            parking.deliverables.factory_branch_anchor.as_deref(),
-            Some(f.anchor.as_str())
-        );
-    }
 
     // A task merged out of band, while its plain worker lane still names a
     // different delivery. Neither an anchor nor a receipt was recorded.

@@ -280,9 +280,10 @@ impl Config {
             }
             "factory.release_train" => {
                 let factory = self.factory.get_or_insert_with(FactoryConfig::default);
-                factory.release_train = value.parse().map_err(|_| {
-                    MemError::Parse(format!("Invalid boolean value for factory.release_train: {value}"))
-                })?;
+                if value != "false" {
+                    return Err(MemError::Parse("Release trains have been retired; deliveries target main".into()));
+                }
+                factory.release_train = false;
             }
             "factory.target_cache_high_watermark_percent" => {
                 let factory = self.factory.get_or_insert_with(FactoryConfig::default);
@@ -312,9 +313,43 @@ impl Config {
                 let mode = value.parse().map_err(MemError::Parse)?;
                 self.factory.get_or_insert_with(FactoryConfig::default).claude.worker_mcp = mode;
             }
+            "factory.claude.worker_sandbox" => {
+                let mode = value.parse().map_err(MemError::Parse)?;
+                self.factory.get_or_insert_with(FactoryConfig::default).claude.worker_sandbox = mode;
+            }
             "factory.claude.remote_control" => {
                 let enabled = value.parse().map_err(|_| MemError::Other(format!("Invalid boolean value for {key}: {value}")))?;
                 self.factory.get_or_insert_with(FactoryConfig::default).claude.remote_control = enabled;
+            }
+            "factory.gateway.enabled" => {
+                let enabled = value.parse().map_err(|_| MemError::Other(format!("Invalid boolean value for {key}: {value}")))?;
+                self.factory.get_or_insert_with(FactoryConfig::default).gateway.enabled = enabled;
+            }
+            "factory.gateway.endpoint" => {
+                let endpoint = value.trim();
+                let endpoint = (!endpoint.is_empty())
+                    .then(|| cas_mux::gateway::validate_endpoint(endpoint))
+                    .transpose()
+                    .map_err(MemError::Other)?;
+                self.factory.get_or_insert_with(FactoryConfig::default).gateway.endpoint = endpoint;
+            }
+            "factory.gateway.key_file" => {
+                let path = value.trim();
+                self.factory.get_or_insert_with(FactoryConfig::default).gateway.key_file =
+                    (!path.is_empty()).then(|| path.to_string());
+            }
+            "factory.gateway.dashboard" => {
+                let endpoint = value.trim();
+                let endpoint = (!endpoint.is_empty())
+                    .then(|| cas_mux::gateway::validate_endpoint(endpoint))
+                    .transpose()
+                    .map_err(MemError::Other)?;
+                self.factory.get_or_insert_with(FactoryConfig::default).gateway.dashboard = endpoint;
+            }
+            "factory.gateway.dashboard_key_file" => {
+                let path = value.trim();
+                self.factory.get_or_insert_with(FactoryConfig::default).gateway.dashboard_key_file =
+                    (!path.is_empty()).then(|| path.to_string());
             }
             "factory.claude.fallback_model" => {
                 let model = cas_types::factory_claude::FactoryClaudeConfig::parse_fallback(value).map_err(MemError::Other)?;
@@ -428,16 +463,15 @@ impl Config {
                     ))
                 })?;
             }
-            "factory.design_review_bug_threshold" | "factory.design_review_window_hours" | "factory.release_train_max_age_hours" => {
+            "factory.design_review_bug_threshold" | "factory.design_review_window_hours" => {
                 let number: u32 = value.parse().map_err(|_| MemError::Parse(format!("Invalid integer for {key}: {value}")))?;
-                let maximum = match key { "factory.design_review_bug_threshold" => 1000, "factory.release_train_max_age_hours" => 168, _ => 8760 };
+                let maximum = match key { "factory.design_review_bug_threshold" => 1000, _ => 8760 };
                 if !(1..=maximum).contains(&number) {
                     return Err(MemError::Parse(format!("{key} must be between 1 and {maximum}")));
                 }
                 let factory = self.factory.get_or_insert_with(FactoryConfig::default);
                 match key {
                     "factory.design_review_bug_threshold" => factory.design_review_bug_threshold = number,
-                    "factory.release_train_max_age_hours" => factory.release_train_max_age_hours = number,
                     _ => factory.design_review_window_hours = number,
                 }
             }
@@ -1328,25 +1362,6 @@ impl Config {
                     .map(|entry| entry.trim().to_ascii_lowercase())
                     .filter(|entry| !entry.is_empty())
                     .collect();
-            }
-            "release.auto_cut_max_per_day" | "release.auto_cut_min_interval_hours" => {
-                let number: u32 = value.trim().parse().map_err(|_| MemError::Parse(format!("Invalid integer for {key}: {value}")))?;
-                let (minimum, maximum) = if key == "release.auto_cut_max_per_day" { (0, 24) } else { (1, 168) };
-                if !(minimum..=maximum).contains(&number) {
-                    return Err(MemError::Parse(format!("{key} must be between {minimum} and {maximum}")));
-                }
-                let release = self.release.get_or_insert_with(ReleaseConfig::default);
-                if key == "release.auto_cut_max_per_day" {
-                    release.auto_cut_max_per_day = number;
-                } else {
-                    release.auto_cut_min_interval_hours = number;
-                }
-            }
-            "release.supervisor_lifts_operator_freeze" => {
-                self.release.get_or_insert_with(ReleaseConfig::default).supervisor_lifts_operator_freeze = value
-                    .trim()
-                    .parse()
-                    .map_err(|_| MemError::Parse(format!("Invalid boolean value: {value}")))?;
             }
             // Notifications section
             "notifications.enabled" => {

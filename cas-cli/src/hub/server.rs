@@ -31,6 +31,8 @@ mod composer_upload;
 mod secret_request;
 #[path = "account_routes.rs"]
 mod account_routes;
+#[path = "gateway_accounts.rs"]
+pub(super) mod gateway_accounts;
 #[path = "artifact_proxy.rs"]
 pub(crate) mod artifact_proxy;
 #[path = "command_receipts.rs"]
@@ -209,6 +211,7 @@ pub fn router<R: SessionReadModel>(state: HubState<R>) -> Router {
         )
         .route("/v1/accounts", get(account_routes::list::<R>).options(preflight::<R>))
         .route("/v1/accounts/usage", get(account_routes::check_usage::<R>).options(preflight::<R>))
+        .route("/v1/accounts/gateway", get(account_routes::gateway::<R>).options(preflight::<R>))
         .route("/v1/accounts/operations", post(account_routes::operate::<R>).options(preflight::<R>))
         .route("/v1/machine", get(machine::<R>).options(preflight::<R>))
         .route(
@@ -788,22 +791,36 @@ async fn launch_profiles<R: SessionReadModel>(
         None
     };
     let claude_root = project_cas_root.clone();
-    let (claude, codex, grok) = tokio::join!(
+    let gateway_root = project_cas_root.clone();
+    let (claude, codex, grok, gateway) = tokio::join!(
         tokio::task::spawn_blocking(move || super::launch_env::profiles_for_project(cas_mux::SupervisorCli::Claude, claude_root.as_deref())),
         tokio::task::spawn_blocking(move || super::launch_env::profiles_for_project(cas_mux::SupervisorCli::Codex, project_cas_root.as_deref())),
         tokio::task::spawn_blocking(|| {
             super::launch_env::resolve(cas_mux::SupervisorCli::Grok, None).map(|_| Vec::new())
         }),
+        // New Session's worker route for this project; absent without a target.
+        tokio::task::spawn_blocking(move || gateway_root.map(|root| gateway_route_option(&root))),
     );
     with_cors(
         Json(serde_json::json!({
             "claude": profile_envelope(claude),
             "codex": profile_envelope(codex),
             "grok": profile_envelope(grok),
+            "gateway": gateway.ok().flatten(),
         }))
         .into_response(),
         &headers,
     )
+}
+
+/// The gateway choice New Session offers, with any readiness reason made
+/// home-relative so no absolute path crosses the wire.
+fn gateway_route_option(project_cas_root: &std::path::Path) -> cas_mux::gateway::SessionRouteOption {
+    let mut option = cas_mux::gateway::session_route_option(project_cas_root);
+    if let (Some(reason), Some(home)) = (option.reason.as_mut(), dirs::home_dir()) {
+        *reason = reason.replace(&home.display().to_string(), "~");
+    }
+    option
 }
 
 #[derive(Serialize)]
@@ -934,6 +951,7 @@ async fn diagnostics<R: SessionReadModel>(
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
 struct SessionsResponse {
     schema_version: u32,
     /// Browser catalog expiry shares worker_status's fresh-heartbeat band.
@@ -943,6 +961,9 @@ struct SessionsResponse {
     /// may be filtered or unknown, and must never retire a live attachment.
     stopped_sessions: Vec<HubSession>,
 }
+
+#[cfg(test)]
+mod hub_double_schema;
 
 #[derive(Serialize)]
 struct ProjectsResponse {
@@ -1071,6 +1092,9 @@ struct LaunchSessionRequest {
     workers: Option<u8>,
     name: Option<String>,
     profile: Option<String>,
+    /// Worker route pinned for this session: `direct` or `gateway`. Absent
+    /// keeps the project's own setting.
+    routing: Option<String>,
 }
 
 async fn launch_session<R: SessionReadModel>(
@@ -1116,6 +1140,21 @@ async fn launch_session<R: SessionReadModel>(
 /// retire a stale session that still looks live. It needs `factory:manage`,
 /// as spawning and shutting down workers does, and stops the session's daemon
 /// the way `cas kill <name>` does.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
+struct EndSessionReceipt {
+    session: String,
+    outcome: EndSessionReceiptOutcome,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+enum EndSessionReceiptOutcome {
+    Ended,
+    CleanedStale,
+}
+
 async fn end_session<R: SessionReadModel>(
     State(state): State<HubState<R>>,
     Path(session): Path<String>,
@@ -1195,10 +1234,10 @@ async fn end_session<R: SessionReadModel>(
         Ok(Ok(outcome)) => {
             let ended = outcome == crate::cli::factory::EndSessionOutcome::Ended;
             tracing::info!(session = %session, device = %device, ended, "Commander ended a factory session");
-            Json(serde_json::json!({
-                "session": session,
-                "outcome": if ended { "ended" } else { "cleaned_stale" },
-            }))
+            Json(EndSessionReceipt {
+                session,
+                outcome: if ended { EndSessionReceiptOutcome::Ended } else { EndSessionReceiptOutcome::CleanedStale },
+            })
             .into_response()
         }
         Ok(Err(error)) => launch_error(
@@ -1279,12 +1318,7 @@ enum FleetOperation {
         #[serde(default)]
         assignee: Option<String>,
     },
-    /// Freeze a release train for its release (cas-2f4d).
-    FreezeTrain { epic_id: String },
-    /// The operator's lift of a train freeze; the supervisor's is train_freeze decision=lift.
-    LiftTrainFreeze { epic_id: String },
-    /// The operator's pause or resume of a train's auto-cut (cas-e060).
-    SetAutoCutPaused { epic_id: String, paused: bool },
+
 }
 
 impl FleetOperation {
@@ -1297,9 +1331,6 @@ impl FleetOperation {
             Self::RecycleWorker { .. } => "operation:recycle_worker",
             Self::ShutdownWorkers { .. } => "operation:shutdown_workers",
             Self::AssignTask { .. } => "operation:assign_task",
-            Self::FreezeTrain { .. } => "operation:freeze_train",
-            Self::LiftTrainFreeze { .. } => "operation:lift_train_freeze",
-            Self::SetAutoCutPaused { .. } => "operation:set_auto_cut_paused",
         }
     }
 
@@ -1310,12 +1341,10 @@ impl FleetOperation {
     fn scope(&self) -> Scope {
         match self {
             Self::RequestMerge { .. } => Scope::MessageSend,
-            Self::FreezeTrain { .. } | Self::LiftTrainFreeze { .. } => Scope::MachineRead,
             Self::FocusEpic { .. }
             | Self::SpawnWorkers { .. }
             | Self::SetWorkerHold { .. }
-            | Self::AssignTask { .. }
-            | Self::SetAutoCutPaused { .. } => Scope::FactoryOperate,
+            | Self::AssignTask { .. } => Scope::FactoryOperate,
             Self::RecycleWorker { .. } | Self::ShutdownWorkers { .. } => Scope::FactoryManage,
         }
     }
@@ -1341,8 +1370,6 @@ impl FleetOperation {
                 "task={task_id} assignee={}",
                 assignee.as_deref().unwrap_or("<none>")
             ),
-            Self::FreezeTrain { epic_id } | Self::LiftTrainFreeze { epic_id } => format!("epic={epic_id}"),
-            Self::SetAutoCutPaused { epic_id, paused } => format!("epic={epic_id} paused={paused}"),
         }
     }
 }
@@ -1505,12 +1532,7 @@ async fn session_operation<R: SessionReadModel>(
         tracing::warn!(%error, %session, action, "cas-566b: operation outcome audit row could not be written");
     }
     if status == StatusCode::OK {
-        let kind = match action {
-            "operation:lift_train_freeze" => cas_store::InterventionKind::TrainFreezeLift,
-            "operation:set_auto_cut_paused" => cas_store::InterventionKind::AutoCutPause,
-            _ => cas_store::InterventionKind::CommanderAction,
-        };
-        crate::quality_ledger::intervention(&cas_dir, kind,
+        crate::quality_ledger::intervention(&cas_dir, cas_store::InterventionKind::CommanderAction,
             format!("commander|{}|{op_id}", context.device_id),
             body["outcome"]["epic_id"].as_str().or_else(|| body["outcome"]["task_id"].as_str()),
             Some(&context.device_id), Some(action));
@@ -1857,24 +1879,6 @@ fn run_store_operation(
                 "inverse": fleet::focus_epic_inverse(current.as_deref(), now.as_deref()),
             }))
         }
-        FleetOperation::FreezeTrain { epic_id } => {
-            let actor = format!("operator {}", attribution.operator_label.as_deref().unwrap_or("via Commander"));
-            let detail = crate::mcp::tools::core::workflow::release_freeze::freeze(cas_dir, &epic_id, &actor, None)
-                .map_err(|error| OperationError::Invalid(error.to_string()))?;
-            Ok(serde_json::json!({"kind": "freeze_train", "epic_id": epic_id, "detail": detail}))
-        }
-        FleetOperation::LiftTrainFreeze { epic_id } => {
-            let actor = format!("operator {}", attribution.operator_label.as_deref().unwrap_or("via Commander"));
-            let detail = crate::mcp::tools::core::workflow::release_freeze::lift(cas_dir, &epic_id, &actor)
-                .map_err(|error| OperationError::Invalid(error.to_string()))?;
-            Ok(serde_json::json!({"kind": "lift_train_freeze", "epic_id": epic_id, "detail": detail}))
-        }
-        FleetOperation::SetAutoCutPaused { epic_id, paused } => {
-            let actor = format!("operator {}", attribution.operator_label.as_deref().unwrap_or("via Commander"));
-            let detail = crate::mcp::tools::core::workflow::release_auto_cut::set_paused(cas_dir, &epic_id, &actor, paused)
-                .map_err(|error| OperationError::Invalid(error.to_string()))?;
-            Ok(serde_json::json!({"kind": "set_auto_cut_paused", "epic_id": epic_id, "paused": paused, "detail": detail}))
-        }
         worker => Err(OperationError::Failed(format!(
             "{} is a worker operation, not a store operation",
             worker.action()
@@ -1931,7 +1935,7 @@ mod launch_profile_tests {
                 logged_in: true,
                 is_default: false,
                 recommendation: None,
-                usage: None, windows: Vec::new(), usage_observed_at: None,
+                usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None,
                 exclusion: None,
             },
             super::super::launch_env::LaunchProfile {
@@ -1939,7 +1943,7 @@ mod launch_profile_tests {
                 logged_in: false,
                 is_default: true,
                 recommendation: None,
-                usage: None, windows: Vec::new(), usage_observed_at: None,
+                usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None,
                 exclusion: None,
             },
         ];
@@ -1973,7 +1977,7 @@ mod launch_profile_tests {
             logged_in: true,
             is_default: true,
             recommendation: None,
-            usage: None, windows: Vec::new(), usage_observed_at: None,
+            usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None,
             exclusion: None,
         }])));
         let body = serde_json::json!({"claude": available, "codex": missing});
@@ -2063,6 +2067,22 @@ fn launch_session_blocking(
         }
     };
     let project_cas_root = root.join(".cas");
+    match request.routing.as_deref() {
+        None | Some("direct") => {}
+        Some("gateway") => {
+            let option = gateway_route_option(&project_cas_root);
+            if !option.available {
+                return launch_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "gateway_unavailable",
+                    option.reason.as_deref().unwrap_or("the home gateway is not ready"),
+                );
+            }
+        }
+        Some(_) => {
+            return launch_error(StatusCode::BAD_REQUEST, "invalid_routing", "routing must be direct or gateway");
+        }
+    }
     let chosen_profile = if let Some(profile) = request.profile.as_deref() {
         let profiles = match super::launch_env::profiles_for_project(supervisor_cli, Some(&project_cas_root)) {
             Ok(profiles) => profiles,
@@ -2143,7 +2163,7 @@ fn launch_session_blocking(
     }
     pending.remove(&root);
 
-    let environment = match super::launch_env::resolve_for_project(supervisor_cli, Some(&chosen_profile), Some(&project_cas_root)) {
+    let mut environment = match super::launch_env::resolve_for_project(supervisor_cli, Some(&chosen_profile), Some(&project_cas_root)) {
         Ok(environment) => environment,
         Err(error) => {
             let code = match error {
@@ -2157,6 +2177,10 @@ fn launch_session_blocking(
             return launch_error(StatusCode::UNPROCESSABLE_ENTITY, code, &error.to_string());
         }
     };
+    // The daemon and every worker it spawns read this pin, never a later config edit.
+    if let Some(routing) = request.routing.as_deref() {
+        environment.set.push((cas_mux::gateway::ROUTE_ENV.into(), routing.into()));
+    }
     let name = request
         .name
         .unwrap_or_else(|| crate::ui::factory::generate_session_name(None));
@@ -4569,6 +4593,28 @@ async fn proxy_machine_socket<R: SessionReadModel>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "error", rename_all = "snake_case")]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
+enum LeaseRefusal {
+    Unauthorized,
+    #[serde(rename = "unauthorized")]
+    UnauthorizedWithReason {
+        reason: &'static str,
+        retryable: bool,
+        server_time: i64,
+    },
+    ScopeDenied { required_scope: &'static str, message: String },
+    LeaseUnavailable,
+    AuthStoreUnavailable {
+        #[cfg_attr(test, schemars(extend("const" = super::AuthStoreUnavailable::CODE)))]
+        reason: &'static str,
+        #[cfg_attr(test, schemars(extend("const" = true)))]
+        retryable: bool,
+        server_time: i64,
+    },
+}
+
 // gate-audit[force]: selector Chooses the HubAdmin takeover operation with its own required scope; does not bypass authentication or that scope.
 async fn acquire_lease<R: SessionReadModel>(
     State(state): State<HubState<R>>,
@@ -4593,11 +4639,10 @@ async fn acquire_lease<R: SessionReadModel>(
         Ok(Some(context)) => context,
         Ok(None) => return unauthorized(),
         Err(error) if error.to_string() == "scope denied" && required_scope == Scope::PaneInput => {
-            return with_cors((StatusCode::FORBIDDEN, Json(serde_json::json!({
-                "error": "scope_denied",
-                "required_scope": Scope::PaneInput.as_str(),
-                "message": ClientPermissionRequired::PaneInput.to_string(),
-            }))).into_response(), &headers);
+            return with_cors((StatusCode::FORBIDDEN, Json(LeaseRefusal::ScopeDenied {
+                required_scope: Scope::PaneInput.as_str(),
+                message: ClientPermissionRequired::PaneInput.to_string(),
+            })).into_response(), &headers);
         }
         Err(error) => return with_cors(unauthorized_for(&error), &headers),
     };
@@ -4622,7 +4667,7 @@ async fn acquire_lease<R: SessionReadModel>(
         Err(_) => with_cors(
             (
                 StatusCode::CONFLICT,
-                Json(serde_json::json!({"error":"lease_unavailable"})),
+                Json(LeaseRefusal::LeaseUnavailable),
             )
                 .into_response(),
             &headers,
@@ -4832,12 +4877,11 @@ fn unauthorized_for(error: &anyhow::Error) -> Response {
     };
     let mut response = (
         StatusCode::UNAUTHORIZED,
-        Json(serde_json::json!({
-            "error": "unauthorized",
-            "reason": refusal.code(),
-            "retryable": refusal.retryable(),
-            "server_time": chrono::Utc::now().timestamp(),
-        })),
+        Json(LeaseRefusal::UnauthorizedWithReason {
+            reason: refusal.code(),
+            retryable: refusal.retryable(),
+            server_time: chrono::Utc::now().timestamp(),
+        }),
     )
         .into_response();
     if let Ok(value) = HeaderValue::from_str(&format!(
@@ -4862,12 +4906,11 @@ fn auth_store_unavailable(error: &anyhow::Error) -> Response {
     let code = super::AuthStoreUnavailable::CODE;
     let mut response = (
         StatusCode::SERVICE_UNAVAILABLE,
-        Json(serde_json::json!({
-            "error": code,
-            "reason": code,
-            "retryable": true,
-            "server_time": chrono::Utc::now().timestamp(),
-        })),
+        Json(LeaseRefusal::AuthStoreUnavailable {
+            reason: code,
+            retryable: true,
+            server_time: chrono::Utc::now().timestamp(),
+        }),
     )
         .into_response();
     let headers = response.headers_mut();
@@ -4883,7 +4926,7 @@ fn auth_store_unavailable(error: &anyhow::Error) -> Response {
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        Json(serde_json::json!({"error":"unauthorized"})),
+        Json(LeaseRefusal::Unauthorized),
     )
         .into_response()
 }

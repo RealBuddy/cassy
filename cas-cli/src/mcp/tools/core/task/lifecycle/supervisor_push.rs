@@ -421,8 +421,11 @@ pub(crate) fn queue_approved_verification_close_recovery(
     let head = dispatch.repository.as_ref()
         .map(|proof| format!(" Bound head: {}.", proof.head_commit))
         .unwrap_or_default();
+    let hold = super::merge_close::no_delivery_close_hold(&task.notes, dispatch_id)
+        .map(|gate| format!(" Automatic close held: {gate}"))
+        .unwrap_or_default();
     let detail = format!(
-        "Verification approved for task {} (exact dispatch {dispatch_id}).{head} Supervisor recovery: inspect the live task and run {prefix}task action=close id={} through the ordinary gates, without supervisor_override. Resolve any independent hold first. {recovery}",
+        "Verification approved for task {} (exact dispatch {dispatch_id}).{head}{hold} Supervisor recovery: inspect the live task and run {prefix}task action=close id={} through the ordinary gates, without supervisor_override. Resolve any independent hold first. {recovery}",
         task.id, task.id,
         recovery = super::close_ops::gate_text::SUPERVISOR_CLOSE_RECOVERY,
     );
@@ -430,6 +433,34 @@ pub(crate) fn queue_approved_verification_close_recovery(
         cas_root, &recipient, "verification_close_recovery", &detail, dispatch_id,
     ).map_err(|error| error.to_string())?;
     Ok(ApprovedCloseRecovery::Queued)
+}
+
+pub(crate) fn route_held_no_delivery_close(
+    root: &Path,
+    task_id: &str,
+) -> anyhow::Result<bool> {
+    use cas_types::{VerificationDispatchState, VerificationStatus, VerificationType};
+
+    let tasks = crate::store::open_task_store_local(root)?;
+    let task = match tasks.get(task_id) {
+        Ok(task) => task,
+        Err(cas_store::StoreError::TaskNotFound(_)) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(intent) = task.deliverables.no_delivery_close_intent.as_ref().filter(|intent|
+        task.status == TaskStatus::InProgress && task.assignee == intent.assignee
+        && super::merge_close::no_delivery_close_hold(&task.notes, &intent.dispatch_id).is_some())
+    else { return Ok(false); };
+    let Some(dispatch) = cas_store::get_latest_verification_dispatch(root, task_id)?.filter(|dispatch|
+        dispatch.id == intent.dispatch_id && dispatch.state == VerificationDispatchState::Resolved)
+    else { return Ok(false); };
+    let approved = cas_store::get_verification_for_dispatch(root, &dispatch.id)?
+        .is_some_and(|verdict| verdict.task_id == task_id
+            && verdict.status == VerificationStatus::Approved
+            && verdict.verification_type == VerificationType::Task);
+    if !approved { return Ok(false); }
+    Ok(matches!(queue_approved_verification_close_recovery(root, &task, &dispatch)
+        .map_err(anyhow::Error::msg)?, ApprovedCloseRecovery::Queued))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -824,26 +855,45 @@ pub fn resolve_worker_supervisor(
     agent_store: &dyn AgentStore,
     factory_session: Option<&str>,
 ) -> Option<OwningSupervisor> {
-    if let Some(owner) = resolve_owning_supervisor(agent_store, factory_session) {
-        return Some(owner);
-    }
-    let session = factory_session.map(str::trim).filter(|s| !s.is_empty())?;
-    let supervisors: Vec<cas_types::Agent> = agent_store
-        .list(None)
-        .ok()?
-        .into_iter()
+    resolve_worker_supervisor_from_agents(&agent_store.list(None).ok()?, factory_session).ok()
+}
+
+/// Resolve and diagnose one registry snapshot. Status alone is not liveness;
+/// stale owners and competing pane names cannot authorize a different factory.
+pub(crate) fn resolve_worker_supervisor_from_agents(
+    agents: &[cas_types::Agent],
+    factory_session: Option<&str>,
+) -> Result<OwningSupervisor, &'static str> {
+    let supervisors: Vec<_> = agents.iter()
         .filter(|a| a.role == AgentRole::Supervisor)
         .collect();
+    // Direct snapshot callers (including MCP messages) need the same legacy
+    // None lookup as resolve_owning_supervisor, not just the store wrapper.
+    let Some(session) = factory_session else {
+        return best_supervisor(supervisors.into_iter().cloned().collect())
+            .ok_or("owner_unavailable");
+    };
+    let session = Some(session.trim()).filter(|s| !s.is_empty())
+        .ok_or("no_factory_session")?;
+    let select = |candidates: Vec<cas_types::Agent>| -> Result<OwningSupervisor, &'static str> {
+        let live: Vec<_> = candidates.into_iter().filter(crate::supervisor_notices::is_live).collect();
+        let names: std::collections::HashSet<_> = live.iter()
+            .map(|a| if a.name.is_empty() { &a.id } else { &a.name }).collect();
+        if names.len() > 1 { return Err("ambiguous_owner"); }
+        best_supervisor(live).ok_or("owner_unavailable")
+    };
+    let scoped: Vec<_> = supervisors.iter()
+        .filter(|a| a.factory_session.as_deref() == Some(session))
+        .map(|a| (*a).clone()).collect();
+    if !scoped.is_empty() {
+        return select(scoped);
+    }
     if let Some(name) = session_metadata_supervisor_name(session)
-        && let Some(owner) = best_supervisor(
-            supervisors
-                .iter()
-                .filter(|a| a.name == name)
-                .cloned()
-                .collect(),
-        )
     {
-        return Some(owner);
+        let named: Vec<_> = supervisors.iter().filter(|a| a.name == name
+            && a.factory_session.as_deref().is_none_or(|s| s.trim().is_empty() || s == session))
+            .map(|a| (*a).clone()).collect();
+        if !named.is_empty() { return select(named); }
     }
     let sessionless_live: Vec<cas_types::Agent> = supervisors
         .into_iter()
@@ -853,11 +903,12 @@ pub fn resolve_worker_supervisor(
                 .is_none_or(|s| s.trim().is_empty())
         })
         .filter(|a| crate::supervisor_notices::is_live(a))
+        .cloned()
         .collect();
-    if sessionless_live.len() == 1 {
-        return best_supervisor(sessionless_live);
+    if !sessionless_live.is_empty() {
+        return select(sessionless_live);
     }
-    None
+    Err("no_session_owner")
 }
 
 /// Owner notices may cross local supervisor sessions; worker operations may not.
@@ -1274,7 +1325,7 @@ fn emit_task_lifecycle_transition_in_project(
         branch_tip,
         &recipient.name,
         recipient.session.as_deref(),
-        verification_wait || answered_blocker,
+        verification_wait,
     )
     .map_err(|error| error.to_string())?;
 
@@ -1346,7 +1397,7 @@ pub(crate) fn reconcile_blocked_task_alert(
     let sq = open_supervisor_queue_store(root).map_err(|e| e.to_string())?;
     let pq = open_prompt_queue_store(root).map_err(|e| e.to_string())?;
     let (start, _) = super::super::block_hold::alert_episode(root, &task)?;
-    let emit = |escalation, reason| {
+    let emit = |escalation: bool, reason: Option<&str>| {
         emit_task_lifecycle_transition_in_project(
             sq.as_ref(),
             Some(pq.as_ref()),
@@ -1373,7 +1424,12 @@ pub(crate) fn reconcile_blocked_task_alert(
             && now >= dispatch.resolved_at.unwrap_or(dispatch.requested_at)
                 + chrono::Duration::minutes(5)
         {
-            let reason = if task.deliverables.no_delivery_close_intent.as_ref()
+            // GH #2383: a held automatic close names the gate it recorded.
+            let held = super::merge_close::no_delivery_close_hold(&task.notes, &dispatch.id)
+                .map(|gate| format!("Verification was approved, but Cassy's automatic no-delivery close is held by: {gate} Resolve that gate, then finish its close."));
+            let reason = if let Some(held) = held.as_deref() {
+                held
+            } else if task.deliverables.no_delivery_close_intent.as_ref()
                 .is_some_and(|intent| intent.dispatch_id == dispatch.id)
             {
                 "Verification was approved, but automatic no-delivery close is still held after five minutes; inspect the live assignment and holds, then finish its close."
@@ -1884,8 +1940,7 @@ fn deliver_lifecycle_outbox_row_with_agents(
                 None => factory_session,
             },
         },
-        ["verification_wait", "answered_blocker"].iter().any(|key|
-            payload.get(key).and_then(|value| value.as_bool()).unwrap_or(false))
+        payload.get("verification_wait").and_then(|value| value.as_bool()).unwrap_or(false)
             && kind == LifecycleTransition::Blocked
             && recipient.as_ref().is_none_or(|current| {
                 payload.get("supervisor_id").and_then(|value| value.as_str()) == Some(current.id.as_str())
@@ -2284,12 +2339,14 @@ mod tests {
             HookDrain::Unseen, 10, 10000).unwrap().rows.is_empty());
         let digest = queue.surface_for_recipient_within_budget("merge-worker", Some("sess-merge-notices"),
             HookDrain::NoticeDigest, 10, 0).unwrap().rows;
-        assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![parked, closed]);
-        let parked_notice = digest.iter().find(|row| row.id == parked).unwrap();
+        assert!(digest.is_empty());
+        let named = queue.poll_named_for_recipient("merge-worker", Some("sess-merge-notices"), &[parked, closed]).unwrap();
+        assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![parked, closed]);
+        let parked_notice = named.iter().find(|row| row.id == parked).unwrap();
         // pin: the worker reading this notice must distinguish cached-ref provenance from a live push receipt.
         assert!(parked_notice.prompt.contains("cached origin refs") && !parked_notice.prompt.contains("your pushed tip"),
             "the notice must name the cached publication evidence: {}", parked_notice.prompt);
-        for row in &digest {
+        for row in &named {
             assert!(row.prompt.contains(&task.id) && row.prompt.contains("merge-tip"),
                 "the next turn must retain task and merge evidence");
         }
@@ -2340,6 +2397,10 @@ mod tests {
         // pin: no-delivery approval finishes close automatically; a hold requires supervisor repair, never a worker retry.
         assert!(alerts[0].prompt.contains("no-delivery") && !alerts[0].prompt.contains("worker has not retried close"),
             "held auto-close must name the action its supervisor owns: {}", alerts[0].prompt);
+        // GH #2383: the alert relays the exact gate the held close recorded.
+        let notes = tasks.get(&task.id).unwrap().notes;
+        let gate = super::super::merge_close::no_delivery_close_hold(&notes, &dispatch.id).expect("held close records its gate");
+        assert!(alerts[0].prompt.contains(gate), "{}", alerts[0].prompt);
     }
 
     #[test]

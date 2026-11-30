@@ -43,11 +43,25 @@ pub(super) struct Loss {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(super) struct RunnerLosses {
-    jobs_examined: usize,
-    losses: Vec<Loss>,
+    pub(super) jobs_examined: usize,
+    pub(super) losses: Vec<Loss>,
     by_job_and_runner_labels: BTreeMap<String, usize>,
     /// Missing logs/annotations prevent a known zero, but retain confirmed hits.
-    missing: Vec<String>,
+    pub(super) missing: Vec<String>,
+    #[serde(default)]
+    timings: Option<Vec<JobTiming>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct JobTiming {
+    pub job_id: u64,
+    pub run_id: u64,
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub run_created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(super) struct IssueDay {
@@ -60,13 +74,13 @@ pub(super) struct IssueDay {
 pub(super) struct IssueDays {
     repo: String,
     /// UTC calendar days; only events in the release interval count.
-    days: BTreeMap<String, IssueDay>,
+    pub(super) days: BTreeMap<String, IssueDay>,
     agent_evidence: String,
 }
 #[derive(Debug, Clone, Serialize)]
-struct Park {
-    task_id: String,
-    parked_at: DateTime<Utc>,
+pub(super) struct Park {
+    pub task_id: String,
+    pub parked_at: DateTime<Utc>,
     source: String,
     origin_machine: Option<String>,
     owner_machine: Option<String>,
@@ -82,8 +96,8 @@ struct Pair {
 }
 #[derive(Debug, Serialize)]
 pub(super) struct ParkLatency {
-    first_parks: usize,
-    merged: usize,
+    pub(super) first_parks: usize,
+    pub(super) merged: usize,
     unmatched: usize,
     median_minutes: Option<f64>,
     p90_minutes: Option<f64>,
@@ -93,12 +107,16 @@ pub(super) struct ParkLatency {
 #[derive(Debug, Serialize)]
 pub(super) struct Visibility {
     threshold_minutes: u32,
-    observed_cross_machine: usize,
+    /// Parks inspected, and those whose origin machine was also their merge
+    /// owner. A zero cross-machine count is only meaningful beside these.
+    pub(super) examined: usize,
+    pub(super) same_machine: BTreeMap<String, usize>,
+    pub(super) observed_cross_machine: usize,
     seen_within_threshold: usize,
     late: Vec<String>,
     /// Missing observation is censored, never proof a park was lost.
     not_observed_by_capture: Vec<String>,
-    unmeasurable: Vec<String>,
+    pub(super) unmeasurable: Vec<String>,
     captured_at: DateTime<Utc>,
 }
 
@@ -124,7 +142,7 @@ fn attribute<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split_once(&format!("{name}=\""))?.1.split('"').next()
 }
 
-fn parks(db: &rusqlite::Connection) -> Result<Vec<Park>> {
+pub(super) fn parks(db: &rusqlite::Connection) -> Result<Vec<Park>> {
     let mut found = BTreeMap::<String, Park>::new();
     let mut stmt = db.prepare("SELECT id, notes FROM tasks")?;
     for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
@@ -257,6 +275,8 @@ fn latency(
 fn visibility(parks: &[Park], captured_at: DateTime<Utc>, threshold_minutes: u32) -> Visibility {
     let mut out = Visibility {
         threshold_minutes,
+        examined: parks.len(),
+        same_machine: BTreeMap::new(),
         observed_cross_machine: 0,
         seen_within_threshold: 0,
         late: vec![],
@@ -273,6 +293,7 @@ fn visibility(parks: &[Park], captured_at: DateTime<Utc>, threshold_minutes: u32
             continue;
         };
         if origin == owner {
+            *out.same_machine.entry(origin.clone()).or_default() += 1;
             continue;
         }
         out.observed_cross_machine += 1;
@@ -443,7 +464,7 @@ fn runners(
             runs.extend(pages(root, &path, Some("workflow_runs"))?);
         }
     }
-    let mut out = RunnerLosses::default();
+    let mut out = RunnerLosses { timings: Some(vec![]), ..Default::default() };
     let mut seen = BTreeSet::new();
     for run in runs {
         let created = run["created_at"]
@@ -465,6 +486,12 @@ fn runners(
                 continue;
             }
             out.jobs_examined += 1;
+            out.timings.as_mut().unwrap().push(JobTiming {
+                job_id, run_id: id, run_created_at: Some(created), head_sha: job["head_sha"].as_str().or_else(|| run["head_sha"].as_str()).map(str::to_owned),
+                created_at: job["created_at"].as_str().and_then(time),
+                started_at: job["started_at"].as_str().and_then(time),
+                completed_at: job["completed_at"].as_str().and_then(time),
+            });
             if matches!(job["conclusion"].as_str(), Some("success" | "skipped")) {
                 continue;
             }
@@ -617,6 +644,39 @@ struct Capture {
     runners: Measure<RunnerLosses>,
     issues: Measure<IssueDays>,
 }
+pub(super) struct RecordedCi {
+    pub jobs: Vec<JobTiming>,
+    pub covered: Vec<(DateTime<Utc>,DateTime<Utc>)>,
+    pub captured_at: DateTime<Utc>,
+}
+
+pub(super) fn recorded_ci(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<RecordedCi> {
+    let repo = crate::github_issue_attach::default_repo_for(root);
+    let mut captures = vec![];
+    for path in std::fs::read_dir(root.join("ledger-sensors"))? {
+        let path = path?.path();
+        if path.extension().is_none_or(|ext| ext != "json") { continue }
+        if let Ok(bytes) = std::fs::read(path)
+            && let Ok(capture) = serde_json::from_slice::<Capture>(&bytes)
+            && capture.from < to && capture.to > from && capture.actions_repo == repo {
+            captures.push(capture);
+        }
+    }
+    captures.sort_by_key(|capture| capture.captured_at);
+    let mut jobs = BTreeMap::new();
+    let mut covered = vec![];
+    let mut captured_at = None;
+    for capture in captures {
+        if let Measure::Known(runners) = capture.runners && let Some(timings) = runners.timings {
+            covered.push((capture.from.max(from),capture.to.min(to)));
+            captured_at = Some(capture.captured_at);
+            for job in timings { jobs.insert(job.job_id,job); }
+        }
+    }
+    Ok(RecordedCi {jobs:jobs.into_values().collect(),covered,
+        captured_at:captured_at.context("no retained Actions job timestamps overlap this window")?})
+}
+
 pub(super) fn external(
     root: &Path,
     from: Option<DateTime<Utc>>,
@@ -756,6 +816,10 @@ pub(super) fn render(out: &mut String, sensors: &Sensors) {
         format!("N={} min; {} cross-machine, {} seen in time, {} late, {} not observed by capture, {} unknown", v.threshold_minutes, v.observed_cross_machine,
             v.seen_within_threshold, v.late.len(), v.not_observed_by_capture.len(), v.unmeasurable.len())));
     if let Measure::Known(v) = &sensors.cross_machine_parks {
+        if !v.same_machine.is_empty() {
+            let _ = writeln!(out, "    {} park(s) examined; same machine: {}", v.examined,
+                v.same_machine.iter().map(|(machine, n)| format!("{machine} {n}")).collect::<Vec<_>>().join(", "));
+        }
         for task in &v.late {
             let _ = writeln!(
                 out,
@@ -885,7 +949,7 @@ mod tests {
         config.save(&root).unwrap();
         let job = |id, labels, conclusion| {
             json!({"id":id,"name":"suite","runner_name":"GitHub Actions 9","labels":labels,
-            "status":"completed","conclusion":conclusion,"check_run_url":format!("https://api.github.com/repos/owner/code/check-runs/{id}")})
+            "status":"completed","conclusion":conclusion,"created_at":"2026-11-18T10:00:00Z","started_at":"2026-11-18T10:02:00Z","completed_at":"2026-11-18T10:07:00Z","head_sha":"aabbccdd","check_run_url":format!("https://api.github.com/repos/owner/code/check-runs/{id}")})
         };
         let fixtures = json!({
             "repos/owner/code/actions/runs": {"total_count":1,"workflow_runs":[{"id":10,"created_at":"2026-11-18T10:00:00Z"}]},
@@ -929,6 +993,14 @@ print(value if isinstance(value,str) else json.dumps(value))
             2
         );
         assert_eq!(json["hosted_runner_losses"]["jobs_examined"], 5);
+        let timing = super::super::time_sinks::ci(&root, (from.unwrap(),to.unwrap())).unwrap();
+        let timing = serde_json::to_value(timing).unwrap();
+        assert_eq!(timing["jobs"], 5);
+        assert_eq!(timing["queue_minutes"]["total"], 10.0);
+        assert_eq!(timing["run_minutes"]["total"], 25.0);
+        assert_eq!(timing["missing_queue"], 0);
+        assert_eq!(timing["missing_run"], 0);
+
         assert_eq!(json["hosted_runner_losses"]["missing"], json!([]));
         assert_eq!(json["daily_issues"]["days"]["2026-11-18"]["opened"], 2);
         assert_eq!(json["daily_issues"]["days"]["2026-11-18"]["closed"], 1);

@@ -36,15 +36,12 @@ impl CasCore {
             )
         };
         let mut clipping = super::query::ReadClipping::default();
-        let summary = if task.notes.is_empty() {
-            full.clone()
-        } else {
-            format!(
-                "Notes for task {}\n{}",
-                task.id,
-                super::query::task_show_notes(&task.notes, &task.id, &mut clipping)
-            )
-        };
+        let summary = format!("{}{}",
+            super::query::task_read_state(&task, None),
+            if task.notes.is_empty() { full.clone() } else {
+                format!("Notes for task {}\n{}", task.id,
+                    super::query::task_show_notes(&task.notes, &task.id, &mut clipping))
+            });
         Ok(Self::success(super::query::render_task_read(
             &full, &summary, &task.id, "notes", clipping.clipped, &req.read,
         )?))
@@ -246,6 +243,12 @@ impl CasCore {
             }),
         };
         metadata["notification_ids"] = serde_json::json!(note_notification_ids(note));
+        // GH #2401: the AC checklist gate (G-166) reads supervisor rulings here.
+        let supervisor = note_type.eq_ignore_ascii_case("decision")
+            .then(|| self.resolve_live_supervisor_authority().ok()).flatten();
+        if supervisor.is_some() {
+            metadata["supervisor_decision"] = serde_json::json!(note);
+        }
         let event = Event::new(
             EventType::TaskNoteAdded,
             EventEntityType::Task,
@@ -256,9 +259,7 @@ impl CasCore {
         .with_metadata(metadata);
 
         let event_id = event_store.record(&event)?;
-        if note_type.eq_ignore_ascii_case("decision")
-            && let Ok(supervisor) = self.resolve_live_supervisor_authority()
-        {
+        if let Some(supervisor) = supervisor {
             super::block_hold::record_supervisor_decision(&self.cas_root, &supervisor, task_id, event_id)
                 .map_err(anyhow::Error::msg)?;
         }

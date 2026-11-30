@@ -209,7 +209,7 @@ pub(crate) struct WorkerSpawnContext {
     pub(crate) worker_name: String,
     pub(crate) spawn_type: String,
     isolate: bool,
-    task_id: Option<String>,
+    pub(crate) task_id: Option<String>,
     project_path: PathBuf,
     cas_dir: PathBuf,
     worktree_repo_root: Option<PathBuf>,
@@ -870,6 +870,10 @@ fn ensure_task_lane_reusable(
 impl WorkerSpawnPrep {
     /// Phase 2: Run the slow git operations (designed for spawn_blocking).
     pub fn run(self) -> anyhow::Result<WorkerSpawnResult> {
+        self.run_for_task(None)
+    }
+
+    pub(crate) fn run_for_task(self, task_id: Option<&str>) -> anyhow::Result<WorkerSpawnResult> {
         if let Some(wt) = self.worktree_info {
             use crate::worktree::GitOperations;
 
@@ -970,6 +974,7 @@ impl WorkerSpawnPrep {
                 }
 
                 let _ = git.init_submodules(&wt.worktree_path);
+                prepare_worker_build_slot(&wt, task_id)?;
                 // Ensure gitignored config is available (may be missing from prior run)
                 crate::worktree::provision_worker_project_config(&wt.repo_root, &wt.worktree_path, &self.worker_name);
                 // (Re-)install the worker commit/push guards on reuse — hooks may have
@@ -1007,6 +1012,7 @@ impl WorkerSpawnPrep {
                 .clone()
                 .unwrap_or_else(|| wt.parent_branch.clone());
             git.create_worktree(&wt.worktree_path, &wt.branch_name, Some(&checkout_from))?;
+            prepare_worker_build_slot(&wt, task_id)?;
 
             let mut target_seed = None;
             let mut target_seed_warning = None;
@@ -1121,6 +1127,23 @@ impl WorkerSpawnPrep {
     }
 }
 
+fn prepare_worker_build_slot(wt: &WorktreePrep, task_id: Option<&str>) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    if wt.worktree_path.join("Cargo.toml").is_file()
+        && let Some(root) = cas_types::factory_scratch::managed_worktree_store(&wt.worktree_path)
+        && root == wt.repo_root.join(".cas")
+    {
+        if let Some(task_id) = task_id {
+            crate::factory_target_cache::retirement::prepare_task_slot_for_launch(root, &wt.worktree_path, task_id)?;
+        } else {
+            crate::factory_target_cache::owner::assign_slot(root, &wt.worktree_path, None)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (wt, task_id);
+    Ok(())
+}
+
 /// Post-spawn branch assertion for isolated workers (STEP 3, cas-5232).
 ///
 /// Runs `git rev-parse --abbrev-ref HEAD` in the worker's assigned `cwd` and
@@ -1189,6 +1212,9 @@ pub struct FactoryApp {
     /// cas-207e: lane CI of parked deliveries by (branch, tip). A settled
     /// result is final for its tip; a pending one is re-read after a minute.
     lane_ci_pending: delivery_evidence::LaneCiCache,
+    /// cas-8c4f: the supervisor's live Cassy MCP build and when it loaded,
+    /// refreshed off the render path; the status bar shows it until a reload.
+    pub(crate) supervisor_cassy_badge: Option<String>,
     merge_alert_retries: merge_alert::Retries,
     /// Cached full epic-status containment, keyed by delivery and target tips.
     delivery_containment: delivery_evidence::DeliveryContainmentCache,
@@ -1711,6 +1737,7 @@ impl FactoryApp {
         let DeliveryInputs {
             qa_progress,
             answered_blocked_workers,
+            recycling_workers,
             data: loaded_data,
             blocks_deps,
             idle_liveness,
@@ -1782,8 +1809,10 @@ impl FactoryApp {
                 // gate, and revalidation then rebinds it to the worker's live
                 // lease, so a held worker kept getting "pending delivery"
                 // relays until release_worker.
+                // cas-fcd5b (GH #1693): a worker being recycled is not idle;
+                // its replacement starts a fresh episode once it registers.
                 if let DirectorEvent::WorkerIdle { worker, .. } = event
-                    && self.event_detector.is_worker_held(worker)
+                    && (self.event_detector.is_worker_held(worker) || recycling_workers.contains(worker))
                 {
                     return None;
                 }
@@ -1806,7 +1835,7 @@ impl FactoryApp {
                         DirectorEvent::WorkerIdle { active_task, .. } => active_task.as_ref(),
                         _ => None,
                     };
-                    if merge_alert::worker_has_pending_reminder(
+                    if crate::ui::factory::director::worker_has_pending_reminder(
                         &unfiltered_data, worker, active.map(|task| task.task_id.as_str()), merge_now,
                     ) || worker_waits.get(worker).is_some_and(|read| {
                         active.is_some_and(|task| task.task_id == read.task) && read.waiting
@@ -1940,10 +1969,12 @@ impl FactoryApp {
                         let decision = if ready.ci == "unknown" {
                             "CI unknown for 10 minutes. Supervisor decision needed: inspect the missing workflow or unavailable CI service and confirm appropriate validation before merging."
                         } else {
-                            "CI failed. Supervisor decision needed: request changes, or explicitly review and override red CI before merging."
+                            "CI failed. Supervisor decision needed: rerun CI if infrastructure failed, or request repair if the delivery failed."
                         };
+                        let source = if ready.ci_source.is_empty() { String::new() }
+                            else { format!("\nCI read: {}", ready.ci_source) };
                         let text = format!(
-                            "{decision}\nTask {} on {} at {}.\n{} unmerged commit(s) vs {} at {}.\nLive task: `{prefix}task action=show id={}`",
+                            "{decision}\nTask {} on {} at {}.{source}\n{} unmerged commit(s) vs {} at {}.\nLive task: `{prefix}task action=show id={}`",
                             ready.evidence.task_id, ready.evidence.factory_branch, ready.tip,
                             ready.evidence.unmerged_count, ready.evidence.checked_epic_ref,
                             ready.evidence.epic_sha, ready.evidence.task_id,
@@ -2134,6 +2165,7 @@ impl FactoryApp {
             occurrence: now.to_rfc3339(),
             actionable_idle_secs: observation.actionable_idle_secs,
             operator_page_episode: observation.operator_page_episode,
+            daemon_staff: observation.daemon_staff,
         })
     }
 
@@ -2224,7 +2256,7 @@ impl FactoryApp {
                     .into_iter()
                     .filter(|worker| !assignment.worker_waiting_on_other(worker))
                     .collect::<Vec<_>>();
-                (!idle_workers.is_empty()).then_some(super::director::SupervisorActionableState::AssignReadyWork {
+                Some(super::director::SupervisorActionableState::AssignReadyWork {
                     task_ids,
                     idle_workers,
                 })
@@ -3232,20 +3264,6 @@ fn merge_director_data_preserving_git(
     loaded
 }
 
-/// Build the `unfiltered_director_data` snapshot (cas-dbbe) from a cloned
-/// `director_data`, cloning only the fields its two consumers — change
-/// detection (`DirectorEventDetector::detect_changes`) and the
-/// `TaskCompleted` render-time safety net (`generate_prompt`) — actually
-/// read: `ready_tasks`, `in_progress_tasks`, `epic_tasks`, `agents`,
-/// `agent_id_to_name`. Neither consumer touches `changes`, `activity`,
-/// `reminders`, or `epic_closed_counts` (verified: `rg 'data\.(changes|
-/// activity|reminders|epic_closed_counts)' director/events.rs director/
-/// prompts.rs` — zero hits), and the epic-scoping filter never mutates
-/// those fields either, so they'd always be byte-identical to
-/// `director_data`'s copy anyway. `changes` in particular can be the
-/// largest field in `DirectorData` (one `FileChangeInfo` per changed file
-/// per source, across every active worktree) — deep-cloning it every
-/// `db_changed` tick for data nothing ever reads was pure waste.
 fn unfiltered_snapshot_from(data: &DirectorData) -> DirectorData {
     DirectorData {
         ready_tasks: data.ready_tasks.clone(),
@@ -3256,9 +3274,9 @@ fn unfiltered_snapshot_from(data: &DirectorData) -> DirectorData {
         activity: Vec::new(),
         changes: Vec::new(),
         git_loaded: false,
-        reminders: Vec::new(),
-        epic_closed_counts: HashMap::new(),
-        start_gated_task_ids: Default::default(),
+        reminders: data.reminders.clone(),
+        epic_closed_counts: data.epic_closed_counts.clone(),
+        start_gated_task_ids: data.start_gated_task_ids.clone(),
     }
 }
 
@@ -3324,7 +3342,8 @@ fn queue_supervisor_startup_prompt(
 Context and handoff receipts arrive through native SessionStart hooks.\n\
 Run cas-codex-supervisor-checklist once; triage from the supervisor core in your developer instructions.\n\
 Use cas-supervisor for planning, releases or recovery; cas-codebase-design for module design.\n\
-First: mcp__cs__coordination action=whoami; inspect current epics and ready work.\n\
+Call Cassy MCP tools directly, starting with mcp__cs__coordination action=whoami; inspect current epics and ready work.\n\
+Inside functions.exec, use only the callable names listed in ALL_TOOLS; Cassy direct tool names are not JavaScript functions.\n\
 Current workers: {worker_list}",
             worker_names.len()
         ),
@@ -3550,8 +3569,33 @@ pub(crate) fn queue_worker_target_seed_notice(
         "Factory startup target-seed state (provenance, not a task): {receipt}"
     );
     if let Ok(queue) = open_prompt_queue_store(cas_dir) {
-        let _ = queue.enqueue("cas", worker_name, &prompt);
+        let _ = enqueue_state_notice(queue.as_ref(), "cas", worker_name, None, None, &prompt);
     }
+}
+
+/// cas-7a05: a routine director receipt is state. `inbox_poll` reads it; it
+/// spends no recipient turn. Daemon origin plus the quiet marker is the
+/// classification (`supervisor_digest:quiet`), shared with the CI-retry landing.
+pub(crate) fn enqueue_state_notice(
+    queue: &dyn cas_store::PromptQueueStore,
+    source: &str,
+    target: &str,
+    factory_session: Option<&str>,
+    summary: Option<&str>,
+    message: &str,
+) -> cas_store::Result<i64> {
+    Ok(queue
+        .enqueue_urgent_with_outcome(
+            source,
+            target,
+            &format!("{}\n{message}", cas_store::QUIET_MESSAGE_MARKER),
+            factory_session,
+            summary,
+            None,
+            false,
+            Some(&cas_store::QueueOrigin::Daemon),
+        )?
+        .id())
 }
 
 /// A change in epic state
@@ -4103,7 +4147,7 @@ mod tests {
     use super::{
         DirectorData, DirectorEvent, merge_director_data_preserving_git, non_closed_task_ids,
         queue_codex_worker_intro_prompt, queue_supervisor_intro_prompt,
-        stamp_trusted_factory_supervisor, unfiltered_snapshot_from,
+        stamp_trusted_factory_supervisor,
     };
 
     #[test]
@@ -5837,80 +5881,102 @@ mod tests {
         );
     }
 
-    /// cas-728b simplify pass on cas-dbbe: `unfiltered_snapshot_from` must
-    /// trim `changes`/`activity`/`reminders`/`epic_closed_counts` — neither
-    /// `detect_changes` nor the `TaskCompleted` safety net reads them from
-    /// `unfiltered_director_data`, so cloning them every `db_changed` tick
-    /// (potentially the largest fields in `DirectorData`) was pure waste.
-    /// The fields the consumers DO read must survive intact.
     #[test]
-    fn unfiltered_snapshot_from_trims_unread_fields_but_keeps_consumed_ones() {
-        use cas_types::AgentStatus;
+    fn director_refresh_preserves_stall_reminders_closed_counts_and_start_gates() {
+        use cas_store::{AgentStore, ReminderStore, TaskStore};
+        use cas_types::{Agent, AgentRole, Dependency, DependencyType};
+        use crate::ui::factory::director::{DirectorStores, SupervisorActionableState, SupervisorStallTracker};
 
-        let mut source = data_with_changes(
-            true,
-            vec![SourceChangesInfo {
-                source_name: "main".to_string(),
-                source_path: std::path::PathBuf::from("."),
-                agent_name: None,
-                changes: vec![FileChangeInfo {
-                    file_path: "src/main.rs".to_string(),
-                    lines_added: 3,
-                    lines_removed: 1,
-                    status: GitFileStatus::Modified,
-                    staged: false,
-                }],
-                total_added: 3,
-                total_removed: 1,
-            }],
+        let mut env = TestEnvGuard::temp_home();
+        let session = "stall-snapshot";
+        env.set("CAS_FACTORY_SESSION", session);
+        let project = tempfile::tempdir().unwrap();
+        let cas = crate::store::init_cas_dir(project.path()).unwrap();
+        let stores = DirectorStores::open(&cas).unwrap();
+        let now = chrono::Utc::now();
+        let last_call = now - chrono::Duration::minutes(30);
+        let mut metadata = crate::ui::factory::session::create_metadata(
+            session, 1, "supervisor", &["idle-worker".into()], None, None, None,
         );
-        // Populate the fields that ARE supposed to survive with real content
-        // so the "preserved" assertions below can't pass trivially on two
-        // empty Vecs.
-        source.ready_tasks = vec![task("cas-1", "epic-a", "unassigned")];
-        source.in_progress_tasks = vec![task("cas-2", "epic-a", "agent-1")];
-        source.epic_tasks = vec![epic("epic-a", Some("epic/a"))];
-        source.agents = vec![cas_factory::AgentSummary {
-            id: "agent-1".to_string(),
-            name: "swift-fox".to_string(),
-            status: AgentStatus::Active,
-            registered_at: chrono::Utc::now(),
-            current_task: None,
-            latest_activity: None,
-            last_heartbeat: None,
-            pending_messages: 0,
-            pending_supervisor_messages: 0,
-            latest_supervisor_message_at: None,
-            active_lease: None,
-            effort: None,
-            qa_reviewer_between_rounds: false,
-        }];
-        source
-            .agent_id_to_name
-            .insert("agent-1".to_string(), "swift-fox".to_string());
+        metadata.pinned_epic_id = Some("cas-epic".into());
+        metadata.last_supervisor_mcp_call_at = Some(last_call);
+        metadata.supervisor_stall = SupervisorStallTracker {
+            actionable_idle_secs: 600,
+            last_supervisor_activity_at: Some(last_call),
+            ..Default::default()
+        };
+        let path = crate::ui::factory::session::metadata_path(session);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(&metadata).unwrap()).unwrap();
 
-        let snapshot = unfiltered_snapshot_from(&source);
+        let mut epic = Task::new("cas-epic".into(), "Focused epic".into());
+        epic.task_type = TaskType::Epic;
+        epic.status = TaskStatus::InProgress;
+        stores.task_store.add(&epic).unwrap();
+        let mut child = Task::new("cas-child".into(), "Ready child".into());
+        let mut gate = Task::new("cas-gate".into(), "Start prerequisite".into());
+        gate.task_type = TaskType::Gate;
+        for task in [&child, &gate] {
+            stores.task_store.add(task).unwrap();
+            stores.task_store.add_dependency(&Dependency::new(
+                task.id.clone(), epic.id.clone(), DependencyType::ParentChild,
+            )).unwrap();
+        }
+        let mut worker = Agent::new("id-worker".into(), "idle-worker".into());
+        worker.role = AgentRole::Worker;
+        worker.factory_session = Some(session.into());
+        worker.registered_at = last_call;
+        stores.agent_store.register(&worker).unwrap();
 
-        // Trimmed: never read by detect_changes or generate_prompt's
-        // TaskCompleted safety net.
-        assert!(snapshot.changes.is_empty(), "changes must be trimmed");
-        assert!(snapshot.activity.is_empty(), "activity must be trimmed");
-        assert!(snapshot.reminders.is_empty(), "reminders must be trimmed");
-        assert!(
-            snapshot.epic_closed_counts.is_empty(),
-            "epic_closed_counts must be trimmed"
-        );
-        assert!(!snapshot.git_loaded, "git_loaded must reset to false");
+        let mut app = super::FactoryApp::for_test();
+        app.cas_dir = cas.clone();
+        app.factory_session = Some(session.into());
+        app.supervisor_name = "supervisor".into();
+        app.supervisor_stall_after_secs = 600;
+        app.director_data.git_loaded = true;
+        app.last_git_refresh = std::time::Instant::now();
+        app.assignment_evidence = super::assignment_evidence::AssignmentRequest::new(
+            cas.clone(), &DirectorData::load_fast(&cas).unwrap(), session, "supervisor",
+        ).unwrap().read();
+        let refresh = |app: &mut super::FactoryApp| {
+            app.last_db_fingerprint = None;
+            app.supervisor_stall_tracker = None;
+            let load = app.director_refresh_request().read(Some(&stores));
+            app.apply_director_refresh(load).unwrap().into_iter().filter_map(|event| {
+                if let DirectorEvent::SupervisorStalled { next_step, .. } = event {
+                    Some(next_step)
+                } else {
+                    None
+                }
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssignReadyWork {
+            task_ids: vec![child.id.clone()], idle_workers: vec![worker.name.clone()],
+        }]);
 
-        // Preserved: what the two consumers actually read.
-        assert_eq!(snapshot.ready_tasks.len(), source.ready_tasks.len());
-        assert_eq!(
-            snapshot.in_progress_tasks.len(),
-            source.in_progress_tasks.len()
-        );
-        assert_eq!(snapshot.epic_tasks.len(), source.epic_tasks.len());
-        assert_eq!(snapshot.agents.len(), source.agents.len());
-        assert_eq!(snapshot.agent_id_to_name, source.agent_id_to_name);
+        stores.task_store.add_dependency(&Dependency::new(
+            child.id.clone(), gate.id.clone(), DependencyType::RequiresStart,
+        )).unwrap();
+        assert!(refresh(&mut app).is_empty());
+
+        for task in [&mut child, &mut gate] {
+            task.status = TaskStatus::Closed;
+            stores.task_store.update(task).unwrap();
+        }
+        let reminders = stores.reminder_store.as_ref().unwrap();
+        reminders.init().unwrap();
+        let reminder = reminders.create_with_scope(
+            "supervisor", Some("supervisor"), "Check delivery later",
+            cas_store::ReminderTriggerType::Time,
+            Some(now + chrono::Duration::minutes(5)), None, None, 0,
+            Some(session), None, false, None,
+        ).unwrap();
+        assert!(refresh(&mut app).is_empty());
+
+        reminders.cancel(reminder, "supervisor").unwrap();
+        assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssembleGatePipeline {
+            epic_id: epic.id,
+        }]);
     }
 
     #[test]
@@ -8665,12 +8731,12 @@ mod spawn_isolation_tests {
         app.factory_session = Some("spawn-focus-fixture".into());
         app.epic_branch = Some("obsolete-snapshot-focus".into());
         let task_snapshot = serde_json::to_vec(
-            &app.snapshot_worker_spawn(Some("task-worker"), true, Some("cas-child"))
+            &app.snapshot_worker_spawn(Some("task-worker"), true, Some("cas-child"), crate::factory_isolation::WorkerNameRegistry::default())
                 .unwrap(),
         )
         .unwrap();
         let focus_snapshot = serde_json::to_vec(
-            &app.snapshot_worker_spawn(Some("focus-worker"), true, None)
+            &app.snapshot_worker_spawn(Some("focus-worker"), true, None, crate::factory_isolation::WorkerNameRegistry::default())
                 .unwrap(),
         )
         .unwrap();

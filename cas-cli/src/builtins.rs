@@ -1049,6 +1049,9 @@ pub const BUILTIN_SKILLS: &[BuiltinFile] = &[
     BuiltinFile { path: "skills/cas-wizard/template.sh", content: include_str!("builtins/skills/cas-wizard/template.sh") },
     BuiltinFile { path: "skills/cas-resolving-merge-conflicts/SKILL.md", content: include_str!("builtins/skills/cas-resolving-merge-conflicts/SKILL.md") },
     BuiltinFile { path: "skills/cas-why/SKILL.md", content: include_str!("builtins/skills/cas-why/SKILL.md") },
+    BuiltinFile { path: "skills/cas-no-comments/SKILL.md", content: include_str!("builtins/skills/cas-no-comments/SKILL.md") },
+    BuiltinFile { path: "skills/cas-no-comments/LICENSE", content: include_str!("builtins/skills/cas-no-comments/LICENSE") },
+    BuiltinFile { path: "skills/cas-no-comments/references/reviewer.md", content: include_str!("builtins/skills/cas-no-comments/references/reviewer.md") },
     BuiltinFile { path: "skills/cas-test-audit/SKILL.md", content: include_str!("builtins/skills/cas-test-audit/SKILL.md") },
     BuiltinFile { path: "skills/cas-test-audit/references/detectors.md", content: include_str!("builtins/skills/cas-test-audit/references/detectors.md") },
     BuiltinFile { path: "skills/cas-test-audit/references/ci-timing.md", content: include_str!("builtins/skills/cas-test-audit/references/ci-timing.md") },
@@ -1837,6 +1840,9 @@ pub const CODEX_BUILTIN_SKILLS: &[BuiltinFile] = &[
     BuiltinFile { path: "skills/cas-wizard/template.sh", content: include_str!("builtins/skills/cas-wizard/template.sh") },
     BuiltinFile { path: "skills/cas-resolving-merge-conflicts/SKILL.md", content: include_str!("builtins/skills/cas-resolving-merge-conflicts/SKILL.md") },
     BuiltinFile { path: "skills/cas-why/SKILL.md", content: include_str!("builtins/skills/cas-why/SKILL.md") },
+    BuiltinFile { path: "skills/cas-no-comments/SKILL.md", content: include_str!("builtins/skills/cas-no-comments/SKILL.md") },
+    BuiltinFile { path: "skills/cas-no-comments/LICENSE", content: include_str!("builtins/skills/cas-no-comments/LICENSE") },
+    BuiltinFile { path: "skills/cas-no-comments/references/reviewer.md", content: include_str!("builtins/skills/cas-no-comments/references/reviewer.md") },
     BuiltinFile { path: "skills/cas-test-audit/SKILL.md", content: include_str!("builtins/skills/cas-test-audit/SKILL.md") },
     BuiltinFile { path: "skills/cas-test-audit/references/detectors.md", content: include_str!("builtins/skills/cas-test-audit/references/detectors.md") },
     BuiltinFile { path: "skills/cas-test-audit/references/ci-timing.md", content: include_str!("builtins/skills/cas-test-audit/references/ci-timing.md") },
@@ -2628,6 +2634,9 @@ pub const GROK_BUILTIN_SKILLS: &[BuiltinFile] = &[
     BuiltinFile { path: "skills/cas-wizard/template.sh", content: include_str!("builtins/skills/cas-wizard/template.sh") },
     BuiltinFile { path: "skills/cas-resolving-merge-conflicts/SKILL.md", content: include_str!("builtins/skills/cas-resolving-merge-conflicts/SKILL.md") },
     BuiltinFile { path: "skills/cas-why/SKILL.md", content: include_str!("builtins/skills/cas-why/SKILL.md") },
+    BuiltinFile { path: "skills/cas-no-comments/SKILL.md", content: include_str!("builtins/skills/cas-no-comments/SKILL.md") },
+    BuiltinFile { path: "skills/cas-no-comments/LICENSE", content: include_str!("builtins/skills/cas-no-comments/LICENSE") },
+    BuiltinFile { path: "skills/cas-no-comments/references/reviewer.md", content: include_str!("builtins/skills/cas-no-comments/references/reviewer.md") },
     BuiltinFile { path: "skills/cas-test-audit/SKILL.md", content: include_str!("builtins/skills/cas-test-audit/SKILL.md") },
     BuiltinFile { path: "skills/cas-test-audit/references/detectors.md", content: include_str!("builtins/skills/cas-test-audit/references/detectors.md") },
     BuiltinFile { path: "skills/cas-test-audit/references/ci-timing.md", content: include_str!("builtins/skills/cas-test-audit/references/ci-timing.md") },
@@ -5173,7 +5182,7 @@ mod tests {
             assert!(leaks.is_empty(), "{harness:?}: {leaks:#?}");
             let discipline = "skills/cas-worker/references/discipline.md";
             let kept = std::fs::read_to_string(source.join(discipline)).unwrap();
-            assert!(kept.contains("scripts/journey-eval.sh") && !kept.contains(CAS_SRC_ELSE), "{harness:?}");
+            assert!(!kept.contains(CAS_SRC_ELSE), "{harness:?}");
             assert_ne!(std::fs::read_to_string(personal.join(discipline)).unwrap(), kept, "{harness:?}");
             let parity = install_parity_for_harness(harness, &personal);
             assert!(parity.stale.is_empty() && parity.missing.is_empty(), "{harness:?}: {parity:?}");

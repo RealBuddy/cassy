@@ -342,6 +342,8 @@ pub(crate) fn fallback_context_within(
         CurrentTurn, inbox_signal_stamp, names_wake_pointer, surface_factory_inbox_after_tool_result,
         surface_polled_unacked, surface_turn_prompt_rows,
     };
+    let snapshot = crate::state_snapshot::surface(root, input);
+    let reserved = reserved + snapshot.as_ref().map_or(0, |text| text.chars().count());
     let turn = input
         .transcript_path
         .as_deref()
@@ -359,9 +361,9 @@ pub(crate) fn fallback_context_within(
         })
         .unwrap_or((false, false, false));
     if signal.is_none() && !turn_unserved && !pointers_pending && !polled_pending {
-        return None;
+        return snapshot;
     }
-    let mut receipt = Receipt::open(root, &input.session_id)?;
+    let Some(mut receipt) = Receipt::open(root, &input.session_id) else { return snapshot; };
     let mut parts = Vec::new();
     let mut changed = false;
     // cas-1f0c: one render budget for every block this output carries.
@@ -465,6 +467,7 @@ pub(crate) fn fallback_context_within(
             "cas-1f0c: turn-context receipt not saved; returning the rendered context anyway"
         );
     }
+    parts.extend(snapshot);
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
@@ -794,6 +797,7 @@ mod tests {
     fn ct2_p1_teams_supervisor_owns_inbox_but_its_subagent_does_not() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_AGENT_ROLE", "supervisor");
+        env.set("CAS_FACTORY_SUPERVISOR_CLI", "claude");
         env.set("CAS_AGENT_NAME", "lead-sup");
         env.set("CAS_FACTORY_SESSION", "sess-7bfa");
         env.remove(crate::internal_llm::INTERNAL_LLM_ENV);
@@ -812,7 +816,8 @@ mod tests {
             format!("Final green tip ready for candidate; Cargo released: {}", "b".repeat(3_000)),
         ];
         let ids: Vec<_> = bodies.iter().map(|body| {
-            let id = queue.enqueue_with_session("worker-7bfa", "supervisor", body, "sess-7bfa").unwrap();
+            let payload = crate::prompt_revalidation::attach_worker_action_envelope(body, crate::prompt_revalidation::WorkerActionKind::Status, "worker-7bfa", None);
+            let id = queue.enqueue_with_session("worker-7bfa", "supervisor", &payload, "sess-7bfa").unwrap();
             assert!(queue.claim_recipient_transport(id, "supervisor").unwrap());
             queue.record_deferred_inbox(id, 0).unwrap();
             id
@@ -829,7 +834,8 @@ mod tests {
         let hook = teams_input(&transcript, "supervisor@sess-7bfa");
         let mail = fallback_context(dir.path(), &hook)
             .expect("supervisor@<session> is the supervisor itself");
-        assert!(mail.contains(&bodies[0]), "{mail}");
+        assert!(mail.contains(&format!("(msg {})", ids[0])), "{mail}");
+        assert!(!mail.contains(&bodies[0]));
         assert!(!mail.contains(&bodies[1]), "second row exceeds this block's body budget");
         assert_eq!(
             queue.message_delivery_report(ids[1]).unwrap().unwrap().recipient_receipt,
@@ -838,7 +844,8 @@ mod tests {
         );
         let next = fallback_context(dir.path(), &hook)
             .expect("the busy supervisor's next tool boundary must retry overflow without new mail");
-        assert!(next.contains(&bodies[1]), "{next}");
+        assert!(next.contains(&format!("(msg {})", ids[1])), "{next}");
+        assert!(!next.contains(&bodies[1]));
         assert!(!next.contains(&bodies[0]), "a rendered row is never repeated");
         assert_eq!(
             queue.message_delivery_report(ids[1]).unwrap().unwrap().recipient_receipt,

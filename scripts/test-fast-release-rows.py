@@ -52,6 +52,7 @@ journeys:
 
 EXAMPLE_SKILL = "---\nname: example\ndescription: Use when exercising the fixture contract.\n---\nfixture contract\n"
 VIOLET_SKILL = "---\nname: violet\ndescription: Use when posting to Slack.\n---\nShort body.\n"
+WORKFLOW_FIXTURE = "on: push\njobs:\n  fixture:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n"
 
 
 def catalog(name):
@@ -112,13 +113,14 @@ class FastRows(unittest.TestCase):
                        "check-test-env.py", "rust_test_source.py",
                        "journeys-for-diff.py", "check-builtin-skill-limits.py",
                        "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py",
-                       "mcp-call-surface.json", "fast-rows-pre-push.sh", "release-train-announce.py", "classify-web-inputs.py",
-                       "release-diary-thread.py", "doc-fragments.py"):
+                       "mcp-call-surface.json", "fast-rows-pre-push.sh", "worker-run.sh", "release-train-announce.py", "classify-web-inputs.py",
+                       "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py"):
             self.write("scripts/" + helper, (ROOT / "scripts" / helper).read_text())
         for source_dir in ("scripts/fixtures/communication-slos", "crates/cas-store/src/communication_slo"):
             for source in (ROOT / source_dir).glob("*.sql"):
                 self.write(source_dir + "/" + source.name, source.read_text())
         (self.repo / "scripts/fast-rows-pre-push.sh").chmod(0o755)
+        self.write("scripts/ci_tiers/test-policy.py", "raise SystemExit(0)\n")
         self.write("scripts/test-env-baseline.json", '{"version":1,"violations":[],"exceptions":[]}\n')
         self.write("cas-cli/src/builtins/skills/example/SKILL.md", EXAMPLE_SKILL)
         self.write("cas-cli/src/builtins/skills/violet/SKILL.md", VIOLET_SKILL)
@@ -145,7 +147,7 @@ class FastRows(unittest.TestCase):
         self.write(skill + "SKILL.md", (ROOT / (skill + "SKILL.md")).read_text())
         self.write(skill + "references/failure-log.md", "- **version-literals** — fixture\n")
         self.write("scripts/release.sh", (ROOT / "scripts/release.sh").read_text())
-        self.write(".github/workflows/fixture.yml", "jobs:\n  fixture:\n    steps:\n      - run: echo safe\n")
+        self.write(".github/workflows/fixture.yml", WORKFLOW_FIXTURE)
         self.write("cargo-tripwire", '#!/bin/sh\necho called >> cargo-called\nexit 99\n')
         (self.repo / "cargo-tripwire").chmod(0o755)
         for args in (("init", "-q", "-b", "target"), ("config", "user.email", "test@example.invalid"),
@@ -191,11 +193,11 @@ class FastRows(unittest.TestCase):
         result = self.fast()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for row in ("failure-log", "version-literals", "changelog-and-versions", "release-script",
-                    "release-notes-shell-injection", "procedure-guardrails", "test-targets",
+                    "release-notes-shell-injection", "test-targets",
                     "markdown-lint", "test-shape", "test-env", "builtin-doc-hygiene",
                     "journey-catalog", "builtin-skill-limits", "migration-registry",
                     "ci-script-tests-changed", "fixture-paths-src", "builtin-projections-src",
-                    "call-shapes", "release-notes-draft"):
+                    "call-shapes", "release-notes-draft", "workflow-job-graph"):
             if row == "test-shape":
                 self.assertIn("SKIP test-shape", result.stdout)
             else:
@@ -260,7 +262,8 @@ class FastRows(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         head, path = self.receipt()
         self.assertTrue(path.exists(), result.stdout)
-        self.assertTrue(path.read_text().startswith(f"fast-rows: PASS {head} "), path.read_text())
+        _, verdict, proven_head, proven_base, *_ = path.read_text().split()
+        self.assertEqual((verdict, proven_head, proven_base), ("PASS", head, f"base={self.base}"))
         self.assertIn(str(path), result.stdout)
 
     def test_a_failed_or_dirty_run_writes_no_pass_receipt_cas_12ab(self):
@@ -277,6 +280,36 @@ class FastRows(unittest.TestCase):
         dirty = self.fast()
         self.assertEqual(dirty.returncode, 0, dirty.stdout + dirty.stderr)
         self.assertFalse(self.receipt()[1].exists(), dirty.stdout)
+
+        self.assertEqual(command(self.repo, "git", "restore", "CHANGELOG.md").returncode, 0)
+        stable = self.fast()
+        self.assertEqual(stable.returncode, 0, stable.stdout + stable.stderr)
+        stable_head, stable_receipt = self.receipt()
+        stable_bytes = stable_receipt.read_bytes()
+        cases = (
+            ("checkout", ["checkout", "--detach", self.base], self.base, self.base),
+            ("base ref", ["branch", "-f", "fixture-base", stable_head], None, stable_head),
+        )
+        for name, mutation, expected_head, expected_base in cases:
+            with self.subTest(drift=name):
+                self.assertEqual(command(self.repo, "git", "checkout", "--detach", stable_head).returncode, 0)
+                self.assertEqual(command(self.repo, "git", "branch", "-f", "fixture-base", self.base).returncode, 0)
+                self.write("cas-cli/Makefile", "test-ci-tiers:\n\tcd .. && python3 scripts/test-example.py\n")
+                self.write("scripts/example.py", "pass\n")
+                self.write("scripts/test-example.py", "import subprocess\n"
+                           f"subprocess.run({['git', *mutation]!r}, check=True)\n")
+                self.commit()
+                start_head, start_receipt = self.receipt()
+                drifted = self.fast_from("fixture-base")
+                final_head, final_receipt = self.receipt()
+                final_base = command(self.repo, "git", "rev-parse", "fixture-base").stdout.strip()
+                self.assertEqual((final_head, final_base), (expected_head or start_head, expected_base),
+                                 drifted.stdout + drifted.stderr)
+                emitted = {path.name: path.read_text() for path in (start_receipt, final_receipt) if path.exists()}
+                self.assertFalse(emitted, f"start={start_head} final={final_head} base={final_base} "
+                                 f"exit={drifted.returncode} receipts={emitted!r}\n{drifted.stdout}{drifted.stderr}")
+                self.assertNotEqual(drifted.returncode, 0, drifted.stdout + drifted.stderr)
+                self.assertEqual(stable_receipt.read_bytes(), stable_bytes)
 
 
     def test_fast_test_env_skips_unchanged_crate_paths_and_fixture_suite(self):
@@ -311,7 +344,6 @@ class FastRows(unittest.TestCase):
             ("version-literals", "cas-cli/tests/sample.rs", '// current version 9.99.7\n'),
             ("failure-log", "cas-cli/src/builtins/skills/cas-cut-release/references/failure-log.md", "- **imaginary-row**\n"),
             ("changelog-and-versions", "crates/cas-core/Cargo.toml", '[package]\nversion = "9.99.8"\n'),
-            ("procedure-guardrails", "cas-cli/src/builtins/skills/cas-cut-release/SKILL.md", "missing procedure\n"),
             ("builtin-doc-hygiene", "cas-cli/src/builtins/skills/example/SKILL.md", "Repository Richards-LLC/private-project\n"),
             # cas-462b: rows that failed only at the October 2026 release cut.
             ("journey-catalog", "docs/qa/journeys.md",
@@ -526,6 +558,29 @@ esac
         failing = self.fast_from(base)
         self.assertEqual(failing.returncode, 1, failing.stdout + failing.stderr)
         self.assertIn("FAIL ci-script-tests-changed", failing.stdout)
+
+    def test_ci_policy_fast_row_selects_inputs_and_propagates_failure(self):
+        self.write("scripts/ci_tiers/test-policy.py",
+                   "from pathlib import Path\nimport os\n"
+                   "Path('policy-called').touch()\nraise SystemExit(int(os.environ['POLICY_EXIT']))\n")
+        self.write(".gitignore", (self.repo / ".gitignore").read_text() + "/policy-called\n")
+        self.commit()
+        base = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
+        marker = self.repo / "policy-called"
+        self.write("docs/unrelated.txt", "unrelated\n")
+        self.commit()
+        unrelated = self.fast_from(base, POLICY_EXIT="17")
+        self.assertEqual(unrelated.returncode, 0, unrelated.stdout + unrelated.stderr)
+        self.assertFalse(marker.exists())
+        self.write(".github/workflows/fixture.yml", WORKFLOW_FIXTURE.replace("echo safe", "echo policy-change"))
+        self.commit()
+        for status in (0, 17):
+            with self.subTest(policy_exit=status):
+                result = self.fast_from(base, POLICY_EXIT=str(status))
+                self.assertTrue(marker.exists(), result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 0 if status == 0 else 1,
+                                 result.stdout + result.stderr)
+                marker.unlink()
 
     def test_changed_markdown_failure(self):
         if not LINTER:
@@ -955,12 +1010,11 @@ esac
         root.mkdir()
         with (self.repo / ".git/info/exclude").open("a") as exclude:
             exclude.write("\n/.cas/\n")
+        task = {"work_target": {"target_branch": "epic/train"},
+                "factory_branch_start": {"branch": "factory/lane"}}
         with sqlite3.connect(root / "cas.db") as db:
             db.execute("CREATE TABLE tasks (status TEXT, deliverables TEXT)")
-            db.execute("INSERT INTO tasks VALUES (?, ?)", ("in_progress", json.dumps({
-                "work_target": {"target_branch": "epic/train"},
-                "factory_branch_start": {"branch": "factory/lane"},
-            })))
+            db.execute("INSERT INTO tasks VALUES (?, ?)", ("in_progress", json.dumps(task)))
         validator = self.repo / ".git/receipt-validator"
         validator.write_text('#!/bin/sh\ncase "$*" in\n'
                              "'qa journeys --help') echo --base;;\n"
@@ -975,18 +1029,53 @@ esac
         self.commit()
         first = self.push(**env)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        published = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
         command(self.repo, "git", "checkout", "-qb", "epic/train", "origin/epic/train")
+        for manifest in [self.repo / "cas-cli/Cargo.toml", *self.repo.glob("crates/*/Cargo.toml")]:
+            manifest.write_text(manifest.read_text().replace('version = "9.99.7"', 'version = "9.99.8"'))
+        changelog = self.repo / "CHANGELOG.md"
+        changelog.write_text(changelog.read_text().replace(
+            "## [9.99.7]", "## [9.99.8] - 2026-10-01\n\n- Fixture release sync.\n\n## [9.99.7]"))
         self.write("hub-web/dist/app.js", "release prep rebuilt\n")
         self.commit()
+        target = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
         command(self.repo, "git", "update-ref", "refs/remotes/origin/epic/train", "HEAD")
+        command(self.repo, "git", "update-ref", "refs/remotes/origin/main", "HEAD")
         command(self.repo, "git", "checkout", "-q", "factory/lane")
         merged = command(self.repo, "git", "merge", "-q", "--no-ff", "epic/train", "-m", "merge train")
         self.assertEqual(merged.returncode, 0, merged.stderr)
+        npm_calls = self.repo / ".git/npm-calls"
+        with sqlite3.connect(root / "cas.db") as db:
+            db.execute("UPDATE tasks SET status = 'awaiting_merge'")
         again = self.push(**env)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-        self.assertFalse((self.repo / ".git/npm-calls").exists(), "a source-only lane owes no dist build")
-        self.assertEqual(command(self.repo, "git", "ls-remote", "origin", "refs/heads/factory/lane").stdout.split()[0],
-                         command(self.repo, "git", "rev-parse", "HEAD").stdout.strip())
+        self.assertFalse(npm_calls.exists(), "a source-only lane owes no dist build")
+        head = command(self.repo, "git", "rev-parse", "HEAD").stdout.strip()
+        self.assertIn(f"base={target}", (self.repo / f".git/cas/fast-rows/{head}.pass").read_text().split())
+        branch = "refs/heads/factory/lane"
+        self.assertEqual(command(self.repo, "git", "ls-remote", "origin", branch).stdout.split()[0], head)
+
+        competing_task = dict(task, work_target={"target_branch": "main"})
+        for case, tasks in (("unowned", [("closed", task)]),
+                            ("ambiguous", [("awaiting_merge", task), ("in_progress", competing_task)])):
+            with self.subTest(case=case), sqlite3.connect(root / "cas.db") as db:
+                db.execute("DELETE FROM tasks")
+                db.executemany("INSERT INTO tasks VALUES (?, ?)", [(state, json.dumps(data)) for state, data in tasks])
+                db.commit()
+                refused = command(self.repo, "bash", "scripts/fast-rows-pre-push.sh", "origin", str(remote),
+                                  input=f"{branch} {head} {branch} {published}\n",
+                                  env=dict(os.environ, CAS_ROOT=str(root), **env))
+                self.assertNotEqual(refused.returncode, 0, refused.stderr)
+                self.assertIn("FAIL hub-web-dist-drift", refused.stderr)
+
+        with sqlite3.connect(root / "cas.db") as db:
+            db.execute("DELETE FROM tasks WHERE status != 'awaiting_merge'")
+        self.write("hub-web/dist/app.js", "lane edited the bundle\n")
+        self.commit()
+        refused = self.push(**env)
+        self.assertNotEqual(refused.returncode, 0, refused.stderr)
+        self.assertIn("FAIL hub-web-dist-drift", refused.stderr)
+        self.assertEqual(command(self.repo, "git", "ls-remote", "origin", branch).stdout.split()[0], head)
 
     def non_head_push_fixture(self, web_change=False):
         remote = Path(self.scratch.name) / "remote.git"

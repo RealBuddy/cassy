@@ -1160,10 +1160,14 @@ async fn owner_and_worker_host_send_directly_and_lifecycle_notices_survive_park_
     let payloads = connection.prepare("SELECT payload FROM peer_message_outbox").unwrap()
         .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
     assert_eq!(payloads.len(), 3); // one explicit message, one result, one auto-unblock
+    let mut intents = Vec::new();
     for payload in payloads {
         let sent: PeerSend = serde_json::from_str(&payload).unwrap();
         assert_eq!((sent.sender_agent_id.as_str(), sent.recipient_agent_id.as_str()), ("owner", "worker"));
+        intents.push(split_message_intent(&sent.body).0);
     }
+    assert_eq!(intents.iter().filter(|kind| **kind == Some(PeerMessageKind::Ask)).count(), 1);
+    assert_eq!(intents.iter().filter(|kind| **kind == Some(PeerMessageKind::Status)).count(), 2);
     let root = host_machine.cas.clone();
     tokio::task::spawn_blocking(move || {
         use supervisor_push::{LifecycleTransition as Transition, LifecyclePushResult};
@@ -1374,22 +1378,13 @@ async fn remote_park_admission_binds_identity_evidence_and_g91_cas_b674() {
     let mut competing = Agent::new_with_role("other".into(),"other".into(),AgentRole::Supervisor);
     competing.factory_session = Some("owner-session".into()); competing.machine_id = Some("soundwave".into());
     agents.register(&competing).unwrap();
-    let core = crate::mcp::CasCore::with_daemon(owner.cas.clone(),None,None);
-    core.set_agent_id_for_testing(competing.id.clone());
-    let error = core.prepare_premerge_verification(&task,repo,"origin/factory/w","main").err().expect("competing supervisor cannot issue review");
-    assert!(error.message.contains("G-113"));
-    let request = serde_json::from_value(serde_json::json!({"id":task.id,"reason":"fixture proof"})).unwrap();
-    let error = core.cas_task_close(rmcp::handler::server::wrapper::Parameters(request)).await.err().expect("competing supervisor cannot close");
-    assert!(error.message.contains("G-113"));
-    env.set("CAS_AGENT_ROLE", "supervisor");
-    let request = serde_json::from_value(serde_json::json!({"id":task.id,"reason":"repair fixture"})).unwrap();
-    let correction = core.cas_task_request_changes(rmcp::handler::server::wrapper::Parameters(request)).await;
-    let service = crate::mcp::tools::service::CasService::new(core,
-        #[cfg(feature = "mcp-proxy")] None);
-    let request = serde_json::from_value(serde_json::json!({"action":"qa_waive","task_id":task.id,"summary":"fixture waiver"})).unwrap();
-    let waiver = service.verification(rmcp::handler::server::wrapper::Parameters(request)).await;
-    assert!(correction.err().is_some_and(|error| error.message.contains("G-113")), "only the pinned owner may return a delivery");
-    assert!(waiver.err().is_some_and(|error| error.message.contains("G-113")), "only the pinned owner may waive its delivery QA");
+    assert!(train_parks::authorize(&owner.cas, &task, &competing).is_ok());
+    let mut ineligible = competing.clone();
+    ineligible.role = AgentRole::Worker;
+    assert!(train_parks::authorize(&owner.cas, &task, &ineligible).is_err());
+    ineligible = competing.clone();
+    ineligible.last_heartbeat -= chrono::Duration::seconds(crate::factory_supervisor_overlap::SUPERVISOR_LIVE_SECS + 1);
+    assert!(train_parks::authorize(&owner.cas, &task, &ineligible).is_err());
     assert!(cas_store::list_qa_passes(&owner.cas,&task.id).unwrap().is_empty());
     assert_eq!(crate::store::open_task_store_local(&owner.cas).unwrap().get(&task.id).unwrap().status,crate::types::TaskStatus::AwaitingMerge);
     assert!(cas_store::get_latest_verification_dispatch(&owner.cas,&task.id).unwrap().is_none());
@@ -1468,4 +1463,33 @@ async fn remote_park_admission_binds_identity_evidence_and_g91_cas_b674() {
     let (corrected,_) = receive(correction).await.unwrap(); assert_eq!(corrected.delivered,1,"{corrected:?}");
     assert_eq!(host.rows().len(),2);
     assert!(open_agent_store(&host.cas).unwrap().list(None).unwrap().iter().all(|a| a.role != AgentRole::Supervisor));
+}
+
+/// cas-cd0f review: a peer send whose Cloud attempt fails after its outbox row
+/// is persisted still delivers (the daemon retries the row), so its request
+/// receipt records the write and a late outcome never says "safe to resend".
+/// A permanently refused row is abandoned and records nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persisted_peer_send_records_its_write_even_when_the_attempt_fails_cas_cd0f() {
+    use crate::mcp::tools::service::mutation_receipt;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let _env = crate::test_support::TestEnvGuard::temp_home();
+    for (status, delivers) in [(503, true), (400, false)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/peer-messages"))
+            .respond_with(ResponseTemplate::new(status)).mount(&server).await;
+        let machine = Machine::new();
+        crate::cloud::set_canonical_id_in_config_toml(&machine.cas, REPO).unwrap();
+        crate::cloud::CloudConfig { endpoint: server.uri(), token: Some("test-token".into()), ..Default::default() }
+            .save_to_cas_dir(&machine.cas).unwrap();
+        machine.register("sender", "sender", AgentRole::Supervisor, "factory-a");
+        let receipt = mutation_receipt::Receipt::new("coordination", "message", None);
+        let root = machine.cas.clone();
+        let sent = mutation_receipt::scope(receipt.clone(), async move {
+            mutation_receipt::spawn_blocking(move || send_raw(&root, "sender", "peer", "body", None, None, "peer@box")).await.unwrap()
+        }).await;
+        assert!(sent.is_err(), "the Cloud attempt fails with {status}");
+        assert_eq!(receipt.commit.get().is_some(), delivers, "status {status}");
+    }
 }

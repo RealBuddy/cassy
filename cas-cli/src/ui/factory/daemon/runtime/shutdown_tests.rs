@@ -599,6 +599,10 @@ fn processed_but_unexecuted_shutdown() -> Fixture {
 }
 
 fn processed_but_unexecuted_shutdown_with_dead_worker(include_dead: bool) -> Fixture {
+    processed_shutdown_fixture(include_dead, false)
+}
+
+fn processed_shutdown_fixture(include_dead: bool, finish_tasks: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let cas_dir = crate::store::init_cas_dir(dir.path()).unwrap();
     let mut daemon = daemon(&cas_dir);
@@ -628,9 +632,23 @@ fn processed_but_unexecuted_shutdown_with_dead_worker(include_dead: bool) -> Fix
         names.push(name.to_string());
     }
     let queue = open_spawn_queue_store(&cas_dir).unwrap();
-    let request_id = queue
-        .enqueue_shutdown(None, &names, false, Some(SESSION))
-        .unwrap();
+    let request_id = if finish_tasks {
+        let tasks = crate::store::open_task_store(&cas_dir).unwrap();
+        for (index, name) in names.iter().enumerate() {
+            let agents = open_agent_store(&cas_dir).unwrap();
+            let mut worker = agents.get(&format!("agent-{name}")).unwrap();
+            worker.factory_session = Some(SESSION.into());
+            agents.update(&worker).unwrap();
+            let mut task = cas_types::Task::new(format!("cas-retire-{index}"), "Finished work".into());
+            task.assignee = Some(name.clone());
+            task.status = if index == 0 { cas_types::TaskStatus::Closed } else { cas_types::TaskStatus::Cancelled };
+            tasks.add(&task).unwrap();
+            crate::worker_lifecycle::retire_after_delivery(&cas_dir, &task.id).unwrap();
+        }
+        queue.peek(10).unwrap()[0].id
+    } else {
+        queue.enqueue_shutdown(None, &names, false, Some(SESSION)).unwrap()
+    };
     daemon.enqueue_spawn_requests().unwrap();
     assert!(
         queue
@@ -658,6 +676,95 @@ fn shutdown_row_state(cas_dir: &std::path::Path, id: i64) -> (Option<String>, Op
     .unwrap()
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn retirement_waits_for_close_outcome_and_attempts_shutdown_once_cas_bb34() {
+    let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+    for fail in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let mut daemon = daemon(&root);
+        let name = "retiring-worker";
+        register_idle_worker(&root, name);
+        let agents = open_agent_store(&root).unwrap();
+        let mut worker = agents.get(&format!("agent-{name}")).unwrap();
+        worker.factory_session = Some(SESSION.into());
+        if fail {
+            worker.metadata.insert("worker_retired_task".into(), "cas-retiring".into());
+        }
+        agents.update(&worker).unwrap();
+        let pane = idle_worker_pane(name, cas_mux::SupervisorCli::Codex);
+        let pid = pane.process_group_id().unwrap();
+        daemon.app.adopt_worker_pane_for_test(pane);
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let mut task = cas_types::Task::new("cas-retiring".into(), "Merged delivery".into());
+        task.assignee = Some(name.into());
+        task.status = cas_types::TaskStatus::Closed;
+        tasks.add(&task).unwrap();
+        let close = crate::mcp::tools::service::close_continuation::shutdown_guards(
+            &root, [worker.id.as_str()],
+        ).unwrap();
+        fs2::FileExt::lock_shared(&close[0]).unwrap();
+        let queue = open_spawn_queue_store(&root).unwrap();
+        let prompts = crate::store::open_prompt_queue_store(&root).unwrap();
+
+        crate::worker_lifecycle::retire_after_delivery(&root, &task.id).unwrap();
+        for _ in 0..3 {
+            crate::worker_lifecycle::reconcile(&root, SESSION).unwrap();
+            daemon.enqueue_spawn_requests().unwrap();
+            daemon.process_pending_spawns().await;
+        }
+        assert!(queue.peek(10).unwrap().is_empty());
+        assert!(prompts.peek_all(10).unwrap().is_empty());
+        assert!(alive(pid));
+
+        tasks.append_note(&task.id, "CLOSE_OUTCOME: continuation=retirement-test").unwrap();
+        drop(close);
+        crate::worker_lifecycle::reconcile(&root, SESSION).unwrap();
+        let requests = queue.peek(10).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].action, cas_store::SpawnAction::Shutdown);
+        assert_eq!(requests[0].worker_names, vec![name.to_string()]);
+        let request_id = requests[0].id;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while daemon.pending_spawns.is_empty() {
+            daemon.enqueue_spawn_requests().unwrap();
+            assert!(Instant::now() < deadline, "retirement request was not dequeued");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        crate::worker_lifecycle::reconcile(&root, SESSION).unwrap();
+        assert!(queue.peek(10).unwrap().is_empty());
+
+        if fail {
+            std::fs::rename(root.join("worker-close-locks"), root.join("saved-close-locks")).unwrap();
+            std::fs::write(root.join("worker-close-locks"), b"injected shutdown failure").unwrap();
+        }
+        daemon.process_pending_spawns().await;
+        if fail {
+            std::fs::remove_file(root.join("worker-close-locks")).unwrap();
+            std::fs::rename(root.join("saved-close-locks"), root.join("worker-close-locks")).unwrap();
+        }
+        for _ in 0..3 {
+            crate::worker_lifecycle::reconcile(&root, SESSION).unwrap();
+            daemon.enqueue_spawn_requests().unwrap();
+            daemon.process_pending_spawns().await;
+        }
+        let expected = if fail { SpawnLifecycleState::Failed } else { SpawnLifecycleState::Stopped };
+        assert_eq!(shutdown_row_state(&root, request_id).0.as_deref(), Some(expected.as_str()));
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        let attempts: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM spawn_queue WHERE action = 'shutdown'", [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(attempts, 1);
+        assert_eq!(prompts.peek_all(10).unwrap().len(), usize::from(fail));
+        if fail {
+            assert!(alive(pid));
+            daemon.app.shutdown_worker(name, false).await.unwrap();
+        }
+        assert!(wait_until(Duration::from_secs(5), || !alive(pid)));
+        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Closed);
+    }
+}
+
 fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     let started = Instant::now();
     while started.elapsed() < timeout {
@@ -679,7 +786,7 @@ async fn processed_shutdown_stops_idle_claude_and_codex_workers_under_a_spent_bu
         mut daemon,
         request_id,
         pids,
-    } = processed_but_unexecuted_shutdown();
+    } = processed_shutdown_fixture(false, true);
     let cas_dir = daemon.app.cas_dir().to_path_buf();
 
     let lock = hold_write_lock(&cas_dir, Duration::from_millis(300));
@@ -688,6 +795,7 @@ async fn processed_shutdown_stops_idle_claude_and_codex_workers_under_a_spent_bu
         daemon.process_pending_spawns().await;
     }
     lock.join().unwrap();
+    for _ in 1..pids.len() { daemon.process_pending_spawns().await; }
 
     for (name, pid) in &pids {
         assert!(

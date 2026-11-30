@@ -13,6 +13,11 @@
 and prose pin registries are retired. GitHub's required-status ruleset enforces
 queue admission; the suites exercise actual command behavior.
 
+The existing `ci-script-tests-changed` fast row runs `test-policy.py` for changes
+to workflows, actions, policy fixtures and their script inputs. Slim lane CI
+and protected PR admission run that row through `release-gate.sh --fast-rows`;
+a policy failure fails the row. Unrelated changes skip the policy suite.
+
 The parser requires `pyyaml==6.0.3` from `requirements.txt`. Missing PyYAML is a
 hard failure, with an installation message. The CI tiers job reuses importable
 YAML; otherwise it creates a venv under `RUNNER_TEMP`, installs the pinned

@@ -4593,58 +4593,6 @@ fn control_scopes() -> std::collections::BTreeSet<Scope> {
     .collect()
 }
 
-/// cas-16c0a: the release decision belongs to a verified pairing, without
-/// granting it worker management. Both directions use the real operation gate.
-#[tokio::test]
-async fn release_freeze_default_pairing_cas_16c0a() {
-    use crate::mcp::tools::core::workflow::release_freeze::freeze_of;
-
-    let _home = crate::test_env_guard::TestEnvGuard::temp_home();
-    let fixture = ops_fixture(Scope::default_read_only());
-    let repo = fixture.cas_dir.parent().unwrap();
-    for args in [
-        vec!["init", "-q", "-b", "epic/release-train-vnext-cas-tr"],
-        vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "seed", "--allow-empty"],
-    ] {
-        let output = Command::new("git").current_dir(repo).args(args).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-    }
-    let store = crate::store::open_task_store(&fixture.cas_dir).unwrap();
-    let mut train = cas_types::Task::new("cas-tr".into(), "Release train vNEXT".into());
-    train.task_type = cas_types::TaskType::Epic;
-    train.branch = Some("epic/release-train-vnext-cas-tr".into());
-    train.labels = vec!["release-train".into(), format!("release-train-frozen:1730000000:{OPS_TIP}")];
-    store.add(&train).unwrap();
-
-    for (index, (kind, frozen)) in [("lift_train_freeze", false), ("freeze_train", true)].into_iter().enumerate() {
-        let request = serde_json::json!({
-            "op_id": format!("release-decision-{index}"),
-            "op": {"kind": kind, "epic_id": "cas-tr"},
-            "expected": {},
-        });
-        let (status, body) = fixture.operate(request).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["outcome"]["kind"], kind);
-        assert_eq!(freeze_of(&store.get("cas-tr").unwrap()).is_some(), frozen);
-    }
-
-    let interventions = cas_store::quality_events_between(&fixture.cas_dir, None, None).unwrap();
-    let kinds: Vec<_> = interventions.iter().filter_map(|event| {
-        let payload = serde_json::to_value(&event.payload).unwrap();
-        payload["intervention"].as_str().map(str::to_string)
-    }).collect();
-    assert_eq!(kinds, ["train_freeze_lift", "commander_action"]);
-
-    // Possession of an expired/revoked pairing never authorizes a lift.
-    fixture.auth.revoke_device(&fixture.device_id, chrono::Utc::now()).unwrap();
-    let (status, body) = fixture.operate(serde_json::json!({
-        "op_id": "revoked-release-decision",
-        "op": {"kind": "lift_train_freeze", "epic_id": "cas-tr"},
-        "expected": {},
-    })).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert!(freeze_of(&store.get("cas-tr").unwrap()).is_some());
-}
 
 /// O1: the hub's "ask the supervisor to merge" reaches the supervisor as the
 /// same queue row an MCP `coordination message` produces (target, text,
@@ -5428,6 +5376,37 @@ async fn ended_dismissal_is_shared_durable_and_generation_bound() {
         let (_, rows) = f.call("GET", "/v1/sessions", None).await;
         assert_eq!(rows["sessions"], serde_json::json!([]), "restoring a legacy dismissal cannot list an ended session");
         assert!(!markers[0].path().exists(), "restore removes the hub tombstone idempotently");
+    }
+}
+
+/// DESIGN-NOTE proof plan: POST /v1/sessions refuses `routing: gateway` for a
+/// project whose machine has no ready hub, refuses an unknown route, and
+/// launches nothing in either case.
+#[tokio::test]
+async fn launch_refuses_a_gateway_route_without_a_ready_hub_and_launches_nothing() {
+    let home = crate::test_env_guard::TestEnvGuard::temp_home();
+    let repo = home.home().join("Petrastella").join("gw-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    crate::store::init_cas_dir(&repo).unwrap();
+    let root = super::projects::configured_launch_roots().unwrap().into_iter().next().expect("the Petrastella launch root");
+    let mut scopes = control_scopes();
+    scopes.insert(Scope::SessionLaunch);
+    let fixture = ops_fixture(scopes);
+    let manager = crate::ui::factory::SessionManager::new();
+    for (routing, status, code) in [("gateway", StatusCode::UNPROCESSABLE_ENTITY, "gateway_unavailable"), ("sideways", StatusCode::BAD_REQUEST, "invalid_routing")] {
+        let name = format!("gw-refused-{routing}");
+        let (got, body) = fixture
+            .call("POST", "/v1/sessions", Some(serde_json::json!({
+                "target": {"kind": "browse", "root_id": root.id, "path": "gw-repo"},
+                "supervisor_cli": "claude",
+                "name": name,
+                "routing": routing,
+            })))
+            .await;
+        assert_eq!(got, status, "{routing}: {body}");
+        assert_eq!(body["error"], code, "{routing}: {body}");
+        assert!(manager.find_session(Some(&name)).unwrap().is_none(), "{routing}: nothing launches");
     }
 }
 
@@ -6566,7 +6545,7 @@ fn supervisor_mcp_versions_stay_bound_to_the_live_session_cas_8125() {
         is_running: true, socket_exists: true,
     };
     let observed = ServerVersion { name: "lead".into(), role: AgentRole::Supervisor,
-        session: Some("badge-session".into()), pid: 42, version: Some("9.99.1".into()), older: true };
+        session: Some("badge-session".into()), pid: 42, version: Some("9.99.1".into()), build: None, older: true };
     for (name, role, owner, version, duplicate, live, expected) in [
         ("lead", AgentRole::Supervisor, "badge-session", Some("9.99.1"), None, true, Some("9.99.1")),
         ("lead", AgentRole::Supervisor, "another-session", Some("9.99.1"), None, true, None),
@@ -6578,21 +6557,40 @@ fn supervisor_mcp_versions_stay_bound_to_the_live_session_cas_8125() {
     ] {
         let model = LocalSessionReadModel::default();
         let mut servers = vec![ServerVersion { name: name.into(), role, session: Some(owner.into()),
-            version: version.map(str::to_owned), ..observed.clone() }];
+            version: version.map(str::to_owned), older: version.is_some(), ..observed.clone() }];
         if let Some(version) = duplicate {
-            servers.push(ServerVersion { pid: 43, version: Some(version.into()), ..observed.clone() });
+            servers.push(ServerVersion { pid: 43, version: Some(version.into()), older: false, ..observed.clone() });
         }
         // Inject the already independently tested Factory MCP snapshot boundary;
         // exercise the real registry/session projection and wire omission below.
         model.versions.lock().unwrap().insert(root.clone(), CachedVersions {
             read_at: std::time::Instant::now(),
-            snapshot: Some(Snapshot { installed: "9.99.2".into(), servers }),
+            snapshot: Some((Snapshot { installed: "9.99.2".into(), servers }, Some("d140f3f".into()))),
+            fronts: super::mcp_fronts_stamp(&root),
         });
         let row = model.project(&[SessionInfo { is_running: live, ..session.clone() }]).remove(0);
         let wire = serde_json::to_value(row).unwrap();
         assert_eq!(wire.get("mcp_version").and_then(|value| value.as_str()), expected, "{name}/{role:?}/{owner}/{live}");
+        assert_eq!(wire["mcp_reload_needed"], expected.is_some());
         if expected.is_some() {
             assert_eq!(wire["installed_version"], "9.99.2");
+            for (build, reload_needed) in [("c140f3f", true), ("d140f3f", false)] {
+                {
+                    let mut versions = model.versions.lock().unwrap();
+                    let (snapshot, _) = versions.get_mut(&root).unwrap().snapshot.as_mut().unwrap();
+                    snapshot.servers[0].version = Some(snapshot.installed.clone());
+                    snapshot.servers[0].build = Some(build.into());
+                    snapshot.servers[0].older = false;
+                }
+                let row = model.project(std::slice::from_ref(&session)).remove(0);
+                assert_eq!(serde_json::to_value(row).unwrap()["mcp_reload_needed"], reload_needed);
+            }
+            // cas-8c4f: a reload's new MCP front makes the cached pre-reload version stale at once.
+            std::fs::create_dir_all(root.join("mcp-fronts")).unwrap();
+            std::fs::write(root.join("mcp-fronts").join(format!("{}.json", std::process::id())), "{}").unwrap();
+            let row = model.project(std::slice::from_ref(&session)).remove(0);
+            assert_ne!(row.mcp_version.as_deref(), Some("9.99.2"), "the cached pre-reload version must not outlive a new front");
+            std::fs::remove_dir_all(root.join("mcp-fronts")).unwrap();
         }
     }
 }

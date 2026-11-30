@@ -9,7 +9,7 @@ Reminders cover quiet work and frozen-suite job checks, not acknowledgement, liv
 | Worker reports `MERGE REQUIRED` | Merge now; Cassy runs the verifier on any pre-merge dispatch it opens | No; cancel any phase reminder after |
 | Parked merge refused only for pending CI | Let Cassy's armed exact-SHA retry finish | No; act only on its notice |
 | Ordinary CI on a pushed or integrated SHA | Record the SHA and end the turn | One `ci_completed` or `branch_contained_in` reminder, never a delay |
-| Frozen train suite | Inspect jobs between short reminders until terminal; act on failures | One short backstop, no long blind reminder or blocking watch |
+| Frozen train suite | Background the wait and act on the completion notice | No short timers; the daemon watchdog is the backstop |
 | Long release, publication or detached job | Record its receipt and end the turn | One event reminder, or the harness background-task notice |
 | Context-pressure handoff | Commit, push, task note, explicit handoff | One time checkpoint only if no next owner can acknowledge in time |
 | Blocked worker recovery | Read state and send one recovery instruction | Only when an external dependency could otherwise go quiet |
@@ -18,7 +18,7 @@ Keep one active reminder per task or phase and cancel it when the phase complete
 
 ## API contract
 
-Every reminder has exactly one trigger, `remind_delay_secs` or `remind_event`. Use a delay only for work that becomes due at that time, such as an expiring handoff, a build-admission retry or a post-release invariant run, and pass `remind_ttl_secs` covering the phase. A task-filtered `task_completed` or `task_blocked` wait without TTL lasts until the task is terminal; a task-filtered deadline reached while the task is still live sends one owner notice. Keep the returned ID.
+Every reminder has exactly one trigger, `remind_delay_secs` or `remind_event`. Use a delay only for work that becomes due at that time, such as an expiring handoff or a post-release invariant run, and pass `remind_ttl_secs` covering the phase. A task-filtered `task_completed` or `task_blocked` wait without TTL lasts until the task is terminal; a task-filtered deadline reached while the task is still live sends one owner notice. Keep the returned ID.
 
 ```text
 coordination action=remind remind_delay_secs=300 remind_ttl_secs=900 \

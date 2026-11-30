@@ -763,10 +763,7 @@ pub const OPERATOR_ONLY_CONFIG_KEYS: &[&str] = &[
     "qa.independent_pass",
     "release.claude_account_allowlist",
     // cas-e060: release cadence is the operator's call.
-    "release.auto_cut_max_per_day",
-    "release.auto_cut_min_interval_hours",
     // cas-444b: lets a supervisor lift a freeze the operator applied.
-    "release.supervisor_lifts_operator_freeze",
     // cas-ae37c: both the destination and the hook-event switches can send
     // notification text to an external webhook.
     "notifications.webhook_url",
@@ -903,6 +900,9 @@ pub fn operator_only_cas_invocation(args: &[String]) -> Option<&'static str> {
         }
         Commands::Qa(crate::cli::qa::QaCommand::AuthorOverride { .. }) => {
             Some("Overriding the independent QA author rule (`cas qa author-override`)")
+        }
+        Commands::Task(crate::cli::task_cmd::TaskCommands::RecoveryDecision { .. }) => {
+            Some("Authorizing recovery of contained historical deliveries (`cas task recovery-decision`)")
         }
         _ => None,
     }
@@ -1256,6 +1256,7 @@ mod tests {
             "factory hold set --reason review",
             "factory hold lift --reason approved",
             "qa outcome-override cas-phase --reason accepted",
+            "task recovery-decision --scope cas-ep1c --note contained",
         ] {
             assert!(
                 operator_only_cas_invocation(&words(line)).is_some(),

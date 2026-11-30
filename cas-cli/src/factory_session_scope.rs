@@ -31,27 +31,12 @@ use chrono::{DateTime, Utc};
 use crate::factory_supervisor_overlap::live_supervisor_sessions;
 use crate::types::{Agent, AgentRole, Task};
 
-/// The canonical owner identity is also the train's authority generation.
-/// Restart keeps that pinned identity through authenticated predecessor claims;
-/// assigning a different owner invalidates queued admissions.
+// gate[G-113 merge-admission integrity]: Registered delivery owner and host preconditions
 pub(crate) fn train_owner_generation(epic: &Task) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let owner = epic.epic_verification_owner.as_deref().filter(|id| !id.trim().is_empty())
         .ok_or_else(|| crate::gates::tag("G-113", format!("Train {} has no owner; assign epic_verification_owner before merging", epic.id)))?;
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(&epic.id, owner)).unwrap())))
-}
-
-pub(crate) fn require_train_owner(root: &Path, epic: &Task, actor: &Agent) -> Result<String, String> {
-    let generation = train_owner_generation(epic)?;
-    let owner = epic.epic_verification_owner.as_deref().unwrap();
-    if actor.role != AgentRole::Supervisor
-        || !crate::cloud::peer_mailbox::owns_recipient(root, actor, owner)
-    {
-        return Err(crate::gates::tag("G-113", format!(
-            "Train {} is owned by {owner}; only that owner may verify, merge or close its deliveries. An unavailable owner holds the train.", epic.id
-        )));
-    }
-    Ok(generation)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -93,7 +78,10 @@ impl WorkerHost {
             &std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let Some(host) = metadata.worker_host else { return Ok(None) };
         let project = metadata.project_dir.as_deref().ok_or("Worker host has no project")?;
+        // Both sides physical: metadata may record a logical path such as
+        // macOS /var for /private/var (cas-fd37).
         if crate::store::find_cas_root_ignoring_env(Path::new(project)).map_err(|e| e.to_string())?
+            .canonicalize().map_err(|e| e.to_string())?
             != root.canonicalize().map_err(|e| e.to_string())? {
             return Err("Worker host belongs to another project".into());
         }
@@ -273,27 +261,27 @@ pub(crate) fn adopted_worker_supervisor(cas_root: &Path, worker: &Agent) -> Opti
     successor
 }
 
-/// The worker a factory branch belongs to: `factory/<worker>` or the
-/// per-task form `factory/<worker>-<task>`. The longest matching registered
-/// worker name wins, so `factory/ab-cd-cas-1` resolves to `ab-cd`, not `ab`.
+/// The registered agent a factory branch belongs to: `factory/<name>` or the
+/// per-task form `factory/<name>-<task>`, described by the one ownership
+/// resolver (cas-dc08). The longest matching name wins, so
+/// `factory/ab-cd-cas-1` resolves to `ab-cd`, not `ab`.
 pub fn worker_for_branch<'a>(agents: &'a [Agent], branch: &str) -> Option<&'a str> {
     let branch = branch
         .trim()
         .trim_start_matches("refs/heads/")
         .trim_start_matches("refs/remotes/")
         .trim_start_matches("origin/");
-    let rest = branch.strip_prefix("factory/").unwrap_or(branch);
-    agents
-        .iter()
-        .filter(|agent| agent.role == AgentRole::Worker)
-        .map(|agent| agent.name.as_str())
-        .filter(|name| {
-            rest.eq_ignore_ascii_case(name)
-                || rest
-                    .get(..name.len() + 1)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&format!("{name}-")))
-        })
-        .max_by_key(|name| name.len())
+    let branch = format!("factory/{}", branch.strip_prefix("factory/").unwrap_or(branch));
+    let factory = |agent: &&Agent| matches!(agent.role, AgentRole::Worker | AgentRole::Supervisor);
+    let names: Vec<String> = agents.iter().filter(factory).map(|agent| agent.name.clone()).collect();
+    match crate::factory_isolation::branch_ownership("", Some(&branch), &names) {
+        crate::factory_isolation::BranchOwnership::Sibling { owner } => agents
+            .iter()
+            .filter(factory)
+            .map(|agent| agent.name.as_str())
+            .find(|name| name.trim() == owner),
+        _ => None,
+    }
 }
 
 /// The foreign owner of a merge target: the worker or branch `id` names, or

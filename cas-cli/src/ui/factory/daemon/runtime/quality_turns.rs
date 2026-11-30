@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use cas_store::{
-    NewQualityEvent, PromptQueueStore, QualityPayload, QueueOrigin, TurnAction, WakeChannel,
+    NewQualityEvent, PromptQueueStore, QualityPayload, QueueOrigin, TurnAction, TurnSpend, WakeChannel,
 };
 use cas_types::{Agent, AgentRole};
 use chrono::{DateTime, Utc};
@@ -42,7 +42,15 @@ struct Cursor {
     created: Option<SystemTime>,
     pending: Option<Pending>,
     usage: (u64, u64),
-    outbox: VecDeque<NewQualityEvent>,
+    /// Codex reports cumulative cached input beside `usage`.
+    cached_usage: u64,
+    /// The scanned agent's recorded model identity and whether it is a worker
+    /// (its turns belong to the one task it is working).
+    identity: crate::agent_model::AgentModel,
+    worker_name: Option<String>,
+    outbox: VecDeque<(NewQualityEvent, Vec<String>)>,
+    legacy_actors: Vec<String>,
+    native_session: Option<String>,
     retry_at: Option<Instant>,
     /// cas-5f67: input tokens and end time of turns newly written this pass.
     recorded: Vec<(Option<u64>, DateTime<Utc>)>,
@@ -64,7 +72,28 @@ struct Pending {
     messages: HashMap<String, (u64, u64)>,
     usage: Option<(u64, u64)>,
     baseline: (u64, u64),
+    /// Cached input of the turn: Claude sums its messages, Codex diffs cumulative counts.
+    cached: HashMap<String, u64>,
+    cached_baseline: u64,
+    cached_total: Option<u64>,
+    model: Option<String>,
+    effort: Option<String>,
     reply: String,
+}
+
+/// Identity strings are stored as slugs; anything else would refuse the whole event.
+fn slug(value: &str) -> Option<String> {
+    let value = value.trim();
+    cas_store::is_slug(value).then(|| value.to_owned())
+}
+
+/// The one task a worker holds, by name or id, or none when it holds several or none.
+fn active_task(root: &Path, worker: &[&str]) -> Option<String> {
+    let tasks = crate::store::open_task_store_local(root).ok()?;
+    let mut ids = tasks
+        .ids_by_assignees_and_statuses(worker, &[crate::types::TaskStatus::InProgress])
+        .ok()?;
+    (ids.len() == 1).then(|| ids.remove(0))
 }
 
 fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
@@ -140,7 +169,7 @@ fn wake(
     session: &str,
     queue: &dyn PromptQueueStore,
     agents: &[Agent],
-) -> (WakeChannel, bool, Option<String>) {
+) -> (WakeChannel, bool, Option<String>, Option<i64>) {
     use crate::hooks::handlers::handlers_middle::factory_inbox::{envelope_ids, wake_named_ids};
     let ids = envelope_ids(prompt)
         .into_iter()
@@ -168,7 +197,7 @@ fn wake(
             WakeChannel::Daemon => Some("delivery_watchdog"),
             _ => None,
         };
-        return (channel, false, notice.map(str::to_string));
+        return (channel, false, notice.map(str::to_string), None);
     };
     let channel = match &row.origin {
         Some(QueueOrigin::PairedDevice { .. }) => WakeChannel::Operator,
@@ -203,7 +232,9 @@ fn wake(
         Some(payload.get("kind").or_else(|| payload.get("transition")).and_then(Value::as_str)
             .unwrap_or(&event.event_type).to_string())
     });
-    let stamped = row.kind.as_deref().and_then(|kind| kind.split(':').next()).map(str::to_string);
+    let stamped = row.kind.as_deref()
+        .filter(|kind| *kind != row.source && !kind.starts_with("notice:") && !kind.starts_with("reminder_fired:"))
+        .and_then(|kind| kind.split(':').next()).map(str::to_string);
     let notice = stamped.filter(|kind| !matches!(kind.as_str(), "worker-attention" | "task_lifecycle" | "unknown"))
         .or(durable)
         .or_else(|| match &row.origin {
@@ -225,7 +256,7 @@ fn wake(
         });
     let notice = notice.filter(|kind| !kind.is_empty() && kind.len() <= 96
         && kind.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':' | b'/')));
-    (channel, may_answer, notice)
+    (channel, may_answer, notice, Some(row.id))
 }
 
 /// A candidate isn't an action until its result succeeds. Reads, waits, polls,
@@ -391,6 +422,11 @@ impl Pending {
             messages: HashMap::new(),
             usage: None,
             baseline,
+            cached: HashMap::new(),
+            cached_baseline: 0,
+            cached_total: None,
+            model: None,
+            effort: None,
             reply: String::new(),
         }
     }
@@ -429,7 +465,11 @@ impl Pending {
         if self.wake.is_some() || launch_context(prompt) {
             return;
         }
-        let (channel, may_answer, notice_kind) = wake(root, prompt, origin, agent, session, queue, agents);
+        let (channel, may_answer, notice_kind, message_id) = wake(root, prompt, origin, agent, session, queue, agents);
+        if agent.role == AgentRole::Supervisor && let (Some(id), Some(at)) = (message_id, self.started)
+            && let Err(error) = crate::supervisor_message_wakes::record_started(root, id, &agent.name, at) {
+            tracing::warn!(%error, "could not record supervisor wake start");
+        }
         self.wake = Some(channel);
         self.notice_kind = notice_kind;
         self.may_answer = may_answer;
@@ -459,7 +499,15 @@ impl Cursor {
             created: None,
             pending: None,
             usage: (0, 0),
+            cached_usage: 0,
+            identity: crate::agent_model::AgentModel {
+                id: String::new(), name: String::new(), role: String::new(),
+                harness: None, model: None, effort: None,
+            },
+            worker_name: None,
             outbox: VecDeque::new(),
+            legacy_actors: Vec::new(),
+            native_session: None,
             retry_at: None,
             recorded: Vec::new(),
             #[cfg(test)]
@@ -482,10 +530,24 @@ impl Cursor {
                 (i.saturating_add(*a), o.saturating_add(*b))
             }))
         };
+        let cached = if turn.cached.is_empty() {
+            turn.cached_total
+        } else {
+            Some(turn.cached.values().fold(0u64, |sum, n| sum.saturating_add(*n)))
+        };
+        // A replayed history has no record of what the agent ran then, only what it runs now.
+        let recorded = |observed: &Option<String>, current: &Option<String>| observed.as_deref().and_then(slug)
+            .or_else(|| current.as_deref().filter(|_| self.since.is_none()).and_then(slug));
+        let spend = TurnSpend {
+            harness: Some(self.source.cli.backend().name().to_owned()),
+            model: recorded(&turn.model, &self.identity.model),
+            effort: recorded(&turn.effort, &self.identity.effort),
+            cached_input_tokens: cached,
+        };
         let mut event = NewQualityEvent::new(
             format!(
                 "turn|{}|{}|{}",
-                self.source.agent_id, self.source.harness_session, turn.id
+                self.source.cli.backend().name(), self.native_session.as_deref().unwrap_or(&self.source.harness_session), turn.id
             ),
             QualityPayload::Turn { supersedes: None, notice_kind: turn.notice_kind,
                 woken_by: turn.wake.unwrap_or(WakeChannel::Unknown),
@@ -497,11 +559,17 @@ impl Cursor {
                     .started
                     .filter(|start| *start <= at)
                     .map(|start| (at - start).num_milliseconds() as f64 / 60_000.0),
+                spend: Some(spend),
             },
         );
         event.occurred_at = at;
         event.actor = Some(self.source.agent_id.clone());
-        self.outbox.push_back(event);
+        // A replayed history cannot say which task a worker held then.
+        if self.since.is_none() && let Some(worker) = &self.worker_name {
+            event.task_id = active_task(root, &[worker, &self.source.agent_id]);
+        }
+        let aliases = self.legacy_actors.iter().map(|actor| format!("turn|{actor}|{}|{}", self.source.harness_session, turn.id)).collect();
+        self.outbox.push_back((event, aliases));
         self.flush(root);
     }
 
@@ -509,8 +577,8 @@ impl Cursor {
         if self.retry_at.is_some_and(|next| Instant::now() < next) {
             return;
         }
-        while let Some(event) = self.outbox.front() {
-            match crate::quality_ledger::emit_turn_checked(root, event) {
+        while let Some((event, aliases)) = self.outbox.front() {
+            match crate::quality_ledger::emit_turn_checked(root, event, aliases) {
                 Ok((inserted, new_wake)) => {
                     self.inserted += usize::from(inserted);
                     // A replayed turn is already in the ledger; only a new row is a wake.
@@ -545,6 +613,9 @@ impl Cursor {
         }
         let at = timestamp(value);
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "session_meta" && self.source.cli == cas_mux::SupervisorCli::Codex {
+            self.native_session = value.pointer("/payload/id").and_then(Value::as_str).map(str::to_owned);
+        }
         if self.source.cli == cas_mux::SupervisorCli::Claude {
             let content = value.pointer("/message/content").unwrap_or(&Value::Null);
             if kind == "user" {
@@ -602,7 +673,14 @@ impl Cursor {
                                     usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
                                 );
                             turn.messages.insert(id.to_owned(), (i, o));
+                            turn.cached.insert(
+                                id.to_owned(),
+                                usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                            );
                         }
+                    }
+                    if let Some(model) = value.pointer("/message/model").and_then(Value::as_str) {
+                        turn.model = Some(model.to_owned());
                     }
                     for part in content.as_array().into_iter().flatten() {
                         if part["type"] == "tool_use"
@@ -644,7 +722,9 @@ impl Cursor {
                     if let Some(id) = payload["turn_id"].as_str()
                         && self.pending.as_ref().is_none_or(|turn| turn.id != id)
                     {
-                        self.pending = Some(Pending::new(id, at, self.usage));
+                        let mut turn = Pending::new(id, at, self.usage);
+                        turn.cached_baseline = self.cached_usage;
+                        self.pending = Some(turn);
                     }
                 }
                 "token_count" => {
@@ -654,7 +734,10 @@ impl Cursor {
                         usage["output_tokens"].as_u64(),
                     ) {
                         self.usage = (i, o);
+                        let cached = usage["cached_input_tokens"].as_u64();
+                        self.cached_usage = cached.unwrap_or(self.cached_usage);
                         if let Some(turn) = &mut self.pending {
+                            turn.cached_total = cached.and_then(|c| c.checked_sub(turn.cached_baseline));
                             turn.usage = i
                                 .checked_sub(turn.baseline.0)
                                 .zip(o.checked_sub(turn.baseline.1));
@@ -669,6 +752,11 @@ impl Cursor {
                     }
                 }
                 _ => {}
+            }
+        } else if kind == "turn_context" {
+            if let Some(turn) = &mut self.pending {
+                turn.model = payload["model"].as_str().map(str::to_owned);
+                turn.effort = payload["effort"].as_str().map(str::to_owned);
             }
         } else if kind == "response_item"
             && let Some(turn) = &mut self.pending
@@ -819,6 +907,10 @@ impl Cursor {
         queue: &dyn PromptQueueStore,
         agents: &[Agent],
     ) -> std::io::Result<()> {
+        self.identity = crate::agent_model::AgentModel::from_agent(agent);
+        self.legacy_actors = agents.iter().filter(|a| a.cc_session_id.as_deref().unwrap_or(&a.id) == self.source.harness_session)
+            .map(|a| a.id.clone()).collect();
+        self.worker_name = (agent.role == AgentRole::Worker).then(|| agent.name.clone());
         self.flush(root);
         // Backpressure bounds memory on a temporarily unavailable local store.
         if self.outbox.len() >= 512 {
@@ -835,6 +927,7 @@ impl Cursor {
             self.offset = 0;
             self.pending = None;
             self.usage = (0, 0);
+            self.cached_usage = 0;
         }
         #[cfg(test)]
         if let Some(hook) = self.before_read.take() {
@@ -879,7 +972,7 @@ fn auto_clear(root: &Path, session: &str, queue: &dyn PromptQueueStore, agent: &
         tracing::warn!(%error, "automatic supervisor clear confirmation deferred");
     }
     let recorded = std::mem::take(&mut cursor.recorded);
-    let Some((wake_input_tokens, at)) = recorded.into_iter().max_by_key(|(_, at)| *at) else { return };
+    let Some((_, at)) = recorded.into_iter().max_by_key(|(_, at)| *at) else { return };
     let turn = auto::TurnEnd {
         agent,
         cli: cursor.source.cli,
@@ -887,12 +980,15 @@ fn auto_clear(root: &Path, session: &str, queue: &dyn PromptQueueStore, agent: &
         harness_session: &cursor.source.harness_session,
         transcript: &cursor.path,
         at,
-        wake_input_tokens,
         mid_turn: cursor.pending.is_some(),
     };
     if let Err(error) = auto::on_turn_end(root, queue, &turn) {
         tracing::warn!(%error, "automatic supervisor clear step deferred");
     }
+}
+
+fn source_key(source: &SupervisorSource) -> String {
+    format!("{}|{}|{}", source.cli.backend().name(), source.account_dir.as_deref().unwrap_or(""), source.harness_session)
 }
 
 impl Scanner {
@@ -909,16 +1005,19 @@ impl Scanner {
         agents: &[Agent],
     ) {
         let scope = WorkEventScope::from_agents(session, agents);
-        let sources = scope
+        let mut sources = scope
             .supervisors
             .into_iter()
             .chain(scope.workers)
             .collect::<Vec<_>>();
+        sources.sort_by_key(|source| agents.iter().find(|a| a.id == source.agent_id).map(|a| a.registered_at));
+        let sources: std::collections::BTreeMap<_, _> = sources.into_iter()
+            .map(|source| (source_key(&source), source)).collect();
         self.cursors
-            .retain(|id, _| sources.iter().any(|source| source.agent_id == *id));
+            .retain(|id, _| sources.contains_key(id));
         self.misses
-            .retain(|id, _| sources.iter().any(|source| source.agent_id == *id));
-        for source in sources {
+            .retain(|id, _| sources.contains_key(id));
+        for (key, source) in sources {
             if !matches!(
                 source.cli,
                 cas_mux::SupervisorCli::Claude
@@ -932,15 +1031,15 @@ impl Scanner {
             };
             if self
                 .cursors
-                .get(&source.agent_id)
-                .is_some_and(|c| c.source != source || !c.path.is_file())
+                .get(&key)
+                .is_some_and(|c| !c.path.is_file())
             {
-                self.cursors.remove(&source.agent_id);
+                self.cursors.remove(&key);
             }
-            if !self.cursors.contains_key(&source.agent_id) {
+            if !self.cursors.contains_key(&key) {
                 if self
                     .misses
-                    .get(&source.agent_id)
+                    .get(&key)
                     .is_some_and(|(prior, until)| prior == &source && Instant::now() < *until)
                 {
                     continue;
@@ -1005,16 +1104,17 @@ impl Scanner {
                 };
                 let Some(path) = path else {
                     self.misses.insert(
-                        source.agent_id.clone(),
+                        key.clone(),
                         (source, Instant::now() + Duration::from_secs(30)),
                     );
                     continue;
                 };
-                self.misses.remove(&source.agent_id);
+                self.misses.remove(&key);
                 self.cursors
-                    .insert(source.agent_id.clone(), Cursor::new(source.clone(), path));
+                    .insert(key.clone(), Cursor::new(source.clone(), path));
             }
-            if let Some(cursor) = self.cursors.get_mut(&source.agent_id) {
+            if let Some(cursor) = self.cursors.get_mut(&key) {
+                cursor.source = source;
                 cursor.since = self.since;
                 #[cfg(test)]
                 {

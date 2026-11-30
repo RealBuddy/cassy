@@ -237,7 +237,7 @@ test-ci-tiers:
 	cd .. && node --test scripts/visual-qa-secrets.test.mjs
 	cd .. && python3 scripts/test-qa-candidate-build.py
 	cd .. && python3 scripts/test-ci-queue-flakes.py
-	cd .. && python3 scripts/test-train-ci.py
+	cd .. && python3 scripts/test-full-gate-receipts.py
 	cd .. && python3 scripts/test-sow-delivery-report.py
 	cd .. && python3 scripts/test-accounting-journals.py
 	cd .. && python3 scripts/test-regenerate-generated-artifacts.py
@@ -261,6 +261,7 @@ test-ci-tiers:
 	cd .. && python3 scripts/test-hub-web-gate.py
 	cd .. && python3 scripts/test-release-portable.py
 	cd .. && ./scripts/test-workflow-run-interpolation.sh
+	cd .. && python3 scripts/test-check-workflow-job-graph.py
 	cd .. && ./scripts/test-run-verified-tests.sh
 	cd .. && python3 scripts/test-resolve-ci-base.py
 	cd .. && ./scripts/test-classify-fast-admission.sh

@@ -1,3 +1,4 @@
+use crate::mcp::tools::core::task::lifecycle::supervisor_push::route_held_no_delivery_close;
 use crate::ui::factory::daemon::imports::*;
 
 /// The daemon's refresh tick: reminders and GitHub watcher results are
@@ -30,6 +31,9 @@ fn enqueue_stall_nudge_prompt(
     episode_start: Option<chrono::DateTime<chrono::Utc>>,
 ) -> anyhow::Result<Option<i64>> {
     let Some(task_id) = prompt.stall_nudge_task.as_deref() else { return Ok(None); };
+    if route_held_no_delivery_close(cas_dir, task_id)? {
+        return Ok(None);
+    }
     let start = episode_start.unwrap_or_else(|| {
         let fallback = crate::store::open_task_store_local(cas_dir).ok()
             .and_then(|store| store.get(task_id).ok()).map(|task| task.updated_at)
@@ -165,8 +169,6 @@ fn extend_progressing_verification_dispatches(
     let lead = Duration::minutes(2);
     let extension = Duration::minutes(10);
     let hard_cap = Duration::minutes(60);
-    let heartbeat_fresh = Duration::minutes(3);
-    let lane_fresh = Duration::minutes(5);
     let Ok(due) = cas_store::expired_verification_dispatches(cas_dir, now - hard_cap, now + lead, 1000)
     else {
         return 0;
@@ -181,23 +183,9 @@ fn extend_progressing_verification_dispatches(
             )
         })
         .filter(|dispatch| {
-            let heartbeat = dispatch.verifier_agent_id.as_deref().is_some_and(|verifier| {
-                agents.as_ref().and_then(|agents| agents.get(verifier).ok()).is_some_and(|agent| {
-                    matches!(agent.status, cas_types::AgentStatus::Active | cas_types::AgentStatus::Idle)
-                        && now - agent.last_heartbeat <= heartbeat_fresh
-                })
-            });
-            heartbeat
-                || dispatch.repository.as_ref().is_some_and(|proof| {
-                    crate::factory_review_scratch::verifier_lane_active(
-                        cas_dir,
-                        &dispatch.task_id,
-                        &dispatch.id,
-                        &proof.head_commit,
-                        now,
-                        lane_fresh,
-                    )
-                })
+            let child = dispatch.verifier_agent_id.as_deref()
+                .and_then(|verifier| agents.as_ref().and_then(|agents| agents.get(verifier).ok()));
+            crate::factory_review_scratch::verifier_progressing(cas_dir, dispatch, child.as_ref(), now)
         })
         .filter(|dispatch| {
             cas_store::extend_verification_dispatch_deadline(
@@ -273,6 +261,9 @@ pub(super) fn escalate_expired_verification_dispatches(
     /// New relays written per sweep; the sweep runs every 60 s.
     const RELAYS_PER_SWEEP: usize = 20;
     const KIND: &str = "verification_dispatch_expired";
+    if let Err(error) = crate::mcp::tools::core::task::repeat_review::settle_repeated_rejections(cas_dir, now) {
+        tracing::warn!(%error, "repeat-review notice sweep unsuccessful");
+    }
     extend_progressing_verification_dispatches(cas_dir, now);
     let since = now - chrono::Duration::hours(
         crate::mcp::tools::core::task::lifecycle::supervisor_push::EXPIRED_DISPATCH_ESCALATION_WINDOW_HOURS,
@@ -287,9 +278,14 @@ pub(super) fn escalate_expired_verification_dispatches(
     // A close retry may already have persisted TimedOut. That dispatch still
     // owns its one expiry relay, but a finished task no longer needs recovery.
     let tasks = crate::store::open_task_store_local(cas_dir).ok();
-    expired.retain(|dispatch| !tasks.as_ref().is_some_and(|tasks| {
-        tasks.get(&dispatch.task_id).is_ok_and(|task| task.is_terminal())
-    }));
+    expired.retain(|dispatch| {
+        !tasks.as_ref().is_some_and(|tasks| {
+            tasks.get(&dispatch.task_id).is_ok_and(|task| task.is_terminal())
+        }) && !cas_store::get_verification_for_dispatch(cas_dir, &dispatch.id)
+            .ok().flatten().as_ref().is_some_and(
+                crate::mcp::tools::core::workflow::premerge_verification::waiting_on_exhausted_accounts,
+            )
+    });
     let session = std::env::var("CAS_FACTORY_SESSION").ok();
     let supervisor_queue = crate::store::open_supervisor_queue_store(cas_dir).ok();
     let woken = |dispatch: &&cas_types::VerificationDispatch| {
@@ -331,6 +327,74 @@ pub(super) fn escalate_expired_verification_dispatches(
         .count()
 }
 
+/// Worker slots a new spawn may take now: the same machine/project limit and
+/// host-pressure guard `spawn_workers` admits against. Unknown is full.
+fn free_worker_slots(cas_dir: &std::path::Path) -> usize {
+    let config = crate::config::Config::load(cas_dir).unwrap_or_default();
+    if !crate::factory_build_guard::inspect_capacity(cas_dir, &config.factory())
+        .violations()
+        .is_empty()
+    {
+        return 0;
+    }
+    crate::factory_build_routing::live_workers(cas_dir)
+        .map(|workers| workers.remaining(&config))
+        .unwrap_or(0)
+}
+
+/// cas-f65c: the supervisor left repeated ready-work wakes unanswered, so the
+/// daemon queues one fresh worker per top ready task itself, within `slots`.
+/// Each task is re-read: only open, unassigned, start-eligible work is
+/// staffed, highest priority first. Returns the staffed task ids.
+pub(super) fn staff_ready_work(
+    cas_dir: &std::path::Path,
+    task_ids: &[String],
+    slots: usize,
+) -> Vec<String> {
+    let session = std::env::var("CAS_FACTORY_SESSION").ok();
+    let (Ok(tasks), Ok(queue)) = (
+        cas_store::SqliteTaskStore::open(cas_dir),
+        crate::store::open_spawn_queue_store(cas_dir),
+    ) else {
+        return Vec::new();
+    };
+    if slots == 0 {
+        return Vec::new();
+    }
+    let Ok((heads, _, start_gated)) = tasks.list_heads_with_parent_deps_and_start_gates() else {
+        return Vec::new();
+    };
+    let mut ready = heads
+        .into_iter()
+        .filter(|task| {
+            task_ids.contains(&task.id)
+                && task.status == cas_types::TaskStatus::Open
+                && task.assignee.is_none()
+                && task.task_type != cas_types::TaskType::Gate
+                && !start_gated.contains(&task.id)
+        })
+        .collect::<Vec<_>>();
+    ready.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.id.cmp(&right.id)));
+    let ready = ready.into_iter().map(|task| task.id).collect::<Vec<_>>();
+    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref()) {
+        Ok(staffed) => staffed,
+        Err(error) => {
+            tracing::warn!(%error, "daemon staffing spawn enqueue failed");
+            return Vec::new();
+        }
+    };
+    for (task_id, request_id) in &staffed {
+        let request_id = request_id.to_string();
+        let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
+            cas_dir,
+            "workers_spawn_queued",
+            &[("request_id", &request_id), ("count", "1"), ("task_id", task_id),
+                ("isolate", "true"), ("origin", "daemon_unanswered_stall")],
+        );
+    }
+    staffed.into_iter().map(|(task_id, _)| task_id).collect()
+}
+
 fn enqueue_worker_attention_relay_for_episode(
     cas_dir: &std::path::Path,
     event: &crate::ui::factory::director::DirectorEvent,
@@ -341,11 +405,26 @@ fn enqueue_worker_attention_relay_for_episode(
         occurrence,
         actionable_idle_secs,
         operator_page_episode,
+        daemon_staff,
     } = event
     {
         if cas_store::project_hold::is_held(cas_dir) {
             return WorkerAttentionRelayOutcome::NotApplicable;
         }
+        // cas-f65c: ready work with no idle worker needs a spawn, which only
+        // free worker capacity can satisfy. A full machine is not a stall.
+        let spawn_work = match next_step {
+            crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
+                task_ids, idle_workers,
+            } if *daemon_staff || idle_workers.is_empty() => {
+                let slots = free_worker_slots(cas_dir);
+                if slots == 0 && idle_workers.is_empty() {
+                    return WorkerAttentionRelayOutcome::NotApplicable;
+                }
+                Some((task_ids, slots))
+            }
+            _ => None,
+        };
         if let Some(episode) = operator_page_episode {
             page_operator_for_idle_supervisor(cas_dir, next_step, *episode);
         }
@@ -410,7 +489,7 @@ fn enqueue_worker_attention_relay_for_episode(
             actionable_idle_secs / 60,
             next_step.next_step_text()
         );
-        return enqueue_worker_attention_relay_detail(
+        let outcome = enqueue_worker_attention_relay_detail(
             cas_dir,
             "supervisor_stalled",
             "supervisor",
@@ -419,6 +498,10 @@ fn enqueue_worker_attention_relay_for_episode(
             &detail,
             occurrence,
         );
+        if *daemon_staff && let Some((task_ids, slots)) = spawn_work {
+            staff_ready_work(cas_dir, task_ids, slots);
+        }
+        return outcome;
     }
     let (kind, worker, task_id, elapsed_secs) = match event {
         crate::ui::factory::director::DirectorEvent::WorkerIdle {
@@ -438,6 +521,16 @@ fn enqueue_worker_attention_relay_for_episode(
         ),
         _ => return WorkerAttentionRelayOutcome::NotApplicable,
     };
+    if let Some(task_id) = task_id {
+        match route_held_no_delivery_close(cas_dir, task_id) {
+            Ok(true) => return WorkerAttentionRelayOutcome::NotApplicable,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%task_id, %error, "held no-delivery close routing failed");
+                return WorkerAttentionRelayOutcome::Pending;
+            }
+        }
+    }
     let detail = match (kind, task_id, elapsed_secs) {
         ("worker_stalled", Some(task), Some(elapsed)) => format!(
             "Worker {worker} is stalled on {task} after {}m without activity.",
@@ -831,13 +924,30 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
         occurrence,
         exit,
     );
-    let key = format!(
+    let mut key = format!(
         "merge-queue-ejection:{}:{task_id}:{pr_number}:{occurrence}",
         factory_session.as_deref().unwrap_or("")
     );
     let Ok(supervisor_queue) = crate::store::open_supervisor_queue_store(cas_dir) else {
         return WorkerAttentionRelayOutcome::Pending;
     };
+    let mut notice_occurrence = occurrence.to_owned();
+    if let Some(run_id) = failed_run_id {
+        match supervisor_queue.get_by_transition_key(&key) {
+            Ok(Some(previous)) => {
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(&previous.payload) else {
+                    return WorkerAttentionRelayOutcome::Pending;
+                };
+                if payload["failed_run_id"].is_null() {
+                    let suffix = format!(":run:{run_id}");
+                    notice_occurrence.push_str(&suffix);
+                    key.push_str(&suffix);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return WorkerAttentionRelayOutcome::Pending,
+        }
+    }
     let payload = serde_json::json!({
         "kind": "merge_queue_ejected",
         "worker": worker,
@@ -845,7 +955,7 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
         "pr_number": pr_number,
         "failed_run_id": failed_run_id,
         "detail": detail,
-        "occurrence": occurrence,
+        "occurrence": notice_occurrence,
         "supervisor_owned": worker.is_empty(),
         "failing_job": failing_job,
     })
@@ -861,19 +971,9 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
         Ok(NotifyIdempotentResult::AlreadyExists {
             id,
             prompt_delivered: true,
-        }) if supervisor.id != "operator" => {
-            // A run can be listed after the run-less exit was relayed. The
-            // notice is already delivered, but its repair may still be new.
-            let Ok(task) = task_store.get(task_id) else {
-                return WorkerAttentionRelayOutcome::Pending;
-            };
-            if !repair.apply(cas_dir, &task, &supervisor.id, &detail) {
-                return WorkerAttentionRelayOutcome::Pending;
-            }
-            return WorkerAttentionRelayOutcome::Persisted {
-                notification_id: id,
-            };
-        }
+        }) if supervisor.id != "operator" => return WorkerAttentionRelayOutcome::Persisted {
+            notification_id: id,
+        },
         Ok(NotifyIdempotentResult::AlreadyExists {
             id,
             ..
@@ -886,10 +986,36 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
     let Ok(prompt_queue) = crate::store::open_prompt_queue_store(cas_dir) else {
         return WorkerAttentionRelayOutcome::Pending;
     };
-    let next_step = match repair {
-        MergeQueueRepair::Return { .. } => "\nCassy returned the task Open to its worker for its one repair cycle (rule-176(5)); no request_changes is needed.",
-        MergeQueueRepair::PageOperator { .. } => "\nThis is the task's second failed ejection; rule-176(5) allows one repair cycle, so the task stays parked and the operator was paged (P0). Decide the next step with the operator.",
-        MergeQueueRepair::None => "\nInspect the failed run and requeue or request changes.",
+    let Ok(mut task) = task_store.get(task_id) else {
+        return WorkerAttentionRelayOutcome::Pending;
+    };
+    let marker = format!("merge-queue-ejection occurrence={occurrence}");
+    if !task.notes.contains(&marker) {
+        let timestamp = chrono::Utc::now().format("%Y-%m-%d %H:%M");
+        let note = format!("[{timestamp}] 🚫 BLOCKER {detail} ({marker}).");
+        task.notes = if task.notes.is_empty() {
+            note
+        } else {
+            format!("{}\n\n{note}", task.notes)
+        };
+        task.updated_at = chrono::Utc::now();
+        if let Err(error) = task_store.update(&task) {
+            tracing::warn!(task_id, pr_number, %error, "merge-queue ejection task note write failed");
+            return WorkerAttentionRelayOutcome::Pending;
+        }
+    }
+    let Some(repair_outcome) = repair.apply(cas_dir, &task, &supervisor.id, &detail) else {
+        return WorkerAttentionRelayOutcome::Pending;
+    };
+    let repair_outcome = match repair_outcome {
+        MergeQueueRepairOutcome::Unchanged => MergeQueueRepair::recorded_outcome(&task, worker, failed_run_id, exit.head_sha),
+        outcome => outcome,
+    };
+    let next_step = match &repair_outcome {
+        MergeQueueRepairOutcome::Returned(_) => "\nCassy returned the task Open to its worker for its one repair cycle (rule-176(5)); no request_changes is needed.",
+        MergeQueueRepairOutcome::Held(reason) => reason,
+        MergeQueueRepairOutcome::OperatorPaged => "\nThis is the task's second failed ejection; rule-176(5) allows one repair cycle, so the task stays parked and the operator was paged (P0). Decide the next step with the operator.",
+        MergeQueueRepairOutcome::Unchanged => "\nInspect the failed run and requeue or request changes.",
     };
     let supervisor_body = format!(
         "<worker-attention kind=\"merge_queue_ejected\" worker=\"{worker}\" task_id=\"{task_id}\" notification_id=\"{notification_id}\">\n{detail}{next_step}\n</worker-attention>"
@@ -903,7 +1029,7 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
             &supervisor,
             "merge_queue_ejected",
             &format!("{detail}\nNo live supervisor is available.{next_step}"),
-            &format!("{task_id}:{pr_number}:{occurrence}"),
+            &format!("{task_id}:{pr_number}:{notice_occurrence}"),
         ) {
             tracing::warn!(task_id, pr_number, %error, "merge-queue operator escalation remains pending");
             return WorkerAttentionRelayOutcome::Pending;
@@ -925,13 +1051,13 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
     }
     // cas-d511: a worker that can only wait for the supervisor gets its copy
     // on the next turn. cas-25ce: a returned task is the worker's to start.
-    let worker_body = if matches!(repair, MergeQueueRepair::Return { .. }) {
-        format!("{detail}\nCassy returned {task_id} to you for its one merge-queue repair cycle (rule-176(5)). Start it, run every remaining queue check locally in parallel, fix all failures in one batch, then re-deliver. A second ejection goes to the operator.")
-    } else {
-        format!("{}\n{detail}\nWait for the supervisor's merge recovery instructions before starting other work.",
-            cas_store::QUIET_MESSAGE_MARKER)
+    let worker_body = match repair_outcome {
+        MergeQueueRepairOutcome::Returned(brief) => Some(format!("{brief}\nCassy returned {task_id} to you. Start it now.")),
+        MergeQueueRepairOutcome::Held(_) => None,
+        _ => Some(format!("{}\n{detail}\nWait for the supervisor's merge recovery instructions before starting other work.",
+            cas_store::QUIET_MESSAGE_MARKER)),
     };
-    if !worker.is_empty() && prompt_queue.enqueue_idempotent(
+    if !worker.is_empty() && let Some(worker_body) = worker_body && prompt_queue.enqueue_idempotent(
         "merge-queue-ejection",
         worker,
         &worker_body,
@@ -943,30 +1069,6 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
     ).is_err() {
         return WorkerAttentionRelayOutcome::Pending;
     }
-    let Ok(mut task) = task_store.get(task_id) else {
-        return WorkerAttentionRelayOutcome::Pending;
-    };
-    let marker = format!("merge-queue-ejection occurrence={occurrence}");
-    if !task.notes.contains(&marker) {
-        let timestamp = chrono::Utc::now().format("%Y-%m-%d %H:%M");
-        let note = format!("[{timestamp}] 🚫 BLOCKER {detail} ({marker}).");
-        task.notes = if task.notes.is_empty() {
-            note
-        } else {
-            format!("{}\n\n{note}", task.notes)
-        };
-        task.updated_at = chrono::Utc::now();
-        if let Err(error) = task_store.update(&task) {
-            tracing::warn!(task_id, %error, "merge-queue ejection task note write failed");
-            return WorkerAttentionRelayOutcome::Pending;
-        }
-    }
-    if !repair.apply(cas_dir, &task, &supervisor.id, &detail) {
-        return WorkerAttentionRelayOutcome::Pending;
-    }
-    // Keep the durable outbox replayable until the task-note receipt exists;
-    // otherwise a one-off store failure would leave an alert with no audit
-    // trail while future polls short-circuited as already delivered.
     if supervisor_queue
         .mark_prompt_delivered(notification_id)
         .is_err()
@@ -1002,11 +1104,36 @@ enum MergeQueueRepair {
     PageOperator { run: u64, head: String },
 }
 
+enum MergeQueueRepairOutcome {
+    Unchanged,
+    Returned(String),
+    Held(String),
+    OperatorPaged,
+}
+
 impl MergeQueueRepair {
     const MARKER: &'static str = "merge-queue-repair run=";
 
     fn marker(run: u64, head: &str) -> String {
         format!("({}{run} head={head})", Self::MARKER)
+    }
+
+    fn recorded_outcome(task: &cas_types::Task, worker: &str, run: Option<u64>, head: &str) -> MergeQueueRepairOutcome {
+        use cas_types::TaskStatus;
+        let Some(run) = run else { return MergeQueueRepairOutcome::Unchanged };
+        let marker = Self::marker(run, head);
+        for note in task.notes.rsplit("\n\n").filter(|note| note.contains(&marker)) {
+            if task.status == TaskStatus::Open && task.assignee.as_deref() == Some(worker)
+                && let Some((_, brief)) = note.split_once(cas_store::REQUEST_CHANGES_AUDIT_PREFIX)
+                && brief.starts_with("merge_queue_ejected: ")
+            {
+                return MergeQueueRepairOutcome::Returned(brief.to_string());
+            }
+            if task.status == TaskStatus::AwaitingMerge && note.contains("Merge-queue repair cycle 2: operator paged") {
+                return MergeQueueRepairOutcome::OperatorPaged;
+            }
+        }
+        MergeQueueRepairOutcome::Unchanged
     }
 
     /// Recorded repair-cycle runs, from this task's notes.
@@ -1063,29 +1190,32 @@ impl MergeQueueRepair {
         }
     }
 
-    /// Idempotent: the recorded marker retires the run, and the operator
-    /// page is keyed on it. Returns false when a retry is needed.
     fn apply(
         &self,
         cas_dir: &std::path::Path,
         task: &cas_types::Task,
         actor: &str,
         detail: &str,
-    ) -> bool {
+    ) -> Option<MergeQueueRepairOutcome> {
+        use crate::mcp::tools::core::task::repeat_review::{is_repair_hold, repair_parked};
         match self {
-            Self::None => true,
+            Self::None => Some(MergeQueueRepairOutcome::Unchanged),
             Self::Return { run, head } => {
                 let reason = format!(
                     "merge_queue_ejected: {detail}\nMerge-queue repair cycle 1 of 1 (rule-176(5)) {}: run every remaining queue check locally in the runner's environment and in parallel, fix all failures in one batch, then re-deliver. A second ejection pages the operator.",
                     Self::marker(*run, head),
                 );
-                let returned = cas_store::request_changes_for_parked_delivery(cas_dir, &task.id, actor, &reason)
-                    .map_err(|error| tracing::warn!(task_id = %task.id, %error, "cas-25ce: ejected delivery not returned"))
-                    .is_ok();
-                if returned {
-                    let _ = crate::store::publish_direct_task_write(cas_dir, &task.id);
+                match repair_parked(cas_dir, &task.id, actor, &reason) {
+                    Ok((_, brief)) => {
+                        let _ = crate::store::publish_direct_task_write(cas_dir, &task.id);
+                        Some(MergeQueueRepairOutcome::Returned(brief))
+                    }
+                    Err(error) if is_repair_hold(&error) => Some(MergeQueueRepairOutcome::Held(format!("\n{}", error.message))),
+                    Err(error) => {
+                        tracing::warn!(task_id = %task.id, %error, "cas-25ce: ejected delivery not returned");
+                        None
+                    }
                 }
-                returned
             }
             // gate[N-28 notice]: Second merge-queue ejection operator page
             Self::PageOperator { run, head } => {
@@ -1096,9 +1226,9 @@ impl MergeQueueRepair {
                     format!("{detail}\nThis is the second failed merge-queue ejection for {} at head {head}. Rule-176(5) allows one repair cycle; the task stays parked until you decide the next step.", task.id),
                     &format!("merge-queue-second-ejection:{}:{run}", task.id),
                 );
-                paged && Self::record(cas_dir, &task.id, &format!(
+                (paged && Self::record(cas_dir, &task.id, &format!(
                     "Merge-queue repair cycle 2: operator paged (P0) {}.", Self::marker(*run, head)
-                ))
+                ))).then_some(MergeQueueRepairOutcome::OperatorPaged)
             }
         }
     }
@@ -1455,6 +1585,14 @@ fn apply_delivery_pr_observation(
     Ok(())
 }
 
+/// Every status for which `Task::is_terminal` is false.
+const LIVE_TASK_STATUSES: [cas_types::TaskStatus; 4] = [
+    cas_types::TaskStatus::Open,
+    cas_types::TaskStatus::InProgress,
+    cas_types::TaskStatus::Blocked,
+    cas_types::TaskStatus::AwaitingMerge,
+];
+
 /// Give the merge/verdict path a bounded chance to finalize the delivery. If it
 /// remains open, the existing durable supervisor attention lane tells the
 /// supervisor exactly which PR/receipt needs recovery. Its stable key makes
@@ -1464,9 +1602,17 @@ fn relay_delivery_pr_merge_timeouts(cas_dir: &std::path::Path) {
     let Ok(store) = crate::store::open_task_store_cached(cas_dir) else {
         return;
     };
-    let Ok(tasks) = store.list(None) else {
-        return;
-    };
+    // cas-1d2a: a terminal task never needs this relay (skipped below), yet
+    // `list(None)` decoded all of them on the store writer at every CI poll:
+    // 6,986 rows and 108 MB on gabber, held up to 5.9 s. The status index
+    // reaches only the live rows (271 rows, 5 MB).
+    let mut tasks = Vec::new();
+    for status in LIVE_TASK_STATUSES {
+        let Ok(rows) = store.list(Some(status)) else {
+            return;
+        };
+        tasks.extend(rows);
+    }
     let now = chrono::Utc::now();
     for task in tasks {
         let (Some(pr_number), Some(merge_commit), Some(merged_at), Some(worker)) = (
@@ -1791,8 +1937,12 @@ fn enqueue_worker_attention_relay_inner(
     } else {
         String::new()
     };
+    // cas-58aa (GH #2201): the recipient drain retires a task-scoped relay
+    // once its task is terminal, but it can only read the task from the tag.
+    let task_attr = task_id.filter(|id| !id.is_empty())
+        .map(|id| format!(" task_id=\"{id}\"")).unwrap_or_default();
     let mut body = format!(
-        "<worker-attention kind=\"{kind}\" worker=\"{worker}\" notification_id=\"{notification_id}\">\n{detail}{recovery}\n</worker-attention>"
+        "<worker-attention kind=\"{kind}\" worker=\"{worker}\"{task_attr} notification_id=\"{notification_id}\">\n{detail}{recovery}\n</worker-attention>"
     );
     // cas-207e: ready tasks or merges waiting on an actionable-idle
     // supervisor are a blocker, not routine: idle workers burn wall clock.
@@ -1833,7 +1983,7 @@ fn enqueue_worker_attention_relay_inner(
 }
 
 #[cfg(test)]
-mod worker_attention_tests {
+pub(super) mod worker_attention_tests {
     use super::*;
     use cas_types::{Agent, AgentRole, AgentStatus};
 
@@ -1844,6 +1994,28 @@ mod worker_attention_tests {
         supervisor.status = AgentStatus::Active;
         supervisor.factory_session = Some(session.to_string());
         agents.register(&supervisor).unwrap();
+    }
+
+    pub(in super::super) fn record_bound_rejection(root: &std::path::Path, task_id: &str, verdict_id: &str) {
+        let owner = "supervisor-id";
+        let dispatch = cas_store::create_verification_dispatch_bound(
+            root, task_id, owner, owner, &cas_types::VerificationProofBoundary::task(),
+            chrono::Utc::now() + chrono::Duration::minutes(10), false,
+        ).unwrap();
+        let mut verdict = cas_types::Verification::new(verdict_id.into(), task_id.into());
+        verdict.status = cas_types::VerificationStatus::Rejected;
+        verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some(owner.into());
+        verdict.issuer_agent_id = Some(owner.into());
+        verdict.dispatch_id = Some(dispatch.id.clone());
+        let connection = cas_store::shared_db::shared_connection(&root.join("cas.db")).unwrap();
+        let mut connection = connection.lock().unwrap();
+        let transaction = connection.transaction().unwrap();
+        cas_store::add_verification_with_conn(&transaction, &verdict).unwrap();
+        assert!(cas_store::resolve_verification_dispatch_with_conn(
+            &transaction, &dispatch.id, owner, None, true,
+        ).unwrap().is_some());
+        transaction.commit().unwrap();
     }
 
     #[test]
@@ -1969,6 +2141,79 @@ mod worker_attention_tests {
         assert_eq!(enqueue_worker_attention_relay_for_episode(&cas_dir, &event, None), WorkerAttentionRelayOutcome::Pending);
         assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 2);
         assert_ne!(attention_episode_key("a:b", "c", start), attention_episode_key("a", "b:c", start));
+    }
+
+    #[test]
+    fn held_artifact_close_replaces_repeat_worker_stall_wakes() {
+        use super::super::queue_and_events::{SupervisorWakeClass, WakeSender};
+        use cas_types::{NoDeliveryCloseIntent, Task, TaskStatus, Verification, VerificationProvenance, VerificationStatus};
+
+        let session = "artifact-close";
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", session)]);
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        register_supervisor(&root, session);
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let mut task = Task::new("cas-artifact".into(), "Collect platform proof".into());
+        task.status = TaskStatus::InProgress;
+        task.assignee = Some("gold-fox".into());
+        tasks.add(&task).unwrap();
+        let start = chrono::Utc::now();
+        let dispatch = cas_store::create_verification_dispatch(
+            &root, &task.id, "gold-fox", "supervisor-id", start + chrono::Duration::minutes(10),
+        ).unwrap();
+        task.deliverables.no_delivery_close_intent = Some(NoDeliveryCloseIntent {
+            dispatch_id: dispatch.id.clone(), reason: "Platform proof".into(),
+            assignee: task.assignee.clone(), no_code_proof: None,
+        });
+        task.notes = format!("CASSY NO-DELIVERY CLOSE HELD on dispatch {}: [G-113]", dispatch.id);
+        tasks.update(&task).unwrap();
+        let event = crate::ui::factory::director::DirectorEvent::WorkerStalled {
+            worker: "gold-fox".into(), task_id: task.id.clone(), elapsed_secs: 991, escalate: true,
+        };
+        assert!(matches!(enqueue_worker_attention_relay_for_episode(&root, &event, Some(start)),
+            WorkerAttentionRelayOutcome::Persisted { .. }));
+
+        let mut verdict = Verification::new("ver-artifact".into(), task.id.clone());
+        verdict.status = VerificationStatus::Approved;
+        verdict.provenance = VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some("supervisor-id".into());
+        verdict.issuer_agent_id = verdict.agent_id.clone();
+        verdict.dispatch_id = Some(dispatch.id.clone());
+        let connection = cas_store::shared_db::shared_connection(&root.join("cas.db")).unwrap();
+        let mut connection = connection.lock().unwrap();
+        let transaction = connection.transaction().unwrap();
+        cas_store::add_verification_with_conn(&transaction, &verdict).unwrap();
+        assert!(cas_store::resolve_verification_dispatch_with_conn(
+            &transaction, &dispatch.id, "supervisor-id", None, true,
+        ).unwrap().is_some());
+        transaction.commit().unwrap();
+        drop(connection);
+
+        let nudge = crate::ui::factory::director::Prompt {
+            merge_ready: false, merge_alert: None,
+            target: "gold-fox".into(), text: "quiet".into(), stall_nudge_task: Some(task.id.clone()),
+            retract_worker: None, retract_task: None, retract_epic: None,
+            drop_if_worker_assigned: None, durable_retry: true,
+        };
+        for minutes in [10, 20] {
+            let epoch = Some(start + chrono::Duration::minutes(minutes));
+            assert_eq!(enqueue_stall_nudge_prompt(&root, session, &nudge, epoch).unwrap(), None);
+            enqueue_worker_attention_relay_for_episode(&root, &event, epoch);
+        }
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let rows = queue.peek_all(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        let close = rows.iter().find(|row| row.summary.as_deref() == Some("verification_close_recovery")).unwrap();
+        assert_eq!(close.target, "supervisor");
+        assert_eq!(close.factory_session.as_deref(), Some(session));
+        let sender = FactoryDaemon::wake_sender_from_origin(close.origin.as_ref(), None);
+        assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt),
+            Some(SupervisorWakeClass::Blocker));
+        assert_eq!(FactoryDaemon::supervisor_wake_class(&WakeSender::Unattributed, "supervisor", &close.source, &close.prompt), None);
+        assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt.replace("verification_close_recovery", "unknown_notice")), None);
+        assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
+        assert_eq!(cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().unwrap().id, verdict.id);
     }
 
     fn assert_recovery_class_requires_daemon(row: &cas_store::QueuedPrompt) {
@@ -2153,6 +2398,65 @@ mod worker_attention_tests {
         );
     }
 
+    /// cas-f65c: after unanswered ready-work wakes the daemon staffs the work
+    /// itself: one fresh worker per task, highest priority first, only work
+    /// `task start` would accept, never past the free slots or a queued spawn.
+    #[test]
+    fn unanswered_stall_staffs_top_ready_tasks_one_worker_each_within_slots_cas_f65c() {
+        use super::super::queue_and_events::append_spawn_audit;
+        use cas_store::TaskStore;
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "overnight")]);
+        let temp = tempfile::TempDir::new().unwrap();
+        let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+        let tasks = cas_store::SqliteTaskStore::open(&cas_dir).unwrap();
+        tasks.init().unwrap();
+        for (id, priority, assignee, status) in [
+            ("cas-low", 3, None, cas_types::TaskStatus::Open),
+            ("cas-high", 0, None, cas_types::TaskStatus::Open),
+            ("cas-mid", 1, None, cas_types::TaskStatus::Open),
+            ("cas-taken", 0, Some("gold-fox"), cas_types::TaskStatus::Open),
+            ("cas-gated", 0, None, cas_types::TaskStatus::Open),
+            ("cas-prereq", 4, None, cas_types::TaskStatus::InProgress),
+            ("cas-done", 0, None, cas_types::TaskStatus::Closed),
+        ] {
+            let mut task = cas_types::Task::new(id.into(), id.into());
+            task.priority = cas_types::Priority(priority);
+            task.assignee = assignee.map(str::to_string);
+            task.status = status;
+            tasks.add(&task).unwrap();
+        }
+        tasks.add_dependency(&cas_types::Dependency::new(
+            "cas-gated".into(), "cas-prereq".into(), cas_types::DependencyType::RequiresStart,
+        )).unwrap();
+        let named: Vec<String> = ["cas-done", "cas-gated", "cas-high", "cas-low", "cas-mid", "cas-taken"]
+            .map(String::from).to_vec();
+
+        let queue = crate::store::open_spawn_queue_store(&cas_dir).unwrap();
+        let bulk = queue.enqueue_spawn(2, &[], true, None, Some("overnight"), None).unwrap();
+        assert_eq!(staff_ready_work(&cas_dir, &named, 0), Vec::<String>::new());
+        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
+        assert_eq!(queue.poll("overnight", 10).unwrap()[0].id, bulk);
+        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "launch", "started", "");
+        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "register", "accepted", "");
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "register", "accepted", "");
+        assert!(staff_ready_work(&cas_dir, &named, 1).is_empty());
+        append_spawn_audit(&cas_dir, "overnight", Some(bulk), None, "prepare", "failed", "");
+
+        assert_eq!(staff_ready_work(&cas_dir, &named, 2), vec!["cas-high", "cas-mid"]);
+        let queued = queue.peek(10).unwrap();
+        assert_eq!(
+            queued.iter().map(|row| (row.count, row.task_id.as_deref(), row.factory_session.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![(Some(1), Some("cas-high"), Some("overnight")), (Some(1), Some("cas-mid"), Some("overnight"))],
+        );
+        assert_eq!(staff_ready_work(&cas_dir, &named, 3), vec!["cas-low"]);
+        assert!(staff_ready_work(&cas_dir, &named, 5).is_empty());
+        assert_eq!(queue.poll("overnight", 10).unwrap().len(), 3);
+        assert!(staff_ready_work(&cas_dir, &named, 5).is_empty());
+    }
+
     /// cas-207e: ready work waiting on an actionable-idle supervisor wakes it
     /// as a blocker (Daemon-stamped cas-blocker envelope), not as routine.
     #[test]
@@ -2173,6 +2477,7 @@ mod worker_attention_tests {
                     task_ids: vec!["cas-ready".into()], idle_workers: vec!["calm-owl".into()],
                 }, occurrence: "held-episode".into(), actionable_idle_secs: 600,
                 operator_page_episode: Some(chrono::Utc::now()),
+                daemon_staff: false,
             });
         assert!(matches!(held, WorkerAttentionRelayOutcome::NotApplicable));
         assert!(crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap().is_empty());
@@ -2188,6 +2493,7 @@ mod worker_attention_tests {
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
+                daemon_staff: false,
             },
         );
         assert!(matches!(
@@ -2206,6 +2512,46 @@ mod worker_attention_tests {
             rows[0].prompt
         );
         assert_eq!(rows[0].origin, Some(cas_store::QueueOrigin::Daemon));
+    }
+
+    #[test]
+    fn sweep_recovers_daemon_repeat_notice_once_gh2373() {
+        use cas_types::{Dependency, DependencyType, Task, TaskStatus, TaskType, WorkTarget};
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", "repeat-review-sweep");
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        register_supervisor(&root, "repeat-review-sweep");
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let mut train = Task::new("cas-2373-train".into(), "Train".into());
+        train.task_type = TaskType::Epic;
+        train.labels.push("release-train".into());
+        train.branch = Some("epic/release-train".into());
+        train.epic_verification_owner = Some("supervisor-id".into());
+        train.deliverables.work_target = Some(WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() });
+        tasks.add(&train).unwrap();
+        let mut task = Task::new("cas-2373-recovery".into(), "Recover repeated rejection".into());
+        task.status = TaskStatus::AwaitingMerge;
+        task.deliverables.work_target = Some(WorkTarget { repo_selector: "project:fixture".into(), target_branch: "epic/release-train".into() });
+        tasks.add(&task).unwrap();
+        tasks.add_dependency(&Dependency::new(task.id.clone(), train.id.clone(), DependencyType::ParentChild)).unwrap();
+        let latest = "ver-second";
+        record_bound_rejection(&root, &task.id, "ver-first");
+        record_bound_rejection(&root, &task.id, latest);
+        let notices = crate::store::open_supervisor_queue_store(&root).unwrap();
+        let key = format!("repeat-review:{}:{latest}", task.id);
+        assert!(notices.get_by_transition_key(&key).unwrap().is_none());
+        let now = chrono::Utc::now();
+        for at in [now, now + chrono::Duration::seconds(60)] {
+            escalate_expired_verification_dispatches(&root, at);
+        }
+        let count = notices.poll("supervisor-id", 10).unwrap().into_iter()
+            .filter(|notice| notice.transition_key.as_deref() == Some(key.as_str())).count();
+        assert_eq!(count, 1, "the sweep must recover exactly one notice for {key}");
+        assert_eq!(tasks.get_parent_epic(&task.id).unwrap().unwrap().id, train.id);
+        assert_eq!(tasks.get(&task.id).unwrap().deliverables.work_target, task.deliverables.work_target);
+        let verifications = cas_store::SqliteVerificationStore::open(&root).unwrap();
+        assert_eq!(verifications.latest_repeated_rejection(&task.id).unwrap().unwrap().0, latest);
     }
 
     /// cas-7456 (GH #1302 B): a verification dispatch expired overnight with
@@ -2400,6 +2746,7 @@ mod worker_attention_tests {
                 occurrence: occurrence.into(),
                 actionable_idle_secs: 7200,
                 operator_page_episode: Some(episode),
+                daemon_staff: false,
             };
             enqueue_worker_attention_relay(&cas_dir, &event);
         }
@@ -2408,6 +2755,39 @@ mod worker_attention_tests {
         assert_eq!(operator.len(), 1, "{rows:?}");
         assert!(operator[0].prompt.contains("cas-ready") && operator[0].prompt.contains("calm-owl"), "{}", operator[0].prompt);
         assert!(rows.iter().any(|row| row.target != "operator"), "the supervisor is still woken: {rows:?}");
+    }
+
+    /// cas-58aa (GH #2201): a task-scoped delivery recovery relay reached the
+    /// supervisor 13 minutes after the supervisor closed that task. The drain
+    /// must see the relay's task and retire it once the task is terminal.
+    #[test]
+    fn cas_58aa_task_scoped_attention_relay_expires_when_its_task_closed() {
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "relay-2201")]);
+        let temp = tempfile::TempDir::new().unwrap();
+        let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+        register_supervisor(&cas_dir, "relay-2201");
+        let mut worker = Agent::new_with_role("worker-id".into(), "calm-owl".into(), AgentRole::Worker);
+        worker.factory_session = Some("relay-2201".into());
+        crate::store::open_agent_store(&cas_dir).unwrap().register(&worker).unwrap();
+        let tasks = crate::store::open_task_store_cached(&cas_dir).unwrap();
+        let mut task = cas_types::Task::new("cas-2201".into(), "merged delivery".into());
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        tasks.add(&task).unwrap();
+        let key = "delivery-pr-merged:cas-2201:654:abc123";
+        assert!(matches!(
+            enqueue_worker_attention_relay_detail_with_key(&cas_dir, "worker_delivery_stalled", "calm-owl",
+                Some("cas-2201"), None, |_| "PR #654 merged; supervisor recovery".into(), key, Some(key)),
+            WorkerAttentionRelayOutcome::Persisted { .. }
+        ));
+        task.status = cas_types::TaskStatus::Closed;
+        tasks.update(&task).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
+        let relay = queue.peek_all(10).unwrap().into_iter().find(|row| row.target == "supervisor").unwrap();
+        let surfaced = queue.surface_for_recipient_within_budget(
+            "supervisor", Some("relay-2201"), cas_store::HookDrain::Unseen, 10, 100_000).unwrap().rows;
+        assert!(surfaced.iter().all(|row| row.id != relay.id), "closed task's relay surfaced: {surfaced:?}");
+        assert_eq!(queue.message_delivery_report(relay.id).unwrap().unwrap().pending_reason,
+            Some(cas_store::PendingReason::SupersededStale));
     }
 
     #[test]
@@ -3097,6 +3477,7 @@ mod worker_attention_tests {
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
+                daemon_staff: false,
             };
             if harness == "codex" {
                 // Replay a durable-only notification after the registered
@@ -3280,6 +3661,7 @@ mod worker_attention_tests {
                 occurrence: "2026-09-11T02:40:00Z".to_string(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
+                daemon_staff: false,
             },
         );
         let replay = enqueue_worker_attention_relay(
@@ -3289,6 +3671,7 @@ mod worker_attention_tests {
                 occurrence: "2026-09-11T02:50:00Z".to_string(),
                 actionable_idle_secs: 1200,
                 operator_page_episode: None,
+                daemon_staff: false,
             },
         );
         assert!(matches!(
@@ -3331,6 +3714,7 @@ mod worker_attention_tests {
         let event = |state, occurrence: &str| DirectorEvent::SupervisorStalled {
             next_step: state, occurrence: occurrence.into(), actionable_idle_secs: 600,
             operator_page_episode: None,
+            daemon_staff: false,
         };
         assert!(matches!(enqueue_worker_attention_relay(&cas_dir, &event(
             SupervisorActionableState::MergeCloseBlocked { tasks: vec![delivery.clone()] }, "first")),
@@ -3406,8 +3790,8 @@ mod worker_attention_tests {
         );
     }
 
-    #[test]
-    fn late_listed_merge_queue_run_still_returns_task_for_repair_cas_738f() {
+    #[tokio::test]
+    async fn late_listed_merge_queue_run_still_returns_task_for_repair_cas_738f() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_FACTORY_SESSION", "late-queue-run");
         let cas_dir = crate::store::init_cas_dir(env.home()).unwrap();
@@ -3419,24 +3803,66 @@ mod worker_attention_tests {
         let mut task = cas_types::Task::new("cas-late-run".into(), "parked delivery".into());
         task.status = cas_types::TaskStatus::AwaitingMerge;
         task.assignee = Some("late-worker".into());
-        task.deliverables.factory_branch_anchor = Some("1111aaaa".into());
+        let head_sha = "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa";
+        task.deliverables.factory_branch_anchor = Some(head_sha.into());
         task_store.add(&task).unwrap();
         let eject = |run| enqueue_merge_queue_ejection_relay(
             &cas_dir, "cas-late-run", "late-worker", 556, run,
             "queue-exit:2026-11-05T23:30:00Z", Some("Fast Validation"),
-            MergeQueueExit { head_sha: "1111aaaa", group_mate_failed: false },
+            MergeQueueExit { head_sha, group_mate_failed: false },
         );
-        assert!(matches!(eject(None), WorkerAttentionRelayOutcome::Persisted { .. }));
+        let first = eject(None);
+        assert!(matches!(first, WorkerAttentionRelayOutcome::Persisted { .. }));
         assert_eq!(task_store.get("cas-late-run").unwrap().status, cas_types::TaskStatus::AwaitingMerge);
-        for _ in 0..2 {
-            assert!(matches!(eject(Some(601)), WorkerAttentionRelayOutcome::Persisted { .. }));
-            let repaired = task_store.get("cas-late-run").unwrap();
-            assert_eq!(repaired.status, cas_types::TaskStatus::Open);
-            // pin: repair markers account for exactly one cycle per failed run.
-            assert_eq!(repaired.notes.matches("merge-queue-repair run=601 head=1111aaaa").count(), 1);
-        }
-        assert_eq!(crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap().len(), 2,
-            "late run evidence must not duplicate the already delivered relay");
+        record_bound_rejection(&cas_dir, &task.id, "ver-first");
+        record_bound_rejection(&cas_dir, &task.id, "ver-second");
+        let review = crate::mcp::tools::core::task::repeat_review::publish_test_review(
+            &cas_dir, &task.id, "supervisor-id",
+        ).await;
+
+        let late = eject(Some(601));
+        assert_eq!(task_store.get(&task.id).unwrap().status, cas_types::TaskStatus::Open);
+        let WorkerAttentionRelayOutcome::Persisted { notification_id } = late else { panic!("{late:?}") };
+        assert_ne!(late, first);
+        assert_eq!(eject(Some(601)), late);
+        let repaired = task_store.get(&task.id).unwrap();
+        assert_eq!(repaired.notes.matches(&format!("merge-queue-repair run=601 head={head_sha}")).count(), 1);
+        let rows = crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap();
+        assert_eq!(rows.iter().filter(|row| row.target == "supervisor"
+            && row.prompt.contains(&format!("notification_id=\"{notification_id}\""))).count(), 1);
+        assert_eq!(rows.iter().filter(|row| row.target == worker.name && row.prompt.contains(&review)).count(), 1);
+        assert_eq!(rows.len(), 4);
+    }
+
+    #[test]
+    fn merge_queue_ejection_after_repeat_rejection_returns_worker_cas_09b9() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", "repeat-review-ejection");
+        let root = crate::store::init_cas_dir(env.home()).unwrap();
+        register_supervisor(&root, "repeat-review-ejection");
+        let mut worker = Agent::new_with_role("worker-id".into(), "held-worker".into(), AgentRole::Worker);
+        worker.factory_session = Some("repeat-review-ejection".into());
+        crate::store::open_agent_store(&root).unwrap().register(&worker).unwrap();
+        let tasks = crate::store::open_task_store_cached(&root).unwrap();
+        let mut task = cas_types::Task::new("cas-2373-eject".into(), "Parked delivery".into());
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.assignee = Some(worker.name.clone());
+        let head_sha = "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa";
+        task.deliverables.factory_branch_anchor = Some(head_sha.into());
+        tasks.add(&task).unwrap();
+        record_bound_rejection(&root, &task.id, "ver-first");
+        record_bound_rejection(&root, &task.id, "ver-second");
+
+        let outcome = enqueue_merge_queue_ejection_relay(
+            &root, &task.id, &worker.name, 556, Some(601),
+            "queue-exit:2026-11-05T23:30:00Z", Some("Fast Validation"),
+            MergeQueueExit { head_sha, group_mate_failed: false },
+        );
+        assert!(matches!(outcome, WorkerAttentionRelayOutcome::Persisted { .. }));
+        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Open);
+        let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
+        assert!(rows.iter().any(|row| row.target == "supervisor"));
+        assert!(rows.iter().any(|row| row.target == worker.name));
     }
 
     #[test]
@@ -3804,6 +4230,36 @@ mod worker_attention_tests {
             assert!(rows[0].prompt.contains("PR #932"));
             assert!(crate::prompt_revalidation::is_supervisor_wake_envelope(&rows[0].prompt));
         }
+    }
+
+    /// cas-1d2a: the CI-watch persist job decoded every task, terminal ones
+    /// included, on the store writer (gabber: 108 MB, held up to 5.9 s). The
+    /// scan now reads live rows only, so a terminal row that cannot even be
+    /// decoded must not stop a live merged delivery's escalation.
+    #[test]
+    fn delivery_merge_timeout_scan_never_reads_terminal_tasks_cas_1d2a() {
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "relay-watcher")]);
+        let (_temp, cas_dir) = delivery_relay_fixture(true);
+        let task_store = crate::store::open_task_store_cached(&cas_dir).unwrap();
+        let mut live = cas_types::Task::new("cas-1d2a-live".into(), "delivery".into());
+        live.status = cas_types::TaskStatus::AwaitingMerge;
+        live.assignee = Some("delivery-worker".into());
+        live.deliverables.delivery_pr_number = Some(932);
+        live.deliverables.delivery_pr_merge_commit = Some("merge-tip".into());
+        live.deliverables.delivery_pr_merged_at = Some(chrono::Utc::now() - chrono::Duration::minutes(10));
+        task_store.add(&live).unwrap();
+        let mut done = cas_types::Task::new("cas-1d2a-done".into(), "finished long ago".into());
+        done.status = cas_types::TaskStatus::Closed;
+        task_store.add(&done).unwrap();
+        rusqlite::Connection::open(cas_dir.join("cas.db")).unwrap()
+            .execute("UPDATE tasks SET priority = 'unreadable' WHERE id = 'cas-1d2a-done'", []).unwrap();
+        assert!(task_store.list(None).is_err(), "fixture: a scan of every task trips on the terminal row");
+
+        relay_delivery_pr_merge_timeouts(&cas_dir);
+
+        let rows = crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap();
+        assert_eq!(rows.len(), 1, "the live merged delivery still escalates: {rows:?}");
+        assert!(rows[0].prompt.contains("PR #932"));
     }
 
 }
@@ -4314,6 +4770,7 @@ impl FactoryDaemon {
             drop(store_free_input);
 
             self.advance_queued_command();
+            self.refresh_supervisor_cassy_badge();
 
             let summary_metadata = format!(
                 "session={} role=supervisor task={}",
@@ -4450,17 +4907,6 @@ impl FactoryDaemon {
                     }
                     let retry_runtime = tokio::runtime::Handle::current();
                     ci_watch_task = Some(tokio::task::spawn_blocking(move || {
-                        // Consume CI before resuming the queue, so a known red
-                        // cannot admit another delivery in this pass.
-                        // gate[W-53 watchdog]: Train CI observe, merge resume and CI merge retry
-                        if let Err(error) = crate::train_ci::observe(&watch_cas_dir, &session_name) {
-                            tracing::warn!(%error, "train CI scan deferred");
-                        }
-                        if let Err(error) = retry_runtime.block_on(
-                            crate::mcp::tools::core::workflow::train_merge::resume_pending(&watch_cas_dir, &session_name)
-                        ) {
-                            tracing::warn!(%error, "train merge scan deferred");
-                        }
                         // Durable merge intents are independent of reminders and
                         // model turns. Run normal admission on the blocking pool.
                         if let Err(error) = retry_runtime.block_on(
@@ -4473,11 +4919,6 @@ impl FactoryDaemon {
                             crate::factory_delivery_wake::reconcile_contained(&watch_cas_dir, &session_name)
                         ) {
                             tracing::warn!(%error, "contained delivery reconcile deferred");
-                        }
-                        // cas-f823: open trains take main's new commits. Before the
-                        // GitHub reads below, so an API error cannot skip the sync.
-                        if let Err(error) = crate::train_main_sync::sync_open_trains(&watch_cas_dir) {
-                            tracing::warn!(%error, "release-train main sync failed");
                         }
                         // cas-c24e: the poll's GitHub reads, shared with
                         // `cas factory ci-watch-dry-run` so their cost is measurable.
@@ -4504,21 +4945,6 @@ impl FactoryDaemon {
                             ) {
                                 tracing::error!(%task, %error, "CI rerun completion wake not armed");
                             }
-                        }
-                        // cas-dcc9: one "train ready to cut" notice per train
-                        // state, from this same queue read; never an auto-cut.
-                        let queued_trains = queue_poll
-                            .observed_prs
-                            .iter()
-                            .filter(|pr| pr.in_merge_queue)
-                            .map(|pr| pr.branch.clone())
-                            .collect();
-                        if let Err(error) = crate::train_guardrails::notify_train_cuts(
-                            &watch_cas_dir,
-                            &queued_trains,
-                            chrono::Utc::now(),
-                        ) {
-                            tracing::warn!(%error, "release-train cut notice check failed");
                         }
                         // Reuse this existing bounded background read. Presence
                         // publishes the local snapshot; the control loop does
@@ -5158,7 +5584,13 @@ impl FactoryDaemon {
             let rows: Vec<_> = agents.iter().filter(|agent| agent.name == *name
                 && agent.factory_session.as_deref() == Some(self.session_name.as_str())).collect();
             let state = rows.iter().max_by_key(|agent| agent.last_heartbeat)
-                .map(|agent| crate::mcp::tools::service::factory_ops::worker_shutdown_state(self.app.cas_dir(), agent))
+                .map(|agent| {
+                    let state = crate::mcp::tools::service::factory_ops::worker_shutdown_state(self.app.cas_dir(), agent);
+                    match agent.metadata.get("clone_path").and_then(|path| git_head(std::path::Path::new(path))) {
+                        Some(tip) => format!("{state}; tip={tip}"),
+                        None => state,
+                    }
+                })
                 .unwrap_or_else(|| format!("{name}: tasks=unknown; dirty_files=unknown; unpushed_commits=unknown (registration unavailable)"));
             (name.clone(), state, rows.iter().map(|agent| agent.id.clone()).collect::<Vec<_>>())
         }).collect();
@@ -5192,10 +5624,16 @@ impl FactoryDaemon {
                 "still running; tasks retained".to_string()
             } else if !records.is_empty() && records.iter().all(|record| status(record) == ProcessGroupStatus::Gone) {
                 ended.workers_stopped.push(name.clone());
-                let release = |holder: &str| crate::ui::factory::app::render_and_ops::epic_workers::release_worker_task_bindings(self.app.cas_dir(), holder);
-                let released = release(&name) + agent_ids.iter().filter(|id| **id != name)
-                    .map(|id| release(id)).sum::<usize>();
-                format!("stopped; recovered_tasks={released}")
+                use crate::ui::factory::app::render_and_ops::epic_workers as bindings;
+                let interruption = bindings::Interruption {
+                    session: &self.session_name, reason: &ended.reason, evidence: &state,
+                };
+                let (mut held, mut released) = (0, 0);
+                for holder in std::iter::once(&name).chain(agent_ids.iter().filter(|id| **id != name)) {
+                    let settled = bindings::settle_interrupted_worker_tasks(self.app.cas_dir(), holder, &interruption);
+                    (held, released) = (held + settled.held, released + settled.released);
+                }
+                format!("stopped; held_for_recovery={held}; released={released}")
             } else {
                 ended.unverified.push(name.clone());
                 "stop unverified; tasks retained for recovery".to_string()
@@ -6016,8 +6454,8 @@ mod stall_nudge_routing_rework_tests {
             assert!(queue.queued_prompt(row.id).unwrap().unwrap().processed_at.is_none(), "protected draft holds the wake");
             assert!(daemon.app.mux.get(&name).unwrap().is_composer_dirty());
             daemon.app.mux.get(&name).unwrap().deliver_user_input(b"\x15", cas_mux::UserInputKind::KeyStream).await.unwrap();
-            let typed = typed_once(&root, &mut daemon, "Director: review the waiting worker").await;
-            assert!(typed.contains(&row.id.to_string()), "turn carries the queue id for attribution: {typed}");
+            // cas-7aca: the one-line wake carries the queue id for attribution.
+            typed_once(&root, &mut daemon, &format!("(msg {})", row.id)).await;
             assert!(queue.message_delivery_report(row.id).unwrap().unwrap().delivered_at.is_some());
 
             // A delay may outlive an idle-worker premise. The same queue
@@ -6062,6 +6500,12 @@ mod stall_nudge_routing_rework_tests {
 }
 
 
+fn git_head(worktree: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new("git").arg("-C").arg(worktree)
+        .args(["rev-parse", "--verify", "HEAD"]).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 async fn persist_communication_session_summary(cas_dir: std::path::PathBuf, session: String) {
     match tokio::task::spawn_blocking(move || {
         cas_store::communication_slo::write_session_end(&cas_dir, &session, chrono::Utc::now())
@@ -6079,24 +6523,36 @@ mod communication_summary_tests {
         use std::io::Read;
         use std::os::unix::net::UnixStream;
         for owned in [true, false] {
-        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
         let project = tempfile::tempdir().unwrap();
         let repo = project.path();
+        let outside = tempfile::tempdir().unwrap();
+        let (writer, external, ready) = (outside.path().join("writer.sh"), outside.path().join("rows.log"), outside.path().join("ready"));
+        std::fs::write(&writer, r#"i=$(( $(cat checkpoint.txt 2>/dev/null | wc -l) + 1 ))
+while [ "$i" -le "$1" ]; do
+  echo "row-$i" >> "$2" && echo "row-$i" >> checkpoint.txt && git add checkpoint.txt \
+    && git -c core.hooksPath=/dev/null commit -qm "checkpoint row-$i" || exit 1
+  i=$((i + 1))
+done
+"#).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&ready).status().unwrap().success());
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git").args(args).current_dir(repo).output().unwrap();
             assert!(output.status.success(), "git {args:?}: {output:?}");
             String::from_utf8(output.stdout).unwrap().trim().to_string()
         };
-        git(&["init", "-b", "main"]);
+        let worker = "unfinished-worker";
+        let source = format!("factory/{worker}");
+        git(&["init", "-b", source.as_str()]);
         git(&["config", "user.name", "Fixture"]);
         git(&["config", "user.email", "fixture@example.invalid"]);
         std::fs::write(repo.join("work.txt"), "parked\n").unwrap();
         git(&["add", "work.txt"]);
         git(&["commit", "-m", "parked"]);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git(&["remote", "add", "origin", "https://example.invalid/fixture.git"]);
-        std::fs::write(repo.join("work.txt"), "unfinished\n").unwrap();
-        git(&["commit", "-am", "local only"]);
+        let origin = tempfile::tempdir().unwrap();
+        git(&["init", "--bare", origin.path().to_str().unwrap()]);
+        git(&["remote", "add", "origin", origin.path().to_str().unwrap()]);
         let root = crate::store::init_cas_dir(repo).unwrap();
         std::fs::write(repo.join("dirty.txt"), "keep this\n").unwrap();
         // Ignore the store so the only dirty input is the operator's file.
@@ -6115,11 +6571,13 @@ mod communication_summary_tests {
         lead.factory_session = Some(session.clone());
         agents.register(&lead).unwrap();
         crate::supervisor_continuity::record_end(&root, &lead.id, Some("prompt_input_exit")).unwrap();
-        let worker = "unfinished-worker";
+        let batch = format!("sh '{}' 7 '{}'; echo $? > '{}'; exec sleep 300", writer.display(), external.display(), ready.display());
         let pty = cas_mux::Pty::spawn(worker, cas_mux::PtyConfig {
-            command: "/bin/sleep".into(), args: vec!["300".into()], cwd: Some(repo.to_path_buf()),
+            command: "/bin/sh".into(), args: vec!["-c".into(), batch], cwd: Some(repo.to_path_buf()),
             env: vec![], env_remove: vec![], rows: 24, cols: 80,
         }).unwrap();
+        assert_eq!(std::fs::read_to_string(&ready).unwrap().trim(), "0", "7 of 31 writes checkpointed");
+        let checkpoint = git(&["rev-parse", "HEAD"]);
         let worker_pid = pty.process_group_id().unwrap();
         if owned {
             crate::ui::factory::process_groups::track(&root, worker, &session, worker_pid).unwrap();
@@ -6168,19 +6626,65 @@ mod communication_summary_tests {
         let mut output = String::new();
         client.read_to_string(&mut output).unwrap();
         let recovered = tasks.get(&task.id).unwrap();
-        let outcome = if owned { "stopped; recovered_tasks=1" }
+        let outcome = if owned { "stopped; held_for_recovery=1; released=0" }
             else { "stop unverified; tasks retained for recovery" };
         let mut failures = Vec::new();
         if !(output.contains(worker) && output.contains(&task.id)
-            && output.contains("dirty_files=1") && output.contains("unpushed_commits=1")
+            && output.contains("dirty_files=1") && output.contains("unpushed_commits=7")
             && output.contains(outcome)) {
             failures.push(format!("missing terminal teardown evidence: {output:?}"));
         }
-        if owned && (recovered.status != cas_types::TaskStatus::Open || recovered.assignee.is_some()) {
-            failures.push(format!("task stranded: {:?} {:?}", recovered.status, recovered.assignee));
+        if owned && (recovered.status != cas_types::TaskStatus::Blocked || recovered.assignee.as_deref() != Some(worker)) {
+            failures.push(format!("interrupted task not held: {:?} {:?}", recovered.status, recovered.assignee));
         }
         if owned {
             assert!(agents.get_lease(&task.id).unwrap().is_none(), "stopped worker's lease is released");
+            let hold = crate::mcp::tools::core::task::block_hold::read(tasks.as_ref(), &task.id).unwrap().unwrap();
+            assert_eq!(hold.who, format!("factory-session-end:{session}"));
+            assert!(recovered.notes.contains(&checkpoint) && recovered.notes.contains(&repo.display().to_string()));
+            assert!(tasks.list_ready().unwrap().iter().all(|ready| ready.id != task.id));
+            let second = crate::ui::factory::app::render_and_ops::epic_workers::assign_task_to_new_worker_with_review(&root, &task.id, "second-writer");
+            assert!(second.is_err(), "a replacement cannot take interrupted work anonymously");
+            assert_eq!(tasks.get(&task.id).unwrap().assignee.as_deref(), Some(worker));
+            let mut successor = cas_types::Agent::new("successor-affc".into(), "successor-affc".into());
+            successor.role = cas_types::AgentRole::Supervisor;
+            agents.register(&successor).unwrap();
+            env.set("CAS_AGENT_ROLE", "supervisor");
+            let core = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
+            core.set_agent_id_for_testing(successor.id.clone());
+            #[cfg(feature = "mcp-proxy")]
+            let service = crate::mcp::tools::CasService::new(core, None);
+            #[cfg(not(feature = "mcp-proxy"))]
+            let service = crate::mcp::tools::CasService::new(core);
+            use rmcp::handler::server::wrapper::Parameters;
+            let payload = serde_json::json!({"branch": source, "head": checkpoint, "expected_remote": ""});
+            let recover = serde_json::from_value(serde_json::json!({
+                "action": "recover_branch", "task_id": task.id, "payload": payload.to_string(),
+            })).unwrap();
+            service.factory(Parameters(recover)).await.unwrap();
+            let published = std::process::Command::new("git").arg("-C").arg(origin.path())
+                .arg("rev-parse").arg(format!("refs/heads/factory/successor-affc-{}", task.id)).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&published.stdout).trim(), checkpoint);
+            let receiver_path = root.join("worktrees/resumed-worker");
+            git(&["worktree", "add", "-b", "factory/resumed-worker", receiver_path.to_str().unwrap(), "refs/remotes/origin/main"]);
+            let mut receiver = cas_types::Agent::new("resumed-worker-id".into(), "resumed-worker".into());
+            receiver.role = cas_types::AgentRole::Worker;
+            receiver.parent_id = Some(successor.id.clone());
+            receiver.metadata.insert("clone_path".into(), receiver_path.display().to_string());
+            agents.register(&receiver).unwrap();
+            let transfer = serde_json::from_value(serde_json::json!({
+                "action": "transfer", "id": task.id, "to_agent": receiver.name, "adopt_branch": true,
+            })).unwrap();
+            let transfer = service.task(Parameters(transfer)).await.unwrap();
+            assert_ne!(transfer.is_error, Some(true), "{transfer:?}");
+            let resumed = tasks.get(&task.id).unwrap();
+            assert_eq!(resumed.assignee.as_deref(), Some("resumed-worker"));
+            assert_eq!(resumed.status, cas_types::TaskStatus::Blocked, "resumption fabricates no completion");
+            assert!(std::process::Command::new("sh").arg(&writer).arg("31").arg(&external)
+                .current_dir(&receiver_path).status().unwrap().success());
+            let expected: Vec<_> = (1..=31).map(|row| format!("row-{row}")).collect();
+            assert_eq!(std::fs::read_to_string(&external).unwrap().lines().collect::<Vec<_>>(), expected,
+                "each external write lands once: 7 before the exit, 24 after adoption");
         } else {
             assert!(agents.get(&agent.id).is_ok(), "unverified stop retains its registered owner");
             assert_eq!(recovered.assignee.as_deref(), Some(worker));
@@ -6191,7 +6695,7 @@ mod communication_summary_tests {
         let durable = serde_json::to_value(&receipt).unwrap();
         if !durable["ended"]["worker_states"].as_array().is_some_and(|rows| rows.iter().any(|row| {
             row.as_str().is_some_and(|line| line.contains(worker) && line.contains(&task.id)
-                && line.contains("dirty_files=1") && line.contains("unpushed_commits=1")
+                && line.contains("dirty_files=1") && line.contains("unpushed_commits=7")
                 && line.contains(outcome))
         })) {
             failures.push(format!("missing durable worker state: {durable}"));

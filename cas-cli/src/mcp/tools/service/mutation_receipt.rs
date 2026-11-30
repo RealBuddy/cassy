@@ -13,11 +13,14 @@ pub(crate) struct Receipt {
     action: String,
     task_id: Option<String>,
     pub commit: OnceLock<Commit>,
+    pub spawn_request_id: OnceLock<i64>,
     /// cas-b1dd: when the request's own terminal mutation committed (a
     /// task's Closed write, a note append). An intermediate write (a gate
     /// note, a parked anchor) sets `commit` but never this, so an early
     /// answer can only ever describe the mutation the caller asked for.
     pub terminal: OnceLock<std::time::Instant>,
+    pub close_gate_deadline: OnceLock<crate::bounded_process::Deadline>,
+    pub close_gate_timeout: OnceLock<&'static str>,
     pub outcome: OnceLock<String>,
     /// Each failed park gate's bounded remedy, used if this close answers late.
     pub park_refusal_summary: OnceLock<String>,
@@ -36,7 +39,10 @@ impl Receipt {
             action: action.into(),
             task_id: task_id.map(str::to_string),
             commit: OnceLock::new(),
+            spawn_request_id: OnceLock::new(),
             terminal: OnceLock::new(),
+            close_gate_deadline: OnceLock::new(),
+            close_gate_timeout: OnceLock::new(),
             outcome: OnceLock::new(),
             park_refusal_summary: OnceLock::new(),
             followup: std::sync::Mutex::new(None),
@@ -108,11 +114,49 @@ where
     .await
 }
 
+/// Run synchronous work on the blocking pool with this request's receipt in
+/// scope, so a message write inside it can record its commit (cas-cd0f).
+pub(crate) fn spawn_blocking<F, T>(work: F) -> tokio::task::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let receipt = current();
+    tokio::task::spawn_blocking(move || match receipt {
+        Some(receipt) => CURRENT.sync_scope(receipt, work),
+        None => work(),
+    })
+}
+
+pub(crate) fn spawn_queued(request_id: i64) {
+    if let Some(receipt) = current()
+        && receipt.tool == "factory" && receipt.action == "spawn_workers"
+    {
+        let _ = receipt.spawn_request_id.set(request_id);
+        let _ = receipt.terminal.set(std::time::Instant::now());
+    }
+}
+
 pub(crate) fn message_committed(id: i64) {
     if let Some(receipt) = current() {
         let _ = receipt.commit.set(Commit {
             description: format!("message enqueue committed; notification_id: {id}; query message_status before retrying"),
             notification_id: Some(id),
+        });
+    }
+}
+
+/// cas-cd0f: a message written somewhere other than the local prompt queue
+/// (a peer outbox row, an external inbox notification), named by `reference`.
+/// Every message write records its commit before any later fallible step, so
+/// a send that errors without one wrote nothing.
+pub(crate) fn message_ref_committed(reference: &str) {
+    if let Some(receipt) = current()
+        && receipt.tool == "coordination"
+    {
+        let _ = receipt.commit.set(Commit {
+            description: format!("message {reference} committed; do not resend"),
+            notification_id: None,
         });
     }
 }
@@ -275,6 +319,16 @@ impl Drop for Phase {
 }
 
 impl Receipt {
+    pub(crate) fn refuse_running_delivery_gate(&self) -> Option<&'static str> {
+        let phases = self.phases.lock().ok()?;
+        self.close_gate_timeout.get().copied().or_else(|| {
+            let gate = phases.iter().rev().find_map(|&(name, _, elapsed)| {
+                (elapsed.is_none() && matches!(name, "G-55" | "G-56")).then_some(name)
+            })?;
+            Some(*self.close_gate_timeout.get_or_init(|| gate))
+        })
+    }
+
     pub(crate) fn timings(&self) -> String {
         let mut totals = std::collections::BTreeMap::new();
         for name in ["merge-tree", "push", "close_gates", "dispatch", "notes"] {

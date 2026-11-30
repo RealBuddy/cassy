@@ -108,17 +108,14 @@ impl SupervisorCli {
     }
 }
 
-/// cas-3f93: a managed worker checkout under a project whose
-/// `[factory] scratch_root` is set builds into its relocated private target,
-/// the same directory the capped worker check and target seeding use. Unset,
-/// or any unmanaged checkout, leaves Cargo's in-tree default untouched.
 fn worker_scratch_target(cwd: &Path) -> Option<PathBuf> {
     let cas_dir = cas_types::factory_scratch::managed_worktree_store(cwd)?;
-    let contents = std::fs::read_to_string(cas_dir.join("config.toml")).ok()?;
-    let document: toml::Value = toml::from_str(&contents).ok()?;
-    let value = document.get("factory")?.get("scratch_root")?.as_str();
-    let root = cas_types::factory_scratch::parse_scratch_root(value)?;
-    Some(cas_types::factory_scratch::worker_target_dir(Some(&root), cwd))
+    let root = std::fs::read_to_string(cas_dir.join("config.toml")).ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .and_then(|document| cas_types::factory_scratch::parse_scratch_root(
+            document.get("factory")?.get("scratch_root")?.as_str()));
+    let target = cas_types::factory_scratch::worker_target_dir(root.as_deref(), cwd);
+    (target != cwd.join("target")).then_some(target)
 }
 
 fn push_worker_target_env(config: &mut PtyConfig) {

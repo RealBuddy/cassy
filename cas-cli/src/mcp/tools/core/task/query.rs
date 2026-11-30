@@ -209,6 +209,24 @@ pub(super) fn render_task_read(
     ))
 }
 
+pub(super) fn task_read_state(task: &Task, next: Option<&str>) -> String {
+    let branch = task.deliverables.parked_branch.as_deref()
+        .or_else(|| task.deliverables.factory_branch_start.as_ref().map(|start| start.branch.as_str()))
+        .or(task.branch.as_deref())
+        .unwrap_or("(unrecorded)");
+    let next = next.unwrap_or(match task.status {
+        TaskStatus::Open if task.assignee.is_none() => "assign an owner, then start",
+        TaskStatus::Open => "assigned owner starts the task",
+        TaskStatus::InProgress => "continue assigned work; read latest notes",
+        TaskStatus::Blocked => "resolve the blocker in latest notes",
+        TaskStatus::AwaitingMerge => "supervisor reviews the parked delivery",
+        TaskStatus::Closed | TaskStatus::Cancelled => "none (terminal)",
+    });
+    format!("Status: {}\nAssignee: {}\nBranch: {}\nNext action: {}\n",
+        task.status, excerpt(task.assignee.as_deref().unwrap_or("(unassigned)"), 80),
+        excerpt(branch, 160), excerpt(next, 200))
+}
+
 pub(super) fn task_scope(task: &Task, clipping: &mut ReadClipping) -> String {
     let risk = task
         .risk
@@ -253,6 +271,7 @@ impl CasCore {
         let mut clipping = ReadClipping::default();
         let mut read_status = String::new();
         let mut batch_summary = String::new();
+        let mut delivery_next_action = None;
 
         let parent_epic = task_store
             .get_parent_epic(&task.id)
@@ -364,6 +383,7 @@ impl CasCore {
                         "worker revalidates repository/tips and submits a new receipt"
                     }
                 };
+                delivery_next_action = Some(next_action);
                 read_status.insert_str(
                     0,
                     &format!(
@@ -803,11 +823,9 @@ impl CasCore {
             clipping.excerpt(&origin, 40)
         };
         let header = format!(
-            "Task: {} - {}\nStatus: {:?}\nAssignee: {}\nOrigin project: {}\nPriority: P{}; Depth: {}; Delivery mode: {}\nTarget: {}\n",
+            "Task: {} - {}\nOrigin project: {}\nPriority: P{}; Depth: {}; Delivery mode: {}\nTarget: {}\n",
             task.id,
             clipping.excerpt(&task.title, 60),
-            task.status,
-            clipping.excerpt(task.assignee.as_deref().unwrap_or("(unassigned)"), 40),
             origin_summary,
             task.priority.0,
             task.depth,
@@ -817,7 +835,8 @@ impl CasCore {
         // Builtin verifier/epic flows consume Type and Demo from bare show.
         // Name full-only sections so callers cannot silently infer absence.
         let summary = format!(
-            "Type: {}\nDemo: {}\n{qa_summary}Omitted from summary (full=true): Design, Deliverables (files/commit/merge), Dependencies/Epic/Subtasks, Outcome/Terminal reason/Superseded by, worktree.\n{}\n{}{}{}{}\nNotes:\n{}",
+            "{}Type: {}\nDemo: {}\n{qa_summary}Omitted from summary (full=true): Design, Deliverables (files/commit/merge), Dependencies/Epic/Subtasks, Outcome/Terminal reason/Superseded by, worktree.\n{}\n{}{}{}{}\nNotes:\n{}",
+            task_read_state(&task, delivery_next_action),
             task.task_type,
             clipping.excerpt(&task.demo_statement, 160),
             clipping.excerpt(&header, 400),
@@ -837,8 +856,12 @@ impl CasCore {
         )?);
         if req.read.full {
             answer.structured_content = Some(match current_qa {
-                Ok(impact) => serde_json::json!({"qa_impact": impact}),
-                Err(error) => serde_json::json!({"qa_impact": null, "qa_impact_error": format!("{error:#}")}),
+                Ok(impact) => serde_json::json!({"text": output, "qa_impact": impact}),
+                Err(error) => serde_json::json!({
+                    "text": output,
+                    "qa_impact": null,
+                    "qa_impact_error": format!("{error:#}"),
+                }),
             });
         }
         Ok(answer)

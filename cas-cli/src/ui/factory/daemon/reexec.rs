@@ -159,7 +159,12 @@ impl FactoryDaemon {
                 blockers.push(reexec_job_blocker(kind, worker, &occurrence, None, now));
             }
         }
-        self.app.ensure_reexec_jobs_idle(blockers)?;
+        if !self.relay_jobs.crash_cleanups.is_empty() {
+            self.reconcile_crash_cleanup_completions();
+        }
+        let crash_occurrences = self.relay_jobs.crash_cleanups.iter()
+            .map(|(key, pending)| (pending.worker.as_str(), key.as_str()));
+        self.app.ensure_reexec_jobs_idle(blockers, crash_occurrences)?;
         ensure!(
             self.app.mux.handoff_ready(),
             "Pane injection is still active; retry reexec"
@@ -436,7 +441,12 @@ pub(super) fn exec_image(
     fallback: bool,
     rollback: &Path,
 ) -> std::io::Error {
-    let error = std::process::Command::new(binary)
+    let mut command = std::process::Command::new(binary);
+    // The worker route fixed at startup survives the new image.
+    if let Some(route) = cas_mux::gateway::pinned_route() {
+        command.env(cas_mux::gateway::ROUTE_ENV, route);
+    }
+    let error = command
         .arg0(std::env::args_os().next().unwrap_or_default())
         .args(std::env::args_os().skip(1))
         .env(HANDOFF_ENV, manifest.to_string())

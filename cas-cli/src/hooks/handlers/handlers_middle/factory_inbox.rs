@@ -321,14 +321,13 @@ fn factory_session() -> Option<String> {
 /// cas-1f0c: the rendered bodies fit [`cas_store::HOOK_SURFACE_BUDGET_CHARS`];
 /// a row that does not fit stays unread and the block says so.
 pub fn surface_factory_inbox(cas_root: Option<&Path>, input: &HookInput) -> Option<String> {
-    let mut budget = cas_store::HOOK_SURFACE_BUDGET_CHARS;
-    surface_factory_inbox_with_transport_delivery(
-        cas_root,
-        input,
-        Surfacing::TurnStart,
-        &mut budget,
-    )
-    .and_then(|outcome| outcome.text)
+    let snapshot = cas_root.and_then(|root| crate::state_snapshot::surface(root, input));
+    let mut budget = hook_body_budget(snapshot.as_ref().map_or(0, |text| text.chars().count()));
+    let mail = surface_factory_inbox_with_transport_delivery(
+        cas_root, input, Surfacing::TurnStart, &mut budget,
+    ).and_then(|outcome| outcome.text);
+    let parts: Vec<_> = mail.into_iter().chain(snapshot).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// The turn a tool-boundary surfacing runs inside, read from the transcript.
@@ -526,6 +525,7 @@ fn surface_factory_inbox_with_transport_delivery(
     let mut over_budget: Vec<(i64, usize)> = Vec::new();
     let mut withheld: Vec<i64> = Vec::new();
     let mut polled_unacked: Vec<i64> = Vec::new();
+    let mut carried: Vec<QueuedPrompt> = Vec::new();
     // cas-6ccb: a turn-start hook runs as its turn begins.
     let turn_started = chrono::Utc::now();
     let mut drain_failed = false;
@@ -637,6 +637,11 @@ fn surface_factory_inbox_with_transport_delivery(
                 {
                     continue;
                 }
+                // cas-7aca: so is a row whose typed wake line started it.
+                if turn_prompt.is_some_and(|prompt| prompt.contains(&crate::state_snapshot::wake_line(&row))) {
+                    carried.push(row);
+                    continue;
+                }
                 *budget = budget.saturating_sub(cas_store::hook_surface_cost(&row.prompt));
                 if repeat_of_poll {
                     polled_unacked.push(row.id);
@@ -725,7 +730,7 @@ fn surface_factory_inbox_with_transport_delivery(
             .iter()
             .copied()
             .filter(|id| {
-                !rows.iter().any(|row| row.id == *id)
+                !rows.iter().chain(&carried).any(|row| row.id == *id)
                     && !already_shown.contains(id)
                     && aliases.iter().any(|alias| {
                         queue
@@ -735,6 +740,14 @@ fn surface_factory_inbox_with_transport_delivery(
             })
             .collect();
         block_notes.extend(sent_in_full_note(&sent_in_full));
+    }
+    if !carried.is_empty() {
+        crate::harness_policy::mirror_receipts_across_aliases_with_source(
+            &*queue,
+            &carried,
+            &aliases,
+            cas_store::SurfacingSource::HookSurfaced,
+        );
     }
     if !rows.is_empty() {
         // cas-3bf1 (GH #176): a surfacing retires the row for the WHOLE
@@ -789,7 +802,7 @@ fn surface_factory_inbox_with_transport_delivery(
         block_notes.extend(operator_sent_first_note(&earlier));
     }
     Some(SurfacingOutcome {
-        text: render_block(&block_notes, &rows, &lanes, digest_row(&digest), header),
+        text: render_block(&block_notes, &rows, &lanes, digest_row(&digest), header, crate::state_snapshot::enabled(input)),
         complete,
     })
 }
@@ -805,6 +818,7 @@ fn render_block(
     lanes: &[InboxLane],
     digest: Option<String>,
     header: &str,
+    compact: bool,
 ) -> Option<String> {
     if notes.is_empty() && rows.is_empty() && digest.is_none() {
         return None;
@@ -815,7 +829,7 @@ fn render_block(
         out.push('\n');
     }
     if !rows.is_empty() {
-        let rendered = render_rows_with_header(rows, lanes, header);
+        let rendered = render_rows(rows, lanes, header, compact);
         out.push_str(
             rendered
                 .strip_prefix("[incoming messages]\n")
@@ -1118,22 +1132,33 @@ fn already_shown_note(ids: &[i64]) -> Option<String> {
 
 /// cas-ad92: the message ids named by daemon pointer wakes in a submitted
 /// prompt (`CAS wake: message {id} from …`, see `pointer_wake_payload`).
+/// cas-7aca: also a typed supervisor wake line (`wake: … (msg {id}) · state
+/// below`, see [`crate::state_snapshot::wake_line`]).
 /// A named id only selects among rows already addressed to this recipient.
 pub(crate) fn wake_named_ids(prompt: &str) -> Vec<i64> {
-    const MARKER: &str = "CAS wake: message ";
     let mut ids = Vec::new();
-    for line in prompt.lines() {
-        let Some(rest) = line.trim_start().strip_prefix(MARKER) else {
-            continue;
-        };
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(id) = digits.parse::<i64>()
-            && !ids.contains(&id)
-        {
+    for id in prompt.lines().filter_map(wake_line_id) {
+        if !ids.contains(&id) {
             ids.push(id);
         }
     }
     ids
+}
+
+/// cas-7a05: the one anchored wake-line parse. A wake starts its line, after
+/// any paste wrapper; a handle quoted mid-sentence names no wake.
+pub(crate) fn wake_line_id(line: &str) -> Option<i64> {
+    let line = line.trim_start().trim_start_matches("\x1b[200~");
+    let line = line
+        .strip_prefix("<pasted_content")
+        .and_then(|rest| rest.split_once('>'))
+        .map_or(line, |(_, body)| body.trim_start());
+    let rest = line.strip_prefix("CAS wake: message ").or_else(|| {
+        let (wake, _) = line.strip_prefix("wake: ")?.split_once(") · state below")?;
+        wake.rsplit_once(" (msg ").map(|(_, id)| id)
+    })?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// Render surfaced rows for injection into the turn.
@@ -1143,14 +1168,18 @@ pub(crate) fn wake_named_ids(prompt: &str) -> Vec<i64> {
 /// to acknowledge or reply is to name that id back.
 #[cfg(test)]
 pub(crate) fn render_surfaced(rows: &[QueuedPrompt]) -> String {
-    render_rows_with_header(rows, &[], TURN_START_HEADER)
+    render_rows(rows, &[], TURN_START_HEADER, false)
 }
 
-/// `lanes[i]` labels `rows[i]`; a missing lane renders as ordinary.
-fn render_rows_with_header(rows: &[QueuedPrompt], lanes: &[InboxLane], header: &str) -> String {
+fn render_rows(rows: &[QueuedPrompt], lanes: &[InboxLane], header: &str, compact: bool) -> String {
     let mut out = format!("[incoming messages]\n{header}\n");
     for (index, row) in rows.iter().enumerate() {
         let label = lanes.get(index).copied().unwrap_or(InboxLane::Ordinary).label();
+        if compact && let Some(wake) = crate::state_snapshot::wake(row) {
+            out.push_str(&wake);
+            out.push('\n');
+            continue;
+        }
         let reply_hint = crate::mcp::tools::service::agent_search_system::message::commander_reply_framing(row)
             .unwrap_or_default();
         out.push_str(&format!(
@@ -1274,6 +1303,11 @@ mod tests {
             crate::ui::factory::daemon::runtime::delivery::pointer_wake_payload("supervisor", None);
         assert!(wake_named_ids(&anonymous).is_empty());
         assert!(wake_named_ids("please read CAS wake: message 7 later").is_empty());
+        // cas-7aca: a typed wake line, as Claude wraps a pasted turn.
+        let pasted = "<pasted_content id=\"1\">wake: status from w (msg 77) · state below</pasted_content>";
+        assert_eq!(wake_named_ids(pasted), vec![77]);
+        // cas-7a05: an operator quoting a handle mid-sentence names no wake.
+        assert!(wake_named_ids("it said wake: status from w (msg 9) · state below").is_empty());
     }
 
     #[test]
