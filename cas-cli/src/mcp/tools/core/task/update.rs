@@ -3448,8 +3448,8 @@ mod status_transition_tests {
         assert_eq!(stored.priority, Priority(2));
         assert!(stored.labels.iter().any(|l| l == "incident"));
         assert_eq!(stored.design, "x");
-        let db = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
         let observations = || -> i64 {
+            let db = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
             if !db.table_exists(None, "efficiency_observations").unwrap() {
                 return 0;
             }

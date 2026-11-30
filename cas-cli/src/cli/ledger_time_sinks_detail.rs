@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::delivery::{self, DeliveryWaterfall};
 use super::{
     Distribution, Lease, Measure, Published, Span, Time, Waterfall, clipped, leases, measured,
-    minutes, parse_time, release_members, sensors, task_states, turn_span,
+    minutes, parse_time, release_members, sensors, task_states, turn_span, unknown,
 };
 
 #[derive(Serialize)]
@@ -763,7 +763,7 @@ struct CiLoad {
     by_runner_pool: BTreeMap<String, Occupancy>,
     #[serde(flatten)]
     overall: Occupancy,
-    pool_size_recorded: bool,
+    exact_saturation: Measure<f64>,
     coverage: &'static str,
 }
 
@@ -814,8 +814,9 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
         jobs: jobs.len(), rerun_attempts: reruns.len(), rerun_jobs, rerun_run_minutes,
         missing_identity, jobs_without_runner_pool,
         by_runner_pool: pools.into_iter().map(|(pool, jobs)| (pool, occupancy(&jobs, window))).collect(),
-        overall: occupancy(&jobs, window), pool_size_recorded: false,
-        coverage: "Reruns are later attempts of the same workflow run ID. Occupancy is grouped by observed runner routing; pool size is unknown, so queued time at the observed peak measures pressure, not confirmed capacity exhaustion.",
+        overall: occupancy(&jobs, window),
+        exact_saturation: unknown("no historical runner inventory in the job rows"),
+        coverage: "Reruns are later attempts of the same workflow run ID. Time queued at observed peak occupancy measures pressure, not confirmed capacity exhaustion.",
     })
 }
 
@@ -1281,7 +1282,7 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
         out,
         "  CI reruns and saturation: {}",
         detail.ci_load.render(|c| format!(
-            "{} jobs; {} rerun attempts ({} jobs, {:.2} run minutes); {} without attempt identity; {} without full spans; peak running {}, peak queued {}; {:.2} min with a queue, {:.2} of them at peak running. Pools: {}; {} jobs without pool identity. {}",
+            "{} jobs; {} rerun attempts ({} jobs, {:.2} run minutes); {} without attempt identity; {} without full spans; peak running {}, peak queued {}; {:.2} min with a queue, {:.2} of them at peak running. Pools: {}; {} jobs without pool identity. Exact saturation: {}. {}",
             c.jobs,
             c.rerun_attempts,
             c.rerun_jobs,
@@ -1294,6 +1295,10 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
             c.overall.minutes_queued_at_peak_running,
             c.by_runner_pool.iter().map(|(pool, row)| format!("{pool}: peak running {}, queued {}; {:.2} min queued at peak", row.peak_running, row.peak_queued, row.minutes_queued_at_peak_running)).collect::<Vec<_>>().join("; "),
             c.jobs_without_runner_pool,
+            match &c.exact_saturation {
+                Measure::Known(minutes) => format!("{minutes:.2} min"),
+                Measure::Unknown { unknown } => format!("unknown: {unknown}"),
+            },
             c.coverage
         ))
     );

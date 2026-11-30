@@ -1743,6 +1743,7 @@ mod tests {
         assert_eq!(s["ci_load"]["peak_queued"], 2);
         assert_eq!(s["ci_load"]["by_runner_pool"]["self-hosted:lane"]["peak_queued"], 1);
         assert_eq!(s["ci_load"]["by_runner_pool"]["github-hosted"]["peak_running"], 1);
+        assert!(s["ci_load"]["exact_saturation"]["unknown"].is_string());
         near(&s["ci_load"]["minutes_with_queue"], 4.0);
         assert_eq!(s["review_deliveries"]["deliveries"], 1);
         assert_eq!(s["review_deliveries"]["rounds_by_delivery"][0]["round_minutes"], json!([5.0]));
