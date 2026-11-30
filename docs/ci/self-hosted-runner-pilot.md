@@ -402,8 +402,11 @@ every 30 seconds for 35 minutes while they worked (4:34–5:08 PM ET,
 2026-11-30): load 2.4 / 4.6 / 7.0 (min / median / max) on 18 cores, CPU idle
 58 / 82 / 88%, 85% of memory free throughout, no swap. Four slots keep the
 worst case under the core count. Every slot runs as a LaunchDaemon with
-`ProcessType=Background`, `Nice=10` and `LowPriorityIO`, so prowl's agents get
-the CPU first.
+`Nice=10` and `LowPriorityIO`, as the soundwave slots run at nice 10, so
+prowl's agents get the CPU first. `ProcessType=Background` was measured and
+rejected: Background QoS ran a single-threaded loop 2.0–2.6 times slower, and
+the first proof run's Commander web Visual QA took 817 seconds against 176
+hosted.
 
 **Isolation.** Jobs run as the hidden service account `_cassyci` (uid and gid
 480, its own group, outside `staff`, no login shell or password). The login
