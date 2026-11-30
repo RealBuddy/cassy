@@ -5079,8 +5079,7 @@ impl CasCore {
             // An already-merged reconciliation must never be downgraded.
 
             let mut retry_notice = String::new();
-            if
-                && matches!(branch_ci_state, BranchCiState::CodePending { .. })
+            if matches!(branch_ci_state, BranchCiState::CodePending { .. })
                 && let Some(task) = scoped_task.as_deref()
                 && task.status == cas_types::TaskStatus::AwaitingMerge
                 && let Some(source_sha) = parked_source_tip.as_deref()
