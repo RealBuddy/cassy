@@ -38,7 +38,7 @@ A worker cannot recover a goal or a proof method the brief never named, so fill 
 
 A brief names a full or stress run only as a named, justified exception.
 
-For rule-driven work, cite each rule id and its verbatim stakeholder scope. Declare known causal anchors with `Rule-driven sites:` (`rule_id`, `path`, `anchor`) or require them in the close receipt; code and tests carry `cas-rule: <id> scope: <JSON string>` comments. Unrelated work does not inherit the rule's scope.
+For rule-driven work, declare causal code and test anchors with `Rule-driven sites:` (`rule_id`, `path`, `anchor`, `scope`) in the brief or close receipt. Use the verbatim stakeholder scope without adding source comments or including unrelated work.
 
 Tasks with `qa.user_facing_labels` need a `demo_statement` (`As a <user>, I <do X> and see <Y>`). Human-facing output follows [DESIGN.md first](../../design-spec/references/design-md-first.md); name the target project only when it is not the worker's checkout, and review the close's `design:` line against the output.
 

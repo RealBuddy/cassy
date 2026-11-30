@@ -141,11 +141,11 @@ Record one explicit `PLAN-FIT:` line in the verdict summary:
 
 ## Rule-reference procedure
 
-For a task or brief citing an existing stakeholder rule, compare the causal code/test sites
-with its `Rule-driven sites:` declaration and `cas rules refs <id> --json`.
-Missing rule-driven sites or adjacent `cas-rule:` markers are improvements unless
-they hide a behavioral or safety violation; a marker alone does not prove compliance. Check the verbatim scope
-against `stakeholder.scope` when present, without expanding it to unrelated work.
+For a task or brief citing an existing stakeholder rule, compare the causal code and
+test sites with the `Rule-driven sites:` declarations in the brief and close receipt.
+Omitted sites are improvements unless they hide a behavioral or safety violation.
+Check the verbatim scope against `stakeholder.scope` without expanding it to unrelated
+work. A declaration alone does not prove compliance; source comments are not evidence.
 
 ## Ruling fit
 
