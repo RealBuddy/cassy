@@ -8562,6 +8562,12 @@ impl CasService {
             let report = cleanup_target_cache_report(&self.inner.cas_root, &config, agents.as_ref(),
                 worktrees.as_ref(), &live, req.force == Some(true) && req.dry_run == Some(false), Some(Path::new(path)));
             let output = match report {
+                Ok(report) if report.dry_run => format!(
+                    "Named target-cache preview; nothing reclaimed.\n{}{}{}",
+                    report.remediation,
+                    report.terminal_reclaim_command.as_deref().map(|command| format!("\nTerminal: {command}")).unwrap_or_default(),
+                    render_target_cache_report(&report),
+                ),
                 Ok(report) => format!("Named target-cache reclaim.{}", render_target_cache_report(&report)),
                 Err(error) => format!("Named cache reclaim refused (fail-closed): {error}"),
             };
@@ -9102,6 +9108,8 @@ fn summarize_gc_report(full_report: &str, detail: &str, cleanup: bool) -> String
     }).count();
     let mut summary = if full_report.starts_with("Named cache reclaim refused") {
         "[WARN] GC cleanup refused: named cache preserved\nReview cleanup tiers: cas factory gc cleanup --help\n\n".to_owned()
+    } else if full_report.starts_with("Named target-cache preview") {
+        "[INFO] GC cleanup preview: named cache preserved\n\n".to_owned()
     } else if cleanup {
         format!("[INFO] GC cleanup complete: {category_count} inventory categories\nReview cleanup tiers: cas factory gc cleanup --help\n\n")
     } else {

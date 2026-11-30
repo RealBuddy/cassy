@@ -550,6 +550,22 @@ mod tests {
             assert_eq!(report["reclaimed_bytes"], 0);
             assert!(target.join("debug/output").is_file());
             assert_eq!(report["terminal_reclaim_command"].as_str(), Some(TERMINAL_RECLAIM_COMMAND));
+            let mut default_view = request(true, Some(false));
+            default_view.as_object_mut().unwrap().remove("full");
+            let result = service
+                .factory_request(Parameters(serde_json::from_value(default_view).unwrap()))
+                .await
+                .unwrap();
+            let text = result
+                .content
+                .iter()
+                .filter_map(|content| match content {
+                    rmcp::model::ContentBlock::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            assert!(text.contains(TERMINAL_RECLAIM_COMMAND), "default view dropped the terminal handoff: {text}");
+            assert!(target.join("debug/output").is_file());
         }
         #[cfg(not(target_os = "macos"))]
         assert!(!target.exists(), "native MCP named reclaim failed: {result:?}");
