@@ -86,7 +86,16 @@ class ScratchTests(unittest.TestCase):
 
     def test_sigkill_owner_is_swept_and_concurrent_owner_is_preserved(self):
         ready = self.root / 'ready'
-        program = "import importlib.util,sys,time;from pathlib import Path;s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);d=m.OwnedDirectory('base.',sys.argv[2]);(d.path/'extract').mkdir();Path(sys.argv[3]).write_text(str(d.path));time.sleep(60)"
+        program = r'''import importlib.util,sys,time
+from pathlib import Path
+s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+directory = m.OwnedDirectory('base.', sys.argv[2])
+(directory.path / 'extract').mkdir()
+ready = Path(sys.argv[3])
+ready.with_suffix('.tmp').write_text(str(directory.path))
+ready.with_suffix('.tmp').rename(ready)
+time.sleep(60)
+'''
         process = self.spawn([sys.executable, '-c', program, str(Path(scratch.__file__).resolve()), str(self.parent), str(ready)])
         self.wait_until(ready.exists)
         abandoned = Path(ready.read_text())
@@ -107,7 +116,9 @@ from pathlib import Path
 s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
 with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory:
     child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],start_new_session=True,pass_fds=tuple(scope.leases))
-    Path(sys.argv[3]).write_text(json.dumps({'pid':child.pid,'directory':str(directory)}))
+    ready = Path(sys.argv[3])
+    ready.with_suffix('.tmp').write_text(json.dumps({'pid':child.pid,'directory':str(directory)}))
+    ready.with_suffix('.tmp').rename(ready)
 '''
         parent = self.spawn([sys.executable, '-c', program, scratch.__file__, str(self.parent), str(ready)])
         child_pid = None
@@ -469,7 +480,9 @@ s.register(base,pathlib.Path(os.environ['CAS_RELEASE_GATE_SCRATCH_RUN_DIR']))
 repo=pathlib.Path(sys.argv[3]); remap=base/'workspace-remap'
 subprocess.run(['git','-C',str(repo),'worktree','add','--detach',str(remap),'HEAD'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 s.register_remap(base,repo)
-pathlib.Path(sys.argv[4]).write_text(str(base))
+ready = pathlib.Path(sys.argv[4])
+ready.with_suffix('.tmp').write_text(str(base))
+ready.with_suffix('.tmp').rename(ready)
 while not pathlib.Path(sys.argv[5]).exists(): time.sleep(.01)
 '''
         env = dict(self.env, CAS_RELEASE_GATE_HOME_DIR=str(self.base))
@@ -576,7 +589,21 @@ while not pathlib.Path(sys.argv[5]).exists(): time.sleep(.01)
         program = r'''import importlib.util,sys
 s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
 with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory:
-    child="import signal,time,sys;from pathlib import Path;\ndef stop(s,f):\n signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(5.1);Path("+repr(sys.argv[4])+").touch();sys.exit(0)\nsignal.signal(signal.SIGTERM,stop);Path("+repr(sys.argv[3])+").write_text("+repr(str(directory))+");time.sleep(60)"
+    child=f"""import signal,time,sys
+from pathlib import Path
+
+def stop(sig, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(5.1)
+    Path({sys.argv[4]!r}).touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+ready = Path({sys.argv[3]!r})
+ready.with_suffix('.tmp').write_text({str(directory)!r})
+ready.with_suffix('.tmp').rename(ready)
+time.sleep(60)
+"""
     scope.run([sys.executable,'-c',child])
 '''
         parent = self.spawn([sys.executable, '-c', program, str(Path(scratch.__file__).resolve()), str(self.parent), str(ready), str(finished)])
