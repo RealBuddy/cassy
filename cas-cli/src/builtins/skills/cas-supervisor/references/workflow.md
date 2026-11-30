@@ -111,7 +111,7 @@ Before landing a lane, check that the worker's capped `check: PASS <sha>` and ta
 G-61 changed-test stability covers Jest, Vitest and Playwright as well as Rust: the worker runs `cas factory worker-check --cas-root "$CAS_ROOT" -- jest|vitest|playwright <files>`, and the refusal names the exact command. Never waive it as cargo-only.
 
 - **Contract changes first.** If the diff changes a public contract (API shape, persisted field, CLI/MCP response, or behavior callers rely on), search for tests that still pin the old contract, for example `git grep -n '<old contract token>' -- '*test*'`, and update or reject the lane.
-- **Lane CI.** The merge refuses red, pending or unvalidated code CI and names the gate; a pending refusal arms an exact-SHA retry that merges on green. Override red or unvalidated CI with `supervisor_override=true` and a reason only for a CI defect, never to skip a real failure.
+- **Lane CI.** The merge refuses red, pending or unvalidated code CI; a pending refusal arms an exact-SHA retry that merges on green. Rerun infrastructure failures, repair code failures, and ensure code CI actually runs.
 
 `force=true` merges a dirty worktree; never use it over a worker's uncommitted work without the operator. `allow_trunk=true` is only for a genuine missing-target fallback to trunk.
 
