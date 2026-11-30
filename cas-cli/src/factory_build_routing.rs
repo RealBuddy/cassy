@@ -310,13 +310,22 @@ fn fresh_capacity(peer: &crate::cloud::peers::Peer, now: DateTime<Utc>) -> Optio
     (fresh(capacity.observed_at) && capacity.cpu_count > 0).then_some(capacity)
 }
 
-/// Refusal for a spawn whose accepted route points at a receiver that is no
-/// longer live. The age is the oldest presence observation known for it: the
-/// directory row's heartbeat and capacity sample, else the route's own sample.
+fn presence_stale(peer: &crate::cloud::peers::Peer, now: DateTime<Utc>) -> bool {
+    !peer.live
+        || now.signed_duration_since(peer.last_heartbeat).num_seconds() > FRESH_SECS
+        || peer.build_capacity.clone().and_then(|value| serde_json::from_value::<BuildCapacity>(value).ok())
+            .is_some_and(|capacity| now.signed_duration_since(capacity.observed_at).num_seconds() > FRESH_SECS)
+}
+
+/// Refusal naming a receiver that is no longer live. The age is the oldest
+/// presence observation known for it: the directory row's heartbeat and
+/// capacity sample, else the route's own sample.
 fn stale_receiver_refusal(
-    plan: &RoutePlan,
+    recipient: &str,
+    route_observed: Option<DateTime<Utc>>,
     peer: Option<&crate::cloud::peers::Peer>,
     now: DateTime<Utc>,
+    outcome: &str,
 ) -> String {
     let observed = match peer {
         Some(peer) => [
@@ -325,16 +334,14 @@ fn stale_receiver_refusal(
                 .and_then(|value| serde_json::from_value::<BuildCapacity>(value).ok())
                 .map(|capacity| capacity.observed_at),
         ],
-        None => [plan.observed_at, None],
+        None => [route_observed, None],
     };
     let age = observed.into_iter().flatten()
         .map(|at| (now - at).num_seconds().max(0)).max()
         .map_or_else(|| "an unknown time".into(), |secs| format!("{secs}s"));
     format!(
-        "Build route to {} refused: no live receiver; its last observed presence is {age} old \
-         (live means a heartbeat and capacity sample within {FRESH_SECS}s). The task is already \
-         staffed or parked, so its route was kept; reset the task to take it back.",
-        plan.recipient,
+        "Build route to {recipient} refused: no live receiver; its last observed presence is {age} old \
+         (live means a heartbeat and capacity sample within {FRESH_SECS}s). {outcome}",
     )
 }
 
@@ -516,6 +523,25 @@ fn prepare(
     let recent =
         crate::cloud::peer_mailbox::build_route_recent_peers(root, now.timestamp() - FRESH_SECS)?;
     let local_machine = machine_id(sender);
+    let remote = |peer: &crate::cloud::peers::Peer| {
+        peer.own == Some(true)
+            && peer.machine_id.as_deref().is_some_and(|id| id != local_machine)
+    };
+    let stale_only = !peers.iter().any(|peer| remote(peer) && fresh_capacity(peer, now).is_some());
+    if stale_only
+        && let Some(peer) = peers
+            .iter()
+            .filter(|peer| remote(peer) && presence_stale(peer, now))
+            .max_by(|a, b| a.last_heartbeat.cmp(&b.last_heartbeat).then_with(|| b.agent_id.cmp(&a.agent_id)))
+    {
+        return Err(stale_receiver_refusal(
+            &format!("{}@{}", peer.name, peer.machine),
+            None,
+            Some(peer),
+            now,
+            "Local builder capacity is also exhausted; wait for a worker to finish or for a peer to heartbeat.",
+        ));
+    }
     let mut candidates = peers
         .into_iter()
         .filter_map(|peer| {
@@ -599,10 +625,7 @@ pub(crate) fn route(
         {
             let now = Utc::now();
             let peer = peers.iter().find(|peer| peer.agent_id == plan.recipient_agent_id);
-            let departed_or_stale = peer.is_none_or(|peer| !peer.live
-                || now.signed_duration_since(peer.last_heartbeat).num_seconds() > FRESH_SECS
-                || peer.build_capacity.clone().and_then(|value| serde_json::from_value::<BuildCapacity>(value).ok())
-                    .is_some_and(|capacity| now.signed_duration_since(capacity.observed_at).num_seconds() > FRESH_SECS));
+            let departed_or_stale = peer.is_none_or(|peer| presence_stale(peer, now));
             if let Some(capacity) = peer.and_then(|peer| fresh_capacity(peer, now)) {
                 plan.observed_at = Some(capacity.observed_at);
                 plan.free_slots = capacity.free_slots;
@@ -616,7 +639,13 @@ pub(crate) fn route(
                         .get_lease(task_id).map_err(|error| error.to_string())?.is_none_or(|lease| !lease.is_valid());
                 if !unclaimed {
                     // A staffed or parked task keeps its route; the sender hears that nobody is receiving it.
-                    return Err(stale_receiver_refusal(plan, peer, now));
+                    return Err(stale_receiver_refusal(
+                        &plan.recipient,
+                        plan.observed_at,
+                        peer,
+                        now,
+                        "The task is already staffed or parked, so its route was kept; reset the task to take it back.",
+                    ));
                 }
                 if crate::cloud::peer_mailbox::retire_build_route(root, &key, &plan.recipient_agent_id)? {
                     let before = task.clone();
@@ -1101,8 +1130,15 @@ mod tests {
                 )
             })
             .await
-            .unwrap()
             .unwrap();
+            let stale_only = matches!(case, "stale" | "old-sample");
+            assert_eq!(outcome.is_err(), stale_only, "{case}: {outcome:?}");
+            if let Err(refusal) = &outcome {
+                assert!(refusal.contains("best@best"), "{refusal}");
+                let age = refusal.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<i64>().ok()).max().unwrap();
+                assert!((91..91 + 60).contains(&age), "{refusal}");
+            }
+            let outcome = outcome.unwrap_or(None);
             assert_eq!(outcome.is_some(), expect_route, "{case}: {outcome:?}");
             if let Some(receipt) = outcome {
                 assert!(
