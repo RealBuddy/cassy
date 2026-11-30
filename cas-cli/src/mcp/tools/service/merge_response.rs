@@ -1,14 +1,27 @@
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rmcp::model::{CallToolResult, ContentBlock, ErrorCode};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{CasService, mutation_receipt::Receipt};
 
 type ToolResult = Result<CallToolResult, rmcp::ErrorData>;
 type Joined = Result<ToolResult, tokio::task::JoinError>;
+
+pub(super) enum Admission {
+    Start(MutationResponseReceipt),
+    Replay(CallToolResult),
+}
+
+#[derive(Deserialize, Serialize)]
+struct SpawnDispatch {
+    receipt_id: String,
+    fingerprint: String,
+}
 
 #[derive(Clone)]
 pub(super) struct MutationResponseReceipt {
@@ -17,31 +30,76 @@ pub(super) struct MutationResponseReceipt {
     task: Option<String>,
     source: Option<String>,
     spawn: bool,
+    implicit_dispatch: Option<PathBuf>,
 }
 
 impl MutationResponseReceipt {
-    pub(super) fn begin(root: &Path, arguments: Option<&serde_json::Map<String, Value>>, spawn: bool) -> std::io::Result<Self> {
+    pub(super) fn begin(root: &Path, arguments: Option<&serde_json::Map<String, Value>>, spawn: bool) -> io::Result<Admission> {
         let id = uuid::Uuid::new_v4().to_string();
         let get = |key| arguments.and_then(|args| args.get(key)).and_then(Value::as_str).map(str::to_string);
+        let task = get("task_id").or_else(|| {
+            let ids = arguments?.get("task_ids")?.as_array()?;
+            let [task] = ids.as_slice() else { return None };
+            task.as_str().map(str::to_string)
+        });
         let directory = if spawn { "spawn-receipts" } else { "merge-receipts" };
-        let receipt = Self { path: root.join(directory).join(format!("{id}.json")), id,
-            task: get("task_id"), source: get("id"), spawn };
-        receipt.save(json!({"state":"preparing", "mutation_outcome":"IN_PROGRESS"}))?;
-        Ok(receipt)
+        let mut receipt = Self { path: root.join(directory).join(format!("{id}.json")), id,
+            task, source: get("id"), spawn, implicit_dispatch: None };
+        let explicit = spawn.then(|| get("request_id")).flatten()
+            .map(|key| uuid::Uuid::parse_str(&key)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error)))
+            .transpose()?;
+        if !spawn || (receipt.task.is_none() && explicit.is_none()) {
+            receipt.save(json!({"state":"preparing", "mutation_outcome":"IN_PROGRESS"}))?;
+            return Ok(Admission::Start(receipt));
+        }
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&arguments)?));
+        let identity = explicit.map(|key| key.to_string()).unwrap_or_else(|| fingerprint.clone());
+        let scope = (std::env::var("CAS_FACTORY_SESSION").ok(), std::env::var("CAS_AGENT_NAME").ok(), identity);
+        let key = Sha256::digest(serde_json::to_vec(&scope)?);
+        let dispatch = root.join("spawn-dispatches").join(format!("{key:x}.json"));
+        let binding = SpawnDispatch { receipt_id: receipt.id.clone(), fingerprint };
+        let mut prepared = false;
+        loop {
+            let existing: SpawnDispatch = match std::fs::read(&dispatch) {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if !prepared {
+                        receipt.save(json!({"state":"preparing", "mutation_outcome":"IN_PROGRESS"}))?;
+                        prepared = true;
+                    }
+                    match persist_json(&dispatch, &binding, false) {
+                        Ok(()) => {
+                            receipt.implicit_dispatch = explicit.is_none().then_some(dispatch);
+                            return Ok(Admission::Start(receipt));
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            };
+            if prepared {
+                let _ = std::fs::remove_file(&receipt.path);
+            }
+            if existing.fingerprint != binding.fingerprint {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "spawn request_id was already used with different arguments"));
+            }
+            receipt.id = uuid::Uuid::parse_str(&existing.receipt_id)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?.to_string();
+            receipt.path.set_file_name(format!("{}.json", receipt.id));
+            let value: Value = serde_json::from_slice(&std::fs::read(&receipt.path)?)?;
+            let outcome = value["mutation_outcome"].as_str().unwrap_or("UNKNOWN");
+            return Ok(Admission::Replay(receipt.spawn_answer(outcome, value["request_id"].as_i64())));
+        }
     }
 
-    fn save(&self, mut value: Value) -> std::io::Result<()> {
-        value["receipt_id"] = self.id.clone().into();
+    fn save(&self, mut value: Value) -> io::Result<()> {
+        value["receipt_id"] = json!(self.id);
         value["task_id"] = json!(self.task);
         value["source"] = json!(self.source);
         value["process_id"] = std::process::id().into();
-        let directory = self.path.parent().expect("receipt directory");
-        std::fs::create_dir_all(directory)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        temporary.write_all(&serde_json::to_vec_pretty(&value)?)?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(&self.path).map_err(|error| error.error)?;
-        Ok(())
+        persist_json(&self.path, &value, true)
     }
 
     pub(super) fn finish(&self, joined: &Joined, receipt: &Receipt, task_status: Option<&str>) -> std::io::Result<()> {
@@ -54,11 +112,15 @@ impl MutationResponseReceipt {
             let request_id = receipt.spawn_request_id.get();
             let outcome = match (request_id, joined) {
                 (Some(_), _) => "COMMITTED",
-                (None, Ok(Err(error))) if error.code == ErrorCode::INVALID_PARAMS => "NOT_ADMITTED",
+                (None, Ok(Err(error))) if matches!(error.code, ErrorCode::INVALID_PARAMS | ErrorCode::INVALID_REQUEST) => "NOT_ADMITTED",
                 (None, _) => "UNKNOWN",
             };
-            return self.save(json!({"state":"completed", "result":result,
-                "mutation_outcome":outcome, "request_id":request_id}));
+            self.save(json!({"state":"completed", "result":result,
+                "mutation_outcome":outcome, "request_id":request_id}))?;
+            if outcome == "NOT_ADMITTED" && let Some(dispatch) = &self.implicit_dispatch {
+                std::fs::remove_file(dispatch)?;
+            }
+            return Ok(());
         }
         self.save(json!({"state":"completed", "result":result, "task_status":task_status,
             "mutation_outcome":if receipt.commit.get().is_some() { "COMMITTED" } else { "NOT_COMMITTED" },
@@ -68,17 +130,8 @@ impl MutationResponseReceipt {
 
     pub(super) fn answer(&self, receipt: &Receipt) -> CallToolResult {
         if self.spawn {
-            let request_id = receipt.spawn_request_id.get();
-            let (outcome, state, detail) = match request_id {
-                Some(id) => ("COMMITTED", "queued", format!("Spawn request {id} is queued, not confirmed running. Use worker_status to check launch.")),
-                None => ("IN_PROGRESS", "preparing", "Spawn admission is not yet confirmed.".to_owned()),
-            };
-            let mut answer = CallToolResult::success(vec![ContentBlock::text(format!(
-                "{outcome}: {detail} Read receipt {} for the outcome; do not retry.", self.path.display()
-            ))]);
-            answer.structured_content = Some(json!({"mutation_outcome":outcome, "state":state,
-                "receipt_id":self.id, "receipt_path":self.path, "task_id":self.task, "request_id":request_id}));
-            return answer;
+            let request_id = receipt.spawn_request_id.get().copied();
+            return self.spawn_answer(if request_id.is_some() { "COMMITTED" } else { "IN_PROGRESS" }, request_id);
         }
         let committed = receipt.commit.get();
         let outcome = if committed.is_some() { "COMMITTED" } else { "IN_PROGRESS" };
@@ -88,6 +141,20 @@ impl MutationResponseReceipt {
             committed.map(|commit| format!("{}; ", commit.description)).unwrap_or_default(), self.path.display()))]);
         answer.structured_content = Some(json!({"mutation_outcome":outcome, "state":state,
             "receipt_id":self.id, "receipt_path":self.path, "task_id":self.task}));
+        answer
+    }
+
+    fn spawn_answer(&self, outcome: &str, request_id: Option<i64>) -> CallToolResult {
+        let (state, detail) = match (outcome, request_id) {
+            ("COMMITTED", Some(id)) => ("queued", format!("Spawn request {id} was queued. Use worker_status to check launch.")),
+            ("IN_PROGRESS", _) => ("preparing", "Spawn admission is not yet confirmed.".to_owned()),
+            _ => ("completed", "Spawn admission was not confirmed.".to_owned()),
+        };
+        let mut answer = CallToolResult::success(vec![ContentBlock::text(format!(
+            "{outcome}: {detail} Read receipt {} for the outcome.", self.path.display()
+        ))]);
+        answer.structured_content = Some(json!({"mutation_outcome":outcome, "state":state,
+            "receipt_id":self.id, "receipt_path":self.path, "task_id":self.task, "request_id":request_id}));
         answer
     }
 
@@ -147,4 +214,15 @@ impl MutationResponseReceipt {
             }
         });
     }
+}
+
+fn persist_json(path: &Path, value: &impl Serialize, replace: bool) -> io::Result<()> {
+    let directory = path.parent().expect("receipt directory");
+    std::fs::create_dir_all(directory)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    temporary.write_all(&serde_json::to_vec_pretty(value)?)?;
+    temporary.as_file().sync_all()?;
+    if replace { temporary.persist(path) } else { temporary.persist_noclobber(path) }
+        .map_err(|error| error.error)?;
+    Ok(())
 }

@@ -574,12 +574,17 @@ impl CasService {
         // their combined duration. Persist before starting non-cancellable work.
         let durable_receipt = if merge || spawn {
             let (operation, name) = if spawn { ("Spawn", "spawn") } else { ("Merge", "merge") };
-            Some(super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, spawn)
+            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, spawn)
                 .map_err(|error| rmcp::ErrorData {
-                    code: rmcp::model::ErrorCode::INTERNAL_ERROR,
+                    code: if error.kind() == std::io::ErrorKind::InvalidInput {
+                        rmcp::model::ErrorCode::INVALID_PARAMS
+                    } else { rmcp::model::ErrorCode::INTERNAL_ERROR },
                     message: format!("{operation} receipt could not be persisted; no {name} started: {error}").into(),
                     data: None,
-                })?)
+                })? {
+                super::merge_response::Admission::Start(receipt) => Some(receipt),
+                super::merge_response::Admission::Replay(answer) => return Ok(answer),
+            }
         } else { None };
         let budget = if merge { budget.min(std::time::Duration::from_secs(5)) } else { budget };
         let grace = if tool_name == "verification" && action == "batch_receipt" {
@@ -1954,12 +1959,16 @@ mod tests {
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
         let result = service.factory_with_budget_for_testing(
             request(1), Duration::from_millis(120), Duration::ZERO).await;
+        let retry = service.factory_with_budget_for_testing(
+            request(1), Duration::from_millis(120), Duration::ZERO).await;
         let pending_rows: i64 = writer.query_row("SELECT count(*) FROM spawn_queue", [], |row| row.get(0)).unwrap();
         writer.execute_batch("ROLLBACK").unwrap();
         assert_eq!(pending_rows, 0);
         let answer = result.expect("deadline must return a durable spawn continuation");
         let answer = answer.structured_content.expect("structured continuation");
         assert_eq!(answer["mutation_outcome"], "IN_PROGRESS");
+        let retry = retry.unwrap().structured_content.unwrap();
+        assert_eq!(retry["receipt_id"], answer["receipt_id"]);
         let outcome = completed(&answer).await;
         assert_eq!(outcome["mutation_outcome"], "COMMITTED", "{outcome}");
         let admitted = queue.peek(10).unwrap();
@@ -1969,10 +1978,15 @@ mod tests {
         assert!(admitted[0].isolate);
         assert_eq!(admitted[0].task_id.as_deref(), Some(task_id));
         assert_eq!(read(answer["receipt_path"].as_str().unwrap().as_ref()), outcome);
+        let settled = service.factory_with_budget_for_testing(
+            request(1), Duration::from_secs(5), Duration::ZERO).await.unwrap().structured_content.unwrap();
+        assert_eq!(settled["request_id"], outcome["request_id"]);
         assert_eq!(queue.peek(10).unwrap().len(), 1);
         assert_eq!(tasks.get(task_id).unwrap().status, cas_types::TaskStatus::Open);
 
-        let arguments = serde_json::to_value(request(1)).unwrap();
+        let mut abnormal_request: cas_mcp::types::CoordinationRequest = request(1);
+        abnormal_request.request_id = Some(uuid::Uuid::new_v4().to_string());
+        let arguments = serde_json::to_value(abnormal_request).unwrap();
         let (release, wait) = tokio::sync::oneshot::channel();
         let (capture, original) = tokio::sync::oneshot::channel();
         let answer = service.call_with_deadline(
@@ -1992,6 +2006,13 @@ mod tests {
         assert_eq!(abnormal["result"]["error"]["code"], json!(ErrorCode::INTERNAL_ERROR));
         assert_eq!(abnormal["result"]["error"], original.await.unwrap());
         assert_eq!(abnormal["mutation_outcome"], "UNKNOWN", "{abnormal}");
+        assert_eq!(queue.peek(10).unwrap().len(), 1);
+
+        let mut deliberate: cas_mcp::types::CoordinationRequest = request(1);
+        deliberate.request_id = Some(uuid::Uuid::new_v4().to_string());
+        let refused = service.factory_with_budget_for_testing(
+            deliberate, Duration::from_secs(5), Duration::ZERO).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::INVALID_REQUEST);
         assert_eq!(queue.peek(10).unwrap().len(), 1);
     }
 
