@@ -663,11 +663,9 @@ for line in sys.stdin:
         child.stdin.flush()
         assert child.stdout.readline().strip() == 'done'
         if command == 'exit_leaf':
-            try:
-                child.wait(timeout=1)
-                child = None
-            except subprocess.TimeoutExpired:
-                pass
+            child.stdin.close()
+            assert child.wait(timeout=10) == 0
+            child = None
     print('done', flush=True)
 if child:
     child.stdin.close()

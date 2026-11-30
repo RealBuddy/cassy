@@ -2199,7 +2199,7 @@ pub(super) mod worker_attention_tests {
         let queue = crate::store::open_prompt_queue_store(&root).unwrap();
         let rows = queue.peek_all(10).unwrap();
         assert_eq!(rows.len(), 2);
-        let close = rows.iter().find(|row| row.kind.as_deref() == Some("verification_close_recovery")).unwrap();
+        let close = rows.iter().find(|row| row.summary.as_deref() == Some("verification_close_recovery")).unwrap();
         assert_eq!(close.target, "supervisor");
         assert_eq!(close.factory_session.as_deref(), Some(session));
         let sender = FactoryDaemon::wake_sender_from_origin(close.origin.as_ref(), None);
