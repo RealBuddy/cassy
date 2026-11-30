@@ -3464,6 +3464,7 @@ mod status_transition_tests {
             "id": task.id, "labels": "reach:theoretical",
         })).unwrap();
         core.cas_task_update(Parameters(theoretical)).await.unwrap();
+        assert!(tasks.get(&task.id).unwrap().labels.iter().any(|label| label == "reach:theoretical"));
         assert_eq!(observations(), 1);
     }
 

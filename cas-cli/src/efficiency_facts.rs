@@ -11,11 +11,7 @@ fn connection(root: &Path) -> Result<Connection> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS efficiency_observations (
         kind TEXT NOT NULL, observation_key TEXT NOT NULL, occurred_at TEXT NOT NULL,
-        payload TEXT NOT NULL, PRIMARY KEY(kind, observation_key));
-        CREATE INDEX IF NOT EXISTS efficiency_refusal_context ON events (
-            json_extract(metadata,'$.actor'),json_extract(metadata,'$.tool'),
-            json_extract(metadata,'$.action'),json_extract(metadata,'$.task_id'))
-        WHERE event_type='gate_refused' AND json_valid(metadata)",
+        payload TEXT NOT NULL, PRIMARY KEY(kind, observation_key))",
     )?;
     Ok(db)
 }
@@ -38,6 +34,12 @@ pub(crate) fn tool_succeeded(
 ) {
     let result = (|| -> Result<()> {
         let db = connection(root)?;
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS efficiency_refusal_context ON events (
+                json_extract(metadata,'$.actor'),json_extract(metadata,'$.tool'),
+                json_extract(metadata,'$.action'),json_extract(metadata,'$.task_id'))
+             WHERE event_type='gate_refused' AND json_valid(metadata)",
+        )?;
         let mut stmt = db.prepare("SELECT id FROM events WHERE event_type='gate_refused'
             AND json_valid(metadata) AND json_extract(metadata,'$.actor')=?1
             AND json_extract(metadata,'$.tool')=?2 AND json_extract(metadata,'$.action')=?3
