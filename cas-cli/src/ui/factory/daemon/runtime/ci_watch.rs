@@ -2962,6 +2962,51 @@ mod tests {
         assert_eq!(pulls[0].merge_commit.as_ref().unwrap().oid, "merge-tip");
     }
 
+    /// cas-e722: a fail-fast queue run ends `cancelled`, as does a job its
+    /// `timeout-minutes` stopped; only the timeout's annotation is an infra
+    /// cause. A red test is a known flake when its open `flaky` issue saw it
+    /// fail in a run other than this PR's own queue runs.
+    #[test]
+    fn gh_reads_job_timeouts_and_known_flakes_cas_e722() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let gh = temp.path().join("gh");
+        crate::test_paths::warm_stub(&gh, &format!(
+            "#!/bin/sh\ncase \"$2\" in -X) path=\"$4\" ;; *) path=\"$2\" ;; esac\ncat '{}/'\"$(printf '%s' \"$path\" | tr / _)\" || exit 97\n",
+            temp.path().display(),
+        ));
+        let write = |path: &str, body: serde_json::Value| {
+            std::fs::write(temp.path().join(path.replace('/', "_")), body.to_string()).unwrap()
+        };
+        const TIMEOUT: &str = "The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 15 minutes.";
+        write("repos/org/repo/actions/runs/9/jobs", serde_json::json!({"jobs": [
+            {"id": 1, "name": "Rust Suite", "conclusion": "cancelled"},
+            {"id": 2, "name": "suite archive build", "conclusion": "cancelled"}]}));
+        write("repos/org/repo/check-runs/1/annotations", serde_json::json!([{"message": "The operation was canceled."}]));
+        write("repos/org/repo/check-runs/2/annotations", serde_json::json!([{"message": TIMEOUT}]));
+        let run = |id: u64, event: &str, branch: &str| serde_json::json!({"id": id, "head_branch": branch,
+            "head_sha": "s", "html_url": "u", "status": "completed", "conclusion": "failure", "event": event});
+        write("repos/org/repo/actions/runs", serde_json::json!({"workflow_runs": [
+            run(100, "push", "main"), run(101, "merge_group", "gh-readonly-queue/main/pr-2667-a")]}));
+        write("repos/org/repo/actions/runs/102", run(102, "merge_group", "gh-readonly-queue/main/pr-2700-b"));
+        let flake = |name: &str, runner: &str, runs: &[&str]| serde_json::json!({"body": format!(
+            "Observed runs\n\n<!-- cas-queue-flake: {} -->\n",
+            serde_json::json!({"schema": 1, "runs": runs, "test": {"runner": runner, "binary": "cas-cli", "name": name}}),
+        )});
+        write("repos/org/repo/issues", serde_json::json!([
+            flake("on_main", "rust", &["9", "100"]),
+            flake("only_in_this_pr", "rust", &["9", "101"]),
+            flake("in_another_queue_entry", "rust", &["102"]),
+            flake("browser", "playwright", &["100"]),
+        ]));
+        let transport = GhCiTransport {
+            repo: "org/repo".to_string(), cwd: temp.path().to_path_buf(), gh_binary: gh,
+            completed: Default::default(), recent: Default::default(),
+        };
+        assert_eq!(transport.failed_job_annotations(9).unwrap(), [TIMEOUT]);
+        let tests = ["on_main", "only_in_this_pr", "in_another_queue_entry", "browser", "unfiled"].map(str::to_string);
+        assert_eq!(transport.known_flaky_tests(9, 2667, &tests).unwrap(), ["on_main", "in_another_queue_entry"]);
+    }
+
     /// cas-a9eb: 111 parked deliveries, nearly all train lanes that never get a
     /// PR, were each looked up on every 60 s poll and tripped GitHub's secondary
     /// limit. A poll now asks GitHub once for all of them, however many there

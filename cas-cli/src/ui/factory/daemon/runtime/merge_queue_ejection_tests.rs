@@ -16,6 +16,7 @@ struct Fake {
     ahead: Option<&'static str>,
     log_reads: std::cell::Cell<u32>,
     annotations: &'static [&'static str],
+    flakes: &'static [&'static str],
 }
 
 fn failing_job(transport: &Fake, run_id: Option<u64>) -> Option<String> {
@@ -44,6 +45,9 @@ impl CiTransport for Fake {
     }
     fn failed_job_annotations(&self, _: u64) -> Result<Vec<String>, CiWatchError> {
         Ok(self.annotations.iter().map(|a| a.to_string()).collect())
+    }
+    fn known_flaky_tests(&self, _: u64, _: u64, tests: &[String]) -> Result<Vec<String>, CiWatchError> {
+        Ok(tests.iter().filter(|test| self.flakes.contains(&test.as_str())).cloned().collect())
     }
     fn merge_queue_pull_requests(&self) -> Result<Vec<MergeQueuePullRequest>, CiWatchError> {
         Ok(Vec::new())
@@ -257,6 +261,19 @@ fn infra_only_queue_exit_requeues_once_per_head_cas_dab7() {
     let red_lookups = FailedRunLookups::default();
     red_lookups.failing_job(&red, Some(7));
     assert_eq!(red_lookups.infra_cause(&red, &exit(Some(7), Some("failed_checks"), "1")), None);
+    // cas-e722: unless every red test is a known flake seen failing elsewhere.
+    const FLAKES: [&str; 2] = [
+        "gates::registry_tests::every_registered_refusal_site_emits_its_code",
+        "mcp::tools::core::task::lifecycle::close_ops::merge_state_gate_tests::retargeted_remote_only_epic_parks_unmerged_delivery_cas_1cc7",
+    ];
+    let flaky = |flakes: &'static [&'static str]| {
+        let transport = Fake { job: Some("Rust Suite"), log: Some(LOG), flakes, ..Fake::default() };
+        let lookups = FailedRunLookups::default();
+        lookups.failing_job(&transport, Some(7));
+        lookups.infra_cause(&transport, &exit(Some(7), Some("failed_checks"), "1"))
+    };
+    assert!(flaky(&FLAKES).is_some(), "every red test is a known flake");
+    assert_eq!(flaky(&FLAKES[..1]), None, "one red test that is not a known flake is the PR's");
     let plain = Fake { job: Some("Rust Suite"), annotations: &["Process completed with exit code 100."], ..Fake::default() };
     assert_eq!(FailedRunLookups::default().infra_cause(&plain, &exit(Some(8), Some("failed_checks"), "1")), None);
 
