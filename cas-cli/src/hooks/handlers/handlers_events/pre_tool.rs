@@ -1237,9 +1237,10 @@ fn handle_pre_tool_use_checked(
                     .and_then(|staging| staging.scratch_root.clone()),
             )
         };
-        let mut artifacts_root = Some(crate::config::resolved_factory_artifact_paths(
-            cas_root, artifacts_root.as_deref()
-        ).project_root.display().to_string());
+        let artifact_paths = crate::config::resolved_factory_artifact_paths(
+            cas_root, artifacts_root.as_deref(),
+        );
+        let mut artifacts_root = Some(artifact_paths.project_root.display().to_string());
         if artifacts_root.as_deref().is_some_and(|root| {
             std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink())
         }) {
@@ -1267,7 +1268,7 @@ fn handle_pre_tool_use_checked(
             }
             FactoryWriteDecision::Denied(violation) => {
                 log_factory_workspace_rejection(cas_root, input, &violation);
-                let reason = crate::gates::tag("H-29", factory_workspace_contract_denial_with_roots(
+                let mut reason = factory_workspace_contract_denial_with_roots(
                     input,
                     &violation,
                     artifacts_root.as_deref(),
@@ -1275,7 +1276,16 @@ fn handle_pre_tool_use_checked(
                     Some(&worktree_root),
                     &write_policy,
                     &write_task_ids,
-                ));
+                );
+                if tool_name == "Bash"
+                    && matches!(violation.matched_rule, "unresolved shell variable" | "an unresolved shell write target")
+                    && let Some(assignment) = literal_task_artifact_assignment(&mut stores, input, &artifact_paths)
+                {
+                    reason.push_str(&format!(
+                        " For this task's artifacts, use `{assignment}` instead of the lookup and write under `\"$ARTIFACT_DIR\"`."
+                    ));
+                }
+                let reason = crate::gates::tag("H-29", reason);
                 if !shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason) {
                     return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
                 }
@@ -1977,6 +1987,21 @@ fn literal_worker_check_command(command: &str) -> Option<(Vec<String>, String)> 
 
 fn shell_quote_path(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
+}
+
+fn literal_task_artifact_assignment(
+    stores: &mut ToolHookStores<'_>,
+    input: &HookInput,
+    paths: &crate::config::FactoryArtifactPaths,
+) -> Option<String> {
+    let leases = stores.agents()?.list_renewable_task_leases(&current_agent_id(input)).ok()?;
+    let [lease] = leases.as_slice() else { return None };
+    let [task_dir, _legacy] = paths.task_dirs(&lease.task_id);
+    let path = crate::config::canonical_factory_task_artifact_dir(&paths.base, &task_dir)?;
+    if path.to_str()?.contains(['$', '`', '\n', '\r']) {
+        return None;
+    }
+    Some(format!("ARTIFACT_DIR={}", shell_quote_path(&path)))
 }
 
 /// The shell creates the log before the runner can inspect HEAD. An ignored
@@ -11346,6 +11371,64 @@ EOF
                 "merged parser must retain guarded target {target:?}: {targets:?}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn gh_2478_glob_lookup_has_a_literal_artifact_retry() {
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().canonicalize().unwrap();
+        let worktree = home.join("project");
+        let cas_root = crate::store::init_cas_dir(&worktree).unwrap();
+        let artifacts = home.join("artifact space");
+        let task_id = "cas-a1fd";
+        let task_dir = crate::config::project_factory_artifacts_root(&cas_root, &artifacts).join(task_id);
+        std::fs::create_dir_all(&task_dir).unwrap();
+        std::fs::write(cas_root.join("config.toml"), format!(
+            "[factory]\nartifacts_root = {:?}\n", artifacts.to_str().unwrap(),
+        )).unwrap();
+        let mut worker = cas_types::Agent::new("gh-2478-session".into(), "gh-2478-worker".into());
+        worker.role = cas_types::AgentRole::Worker;
+        worker.factory_session = Some("gh-2478-factory".into());
+        let agents = crate::store::open_agent_store(&cas_root).unwrap();
+        agents.register(&worker).unwrap();
+        let mut task = cas_types::Task::new(task_id.into(), "Artifact proof".into());
+        task.status = cas_types::TaskStatus::InProgress;
+        task.assignee = Some(worker.id.clone());
+        crate::store::open_task_store(&cas_root).unwrap().add(&task).unwrap();
+        agents.try_claim(task_id, &worker.id, 600, None).unwrap();
+        env.set("CAS_FACTORY_MODE", "1");
+        env.set("CAS_AGENT_ROLE", "worker");
+        env.set("CAS_AGENT_NAME", &worker.name);
+        env.set("CAS_FACTORY_SESSION", worker.factory_session.as_deref().unwrap());
+        env.set("CAS_SESSION_ID", &worker.id);
+        env.set("CAS_CLONE_PATH", &worktree);
+        env.set("CAS_ROOT", &cas_root);
+
+        let decide = |command: &str| {
+            let input = bash_input(command, &worktree);
+            serde_json::to_value(handle_pre_tool_use(&input, Some(&cas_root)).unwrap()).unwrap()
+                ["hookSpecificOutput"].clone()
+        };
+        let glob = shell_quote_path(&artifacts.join("*").join(task_id));
+        let unresolved = decide(&format!("A=$(compgen -G {glob} | head -1); mkdir -p \"$A/regional\""));
+        assert_eq!(unresolved["permissionDecision"], "deny");
+        let reason = unresolved["permissionDecisionReason"].as_str().unwrap();
+        assert_eq!(crate::gates::codes_in(reason), ["H-29"]);
+        let assignment = reason.split('`').find(|part| part.starts_with("ARTIFACT_DIR=")).unwrap();
+        let retry = format!("{assignment}; mkdir -p \"$ARTIFACT_DIR/regional\"");
+        assert_eq!(decide(&retry)["permissionDecision"], "allow");
+        let status = std::process::Command::new("bash").args(["-c", &retry])
+            .current_dir(&worktree).status().unwrap();
+        assert!(status.success());
+        assert!(task_dir.join("regional").is_dir());
+
+        let outside = home.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, task_dir.join("outside")).unwrap();
+        let refused = decide(&format!("{assignment}; mkdir -p \"$ARTIFACT_DIR/outside/regional\""));
+        assert_eq!(refused["permissionDecision"], "deny");
+        assert_eq!(crate::gates::codes_in(refused["permissionDecisionReason"].as_str().unwrap()), ["H-29"]);
     }
 
     #[test]
