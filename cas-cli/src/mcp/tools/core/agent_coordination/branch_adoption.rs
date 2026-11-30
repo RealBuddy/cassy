@@ -13,7 +13,7 @@ use crate::factory_isolation::{
 use crate::mcp::tools::core::task::lifecycle::close_ops;
 use crate::store::{open_task_store, open_worktree_store};
 
-pub(super) struct AdoptedBranch {
+pub(crate) struct AdoptedBranch {
     pub source_branch: String,
     pub branch: String,
     pub tip: String,
@@ -156,7 +156,15 @@ pub(super) fn adopt_task_branch(
             "receiver has no registered clone_path and no managed worktree; spawn an isolated \
              worker first",
         )?;
-    let destination = destination.as_path();
+    adopt_into(cas_root, task, &receiver.name, &destination)
+}
+
+fn adopt_into(
+    cas_root: &Path,
+    task: &Task,
+    receiver: &str,
+    destination: &Path,
+) -> Result<AdoptedBranch, String> {
     let deadline = Deadline::after(Duration::from_secs(20));
     let git = Git {
         root: destination,
@@ -263,9 +271,9 @@ pub(super) fn adopt_task_branch(
     // registered path is a real root and accept only those exact branches,
     // never an unrelated foreign branch.
     let foreign_source = candidates.contains(&current_branch)
-        && classify_worker_binding(&receiver.name, Some(&current_branch)) != WorkerBinding::Own;
+        && classify_worker_binding(receiver, Some(&current_branch)) != WorkerBinding::Own;
     verify_worker_worktree_binding(
-        &receiver.name,
+        receiver,
         destination,
         foreign_source.then_some(current_branch.as_str()),
     )
@@ -292,7 +300,7 @@ pub(super) fn adopt_task_branch(
             return Err("receiver HEAD diverges from the task delivery; reconcile the branches first".into());
         }
     }
-    let branch = worker_task_branch(&receiver.name, &task.id);
+    let branch = worker_task_branch(receiver, &task.id);
     let reference = format!("refs/heads/{branch}");
     let exists = git
         .output(&["show-ref", "--verify", "--quiet", &reference])?
@@ -310,7 +318,7 @@ pub(super) fn adopt_task_branch(
     } else {
         git.run(&["switch", "-c", &branch, &receiver_tip])?;
     }
-    verify_worker_worktree_binding(&receiver.name, destination, Some(&branch))
+    verify_worker_worktree_binding(receiver, destination, Some(&branch))
         .map_err(|e| e.to_string())?;
     let recorded_base = task.deliverables.factory_branch_start.as_ref()
         .map(|start| start.base_sha.clone())
@@ -331,4 +339,81 @@ pub(super) fn adopt_task_branch(
         tip,
         base,
     })
+}
+
+/// Record an adopted branch as the task's delivery lane and its receiver's
+/// start, so start, rebind and close measure that lane (cas-faa9).
+pub(super) fn record_adoption(
+    task: &mut Task,
+    adoption: &AdoptedBranch,
+    receiver: &str,
+    actor: &str,
+    reason: &str,
+) {
+    task.deliverables.record_handoff_branch(&adoption.source_branch);
+    task.deliverables.parked_branch = Some(adoption.branch.clone());
+    task.deliverables.mint_or_append(&adoption.tip);
+    task.notes.push_str(&format!(
+        "\n[{}] BRANCH ADOPTED: {} -> {} at {} by {actor}",
+        chrono::Utc::now().format("%Y-%m-%d %H:%M"),
+        adoption.source_branch, adoption.branch, adoption.tip,
+    ));
+    if let (Some(work_target), Some(base_sha)) = (
+        task.deliverables.work_target.clone().or_else(|| {
+            task.deliverables.factory_branch_start.as_ref().map(|start| start.work_target.clone())
+        }),
+        adoption.base.clone(),
+    ) {
+        crate::mcp::tools::core::task::rebind::rebind_start(
+            task,
+            cas_types::FactoryBranchStart {
+                work_target,
+                assignee: receiver.to_string(),
+                branch: adoption.branch.clone(),
+                base_sha,
+            },
+            actor,
+            reason,
+            crate::mcp::tools::core::task::rebind::StartAudit::Note,
+        );
+    }
+}
+
+/// cas-0299: a worker spawned onto a task whose latest delivery is parked or
+/// declined starts on that delivery, as `transfer adopt_branch` would put it
+/// there. `None` when the task has no delivery; `Err` names why adoption was
+/// refused, which is also recorded on the task.
+pub(crate) fn adopt_delivery_at_spawn(
+    cas_root: &Path,
+    task_id: &str,
+    worker: &str,
+    worktree: &Path,
+    actor: &str,
+) -> Option<Result<AdoptedBranch, String>> {
+    let store = match open_task_store(cas_root) {
+        Ok(store) => store,
+        Err(error) => return Some(Err(format!("cannot open the task store: {error}"))),
+    };
+    let mut task = match store.get(task_id) {
+        Ok(task) => task,
+        Err(error) => return Some(Err(format!("cannot read task {task_id}: {error}"))),
+    };
+    if task.deliverables.factory_branch_anchor.is_none()
+        && task.deliverables.historical_factory_branch_anchors.is_empty()
+    {
+        return None;
+    }
+    let adopted = adopt_into(cas_root, &task, worker, worktree);
+    match &adopted {
+        Ok(adoption) => record_adoption(&mut task, adoption, worker, actor, "spawn adopt_branch"),
+        Err(reason) => task.notes.push_str(&format!(
+            "\n[{}] BRANCH ADOPTION REFUSED at spawn of {worker}: {reason}",
+            chrono::Utc::now().format("%Y-%m-%d %H:%M"),
+        )),
+    }
+    task.updated_at = chrono::Utc::now();
+    if let Err(error) = store.update(&task) {
+        return Some(Err(format!("could not record the adoption on {task_id}: {error}")));
+    }
+    Some(adopted)
 }
