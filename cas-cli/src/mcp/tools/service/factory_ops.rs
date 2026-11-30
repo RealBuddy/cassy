@@ -9547,6 +9547,7 @@ mod gc_report_render_tests {
             pending_reclaim_bytes: 0,
             dry_run: true,
             remediation: "Review gc_report before cleanup.".into(),
+            terminal_reclaim_command: None,
             caches,
             lane_previews: Vec::new(),
         }
