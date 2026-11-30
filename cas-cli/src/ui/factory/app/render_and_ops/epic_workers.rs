@@ -3497,6 +3497,18 @@ impl FactoryApp {
                  Do not edit: block the task and send the supervisor this reason as a blocker so it can adopt the delivery."
             ),
         });
+        // The spawn's outcome, as the supervisor sees it.
+        if let (Some(adoption), Some(session)) = (&adoption, self.factory_session()) {
+            let notice = match adoption {
+                Ok(adopted) => format!("DELIVERY ADOPTED: {} at {}", adopted.branch, adopted.tip),
+                Err(reason) => format!("DELIVERY ADOPTION REFUSED: {reason}; the worker was told to block"),
+            };
+            if let Err(error) = crate::ui::factory::daemon::runtime::queue_and_events::enqueue_spawn_warning_notice(
+                self.cas_dir(), &self.supervisor_name, session, None, &worker_name, &notice,
+            ) {
+                tracing::warn!(%error, %worker_name, "{notice}");
+            }
+        }
         let startup = task_id.as_deref().and_then(|id| {
             // Ordered spawns retain their queue selector's ownership. The
             // startup instruction authorizes a normal gated start of its head;
