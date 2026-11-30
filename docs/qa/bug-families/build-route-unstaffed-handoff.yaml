@@ -1,0 +1,6 @@
+title: Routed build task left unstaffed after a peer hand-off
+statement: A build route reaches only a peer that has synced the task. An ask that nobody staffs is retired at its lifetime and re-routed or staffed locally, and a receiver that cannot staff it (task missing, or a spawn that fails at any stage) refuses it back to the sender's daemon, which staffs the routed recipe.
+found: A task routed before the peer had synced it failed to spawn there; the peer's promise to staff it lived only in chat, and the task sat open and unassigned for 17 hours.
+tasks: [cas-58bd]
+fixed_by: [cas-58bd]
+journeys: [FACTORY-SPAWN]

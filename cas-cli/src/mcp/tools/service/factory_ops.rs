@@ -1332,7 +1332,7 @@ pub(crate) fn build_spawn_spec_json_with_project_config(
 /// not smuggle in a partial explicit recipe through `workers=[...]`. Reject
 /// those fields before queueing so the lane's fallback policy remains
 /// unambiguous and explicit recipes retain their fail-closed behavior.
-fn build_lane_spawn_specs(
+pub(crate) fn build_lane_spawn_specs(
     slots: usize,
     lane: &str,
     config_dir: Option<&str>,
@@ -2729,6 +2729,31 @@ impl CasService {
     /// from this process's environment, so the Commander hub's operator
     /// facade runs the same body (cas-9b08).
     pub(crate) async fn factory_spawn_workers_in(
+        &self,
+        ctx: &crate::ops::fleet::FleetContext,
+        req: FactoryRequest,
+    ) -> Result<CallToolResult, McpError> {
+        let task = match req.task_ids.as_deref() {
+            Some([id]) => Some(id.clone()),
+            Some(_) => None,
+            None => req.task_id.clone(),
+        };
+        let mut result = self.factory_spawn_task_worker(ctx, req).await;
+        // A routed task that cannot be staffed here goes back to its requester.
+        if let (Err(error), Some(task)) = (&mut result, task) {
+            match crate::cloud::peer_mailbox::build_routes::refuse_failed_spawn(&self.inner.cas_root, &task, &error.message) {
+                Ok(Some(requester)) => error.message = format!(
+                    "{}\nBuild route refused back to {requester}: it re-routes or staffs {task}; do not retry here.",
+                    error.message,
+                ).into(),
+                Ok(None) => {}
+                Err(refusal) => tracing::warn!(%task, %refusal, "build route refusal failed"),
+            }
+        }
+        result
+    }
+
+    async fn factory_spawn_task_worker(
         &self,
         ctx: &crate::ops::fleet::FleetContext,
         mut req: FactoryRequest,
