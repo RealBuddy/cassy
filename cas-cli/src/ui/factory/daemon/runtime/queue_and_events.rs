@@ -13044,10 +13044,12 @@ impl FactoryDaemon {
                             "Dead-worker recovery refused for {name}: a live replacement pane already exists; no process stopped"
                         );
                     }
-                    self.app.preflight_worker_recycle(&name, teams_config.as_ref(), &spec)
+                    let cwd = self.app.preflight_worker_recycle(&name, teams_config.as_ref(), &spec)
                         .map_err(|error| anyhow::anyhow!(
                             "launch refused before stopping {name}; the worker keeps running: {error}"
                         ))?;
+                    #[cfg(not(unix))]
+                    let _ = cwd;
                     let waits = if stopped { Ok(false) } else {
                         crate::factory_worker_runs::recycle_waits_for_build(
                             self.app.cas_dir(), &name, &self.session_name,
@@ -13073,6 +13075,21 @@ impl FactoryDaemon {
                                 request_id, name: name.clone(), spec: Some(spec), dead_worker_recovery, stopped: true,
                             });
                             return Ok(None);
+                        }
+                    }
+                    #[cfg(unix)]
+                    {
+                        let cas_root = self.app.cas_dir().to_path_buf();
+                        let session = self.session_name.clone();
+                        let worker = name.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            crate::factory_target_cache::retirement::prepare_recycled_worker_slot(
+                                &cas_root, &cwd, &session, &worker,
+                            )
+                        }).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => tracing::warn!(worker = %name, %error, "Cargo target handoff deferred"),
+                            Err(error) => tracing::warn!(worker = %name, %error, "Cargo target handoff stopped"),
                         }
                     }
                     // cas-981e: the relaunch queues the worker's intro and

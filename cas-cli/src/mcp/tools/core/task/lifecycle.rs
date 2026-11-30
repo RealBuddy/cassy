@@ -2611,20 +2611,16 @@ impl CasCore {
         &self,
         Parameters(req): Parameters<TaskStartRequest>,
     ) -> Result<CallToolResult, McpError> {
-        self.start_task_and_relaunch_sandbox(req, None).await
+        self.start_task_and_refresh_worker_launch(req, None).await
     }
 
     pub(crate) async fn task_start_for_queue(
         &self, req: TaskStartRequest, principal: crate::worker_task_queue::QueueStartPrincipal<'_>,
     ) -> Result<CallToolResult, McpError> {
-        self.start_task_and_relaunch_sandbox(req, Some(principal)).await
+        self.start_task_and_refresh_worker_launch(req, Some(principal)).await
     }
 
-    /// cas-f157: a sandboxed worker's launched profile grants only the tasks
-    /// it held at launch. A successful start of any other task relaunches the
-    /// worker through the recycle path; the relaunch regenerates the profile
-    /// for its current tasks and resumes this one.
-    async fn start_task_and_relaunch_sandbox(
+    async fn start_task_and_refresh_worker_launch(
         &self, req: TaskStartRequest, principal: Option<crate::worker_task_queue::QueueStartPrincipal<'_>>,
     ) -> Result<CallToolResult, McpError> {
         let worker = principal.as_ref().map(|principal| principal.agent().clone());
@@ -2635,18 +2631,10 @@ impl CasCore {
             None => self.get_agent_id().ok().and_then(|id| self.open_agent_store().ok()?.get(&id).ok()),
         };
         if result.is_error != Some(true)
-            && let Some(worker) = worker.filter(|worker| worker.role == cas_types::AgentRole::Worker)
+            && let Some(worker) = worker
+            && let Some(text) = crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, &worker, &task_id)
         {
-            let text = match crate::worker_sandbox_profile::relaunch_for_started_task(&self.cas_root, &worker, &task_id) {
-                Ok(false) => None,
-                Ok(true) => Some(format!(
-                    "\n\nSANDBOX RELAUNCH: this pane's OS sandbox was launched for other tasks, so Bash cannot write {task_id}'s artifact directory. Cassy is relaunching this worker with a profile for {task_id}; the task stays started and the relaunched pane is told to resume it. End your turn now and do not edit until the relaunch.")),
-                Err(error) => Some(format!(
-                    "\n\nSANDBOX RELAUNCH NOT QUEUED: {error}. Bash cannot write {task_id}'s artifact directory until this worker is relaunched; ask the supervisor to recycle it.")),
-            };
-            if let Some(text) = text {
-                result.content.push(rmcp::model::ContentBlock::text(text));
-            }
+            result.content.push(rmcp::model::ContentBlock::text(text));
         }
         Ok(result)
     }

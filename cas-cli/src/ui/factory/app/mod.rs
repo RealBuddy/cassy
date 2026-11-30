@@ -209,7 +209,7 @@ pub(crate) struct WorkerSpawnContext {
     pub(crate) worker_name: String,
     pub(crate) spawn_type: String,
     isolate: bool,
-    task_id: Option<String>,
+    pub(crate) task_id: Option<String>,
     project_path: PathBuf,
     cas_dir: PathBuf,
     worktree_repo_root: Option<PathBuf>,
@@ -870,6 +870,10 @@ fn ensure_task_lane_reusable(
 impl WorkerSpawnPrep {
     /// Phase 2: Run the slow git operations (designed for spawn_blocking).
     pub fn run(self) -> anyhow::Result<WorkerSpawnResult> {
+        self.run_for_task(None)
+    }
+
+    pub(crate) fn run_for_task(self, task_id: Option<&str>) -> anyhow::Result<WorkerSpawnResult> {
         if let Some(wt) = self.worktree_info {
             use crate::worktree::GitOperations;
 
@@ -970,6 +974,7 @@ impl WorkerSpawnPrep {
                 }
 
                 let _ = git.init_submodules(&wt.worktree_path);
+                prepare_worker_build_slot(&wt, task_id)?;
                 // Ensure gitignored config is available (may be missing from prior run)
                 crate::worktree::provision_worker_project_config(&wt.repo_root, &wt.worktree_path, &self.worker_name);
                 // (Re-)install the worker commit/push guards on reuse — hooks may have
@@ -1007,6 +1012,7 @@ impl WorkerSpawnPrep {
                 .clone()
                 .unwrap_or_else(|| wt.parent_branch.clone());
             git.create_worktree(&wt.worktree_path, &wt.branch_name, Some(&checkout_from))?;
+            prepare_worker_build_slot(&wt, task_id)?;
 
             let mut target_seed = None;
             let mut target_seed_warning = None;
@@ -1119,6 +1125,23 @@ impl WorkerSpawnPrep {
             })
         }
     }
+}
+
+fn prepare_worker_build_slot(wt: &WorktreePrep, task_id: Option<&str>) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    if wt.worktree_path.join("Cargo.toml").is_file()
+        && let Some(root) = cas_types::factory_scratch::managed_worktree_store(&wt.worktree_path)
+        && root == wt.repo_root.join(".cas")
+    {
+        if let Some(task_id) = task_id {
+            crate::factory_target_cache::retirement::prepare_task_slot_for_launch(root, &wt.worktree_path, task_id)?;
+        } else {
+            crate::factory_target_cache::owner::assign_slot(root, &wt.worktree_path, None)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (wt, task_id);
+    Ok(())
 }
 
 /// Post-spawn branch assertion for isolated workers (STEP 3, cas-5232).

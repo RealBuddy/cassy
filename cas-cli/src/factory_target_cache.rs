@@ -784,13 +784,9 @@ fn cleanup_selected_with_capacity(
             record.path.clone()
         } else {
             let path = if relocated_target(&record.worktree, &record.path) {
+                let target_name = record.path.file_name().unwrap_or_default().to_string_lossy();
                 record.path.with_file_name(format!(
-                    "{QUARANTINE_PREFIX}{}--{}",
-                    record
-                        .worktree
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy(),
+                    "{QUARANTINE_PREFIX}{target_name}--{}",
                     uuid::Uuid::new_v4()
                 ))
             } else {
@@ -1050,6 +1046,8 @@ fn discover_caches_scoped(
             cas_types::factory_scratch::project_scratch_dir(&scratch, cas_root).join("targets");
         for entry in fs::read_dir(&targets).into_iter().flatten().flatten() {
             let path = entry.path();
+            #[cfg(unix)]
+            if owner::slot_key(&path).is_some() { continue; }
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let interrupted = name.starts_with(QUARANTINE_PREFIX);
@@ -1095,6 +1093,15 @@ fn discover_caches_scoped(
             }
             caches.push(cache);
         }
+    }
+    #[cfg(unix)]
+    for entry in fs::read_dir(owner::slot_directory(cas_root)).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(worktree) = owner::slot_worktree(cas_root, &path) else { continue };
+        let interrupted = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(QUARANTINE_PREFIX));
+        let cache = scan_cache_until(&worktree, &path, interrupted, deadline)
+            .unwrap_or_else(|error| scan_error_record(worktree, path, interrupted, error));
+        caches.push(cache);
     }
     let retired = cas_root.join("merge-sweeps/assembly-target");
     if !scratch_only && fs::symlink_metadata(&retired).is_ok() {
@@ -1357,9 +1364,15 @@ fn scan_error_record(
 /// Only the configured project namespace and exact worker name are managed.
 /// Quarantines encode their worker and a UUID and stay beside the target.
 fn relocated_target(worktree: &Path, path: &Path) -> bool {
-    if cas_types::factory_scratch::managed_worktree_store(worktree).is_none() {
+    let Some(root) = cas_types::factory_scratch::managed_worktree_store(worktree) else {
         return false;
+    };
+    #[cfg(unix)]
+    if owner::slot_key(path).is_some() {
+        return owner::slot_worktree(root, path).as_deref() == Some(worktree);
     }
+    #[cfg(not(unix))]
+    let _ = root;
     let target = crate::factory_scratch::worker_target_dir(worktree);
     if target == worktree.join("target") || path.parent() != target.parent() {
         return false;
@@ -1581,7 +1594,7 @@ fn cache_admission_at(
                     "unsafe scratch target snapshot".into(),
                 )
             })?;
-        if !lock && cache.join(owner::MARKER).exists() {
+        if !lock && (owner::slot_key(cache).is_some() || cache.join(owner::MARKER).exists()) {
             let _lease = owner::for_gc(cas_root, worktree, cache)
                 .and_then(|lease| {
                     lease.ok_or_else(|| io::Error::other("missing scratch target provenance"))

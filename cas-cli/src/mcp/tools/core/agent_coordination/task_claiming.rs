@@ -1379,10 +1379,16 @@ impl CasCore {
             adoption.branch, adoption.tip,
         )).unwrap_or_default();
         let adoption_note = format!("{adoption_note}{}", source_admission.notice);
+        let launch_refresh = if task.status == TaskStatus::InProgress {
+            crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, &target_agent, &task.id)
+                .map(|notice| format!("\n{notice}")).unwrap_or_default()
+        } else {
+            String::new()
+        };
 
         let forced_transfer = supervisor_override_requested && (prior_lease_holder.is_some() || transferred_without_lease);
         let response = format!(
-            "Transferred task {} from {} to {}\n{}\nNote: {}{}{}{review_brief}",
+            "Transferred task {} from {} to {}\n{}\nNote: {}{}{}{review_brief}{launch_refresh}",
             req.task_id,
             previous_holder,
             target_label,
