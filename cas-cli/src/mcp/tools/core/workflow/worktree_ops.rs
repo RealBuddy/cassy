@@ -407,14 +407,16 @@ pub(crate) fn delivery_tip_ci_reading(sha: &str, cwd: &Path) -> (&'static str, S
 }
 
 /// GH #2320: the exact tip's lane CI verdict, and whether a lane job that
-/// runs this delivery's Rust tests passed there (the slim lane's impact own
-/// tests, or a full-suite shard). A lint, typecheck or docs check never counts.
+/// runs this delivery's Rust tests passed there (a slim lane's impact test
+/// shard, its older own-tests job, or a full-suite shard). A lint, typecheck,
+/// docs check or the impact build never counts.
 pub(crate) fn delivery_tip_rust_tests(sha: &str, cwd: &Path) -> (&'static str, bool) {
     match delivery_tip_ci_runs(sha, cwd) {
         Ok((conclusion, runs)) => (conclusion, conclusion == "success" && runs.iter().any(|run|
             run.get("conclusion").and_then(serde_json::Value::as_str) == Some("success")
                 && run.get("name").and_then(serde_json::Value::as_str).is_some_and(|name|
-                    name.contains("Scoped Validation — impact own tests") || name.contains("Fast Validation — suite shard")))),
+                    ["Scoped Validation — impact tests", "Scoped Validation — impact own tests", "Fast Validation — suite shard"]
+                        .iter().any(|job| name.contains(job))))),
         Err(_) => ("unknown", false),
     }
 }
