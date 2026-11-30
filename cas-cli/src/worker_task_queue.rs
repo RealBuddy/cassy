@@ -261,14 +261,14 @@ pub(crate) fn admit_assignment(root: &Path, task: &cas_types::Task, live: Option
     let Some((worker, receipt)) = assignment_worker(root, assignee, live)? else { return Ok(false); };
     crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), Some(worker.role))
         .map_err(crate::error::CasError::Other)?;
+    let tasks = crate::store::open_task_store(root)?;
+    crate::worker_lifecycle::ensure_assignment(tasks.as_ref(), &worker, task)
+        .map_err(crate::error::CasError::Other)?;
     let session = worker.factory_session.as_deref().expect("assignment session");
     let queues = SqliteWorkerTaskQueueStore::open(root)?;
     if let Some(receipt) = &receipt {
         queues.bind_spawn(receipt.id, session, &worker.name)?;
     }
-    let tasks = crate::store::open_task_store(root)?;
-    crate::worker_lifecycle::ensure_assignment(tasks.as_ref(), &worker, &task.id)
-        .map_err(crate::error::CasError::Other)?;
     // A director snapshot may predate a cancellation or reassignment.
     let current = tasks.get(&task.id)?;
     if current.status != TaskStatus::Open || current.assignee != task.assignee {

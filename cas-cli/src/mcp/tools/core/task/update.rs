@@ -821,7 +821,7 @@ impl CasCore {
             ));
             return Ok(assignee.to_string());
         };
-        crate::worker_lifecycle::ensure_assignment(task_store, worker, &task.id)?;
+        crate::worker_lifecycle::ensure_assignment(task_store, worker, task)?;
         if std::env::var("CAS_FACTORY_MODE").is_err() { return Ok(assignee.to_string()); }
         let worker_name = &worker.name;
         if !by_name {

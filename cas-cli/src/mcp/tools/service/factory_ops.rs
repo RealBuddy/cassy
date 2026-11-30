@@ -2778,6 +2778,11 @@ impl CasService {
             .chain(req.task_id.as_deref())
         {
             let task = tasks.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
+            crate::task_assignment::ensure_worker_staffing(&task).map_err(|message| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: message.into(),
+                data: Some(serde_json::json!({"error_code": "host_operations_handoff", "task_id": task.id})),
+            })?;
             crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None)
                 .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
         }
