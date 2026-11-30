@@ -609,13 +609,15 @@ fn spawn_unpublished_diverged_epic_resets_only_without_unique_delivery_cas_dab9(
                     parent
                 );
             } else {
-                let error = result
-                    .err()
-                    .expect("unique deliveries or unverified publication must refuse")
-                    .to_string();
-
+                // Unique deliveries or unverified publication forbid the reset;
+                // a clean divergence is cut from the epic tip unchanged.
+                let work = result
+                    .expect("a cleanly mergeable epic spawns without a reset")
+                    .worktree_info
+                    .unwrap();
                 assert_eq!(git(&f.repo, &["rev-parse", "epic/round2"]), tip);
-                assert!(!f.repo.join(".cas/worktrees/round2-worker").exists());
+                let base = work.base_ref.as_deref().unwrap_or(&work.parent_branch);
+                assert_eq!(git(&f.repo, &["rev-parse", base]), tip);
             }
         });
     }
