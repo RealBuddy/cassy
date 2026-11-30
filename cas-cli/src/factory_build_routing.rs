@@ -9,6 +9,7 @@ const ROUTE_MARKER: &str = "BUILD_ROUTE: ";
 const FRESH_SECS: i64 = 90;
 const ROUTE_LIFETIME_SECS: i64 = 15 * 60;
 const EXPIRED_MARKER: &str = "BUILD_ROUTE_EXPIRED: ";
+const UNSTAFFED_CAUSE: &str = "unstaffed_delivery";
 const SPAWN_BRIEF_MARKER: &str = "📌 SPAWN BRIEF ";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,8 +243,14 @@ impl RoutePlan {
             scope: crate::cloud::peer_mailbox::PeerScope::Project,
             recipient_project_id: None,
         };
-        crate::cloud::peer_mailbox::send_build_route(root, message, &self.recipient)
-            .map(|_| self.receipt())
+        let receipt = crate::cloud::peer_mailbox::send_build_route(root, message, &self.recipient)?;
+        if receipt.status == "duplicate"
+            && let Some(owned) = crate::cloud::peer_mailbox::build_route_ownership(root, &self.key).map_err(send_error)?
+            && owned.delivery == receipt.id
+        {
+            return Ok(reused_receipt(&self.receipt(), &owned.delivery, owned.created_at));
+        }
+        Ok(self.receipt())
     }
 }
 
@@ -310,10 +317,13 @@ fn machine_id(sender: &cas_types::Agent) -> String {
 }
 
 fn has_route(task: &cas_types::Task) -> bool {
-    task.notes.lines().any(|line| {
+    task.notes.lines().rev().find(|line| {
         line.starts_with(ROUTE_MARKER)
             || line.starts_with(EXPIRED_MARKER)
             || line.starts_with("build-route:")
+    }).is_some_and(|line| {
+        !(line.starts_with(EXPIRED_MARKER)
+            && line.rsplit_once(" cause=").is_some_and(|(_, cause)| cause == UNSTAFFED_CAUSE))
     })
 }
 
@@ -459,27 +469,24 @@ fn expire(
     plan: &RoutePlan,
     cause: &str,
 ) -> Result<bool, String> {
-    if !crate::cloud::peer_mailbox::cancel_build_route(root, &plan.sender_agent_id, &plan.key)? {
+    if !crate::cloud::peer_mailbox::cancel_build_route(root, &plan.sender_agent_id, &plan.key, None)? {
         return Ok(false);
     }
-    task.notes = task
-        .notes
-        .lines()
-        .map(|line| {
-            if line.starts_with(ROUTE_MARKER) {
-                format!(
-                    "{EXPIRED_MARKER}{} peer={} expired_at={} cause={cause}",
-                    plan.key,
-                    plan.recipient,
-                    Utc::now().to_rfc3339()
-                )
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    mark_expired(task, &plan.key, &plan.recipient, cause);
     Ok(true)
+}
+
+fn mark_expired(task: &mut cas_types::Task, key: &str, recipient: &str, cause: &str) {
+    task.notes = task.notes.lines().filter(|line| !line.starts_with(ROUTE_MARKER))
+        .collect::<Vec<_>>().join("\n");
+    task.notes.push_str(&format!(
+        "\n{EXPIRED_MARKER}{key} peer={recipient} expired_at={} cause={cause}", Utc::now().to_rfc3339(),
+    ));
+}
+
+fn reused_receipt(route: &str, delivery: &str, created_at: i64) -> String {
+    let age = Utc::now().timestamp().saturating_sub(created_at).max(0);
+    format!("{route}; existing delivery {delivery} ({age}s old)")
 }
 
 /// Revalidate unsent asks at mailbox duty, independently of another spawn.
@@ -489,7 +496,7 @@ pub(crate) fn reconcile_retry(root: &Path, sender: &str, key: &str, send_failed:
     let expected = match tasks.get(task_id) {
         Ok(task) => task,
         Err(crate::store::StoreError::TaskNotFound(_) | crate::store::StoreError::NotFound(_)) => {
-            crate::cloud::peer_mailbox::cancel_build_route(root, sender, key)?;
+            crate::cloud::peer_mailbox::cancel_build_route(root, sender, key, None)?;
             return Ok(true);
         }
         Err(error) => return Err(error.to_string()),
@@ -499,7 +506,7 @@ pub(crate) fn reconcile_retry(root: &Path, sender: &str, key: &str, send_failed:
             .filter(|plan| plan.key == key && plan.sender_agent_id == sender)
     });
     let Some(plan) = plan else {
-        crate::cloud::peer_mailbox::cancel_build_route(root, sender, key)?;
+        crate::cloud::peer_mailbox::cancel_build_route(root, sender, key, None)?;
         return Ok(true);
     };
     let enabled = crate::config::Config::load(root).map_err(|error| error.to_string())?.factory().auto_route_builds;
@@ -714,9 +721,22 @@ pub(crate) fn route(
         if sender.role != cas_types::AgentRole::Supervisor { return Ok(None); }
         let Some(project) = crate::cloud::resolve_canonical_id(root) else { return Ok(None) };
         let key = format!("build-route:{project}:{task_id}");
-        let Some((recipient, delivery)) = crate::cloud::peer_mailbox::build_route_ownership(root, &key)? else {
+        let Some(owned) = crate::cloud::peer_mailbox::build_route_ownership(root, &key)? else {
             return Ok(None);
         };
+        if Utc::now().timestamp().saturating_sub(owned.created_at) >= ROUTE_LIFETIME_SECS
+            && task.status == cas_types::TaskStatus::Open && task.assignee.is_none()
+        {
+            let agents = crate::store::open_agent_store(root).map_err(|error| error.to_string())?;
+            if agents.get_lease(task_id).map_err(|error| error.to_string())?.is_none_or(|lease| !lease.is_valid())
+                && crate::cloud::peer_mailbox::cancel_build_route(root, &sender.id, &key, Some(owned.row_id))?
+            {
+                let before = task.clone();
+                mark_expired(task, &key, &owned.recipient, UNSTAFFED_CAUSE);
+                task.updated_at = tasks.update_if_current(task, &before).map_err(|error| error.to_string())?;
+                return Ok(None);
+            }
+        }
         let mut original = task.notes.lines().find_map(|line| {
             serde_json::from_str::<RoutePlan>(line.strip_prefix(ROUTE_MARKER)?).ok()
                 .filter(|plan| plan.key == key)
@@ -762,8 +782,8 @@ pub(crate) fn route(
                 }
             }
         }
-        Ok(Some(format!("{}; existing delivery {delivery}", original
-            .map(|plan| plan.receipt()).unwrap_or_else(|| format!("already routed to {recipient}")))))
+        let route = original.map(|plan| plan.receipt()).unwrap_or_else(|| format!("already routed to {}", owned.recipient));
+        Ok(Some(reused_receipt(&route, &owned.delivery, owned.created_at)))
     };
     // Preserve accepted ownership during a discovery outage or transport send;
     // an observed departure on an unclaimed task restores local admission.
@@ -789,7 +809,7 @@ pub(crate) fn route(
         }
         Err(error) => {
             let current = tasks.get(task_id).map_err(|error| error.to_string())?;
-            if current.notes.lines().any(|line| line.starts_with(&format!("{EXPIRED_MARKER}{} ", plan.key))) {
+            if !current.notes.lines().any(|line| line.starts_with(ROUTE_MARKER)) {
                 return Ok(None);
             }
             Err(format!("Build route to {} retained; local dispatch withheld: {error}", plan.recipient))
@@ -1011,6 +1031,57 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn stale_unstaffed_delivery_is_replaced_without_rededuping_cas_8731() {
+        let server = MockServer::start().await;
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        let (root, sender) = failed_route_fixture(&server, env.home()).await;
+        server.reset().await;
+        Mock::given(method("GET")).and(path("/api/agents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 1, 4.0, 0)])))
+            .mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/peer-messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":"original-42950a15","status":"queued"})))
+            .mount(&server).await;
+        assert!(retry_route(&root, &sender).await.unwrap().is_some());
+        let original = server.received_requests().await.unwrap().into_iter()
+            .find(|request| request.method == "POST").unwrap();
+        let original: crate::cloud::peer_mailbox::PeerSend = serde_json::from_slice(&original.body).unwrap();
+
+        let age = Duration::hours(17).num_seconds();
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        conn.execute("UPDATE peer_message_outbox SET created_at=?1", [Utc::now().timestamp() - age]).unwrap();
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let mut task = tasks.get("cas-retry").unwrap();
+        task.assignee = Some("staffed-worker".into());
+        tasks.update(&task).unwrap();
+        let reused = retry_route(&root, &sender).await.unwrap().unwrap();
+        assert!(reused.contains("original-42950a15"), "{reused}");
+        assert!(reused.split(|character: char| !character.is_ascii_digit())
+            .filter_map(|value| value.parse::<i64>().ok()).any(|value| (age..age + 60).contains(&value)), "{reused}");
+        assert_eq!(server.received_requests().await.unwrap().iter().filter(|request| request.method == "POST").count(), 1);
+
+        task.assignee = None;
+        tasks.update(&task).unwrap();
+        server.reset().await;
+        Mock::given(method("GET")).and(path("/api/agents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 1, 4.0, 0)])))
+            .mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/peer-messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":"replacement-ask","status":"queued"})))
+            .mount(&server).await;
+        assert!(retry_route(&root, &sender).await.unwrap().is_some());
+        assert!(retry_route(&root, &sender).await.unwrap().unwrap().contains("replacement-ask"));
+        let posts: Vec<_> = server.received_requests().await.unwrap().into_iter()
+            .filter(|request| request.method == "POST").collect();
+        assert_eq!(posts.len(), 1);
+        let replacement: crate::cloud::peer_mailbox::PeerSend = serde_json::from_slice(&posts[0].body).unwrap();
+        assert_eq!(replacement.recipient_agent_id, original.recipient_agent_id);
+        assert_ne!(replacement.dedupe_key, original.dedupe_key);
+        let previous: String = conn.query_row("SELECT state FROM peer_message_outbox WHERE cloud_id='original-42950a15'", [], |row| row.get(0)).unwrap();
+        assert_eq!(previous, "abandoned");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn accepted_route_releases_local_dispatch_when_peer_departs() {
         for (peers, in_flight, retained, assignee) in [
             (vec![], false, false, None),
@@ -1143,7 +1214,7 @@ mod tests {
                     task.assignee = Some("local-worker".into());
                     tasks.update(&task).unwrap();
                     if case == "interrupted-cancel" {
-                        crate::cloud::peer_mailbox::cancel_build_route(&root, &sender.id, &format!("build-route:{REPO}:cas-retry")).unwrap();
+                        crate::cloud::peer_mailbox::cancel_build_route(&root, &sender.id, &format!("build-route:{REPO}:cas-retry"), None).unwrap();
                     }
                 }
                 "revalidation-error" | "due-revalidation-error" => {
