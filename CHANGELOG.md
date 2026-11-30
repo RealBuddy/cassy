@@ -7,6 +7,70 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.63.0] - 2026-11-30
+
+### Changed — Pre-merge review
+
+- **Theoretical findings no longer block a merge** — Was: a verifier's blocking finding held the delivery even when nothing reproduced it, so a delivery could be returned for a new worker round over a hypothetical problem. Now: a blocking finding holds the merge only when it carries a reproduction and `reach` main or secondary. A rejected verdict whose blocking findings are all theoretical is recorded as approved, and Cassy files one follow-up task per theoretical finding, linked to the delivery as discovered-from work. The verifier instructions state the rule.
+
+### Fixed — Coordination
+
+- **An urgent interrupt with `blocker=true` and a `task_id` binds to that task** — Was: `coordination action=message urgent=true blocker=true task_id=<id>` read the `cas-blocker` tag CAS appends as the task id and refused with "task cas-blocker does not exist", so no interrupt was sent. Now: the supplied `task_id` is the binding for a single-worker target, and CAS envelope tag names are never read as task ids.
+
+### Fixed — Factory workers
+
+- **A parked worker fixes its own delivery** — The worker stays live and idle until its task merges, closes or is cancelled. A merge conflict or the supervisor’s `request_changes` wakes the same worker on its own branch. A verifier rejection reaches the worker through the supervisor’s `request_changes`. The worker takes no new task while parked.
+
+### Fixed — Release
+
+- **Frozen train repair admission** — Validate a recorded delivery commit before admitting its tree as a prepared release. A source branch with the prepared tree can no longer override a parked commit containing extra changes.
+- **An undeclared no-code task no longer holds a release** — Was: an open no-code or evidence-only task whose only recorded anchor was its start base was pulled into the release by that anchor and held with a missing-proof refusal. Now: a no-code task is a member only when the release scope declares it; a declared one without proof is still held.
+
+### Changed — Releases
+
+- **Deliver directly to main** — Deliveries keep lane CI and pre-merge verification and land through the merge queue. Release preparation starts from green main and queues a version-bump PR. Train creation, freezes, successors, auto-cut and train-only gates are removed; supervisors can migrate existing train children once.
+
+### Fixed — Factory
+
+- **Stall watchdog keeps refresh evidence** — Supervisor stall checks now retain covering reminders, delivered child counts and start gates from the same refresh. Pending reminders suppress wakes, completed epic children can trigger assembly, and gated tasks stay out of assignment nudges.
+- **A worker's next task starts after its merged delivery's checkout was cleaned up** — Was: once a merged delivery's cleanup removed the worker's checkout, starting its next task failed with "Cannot inspect worker checkout before task start: fatal: cannot change to '<checkout>': No such file or directory", and the task could not be accepted. Now: starting the task recreates the missing checkout at the worker's own registered path from the task's target, then cuts the task branch as usual. A checkout that still exists, with any uncommitted work or another branch, is left as it is.
+- **Repair target preservation** — Repeated review rejections keep the task's delivery target and recorded start when removing release-train membership. Requesting changes, transferring the branch and resuming after a hold continue against that target; explicit retargeting and foreign-commit checks remain enforced.
+
+### Fixed — CI
+
+- **Enforced CI policy tests** — Fast admission now runs the CI policy suite for workflow and policy changes, with tests aligned to the graph after release train retirement.
+
+### Fixed — Rules
+
+- **Briefly missing rule files no longer retire rules** — Was: a stash or checkout that removed `.claude/rules/cas/` for a moment made rule reconciliation retire every previously projected project rule. Now: the missing files are re-created from the store and no rule changes status, including rules that predate projection receipts. Only a rule already held by an earlier version stays held until you restore or delete it.
+
+### Fixed — Developer tooling
+
+- **Protocol fixture comparisons** — Test-shape accepts structured identifiers built with named interpolation in fixture branches while continuing to reject human-readable wording assertions.
+
+### Fixed — Release preparation
+
+- **Release prep names the candidate route** — Was: the release skill asked a worker for a Cassy binary "built from that source", so the worker ran `cargo build -p cas --bin cas` and the worker build guard refused it. Now: the skill sends a worker to `factory action=candidate_request` at the train tip's full SHA and has it run `cas update --sync` from the daemon's candidate, while a supervisor hands over `cas qa candidate build` output when the daemon cannot build. A refused `cargo build`, `install` or `run` names the same route; other worker builds keep their admission policy.
+
+### Fixed — Commander
+
+- **Check journey fixtures against hub serializers** — Commander tests now reject catalog, lease, session-end, command-receipt and machine-event fixtures that the Rust hub would not emit.
+
+### Fixed — Guards
+
+- **Role-tamper and build-cap guards read quoted substitutions** — Was: `echo "$(CAS_AGENT_ROLE=supervisor cas …)"`, a backtick body, `eval "cargo build"` or the same inside a heredoc expansion slipped past the role-spoof guard (H-12) and the worker and verifier Rust build guards (H-03, H-04), which read only the outer words and `sh -c` payloads. Now: all three read every statement the shared shell scan reaches, so quoted `$(…)`, backticks, `eval`, `sh -c`, `env -S` and expanding heredocs are judged like plain commands. Single-quoted text and literal heredocs stay data. A payload nested deeper than the scan reads (`eval eval eval eval '…'`) is refused instead of passing unread.
+- **Sandbox shadowing is limited to write containment** — Was: under the macOS worker sandbox, the operator-only command guard (H-11), the role-spoof guard (H-12), the config-file write guard (H-14) and the pattern-kill guard (H-16) recorded a would-deny and let the Bash call through, though no profile rule enforces them. Now: only H-22, H-28, H-29 and H-33 are shadowed; the other four deny at the hook in every mode.
+
+### Fixed — Release cut
+
+- **The cut of a green frozen train lands without a freeze lift** — Was: the
+  release commit `release.sh` prepared was refused by the worker push guard, and
+  its release-repair fallback was refused because the train was not red, so the
+  supervisor had to lift the freeze by hand. Now: the push guard admits exactly
+  that commit, the merge gate admits a release-repair delivery of its tree, and
+  the cut keeps that repair on the frozen train; every other push or merge into
+  a frozen train is still refused.
+
 ## [4.62.0] - 2026-11-29
 
 ### Changed — Factory delivery

@@ -12,6 +12,58 @@ pub(crate) fn is_release_train(task: &Task) -> bool {
                 .is_some_and(|branch| branch.starts_with("epic/release-train-")))
 }
 
+fn unlanded_commit_count(root: &Path, train: &Task) -> anyhow::Result<u32> {
+    use anyhow::Context;
+    use std::time::Duration;
+
+    let target = train
+        .deliverables
+        .work_target
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("{} has no repository selector", train.id))?;
+    let repo =
+        super::repo_context::resolve_repo_context(root, target).map_err(anyhow::Error::msg)?;
+    let branch = train
+        .effective_epic_branch()
+        .ok_or_else(|| anyhow::anyhow!("{} has no train branch", train.id))?;
+    super::repo_context::validate_target_branch(&repo.repo_root, branch)
+        .map_err(anyhow::Error::msg)?;
+    let probe = super::repo_context::BoundedRepoProbe::new(
+        crate::bounded_process::Deadline::after(Duration::from_secs(10)),
+        Duration::from_secs(5),
+        2,
+    );
+    let local = format!("refs/heads/{branch}");
+    let remote = format!("refs/remotes/origin/{branch}");
+    probe
+        .fetch_origin(
+            &repo.repo_root,
+            &[
+                "+refs/heads/main:refs/remotes/origin/main",
+                &format!("+{local}:{remote}"),
+            ],
+        )
+        .with_context(|| format!("could not refresh origin/main and origin/{branch}"))?;
+    let refs = probe
+        .output(
+            &repo.repo_root,
+            &["for-each-ref", "--format=%(refname)", &local, &remote],
+        )
+        .map_err(|error| anyhow::anyhow!("could not list train refs ({error:?})"))?;
+    let mut args = vec!["rev-list", "--count", &remote];
+    if refs.lines().any(|reference| reference == local) {
+        args.push(&local);
+    }
+    args.extend(["--not", "refs/remotes/origin/main", "--"]);
+    probe
+        .output(&repo.repo_root, &args)
+        .map_err(|error| {
+            anyhow::anyhow!("{}: cannot check train containment: {error:?}", train.id)
+        })?
+        .parse()
+        .context("invalid train commit count")
+}
+
 pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Value> {
     let store = crate::store::open_task_store(root)?;
     let trains: Vec<_> = store
@@ -19,10 +71,31 @@ pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Val
         .into_iter()
         .filter(|task| is_release_train(task) && !task.is_terminal())
         .collect();
-    let mut moved = Vec::new();
-    let mut retired = Vec::new();
+    let mut eligible = Vec::new();
+    let mut refused = Vec::new();
     for train in trains {
         let children = store.get_subtasks(&train.id)?;
+        match unlanded_commit_count(root, &train) {
+            Ok(0) => eligible.push((train, children)),
+            Ok(ahead) => {
+                let mut task_ids: Vec<_> = children.iter().map(|task| &task.id).collect();
+                task_ids.sort();
+                refused.push(serde_json::json!({
+                    "train_id": train.id, "branch": train.effective_epic_branch(),
+                    "ahead_count": ahead, "stranded_task_ids": task_ids,
+                    "next_action": "Land the train to main through the merge queue first, then retry retirement."
+                }));
+            }
+            Err(error) => refused.push(serde_json::json!({
+                "train_id": train.id, "branch": train.effective_epic_branch(),
+                "error": format!("{error:#}"),
+                "next_action": "Resolve the repository or Git error, then retry retirement."
+            })),
+        }
+    }
+    let mut moved = Vec::new();
+    let mut retired = Vec::new();
+    for (train, children) in eligible {
         for current in children.into_iter().filter(|task| !task.is_terminal()) {
             let mut task = current.clone();
             let mut target = task
@@ -102,10 +175,18 @@ pub(crate) fn retire(root: &Path, actor: &str) -> anyhow::Result<serde_json::Val
         store.update_if_current(&task, &current)?;
         retired.push(task.id);
     }
-    let mut config = crate::config::Config::load(root)?;
-    config.set("factory.release_train", "false")?;
-    config.save(root)?;
-    Ok(serde_json::json!({"target":"main", "migrated":moved, "superseded":retired}))
+    if !store
+        .list(None)?
+        .iter()
+        .any(|task| is_release_train(task) && !task.is_terminal())
+    {
+        let mut config = crate::config::Config::load(root)?;
+        config.set("factory.release_train", "false")?;
+        config.save(root)?;
+    }
+    Ok(
+        serde_json::json!({"target":"main", "migrated":moved, "superseded":retired, "refused":refused}),
+    )
 }
 
 #[cfg(test)]
@@ -113,12 +194,45 @@ mod tests {
     use super::*;
     use cas_types::WorkTarget;
 
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    fn init_repo(repo: &Path) {
+        git(repo, &["init", "-b", "main"]);
+        git(repo, &["config", "user.name", "Fixture"]);
+        git(repo, &["config", "user.email", "fixture@example.test"]);
+        git(repo, &["commit", "--allow-empty", "-m", "landed"]);
+    }
+
     #[test]
-    fn retires_all_open_trains_and_children_once() {
+    fn retirement_preserves_unlanded_train_until_main_contains_it() {
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let temp = tempfile::tempdir().unwrap();
+        let origin = tempfile::tempdir().unwrap();
+        init_repo(temp.path());
+        git(origin.path(), &["init", "--bare", "-b", "main"]);
+        git(
+            temp.path(),
+            &["remote", "add", "origin", origin.path().to_str().unwrap()],
+        );
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
-        std::fs::write(root.join("config.toml"), "[factory]\nrelease_train=true\n").unwrap();
+        std::fs::write(
+            root.join("config.toml"),
+            "[project]\ncanonical_id=\"fixture\"\n[factory]\nrelease_train=true\n",
+        )
+        .unwrap();
         let store = crate::store::open_task_store(&root).unwrap();
         for (n, status) in [
             TaskStatus::Open,
@@ -134,6 +248,7 @@ mod tests {
             train.task_type = TaskType::Epic;
             train.labels = vec![RELEASE_TRAIN_LABEL.into(), "release-train-cut".into()];
             train.branch = Some(format!("epic/release-train-{n}"));
+            git(temp.path(), &["branch", train.branch.as_deref().unwrap()]);
             train.deliverables.work_target = Some(WorkTarget {
                 repo_selector: "project:fixture".into(),
                 target_branch: "main".into(),
@@ -184,14 +299,144 @@ mod tests {
                 cas_store::create_worker_delivery(&root, &receipt, state, "supervisor").unwrap();
             }
         }
+        git(temp.path(), &["push", "origin", "--all"]);
+        let landed = git(temp.path(), &["rev-parse", "origin/main"]);
+        git(temp.path(), &["branch", "-D", "epic/release-train-1"]);
+        git(
+            origin.path(),
+            &["update-ref", "-d", "refs/heads/epic/release-train-2"],
+        );
+        let missing_train = serde_json::to_value(store.get("cas-tr2").unwrap()).unwrap();
+        let missing_child = serde_json::to_value(store.get("cas-child2").unwrap()).unwrap();
+        let mut shipped = Task::new("cas-shipped".into(), "Merged delivery".into());
+        shipped.status = TaskStatus::Closed;
+        store
+            .create_atomic(&shipped, &[], Some("cas-tr0"), None)
+            .unwrap();
+        let train_before = serde_json::to_value(store.get("cas-tr0").unwrap()).unwrap();
+        let child_before = serde_json::to_value(store.get("cas-child0").unwrap()).unwrap();
+        let shipped_before = serde_json::to_value(store.get("cas-shipped").unwrap()).unwrap();
+        let config_before = std::fs::read(root.join("config.toml")).unwrap();
+        git(temp.path(), &["checkout", "epic/release-train-0"]);
+        git(temp.path(), &["commit", "--allow-empty", "-m", "unlanded"]);
+        let unlanded = git(temp.path(), &["rev-parse", "HEAD"]);
+        git(temp.path(), &["update-ref", "refs/heads/main", &unlanded]);
+        assert_eq!(
+            git(
+                temp.path(),
+                &["rev-list", "--count", "origin/main..epic/release-train-0"]
+            ),
+            "1"
+        );
         let first = retire(&root, "supervisor").unwrap();
-        assert_eq!(first["migrated"].as_array().unwrap().len(), 5);
-        assert_eq!(first["superseded"].as_array().unwrap().len(), 5);
+        assert_eq!(first["migrated"].as_array().unwrap().len(), 3);
+        assert_eq!(first["superseded"].as_array().unwrap().len(), 3);
+        let refused = first["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 2);
+        let unlanded_train = refused
+            .iter()
+            .find(|row| row["train_id"] == "cas-tr0")
+            .unwrap();
+        let failed_fetch = refused
+            .iter()
+            .find(|row| row["train_id"] == "cas-tr2")
+            .unwrap();
+        assert_eq!(unlanded_train["ahead_count"], 1);
+        assert_eq!(
+            unlanded_train["stranded_task_ids"],
+            serde_json::json!(["cas-child0", "cas-shipped"])
+        );
+        assert!(failed_fetch["error"].is_string());
+        assert!(failed_fetch["next_action"].is_string());
+        assert_eq!(
+            serde_json::to_value(store.get("cas-tr2").unwrap()).unwrap(),
+            missing_train
+        );
+        assert_eq!(
+            serde_json::to_value(store.get("cas-child2").unwrap()).unwrap(),
+            missing_child
+        );
+        assert_eq!(
+            store.get_parent_epic("cas-child2").unwrap().unwrap().id,
+            "cas-tr2"
+        );
+        assert_eq!(
+            serde_json::to_value(store.get("cas-tr0").unwrap()).unwrap(),
+            train_before
+        );
+        assert_eq!(
+            serde_json::to_value(store.get("cas-child0").unwrap()).unwrap(),
+            child_before
+        );
+        assert_eq!(
+            serde_json::to_value(store.get("cas-shipped").unwrap()).unwrap(),
+            shipped_before
+        );
+        assert_eq!(
+            store.get_parent_epic("cas-child0").unwrap().unwrap().id,
+            "cas-tr0"
+        );
+        assert_eq!(
+            std::fs::read(root.join("config.toml")).unwrap(),
+            config_before
+        );
+        git(temp.path(), &["checkout", "main"]);
+        git(
+            temp.path(),
+            &["push", "origin", "HEAD:refs/heads/epic/release-train-0"],
+        );
+        git(
+            temp.path(),
+            &[
+                "update-ref",
+                "refs/heads/epic/release-train-0",
+                "origin/main",
+            ],
+        );
+        git(
+            temp.path(),
+            &[
+                "update-ref",
+                "refs/remotes/origin/epic/release-train-0",
+                &landed,
+            ],
+        );
+        let remote_ahead = retire(&root, "supervisor").unwrap();
+        let remote_refusals = remote_ahead["refused"].as_array().unwrap();
+        assert_eq!(remote_refusals.len(), 2);
+        assert!(remote_refusals.contains(unlanded_train));
+        assert!(remote_refusals.contains(failed_fetch));
+        assert!(remote_ahead["migrated"].as_array().unwrap().is_empty());
+        assert_eq!(
+            serde_json::to_value(store.get("cas-tr0").unwrap()).unwrap(),
+            train_before
+        );
+        assert_eq!(
+            serde_json::to_value(store.get("cas-child0").unwrap()).unwrap(),
+            child_before
+        );
+        assert_eq!(
+            std::fs::read(root.join("config.toml")).unwrap(),
+            config_before
+        );
+        git(origin.path(), &["update-ref", "refs/heads/main", &unlanded]);
+        git(
+            origin.path(),
+            &["update-ref", "refs/heads/epic/release-train-2", &landed],
+        );
+        let second = retire(&root, "supervisor").unwrap();
+        assert_eq!(second["migrated"].as_array().unwrap().len(), 2);
+        assert_eq!(second["superseded"].as_array().unwrap().len(), 2);
+        assert!(second["refused"].as_array().unwrap().is_empty());
+        assert_eq!(
+            serde_json::to_value(store.get("cas-shipped").unwrap()).unwrap(),
+            shipped_before
+        );
         let before = serde_json::to_value(store.list(None).unwrap()).unwrap();
         for task in store.list(None).unwrap() {
             if is_release_train(&task) {
                 assert!(task.is_terminal());
-            } else {
+            } else if !task.is_terminal() {
                 assert_eq!(
                     task.deliverables
                         .work_target

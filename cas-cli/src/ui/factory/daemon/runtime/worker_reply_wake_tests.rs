@@ -74,27 +74,23 @@ async fn a_ready_naming_a_new_tip_wakes_the_idle_supervisor_cas_2961() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_stranded_worker_message_raises_one_alarm_wake_and_notice_cas_2961() {
+async fn a_landed_worker_ready_stays_state_after_the_alarm_threshold_cas_2961() {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (_root, mut daemon) = super::peer_mailbox_wake_tests::peer_fixture().await;
     worker_with_landed_park(&daemon);
-    // A ready that repeats the landed tip is filed as a digest (row 2868191's
-    // delivery); if the supervisor never reads it, the alarm still does.
     let id = worker_ready(&daemon, &format!("status: ready\ntip: {PARKED_TIP} on factory/patient-cheetah-32-cas-21f1")).await;
     age(&daemon, id, 21);
-    assert_eq!(wake_attempt(&mut daemon, id).await, cas_store::WakeAttempt::NotAttempted, "a digest has no wake of its own");
+    assert_eq!(wake_attempt(&mut daemon, id).await, cas_store::WakeAttempt::NotAttempted, "landed evidence has no wake of its own");
     age(&daemon, id, 10 * 60 + 1);
     let cas_dir = daemon.app.cas_dir().to_path_buf();
     let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
     let supervisor = daemon.app.supervisor_name().to_string();
     let alarm = || super::queue_and_events::escalate_undelivered_supervisor_relays(
         &cas_dir, queue.as_ref(), &daemon.session_name, &supervisor, "Claude", chrono::Utc::now());
-    let alerts = alarm();
-    assert_eq!(alerts.iter().map(|alert| alert.relay_id).collect::<Vec<_>>(), vec![id]);
-    assert!(alerts[0].summary.contains(WORKER), "{}", alerts[0].summary);
-    assert!(alarm().is_empty(), "the alarm is deduplicated");
-    assert_eq!(wake_attempt(&mut daemon, id).await, cas_store::WakeAttempt::Fired,
-        "the alarm wakes the idle supervisor once with the stranded message");
+    assert!(alarm().is_empty());
+    assert_eq!(wake_attempt(&mut daemon, id).await, cas_store::WakeAttempt::NotAttempted);
+    let named = queue.poll_named_for_recipient(&supervisor, Some(&daemon.session_name), &[id]).unwrap();
+    assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![id]);
 }
 
 /// cas-922d: a worker's ask is the conversation. Its seventh in an hour must

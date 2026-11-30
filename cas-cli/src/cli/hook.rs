@@ -82,6 +82,9 @@ pub enum HookCommand {
     /// Record a factory worker pre-push refusal for supervisor activity views.
     #[command(name = "WorkerPushRejected")]
     WorkerPushRejected,
+    /// Admit the release-cut worker's recorded release branch at H-39/H-40.
+    #[command(name = "WorkerReleaseCut")]
+    WorkerReleaseCut,
     /// Remove duplicate Cassy hooks from project-level .claude/settings.json files
     ///
     /// When Cassy hooks are configured globally in ~/.claude/settings.json,
@@ -119,6 +122,7 @@ pub fn execute(args: &HookArgs, cli: &Cli) -> anyhow::Result<()> {
         HookCommand::MessageDisplay => execute_event("MessageDisplay", cli),
         HookCommand::WorkerPushRejected => execute_worker_push_rejected(),
         HookCommand::WorkerCheckpointPush => execute_worker_checkpoint_push(),
+        HookCommand::WorkerReleaseCut => execute_worker_release_cut(),
     }
 }
 
@@ -196,9 +200,7 @@ fn execute_worker_checkpoint_push() -> anyhow::Result<()> {
                 ensure!(git.is_ancestor(&pass.bound_head, &local), "H-40: {} has a bound review tip; merge the target instead", task.id);
             }
         }
-        let owner = task.assignee.as_deref().is_some_and(|owner| owner == worker
-            || store::open_agent_store(&root).ok().and_then(|agents| agents.get(owner).ok()).is_some_and(|agent| agent.name == worker));
-        if task.status == TaskStatus::InProgress && owner
+        if task.status == TaskStatus::InProgress && assigned_to(&root, task, &worker)
             && let Some(start) = &task.deliverables.factory_branch_start
             && start.branch == branch && Some(start.assignee.as_str()) == task.assignee.as_deref()
             && sha(&start.base_sha) && git.is_ancestor(&start.base_sha, &remote) && git.is_ancestor(&start.base_sha, &local)
@@ -207,6 +209,25 @@ fn execute_worker_checkpoint_push() -> anyhow::Result<()> {
         }
     }
     ensure!(checkpoint, "H-40: cannot prove an owned InProgress checkpoint with its recorded start ancestry; no rewrite permitted");
+    Ok(())
+}
+
+/// Whether `task` is assigned to `worker`, by name or by its agent id.
+fn assigned_to(root: &Path, task: &cas_types::Task, worker: &str) -> bool {
+    task.assignee.as_deref().is_some_and(|owner| owner == worker
+        || store::open_agent_store(root).ok().and_then(|agents| agents.get(owner).ok()).is_some_and(|agent| agent.name == worker))
+}
+
+/// cas-c08d: the H-39/H-40 hooks have already matched the branch to the one
+/// release/v<x.y.z> the project's release script recorded. Admit it only for
+/// the worker whose own InProgress task is labelled `release-cut`.
+fn execute_worker_release_cut() -> anyhow::Result<()> {
+    use anyhow::Context;
+    let root = PathBuf::from(std::env::var("CAS_ROOT").context("release cut: missing CAS_ROOT")?);
+    let worker = std::env::var("CAS_AGENT_NAME").context("release cut: missing CAS_AGENT_NAME")?;
+    let assigned = store::open_task_store(&root)?.list(Some(cas_types::TaskStatus::InProgress))?.iter()
+        .any(|task| task.labels.iter().any(|label| label == "release-cut") && assigned_to(&root, task, &worker));
+    anyhow::ensure!(assigned, "release cut: worker '{worker}' has no InProgress task labelled release-cut");
     Ok(())
 }
 
