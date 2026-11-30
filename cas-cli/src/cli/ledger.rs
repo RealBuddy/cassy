@@ -36,6 +36,9 @@ pub struct ScorecardArgs {
     /// Read local rows only; do not pull from Cloud first
     #[arg(long)]
     offline: bool,
+    /// Refresh GitHub sensor rows for this bounded window before replaying it.
+    #[arg(long, requires = "since", conflicts_with = "offline")]
+    capture: bool,
     /// Measurement deadline for cross-machine park visibility (never a gate).
     #[arg(long, default_value_t = 10)]
     park_visibility_minutes: u32,
@@ -88,6 +91,9 @@ enum LedgerCommand {
 
 pub fn execute_scorecard(args: &ScorecardArgs, cli: &Cli, cas_root: &Path) -> Result<()> {
     if let (Some(since), Some(until)) = (args.since, args.until) {
+        if args.capture && since < until {
+            sensors::external(cas_root, Some(since), Some(until), false, &mut sensors::Sensors::default());
+        }
         let report = window::build(cas_root, since, until, args.park_visibility_minutes)?;
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&report)?);

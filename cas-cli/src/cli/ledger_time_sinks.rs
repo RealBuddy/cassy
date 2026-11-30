@@ -14,6 +14,8 @@ use super::{Measure, median, parse_time, sensors, unknown};
 
 #[path = "ledger_time_sinks_detail.rs"]
 mod detail;
+#[path = "ledger_delivery_waterfall.rs"]
+mod delivery;
 
 type Time = DateTime<Utc>;
 type Span = (Time, Time);
@@ -1494,7 +1496,6 @@ mod tests {
         );
         link.committed_at = at + Duration::minutes(8);
         crate::store::open_commit_link_store(&root).unwrap().add(&link).unwrap();
-        crate::efficiency_facts::merge_queue_entered(&root, &task.id, at + Duration::minutes(25));
         crate::efficiency_facts::capped_capacity(
             &root,
             &task.id,
@@ -1629,27 +1630,76 @@ mod tests {
                 .all(|p| p[0]["minutes"].as_f64() >= p[1]["minutes"].as_f64())
         );
         // Slice 3: each item from rows the real producers wrote.
+        let mut delivery = Task::new("cas-queued".into(), "Queued delivery".into());
+        delivery.deliverables.delivery_pr_number = Some(41);
+        delivery.task_type = TaskType::Gate;
+        delivery.created_at = at - Duration::hours(1);
+        tasks.add(&delivery).unwrap();
+        let timestamp = |offset| at + Duration::minutes(offset);
+        for offset in [-3, 0] {
+            let mut event = Event::new(EventType::TaskBlocked, EventEntityType::Task, &delivery.id, "Task awaiting merge");
+            event.created_at = timestamp(offset);
+            events.record(&event).unwrap();
+        }
+        let verification = crate::store::open_verification_store(&root).unwrap();
+        let dispatch = cas_store::create_verification_dispatch(&root, &delivery.id, &worker.id, &lead.id, window.1).unwrap();
+        let mut approval = cas_types::Verification::new("ver-delivery".into(), delivery.id.clone());
+        approval.dispatch_id = Some(dispatch.id.clone());
+        approval.status = cas_types::VerificationStatus::Approved;
+        verification.add(&approval).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(&db, &dispatch.id, &lead.id, None, true).unwrap().unwrap();
+        db.execute("UPDATE verification_dispatches SET requested_at=?1,resolved_at=?2 WHERE id=?3",
+            rusqlite::params![timestamp(4).to_rfc3339(), timestamp(6).to_rfc3339(), dispatch.id]).unwrap();
         std::fs::create_dir_all(root.join("ledger-sensors")).unwrap();
         let job = |id: u64, run: u64, name: &str, attempt: u64, c: i64, q: i64, s: i64, e: i64| {
             let t = |m: i64| (at + Duration::minutes(m)).to_rfc3339();
             json!({"job_id":id,"run_id":run,"head_sha":"abc","name":name,"run_attempt":attempt,
                 "run_created_at":t(c),"created_at":t(q),"started_at":t(s),"completed_at":t(e)})
         };
+        let workflow = |id: u64, t: (i64, i64), path: &str, event: &str, branch: &str, head: &str| {
+            json!({"id":id,"path":path,"event":event,"branch":branch,"head":head,"created":timestamp(t.0),
+                "finished":timestamp(t.1),"success":true})
+        };
         std::fs::write(
             root.join("ledger-sensors").join("fixture.json"),
             json!({"from":window.0,"to":window.1,"captured_at":window.1,"actions_repo":null,"issues_repo":null,
-                "runners":{"jobs_examined":3,"losses":[],"by_job_and_runner_labels":{},"missing":[],"timings":[
+                "pulls":[
+                    {"number":41,"branch":"factory/worker","head":"abc","opened":timestamp(8),"merged":timestamp(44),
+                    "enqueued":[timestamp(10),timestamp(23)]},
+                    {"number":42,"branch":"factory/worker","head":"def","opened":timestamp(12),"merged":timestamp(45),
+                    "enqueued":{"unknown":"missing timeline"}}],
+                "runners":{"jobs_examined":4,"losses":[],"by_job_and_runner_labels":{},"missing":[],"timings":[
                     job(1, 10, "lane", 1, 0, 1, 3, 13),
-                    job(2, 11, "lane", 2, 20, 20, 21, 25),
-                    job(3, 10, "web", 1, 0, 2, 3, 8)]},
+                    job(2, 10, "lane", 2, 0, 20, 21, 25),
+                    job(3, 10, "web", 1, 0, 2, 3, 8),
+                    job(4, 11, "lane", 1, 20, 26, 27, 29)],
+                "workflows":[
+                    workflow(10, (-1, 5), ".github/workflows/lane.yml", "push", "factory/worker", "abc"),
+                    workflow(11, (0, 7), ".github/workflows/lane.yml", "push", "factory/worker", "old"),
+                    workflow(12, (11, 22), ".github/workflows/full-validation.yml", "merge_group", "gh-readonly-queue/main/pr-41-first", "queue1"),
+                    workflow(13, (24, 42), ".github/workflows/full-validation.yml", "merge_group", "gh-readonly-queue/main/pr-41-final", "queue2")]},
                 "issues":{"unknown":"fixture"}})
             .to_string(),
         )
         .unwrap();
         let s = serde_json::to_value(build(&root, &db, window.0, window.1).unwrap()).unwrap();
+        let waterfall = &s["delivery_waterfall"];
+        let delivery_row = &waterfall["deliveries"][0];
+        assert_eq!(delivery_row["task"], delivery.id);
+        assert_eq!(delivery_row["lane_run"], 10);
+        assert_eq!(delivery_row["queue_run"], 13);
+        assert_eq!(delivery_row["park_count"], 2);
+        assert_eq!(delivery_row["enqueue_count"], 2);
+        assert_eq!(delivery_row["verifier_dispatch"], dispatch.id);
+        assert_eq!(delivery_row["phase_minutes"], json!({"lane_ci":5.0,"verifier_dispatch":0.0,
+            "verifier_review":1.0,"pr_open":2.0,"enqueue":2.0,"queue_wait":14.0,"queue_run":18.0,"land":2.0}));
+        near(&delivery_row["park_to_main_minutes"], 44.0);
+        assert_eq!(waterfall["stages"]["lane_ci"]["missing"], 1);
+        near(&waterfall["stages"]["queue_wait"]["minutes"]["median"], 14.0);
+        assert!(waterfall["deliveries"][1]["enqueue_count"].is_null());
         let phases = &s["phase_boundaries"]["phases"];
         near(&phases["review_start_to_review_verdict"]["completed_minutes"]["total"], 5.0);
-        near(&phases["review_verdict_to_queue_enter"]["completed_minutes"]["total"], 5.0);
+        assert_eq!(s["phase_boundaries"]["tasks_with_boundary"]["queue_enter"], 1);
         near(&phases["first_turn_to_first_commit"]["completed_minutes"]["total"], 3.0);
         near(&phases["main_to_tag"]["completed_minutes"]["total"], 5.0);
         near(&phases["tag_to_issue_closed"]["completed_minutes"]["total"], 5.0);
@@ -1668,12 +1718,13 @@ mod tests {
         near(&states["observed_alive"], sum);
         assert_eq!(s["reminders"]["by_recipient_role"]["worker"]["acted"], 1);
         assert_eq!(s["reminders"]["by_recipient_role"]["supervisor"]["no_turn"], 1);
-        assert_eq!(s["ci_load"]["jobs"], 3);
+        assert_eq!(s["ci_load"]["jobs"], 4);
+        assert_eq!(s["ci_load"]["rerun_attempts"], 1);
         assert_eq!(s["ci_load"]["rerun_jobs"], 1);
         near(&s["ci_load"]["rerun_run_minutes"], 4.0);
         assert_eq!(s["ci_load"]["peak_running"], 2);
         assert_eq!(s["ci_load"]["peak_queued"], 2);
-        near(&s["ci_load"]["minutes_with_queue"], 3.0);
+        near(&s["ci_load"]["minutes_with_queue"], 4.0);
         assert_eq!(s["review_deliveries"]["deliveries"], 1);
         near(&s["review_deliveries"]["minutes_per_round"]["total"], 5.0);
         assert_eq!(s["review_deliveries"]["findings"]["judged_theoretical"], 1);
@@ -1685,6 +1736,7 @@ mod tests {
         assert_eq!(s["model_cost"]["by_model"]["claude/opus"]["turns"], 1);
         near(&s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["minutes"], 4.0);
         assert_eq!(s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["cached_input"], 100);
+        std::fs::remove_file(root.join("ledger-sensors").join("fixture.json")).unwrap();
         db.execute_batch("DROP TABLE efficiency_observations; DROP TABLE task_lease_history")
             .unwrap();
         let missing = serde_json::to_value(build(&root, &db, window.0, window.1).unwrap()).unwrap();

@@ -13,6 +13,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::delivery::{self, DeliveryWaterfall};
 use super::{
     Distribution, Lease, Measure, Published, Span, Time, Waterfall, clipped, leases, measured,
     minutes, parse_time, release_members, sensors, task_states, turn_span,
@@ -20,6 +21,7 @@ use super::{
 
 #[derive(Serialize)]
 pub(super) struct Detail {
+    delivery_waterfall: Measure<DeliveryWaterfall>,
     phase_boundaries: Measure<Boundaries>,
     worker_states: Measure<WorkerStates>,
     reminders: Measure<Reminders>,
@@ -37,8 +39,10 @@ pub(super) fn build(
     agents: &[Agent],
     waterfall: &Measure<Waterfall>,
 ) -> Detail {
+    let delivery_waterfall = measured(delivery::build(root, db, window));
     Detail {
-        phase_boundaries: measured(boundaries(db, events, window, agents)),
+        phase_boundaries: measured(boundaries(db, events, window, agents, &delivery_waterfall)),
+        delivery_waterfall,
         worker_states: measured(worker_states(root, db, events, window, agents)),
         reminders: measured(reminders(db, events, window, agents)),
         ci_load: measured(ci_load(root, window)),
@@ -141,6 +145,7 @@ fn boundaries(
     events: &[QualityEvent],
     window: Span,
     agents: &[Agent],
+    deliveries: &Measure<DeliveryWaterfall>,
 ) -> Result<Boundaries> {
     let mut tasks = BTreeMap::<String, [Option<Time>; 11]>::new();
     let mut closed = BTreeMap::<String, Time>::new();
@@ -291,13 +296,16 @@ fn boundaries(
     fill(6, Ok(review_verdict));
     fill(
         7,
-        recorded(db, "merge_queue_entered").map(|rows| {
-            let mut out = BTreeMap::new();
-            for (task, at, _) in rows {
-                earliest(&mut out, task, at);
+        match deliveries {
+            Measure::Known(rows) => {
+                let mut entries = BTreeMap::new();
+                for (task, at) in rows.queue_entries() {
+                    earliest(&mut entries, task, at);
+                }
+                Ok(entries)
             }
-            out
-        }),
+            Measure::Unknown { unknown } => Err(anyhow::anyhow!(unknown.clone())),
+        },
     );
     let released = release_members(db, events);
     let published: BTreeMap<String, Published> = released
@@ -351,7 +359,7 @@ fn boundaries(
         tasks_with_boundary: BTreeMap::new(),
         phases: BTreeMap::new(),
         unavailable_sources: unavailable,
-        coverage: "Phase = adjacent recorded boundaries; first_turn is the start of a worker turn, review boundaries are verifier/QA runs recorded after the park, queue_enter is the first merge-queue entry (recorded since this producer shipped), main/tag/issue_closed come from release membership. Samples count when their end falls in the window.",
+        coverage: "Phase = adjacent recorded boundaries; first_turn starts a worker turn, review uses recorded verifier/QA runs, queue_enter uses the first retained GitHub queue entry for that delivery, and main/tag/issue_closed come from release membership. Samples count when their end falls in the window.",
     };
     let mut samples = BTreeMap::<String, Vec<f64>>::new();
     for (task, at) in &tasks {
@@ -732,9 +740,9 @@ fn reminders(
 #[derive(Serialize)]
 struct CiLoad {
     jobs: usize,
+    rerun_attempts: usize,
     rerun_jobs: usize,
     rerun_run_minutes: f64,
-    /// Jobs captured without a name or head commit, which cannot be matched to a rerun.
     missing_identity: usize,
     jobs_without_queue_or_run_span: usize,
     peak_running: usize,
@@ -759,20 +767,17 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
             .filter(|(a, b)| b >= a)
             .map(minutes)
     };
-    let mut groups = BTreeMap::<(&str, &str), Vec<&sensors::JobTiming>>::new();
-    let mut missing_identity = 0;
+    let mut reruns = BTreeSet::new();
+    let (mut missing_identity, mut rerun_jobs, mut rerun_run_minutes) = (0, 0, 0.0);
     for job in jobs.iter().copied() {
-        match (job.head_sha.as_deref(), job.name.as_deref()) {
-            (Some(sha), Some(name)) => groups.entry((sha, name)).or_default().push(job),
+        match job.run_attempt {
+            Some(attempt) if attempt > 1 => {
+                reruns.insert((job.run_id, attempt));
+                rerun_jobs += 1;
+                rerun_run_minutes += run_minutes(job).unwrap_or(0.0);
+            }
+            Some(1) => {}
             _ => missing_identity += 1,
-        }
-    }
-    let (mut rerun_jobs, mut rerun_run_minutes) = (0, 0.0);
-    for group in groups.values_mut() {
-        group.sort_by_key(|job| (job.run_attempt.unwrap_or(1), job.created_at, job.job_id));
-        for job in group.iter().skip(1) {
-            rerun_jobs += 1;
-            rerun_run_minutes += run_minutes(job).unwrap_or(0.0);
         }
     }
     let mut edges: Vec<(Time, i64, i64)> = vec![];
@@ -814,6 +819,7 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
     let peak_running = segments.iter().map(|s| s.2).max().unwrap_or(0);
     Ok(CiLoad {
         jobs: jobs.len(),
+        rerun_attempts: reruns.len(),
         rerun_jobs,
         rerun_run_minutes,
         missing_identity,
@@ -827,7 +833,7 @@ fn ci_load(root: &Path, window: Span) -> Result<CiLoad> {
             .map(|s| s.0)
             .sum(),
         pool_size_recorded: false,
-        coverage: "From retained job timestamps. A rerun is a later attempt of the same job name on the same commit. The runner-pool size is not recorded, so saturation is inferred from the observed peak of concurrently running jobs.",
+        coverage: "Reruns are later attempts of the same workflow run ID. Pool capacity is not recorded; saturation uses the observed peak of concurrently running jobs.",
     })
 }
 
@@ -1139,6 +1145,10 @@ fn model_cost(
 // Rendering ---------------------------------------------------------------------------------
 
 pub(super) fn render(out: &mut String, detail: &Detail) {
+    match &detail.delivery_waterfall {
+        Measure::Known(waterfall) => waterfall.render(out),
+        Measure::Unknown { unknown } => { let _ = writeln!(out, "  Park to main: unknown ({unknown})"); }
+    }
     let number = |n: Option<f64>| n.map_or_else(|| "unknown".into(), |n| format!("{n:.2}"));
     let dist = |d: &Distribution| {
         format!(
@@ -1216,8 +1226,9 @@ pub(super) fn render(out: &mut String, detail: &Detail) {
         out,
         "  CI reruns and saturation: {}",
         detail.ci_load.render(|c| format!(
-            "{} jobs; {} reruns costing {:.2} run minutes; {} without identity; {} without full spans; peak running {}, peak queued {}; {:.2} min with a queue, {:.2} of them at peak running; pool size recorded: {}",
+            "{} jobs; {} rerun attempts ({} jobs, {:.2} run minutes); {} without attempt identity; {} without full spans; peak running {}, peak queued {}; {:.2} min with a queue, {:.2} of them at peak running; pool size recorded: {}",
             c.jobs,
+            c.rerun_attempts,
             c.rerun_jobs,
             c.rerun_run_minutes,
             c.missing_identity,
