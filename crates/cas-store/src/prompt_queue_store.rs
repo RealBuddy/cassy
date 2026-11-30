@@ -22848,7 +22848,8 @@ mod cas_bf890_notice_digest_tests {
         assert!(picked.contains(&lifecycle) && picked.contains(&blocker) && !picked.contains(&ended));
         let rendered = drain(&store, HookDrain::Unseen);
         assert_eq!(rendered, vec![lifecycle, blocker]);
-        assert_eq!(drain(&store, HookDrain::NoticeDigest), vec![ended]);
+        // cas-7aca: the ended notice is state, so the digest takes nothing.
+        assert!(drain(&store, HookDrain::NoticeDigest).is_empty());
     }
 }
 
