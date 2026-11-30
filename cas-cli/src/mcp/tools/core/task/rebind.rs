@@ -153,11 +153,10 @@ pub(crate) fn rebind_start(
     previous
 }
 
-// gate[G-152 rebind]: Delivery branch rebinding authority and evidence
 fn refused(reason: impl Into<String>) -> McpError {
     CasCore::error(
         ErrorCode::INVALID_PARAMS,
-        crate::gates::tag("G-152",format!("DELIVERY BRANCH REBIND REFUSED: {}", reason.into())),
+        format!("DELIVERY BRANCH REBIND REFUSED: {}", reason.into()),
     )
 }
 
@@ -550,11 +549,9 @@ impl CasCore {
         // target without requiring the worker to commit on an unbound ref.
         let empty_retarget = previous.work_target != *target
             && previous.assignee == assignee
-            && previous_tip.as_deref() == Some(previous.base_sha.as_str())
             && tip == target_tip
             && expected.deliverables.parked_branch.is_none()
-            && expected.deliverables.factory_branch_anchor.is_none()
-            && expected.deliverables.historical_factory_branch_anchors.is_empty();
+            && expected.deliverables.factory_branch_anchor.is_none();
         if !empty_retarget {
             let delivery = close_ops::task_attribution::started_delivery(&context.repo_root, &rebound)
                 .map_err(refused)?

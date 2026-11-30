@@ -672,7 +672,7 @@ impl CasService {
     }
 
     #[tool(
-        description = "Factory: workers, queues, epics, worktrees, servers. train_freeze reason=\"release-freeze: <reason>\"; the train supervisor's decision=lift with a reason is audited and sent to the operator; never CI hold. train_merge id=<epic> queues task_ids; holds single merges. Workers: own servers; Neon/Slack claims: supervisor. Identity/messages: coordination."
+        description = "Factory: workers, queues, epics, worktrees, servers. Workers: own servers; Neon/Slack claims: supervisor. Identity/messages: coordination."
     )]
     pub async fn factory(
         &self,
@@ -1325,8 +1325,6 @@ impl CasService {
                         "reason",
                     ])
                 }
-                "train_merge" => Some(&["action", "id", "task_ids", "supervisor_override", "reason"]),
-                "train_freeze" => Some(&["action", "id", "reason", "decision"]),
                 "claim" => Some(&["action", "external_ref", "request_id"]),
                 "claim_status" => Some(&["action", "request_id"]),
                 "release_claim" => Some(&["action", "resource_id", "expected_generation", "request_id"]),
@@ -1425,33 +1423,6 @@ impl CasService {
                 // cas-e477: read-only peer supervisor discovery.
                 "peers" => heap_future(|| this.coordination_peers(req)).await,
                 "peer_transcript" => heap_future(|| this.coordination_peer_transcript(req)).await,
-
-                "train_merge" => {
-                    let train = req.id.ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "train_merge requires id=<epic>"))?;
-                    let inner = this.inner.clone();
-                    tokio::task::spawn_blocking(move || inner.train_merge(&train, req.task_ids.as_deref(), req.supervisor_override.unwrap_or(false), req.reason.as_deref()))
-                        .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
-                        .map(Self::success)
-                        .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))
-                }
-
-                // train_freeze requires reason="release-freeze: <reason>";
-                // decision=lift (cas-444b) is the train supervisor's audited
-                // lift. Neither is a temporary CI hold.
-                "train_freeze" => {
-                    let train = req.id.ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "train_freeze requires id=<release-train epic>"))?;
-                    if req.decision.as_deref().is_some_and(|decision| !matches!(decision, "lift" | "promote")) {
-                        return Err(Self::error(ErrorCode::INVALID_PARAMS, "train_freeze decision must be lift, promote or omitted"));
-                    }
-                    let inner = this.inner.clone();
-                    tokio::task::spawn_blocking(move || match req.decision.as_deref() {
-                        Some("lift") => inner.train_lift(&train, req.reason.as_deref()),
-                        decision => inner.train_freeze(&train, req.reason.as_deref(), decision.is_some()),
-                    })
-                        .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
-                        .map(Self::success)
-                        .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))
-                }
 
                 // cas-72d3: journaled external Slack-thread authority.
                 "claim" | "claim_status" | "release_claim" | "transfer_claim" | "accept_claim"

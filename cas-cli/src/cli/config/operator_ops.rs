@@ -843,6 +843,11 @@ large_artifact_dir = \"before\"\n",
 
         for key in keys {
             let mut config = Config::load(&cas_root).unwrap();
+            if key == "factory.release_train" {
+                assert!(set_config_value(&mut config, key, "true", &cas_root, operator).is_err());
+                assert!(!Config::load(&cas_root).unwrap().factory().release_train);
+                continue;
+            }
             let meta = registry
                 .get(key)
                 .or_else(|| match key {

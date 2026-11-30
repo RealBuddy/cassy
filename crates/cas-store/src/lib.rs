@@ -257,7 +257,7 @@ pub use verification_store::{
     SqliteVerificationStore, TaskReopenLifecycleOutbox,
     VERIFICATION_DISPATCH_REPOSITORY_PROOF_STATEMENT, VERIFICATION_DISPATCH_REVIEWED_PROOF_STATEMENT,
     VERIFICATION_DURATION_SOURCE_STATEMENT,
-    VERIFICATION_SCHEMA, VERIFICATION_ISSUE_TRIAGE_STATEMENT,
+    VERIFICATION_SCHEMA, VERIFICATION_ISSUE_TRIAGE_STATEMENT, VERIFICATION_ISSUE_IMPACT_STATEMENT,
     VERIFICATION_STATUS_DETAIL_STATEMENT, VERIFICATION_STATUS_NORMALIZE_STATEMENT,
     VerificationStore, add_system_verification, add_verification_with_conn,
     adopt_orphaned_verification_dispatches, adopt_retired_verification_dispatch, bind_server_verifier_handoff,

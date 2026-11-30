@@ -7,6 +7,90 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.62.0] - 2026-11-29
+
+### Changed — Factory delivery
+
+- **One delivery identity** — Close, park and merge resolve the task's pushed branch tip through Git. Stale anchors and caller receipts no longer require a supervisor rebind; unpushed and empty deliveries still refuse with G-59. Merge checks preserve divergent local work.
+- **Continued deliveries** — A pushed continuation takes precedence over a receipt for an earlier merged commit. Recovering a stale or missing local source ref keeps the branch name for protected pull requests and preserves live worker checkouts.
+
+## [4.61.0] - 2026-11-29
+
+### Changed — MCP tools
+
+- **Compact status answers** — Worker status, reminder lists, epic status and GC reports now default to summaries below 1,500 bytes with a full-detail command. Task show and notes lead with status, owner, source branch and next action while preserving full reads and byte paging.
+- **Worker continuity after supervisor restart** — Compact worker status preserves each surviving worker's prior factory session when its registration moves to the restarted supervisor.
+- **Actionable compact status** — Default worker status keeps task and inbox state, provider limits, worktree paths, supervisor epics and worker death recovery. Epic summaries retain the target branch, merge verdict and stacked landing order.
+
+### Added — Scorecard
+
+- **Recorded factory time sinks** — Nightly scorecards show task phase waterfalls and tokens, worker minute buckets, refusal recovery cost, supervisor no-op rates and wake reasons, CI queue versus execution time, review rounds, peer delivery latency, and tokens per shipped fix. The five largest recorded costs are ranked with their units and coverage. Successful issue closes retain their observation time; missing historical inputs remain explicit.
+
+### Changed — Playwright skills
+
+- **Twelve browser-testing tips consolidated** — The authoring and debugging skills now cover current-source inventories, network observation and CORS-safe sabotage, per-run auth files, signed-out contexts, live fixtures, persisted Cancel/Save proof, overlay targets, microphone input and fake-clock timers in their existing references.
+
+### Fixed — Release validation
+
+- **Promoted train publication** — Full-set validation publishes test repairs on promoted epic branches, allowing successful trains to produce passing receipts while publication failures still fail validation.
+
+### Fixed — Factory
+
+- **Train readiness wakes once** — Cut polling, green CI and the progress watchdog share one readiness notice per train tip and child status set. Unchanged trains no longer wake their supervisor every minute; stall escalation remains independent.
+- **Worker retirement waits for close completion** — Parked workers shut down once after their close outcome is recorded. Pending closes stay silent, and a failed retirement reports once instead of retrying every second.
+- **Proof receipts stay advisory at close** — Missing or incomplete loaded-proof and scoped-proof receipts now produce warnings and counted G-76/G-79 facts while allowing delivery close. Platform and delivery-content checks still run.
+
+### Changed — Reviews
+
+- **Review behavior and user impact** — Reviews block correctness, safety, signal and user-experience failures. Code nits become one follow-up per task. Returning repairs are reviewed against prior findings and the changed code, with full review when scope changes.
+
+### Fixed — Factory coordination
+
+- **Supervisors can resume each other’s trains** — A live registered project supervisor can verify, merge and close train deliveries even while the routing owner is unavailable or the epic has closed. Queue advancement still serializes publication. Owner transfer also accepts authenticated live peers of the same account and project by ID or name@machine without adding them to the local roster.
+
+### Fixed — Factory, updates and releases
+
+- **Retired train runtime fixes** — Keep spawn admission receipts through response deadlines; bind Codex tool readiness to its launch while retaining live sibling fronts and the mux spawn API. Repair linked hooks from shared configuration, defer managed writes on protected branches, isolate preflight downloads, classify `find -lname` metadata, quiet already surfaced blocker replays, replicate rollover decisions, allocate standalone IDs after train creation, admit exact parked origin deliveries past stale rows, and limit locale registration proof to affected keys.
+
+### Changed — Factory
+
+- **Claude supervisor state** — Turn and tool boundaries share a compact state snapshot with persistent open asks, merge holds, CI alerts, worker counts, train state and the next reminder. Unchanged snapshots stay quiet; session resets refresh them. Operator messages and blockers retain their full text. The Stop hook no longer emits the separate no-wake-source reminder.
+
+## [4.60.0] - 2026-11-28
+
+### Changed — Factory
+
+- **Advisory park checks** — Missing local test receipts, acceptance checklists, overview fragments, bug families, screenshots and delivery batch QA receipts warn at park/close. Risk notes are optional. Repeated review rejections and omitted repair-class selectors no longer block task admission or request_changes. Named tests run once; red-first receipts and test-first enforcement are removed. Lane CI owns exact-tip proof and selected journeys.
+- **One task per worker** — Workers retire when their task is parked, closed or cancelled. Further tasks require a fresh worker. Claude and Codex workers reaching 200,000 latest-call input tokens receive a checkpoint request and recycle on their current task after saving a clean checkpoint.
+
+### Fixed — Memory
+
+- **Keep session traffic out of memory** — Stop hooks no longer turn tool activity into lessons, and prompts stay in attribution history. Upgrades remove existing automatic summaries and prompt memories, including pending sync copies, while preserving deliberately saved memories.
+
+### Changed — Release train
+
+- **An open or frozen release train no longer holds main** — Was: while a release train was open, `worktree_merge` refused every merge into main, and a freeze also refused new staffing, worker spawns and CI retry arming on every machine. Now: only a merge into a cut or frozen train's own branch is refused (a `release-repair` task still merges while the train is red); merges into main or any other branch, task starts, spawns, CI retries and the supervisor's automatic context clear ignore the freeze.
+
+### Fixed — Factory scorecard
+
+- **Recorded nightly windows** — `cas scorecard --since <RFC3339> --until <RFC3339>` reports local rows in the half-open window without fetching Cloud or GitHub. It includes refusals per observed merge and by recorded actor (with unknown explicit), supervisor wake latency by harness, proven agent issue filings, unattributed filings and observed closure receipts. Missing close timestamps remain unknown.
+- **Reliable turn and refusal sensors** — Native turns keep their identity across agent re-registration; the scanner records supervisor wake starts immediately. MCP refusal facts retain uncoded errors and authenticated actor, role, harness, tool and action.
+
+### Fixed — Factory
+
+- **Codex supervisor responsiveness** — Deliver pending mail at turn start within the existing 10-row / 5,000-character budget, retaining overflow for the next turn, and surface new mail after Cassy MCP calls. Resolve supervisor rollouts for idle wakes and save a handoff before restarting a supervisor under context pressure. The default context cap is now 300,000 input tokens, bounded by 80% of the reported window.
+- **Smaller worker and verifier context** — Codex workers and automatic verifiers suppress plugin, app and native memory context. Claude workers and fallback verifiers skip auto-memory and imported Exa skill documents. Role skills remain available through Cassy, and supervisor launch settings stay unchanged.
+
+### Changed — Factory guards
+
+- **Most pre-tool guards warn instead of block** — Was: every pre-tool guard refused the call it matched. Now: only the guards for unsaved work, secrets, policy and role tampering, production database writes (a worker's `neonctl` mutation of production and Neon SQL, including through `mcp_execute`), host build caps and Slack through Violet still refuse; every other guard, including the post-release and CI merge checks, records one counted refusal and lets the call run with a one-line warning.
+- **Codex hook errors fail open** — Was: any Codex hook error refused the tool call. Now: a hook error runs the call with a recorded refusal after the guards that need no store and the secret-file check pass; an unreadable payload and the capped Cargo route keep refusing.
+- **Neon writes fail closed** — Dispatches inspect every argument object for production SQL writes. Neon CLI mutations require a recorded nonproduction target; missing or unknown branch IDs stay blocked. Options no longer hide production targets, and branch listing, schema diffs and connection strings remain allowed.
+
+### Changed — Bug reports
+
+- **Agent bug reports stay local until they recur** — Was: every `report_cas_bug` call from a worker or supervisor opened or commented on a GitHub issue, and the generated bug-routing text told agents to file on every refusal, apology or workaround. Now: each report is a row in the local `bug-reports.jsonl` ledger (key, gate codes, actor, task, time), and an agent's report reaches GitHub only when the same refusal key has five rows in seven days; the operator still files at once. The generated AGENTS.md block and the supervisor and worker launch contracts no longer tell agents to file per refusal.
+
 ## [4.59.1] - 2026-11-27
 
 ### Fixed — CLI

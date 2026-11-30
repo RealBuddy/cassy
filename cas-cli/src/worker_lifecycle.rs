@@ -60,16 +60,10 @@ pub(crate) fn bind_task(root: &Path, worker_id: &str, task_id: &str) -> crate::R
     Ok(())
 }
 
-fn finished(task: &Task) -> bool {
-    task.is_terminal()
-        || task.status == TaskStatus::AwaitingMerge && !task.deliverables.merge_conflicted
-        || task.pending_verification && task.deliverables.parked_branch.is_some()
-}
-
 pub(crate) fn retire_after_delivery(root: &Path, task_id: &str) -> crate::Result<()> {
     let tasks = crate::store::open_task_store(root)?;
     let task = tasks.get(task_id)?;
-    if !finished(&task) {
+    if !task.is_terminal() {
         return Ok(());
     }
     let agents = crate::store::open_agent_store(root)?;
@@ -107,25 +101,35 @@ fn retire(root: &Path, worker: &Agent, task: &Task) -> crate::Result<()> {
         .map_err(|e| crate::error::CasError::Other(e.to_string()))?;
     let agents = crate::store::open_agent_store(root)?;
     let mut current = agents.get(&worker.id)?;
+    if current.metadata.contains_key("worker_retirement_request") {
+        return Ok(());
+    }
     if !current.metadata.contains_key("worker_retired_task") {
         current.metadata.insert("worker_retired_task".into(), task.id.clone());
         agents.update(&current)?;
     }
+    let Some(_close_guard) = crate::mcp::tools::service::close_continuation::try_shutdown_guard(root, &worker.id)
+        .map_err(crate::error::CasError::Other)? else { return Ok(()) };
     let queue = crate::store::open_spawn_queue_store(root)?;
-    let pending = queue.peek(1000)?.iter().any(|request| {
+    let pending = queue.peek(1000)?.into_iter().find(|request| {
         request.action == cas_store::SpawnAction::Shutdown
             && request.factory_session.as_deref() == Some(session)
             && (request.worker_names.contains(&worker.name) || request.worker_names.is_empty())
     });
-    if !pending {
-        queue.enqueue_shutdown(
+    let request_id = if let Some(request) = pending {
+        request.id
+    } else {
+        let id = queue.enqueue_shutdown(
             None,
             std::slice::from_ref(&worker.name),
             false,
             Some(session),
         )?;
         let _ = cas_factory::notify_daemon(root);
-    }
+        id
+    };
+    current.metadata.insert("worker_retirement_request".into(), request_id.to_string());
+    agents.update(&current)?;
     Ok(())
 }
 
@@ -148,7 +152,7 @@ pub(crate) fn reconcile(root: &Path, session: &str) -> crate::Result<()> {
                         || worker.metadata.get(TASK_BINDING) == Some(&task.id))
             })
             .collect();
-        if let Some(task) = assigned.iter().find(|task| finished(task)) {
+        if let Some(task) = assigned.iter().find(|task| task.is_terminal()) {
             retire(root, &worker, task)?;
             continue;
         }
@@ -398,7 +402,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delivery_and_cancel_retire_workers_without_starting_legacy_tails_cas_8d7a() {
+    async fn close_and_cancel_retire_workers_but_park_keeps_them_for_review_cas_22cf() {
         let mut env = TestEnvGuard::temp_home();
         for cli in ["claude", "codex"] {
             let (root, worker, mut task) = fixture(&mut env, cli);
@@ -425,14 +429,34 @@ mod tests {
                 task.status = status;
                 tasks.update(&task).unwrap();
                 core.advance_queue_after_delivery(&task.id).await.unwrap();
+                reconcile(&root, "lifecycle-factory").unwrap();
                 let requests = crate::store::open_spawn_queue_store(&root)
                     .unwrap()
                     .peek(100)
                     .unwrap();
-                assert_eq!(
-                    requests.len(),
-                    usize::from(status != TaskStatus::InProgress)
-                );
+                assert_eq!(requests.len(), usize::from(status == TaskStatus::Closed));
+                if status == TaskStatus::AwaitingMerge {
+                    task.status = TaskStatus::Open;
+                    tasks.update(&task).unwrap();
+                    let prompt = crate::mcp::tools::core::task::lifecycle::supervisor_push::queue_request_changes_notice(
+                        &root, &tasks.get(&task.id).unwrap(), "fix the finding", "keep the branch",
+                    )
+                    .unwrap();
+                    let prompts = crate::store::open_prompt_queue_store(&root).unwrap();
+                    let notices = prompts
+                        .peek_for_targets(&[&worker.name], Some("lifecycle-factory"), 10)
+                        .unwrap();
+                    assert!(notices.iter().any(|row| row.id == prompt));
+                    let worker_core = CasCore::with_daemon(root.clone(), None, None);
+                    worker_core.set_agent_id_for_testing(worker.id.clone());
+                    let start = || worker_core.cas_task_start(Parameters(crate::mcp::tools::IdRequest {
+                        id: task.id.clone(),
+                    }));
+                    let _ = start().await;
+                    start().await.unwrap();
+                    assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
+                    task = tasks.get(&task.id).unwrap();
+                }
                 if let Some(request) = requests.first() {
                     assert_eq!(request.action, cas_store::SpawnAction::Shutdown);
                     assert_eq!(request.worker_names, vec![worker.name.clone()]);
@@ -441,9 +465,6 @@ mod tests {
                 assert_eq!(tasks.get(&pending.id).unwrap().status, TaskStatus::Open);
             }
             let spawns = crate::store::open_spawn_queue_store(&root).unwrap();
-            for row in spawns.peek(100).unwrap() {
-                spawns.mark_processed(row.id).unwrap();
-            }
             task.status = TaskStatus::InProgress;
             tasks.update(&task).unwrap();
             let service = CasService::new(

@@ -673,7 +673,7 @@ pub struct FactoryRequest {
     pub json: Option<bool>,
 
     /// Return the original unabridged GC report.
-    #[schemars(description = "gc_report/gc_cleanup: original full report including raw status; incompatible with limit/offset")]
+    #[schemars(description = "worker_status, epic_status, remind_list, gc_report/gc_cleanup: full detail. gc_report/gc_cleanup: incompatible with limit/offset")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 
@@ -740,7 +740,7 @@ pub struct FactoryRequest {
     pub task_id: Option<String>,
 
     /// Ordered task queue for one spawned worker, replacement pending IDs for
-    /// worker_queue, or exact parked delivery order for train_merge id=<epic>.
+    /// worker_queue.
     #[serde(default)]
     pub task_ids: Option<Vec<String>>,
 
@@ -1052,7 +1052,7 @@ pub struct CoordinationRequest {
     pub json: Option<bool>,
 
     /// Original GC report including complete machine-status lines.
-    #[schemars(description = "gc_report/gc_cleanup: unabridged; not with limit/offset")]
+    #[schemars(description = "worker_status, epic_status, remind_list, gc_report/gc_cleanup: full detail; GC not with limit/offset")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 

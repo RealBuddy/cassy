@@ -69,26 +69,6 @@ fn divergent_unparked_target(
         .then_some(reference)
 }
 
-/// GH #1919: G-100 asks the supervisor to retarget unfinished work to the
-/// next train. When the corrected target is another open train's lane and the
-/// task's parent is a different train, the parent moves with the target.
-/// Returns (old parent, new train).
-fn train_parent_move(
-    cas_root: &std::path::Path,
-    store: &dyn cas_store::TaskStore,
-    task_id: &str,
-    target: &cas_types::WorkTarget,
-) -> Option<(String, String)> {
-    use super::release_train::is_release_train;
-    let parent = store.get_parent_epic(task_id).ok().flatten().filter(is_release_train)?;
-    let lane = target.target_branch.as_str();
-    store.list(None).ok()?.into_iter()
-        .filter(|train| is_release_train(train) && !train.is_terminal() && train.id != parent.id)
-        .find(|train| train.effective_epic_branch().is_some_and(|branch| {
-            branch == lane || super::repo_context::effective_epic_ref(cas_root, branch) == lane
-        }))
-        .map(|train| (parent.id, train.id))
-}
 
 fn refresh_epic_lane_binding(task: &mut Task) {
     if task.task_type == TaskType::Epic
@@ -1605,12 +1585,6 @@ impl CasCore {
             task.pending_verification = false;
             task.pending_worktree_merge = false;
         task.updated_at = chrono::Utc::now();
-            let train_move = corrected_target.as_ref()
-                .filter(|_| req.epic.is_none() && !proof_targets_fix && !risk_fix && !methodology_fix)
-                .and_then(|target| train_parent_move(&self.cas_root, task_store.as_ref(), &task.id, target));
-            let parent_moved = train_move.as_ref()
-                .map(|(old, new)| format!(" Parent moved from train {old} to train {new}."))
-                .unwrap_or_default();
             let target_description = if methodology_fix {
                 format!("Execution methodology corrected to {}.", task.execution_note.as_deref().unwrap_or("<cleared>"))
             } else if risk_fix {
@@ -1628,7 +1602,7 @@ impl CasCore {
                     .as_ref()
                     .map(|target| {
                         format!(
-                            "Work target is now {} @ {}.{parent_moved}",
+                            "Work target is now {} @ {}.",
                             target.repo_selector, target.target_branch
                         )
                     })
@@ -1691,7 +1665,7 @@ impl CasCore {
                     original_updated_at,
                     &supervisor.id,
                     reason,
-                    train_move.as_ref().map(|(old, new)| (old.as_str(), new.as_str())),
+                    None,
                 )
             };
             correction.map_err(|error| McpError {
@@ -1699,12 +1673,6 @@ impl CasCore {
                 message: Cow::from(format!("PROOF-SCOPE FIX REJECTED: {error}")),
                 data: None,
             })?;
-            if let Some((old_parent, new_parent)) = train_move.as_ref() {
-                let moved = |to: &String| Dependency::new(task.id.clone(), to.clone(), DependencyType::ParentChild);
-                if let Err(error) = task_store.publish_dependency_move(&moved(old_parent), &moved(new_parent)) {
-                    tracing::warn!(task_id = %task.id, %error, "cas-cc3a: parent move not queued for cloud sync");
-                }
-            }
             let _ = crate::store::publish_direct_task_write(&self.cas_root, &task.id);
             let result_target = if methodology_fix {
                 format!("Execution methodology corrected to {}. Ordinary delivery and close proofs still apply.", task.execution_note.as_deref().unwrap_or("<cleared>"))
@@ -1723,7 +1691,7 @@ impl CasCore {
                     .as_ref()
                     .map(|target| {
                         format!(
-                            "New work target: {} @ {}.{parent_moved}",
+                            "New work target: {} @ {}.",
                             target.repo_selector, target.target_branch
                         )
                     })
@@ -2289,8 +2257,6 @@ impl CasCore {
                             data: None,
                         })?;
 
-                    // cas-2f4d: a new assignment is staffing, so a frozen train
-                    // refuses it here, on the path MCP and Commander share.
                     if assignment_changes {
                         crate::epic_design_review::ensure_staffing_allowed(&self.cas_root, &task.id)
                             .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
@@ -2422,32 +2388,25 @@ impl CasCore {
                     )),
                     data: None,
                 })?;
-                let target = match find_agent_for_epic_owner(&agents, &new_owner) {
-                    Some(a) => a,
-                    None => {
-                        return Err(McpError {
-                            code: ErrorCode::INVALID_PARAMS,
-                            message: Cow::from(format!(
-                                "epic_verification_owner transfer refused: target \
-                                 '{new_owner}' is not a registered agent identity \
-                                 (fail closed, cas-cc74)."
-                            )),
-                            data: None,
-                        });
-                    }
-                };
-                if let Err(msg) =
+                let canonical_owner = if let Some(target) = find_agent_for_epic_owner(&agents, &new_owner) {
                     validate_epic_owner_target_agent(target, EPIC_OWNER_TARGET_STALE_SECS)
-                {
-                    return Err(McpError {
-                        code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(msg),
-                        data: None,
-                    });
-                }
-
-                // Prefer agent id (stable) — matches factory create preference.
-                let canonical_owner = target.id.clone();
+                        .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+                    target.id.clone()
+                } else {
+                    use crate::cloud::peers::{PeerDiscovery, discover_peers};
+                    let discovery = discover_peers(&self.cas_root, caller_id.as_deref())
+                        .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
+                    let peer = match &discovery {
+                        PeerDiscovery::Found { peers, .. } =>
+                            crate::cloud::peer_mailbox::resolve_peer_target(peers, &new_owner)
+                                .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?,
+                        _ => None,
+                    }.filter(|peer| peer.live && peer.own == Some(true))
+                        .ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, format!(
+                            "epic_verification_owner transfer refused: target '{new_owner}' is not a live registered local supervisor or authenticated same-account supervisor of this project."
+                        )))?;
+                    peer.agent_id.clone()
+                };
                 let by_caller = caller_id
                     .as_deref()
                     .or(caller_name.as_deref())
@@ -3430,38 +3389,6 @@ mod status_transition_tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    #[tokio::test]
-    async fn update_labels_replaces_cut_train_set_gh1891() {
-        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
-        let temp = TempDir::new().unwrap();
-        let core = CasCore::with_daemon(temp.path().to_path_buf(), None, None);
-        let tasks = core.open_task_store().unwrap();
-        tasks.init().unwrap();
-        core.open_agent_store().unwrap().init().unwrap();
-        let mut train = Task::new("cas-cf795".into(), "Release train v4.21".into());
-        train.task_type = TaskType::Epic;
-        train.branch = Some("epic/release-train-v4.21".into());
-        train.labels = vec!["release-train".into(), "release-train-cut".into()];
-        tasks.add(&train).unwrap();
-        let target = super::super::repo_context::effective_epic_ref(
-            temp.path(), train.branch.as_deref().unwrap(),
-        );
-        assert!(super::super::release_train::check_cut_merge(temp.path(), &target, None).is_err());
-
-        for (labels, expected) in [
-            (Some("release-train"), vec!["release-train"]),
-            (Some(" release-train, release-train, ,incident,incident "), vec!["release-train", "incident"]),
-            (None, vec!["release-train", "incident"]),
-            (Some(""), vec![]),
-        ] {
-            let request: TaskUpdateRequest = serde_json::from_value(serde_json::json!({
-                "id": train.id, "labels": labels,
-            })).unwrap();
-            core.cas_task_update(Parameters(request)).await.unwrap();
-            assert_eq!(tasks.get(&train.id).unwrap().labels, expected);
-            assert!(super::super::release_train::check_cut_merge(temp.path(), &target, None).is_ok());
-        }
-    }
 
     #[tokio::test]
     async fn finding_priority_stays_derived_and_the_reply_says_why_gh1636() {
@@ -3942,6 +3869,59 @@ mod epic_owner_transfer_auth_tests {
         a.status = status;
         a.last_heartbeat = chrono::Utc::now();
         a
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peer_epic_owner_transfer_uses_project_directory_cas_90d3() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::matchers::{method, path};
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        core.set_agent_id_for_testing("local".into());
+        let agents = core.open_agent_store().unwrap();
+        agents.register(&Agent::new_with_role("local".into(), "local".into(), AgentRole::Supervisor)).unwrap();
+        let tasks = core.open_task_store().unwrap();
+        let mut epic = cas_types::Task::new("cas-peer-train".into(), "Peer transfer".into());
+        epic.task_type = cas_types::TaskType::Epic;
+        epic.epic_verification_owner = Some("local".into());
+        tasks.add(&epic).unwrap();
+        let server = MockServer::start().await;
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='github.com/acme/owner-transfer'\n").unwrap();
+        crate::cloud::CloudConfig {
+            endpoint: server.uri(), token: Some("fixture-token".into()), ..Default::default()
+        }.save_to_cas_dir(&root).unwrap();
+        let row = |id: &str, role: &str, project: &str, user: &str, age: i64| serde_json::json!({
+            "id": id, "name": id, "agent_type": "primary", "status": "active", "active_tasks": 0,
+            "last_heartbeat": (chrono::Utc::now()-chrono::Duration::seconds(age)).to_rfc3339(),
+            "machine_id": "peer-box", "user_id": user,
+            "metadata": {"role":role,"canonical_id":project,"factory_session":"peer-session","hostname":"peer-box"}
+        });
+        let project = "github.com/acme/owner-transfer";
+        Mock::given(method("GET")).and(path("/api/agents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"agents":[
+                row("local","supervisor",project,"account",0),
+                row("remote-a","supervisor",project,"account",0),
+                row("remote-b","supervisor",project,"account",0),
+                row("foreign","supervisor","github.com/acme/other","account",0),
+                row("teammate","supervisor",project,"other-account",0),
+                row("worker","worker",project,"account",0),
+                row("stale","supervisor",project,"account",600)
+            ]}))).mount(&server).await;
+        for (selector, canonical) in [("remote-a", "remote-a"), ("remote-b@peer-box", "remote-b")] {
+            let request = serde_json::from_value(serde_json::json!({"id":epic.id,"epic_verification_owner":selector})).unwrap();
+            let response = core.cas_task_update(Parameters(request)).await.unwrap();
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+            assert_eq!(tasks.get(&epic.id).unwrap().epic_verification_owner.as_deref(), Some(canonical));
+        }
+        for selector in ["foreign", "teammate", "worker", "stale", "missing"] {
+            let request = serde_json::from_value(serde_json::json!({"id":epic.id,"epic_verification_owner":selector})).unwrap();
+            assert!(core.cas_task_update(Parameters(request)).await.is_err(), "{selector}");
+            assert_eq!(tasks.get(&epic.id).unwrap().epic_verification_owner.as_deref(), Some("remote-b"));
+        }
+        assert_eq!(agents.list(None).unwrap().len(), 1);
     }
 
     #[test]

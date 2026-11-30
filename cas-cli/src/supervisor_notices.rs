@@ -301,11 +301,8 @@ pub(crate) fn orphan_epics(root: &Path, ending: &Agent) -> Result<(), crate::err
     Ok(())
 }
 
-/// The release step a train's supervisor is woken for (cas-dcc9, cas-61e0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseNoticePhase {
-    CutReady,
-    RustRed,
     #[allow(dead_code)] // cas-61e0 sends it on publish.
     PostPublish,
     PostPublishFailed,
@@ -314,21 +311,12 @@ pub(crate) enum ReleaseNoticePhase {
 impl ReleaseNoticePhase {
     pub(crate) fn kind(self) -> &'static str {
         match self {
-            Self::CutReady => "release_cut_ready",
-            Self::RustRed => "train_ci_red",
             Self::PostPublish => "release_post_publish",
             Self::PostPublishFailed => "release_post_publish_failed",
         }
     }
 }
 
-/// One waking release action for the train's owning supervisor, sent once
-/// per `occurrence` (the train revision or version it is about). GH #2310: a
-/// train-gated notice (cut ready, CI red) for an owner that is no supervisor of
-/// this machine belongs to a peer elsewhere, which sends its own copy; a local
-/// supervisor that is not the owner gets none. The post-publish notices take
-/// their owner from the release receipt, which may name `operator`, so they
-/// keep the fallback chain.
 pub(crate) fn release_action(
     root: &Path,
     train: &cas_types::Task,
@@ -336,17 +324,21 @@ pub(crate) fn release_action(
     occurrence: &str,
     detail: &str,
 ) -> Result<(), crate::error::CasError> {
+    release_action_with_context(root, train, phase, occurrence, detail, None)
+}
+
+pub(crate) fn release_action_with_context(
+    root: &Path,
+    train: &cas_types::Task,
+    phase: ReleaseNoticePhase,
+    occurrence: &str,
+    detail: &str,
+    context: Option<serde_json::Value>,
+) -> Result<(), crate::error::CasError> {
     let agents = open_agent_store(root)?.list(None)?;
     let owner = train.epic_verification_owner.as_deref();
-    if matches!(phase, ReleaseNoticePhase::CutReady | ReleaseNoticePhase::RustRed)
-        && owner.is_some_and(|owner| !agents.iter().any(|a| {
-            a.role == AgentRole::Supervisor && (a.id == owner || a.name == owner)
-        }))
-    {
-        return Ok(());
-    }
     let recipient = resolve(&agents, owner, None);
-    enqueue(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id))
+    enqueue_with_context(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id), context)
 }
 
 /// Only CAS-authored rows use this envelope; the daemon checks origin too.

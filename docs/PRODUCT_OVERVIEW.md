@@ -1064,6 +1064,92 @@ Task close shares one delivery-proof budget across merge-state and content check
 
 **Honest runner verdicts.** `worker-check` admits a run only when both the process and its report pass. A nonzero exit beside a passing report is refused with the exit status, not as an assertion failure. A selected test that the run reports skipped is refused as not run. An `it.each` table written with `as const` or `satisfies` names its rows. A table whose rows cannot be named runs its whole spec five times with no name filter, and every iteration must report the same rows. A Playwright setup project that a related run depends on passes without counting toward the proof.
 
+Park records missing local proof and delivery upkeep as warnings. Green lane CI on the delivered tip and named passing tests provide test proof; tests run once without red-first receipts. Risk notes are optional. Repeated verifier rejections advise an independent flow review without blocking repairs on a published table; request_changes accepts missing class selectors. Delivery close does not wait for a batch QA receipt. Fixture and integration receipts suffice for review; unrun rows need no supervisor decision. Independent review owns screenshots, and lane CI runs selected journeys. Release budget misses remain measurements rather than automatically filed tasks.
+
+Cassy no longer creates memory entries from Stop-buffer summaries or copies of incoming prompts. Prompt attribution and tool tracing retain their own history. Upgrade migration m303 removes legacy entries tagged `synthesized` or `user-prompt` and their queued sync copies.
+
+- **Nothing owns main** - an open, cut or frozen release train no longer refuses `worktree_merge` into main or any other branch; only a merge into a cut or frozen train's own lane is refused, and a `release-repair` task still merges while the train is red. A freeze is read only by that merge gate: worker spawns, task starts, CI retries and the supervisor's automatic context clear ignore it. The freeze label still syncs with the train's task row, so a peer machine refuses merges into that lane and nothing else. This replaces the earlier statements that an open train refuses direct main/trunk targets and that a freeze refuses staffing and CI retries.
+
+### Recorded factory windows
+
+`cas scorecard --since <RFC3339> --until <RFC3339>` (also `cas ledger report`)
+reads recorded local facts for `[since, until)`. Both bounds are required and
+cannot be combined with `--release`. Explicit windows make no Cloud or GitHub
+requests, including when `--offline` is omitted. Use `--json` for automation.
+
+The factory section reports distinct recorded refusal calls per observed merge,
+distinct calls by recorded actor (including `unknown`), counts by code,
+supervisor wake injection/start median and nearest-rank p90 per
+harness, proven agent filings, unattributed filings and unique closed issues in
+reconcile receipts updated during the window. Historical refusal facts without
+a call id count individually and are identified. Missing actor, harness and wake
+start evidence stays visible. Receipt update time is an observation, so the true
+issue-close-time count remains unknown. Empty and missing sources are distinct;
+zero merges leaves the refusal ratio unknown. These are retained local records,
+not an assertion of complete fleet coverage.
+
+Native turn identity survives re-registration. The native scanner persists wake
+starts as soon as it sees the authenticated input; it no longer depends on a
+diagnostic report to supply that timestamp. New MCP refusal facts include the
+authenticated caller, role, harness, tool and action, including uncoded errors.
+New issue filings through Cassy retain the caller; historical backfills remain
+unattributed.
+
+Factory workers own one task. Parking, closing or cancelling that task retires the session; supervisors spawn a fresh worker for further work. Existing task queue replacement requests refuse reuse. Claude and Codex workers reaching 200,000 latest-call input tokens checkpoint to their task's artifact directory and restart through the existing recycle lifecycle, preserving the worktree and task binding. Recycling waits for a saved handoff and clean checkout; native token accounting includes cached input and does not use lifetime totals or guessed model windows.
+
+### Codex supervisor delivery and continuity
+
+Codex supervisors receive queued messages at turn start within the existing
+10-row / 5,000-character budget. Overflow remains pending for the next turn;
+new messages also arrive after Cassy MCP calls. Idle wake decisions read the
+supervisor's own account and rollout, including recipient ownership for an
+unbound native session, and preserve the in-flight tool veto.
+
+At an idle boundary, context pressure saves lane facts and gives the supervisor
+one turn to add judgement before restarting its pane. Workers and the factory
+continue running; the replacement receives the saved handoff. The threshold is
+the lower of 80% of the reported window and the configured input cap, which
+defaults to 300,000 tokens; zero disables this automatic reset.
+
+Factory worker and automatic verifier launches omit optional context they do not
+need for their assignment. Codex disables plugin, app and native memory context;
+automatic Codex verifiers also omit the native skill catalog. Claude skips its
+local auto-memory index and imported Exa skill documents. Existing worker skill
+selection and Cassy's on-demand skill tools remain available. The settings apply
+to launches only, preserving shared account files and supervisor configuration.
+
+`system action=report_cas_bug` records every report in the local `bug-reports.jsonl` ledger beside the Cassy store (dedup key, gate codes, actor, task, time). The operator's report files on GitHub at once; an agent's report files, or adds evidence and a +1 to the matching open issue, only once the same refusal key has five ledger rows inside seven days.
+
+### Bounded tool reads
+
+`factory action=worker_status`, `factory action=epic_status id=<epic>` and `factory action=gc_report` default to summaries under 1,500 bytes. `coordination action=remind_list` uses the same budget. Each answer includes its `full=true` command; full views retain the complete existing detail. Explicit worker `summary_mode=true` retains the fast diagnostic view, and `detail=true` retains deferred relay inspection. GC JSON and inventory pages remain available.
+
+Task show and notes keep their 2,000-byte default budget and lead with status, assignee, recorded source branch and next action. `full=true` and UTF-8 byte cursors remain lossless. The coordination schema publishes the reminder full-detail flag.
+
+Compact worker status also retains prior factory session labels for workers carried forward after a supervisor restart. Those labels use the same scoped, deduplicated worker registrations as the roster count.
+
+Default worker status uses the same recovery and state collection as the full view, including stale worker cleanup and orphan task recovery. Compact rows retain assignments, inbox depth, usage limits and reset times, clone paths and supervisor epic attribution. Epic summaries retain the integration target, merge verdict and stacked landing order.
+
+### Recorded factory time sinks
+
+The nightly `cas scorecard --since … --until …` view includes per-task phase intervals and completed median/p90 durations, phase tokens, worker/fleet minute buckets, refusal recovery by code, supervisor no-op rates and wake reasons, CI queue/run timing, review rounds and execution minutes, peer admission latency, tokens per shipped bug fix, observed issue closures, and the five largest recorded time sinks. It reads recorded local observations and retained Actions captures, with censored waits, missing attribution, capture gaps, and overlapping cost categories visible.
+
+- **Playwright authoring and diagnosis** — Builtin skills consolidate twelve reported testing techniques into their existing authoring/configuration references: source staleness inventories, version-aware network facts, header-preserving sabotage, isolated auth state, page-response fixtures, persisted Cancel/Save proof, stretched-link targets, optional dialog handlers, fake media and product timers. The debugging skill points stale-route failures back to the same source inventory.
+
+Review findings declare their impact. Correctness, safety, lost or false signals, and real user-experience gaps block delivery; simplicity, style and fixture-fidelity improvements are consolidated into one follow-up. The user lens covers expected function, clear outcomes and next actions, visual quality against project design/craft guidance, and speed. Missing screenshots warn. Repair reviews receive prior blocking findings, the prior SHA, its diff and consumer search inputs; changed acceptance criteria or modules restore full review. The existing independent review remains the only review gate.
+
+An epic’s verification owner routes notifications and remote worker publications. It does not reserve authority over the train: any live registered project supervisor can resume its merge queue, answer a local verification dispatch or close its deliveries. Queue revisions and advancement leases still protect concurrent publication, and remote park admission still checks the delivery identity and evidence. Owner updates resolve authenticated live peers of the same account and project through the existing Cloud directory as well as local supervisor identities.
+
+Concurrency-risk deliveries and deliveries without a matching scoped-proof receipt previously refused close. Close now records a warning and a counted G-76 or G-79 fact for each missing receipt, and continues through the remaining delivery checks. Integration CI owns the proof.
+
+### Claude supervisor state snapshots
+
+Claude supervisors receive one bounded `<cas-state>` block through UserPromptSubmit, PostToolUse fallback or the MCP response appendix. Its seven fields show open asks, merge holds/conflicts, unresolved CI alerts, worker counts, train state, the next reminder and observed context usage. A shared locked hash receipt suppresses unchanged blocks and resets at SessionStart and PreCompact. Displaying an ask does not resolve it: a linked reply or a task action that resolves its blocker does. Operator messages and blockers retain their full bodies; typed wakes carry message handles; legacy untyped mail retains its full body. The separate Stop no-wake-source notice is removed. Legacy digest delivery remains compatible until the state delivery class is available.
+
+CI reds stay listed until a recorded later green on their branch or train, or closure of the delivery at its alerted tip. Snapshot and receipt failures show a bounded `state: unavailable` diagnostic; a separate reset generation forces refresh even when the previous receipt cannot be deleted.
+
+Factory delivery identity comes from the task's pushed branch tip. Stored anchors retain history, and legacy completion receipts are informational. A takeover worker can push the continued delivery and park it without a supervisor rebind. G-59 rejects empty deliveries and local changes absent from the pushed branch. Independent review and protection of unsaved local work continue to apply.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1265,6 +1351,12 @@ On a Codex supervisor, the typed `/reload-cassy` confirmation keeps its focused 
 - **Heavy and taste worker routing** — Heavy defaults to Claude Opus 5.5 at `xhigh`; taste remains on Claude Fable 5.2 at `high`. Explicit recipes accept supported effort levels without changing lane defaults.
 
 On a fresh macOS installation, bare `cas` points the user to `cas setup` even if the installer has already created local signing state. A configured host or project still takes the factory launch path.
+
+Release train readiness from cut polling, green CI and the progress watchdog uses one durable notice identity: train, tip and sorted child statuses. Notes and repeated polls do not re-arm it. A new tip or child status set can wake the owner again; the watchdog keeps its separate forty-five-minute supervisor escalation and ninety-minute operator page.
+
+### Factory reliability and managed updates
+
+The next train carries the retired train’s runtime fixes: durable spawn admission, launch-specific readiness across sibling MCP fronts, compatible mux spawning, linked-hook configuration and protected-branch update deferral, isolated preflight downloads, link metadata discovery, stale blocker suppression, replicated rollover decisions, collision-free standalone task allocation, origin-only parked delivery admission, and affected locale registration discovery. Release-content proof and frozen QA binding changes from the retired train are excluded.
 
 ## Authoritative Sources
 

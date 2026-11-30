@@ -431,7 +431,7 @@ fn promoted_with(root: &Path, pr: u64, inputs: Option<&Path>, reconciler: &dyn R
 /// it releases that way. Release trains publish tags instead.
 fn promotion_base(root: &Path, repo: &Path) -> Option<String> {
     let factory = crate::config::Config::load(root).ok()?.factory();
-    let staging = factory.epic_base_branch.filter(|_| !factory.release_train)?;
+    let staging = factory.epic_base_branch?;
     let default = crate::mcp::tools::core::task::repo_context::resolve_default_branch(repo).ok()?;
     (staging != default).then_some(default)
 }

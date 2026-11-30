@@ -313,9 +313,12 @@ impl CiWake {
             "runs": self.runs.iter().map(|run| serde_json::json!({
                 "id": run.id, "attempt": run.run_attempt,
                 "name": run.name, "conclusion": run.conclusion, "url": run.html_url,
+                "head_branch": run.head_branch, "head_sha": run.head_sha,
+                "status": run.status, "event": run.event,
             })).collect::<Vec<_>>(),
         })
     }
+
 
     pub(crate) fn description(&self) -> String {
         let run = |run: &CiRun| {
@@ -608,19 +611,7 @@ impl ExternalWakeCondition {
         }
     }
 
-    pub(crate) fn description(&self) -> String {
-        match self {
-            Self::BranchContained {
-                commit,
-                target_branch,
-            } => format!(
-                "external condition satisfied: commit {commit} is contained in {target_branch}"
-            ),
-            Self::TagExists { tag } => {
-                format!("external condition satisfied: tag {tag} exists")
-            }
-        }
-    }
+
 
     pub(crate) fn description_with_observation(
         &self,
@@ -3217,28 +3208,6 @@ esac
         assert_eq!(failure.dedupe_key(), failure.clone().dedupe_key());
     }
 
-    #[test]
-    fn repeated_failure_enqueues_exactly_one_lifecycle_wake_relay() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let queue = SqlitePromptQueueStore::open(temp.path()).unwrap();
-        queue.init().unwrap();
-        let failure = CiFailure {
-            branch: "main".to_string(),
-            head_sha: "abc123".to_string(),
-            run_id: 1,
-            run_url: "https://github.test/runs/1".to_string(),
-            failing_job: "Fast Validation".to_string(),
-            failing_test: None,
-            suppressed_red_runs: Vec::new(),
-            merged_into: None,
-        };
-        assert!(emit_failure(&queue, "factory-session", &failure).unwrap());
-        assert!(!emit_failure(&queue, "factory-session", &failure).unwrap());
-        let rows = queue.peek_all(10).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].source, "lifecycle-wake:ci-red-run:main:abc123");
-        assert!(rows[0].prompt.contains("Failing job: Fast Validation"));
-    }
 
     /// cas-6c13: a red run on a lane already merged into an integration
     /// branch is a critical blocker wake that names that branch.

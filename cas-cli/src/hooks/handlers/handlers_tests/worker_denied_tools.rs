@@ -449,6 +449,9 @@ fn worker_filename_discovery_under_home_is_not_a_credential_read_cas_47e1() {
     for listing in [
         "rg --files /Applications/Postgres.app /opt /usr/local ~/.local/share ~/Library/pnpm 2>/dev/null",
         "find ~ -path '*cas-worker/references/discipline.md' 2>/dev/null",
+        "find node_modules -maxdepth 3 -type l -lname '*apps/*'",
+        "find apps/frontend/node_modules apps/backend/node_modules -maxdepth 2 -type l -lname '/*'",
+        "find apps/frontend/node_modules apps/backend/node_modules -maxdepth 2 -type l -name '/*'",
         // GH #2119, #2061, #2123: the listing sits in a compound command, and
         // its pipe consumers only filter the names.
         "ls /opt; tail -5 install.log && rg --files ~/.local /opt -g initdb -g postgres -g pg_ctl",
@@ -464,6 +467,7 @@ fn worker_filename_discovery_under_home_is_not_a_credential_read_cas_47e1() {
     }
     // A listed name that reaches a reader is still a credential read.
     for command in [
+        "find ~/.config/neonctl -type l -lname '/*'",
         "find ~ -name credentials.json -print0 | sort --files0-from=-",
         "find ~ -name credentials.json | (xargs cat)",
         // Another segment of the compound command reads a store.
@@ -681,6 +685,27 @@ fn worker_dependency_logging_after_a_literal_cd_is_allowed_gh_2171() {
     ] {
         assert_operator_credential_refusal(run(read), read);
     }
+}
+
+/// GH #2458: a worker's backgrounded local journey launcher binds an artifacts
+/// directory, runs a `bash -c` payload that reads `$1` and a local test command,
+/// and sends its output to a log and `/dev/null`. No store is named.
+#[test]
+fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
+    let (_env, config_home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
+    let artifacts = config_home.path().join("artifacts");
+    let launcher = r#"artifacts=ARTIFACTS; nohup bash -c 'JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status"' bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#
+        .replace("ARTIFACTS", &artifacts.display().to_string());
+    assert_eq!(denial(run(&launcher)), None, "{launcher}");
+    // The same launcher shape that hands the payload a store is still refused.
+    let reading = format!(
+        "artifacts={}; nohup bash -c 'cat \"$2/credentials.json\"' bash \"$artifacts\" ~/.config/neonctl > \"$artifacts/read.log\" 2>&1 < /dev/null &",
+        artifacts.display(),
+    );
+    assert_operator_credential_refusal(run(&reading), &reading);
 }
 
 #[test]

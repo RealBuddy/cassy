@@ -200,6 +200,7 @@ test("HUB-J9 on a phone: from the list to a reply and back", async ({ page, jour
   await journey.stage("Scroll back through a long thread", async () => {
     // "Jump to latest" takes its own row above the composer instead of
     // floating over a turn (cas-97ea).
+    await hub.socketOpen(OTTER);
     for (let turn = 1; turn <= 14; turn += 1) hub.supervisorSays(OTTER, `Build step ${turn} of 14 finished; moving on to the next one after checking its logs.`, { kind: "answer" });
     const latest = page.getByRole("log").getByText("Build step 14 of 14 finished; moving on to the next one after checking its logs.");
     await expect(latest).toBeVisible();

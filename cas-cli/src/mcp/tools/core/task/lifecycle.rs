@@ -4,6 +4,20 @@ use crate::mcp::tools::core::workflow::verification_tools::VERIFICATION_REJECTED
 use crate::worktree::GitOperations;
 use thiserror::Error;
 
+fn validate_parent_blockers(epic: Option<&str>, blocked_by: &[String]) -> Result<(), McpError> {
+    if let Some(epic) = epic.filter(|epic| blocked_by.iter().any(|id| id == epic)) {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(format!(
+                "Task cannot be both a child of and blocked by the same task ({epic}). \
+                Use `blocked_by` for peer tasks only."
+            )),
+            data: None,
+        });
+    }
+    Ok(())
+}
+
 /// Typed failures from lifecycle gates. The MCP boundary renders these with
 /// `Display`; lifecycle callers retain the failure kind instead of deriving it
 /// from response text.
@@ -264,6 +278,67 @@ fn worker_start_target_base(git: &GitOperations, target: &str) -> Result<String,
         ));
     }
     Ok(base)
+}
+
+/// GH #2592: cleanup after a merged delivery removes the worker's checkout,
+/// but its registration still names that path, so the successor's start could
+/// not inspect it. Recreate a wholly absent checkout at the worker's own
+/// registered path, detached at the published target base: the start then
+/// prepares the task branch from it like any clean detached checkout. A path
+/// that exists in any form and every surviving branch are left untouched.
+/// A queued start validates the checkout against the worker's own lane before
+/// it reaches the branch logic, so it asks `bind_lane` to attach that lane:
+/// the existing branch as it is, else a new one at the same base.
+fn restore_removed_worker_checkout(
+    worker: &cas_types::Agent,
+    checkout: &std::path::Path,
+    repo_root: &std::path::Path,
+    target: &str,
+    bind_lane: bool,
+) -> Result<(), String> {
+    let absent = matches!(std::fs::symlink_metadata(checkout),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    if !absent || checkout.file_name().and_then(|name| name.to_str()) != Some(worker.name.as_str()) {
+        return Ok(());
+    }
+    let git = GitOperations::new(repo_root.to_path_buf());
+    let base = worker_start_target_base(&git, target)
+        .map_err(|error| format!("Cannot recreate worker checkout {}: {error}", checkout.display()))?;
+    // `--force` also replaces a registration whose directory was deleted by hand.
+    let added = std::process::Command::new("git")
+        .args(["worktree", "add", "--detach", "--force"])
+        .arg(checkout)
+        .arg(&base)
+        .current_dir(repo_root)
+        .output()
+        .map_err(|error| format!("Cannot recreate worker checkout {}: {error}", checkout.display()))?;
+    if !added.status.success() {
+        return Err(format!(
+            "Cannot recreate worker checkout {}: {}",
+            checkout.display(),
+            String::from_utf8_lossy(&added.stderr).trim()
+        ));
+    }
+    if bind_lane {
+        let lane = crate::factory_isolation::expected_worker_branch(&worker.name);
+        let git_in = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git")
+            .current_dir(dir).args(args).output();
+        let exists = git_in(repo_root, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{lane}")])
+            .is_ok_and(|output| output.status.success());
+        let switched = git_in(checkout, &if exists { vec!["switch", &lane] } else { vec!["switch", "-c", &lane] });
+        if let Some(refusal) = switched.as_ref().map_or_else(
+            |error| Some(error.to_string()),
+            |output| (!output.status.success()).then(|| String::from_utf8_lossy(&output.stderr).trim().to_string()),
+        ) {
+            // A half-bound checkout would read as an existing one on retry.
+            let _ = git_in(repo_root, &["worktree", "remove", "--force", &checkout.to_string_lossy()]);
+            return Err(format!("Cannot bind recreated worker checkout {} to {lane}: {refusal}", checkout.display()));
+        }
+    }
+    let _ = git.init_submodules(checkout);
+    let _ = git.mark_config_skip_worktree(checkout);
+    crate::worktree::provision_worker_project_config(repo_root, checkout, &worker.name);
+    Ok(())
 }
 
 fn checkout_task_beside_parked_delivery(
@@ -1566,12 +1641,6 @@ impl CasCore {
         }
         let task_store = self.open_task_store()?;
 
-        let id = task_store.generate_id().map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to generate ID: {e}")),
-            data: None,
-        })?;
-
         let task_type: TaskType = req.task_type.parse().unwrap_or(TaskType::Task);
         let labels: Vec<String> = req
             .labels
@@ -1662,39 +1731,11 @@ impl CasCore {
                     .as_ref()
                     .and_then(|(_, epic, _)| epic.clone())
             });
-        // One integration per release: with no epic, binding or explicit
-        // target, the task joins the open release train rather than the
-        // integration branch (cas-1896). An explicit target_branch is the
-        // hotfix route.
-        // A task aimed at a frozen train joins the next one (cas-2f4d);
-        // only a release repair stays on the frozen train.
-        let frozen_epic = epic_id.as_deref()
-            .filter(|_| task_type != TaskType::Epic
-                && !labels.iter().any(|label| label == crate::mcp::tools::core::workflow::release_freeze::REPAIR_LABEL))
-            .and_then(|epic| task_store.get(epic).ok())
-            .filter(|epic| super::release_train::is_cut_train(epic)
-                || crate::mcp::tools::core::workflow::release_freeze::active(&self.cas_root, epic).is_some())
-            .map(|epic| epic.id);
-        let (release_train, mut release_train_receipt) = if frozen_epic.is_some()
-            || (task_type != TaskType::Epic
-                && epic_id.is_none()
-                && active_binding.is_none()
-                && target_repo.is_none()
-                && target_branch.is_none())
-        {
-            self.release_train_for_new_task(task_store.as_ref()).await?
-        } else {
-            (None, String::new())
-        };
-        let epic_id = match (&frozen_epic, &release_train) {
-            (Some(frozen), Some(next)) => {
-                release_train_receipt.push_str(&format!(
-                    "\n\nTRAIN FROZEN: {frozen} is frozen for release, so this task joins the next train {next}."
-                ));
-                Some(next.clone())
-            }
-            _ => epic_id.or_else(|| release_train.clone()),
-        };
+        let id = task_store.generate_id().map_err(|e| McpError {
+            code: ErrorCode::INTERNAL_ERROR,
+            message: Cow::from(format!("Failed to generate ID: {e}")),
+            data: None,
+        })?;
 
         // Set when the new task overlaps a sibling under its own epic; shown
         // in the create receipt, never a reason to refuse the write.
@@ -1717,10 +1758,8 @@ impl CasCore {
                     blocking_warnings.push(message);
                 }
             }
-            // Every supervisor shares the release train; that is not a
-            // competing plan.
-            if let (Some(epic), Some(creator), None) =
-                (epic_id.as_deref(), created_by.as_deref(), release_train.as_deref())
+            if let (Some(epic), Some(creator)) =
+                (epic_id.as_deref(), created_by.as_deref())
             {
                 if let Some((other_creator, planned_at)) = recent_other_epic_planner(
                     task_store.as_ref(),
@@ -1751,9 +1790,7 @@ impl CasCore {
                 task_store.as_ref(),
                 &req.title,
                 req.description.as_deref().unwrap_or_default(),
-                // Train children are unrelated fixes, so a duplicate among
-                // them still blocks as it did before they shared an epic.
-                epic_id.as_deref().filter(|_| release_train.is_none()),
+                epic_id.as_deref(),
                 task_type == TaskType::Epic,
             )
             .map_err(|error| McpError {
@@ -1792,32 +1829,17 @@ impl CasCore {
 
         // Measurement only: a confirmation never adds a new failure path.
         if confirm_warning {
-            if let (Some(epic),Some(creator),None)=(epic_id.as_deref(),created_by.as_deref(),release_train.as_deref())
+            if let (Some(epic),Some(creator))=(epic_id.as_deref(),created_by.as_deref())
                 && matches!(recent_other_epic_planner(task_store.as_ref(),epic,creator,chrono::Utc::now()),Ok(Some(_)))
             {policy_override_tags=crate::gates::override_tag("G-147",policy_override_tags);}
             let epic_overlap=task_type==TaskType::Epic && matches!(epic_overlap::warning(self,task_store.as_ref(),&req.title,
                 req.description.as_deref().unwrap_or_default()).await,Ok(Some(_)));
             let duplicate=matches!(open_task_similarity(task_store.as_ref(),&req.title,req.description.as_deref().unwrap_or_default(),
-                epic_id.as_deref().filter(|_|release_train.is_none()),task_type==TaskType::Epic),Ok(overlap) if overlap.blocking.is_some());
+                epic_id.as_deref(),task_type==TaskType::Epic),Ok(overlap) if overlap.blocking.is_some());
             if epic_overlap||duplicate{policy_override_tags=crate::gates::override_tag("G-148",policy_override_tags);}
         }
 
-        // Reject the case where the epic and a blocker are the same task (cas-6009).
-        // A task cannot be blocked by its own parent epic — the ParentChild dep and
-        // a Blocks dep would share the same (from_id, to_id) pair, and `dep_remove`
-        // used to delete both silently when given just an ID with no dep_type.
-        if let Some(ref epic) = epic_id {
-            if blocked_by_ids.contains(epic) {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Task cannot be both a child of and blocked by the same task ({epic}). \
-                        Use `blocked_by` for peer tasks only."
-                    )),
-                    data: None,
-                });
-            }
-        }
+        validate_parent_blockers(epic_id.as_deref(), &blocked_by_ids)?;
 
         let execution_note =
             crate::mcp::tools::types::validate_execution_note(req.execution_note.as_deref())
@@ -2165,7 +2187,6 @@ impl CasCore {
                 ))
                 .unwrap_or_default()
             + default_target_warning.as_deref().unwrap_or_default()
-            + &release_train_receipt
             + &crate::task_assignment::test_policy_note(&task.acceptance_criteria)
             + &issue_hint_note;
 
@@ -2259,13 +2280,7 @@ impl CasCore {
                     // checkout sitting on the PREVIOUS epic branch must not
                     // silently strand that epic's commits — base from it, or
                     // say plainly what was left out.
-                    // A fresh release train starts at integration even when
-                    // the caller is still on the frozen train's checkout.
-                    let base_choice = if super::release_train::is_release_train(&task) {
-                        crate::worktree::git::EpicBaseChoice::plain(&resolved.branch_ref)
-                    } else {
-                        git_ops.resolve_epic_base(&resolved.branch_ref)
-                    };
+                    let base_choice = git_ops.resolve_epic_base(&resolved.branch_ref);
                     let base_ref = base_choice.base_ref.clone();
                     let base_sha = if base_choice.used_head {
                         git_ops.ref_sha(&base_ref).unwrap_or_default()
@@ -2785,6 +2800,16 @@ impl CasCore {
                     &self.cas_root, worker, &req.id, artifact_id,
                 )?)
             };
+            // GH #2592: a queue-reserved successor meets its removed checkout
+            // here, before the branch logic below. Resolution errors are the
+            // later declared-repo lookup's to report.
+            if let Ok(Some(context)) = resolve_declared_repo(&task)
+                && let Some(clone) = worker.metadata.get("clone_path")
+            {
+                restore_removed_worker_checkout(
+                    worker, std::path::Path::new(clone), &context.repo_root, &context.target_branch, true,
+                ).map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+            }
             crate::worker_task_queue::ensure_owned_queue_checkout(&self.cas_root, worker, Some(&req.id))?;
             lock
         } else { None };
@@ -3042,6 +3067,8 @@ impl CasCore {
                         crate::worker_task_queue::admit_checkout_switch(&self.cas_root, &worker, &admit_task)
                             .map_err(|error| error.message.into_owned())
                     };
+                    restore_removed_worker_checkout(&worker, worker_checkout, target_repo_root, target_branch, false)
+                        .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
                     let (worker_repo_root, _) = super::repo_context::git_layout(worker_checkout)
                         .map_err(|error| {
                             Self::error(
@@ -5022,146 +5049,26 @@ mod related_recall_response_tests {
         assert!(tasks.iter().all(|task| crate::gates::codes_in(&task.notes).contains(&"G-129")));
     }
 
-    /// cas-1896: one integration per release. A standalone task joins the
-    /// open release train cut from the integration branch (main, or the
-    /// configured staging). A landed train stays available for release
-    /// reconciliation while new work joins its successor. An explicit target
-    /// is a hotfix.
+
     #[tokio::test]
-    async fn standalone_create_joins_the_release_train_on_main_or_staging_cas_1896() {
-        use std::process::Command;
-
+    async fn standalone_create_targets_main_without_creating_a_train() {
         let _env = TestEnvGuard::temp_home();
-        crate::store::known_repos::ensure_host_schema().expect("host registry");
-        let temp = TempDir::new().expect("temporary project");
+        crate::store::known_repos::ensure_host_schema().unwrap();
+        let temp = TempDir::new().unwrap();
         let repo = temp.path();
-        let git = |args: &[&str]| {
-            let output = Command::new("git").args(args).current_dir(repo).output().unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_string()
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.email", "test@cas.test"]);
-        git(&["config", "user.name", "Cassy Test"]);
-        git(&["remote", "add", "origin", "https://github.com/example/target-test.git"]);
-        std::fs::write(repo.join("seed.txt"), "seed\n").unwrap();
-        git(&["add", "seed.txt"]);
-        git(&["commit", "-q", "-m", "seed"]);
-        git(&["branch", "staging"]);
-
-        let core = CasCore::with_daemon(repo.to_path_buf(), None, None);
+        for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base"], vec!["remote", "add", "origin", "https://github.com/example/target-test.git"]] {
+            assert!(std::process::Command::new("git").current_dir(repo).args(args).status().unwrap().success());
+        }
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[factory]\nrelease_train = true\n").unwrap();
+        let core = CasCore::with_daemon(root, None, None);
+        let response = core.cas_task_create(Parameters(plain_task_request("Repair gear bearings"))).await.unwrap();
         let store = core.open_task_store().unwrap();
-        let create = |title: &'static str| {
-            let core = &core;
-            async move {
-                text(core.cas_task_create(Parameters(plain_task_request(title))).await.unwrap())
-            }
-        };
-        let task = |title: &str| {
-            store.list(None).unwrap().into_iter().find(|task| task.title == title).unwrap()
-        };
-        let trains = |integration: &str| {
-            store
-                .list(None)
-                .unwrap()
-                .into_iter()
-                .filter(|t| t.labels.iter().any(|l| l == "release-train"))
-                .filter(|t| {
-                    t.deliverables.work_target.as_ref().unwrap().target_branch == integration
-                })
-                .collect::<Vec<_>>()
-        };
-
-        // GH #1613: trains are opt-in. A fresh project targets the integration branch.
-        let fresh = create("Fresh project").await;
-        assert_eq!(task("Fresh project").deliverables.work_target.unwrap().target_branch, "main");
-        assert!(store.get_parent_epic(&task("Fresh project").id).unwrap().is_none());
-
-        // Cassy's own repository opts in.
-        std::fs::create_dir_all(repo.join(".cas")).unwrap();
-        std::fs::write(repo.join(".cas/config.toml"), "[factory]\nrelease_train = true\n").unwrap();
-        let first = create("Fix one").await;
-
-        let train = trains("main").pop().expect("train opened from main");
-        let lane = train.branch.clone().expect("train lane");
-        assert_eq!(git(&["rev-parse", &lane]), git(&["rev-parse", "main"]));
-        assert_eq!(task("Fix one").deliverables.work_target.unwrap().target_branch, lane);
-
-        let second = create("Fix two").await;
-        assert!(second.contains(&format!("RELEASE TRAIN: joined {}", train.id)), "{second}");
-        assert_eq!(trains("main").len(), 1, "second task joins the same train");
-        assert_eq!(task("Fix two").deliverables.work_target.unwrap().target_branch, lane);
-
-        // The release lands: children merged into the lane, the lane on main.
-        git(&["checkout", "-q", &lane]);
-        std::fs::write(repo.join("fix.txt"), "fix\n").unwrap();
-        git(&["add", "fix.txt"]);
-        git(&["commit", "-q", "-m", "fixes"]);
-        git(&["checkout", "-q", "main"]);
-        git(&["merge", "-q", "--no-ff", &lane]);
-        for title in ["Fix one", "Fix two"] {
-            let mut child = task(title);
-            child.status = TaskStatus::Closed;
-            store.update(&child).unwrap();
-        }
-        create("Fix three").await;
-        let landed_train = store.get(&train.id).unwrap();
-        assert_eq!(landed_train.status, train.status);
-        assert_eq!(landed_train.closed_at, train.closed_at);
-        let open: Vec<_> = trains("main")
-            .into_iter()
-            .filter(|t| t.id != train.id && !t.is_terminal())
-            .collect();
-        assert_eq!(open.len(), 1, "next train opens");
-        assert_eq!(
-            task("Fix three").deliverables.work_target.unwrap().target_branch,
-            open[0].branch.clone().unwrap()
-        );
-
-        // A hotfix names the trunk and skips the train.
-        core.cas_task_create_with_target(plain_task_request("Hotfix"), None, Some("main"), false)
-            .await
-            .unwrap();
-        assert_eq!(task("Hotfix").deliverables.work_target.unwrap().target_branch, "main");
-
-        // Staging-first repositories cut the train from staging.
-        std::fs::write(
-            repo.join(".cas/config.toml"),
-            "[factory]\nepic_base_branch = \"staging\"\nrelease_train = true\n",
-        )
-        .unwrap();
-        let staged = create("Use staging").await;
-        assert!(staged.contains("RELEASE TRAIN: opened"), "{staged}");
-        let staging_train = trains("staging").pop().expect("train opened from staging");
-        let staging_lane = staging_train.branch.clone().unwrap();
-        assert_eq!(git(&["rev-parse", &staging_lane]), git(&["rev-parse", "staging"]));
-        assert_eq!(task("Use staging").deliverables.work_target.unwrap().target_branch, staging_lane);
-
-        // release_train=false restores the per-task integration target.
-        std::fs::write(
-            repo.join(".cas/config.toml"),
-            "[factory]\nepic_base_branch = \"staging\"\nrelease_train = false\n",
-        )
-        .unwrap();
-        let off = create("No train").await;
-        assert!(!off.contains("RELEASE TRAIN"), "{off}");
-        assert_eq!(task("No train").deliverables.work_target.unwrap().target_branch, "staging");
-        assert!(store.get_parent_epic(&task("No train").id).unwrap().is_none());
-
-        // GH #1613: with trains off, a close leaves the train for the
-        // integration branch and the emptied train is cancelled.
-        let close: crate::mcp::tools::types::TaskCloseRequest =
-            serde_json::from_value(serde_json::json!({"id": task("Use staging").id, "reason": "done"}))
-                .unwrap();
-        let _ = core.cas_task_close(Parameters(close)).await;
-        let healed = task("Use staging");
-        assert_eq!(healed.deliverables.work_target.unwrap().target_branch, "staging");
-        assert!(store.get_parent_epic(&healed.id).unwrap().is_none());
-        assert!(healed.notes.contains(&staging_train.id), "{}", healed.notes);
-        for train in trains("staging").into_iter().chain(trains("main")) {
-            assert!(train.is_terminal(), "{train:?}");
-        }
-        assert_eq!(store.get(&staging_train.id).unwrap().status, TaskStatus::Cancelled);
+        let tasks = store.list(None).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].deliverables.work_target.as_ref().map(|target| target.target_branch.as_str()), Some("main"), "{response:?}");
+        assert!(store.get_parent_epic(&tasks[0].id).unwrap().is_none());
+        assert!(tasks.iter().all(|task| task.task_type != TaskType::Epic));
     }
 
     #[tokio::test]
@@ -5599,26 +5506,17 @@ mod related_recall_response_tests {
                 .unwrap();
             let parent = store.get_parent_epic(&child.id).unwrap().map(|t| t.id);
             let inherits = matches!(case, "default" | "standalone-active");
-            // cas-1896: with no eligible binding the follow-up rides the release train.
-            let train = parent
-                .as_deref()
-                .and_then(|id| store.get(id).ok())
-                .filter(super::super::release_train::is_release_train);
-            let rides_train =
-                matches!(case, "no-lease" | "expired" | "blocked" | "other-agent" | "empty-epic");
-            assert_eq!(train.is_some(), rides_train, "{case}: {response}");
-            let train_lane = train.as_ref().and_then(|t| t.branch.clone()).unwrap_or_default();
             let expected_epic = match case {
                 "default" => Some(epic.id.clone()),
                 "explicit-epic" => Some(alternate.id.clone()),
-                _ => train.as_ref().map(|t| t.id.clone()),
+                _ => None,
             };
             assert_eq!(parent, expected_epic, "{case}: {response}");
             let expected_branch = match case {
                 "default" | "standalone-active" => LANE,
                 "explicit-epic" => "epic/alternate-release",
                 "explicit-target" => "release/operator",
-                _ => train_lane.as_str(),
+                _ => "main",
             };
             assert_eq!(
                 child
