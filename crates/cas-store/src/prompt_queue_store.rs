@@ -2682,6 +2682,15 @@ const PROMPT_QUEUE_RECIPIENT_SEEN_POLL_SETTLED_MIGRATION: &str = r#"
 ALTER TABLE prompt_queue_recipient_seen ADD COLUMN poll_settled TEXT;
 "#;
 
+/// cas-bfef: set when a turn-start hook showed this recipient only a wake line
+/// for the row, so the receipt says "hook_surfaced" while the body has not been
+/// shown. The first `inbox_poll` that renders the body clears it, so only a
+/// later poll reads as a replay. Store-local `ensure_column` plus ledger
+/// migration m306.
+const PROMPT_QUEUE_RECIPIENT_SEEN_WAKE_LINE_ONLY_MIGRATION: &str = r#"
+ALTER TABLE prompt_queue_recipient_seen ADD COLUMN wake_line_only_at TEXT;
+"#;
+
 /// cas-6853 (communication contract v2, P2.4/P3.7): broadcast audience
 /// policy. A newer `all_workers` row with the same `supersede_key` replaces an
 /// older one for every recipient that has not read it. `sticky` marks
@@ -3234,6 +3243,15 @@ pub trait PromptQueueStore: Send + Sync {
 
     /// cas-1f0c: whether `recipient` holds a body fallback for `prompt_id`.
     fn teams_body_fallback_claimed(&self, prompt_id: i64, recipient: &str) -> Result<bool>;
+
+    /// cas-bfef: a hook showed `recipient` only a wake line for `prompt_id`;
+    /// its `hook_surfaced` receipt does not mean the body was shown.
+    fn record_wake_line_only(&self, prompt_id: i64, recipient: &str) -> Result<()>;
+
+    /// cas-bfef: clear the wake-line-only mark for `prompt_id` under any of
+    /// `recipients`, as the `inbox_poll` that renders the body. `true` when a
+    /// mark was set, so that poll is the body's first showing.
+    fn take_wake_line_only(&self, prompt_id: i64, recipients: &[String]) -> Result<bool>;
 
     /// cas-ad92: the hook-free counterpart of
     /// [`Self::surface_wake_named_for_recipient`] for an `inbox_poll` that
@@ -8203,6 +8221,33 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                 params![prompt_id, recipient],
             )?;
             Ok(())
+        })
+    }
+
+    fn record_wake_line_only(&self, prompt_id: i64, recipient: &str) -> Result<()> {
+        crate::shared_db::with_write_retry(|| {
+            let conn = crate::shared_db::lock_connection(&self.conn)?;
+            conn.execute(
+                "UPDATE prompt_queue_recipient_seen SET wake_line_only_at = ?
+                  WHERE prompt_id = ? AND recipient = ? AND source = 'hook_surfaced'",
+                params![Utc::now().to_rfc3339(), prompt_id, recipient],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn take_wake_line_only(&self, prompt_id: i64, recipients: &[String]) -> Result<bool> {
+        crate::shared_db::with_write_retry(|| {
+            let conn = crate::shared_db::lock_connection(&self.conn)?;
+            let mut taken = false;
+            for recipient in recipients {
+                taken |= conn.execute(
+                    "UPDATE prompt_queue_recipient_seen SET wake_line_only_at = NULL
+                      WHERE prompt_id = ? AND recipient = ? AND wake_line_only_at IS NOT NULL",
+                    params![prompt_id, recipient],
+                )? > 0;
+            }
+            Ok(taken)
         })
     }
 
