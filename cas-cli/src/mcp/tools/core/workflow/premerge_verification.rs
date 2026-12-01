@@ -294,7 +294,7 @@ struct TargetAdvance {
 mod peer;
 mod carryover;
 mod automatic;
-pub(crate) use automatic::waiting_on_exhausted_accounts;
+pub(crate) use automatic::{direct_verdict, waiting_on_exhausted_accounts};
 mod review_scope;
 #[cfg(test)]
 pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prompt as verifier_prompt};
@@ -1676,8 +1676,15 @@ impl CasCore {
                         task.id,
                     )));
                 }
+                // GH #2405: an expired hold names the supervisor's route; the
+                // retry already tried to reclaim it.
+                let route = if dispatch.deadline_at <= chrono::Utc::now() {
+                    format!(" {}", automatic::direct_verdict(dispatch))
+                } else {
+                    String::new()
+                };
                 return Err(premerge_verification_refusal(format!(
-                    "task {}: merge held on verification dispatch {} ({:?}); finish this exact verdict before retrying the merge",
+                    "task {}: merge held on verification dispatch {} ({:?}); finish this exact verdict before retrying the merge.{route}",
                     task.id, dispatch.id, dispatch.state
                 )));
             }
@@ -2260,7 +2267,7 @@ mod tests {
 
     #[test]
     fn expired_dead_claim_merge_retry_preserves_candidate_cas_de6d() {
-        for case in ["dead", "timedout-dead", "live", "unreadable", "mismatch", "shutdown", "unknown", "foreign", "unexpired", "other-owner", "stale-heartbeat"] {
+        for case in ["dead", "timedout-dead", "live", "unreadable", "mismatch", "shutdown", "unknown", "foreign", "unexpired", "other-owner", "stale-heartbeat", "question-sibling"] {
             let mut env = crate::test_support::TestEnvGuard::temp_home();
             crate::store::known_repos::ensure_host_schema().unwrap();
             let dir = tempfile::tempdir().unwrap();
@@ -2282,6 +2289,7 @@ mod tests {
             let core = CasCore::with_daemon(root.clone(), None, None);
             let mut owner = cas_types::Agent::new_with_role("owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
             owner.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
+            if case == "question-sibling" { owner.factory_session = Some("ready-session".into()); }
             let agents = core.open_agent_store().unwrap();
             agents.register(&owner).unwrap();
             core.bind_agent_identity(owner.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
@@ -2305,7 +2313,7 @@ mod tests {
             let mut process = std::process::Command::new("true").spawn().unwrap();
             child.pid = Some(process.id());
             process.wait().unwrap();
-            if matches!(case, "live" | "unreadable" | "mismatch" | "shutdown" | "stale-heartbeat") {
+            if matches!(case, "live" | "unreadable" | "mismatch" | "shutdown" | "stale-heartbeat" | "question-sibling") {
                 child.pid = Some(std::process::id());
                 crate::mcp::daemon::stamp_pid_fingerprint(&mut child, std::process::id());
                 if case == "mismatch" { child.pid_starttime = Some(child.pid_starttime.expect("readable fixture fingerprint") + 1); }
@@ -2329,7 +2337,19 @@ mod tests {
                 assert_eq!(serde_json::to_value(fenced).unwrap(), serde_json::to_value(before).unwrap(), "{case}");
                 continue;
             }
-            if case == "shutdown" {
+            if case == "question-sibling" {
+                // GH #2405: the verifier asked its question and exited, so the
+                // expired claim holds a supervisor_call, not a verdict.
+                let asker = CasCore::with_daemon(root.clone(), None, None);
+                asker.bind_agent_identity(child.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+                let request = serde_json::from_value(serde_json::json!({
+                    "task_id": task.id, "dispatch_id": dispatch.id,
+                    "status": "supervisor_call", "summary": "Is the deferred journey acceptable?",
+                })).unwrap();
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+                    .block_on(asker.cas_verification_add(rmcp::handler::server::wrapper::Parameters(request))).unwrap();
+            }
+            if matches!(case, "shutdown" | "question-sibling") {
                 child.status = cas_types::AgentStatus::Shutdown;
                 agents.update(&child).unwrap();
             }
@@ -2346,6 +2366,15 @@ mod tests {
                 agents.register(&peer).unwrap();
                 let retry = CasCore::with_daemon(root.clone(), None, None);
                 retry.bind_agent_identity(peer.id, crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+                retry
+            } else if case == "question-sibling" {
+                // The retry arrives on another live identity of the owner's session.
+                let mut sibling = cas_types::Agent::new_with_role("sibling-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+                sibling.machine_id = owner.machine_id.clone();
+                sibling.factory_session = owner.factory_session.clone();
+                agents.register(&sibling).unwrap();
+                let retry = CasCore::with_daemon(root.clone(), None, None);
+                retry.bind_agent_identity(sibling.id, crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
                 retry
             } else { core.clone() };
             let before = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
@@ -2379,8 +2408,11 @@ mod tests {
             assert_eq!(current.repository, dispatch.repository);
             assert_eq!(current.requested_at, dispatch.requested_at);
             assert_eq!(current.receipt_id, dispatch.receipt_id);
-            assert!(cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().is_none());
-            let recover = matches!(case, "dead" | "timedout-dead" | "mismatch" | "shutdown");
+            assert_eq!(
+                cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().map(|verdict| verdict.status),
+                (case == "question-sibling").then_some(VerificationStatus::SupervisorCall), "{case}",
+            );
+            let recover = matches!(case, "dead" | "timedout-dead" | "mismatch" | "shutdown" | "question-sibling");
             let audits: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM events WHERE json_extract(metadata,'$.code')='expired_verifier_claim_recovered' AND json_extract(metadata,'$.dispatch_id')=?1",
                 [&dispatch.id], |row| row.get(0),

@@ -304,12 +304,26 @@ pub(super) fn escalate_expired_verification_dispatches(
         .into_iter()
         .take(RELAYS_PER_SWEEP)
         .filter(|dispatch| {
-            let detail = format!(
-                "Verification dispatch {} for {} passed its deadline {} with no verdict. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
-                dispatch.id,
-                dispatch.task_id,
-                dispatch.deadline_at.to_rfc3339()
-            );
+            // GH #2405: a verifier that asked a question left a supervisor_call,
+            // not silence; the retry reclaims its expired claim on this dispatch.
+            let asked = cas_store::get_verification_for_dispatch(cas_dir, &dispatch.id)
+                .ok().flatten().is_some_and(|verdict| verdict.status == cas_types::VerificationStatus::SupervisorCall);
+            let detail = if asked {
+                format!(
+                    "Verification dispatch {} for {} passed its deadline {} with its verifier's question unanswered. Retry the close or merge that opened it to restart Cassy's daemon-owned verifier on this exact dispatch, or answer it directly. {}",
+                    dispatch.id,
+                    dispatch.task_id,
+                    dispatch.deadline_at.to_rfc3339(),
+                    crate::mcp::tools::core::workflow::premerge_verification::direct_verdict(dispatch),
+                )
+            } else {
+                format!(
+                    "Verification dispatch {} for {} passed its deadline {} with no verdict. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
+                    dispatch.id,
+                    dispatch.task_id,
+                    dispatch.deadline_at.to_rfc3339()
+                )
+            };
             let overdue = (now - dispatch.deadline_at).num_seconds().max(0) as u64;
             matches!(
                 enqueue_worker_attention_relay_detail(
