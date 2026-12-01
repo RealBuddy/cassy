@@ -921,12 +921,10 @@ fn acquire_sources(
 
     let github_repo = config.issue_repo_registry_for_project(project_root).project;
     let mut release = None;
-    let mut issues = Vec::new();
     let mut assets = Vec::new();
     let mut release_pr = None;
     let mut counting_window = None;
-    let mut issues_still_open = Vec::new();
-    let mut issues_closed_outside = Vec::new();
+    let mut closures = ClosureSnapshot::default();
 
     if let Some(repo) = &github_repo {
         match gh_json(
@@ -1012,28 +1010,46 @@ fn acquire_sources(
             std::thread::sleep(pause);
         };
         match gather_closures(fetch, &referenced, counting_window.as_ref(), repo, Utc::now, sleep) {
-            Ok(snapshot) => {
-                issues = snapshot.closed;
-                for issue in &mut issues {
-                    issue.theme = classify_area(&issue.title, "");
-                }
-                issues_still_open = snapshot.still_open;
-                issues_closed_outside = snapshot.closed_outside;
-                if !snapshot.missing.is_empty() {
-                    warnings.push(format!(
-                        "GitHub issues: referenced issues not found: {}",
-                        snapshot
-                            .missing
-                            .iter()
-                            .map(|number| format!("#{number}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-            }
+            Ok(snapshot) => closures = snapshot,
             Err(error) => warnings.push(format!(
                 "GitHub issues: {error}; remedy `gh issue list --repo {repo} --state all`"
             )),
+        }
+        if let Some(metadata) = &release
+            && metadata.is_draft != Some(true)
+            && let Some(published) = parse_utc(metadata.published_at.as_deref())
+        {
+            match fetch_tagged_closures(project_root, repo, tag, published) {
+                Ok(tagged) => {
+                    let numbers: BTreeSet<_> = tagged.iter().map(|issue| issue.number).collect();
+                    closures
+                        .closed
+                        .retain(|issue| !numbers.contains(&issue.number));
+                    closures.still_open.retain(|number| !numbers.contains(number));
+                    closures
+                        .closed_outside
+                        .retain(|number| !numbers.contains(number));
+                    closures.missing.retain(|number| !numbers.contains(number));
+                    closures.closed.extend(tagged);
+                    closures.closed.sort_by_key(|issue| issue.number);
+                    closures.closed.dedup_by_key(|issue| issue.number);
+                }
+                Err(error) => warnings.push(format!("GitHub issues linking {tag}: {error}")),
+            }
+        }
+        if !closures.missing.is_empty() {
+            warnings.push(format!(
+                "GitHub issues: referenced issues not found: {}",
+                closures
+                    .missing
+                    .iter()
+                    .map(|number| format!("#{number}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        for issue in &mut closures.closed {
+            issue.theme = classify_area(&issue.title, "");
         }
     } else {
         warnings.push(
@@ -1064,7 +1080,7 @@ fn acquire_sources(
         ));
     }
 
-    let issue_count = issues.len();
+    let issue_count = closures.closed.len();
     let changes = changelog
         .as_ref()
         .map(|section| changelog_changes(&section.body))
@@ -1074,15 +1090,15 @@ fn acquire_sources(
         changes,
         release_pr,
         closure_window: counting_window,
-        issues_still_open,
-        issues_closed_outside,
+        issues_still_open: closures.still_open,
+        issues_closed_outside: closures.closed_outside,
         changelog,
         changelog_path,
         release_notes,
         release_note_articles: release_note_draft.articles,
         release_note_user_punch: release_note_draft.user_punch,
         release,
-        issues,
+        issues: closures.closed,
         assets,
         release_evidence,
         github_repo,
@@ -1663,6 +1679,62 @@ pub(crate) fn publication_epic_for_reports(cas_root: &Path, files: &[PathBuf]) -
     released.or(Some(focused))
 }
 
+fn fetch_tagged_closures(
+    project_root: &Path,
+    repo: &str,
+    tag: &str,
+    published: DateTime<Utc>,
+) -> anyhow::Result<Vec<GithubIssue>> {
+    let release_url = format!("https://github.com/{repo}/releases/tag/{tag}");
+    let search = format!(
+        "\"{release_url}\" in:comments closed:>={}",
+        published.date_naive()
+    );
+    let value = gh_json(
+        project_root,
+        &[
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "closed",
+            "--search",
+            &search,
+            "--limit",
+            "1000",
+            "--json",
+            "number,title,url,state,closedAt,labels,body,comments",
+        ],
+    )?;
+    let url = Regex::new(r#"https://[^\s<>()\[\]"'`]+"#).expect("comment URL regex");
+    let numbers = value
+        .as_array()
+        .context("expected a GitHub issue list")?
+        .iter()
+        .filter_map(|issue| {
+            let closed = parse_utc(issue.get("closedAt").and_then(Value::as_str))?;
+            if closed < published {
+                return None;
+            }
+            let comments = issue.get("comments")?.as_array()?;
+            comments
+                .iter()
+                .filter_map(|comment| comment.get("body")?.as_str())
+                .flat_map(|body| url.find_iter(body))
+                .any(|link| {
+                    link.as_str()
+                        .trim_end_matches(['.', ',', ';', ':', '!'])
+                        .split(['?', '#'])
+                        .next()
+                        == Some(release_url.as_str())
+                })
+                .then_some(issue.get("number")?.as_u64()?)
+        })
+        .collect();
+    Ok(classify_closures(&value, &numbers, None, repo).closed)
+}
+
 /// Split one snapshot of issue states into this release's closures.
 fn classify_closures(
     value: &Value,
@@ -1996,6 +2068,11 @@ fn assemble_markdown(
         _ => method.push(
             "No merged release PR was found, so every referenced closed issue counts.".to_string(),
         ),
+    }
+    if sources.release.as_ref().is_some_and(|release| {
+        release.is_draft != Some(true) && parse_utc(release.published_at.as_deref()).is_some()
+    }) {
+        method.push("An issue also counts once if it closed at or after publication and a comment links to this exact release, even outside the PR window.".to_string());
     }
     method.extend(zero_notes);
     if !unavailable.is_empty() {
