@@ -471,17 +471,114 @@ pub(crate) fn queue_merged_lane_parked_notice(
     })
 }
 
-pub(crate) fn premerge_repair_worker_available(cas_root: &Path, task: &cas_types::Task) -> Result<bool, String> {
-    Ok(task.assignee.is_some() && matches!(auto_unblock_worker_target(cas_root, task)?, AutoUnblockWorkerTarget::Worker(_)))
+/// cas-1909: how a finding that returns a task reaches the task's owner.
+enum OwnerRoute {
+    /// Registered with a fresh heartbeat: the prompt wakes it.
+    Live(String),
+    /// Dead or retired but still bound to the task: the prompt follows a
+    /// same-name relaunch of its recorded recipe.
+    Relaunch(cas_types::Agent, cas_mux::WorkerSpec),
+    /// No owner to wake or relaunch; the supervisor decides.
+    Unreachable,
+}
+
+fn owner_route(cas_root: &Path, task: &cas_types::Task) -> Result<OwnerRoute, String> {
+    if let AutoUnblockWorkerTarget::Worker(name) = auto_unblock_worker_target(cas_root, task)? {
+        return Ok(OwnerRoute::Live(name));
+    }
+    let Some(assignee) = task.assignee.as_deref() else {
+        return Ok(OwnerRoute::Unreachable);
+    };
+    let agents = crate::store::open_agent_store(cas_root)
+        .map_err(|error| format!("agent store open failed while resolving the task owner: {error}"))?;
+    let named = agents
+        .list(None)
+        .map_err(|error| format!("agent list failed while resolving the task owner: {error}"))?
+        .into_iter()
+        .filter(|agent| agent.role == AgentRole::Worker && (agent.name == assignee || agent.id == assignee))
+        .collect::<Vec<_>>();
+    // A late heartbeat or a same-name successor is not a dead owner: a running
+    // harness keeps its unsaved work, and the daemon refuses to stop it.
+    if named.iter().any(|agent| crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live()) {
+        return Ok(OwnerRoute::Unreachable);
+    }
+    let Some(owner) = named
+        .into_iter()
+        .filter(|agent| agent.factory_session.is_some())
+        .max_by_key(|agent| agent.registered_at)
+    else {
+        return Ok(OwnerRoute::Unreachable);
+    };
+    Ok(match crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(&owner) {
+        Ok(spec) => OwnerRoute::Relaunch(owner, spec),
+        Err(_) => OwnerRoute::Unreachable,
+    })
+}
+
+/// Queue the dead owner's same-name relaunch once; the daemon refuses it when a
+/// live pane already holds the name. A pending relaunch keeps prompts for the
+/// name from being withdrawn as sent to a retired worker.
+fn queue_owner_relaunch(
+    cas_root: &Path,
+    owner: &cas_types::Agent,
+    spec: &cas_mux::WorkerSpec,
+) -> Result<(), String> {
+    let session = owner.factory_session.as_deref();
+    let spawns = crate::store::open_spawn_queue_store(cas_root)
+        .map_err(|error| format!("spawn queue open failed: {error}"))?;
+    if spawns.has_pending_spawn(&owner.name, session).map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let mut recipe = serde_json::to_value(spec).map_err(|error| error.to_string())?;
+    recipe["dead_worker_recovery"] = serde_json::Value::Bool(true);
+    spawns
+        .enqueue_recycle(&owner.name, Some(&recipe.to_string()), session)
+        .map_err(|error| format!("owner relaunch enqueue failed: {error}"))?;
+    let _ = cas_factory::notify_daemon(cas_root);
+    Ok(())
+}
+
+/// cas-1909: relaunch a dead or retired owner of a task Cassy just returned.
+/// `false` means the owner is live or absent, so the caller's prompt already
+/// reaches it or the supervisor must decide.
+pub(crate) fn relaunch_dead_task_owner(cas_root: &Path, task: &cas_types::Task) -> Result<bool, String> {
+    let OwnerRoute::Relaunch(owner, spec) = owner_route(cas_root, task)? else {
+        return Ok(false);
+    };
+    queue_owner_relaunch(cas_root, &owner, &spec)?;
+    Ok(true)
+}
+
+/// Whether a task Cassy returns can reach its owner: live, or relaunchable.
+pub(crate) fn returned_task_owner_reachable(cas_root: &Path, task: &cas_types::Task) -> Result<bool, String> {
+    Ok(task.assignee.is_some() && !matches!(owner_route(cas_root, task)?, OwnerRoute::Unreachable))
+}
+
+/// cas-1909: wake the owner of a returned task with the finding; a dead or
+/// retired owner is relaunched first so the prompt is delivered to its
+/// successor. `None` when nobody can be woken or relaunched.
+fn queue_returned_task_notice(
+    cas_root: &Path,
+    task: &cas_types::Task,
+    content: impl FnOnce(&str) -> (String, String, String),
+) -> Result<Option<i64>, String> {
+    match owner_route(cas_root, task)? {
+        OwnerRoute::Live(worker_name) => enqueue_worker_notice(cas_root, task, &worker_name, content).map(Some),
+        OwnerRoute::Relaunch(owner, spec) => {
+            queue_owner_relaunch(cas_root, &owner, &spec)?;
+            enqueue_worker_notice_in(cas_root, task, &owner.name, owner.factory_session.as_deref(), content).map(Some)
+        }
+        OwnerRoute::Unreachable => Ok(None),
+    }
 }
 
 /// The dispatch is the repair receipt and queue identity, including after restart.
 pub(crate) fn queue_premerge_repair_notice(
     cas_root: &Path, task: &cas_types::Task, dispatch_id: &str, findings: &str,
 ) -> Result<Option<i64>, String> {
-    queue_assignee_notice(cas_root, task, |worker_name| (
+    queue_returned_task_notice(cas_root, task, |worker_name| (
         format!("cassy-premerge-repair:{dispatch_id}:worker:{worker_name}"),
-        format!("Task {} is Open again after a non-behavioural review rejection ({dispatch_id}). Findings: {findings}\nStart task {} again, apply the findings on your delivery branch, commit, push and close. A new source commit and independent approval are required. This is the single automatic repair round; another rejection holds for the supervisor.", task.id, task.id),
+        format!("Task {} is Open again after a review rejection ({dispatch_id}). Findings: {findings}\nStart task {} again, apply the findings on your delivery branch, commit, push and close. A new source commit and independent approval are required. This is the single automatic repair round; another rejection holds for the supervisor.", task.id, task.id),
         format!("Review repair returned to worker: {}", task.id),
     ))
 }
@@ -494,7 +591,7 @@ pub(crate) fn queue_rejected_merge_reopen_notice(
     verification_id: &str,
     findings: &str,
 ) -> Result<Option<i64>, String> {
-    queue_assignee_notice(cas_root, task, |worker_name| {
+    queue_returned_task_notice(cas_root, task, |worker_name| {
         (
             format!("cassy-merge-rejected:{verification_id}:worker:{worker_name}"),
             format!(
@@ -632,11 +729,23 @@ fn enqueue_worker_notice(
     worker_name: &str,
     content: impl FnOnce(&str) -> (String, String, String),
 ) -> Result<i64, String> {
-    let queue = crate::store::open_prompt_queue_store(cas_root)
-        .map_err(|error| format!("worker notice queue open failed: {error}"))?;
     let factory_session = std::env::var("CAS_FACTORY_SESSION")
         .ok()
         .filter(|session| !session.trim().is_empty());
+    enqueue_worker_notice_in(cas_root, task, worker_name, factory_session.as_deref(), content)
+}
+
+/// [`enqueue_worker_notice`] in an explicit factory session, for a worker whose
+/// registration names the session instead of this process's environment.
+fn enqueue_worker_notice_in(
+    cas_root: &Path,
+    task: &cas_types::Task,
+    worker_name: &str,
+    factory_session: Option<&str>,
+    content: impl FnOnce(&str) -> (String, String, String),
+) -> Result<i64, String> {
+    let queue = crate::store::open_prompt_queue_store(cas_root)
+        .map_err(|error| format!("worker notice queue open failed: {error}"))?;
     let (key, prompt, summary) = content(worker_name);
     if worker_name.contains('@') {
         return crate::cloud::peer_mailbox::worker_notice(cas_root, task, worker_name, &key, &prompt, &summary)?
@@ -646,7 +755,7 @@ fn enqueue_worker_notice(
         "supervisor",
         worker_name,
         &prompt,
-        factory_session.as_deref(),
+        factory_session,
         Some(&summary),
         Some(cas_store::NotificationPriority::Normal),
         &key,
