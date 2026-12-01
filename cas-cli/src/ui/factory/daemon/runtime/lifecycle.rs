@@ -4327,6 +4327,7 @@ impl FactoryDaemon {
             notify_rx,
             dead_workers: std::collections::HashSet::new(),
             recent_worker_exits: Vec::new(),
+            autostaff: Default::default(),
             reported_unavailable_workers: std::collections::HashMap::new(),
             last_usage_limit_scan: None,
             open_operator_notices: std::collections::HashMap::new(),
@@ -5878,6 +5879,19 @@ impl FactoryDaemon {
                     enqueue_worker_attention_relay_for_episode(&cas_dir, event, *episode_start);
                 }
             });
+        }
+
+        // cas-0098b: the operator's autostaff policy runs when the snapshot
+        // that decides staffing changed; the morning line once a local day.
+        if !self.app.is_worker_host() {
+            let staff = self.autostaff.changed(self.app.unfiltered_director_data());
+            let report = self.autostaff.report_due(chrono::Utc::now());
+            if staff || report {
+                let (cas_dir, session) = (self.app.cas_dir().to_path_buf(), self.session_name.clone());
+                store_worker.submit("autostaff", move || {
+                    crate::factory_autostaff::run_job(&cas_dir, &session, staff, report);
+                });
+            }
         }
 
         // Handle epic state transitions

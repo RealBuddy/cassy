@@ -1138,6 +1138,15 @@ fn every_settable_factory_key_round_trips_through_get_and_list_cas_1a05() {
         ("factory.ai_enrichment.api_key_env", "LOCAL_MODEL_KEY", "LOCAL_MODEL_KEY"),
         ("factory.ai_enrichment.model", "local-summary-1", "local-summary-1"),
         ("factory.ai_enrichment.effort", "low", "low"),
+        ("factory.autostaff.enabled", "true", "true"),
+        ("factory.autostaff.max_workers", "4", "4"),
+        ("factory.autostaff.max_priority", "0", "0"),
+        ("factory.autostaff.require_github_issue", "false", "false"),
+        ("factory.autostaff.bugs_only", "false", "false"),
+        ("factory.autostaff.target", "staging", "staging"),
+        ("factory.autostaff.cli", "codex", "codex"),
+        ("factory.autostaff.model", "gpt-5", "gpt-5"),
+        ("factory.autostaff.effort", "high", "high"),
     ];
     let registry = meta::registry();
     // GH #1182: `factory.write_roots` is registered, readable and listed, but

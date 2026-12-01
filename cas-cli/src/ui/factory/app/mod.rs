@@ -3012,6 +3012,11 @@ impl FactoryApp {
         &self.director_data
     }
 
+    /// The snapshot before epic-focus filtering (cas-0098b autostaff).
+    pub(crate) fn unfiltered_director_data(&self) -> &DirectorData {
+        &self.unfiltered_director_data
+    }
+
     pub(crate) fn worker_attention_episode_start(
         &self,
         event: &DirectorEvent,

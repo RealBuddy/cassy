@@ -468,6 +468,7 @@ pub(super) fn from_app_after_fork(
         notify_rx,
         dead_workers: std::collections::HashSet::new(),
         recent_worker_exits: Vec::new(),
+        autostaff: Default::default(),
         reported_unavailable_workers: std::collections::HashMap::new(),
         last_usage_limit_scan: None,
         open_operator_notices: std::collections::HashMap::new(),
