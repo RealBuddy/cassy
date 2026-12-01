@@ -11,7 +11,8 @@
 
 `queue-selection.py` (cas-11e9) selects a merge-queue entry's tests against its
 `merge_group` base: the comparison base (empty for a cas-cli version bump, the
-true full set), the Rust archive packages, and the queue receipt a docs-only
+true full set), the Rust archive packages, whether a docs-only or hub-web-only
+diff still holds a file Rust tests compile, and the queue receipt a docs-only
 entry reuses. `test-policy.py` runs it through the real classifier body.
 
 `policy.py` supplies parsed YAML/JSON selectors to those fixtures. The policy
