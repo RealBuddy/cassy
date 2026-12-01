@@ -3116,6 +3116,30 @@ fn same_except_close_audit(before: &Task, after: &Task) -> bool {
     before == after
 }
 
+/// A close holds edits it has not saved yet (the inline no-code pair), so the
+/// stored row legitimately differs from its in-memory copy until the park
+/// write. Besides audit notes, a retried park may find only values the close
+/// loaded or holds itself; any other value is another actor's change.
+fn only_close_owned_changes(loaded: &Task, closing: &Task, current: &Task) -> bool {
+    let (Ok(loaded), Ok(closing), Ok(current)) = (
+        serde_json::to_value(loaded),
+        serde_json::to_value(closing),
+        serde_json::to_value(current),
+    ) else {
+        return false;
+    };
+    let (Some(loaded), Some(closing), Some(current)) =
+        (loaded.as_object(), closing.as_object(), current.as_object())
+    else {
+        return false;
+    };
+    current.iter().all(|(field, value)| {
+        matches!(field.as_str(), "notes" | "updated_at")
+            || closing.get(field) == Some(value)
+            || loaded.get(field) == Some(value)
+    })
+}
+
 /// Test-only lifecycle boundaries for concurrent corrections and handoffs.
 #[cfg(test)]
 pub(crate) mod lifecycle_race_hook {
@@ -5863,6 +5887,7 @@ impl CasCore {
         task_store: &dyn cas_store::TaskStore,
         task: &Task,
         expected: &Task,
+        loaded: &Task,
         reason: &str,
         message: &str,
         factory_branch_anchor: Option<String>,
@@ -5943,7 +5968,7 @@ impl CasCore {
             format!("{}\n\n{}", parked.notes, audit)
         };
 
-        match update_close_snapshot_preserving_notes(task_store, &mut parked, expected) {
+        match update_close_snapshot_preserving_notes(task_store, &mut parked, expected, loaded) {
             Err(e) => {
                 tracing::warn!(
                     task_id = %task.id,
@@ -8630,6 +8655,7 @@ impl CasCore {
                             task_store.as_ref(),
                             &parking,
                             &task,
+                            &close_snapshot,
                             "MERGE REQUIRED",
                             &msg,
                             anchor.clone(),
@@ -11034,7 +11060,7 @@ impl CasCore {
                 }
                 let message = format!("PARKED {}; awaiting the train owner's review.", task.id);
                 self.park_task_awaiting_merge(
-                    task_store.as_ref(), &parking, &task,
+                    task_store.as_ref(), &parking, &task, &close_snapshot,
                     "TRAIN OWNER REVIEW REQUIRED", &message, None, false, None,
                     req.reason.as_deref(),
                     if without_delivery { ParkSource::NoDelivery } else { ParkSource::Delivery },
@@ -20502,12 +20528,14 @@ fn keep_fresh_test_receipts(
 
 /// A long close can overlap receipt/upkeep appends or a cloud note union.
 /// Refresh only retained note history or clock changes, then CAS against that row.
-/// Other fields, rewritten history and request_changes still invalidate the
-/// snapshot. Keep the generic store and replication CAS strict.
+/// Fields other than the values `loaded` or `expected` hold, rewritten history
+/// and request_changes still invalidate the snapshot. Keep the generic store and
+/// replication CAS strict.
 fn update_close_snapshot_preserving_notes(
     task_store: &dyn cas_store::TaskStore,
     task: &mut Task,
     expected: &Task,
+    loaded: &Task,
 ) -> cas_store::Result<chrono::DateTime<chrono::Utc>> {
     let pending = task.notes.strip_prefix(&expected.notes)
         .map(|suffix| suffix.strip_prefix("\n\n").unwrap_or(suffix).to_owned())
@@ -20523,7 +20551,7 @@ fn update_close_snapshot_preserving_notes(
             }
             Err(error @ cas_store::StoreError::Other(_)) if attempt < 2 => {
                 let current = task_store.get(&expected.id)?;
-                if !same_except_close_audit(&baseline, &current)
+                if !only_close_owned_changes(loaded, expected, &current)
                     || !preserves_close_note_history(&baseline.notes, &current.notes)
                 {
                     return Err(error);
@@ -20556,7 +20584,7 @@ fn append_close_decision_note(task_store: &dyn cas_store::TaskStore, task: &mut 
     } else {
         format!("{}\n\n{formatted}", task.notes)
     };
-    match update_close_snapshot_preserving_notes(task_store, task, &expected) {
+    match update_close_snapshot_preserving_notes(task_store, task, &expected, &expected) {
         Ok(persisted_at) => {
             task.updated_at = persisted_at;
             true
@@ -29163,7 +29191,7 @@ mod merge_state_gate_tests {
         });
         tasks.update(&task).unwrap();
         task = tasks.get(&task.id).unwrap();
-        core.park_task_awaiting_merge(&tasks, &task, &task, "MERGE REQUIRED", "delivery ready",
+        core.park_task_awaiting_merge(&tasks, &task, &task, &task, "MERGE REQUIRED", "delivery ready",
             Some(first.clone()), false, Some(branch.clone()), None, ParkSource::Delivery).unwrap();
         let parked = tasks.get(&task.id).unwrap();
         let reminders = crate::store::open_reminder_store(&root).unwrap();
@@ -29227,7 +29255,7 @@ mod merge_state_gate_tests {
         });
         tasks.update(&task).unwrap();
         task = tasks.get(&task.id).unwrap();
-        core.park_task_awaiting_merge(&tasks, &task, &task, "MERGE REQUIRED", "delivery ready",
+        core.park_task_awaiting_merge(&tasks, &task, &task, &task, "MERGE REQUIRED", "delivery ready",
             Some(first.clone()), false, Some(branch.clone()), None, ParkSource::Delivery).unwrap();
         // `transfer adopt_branch` hands the parked lane to another worker.
         let mut adopter = Agent::new_with_role("adopter-id".into(), "adopter".into(), AgentRole::Worker);
@@ -29249,7 +29277,7 @@ mod merge_state_gate_tests {
         crate::mcp::tools::core::task::lifecycle::close_ops::lifecycle_race_hook::after_park(&task.id, move || {
             crate::ui::factory::daemon::runtime::progress_watchdog::sweep(&hook_root, SESSION, chrono::Utc::now());
         });
-        core.park_task_awaiting_merge(&tasks, &task, &task, "MERGE REQUIRED", "delivery ready",
+        core.park_task_awaiting_merge(&tasks, &task, &task, &task, "MERGE REQUIRED", "delivery ready",
             Some(second.clone()), false, Some(branch.clone()), None, ParkSource::Delivery).unwrap();
         let reminders = crate::store::open_reminder_store(&root).unwrap();
         let armed = reminders.list_for_task(&task.id).unwrap().into_iter().filter(|row| row.status == ReminderStatus::Pending
@@ -29290,7 +29318,7 @@ mod merge_state_gate_tests {
             tasks.add_dependency(&cas_types::Dependency::new(task.id.clone(), epic.id,
                 cas_types::DependencyType::ParentChild)).unwrap();
             assert!(task.deliverables.work_target.is_none() && task.branch.is_none());
-            core.park_task_awaiting_merge(&tasks, &task, &task, "MERGE REQUIRED", "delivery ready",
+            core.park_task_awaiting_merge(&tasks, &task, &task, &task, "MERGE REQUIRED", "delivery ready",
                 Some(tip.clone()), false, Some("factory/relay-worker".into()), None, ParkSource::Delivery).unwrap();
             let watches = crate::store::open_reminder_store(&root).unwrap().list_all_pending().unwrap();
             assert_eq!(watches.len(), 2, "{expected}");
@@ -29361,7 +29389,7 @@ mod merge_state_gate_tests {
             parking.deliverables.factory_branch_anchor = Some(tip.clone());
             parking.notes.push_str("\n\nDelivery anchor advanced during close");
             core.park_task_awaiting_merge(
-                &tasks, &parking, &task, "MERGE REQUIRED", "delivery is ready for merge",
+                &tasks, &parking, &task, &task, "MERGE REQUIRED", "delivery is ready for merge",
                 Some(tip.clone()), false, Some("factory/relay-worker-cas-3a82".into()),
                 Some("PASS delivery-tip: relay fixture"), ParkSource::Delivery,
             ).unwrap();
@@ -29468,7 +29496,7 @@ mod merge_state_gate_tests {
             append_close_decision_note(&tasks, &mut stale_close, "stale pre-park audit");
             assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::Open);
             let refused = core.park_task_awaiting_merge(
-                &tasks, &stale_close, &stale_close, "MERGE REQUIRED", "stale close still running",
+                &tasks, &stale_close, &stale_close, &stale_close, "MERGE REQUIRED", "stale close still running",
                 Some(tip.clone()), false, Some("factory/relay-worker-cas-3a82".into()),
                 Some("PASS delivery-tip: stale close"), ParkSource::Delivery,
             ).expect_err("GH #1276: a stale close cannot erase the review rejection");
@@ -29508,7 +29536,7 @@ mod merge_state_gate_tests {
             let corrected = tasks.get(&original.id).unwrap();
 
             let refused = core.park_task_awaiting_merge(
-                &tasks, &snapshot, &snapshot, "MERGE REQUIRED", "stale close",
+                &tasks, &snapshot, &snapshot, &snapshot, "MERGE REQUIRED", "stale close",
                 Some("delivery-tip".into()), false, Some("factory/relay-worker-cas-3a82".into()),
                 Some("PASS delivery-tip: stale close"), ParkSource::Delivery,
             ).expect_err(field);
