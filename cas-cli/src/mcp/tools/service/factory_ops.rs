@@ -2697,6 +2697,7 @@ fn factory_provision_build_compatibility(
     session: &str,
     provisioner_build: Option<&str>,
 ) -> FactoryProvisionBuildCheck {
+    let session_arg = shell_words::quote(session);
     let metadata_path = crate::ui::factory::metadata_path(session);
     let raw = match std::fs::read_to_string(&metadata_path) {
         Ok(raw) => raw,
@@ -2721,7 +2722,7 @@ fn factory_provision_build_compatibility(
             FactoryProvisionBuildCheck::Compatible
         } else {
             FactoryProvisionBuildCheck::Mismatch(format!(
-                "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from its pinned provisioner build {pinned}. Update this factory daemon before spawning: run `cas factory reexec --session <session>`."
+                "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from its pinned provisioner build {pinned}. Update this factory daemon before spawning: run `cas factory reexec --session={session_arg}`."
             ))
         };
     }
@@ -2730,7 +2731,7 @@ fn factory_provision_build_compatibility(
     };
     if daemon_build != provisioner_build {
         return FactoryProvisionBuildCheck::Mismatch(format!(
-            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session <session>`. Only daemons too old to support reexec require stopping with `cas factory kill <session>` and relaunching `cas factory` before spawning."
+            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session={session_arg}`. Only daemons too old to support reexec require stopping with `cas kill {session_arg}` and relaunching `cas factory` before spawning."
         ));
     }
     FactoryProvisionBuildCheck::Compatible
@@ -15444,7 +15445,7 @@ mod tests {
         let mut epic = cas_types::Task::new("cas-1174-epic".into(), "worker build check".into());
         epic.task_type = TaskType::Epic;
         tasks.add(&epic).expect("add active epic");
-        let session = "older-daemon-1174";
+        let session = "older daemon 1174";
         let metadata = crate::ui::factory::create_metadata(
             session,
             std::process::id(),
@@ -15487,8 +15488,18 @@ mod tests {
         assert!(message.contains("provision_build_mismatch"), "{message}");
         assert!(message.contains("older-daemon-build"), "{message}");
         assert!(message.contains(&provisioner_build), "{message}");
-        assert!(message.contains("cas factory kill"), "{message}");
-        assert!(message.contains(session), "{message}");
+        // The recovery commands are copy-pasted into a shell, so a session
+        // with a space must still parse back to one session argument.
+        let command_args = |command: &str| {
+            let start = message.find(command).expect("recovery command");
+            shell_words::split(message[start..].split('`').next().unwrap())
+                .expect("recovery command parses")
+        };
+        assert_eq!(
+            command_args("cas factory reexec"),
+            ["cas", "factory", "reexec", &format!("--session={session}")]
+        );
+        assert_eq!(command_args("cas kill"), ["cas", "kill", session]);
 
         let queue = crate::store::open_spawn_queue_store(&cas_root).expect("open spawn queue");
         assert!(queue.peek(10).expect("read spawn queue").is_empty());

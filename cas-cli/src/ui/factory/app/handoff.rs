@@ -71,13 +71,21 @@ impl FactoryApp {
             *tracked.entry(worker).or_insert(0) += 1;
             blockers.push(reexec_job_blocker(kind, worker, occurrence, started, now));
         }
-        for (worker, count) in &self.crash_cleanups_pending {
-            let untracked = count.saturating_sub(tracked.get(worker.as_str()).copied().unwrap_or(0));
-            if untracked != 0 {
-                blockers.push(format!(
-                    "{} pending={untracked}",
-                    reexec_job_blocker("crash_cleanup", worker, "untracked", None, now),
-                ));
+        // A reservation no job carries has nothing left to finish and cannot
+        // be waited out. The handoff rebuilds reservations empty, so abandon
+        // it instead of refusing reexec for the rest of the session (GH #2356).
+        let untracked: Vec<(String, usize)> = self
+            .crash_cleanups_pending
+            .iter()
+            .filter_map(|(worker, count)| {
+                let carried = tracked.get(worker.as_str()).copied().unwrap_or(0);
+                Some((worker.clone(), count.checked_sub(carried).filter(|n| *n != 0)?))
+            })
+            .collect();
+        for (worker, count) in untracked {
+            tracing::warn!(%worker, count, "reexec abandons crash cleanup reservations that no job carries");
+            for _ in 0..count {
+                self.abandon_crash_cleanup(&worker);
             }
         }
         blockers.sort();
