@@ -3564,17 +3564,19 @@ Factory pushes start in `.github/workflows/lane.yml` (cas-32e9), also named
 Validation checks (Docs Lint for a docs-only diff) and the hosted impact jobs
 above under their usual names, so a
 lane is not held up by dozens of skipped `ci.yml` jobs. Unset, it calls `ci.yml`
-and the lane runs exactly as before. When the repository variable
-`CASSY_LANE_SELF_HOSTED` is `enabled` (cas-14e0), those slim jobs run on the
-local light lane slots instead of waiting for a hosted slot: runner slots 3
-and 4 (cas-3b5e) carry only the `cas-lane-light` label, so merge-queue and
-release Rust jobs keep slots 1 and 2 (`cas-ci-32core`). The light units run at
+and the lane runs exactly as before. Every lane job runs on GitHub-hosted
+`ubuntu-latest` by default. Only when the repository variable `CI_RUNNER_ROUTE`
+is `local` (the operator's manual last resort) do the slim jobs, the impact
+build and its test shards run on the local light lane slots (cas-14e0): runner
+slots 3 and 4 (cas-3b5e) carry only the `cas-lane-light` label, so merge-queue
+and release Rust jobs keep slots 1 and 2 (`cas-ci-32core`). The same variable
+sends the merge queue's suite archive build to those heavy slots. The light units run at
 `Nice=10`, `CPUWeight=25`, `CPUQuota=200%` and `CARGO_BUILD_JOBS=2`, with no
 sccache; `scripts/install-cassy-actions-runner.sh` provisions them
 (`RUNNER_SLOT=3|4`). `lane.yml` has no pull request trigger, so forks
 never reach those runners; `scripts/ci_tiers/test-policy.py` pins the routing.
-Rollback is one setting: `gh variable delete CASSY_LANE_SELF_HOSTED --repo
-Richards-LLC/cassy` keeps the slim lane on hosted runners, and unsetting
+Rollback is one setting: `gh variable delete CI_RUNNER_ROUTE --repo
+Richards-LLC/cassy` returns the lane to hosted runners, and unsetting
 `CAS_LANE_SLIM` restores the full lane. Retiring the light slots also means
 `systemctl disable --now cassy-actions-runner-3 cassy-actions-runner-4` and
 reverting `lane.yml`'s label.

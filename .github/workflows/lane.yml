@@ -11,10 +11,10 @@
 # of work); this workflow has none to wait for.
 #
 # With CAS_LANE_SLIM unset, the `full` job calls ci.yml itself, so a factory
-# push validates exactly as before (rollback: unset CAS_LANE_SLIM). Runner
-# placement follows cas-14e0: the impact build and its test shards use trusted
-# cas-lane-light slots (cas-260e); other local jobs opt in with CASSY_LANE_SELF_HOSTED (cas-3b5e), so a
-# burst of lanes never queues behind merge-queue Rust jobs on cas-ci-32core.
+# push validates exactly as before (rollback: unset CAS_LANE_SLIM). Every job
+# runs on GitHub-hosted ubuntu-latest; only the repository variable
+# CI_RUNNER_ROUTE=local, the operator's manual last resort, sends them to the
+# trusted soundwave cas-lane-light slots (cas-14e0, cas-260e, cas-3b5e).
 # This workflow has no pull_request trigger, so a fork cannot reach self-hosted
 # runners. scripts/ci_tiers/test-policy.py pins all of this.
 #
@@ -62,7 +62,7 @@ jobs:
   ci-diff:
     name: Classify CI diff
     if: vars.CAS_LANE_SLIM == 'true'
-    runs-on: ${{ vars.CASSY_LANE_SELF_HOSTED == 'enabled' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_ROUTE == 'local' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     outputs:
       comparison-base: ${{ steps.classify-diff.outputs.comparison-base }}
@@ -167,7 +167,7 @@ jobs:
     name: Docs Lint
     if: vars.CAS_LANE_SLIM == 'true' && needs.ci-diff.outputs.class == 'docs-only'
     needs: ci-diff
-    runs-on: ${{ vars.CASSY_LANE_SELF_HOSTED == 'enabled' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_ROUTE == 'local' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -208,7 +208,7 @@ jobs:
     if: >-
       vars.CAS_LANE_SLIM == 'true' && (needs.ci-diff.outputs.class != 'docs-only' || needs.ci-diff.outputs.script-tests-needed == 'true')
     needs: ci-diff
-    runs-on: ${{ vars.CASSY_LANE_SELF_HOSTED == 'enabled' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_ROUTE == 'local' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       LEGACY_SCOPED: ${{ vars.CAS_LANE_SLIM == 'true' && needs.ci-diff.outputs.class != 'docs-only' }}
@@ -297,7 +297,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-    runs-on: ${{ vars.CASSY_LANE_SELF_HOSTED == 'enabled' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_ROUTE == 'local' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -385,7 +385,7 @@ jobs:
     name: Scoped Validation — impact build
     if: vars.CAS_LANE_SLIM == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true'
     needs: ci-diff
-    runs-on: [self-hosted, Linux, X64, cas-lane-light]
+    runs-on: ${{ vars.CI_RUNNER_ROUTE == 'local' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
     # Two 25-minute build attempts plus setup and the upload (cas-02ab).
     timeout-minutes: 60
     env: &lane-impact-env
@@ -512,7 +512,7 @@ jobs:
     name: Scoped Validation — impact tests ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}
     if: needs.lane-impact.outputs.shards != '' && needs.lane-impact.outputs.shards != '[]'
     needs: lane-impact
-    runs-on: [self-hosted, Linux, X64, cas-lane-light]
+    runs-on: ${{ vars.CI_RUNNER_ROUTE == 'local' && fromJSON('["self-hosted","Linux","X64","cas-lane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false

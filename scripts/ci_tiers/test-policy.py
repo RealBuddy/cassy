@@ -479,7 +479,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
 
     def test_slim_factory_lanes_run_only_in_lane_yml_on_opted_in_runners_cas_32e9_cas_3b5e(self):
         """cas-14e0/cas-32e9: factory pushes start in lane.yml. Slim on: only
-        the named lane jobs run, locally when CASSY_LANE_SELF_HOSTED is enabled.
+        the named lane jobs run, locally only when CI_RUNNER_ROUTE is local.
         Slim off: the full ci.yml is called. No fork-capable trigger reaches
         the local runners, and ci.yml routes nothing else there."""
         lane = policy.load(self.root / '.github/workflows/lane.yml')
@@ -546,13 +546,13 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
              'Scoped Validation — impact tests ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}',
              'Scoped Validation — Commander journeys ${{ matrix.shard }}/${{ needs.ci-diff.outputs.journey-shard-total }}'},
             'merge admission and the CI watchers read these exact check names')
-        # The impact build and its test shards use the trusted local lane
-        # slots (cas-260e); overrun reporting and browser jobs stay hosted.
+        # The impact build and its test shards route like every other lane job
+        # (cas-260e); overrun reporting and browser jobs stay hosted.
         impact = {name: slim_jobs.pop(name) for name in ('lane-impact', 'lane-impact-overrun', 'lane-impact-tests', 'lane-journeys')}
         self.assertEqual(impact['lane-impact-tests']['needs'], 'lane-impact')
         local_jobs = ('lane-impact', 'lane-impact-tests')
-        self.assertEqual([impact[name]['runs-on'] for name in local_jobs], [local, local])
         self.assertEqual({job['runs-on'] for name, job in impact.items() if name not in local_jobs}, {'ubuntu-latest'})
+        slim_jobs.update({name: impact[name] for name in local_jobs})
         for slim, unaffected in itertools.product(('true', ''), ('true', 'false')):
             ctx = {'vars.CAS_LANE_SLIM': slim, 'needs.ci-diff.outputs.rust-unaffected': unaffected}
             self.assertEqual(self.gh_expr(impact['lane-impact']['if'], ctx), slim == 'true' and unaffected == 'false')
@@ -564,9 +564,9 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
                     self.assertEqual(self.gh_expr(slim_jobs[name]['if'], ctx), slim == 'true')
         for name, job in slim_jobs.items():
             with self.subTest(job=name):
-                runner = lambda enabled: self.gh_value(job['runs-on'], {'vars.CASSY_LANE_SELF_HOSTED': enabled})
-                self.assertEqual(runner('enabled'), local)
-                for off in ('', 'disabled'):
+                runner = lambda route: self.gh_value(job['runs-on'], {'vars.CI_RUNNER_ROUTE': route})
+                self.assertEqual(runner('local'), local)
+                for off in ('', 'hosted', 'enabled'):
                     self.assertEqual(runner(off), 'ubuntu-latest')
         for name, job in ci['jobs'].items():
             self.assertNotIn('cas-ci-32core', json.dumps(job.get('runs-on', '')), name)
@@ -781,7 +781,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         # cas-dab7: the hosted takeover stays warm while the queue uses the heavy slots.
         self.assertTrue(self.gh_expr(prime['if'],{**docs,
             'needs.ci-diff.outputs.class':'rust-touched',
-            'vars.CASSY_MERGE_QUEUE_SELF_HOSTED':'enabled'}))
+            'vars.CI_RUNNER_ROUTE':'local'}))
         calls.write_text('')
         failed = self.run_body(seed['run'], {'PATH':f'{bin_dir}:{os.environ["PATH"]}',
                                            'CALLS':str(calls),'CARGO_STATUS':'17',
@@ -1393,17 +1393,17 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
         events = [('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1'), ('push', 'refs/heads/main'),
                   ('pull_request', 'refs/pull/1/merge'), ('schedule', 'refs/heads/main'),
                   ('workflow_dispatch', 'refs/heads/epic/release-train-x'), ('workflow_dispatch', 'refs/heads/factory/x')]
-        for (event, ref), queue in itertools.product(events, ['enabled', '', 'disabled']):
+        for (event, ref), queue in itertools.product(events, ['local', '', 'enabled', 'hosted']):
             with self.subTest(event=event, ref=ref, queue=queue):
                 output = self.root / 'route.output';output.write_text('')
                 values = dict(EVENT_NAME=event, REF=ref, REPOSITORY='Richards-LLC/cassy', SELF_HOSTED_ENABLED=queue)
                 result = self.run_body(route, dict(values, GITHUB_OUTPUT=str(output)))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = local if event == 'merge_group' and queue == 'enabled' else ['ubuntu-latest']
+                expected = local if event == 'merge_group' and queue == 'local' else ['ubuntu-latest']
                 lines = dict(line.split('=', 1) for line in output.read_text().splitlines())
                 self.assertEqual(lines, {'archive-mode': 'self-hosted' if len(expected)>1 else 'hosted'})
                 context = {'github.event_name': event, 'github.repository': 'Richards-LLC/cassy',
-                           'github.event.repository.fork': False, 'vars.CASSY_MERGE_QUEUE_SELF_HOSTED': queue}
+                           'github.event.repository.fork': False, 'vars.CI_RUNNER_ROUTE': queue}
                 self.assertEqual(self.gh_expr(heavy['if'], context), len(expected) > 1)
                 # The archive job re-checks on the machine; it admits exactly the routed runs.
                 slot = dict(GITHUB_EVENT_NAME=event, GITHUB_REF=ref, GITHUB_REPOSITORY='Richards-LLC/cassy',
