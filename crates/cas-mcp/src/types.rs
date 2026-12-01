@@ -208,6 +208,11 @@ pub struct TaskRequest {
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub offset: Option<usize>,
 
+    /// Newest page of the complete show/notes text.
+    #[schemars(description = "For show/get/notes: newest page (last `limit` bytes); offset ignored")]
+    #[serde(default, deserialize_with = "deser::option_bool")]
+    pub tail: Option<bool>,
+
     /// Title (for create)
     #[schemars(description = "Task title for create")]
     #[serde(default)]

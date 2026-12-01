@@ -175,15 +175,24 @@ pub(super) fn render_task_read(
     if read.full {
         return Ok(full.to_string());
     }
-    if read.offset.is_some() || read.limit.is_some() {
-        let start = read.offset.unwrap_or(0);
+    if read.offset.is_some() || read.limit.is_some() || read.tail {
+        let budget = read.limit.unwrap_or(1600).clamp(4, 1600);
+        let start = if read.tail {
+            // The newest bytes; advancing to a boundary keeps the page within budget.
+            let mut start = full.len().saturating_sub(budget);
+            while !full.is_char_boundary(start) {
+                start += 1;
+            }
+            start
+        } else {
+            read.offset.unwrap_or(0)
+        };
         if start > full.len() || !full.is_char_boundary(start) {
             return Err(CasCore::error(
                 ErrorCode::INVALID_PARAMS,
-                "offset must be a UTF-8 boundary within the full text; follow next= from the previous page",
+                "offset must be a UTF-8 boundary within the full text; follow next= from the previous page, or pass tail=true for the newest page",
             ));
         }
-        let budget = read.limit.unwrap_or(1600).clamp(4, 1600);
         let mut end = start.saturating_add(budget).min(full.len());
         while !full.is_char_boundary(end) {
             end -= 1;
