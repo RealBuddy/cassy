@@ -1,5 +1,7 @@
 # Factory Worker — Discipline
 
+**Operator order (Dec 1): never build or run tests locally.** No `cargo check`, `cargo nextest`, vitest, tsc or Playwright on the host. Commit, push and park; main CI runs once after merge. The capped-check guidance below is suspended.
+
 Capped check and test evidence, browser suites and capacity waits.
 
 ## Scope and test design
