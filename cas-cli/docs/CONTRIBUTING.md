@@ -44,7 +44,7 @@ with a new request ID.
 ## Approval registry stamps
 
 Gate codes must be unique across source declarations; `build.rs` generates the
-registry and rejects duplicates. `G-158` identifies verifier-launch owner
+registry and rejects duplicates. Never pick a new code by hand: `cas gates next --task <id>` reserves the next free one as a `G-CODE-CLAIM:` note on the task, and park refuses a delivery that declares a code another task reserved. `G-158` identifies verifier-launch owner
 liveness; `G-159` identifies supervisor-only `/standby`.
 
 Delivery-stage registry declarations use `gate[CODE stage integrity]: Title` or
