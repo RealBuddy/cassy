@@ -5905,6 +5905,8 @@ mod tests {
         worker.role = AgentRole::Worker;
         worker.factory_session = Some(session.into());
         worker.registered_at = last_call;
+        // A local factory worker's delivery, not a peer machine's.
+        worker.machine_id = Some(Agent::get_or_generate_machine_id());
         stores.agent_store.register(&worker).unwrap();
 
         let mut app = super::FactoryApp::for_test();
