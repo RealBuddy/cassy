@@ -26,7 +26,8 @@ fn fixture() -> Fixture {
     // which CLIs this machine is logged in to.
     let path = root.join("config.toml");
     let mut config = std::fs::read_to_string(&path).unwrap_or_default();
-    config.push_str("\n[llm.worker]\nharness = \"grok\"\n");
+    assert!(!config.contains("[project]"), "fixture config already names a project");
+    config.push_str("\n[llm.worker]\nharness = \"grok\"\n[project]\ncanonical_id = \"autostaff-fixture\"\n");
     std::fs::write(&path, config).unwrap();
     Fixture { _env: env, _project: project, root }
 }
