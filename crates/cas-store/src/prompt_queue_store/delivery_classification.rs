@@ -35,7 +35,7 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "auto_clear_done" | "supervisor_boot_prompt"
         | "release_train_cut" | "train_main_sync" | "worker_boot_prompt"
         | "notice:premerge_verification:approved" | "capacity_wait"
-        | "reminder_fired:event" | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
+        | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
         | "notice:merge_outcome" | "notice:train_merge" | "notice:release_closeout"
         | "notice:repeat-review-train-detached" | "notice:send_outcome" | "notice:registration_outcome"
         | "notice:reminder_cancelled" | "notice:batch_close_hold" | "notice:batch_receipt_offer" | "supervisor-wake-cap"
@@ -125,29 +125,15 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
             _ => format!("notice:{notice}"),
         }
     } else if daemon && let Some(id) = crate::parse_reminder_delivery_id(prompt) {
-        // cas-3a1c: a worker's reminder to itself is the wake it asked for.
-        // Only a reminder fired at someone else is routine completion state.
-        let worker_self = if agents_table_exists(conn)? {
-            "EXISTS(SELECT 1 FROM agents a WHERE a.id=r.supervisor_id AND a.role='worker')
-               AND r.supervisor_id=COALESCE(r.target_id, r.supervisor_id)"
-        } else { "0" };
-        let trigger: Option<(String, Option<String>, Option<String>, bool)> = if table_exists(conn, "reminders")? {
-            conn.query_row(&format!("SELECT r.trigger_type, r.trigger_event, r.fired_event, {worker_self} FROM reminders r WHERE r.id=?1"),
-                [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?
+        // cas-3866: a fired reminder is the wake its owner armed, so a green
+        // ci_completed wakes as surely as a red one.
+        let event: Option<Option<String>> = if table_exists(conn, "reminders")? {
+            conn.query_row("SELECT trigger_event FROM reminders WHERE id=?1 AND trigger_type='event'", [id],
+                |row| row.get(0)).optional()?
         } else { None };
-        match trigger {
-            Some((trigger, event, fired, worker_self)) if trigger == "event" => {
-                let fired: serde_json::Value = fired.as_deref().and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
-                let event = fired["event_type"].as_str().or(event.as_deref()).unwrap_or("unknown");
-                if !worker_self
-                    && matches!(event, "task_completed" | "epic_completed" | "ci_completed" | "branch_contained_in" | "tag_exists")
-                    && !matches!(fired["data"]["outcome"].as_str(), Some("failure" | "red"))
-                    && !fired["data"]["runs"].as_array().is_some_and(|runs| runs.iter().any(|run|
-                        matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")))) {
-                    "reminder_fired:event".into()
-                } else { format!("reminder_fired:event:{event}") }
-            }
-            _ => "reminder_fired:time".into(),
+        match event {
+            Some(event) => format!("reminder_fired:event:{}", event.as_deref().unwrap_or("unknown")),
+            None => "reminder_fired:time".into(),
         }
     } else if let Some(envelope) = lifecycle {
         match envelope.transition.as_deref() {
@@ -235,7 +221,9 @@ mod tests {
             ("director", format!("<task-lifecycle transition=\"task_blocked\" task_id=\"cas-x\" new=\"blocked\" occurrence=\"{at}\">blocked</task-lifecycle>"), None, DeliveryClass::Wake),
             ("director", "<ci-red-run branch=\"main\" head_sha=\"abc\" run_id=\"1\">red</ci-red-run>".into(), None, DeliveryClass::Wake),
             ("supervisor", crate::format_reminder_delivery(time, "watchdog", None), None, DeliveryClass::Wake),
-            ("supervisor", crate::format_reminder_delivery(event, "completion", None), None, DeliveryClass::State),
+            // cas-3866, supervisor decision 9:15 AM ET Dec 1: a fired reminder
+            // wakes whoever it was set for, supervisor included.
+            ("supervisor", crate::format_reminder_delivery(event, "completion", None), None, DeliveryClass::Wake),
             ("worker", "status: in_progress\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::State),
             ("worker", "status: blocked\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::Wake),
             ("context_reset_notice", "reset".into(), None, DeliveryClass::Delete),
