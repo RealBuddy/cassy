@@ -43,7 +43,7 @@ fn criteria(text: &str) -> Vec<String> {
 
 /// Decision notes a live supervisor recorded on this task, oldest first. The
 /// notes tool stamps their body on the event, so a worker cannot author one.
-fn supervisor_decisions(cas_root: &Path, task_id: &str) -> Vec<String> {
+pub(crate) fn supervisor_decisions(cas_root: &Path, task_id: &str) -> Vec<String> {
     let Ok(events) = crate::store::open_event_store(cas_root)
         .and_then(|store| Ok(store.list_for_entity(EventEntityType::Task, task_id, 10_000)?))
     else {

@@ -75,6 +75,9 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         .filter(|call| call.dispatch_id.as_deref() == Some(dispatch.id.as_str())
             && call.status == VerificationStatus::SupervisorCall)
         .collect::<Vec<_>>();
+    // The delta task input drops notes, and a verifier trusts only authenticated
+    // sources, so a supervisor's ruling on a criterion would never reach it.
+    let supervisor_decisions = crate::mcp::tools::core::task::lifecycle::close_ops::ac_checklist::supervisor_decisions(&core.cas_root, &task.id);
     let review = super::review_scope::inputs(core, task, parent.as_ref(), dispatch)?;
     let mut task_input = serde_json::to_value(task).map_err(|e| e.to_string())?;
     let mut parent_input = serde_json::to_value(&parent).map_err(|e| e.to_string())?;
@@ -88,6 +91,7 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         "inherited_supervisor_call": inherited,
         "qa": {"mode": core.load_config().qa().mode},
         "supervisor_calls": supervisor_calls,
+        "supervisor_decisions": supervisor_decisions,
         "artifacts": artifacts,
     });
     let mut input = serde_json::to_string(&inputs).map_err(|e| e.to_string())?;
@@ -111,7 +115,7 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         .display(),
         input,
     );
-    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\n"))
+    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\nThe supervisor_decisions array holds the task's DECISION notes written by a live registered supervisor, oldest first, in full and delta reviews alike. A decision that revises or interprets an acceptance criterion is the authorized revision the criterion check asks for: judge the delivery against it instead of the superseded wording, and still verify the implementation independently.\n"))
 }
 
 /// The account spawn_workers would launch (cas-c386). With no eligible home,
@@ -1117,6 +1121,14 @@ mod tests {
             rejected.issues.push(cas_types::VerificationIssue::new("src/review/policy.rs".into(), "correctness".into(), "Wrong result".into()));
             core.open_verification_store().unwrap().add(&rejected).unwrap();
             cas_store::request_changes_for_parked_delivery(&core.cas_root, &task.id, &owner.id, "Repair result").unwrap();
+            // The supervisor's ruling on the rejection (cas-840a) must reach the next verifier, delta or full.
+            core.set_agent_id_for_testing(owner.id.clone());
+            let ruling = format!("AC1 reads by its outcome ({change})");
+            tokio::runtime::Runtime::new().unwrap().block_on(core.cas_task_notes(rmcp::handler::server::wrapper::Parameters(
+                crate::mcp::tools::TaskNotesRequest {
+                    id: task.id.clone(), note_type: "decision".into(), note: ruling.clone(), reason: None, supervisor_override: None,
+                }
+            ))).unwrap();
             task = tasks.get(&task.id).unwrap();
             if change == "merged_repair" { task.deliverables.factory_branch_start.as_mut().unwrap().base_sha = head.clone(); }
             if change == "legacy" { std::fs::remove_file(core.cas_root.join("verification-scopes").join(format!("{}.json", dispatch.id))).unwrap(); }
@@ -1138,6 +1150,7 @@ mod tests {
                 chrono::Utc::now() + chrono::Duration::minutes(10), false,
             ).unwrap();
             let input = context(&task, &dispatch);
+            assert_eq!(input["supervisor_decisions"], serde_json::json!([ruling]), "{change}");
             if matches!(change, "repair" | "merged_repair" | "same_module") {
                 assert_eq!(input["review"]["mode"], "delta", "{change}");
                 assert_eq!(input["review"]["prior_reviewed_sha"], head);
