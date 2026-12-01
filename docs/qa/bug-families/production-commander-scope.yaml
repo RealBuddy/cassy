@@ -1,0 +1,6 @@
+title: Production browser QA includes unrelated backend deliveries
+statement: Backend and tooling deliveries and version-only rebuilt Commander assets need no production browser receipt; Commander product input changes still require the exact-candidate batch PASS.
+found: General journey eligibility classified backend deliveries as rendered work, and the older-CLI release fallback required admission for every inventoried delivery.
+tasks: [cas-8c68]
+fixed_by: [cas-8c68]
+journeys: [CLI-RELEASE, FACTORY-QA-RECEIPT]

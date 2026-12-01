@@ -196,6 +196,29 @@ prepared="$(git -C "$tmp/release" rev-parse HEAD)"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/retry.log" 2>&1 || { cat "$tmp/retry.log"; exit 1; }
 check '[[ "$(git -C "$tmp/release" rev-parse HEAD)" == "$prepared" ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'prepared retry neither commits nor enqueues twice'
 
+for surface in backend commander; do
+    fixture "$tmp/$surface"
+    git init --quiet --bare -b main "$tmp/$surface-origin.git"
+    git -C "$tmp/$surface" remote set-url origin "$tmp/$surface-origin.git"
+    mkdir -p "$tmp/$surface/changelog.d" "$tmp/$surface/hub-web/src"
+    printf '### Fixed — Releases\n\n- **Delivery** — Release input.\n' >"$tmp/$surface/changelog.d/cas-beef.md"
+    if [[ "$surface" == backend ]]; then
+        printf 'backend change\n' >"$tmp/$surface/app.txt"
+    else
+        printf 'document.title = "Commander";\n' >"$tmp/$surface/hub-web/src/main.ts"
+    fi
+    git -C "$tmp/$surface" add -A
+    git -C "$tmp/$surface" commit --quiet -m "fix(cas-beef): release delivery"
+    git -C "$tmp/$surface" push --quiet origin main
+    status=0
+    run "$tmp/$surface" --hotfix --notes "$tmp/notes.md" >"$tmp/$surface.log" 2>&1 || status=$?
+    if [[ "$surface" == backend ]]; then
+        check '[[ "$status" == 0 ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'backend release with inventory and rebuilt dist needs no batch-QA CLI'
+    else
+        check '[[ "$status" != 0 ]] && ! git -C "$tmp/$surface-origin.git" show-ref --verify --quiet refs/heads/release/v9.99.1 && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' 'Commander release still requires batch-QA admission before publication'
+    fi
+done
+
 for result in failure missing; do
     fixture "$tmp/$result"
     before="$(git -C "$tmp/$result" rev-parse HEAD)"

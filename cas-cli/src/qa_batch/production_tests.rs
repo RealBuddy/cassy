@@ -8,6 +8,46 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn production_batch_admits_backend_and_generated_assets_without_receipts() {
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let directory = tempfile::tempdir().unwrap();
+    let repo = directory.path();
+    env.set_current_dir(repo);
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["config", "user.name", "Fixture"]);
+    git(repo, &["config", "user.email", "fixture@example.test"]);
+    std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
+    git(repo, &["add", ".gitignore"]);
+    git(repo, &["commit", "-qm", "base"]);
+    let base = git(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["checkout", "-qb", "factory/backend"]);
+    let root = crate::store::init_cas_dir(repo).unwrap();
+    env.set("CAS_ROOT", &root);
+    env.set("CAS_CLONE_PATH", repo);
+    std::fs::write(root.join("config.toml"),
+        "[project]\ncanonical_id='backend-fixture'\n[qa]\nuser_facing_paths=['**/*']\n",
+    ).unwrap();
+    let tasks = crate::store::open_task_store(&root).unwrap();
+    for (index, path) in ["cas-cli/src/main.rs", "scripts/tool.py", "index.html", "hub-web/dist/app.js", "hub-web/src/view.test.ts"].iter().enumerate() {
+        let file = repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "changed\n").unwrap();
+        git(repo, &["add", path]);
+        let id = format!("cas-backend-{index}");
+        git(repo, &["commit", "-qm", &format!("fix({id}): backend delivery")]);
+        let anchor = git(repo, &["rev-parse", "HEAD"]);
+        let mut task = Task::new(id.clone(), "Backend delivery".into());
+        task.status = TaskStatus::AwaitingMerge;
+        task.origin_project = Some("backend-fixture".into());
+        task.deliverables.record_park(Some("factory/backend"), Some(&anchor), None);
+        tasks.add(&task).unwrap();
+        cas_store::defer_qa_batch_evidence(&root, &id, &anchor).unwrap();
+        production::admit_tip(&root, repo, "main", &base, &anchor, None).unwrap();
+    }
+    assert!(cas_store::list_qa_batch_receipts(&root, "backend-fixture").unwrap().is_empty());
+}
+
+#[test]
 fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing() {
     let mut env = crate::test_support::TestEnvGuard::temp_home();
     let directory = tempfile::tempdir().unwrap();
@@ -25,8 +65,9 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     git(repo, &["push", "-q", "origin", "main"]);
     let base = git(repo, &["rev-parse", "HEAD"]);
     git(repo, &["checkout", "-qb", "factory/worker"]);
-    std::fs::write(repo.join("index.html"), "<h1>Ranking</h1>\n").unwrap();
-    git(repo, &["add", "index.html"]);
+    std::fs::create_dir_all(repo.join("hub-web")).unwrap();
+    std::fs::write(repo.join("hub-web/index.html"), "<h1>Ranking</h1>\n").unwrap();
+    git(repo, &["add", "hub-web/index.html"]);
     git(repo, &["commit", "-qm", "feat(cas-rendered): ranking"]);
     let anchor = git(repo, &["rev-parse", "HEAD"]);
     git(repo, &["commit", "--allow-empty", "-qm", "refresh candidate"]);
@@ -92,7 +133,7 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     };
     let candidate = production::merge_tree_candidate(repo, &base, &source).unwrap();
     let admit = || production::admit(&root, repo, "main", &candidate, Some(&source), None);
-    configure("[qa]\napi_paths=['index.html']\n");
+    configure("[qa]\napi_paths=['hub-web/index.html']\n");
     admit().unwrap();
     configure("[factory]\nepic_base_branch='staging'\n");
     admit().unwrap();
