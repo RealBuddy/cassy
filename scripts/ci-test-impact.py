@@ -619,7 +619,9 @@ def web_results(root, report):
     if report.get("errors"):
         raise ValueError("Playwright runner errors cannot be attributed")
     root = root.resolve()
-    report_root = root / report.get("config", {}).get("rootDir", str(root))
+    configuration = report.get("config", {})
+    report_root = root / configuration.get("rootDir", str(root))
+    output_dirs = {project["id"]: project.get("outputDir") for project in configuration.get("projects", [])}
     rows = []
     def visit(suites, ancestry=()):
         for suite in suites:
@@ -638,12 +640,17 @@ def web_results(root, report):
                     if status not in ("passed", "failed", "timedOut"):
                         raise ValueError("Playwright did not execute the requested test")
                     errors = result.get("errors", [result["error"]] if result.get("error") else [])
-                    messages = [strip_ansi(error.get("message", "")).replace(str(root), "<repo>") for error in errors]
+                    project = test.get("projectId", test.get("projectName", ""))
+                    output_dir = output_dirs.get(project)
+                    messages = [strip_ansi(error.get("message", "")) for error in errors]
+                    if output_dir:
+                        messages = [message.replace(output_dir, "<playwright-output>") for message in messages]
+                    messages = [message.replace(str(root), "<repo>") for message in messages]
                     if status != "passed" and not any(messages):
                         raise ValueError("Playwright failure has no comparable error")
                     rows.append({"package": "playwright", "binary": path,
                                  "test": " ".join((*names, spec["title"])),
-                                 "project": test.get("projectId", test.get("projectName", "")),
+                                 "project": project,
                                  "signature": hashlib.sha256(json.dumps([status, messages]).encode()).hexdigest(),
                                  "errors": messages,
                                  "passed": status == "passed"})
@@ -670,16 +677,18 @@ def replay_web(checkout, failures, settings, destination, phase, run):
     at_revision = set()
     for index, failure in enumerate(failures):
         report = Path(destination).with_suffix(f".{phase}-{index}.json")
+        output = report.with_suffix(".output")
         log = report.with_suffix(".log")
         args = [str(executable), "test"]
         if settings.get("config"):
             args += ["--config", str(checkout / settings["config"])]
         args += ["--repeat-each", "1", "--retries", "0", "--workers", "1", "--max-failures", "0", "--reporter=json",
-                 "--output", str(report.with_suffix(".output")), "--grep", r"(?:^|\s)" + re.escape(failure["test"]) + "$",
+                 "--output", str(output), "--grep", r"(?:^|\s)" + re.escape(failure["test"]) + "$",
                  re.escape(str(checkout / failure["binary"]))]
         if failure["project"]:
             args += ["--project", failure["project"]]
-        env = dict(os.environ, CI="1", PLAYWRIGHT_JSON_OUTPUT_FILE=str(report))
+        env = dict(os.environ, CI="1", PLAYWRIGHT_JSON_OUTPUT_FILE=str(report), JOURNEY_OUTPUT=str(output))
+        env.pop("JOURNEY_RECEIPTS", None)
         status = run(args, "test_seconds" if phase == "base" else "head_test_seconds", log, env, cwd=package)
         rows = web_results(checkout, json.loads(report.read_text()))
         selected = [row for row in rows if (row["binary"], row["test"], row["project"]) ==

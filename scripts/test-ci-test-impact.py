@@ -794,6 +794,45 @@ path="tests/builtin_archive_portability_test.rs"
         [row] = impact.web_results(checkout, report)
         self.assertEqual(row["binary"], "hub-web/e2e/a.journey.ts")
 
+    def test_web_replays_isolate_receipt_owners_and_compare_real_failures(self):
+        self.put("web/playwright", "")
+        self.put("output/stale/receipt-owner.json", "desktop-light")
+        stale = self.root / "output/stale/receipt-owner.json"
+        receipt_roots = set()
+
+        def report(output, message):
+            return {"config": {"projects": [{"id": "journeys", "outputDir": str(output)}]},
+                    "suites": [{"title": "a.journey.ts", "specs": [{"file": "a.journey.ts", "title": "works",
+                        "tests": [{"expectedStatus": "passed", "projectId": "journeys", "results": [
+                            {"status": "failed", "errors": [{"message": message}]}]}]}]}]}
+
+        def run(args, _phase, _log, env, cwd):
+            output = Path(args[args.index("--output") + 1])
+            receipts = Path(env.get("JOURNEY_RECEIPTS", Path(env.get("JOURNEY_OUTPUT", cwd / "results")) / "journeys"))
+            receipt_roots.add(receipts)
+            owner = receipts / "receipt-owner.json"
+            message = f"snapshot mismatch: {output}/frame.png"
+            try:
+                receipts.mkdir(parents=True, exist_ok=True)
+                with owner.open("x") as handle:
+                    handle.write("journeys")
+            except FileExistsError:
+                if owner.read_text() != "journeys":
+                    message = "receipt collision"
+            Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]).write_text(json.dumps(report(output, message)))
+            return 1
+
+        initial = self.root / "output/initial"
+        [failure] = impact.web_results(self.root, report(initial, f"snapshot mismatch: {initial}/frame.png"))
+        destination = self.root / "output/attribution.json"
+        settings = {"package": "web", "executable": "web/playwright"}
+        with patch.dict(os.environ, {"JOURNEY_RECEIPTS": str(stale.parent)}):
+            for phase in ("base", "head"):
+                result = impact.replay_web(self.root, [failure], settings, destination, phase, run)
+                self.assertEqual(result, {impact.failure_key(failure)})
+        self.assertEqual(len(receipt_roots), 2)
+        self.assertEqual(stale.read_text(), "desktop-light")
+
 
 if __name__ == "__main__":
     unittest.main()
