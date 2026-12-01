@@ -1712,8 +1712,6 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             std::fs::write(&request, serde_json::to_vec(&orphan).unwrap()).unwrap();
         }
         if outcome == "green-after-supervisor-restart" {
-            // GH #2485: an auto-clear registers a same-name successor and
-            // supersedes the authorizing row. The armed merge must carry on.
             register_delivery_agent(&fixture.cas_root, &format!("{slug}-supervisor-session-2"),
                 &format!("{slug}-supervisor"), AgentRole::Supervisor, &session);
             assert!(!open_agent_store(&fixture.cas_root).unwrap().get(&fixture.supervisor_id).unwrap().is_alive());

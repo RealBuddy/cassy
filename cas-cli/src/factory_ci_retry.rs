@@ -297,8 +297,6 @@ fn mark_rerun(root: &Path, request: &Retry, checks: &[u64]) -> Result<bool> {
     Ok(true)
 }
 
-/// The recorded supervisor while it is live in `session`, else its newest live
-/// same-name successor there. Registration supersedes the old row on restart.
 fn current_supervisor(
     agents: &[cas_types::Agent],
     recorded: cas_types::Agent,
@@ -334,9 +332,6 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         }
         Err(error) => return Err(error.into()),
     };
-    // GH #2485: an auto-clear or restart supersedes the authorizing row. The
-    // live same-name supervisor of this factory carries the intent on, so a
-    // successor never re-runs every armed merge by hand.
     let Some(supervisor) = current_supervisor(&agents.list(None)?, supervisor, &request.session) else {
         notice(
             root,

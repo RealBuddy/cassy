@@ -1148,9 +1148,6 @@ fn batch_offer_evidence(root: &Path, task: &Task) -> Result<Option<(String, Stri
     }
 }
 
-/// Task and dispatch a premerge notice reports. Notices sent before they
-/// carried context hold the dispatch id in their key; it names the task. A
-/// notice naming neither is held with this reason, never assumed current.
 fn premerge_notice_scope(root: &Path, payload: &serde_json::Value, key: Option<&str>) -> Result<(String, Option<String>)> {
     let context = &payload["context"];
     let dispatch = context["dispatch_id"].as_str().map(str::to_owned).or_else(|| {
@@ -1222,7 +1219,6 @@ pub(crate) fn batch_notice_deliverable(root: &Path, queue: &dyn cas_store::Promp
         task.status == cas_types::TaskStatus::AwaitingMerge
             && task.deliverables.factory_branch_anchor.as_deref() == payload["context"]["delivery"].as_str()
     } else if payload["kind"] == "premerge_verification" {
-        // GH #2485: never a closed task or a superseded dispatch.
         let (task, dispatch) = premerge_notice_scope(root, &payload, notice.transition_key.as_deref())?;
         !crate::store::open_task_store_local(root)?.get(&task)?.is_terminal()
             && match dispatch {
@@ -1609,7 +1605,6 @@ fn closed_or_superseded_recovery_notices_retire_before_transport_gh2485() {
     send("post_merge_close_recovery", "recovery", serde_json::json!({"task_id": landed.id, "delivery": anchor}));
     send("premerge_verification", "current", serde_json::json!({"task_id": review.id, "dispatch_id": dispatch.id}));
     send("premerge_verification", "superseded", serde_json::json!({"task_id": review.id, "dispatch_id": "vdispatch-old"}));
-    // Notices sent before they carried context name their dispatch only in the key.
     for (detail, dispatch) in [("legacy-open", dispatch.id.as_str()), ("legacy-lost", "vdispatch-unknown")] {
         crate::supervisor_notices::enqueue(&root, &to, "premerge_verification", detail, &format!("{dispatch}:rejected")).unwrap();
     }
