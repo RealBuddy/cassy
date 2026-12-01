@@ -3633,11 +3633,11 @@ invariants:
     bug: {task: cas-774a}
   HUB-J13-ACCOUNT-MANAGEMENT:
     statement: The shell Accounts panel lists each machine independently and scrolls through every account on a phone; only factory-manage pairings mutate named Claude/Codex accounts, destructive operations confirm and audit, Grok is read-only, and New session refreshes choices without reload with local 12-hour capacity times. The confirmation editor is not rendered for read-only pairings or after Cancel/completion, and dismissal clears its text and typed value.
-    check: Run accounts_route_tests, accounts-panel and launch-session UI tests and the HUB-J13 shell Accounts journey; assert rendered editor visibility after Cancel/remove and for read-only pairings, and prove CLI parity and each audited mutation on disposable profiles against the exact-tip real hub candidate, with 1280/390 light/dark captures.
+    check: Run accounts_route_tests, accounts-panel and launch-session UI tests; assert the confirmation editor's text and heading are cleared after Cancel/remove and that read-only pairings' account changes are disabled; Batch QA reads the rendered dialog for the hidden editor after Cancel/remove and for read-only pairings, and proves CLI parity and each audited mutation on disposable profiles against the exact-tip real hub candidate, with 1280/390 light/dark captures.
     bug: {task: cas-e5df}
   HUB-J13-ACCOUNTS-ENTRY:
     statement: The shell Accounts control has a visible user-group glyph, an Accounts accessible name and tooltip, and an intact action group with the design-system gap and panel inset at desktop and 390px in light and dark.
-    check: Walk the HUB-J13 shell Accounts part; measure the rendered glyph, gap and right inset before opening the dialog, then capture the header in all four viewport/scheme combinations.
+    check: Batch QA measures the rendered glyph, gap and right inset of the shell Accounts control before opening the dialog, then captures the header in all four viewport/scheme combinations. The automated journey was deleted under the operator flake policy (issue 2767).
     bug: {task: cas-a9d3}
   HUB-J13-LAUNCH-STORE:
     statement: A machine hub carrying another project's CAS_ROOT starts the selected project's daemon; inherited process and user-manager environments cannot select the originating store.
@@ -3831,7 +3831,7 @@ invariants:
     check: Walk HUB-J26 at desktop and phone with keyboard, reduced motion and forced colors; compare real-hub worker lanes and epic metrics with factory readbacks at capture time. Missing lifecycle evidence stays unreported.
   HUB-J26-ACTIVE-EPIC-BUDGET:
     statement: An unpinned conversation measures its selected supervisor's staffed active epic before unrelated project history within the existing bounded status budget, including after the last active worker parks.
-    check: Run focused_epic_tests::cas_9d2a_unpinned_status_projects_staffed_epic_before_historical_epics through the native HTTP status endpoint with 297 epics, 35 current delivery anchors and no focus; require the current epic's first Git read and merged verdicts both during active work and after parking (cas-c5fa), one batched ancestry pass per release, and merged/total, merges/hour and last merge on the first refresh. Compare the native Team header with status and task-store/Git evidence on the same candidate. This ancestry-based display never substitutes for close-gate content and lost-work proofs.
+    check: Run focused_epic_tests::status_measures_the_staffed_epic_before_history_and_projects_merges_cas_9d2a with no focus and a higher-priority idle epic of the same supervisor; require the current epic's first Git read and merged verdicts both during active work and after parking (cas-c5fa), and merged/total, merges/hour and last merge on the first refresh. The test injects its delivery allowance, so it asserts no wall-clock budget. Compare the native Team header with status and task-store/Git evidence on the same candidate. This ancestry-based display never substitutes for close-gate content and lost-work proofs.
     bug: {task: cas-9d2a}
   HUB-J25-PHONE-TIMELINE-TEXT:
     statement: 'In a worker timeline, the worker''s name in the terminal note reads on one line and the raw-output button''s edge meets the note''s text, at 1280 and 390 px.'
@@ -5132,7 +5132,8 @@ journeys:
     separately proves that a Teams write before pane readiness retries into the PTY once ready, without a provider
     generating replies. Official-login model action and surviving a hub restart remain real-machine assembly checks.
     The original new-session/account-selection/persistence and reconnecting-sheet cases were deleted under the operator
-    flake policy (cas-6af4); the remaining grant, attach, refused-launch, browse and account parts remain automated.
+    flake policy (cas-6af4), as was the shell Accounts removal journey (issue 2767); the remaining grant, attach,
+    refused-launch, browse and account-usage parts remain automated.
 - id: HUB-J14
   name: Tell a project's live sessions apart
   status: live
