@@ -1202,15 +1202,15 @@ Supervisor panes (Claude and Codex) get one wake line per routine message from a
 
 When a spawn reuses a peer build delivery, the reply includes its ID and age. If the task is still open and unassigned after 15 minutes, a new spawn retires the old route and checks capacity again, staffing locally when possible or sending a new peer ask.
 
+A spawn is routed to a peer only while that peer's heartbeat and capacity sample are fresh and it has a free builder slot. If no builder is available, a refusal names a stale peer and the age of its last presence when the directory still lists that peer. When a task already routed to a peer is spawned again and that peer is no longer live, an unclaimed task releases the route and staffs locally; a staffed or parked task is refused with the peer's name and the age of its last presence.
+
+A build task overflows to a peer only when that peer's newest Cloud pull is later than Cloud's acceptance of the task, so the peer can read it. When a routed task is still open and unassigned at the 15-minute route lifetime, the factory daemon retires the ask and re-routes it, or queues a local worker when a slot is free. A peer that cannot staff a routed task (missing from its store, or a spawn that fails at any stage) sends a typed refusal back instead of a chat reply; the sender's daemon settles it the same way. Local staffing keeps the routed worker recipe (harness, model, effort or lane).
+
 - **Failed CI holds delivery** — A supervisor cannot waive failing lane, train, or epic CI. Rerun a failed infrastructure check or repair the failure before retrying.
 
 - QA startup validates the actual store against its sandbox, including shared stores resolved through linked worktrees. Validated QA init, daemon and MCP startup suppress incidental host repository registration and maintenance. Codex MCP children receive and revalidate the same confinement marker; the marker grants no agent authority.
 
 - **Parked code deliveries** — Workers park their deliveries with task close. Supervisors start merge admission with `factory action=worktree_merge`; a supervisor close on an unmerged parked delivery without active review returns the exact merge command instead of re-parking it.
-
-### Factory build routing
-
-A spawn is routed to a peer only while that peer's heartbeat and capacity sample are fresh and it has a free builder slot. If no builder is available, a refusal names a stale peer and the age of its last presence when the directory still lists that peer. When a task already routed to a peer is spawned again and that peer is no longer live, an unclaimed task releases the route and staffs locally; a staffed or parked task is refused with the peer's name and the age of its last presence.
 
 - **MCP startup in restricted environments** — On Linux and macOS, `cas serve` verifies its private backend's owning front without spawning `ps`.
 
@@ -1235,10 +1235,6 @@ If a predecessor's checkout is gone, Cassy can recover its build slot for the re
 Workers can preview Git extracts in a generated task artifact directory in one command. Cassy recognizes `mktemp -d` with a literal, contained parent and checks the preview from a fresh child of that parent. This does not grant access to operator credential stores.
 
 An armed merge retry follows the checks that govern the parked delivery. After those checks pass, Cassy lands the exact parked commit or sends it to the configured merge queue. If the parked source cannot be verified or the merge cannot land, Cassy gives the supervisor one recovery notice for that commit.
-
-### Factory build routing
-
-A build task overflows to a peer only when that peer's newest Cloud pull is later than Cloud's acceptance of the task, so the peer can read it. When a routed task is still open and unassigned at the 15-minute route lifetime, the factory daemon retires the ask and re-routes it, or queues a local worker when a slot is free. A peer that cannot staff a routed task (missing from its store, or a spawn that fails at any stage) sends a typed refusal back instead of a chat reply; the sender's daemon settles it the same way. Local staffing keeps the routed worker recipe (harness, model, effort or lane).
 
 Fresh initialization and managed-file sync use the same placement for new Cassy guidance and a single managed block for generated ignore rules. After the first repair commit, project-authored instructions and ignore rules still remain outside Cassy's changes.
 
