@@ -348,7 +348,7 @@ prepare() {
 pr_number=""
 
 admit_production() {
-    local head="$1" base_sha="$2" default target
+    local head="$1" base_sha="$2" default target inventory_base
     if "$cas_bin" qa admit-production --help >/dev/null 2>&1; then
         CAS_ROOT="$release_store_root" "$cas_bin" qa admit-production \
             --target "$base" --base "$base_sha" --head "$head"
@@ -363,6 +363,14 @@ admit_production() {
     target="$(CAS_ROOT="$release_store_root" "$cas_bin" config get factory.epic_base_branch 2>/dev/null || true)"
     if jq -e '(.included_task_ids // []) | length == 0' "$release_input_report" >/dev/null ||
         [[ -n "$default" && ( "$base" != "$default" || ( -n "$target" && "$target" != "$default" ) ) ]]; then
+        return 0
+    fi
+    inventory_base="$(jq -er '.inventory_base' "$release_input_report")" || return 1
+    if git diff --quiet --no-renames "$inventory_base" "$head" -- hub-web/ \
+        ':(exclude)hub-web/dist/**' ':(exclude)hub-web/e2e/**' \
+        ':(exclude)hub-web/**/*.test.*' ':(exclude)hub-web/**/*.spec.*' \
+        ':(exclude)hub-web/**/*.md' ':(exclude)hub-web/**/fixtures/**' \
+        ':(exclude)hub-web/playwright.config.*' ':(exclude)hub-web/vitest.config.*'; then
         return 0
     fi
     printf 'PRODUCTION_BATCH_QA_CLI_REQUIRED candidate_sha=%s\n' "$head" >&2
