@@ -431,7 +431,9 @@ the journeys shards run on `[self-hosted, macOS, ARM64, cas-mac-runner]`.
 Otherwise the script cancels the probe and they run hosted (`macos-26` and
 `ubuntu-latest`). GitHub never moves a queued job off an offline self-hosted
 label, so the probe decides before any lane is queued. A busy, asleep or
-offline Mac costs one minute, not a stranded check. Any other variable value
+offline Mac costs one minute, not a stranded check. A Mac that drops after a
+slot started the probe can still strand that run's Mac jobs; the next run
+routes hosted. Any other variable value
 keeps both lanes hosted without probing. The release runner's route
 (`release-prebuild.yml`, `cas-mac-release`) works the same way.
 
