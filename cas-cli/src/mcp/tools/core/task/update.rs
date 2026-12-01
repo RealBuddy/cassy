@@ -2201,6 +2201,7 @@ impl CasCore {
         let mut warnings: Vec<String> = Vec::new();
         let _source_admission = if req.assignee.as_deref().is_some_and(|assignee| !assignee.trim().is_empty())
             || changes.contains(&"external_ref")
+            || (supervisor_override && task.external_ref.as_deref().and_then(crate::cloud::peer_claims::github_source_key).is_some())
         {
             let admission = self.task_source_admission_for(&task,
                 supervisor_override.then_some(proof_scope_fix_reason.unwrap_or(""))).await?;
