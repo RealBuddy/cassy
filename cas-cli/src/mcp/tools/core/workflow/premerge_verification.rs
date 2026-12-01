@@ -2877,14 +2877,20 @@ mod tests {
                     decide(&format!("AC3 requirements unchanged, review {} stands", dispatch.id)).await.unwrap();
                     refuses(&current, "restated");
                     // Amending the criteria alone, with no ruling made on them, changes nothing.
-                    current.acceptance_criteria = "AC3 reads by its outcome".into();
+                    let original = std::mem::replace(&mut current.acceptance_criteria, "AC3 reads by its outcome".into());
                     core.open_task_store().unwrap().update(&current).unwrap();
                     refuses(&current, "unattested");
                     decide("AC3 amended to read by its outcome").await.unwrap();
+                    // Restoring the rejected criteria withdraws the amendment the ruling covered.
+                    let amended = std::mem::replace(&mut current.acceptance_criteria, original);
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    refuses(&current, "restored");
+                    current.acceptance_criteria = amended;
+                    core.open_task_store().unwrap().update(&current).unwrap();
                     let held = core.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
                     assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")), "{name}");
-                    let amended = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
-                    assert_ne!(amended.id, dispatch.id, "{name}");
+                    let reviewed = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+                    assert_ne!(reviewed.id, dispatch.id, "{name}");
                 }
                 if name != "cas-2f46" { continue; }
                 // A corrected delivery in this repair cycle gets review, but

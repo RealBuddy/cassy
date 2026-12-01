@@ -1074,24 +1074,31 @@ pub fn get_latest_verification_dispatch(
     get_latest_verification_dispatch_with_conn(&conn, task_id)
 }
 
-/// cas-e54c: whether a live registered supervisor attested an acceptance
-/// amendment after the rejected review closed: a DECISION note stamped with an
-/// [`cas_types::acceptance_digest`] that differs from the criteria the rejection
-/// judged. The notes tool stamps both fields, and only for that authority, so a
-/// worker cannot author one and a decision that leaves the criteria as they
-/// were does not count. The unchanged rejected tip then earns a review of the
-/// amended requirements; otherwise the same tip stays refused.
+/// cas-e54c: whether the task's criteria stand amended since the rejected review
+/// and a live registered supervisor ruled on exactly those criteria after it
+/// closed: the current [`cas_types::acceptance_digest`] differs from the one the
+/// rejection judged and equals the one stamped on a DECISION note recorded
+/// later. The notes tool stamps both fields, and only for that authority, so a
+/// worker cannot author one, a decision on unchanged criteria does not count, and
+/// restoring the rejected criteria withdraws the amendment. The unchanged
+/// rejected tip then earns a review of the amended requirements; otherwise the
+/// same tip stays refused.
 fn premerge_repair_amended_with_conn(
     conn: &Connection,
     task_id: &str,
     repair: &cas_types::PremergeRepair,
 ) -> Result<bool> {
     let Some(rejected) = repair.acceptance.as_deref() else { return Ok(false) };
-    let has_events: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events')",
+    let tables: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('events', 'tasks')",
         [], |row| row.get(0),
     )?;
-    if !has_events { return Ok(false); }
+    if tables < 2 { return Ok(false); }
+    let Some(criteria) = conn.query_row(
+        "SELECT acceptance_criteria FROM tasks WHERE id = ?1", params![task_id], |row| row.get::<_, String>(0),
+    ).optional()? else { return Ok(false) };
+    let current = cas_types::acceptance_digest(&criteria);
+    if current == rejected { return Ok(false); }
     Ok(conn.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM verification_dispatches d
@@ -1101,10 +1108,9 @@ fn premerge_repair_amended_with_conn(
               ON m.entity_id = d.task_id
             WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
               AND json_type(m.meta, '$.supervisor_decision') = 'text'
-              AND json_type(m.meta, '$.acceptance') = 'text'
-              AND json_extract(m.meta, '$.acceptance') <> ?3
+              AND json_extract(m.meta, '$.acceptance') = ?3
               AND julianday(m.created_at) > julianday(d.resolved_at))",
-        params![repair.dispatch_id, task_id, rejected], |row| row.get(0),
+        params![repair.dispatch_id, task_id, current], |row| row.get(0),
     )?)
 }
 
