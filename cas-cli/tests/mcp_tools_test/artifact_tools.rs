@@ -983,6 +983,43 @@ async fn proof_note_publishes_and_resolves_on_another_machine_cas_4bb2() {
     );
 }
 
+/// GH #2433/#2588: Cloud answers 422 task_not_found for a host-only or no-code
+/// task it never synced. The publish must keep the proof note on the task.
+#[tokio::test]
+async fn publish_keeps_proof_note_local_when_cloud_has_no_task_gh_2433() {
+    use cas::store::open_task_store;
+    use cas::types::Task;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let mut env = TestEnvGuard::temp_home();
+    let (temp, service) = setup_cas_service(&mut env);
+    let task = Task::new("cas-hostonly".into(), "host-only install".into());
+    open_task_store(&temp.path().join(".cas")).unwrap().add(&task).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/api/artifacts/begin"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({"error": "task_not_found"})))
+        .mount(&server).await;
+    let cloud = serde_json::json!({"endpoint": server.uri(), "token": "fixture-token", "team_id": "team-source"});
+    std::fs::write(temp.path().join(".cas/cloud.json"), cloud.to_string()).unwrap();
+    let source = write_in_checkout(&temp, "host-install.log", b"installed on this host");
+
+    let published = service
+        .artifact(Parameters(serde_json::from_value(serde_json::json!({
+            "action": "publish", "task_id": task.id, "path": source,
+            "note_type": "platform_proof", "notes": "linux host install PASS"
+        })).unwrap()))
+        .await
+        .expect("task_not_found keeps the publish and its note instead of -32602");
+    assert_ne!(published.is_error, Some(true));
+    let text = extract_text(published);
+    let id = text.lines().find_map(|line| line.strip_prefix("artifact_id: ")).unwrap();
+    assert!(text.contains("status: local"), "{text}");
+
+    let notes = open_task_store(&temp.path().join(".cas")).unwrap().get(&task.id).unwrap().notes;
+    assert!(notes.contains("PLATFORM_PROOF") && notes.contains(id), "{notes}");
+}
+
 #[tokio::test]
 async fn proof_note_warns_for_unpublished_machine_local_path_cas_4bb2() {
     use cas::store::open_task_store;
