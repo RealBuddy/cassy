@@ -3033,6 +3033,71 @@ bug_families:
     statement: A queued start refusal remains actionable until the same worker starts that task and holds its active lease. Worker status then retains the task and gate IDs as history without the obsolete retry instructions.
     tasks: [cas-736c]
     journeys: [FACTORY-SPAWN]
+  assigned-env-template:
+    title: Assigned environment templates have an exact operator grant route
+    statement: H-33 admits only an explicitly granted template file for its assigned worker with a live task lease; live env files, credential patterns and symlink operands remain protected.
+    tasks: [cas-0957]
+    journeys: []
+  build-route-platform-requirement:
+    title: Platform-specific build task routed to an incompatible host
+    statement: A task with an OS-prefixed title is staffed only on that OS. Under builder pressure, platform filtering precedes capacity ranking; mismatched and unknown peers receive no staffing ask, and unpinned tasks retain capacity-based routing.
+    found: A macOS-only task overflowed to a Linux supervisor with free builder slots, where the reported defect could not reproduce.
+    tasks: [cas-e3f6]
+    fixed_by: [cas-e3f6]
+    journeys: [FACTORY-SPAWN]
+  host-only-platform-proof:
+    title: Linux-only host work can close with its declared Linux platform proof
+    statement: Ordinary close accepts a complete Linux proof on a scoped no-code task without recording a merge or waiving platform risk. Wrong, failed, or undeclared platform proof is refused.
+    found: "GH #2586 required a macOS receipt for approved Linux-only storage work with no code transaction."
+    tasks: [cas-11dd]
+    fixed_by: [cas-11dd]
+    journeys: [FACTORY-CLOSE]
+  recycle-package-run-ownership:
+    title: Package-local runs retain their worker checkout ownership during recycle
+    statement: An isolated worker with a package-local run that has no recorded exit code can recycle in place once its checkout lease is free. A shared or foreign checkout still refuses.
+    tasks: [cas-e89f]
+    journeys: [FACTORY-SUPERVISE, HUB-J26]
+  release-preview-audited-assembly:
+    title: Audited release preview proves a reviewed single-source assembly
+    statement: An audited preview binds receipts to the exact reviewed candidate and recognizes the authorized import after fragment folding without accepting a source revert.
+    found: Release preview selected an unrelated ancestor's review and held the unchanged assembly because its first-parent range contained only a merge.
+    tasks: [cas-ae1f]
+    fixed_by: [cas-ae1f]
+    journeys: [CLI-RELEASE]
+    invariants: [FACTORY-RELEASE-CLOSEOUT]
+  shared-server-stand-cleanup:
+    title: Worker shutdown removes a live shared server's stand data
+    statement: Worktree cleanup retains a checkout and its ignored stand data while a shared server uses it, without retaining unrelated checkouts. The checkout is removable after the shared server stops.
+    found: Git removed a clean linked checkout and its ignored .cas/stand directory while the registered shared server kept running.
+    tasks: [cas-daa1]
+    fixed_by: [cas-daa1]
+    journeys: [FACTORY-SUPERVISE]
+  supervisor-context-refresh:
+    title: Supervisor context recovery asks the operator to restart
+    statement: A Claude or Codex supervisor under context pressure saves a handoff at an idle boundary and resumes in a fresh session without an operator action or a separate model turn. The workers keep running. Routine version skew does not ask the operator to reconnect.
+    found: Supervisors asked the operator to intervene after context warnings or binary-skew maintenance notices.
+    tasks: [cas-eac8]
+    fixed_by: [cas-eac8]
+    journeys: [FACTORY-SUPERVISE]
+  task-lifecycle-relay-delay:
+    title: Task start and close relays wait for an unrelated supervisor turn
+    statement: Cassy relays task starts and closes to idle or working supervisors without interrupting them. An unsafe input boundary keeps the relay pending and records why.
+    found: Task closes and starts entered the local queue immediately but waited 21 to 53 minutes for a hook or inbox drain.
+    tasks: [cas-4760]
+    fixed_by: [cas-4760]
+    journeys: [FACTORY-CLOSE]
+  vitest-proof-process-status:
+    title: Vitest package fallback fails outside test assertions
+    statement: Worker-check reports the child status when the JSON is missing or unreadable, and retains a passing JSON verdict when the child fails without recording a passing receipt.
+    found: GitHub issue 2548 reported a refused package fallback with a saved passing JSON verdict and no inner process status.
+    tasks: [cas-02a7e]
+    fixed_by: [cas-02a7e]
+    journeys: [FACTORY-CLOSE]
+  worker-check-redirected-logs:
+    title: An ignored worker-check redirect must not dirty the checkout
+    statement: Run a capped named test with producer output redirected to an ignored file at the checkout root. Generated selected-test logs must stay with the receipt, the checkout must remain clean, and the passing run must record its receipt. An actual untracked checkout edit must still refuse proof.
+    tasks: [cas-d679]
+    journeys: [FACTORY-CLOSE]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

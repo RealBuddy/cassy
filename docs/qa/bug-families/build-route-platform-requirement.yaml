@@ -1,6 +1,0 @@
-title: Platform-specific build task routed to an incompatible host
-statement: A task with an OS-prefixed title is staffed only on that OS. Under builder pressure, platform filtering precedes capacity ranking; mismatched and unknown peers receive no staffing ask, and unpinned tasks retain capacity-based routing.
-found: A macOS-only task overflowed to a Linux supervisor with free builder slots, where the reported defect could not reproduce.
-tasks: [cas-e3f6]
-fixed_by: [cas-e3f6]
-journeys: [FACTORY-SPAWN]

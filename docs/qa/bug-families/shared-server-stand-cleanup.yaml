@@ -1,6 +1,0 @@
-title: Worker shutdown removes a live shared server's stand data
-statement: Worktree cleanup retains a checkout and its ignored stand data while a shared server uses it, without retaining unrelated checkouts. The checkout is removable after the shared server stops.
-found: Git removed a clean linked checkout and its ignored .cas/stand directory while the registered shared server kept running.
-tasks: [cas-daa1]
-fixed_by: [cas-daa1]
-journeys: [FACTORY-SUPERVISE]

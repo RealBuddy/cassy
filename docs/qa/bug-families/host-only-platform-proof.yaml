@@ -1,6 +1,0 @@
-title: Linux-only host work can close with its declared Linux platform proof
-statement: Ordinary close accepts a complete Linux proof on a scoped no-code task without recording a merge or waiving platform risk. Wrong, failed, or undeclared platform proof is refused.
-found: "GH #2586 required a macOS receipt for approved Linux-only storage work with no code transaction."
-tasks: [cas-11dd]
-fixed_by: [cas-11dd]
-journeys: [FACTORY-CLOSE]
