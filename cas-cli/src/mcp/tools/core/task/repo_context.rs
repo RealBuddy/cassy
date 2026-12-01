@@ -574,6 +574,21 @@ pub(crate) fn standalone_work_target(
     Ok((target, warning))
 }
 
+/// `local_merge` when the repository a task targets is a Git checkout with no
+/// `origin`, where the `push_branch` default can only fail at the worker's
+/// push (GH #2507). `None` leaves the default alone, including whenever Git
+/// cannot answer.
+pub(crate) fn remote_less_delivery_default(
+    cas_root: &Path,
+    target_repo: Option<&str>,
+) -> Option<cas_types::DeliveryMode> {
+    let input = target_repo.map(PathBuf::from).unwrap_or_else(|| cas_root.to_path_buf());
+    git_layout(&input).ok()?;
+    git_output(&input, &["remote", "get-url", "origin"])
+        .is_err()
+        .then_some(cas_types::DeliveryMode::LocalMerge)
+}
+
 /// Factory lane names retain the immutable epic id across title changes.
 fn names_epic_lane(epic: &cas_types::Task, branch: &str) -> bool {
     branch.starts_with("epic/") && branch.ends_with(&format!("-{}", epic.id))
