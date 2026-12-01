@@ -125,6 +125,13 @@ fn pending_delivery_fixture(env: &mut crate::test_support::TestEnvGuard) -> temp
     ] {
         let mut task = Task::new(id.into(), id.into());
         task.deliverables.record_park(Some(branch), Some(tip), None);
+        if id == "cas-reused" {
+            // A reused lane parked at its own start base holds no delivery.
+            task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                work_target: cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() },
+                assignee: "worker".into(), branch: branch.into(), base_sha: base.clone(),
+            });
+        }
         store.add(&task).unwrap();
         if id == "cas-delivered" {
             active_ready_epic(&stores, id);
