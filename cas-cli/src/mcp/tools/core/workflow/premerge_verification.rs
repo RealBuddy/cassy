@@ -2369,7 +2369,8 @@ mod tests {
                 retry
             } else if case == "question-sibling" {
                 // The retry arrives on another live identity of the owner's session.
-                let mut sibling = cas_types::Agent::new_with_role("sibling-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+                // A distinct name: registering a same-named supervisor retires its predecessor.
+                let mut sibling = cas_types::Agent::new_with_role("sibling-owner".into(), "sibling".into(), cas_types::AgentRole::Supervisor);
                 sibling.machine_id = owner.machine_id.clone();
                 sibling.factory_session = owner.factory_session.clone();
                 agents.register(&sibling).unwrap();
