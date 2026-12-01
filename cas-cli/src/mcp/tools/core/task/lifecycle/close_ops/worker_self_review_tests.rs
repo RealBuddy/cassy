@@ -199,7 +199,7 @@ fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
                 .status,
             TaskStatus::AwaitingMerge
         );
-        let pending = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+        let pending = cas_store::get_latest_verification_dispatch_including_self_review(&root, &task.id).unwrap().unwrap();
         let parked_pending = core.open_task_store().unwrap().get(&task.id).unwrap();
         assert!(supervisor_core.prepare_premerge_verification(&parked_pending, repo, "factory/worker", "main").is_err());
         let independent = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
@@ -211,7 +211,7 @@ fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
         core.open_task_store().unwrap().update(&current).unwrap();
         core.worker_self_review_with(&task.id, Some(&first), Some(reason), launch("rejected"))
             .unwrap();
-        let rejected = cas_store::get_latest_verification_dispatch(&root, &task.id)
+        let rejected = cas_store::get_latest_verification_dispatch_including_self_review(&root, &task.id)
             .unwrap()
             .unwrap();
         let response = core.worker_self_review(&task.id, None, None).unwrap();
@@ -240,7 +240,7 @@ fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
         run(repo, &["push", "-q", "origin", "factory/worker"]);
         core.worker_self_review_with(&task.id, Some(&second), Some(reason), launch("approved"))
             .unwrap();
-        let approved = cas_store::get_latest_verification_dispatch(&root, &task.id)
+        let approved = cas_store::get_latest_verification_dispatch_including_self_review(&root, &task.id)
             .unwrap()
             .unwrap();
         assert_ne!(approved.id, rejected.id);

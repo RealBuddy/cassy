@@ -195,9 +195,14 @@ pub(crate) fn launch_with(
         .map_err(|e| e.to_string())?
         .get(&dispatch.owner_agent_id)
         .map_err(|e| store_refusal(&e))?;
+    let self_review = super::self_review::is_dispatch(root, &dispatch.id)?;
+    let latest = if self_review {
+        cas_store::get_latest_verification_dispatch_including_self_review(root, &dispatch.task_id)
+    } else {
+        cas_store::get_latest_verification_dispatch(root, &dispatch.task_id)
+    }.map_err(|e| e.to_string())?;
     if owner.factory_session.as_deref() != Some(session)
-        || cas_store::get_latest_verification_dispatch(root, &dispatch.task_id)
-            .map_err(|e| e.to_string())?
+        || latest
             .as_ref()
             .map(|latest| latest.id.as_str())
             != Some(dispatch_id)
@@ -215,7 +220,6 @@ pub(crate) fn launch_with(
     let core = CasCore::with_daemon(root.to_path_buf(), None, Some(std::sync::Arc::new(daemon)));
     core.bind_agent_identity(owner.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal)
         .map_err(|e| e.to_string())?;
-    let self_review = super::self_review::is_dispatch(root, &dispatch.id)?;
     if !(self_review && owner.role == cas_types::AgentRole::Worker
         && owner.id == dispatch.requester_agent_id && owner.is_alive()) {
         owner_authority(&core)?;

@@ -32,7 +32,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String
 }
 
 pub(crate) fn is_dispatch(root: &Path, dispatch: &str) -> Result<bool, String> {
-    Ok(read::<Request>(&request_path(root, dispatch))?.is_some())
+    Ok(cas_store::verification_dispatch_is_self_review(root, dispatch))
 }
 
 fn result_path(root: &Path, dispatch: &str) -> PathBuf {

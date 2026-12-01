@@ -191,15 +191,20 @@ pub(super) fn automatic_merge_pending(conn: &Connection, task: &str, head: &str)
     if !table_exists(conn, "verification_dispatches")? || !agents_table_exists(conn)? {
         return Ok(false);
     }
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM verification_dispatches d JOIN agents a ON a.id=d.verifier_agent_id
+    let mut statement = conn.prepare(
+        "SELECT d.id FROM verification_dispatches d JOIN agents a ON a.id=d.verifier_agent_id
           WHERE d.task_id=?1 AND d.state IN ('pending','claimed') AND a.status IN ('active','idle')
             AND julianday(d.deadline_at) > julianday('now')
             AND CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.automatic_premerge_dispatch')=d.id ELSE 0 END
             AND CASE WHEN json_valid(d.repository_proof) THEN
-              EXISTS(SELECT 1 FROM json_each(d.repository_proof,'$.anchor_commits') WHERE value=?2) ELSE 0 END)",
-        params![task, head], |row| row.get(0),
-    )?)
+              EXISTS(SELECT 1 FROM json_each(d.repository_proof,'$.anchor_commits') WHERE value=?2) ELSE 0 END",
+    )?;
+    for id in statement.query_map(params![task, head], |row| row.get::<_, String>(0))? {
+        if !crate::verification_store::self_review_with_conn(conn, &id?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

@@ -449,6 +449,7 @@ async fn delayed_test_receipt_record_answers_a_durable_receipt_cas_c475() {
 async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::{body_partial_json, method, path}};
 
+    for claimed in [None, Some(false), Some(true)] {
     let mut env = TestEnvGuard::temp_home();
     let f = fixture(&mut env);
     let cloud = MockServer::start().await;
@@ -503,9 +504,49 @@ async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
     }
     let receipt = f.worker_path.join("target/receipt.log");
     std::fs::write(&receipt, "local gear evidence\n").unwrap();
+    let reason = format!("Reviewer reports tests passed {}. Worker receipt `target/receipt.log`", proof.id);
+    let advisory_dispatch = claimed.map(|claimed| {
+        git(f.dir.path(), &["config", "user.name", "CAS Test"]);
+        git(f.dir.path(), &["config", "user.email", "cas@example.test"]);
+        let agents = open_agent_store(&f.cas_dir()).unwrap();
+        let mut worker = agents.get("br-worker-session").unwrap();
+        worker.metadata.insert("clone_path".into(), f.worker_path.display().to_string());
+        agents.update(&worker).unwrap();
+        let mut task = f.task();
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: task.deliverables.work_target.clone().unwrap(),
+            branch: LANE.into(), assignee: WORKER.into(),
+            base_sha: git(f.dir.path(), &["rev-parse", "main"]),
+        });
+        open_task_store(&f.cas_dir()).unwrap().update(&task).unwrap();
+        let independent = cas_store::create_verification_dispatch(
+            &f.cas_dir(), ID, "br-worker-session", "br-supervisor-session",
+            chrono::Utc::now() + chrono::Duration::minutes(10),
+        ).unwrap();
+        (claimed, independent)
+    });
+    if let Some((_, independent)) = &advisory_dispatch {
+        let refused = call(&f.worker, serde_json::json!({
+            "action": "close", "id": ID, "reason": reason,
+        })).await;
+        assert!(crate::gates::codes_in(&refused).contains(&"G-34"), "{refused}");
+        assert_eq!(f.task().status, TaskStatus::InProgress);
+        cas_store::invalidate_verification_dispatch_for_repository_drift(&f.cas_dir(), &independent.id).unwrap();
+    }
+    let advisory_dispatch = advisory_dispatch.map(|(claimed, _)| {
+        f.worker.inner.worker_self_review_with(ID, Some(&tip), Some(&reason), |_, _, _| Ok(())).unwrap();
+        let dispatch = cas_store::get_latest_verification_dispatch_including_self_review(&f.cas_dir(), ID).unwrap().unwrap();
+        assert!(cas_store::verification_dispatch_is_self_review(&f.cas_dir(), &dispatch.id));
+        if claimed {
+            cas_store::claim_verification_dispatch_bound(
+                &f.cas_dir(), &dispatch.id, &dispatch.owner_agent_id, "self-review-child", "self-review-capability",
+            ).unwrap();
+        }
+        dispatch
+    });
     let since = chrono::Utc::now();
     let parked = call(&f.worker, serde_json::json!({
-        "action": "close", "id": ID, "reason": format!("Reviewer reports tests passed {}. Worker receipt `target/receipt.log`", proof.id),
+        "action": "close", "id": ID, "reason": reason,
     })).await;
     assert!(parked.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{parked}");
     assert_eq!(f.task().status, TaskStatus::AwaitingMerge);
@@ -541,6 +582,14 @@ async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
     let dispatch = cas_store::get_latest_verification_dispatch(&f.cas_dir(), ID).unwrap()
         .unwrap_or_else(|| panic!("candidate dispatch missing: {preflight:?}"));
 
+    if let Some(advisory) = advisory_dispatch {
+        assert_ne!(dispatch.id, advisory.id);
+        assert!(!cas_store::verification_dispatch_is_self_review(&f.cas_dir(), &dispatch.id));
+        assert_eq!(cas_store::get_verification_dispatch(&f.cas_dir(), &advisory.id).unwrap().state,
+            cas_types::VerificationDispatchState::Invalidated);
+        assert!(cas_store::get_verification_for_dispatch(&f.cas_dir(), &advisory.id).unwrap().is_none());
+    }
+
     f.supervisor.verification(Parameters(serde_json::from_value(serde_json::json!({
         "action": "add", "task_id": ID, "dispatch_id": dispatch.id,
         "status": "approved", "summary": "gear turns", "confidence": 1.0,
@@ -571,6 +620,7 @@ async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
     assert!(closed.notes.contains("Cassy close authority"), "{}", closed.notes);
     for code in ["G-61", "G-53"] {
         assert!(crate::gates::codes_in(&closed.notes).contains(&code), "{}", closed.notes);
+    }
     }
 }
 

@@ -22627,6 +22627,12 @@ mod cas_bf890_notice_digest_tests {
             Some(SESSION), None, None, false, Some(&QueueOrigin::Daemon)).unwrap().id();
         assert_eq!(kind_of(&store, automatic).as_deref(), Some("state"));
         assert!(selected(&store).is_empty());
+        let marker = temp.path().join("verification-runs/auto-review/self-review.json");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "{}").unwrap();
+        assert_eq!(selected(&store), vec![automatic]);
+        std::fs::remove_file(marker).unwrap();
+        assert!(selected(&store).is_empty());
         store.conn.lock().unwrap().execute("UPDATE verification_dispatches SET state='resolved' WHERE id='auto-review'", []).unwrap();
         let first = store
             .enqueue_idempotent(

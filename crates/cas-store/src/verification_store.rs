@@ -65,6 +65,9 @@ fn validate_verification_authority_with_conn(
 ) -> Result<()> {
     let fail =
         || StoreError::Parse("verification provenance lacks exact durable authority".to_string());
+    if verification.dispatch_id.as_deref().is_some_and(|id| self_review_with_conn(conn, id)) {
+        return Err(fail());
+    }
     match verification.provenance {
         VerificationProvenance::Legacy => {
             if verification.capability_id.is_some()
@@ -1049,7 +1052,7 @@ pub fn verification_dispatch_is_self_review(cas_dir: &Path, dispatch_id: &str) -
     cas_dir.join("verification-runs").join(dispatch_id).join("self-review.json").is_file()
 }
 
-fn self_review_with_conn(conn: &Connection, dispatch_id: &str) -> bool {
+pub(crate) fn self_review_with_conn(conn: &Connection, dispatch_id: &str) -> bool {
     conn.path().and_then(|path| Path::new(path).parent())
         .is_some_and(|root| verification_dispatch_is_self_review(root, dispatch_id))
 }
@@ -1391,6 +1394,14 @@ fn create_verification_dispatch_bound_in_transaction(
         }
     }
     let requested_at = Utc::now();
+    let active: Option<String> = conn.query_row(
+        "SELECT id FROM verification_dispatches WHERE task_id=?1 AND state IN ('pending','claimed')",
+        [task_id], |row| row.get(0),
+    ).optional()?;
+    if let Some(id) = active.filter(|id| self_review_with_conn(conn, id)) {
+        let advisory = get_verification_dispatch_with_conn(conn, &id)?;
+        invalidate_drifted_dispatch(conn, &advisory)?;
+    }
     let dispatch = VerificationDispatch {
         id: format!("vdispatch-{:032x}", rand::random::<u128>()),
         task_id: task_id.to_string(),
@@ -1641,6 +1652,7 @@ pub fn expired_verification_dispatches(
     now: DateTime<Utc>,
     limit: usize,
 ) -> Result<Vec<VerificationDispatch>> {
+    if limit == 0 { return Ok(Vec::new()); }
     let store = SqliteVerificationStore::open(cas_dir)?;
     let conn = crate::shared_db::lock_connection(&store.conn)?;
     let ids = {
@@ -2219,10 +2231,12 @@ fn invalidate_drifted_dispatch(conn: &Connection, dispatch: &VerificationDispatc
     if changed != 1 {
         return Err(StoreError::Parse("drifted proof invalidation raced".to_string()));
     }
-    conn.execute(
-        "UPDATE tasks SET pending_verification = 0, updated_at = ?2 WHERE id = ?1",
-        params![dispatch.task_id, now],
-    )?;
+    if !self_review_with_conn(conn, &dispatch.id) {
+        conn.execute(
+            "UPDATE tasks SET pending_verification = 0, updated_at = ?2 WHERE id = ?1",
+            params![dispatch.task_id, now],
+        )?;
+    }
     get_verification_dispatch_with_conn(conn, &dispatch.id)
 }
 
@@ -5797,6 +5811,23 @@ mod tests {
     fn verification_dispatch_is_durable_claimed_and_resolved_by_exact_authority() {
         let (_store, dir) = create_test_store();
         let deadline = Utc::now() + Duration::minutes(10);
+        let tasks = SqliteTaskStore::open(dir.path()).unwrap();
+        tasks.init().unwrap();
+        let mut task = Task::new("cas-dispatch-a".into(), "delivery".into());
+        task.pending_verification = true;
+        tasks.add(&task).unwrap();
+        let before = tasks.get(&task.id).unwrap();
+        let advisory = create_verification_dispatch(
+            dir.path(), &task.id, "worker-a", "supervisor-a", deadline,
+        ).unwrap();
+        let marker = dir.path().join("verification-runs").join(&advisory.id).join("self-review.json");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "{}").unwrap();
+        assert!(get_latest_verification_dispatch(dir.path(), &task.id).unwrap().is_none());
+        assert!(!has_active_verification_dispatch(dir.path(), &task.id).unwrap());
+        assert!(expired_verification_dispatches(dir.path(), Utc::now(), deadline, 10).unwrap().is_empty());
+        assert!(timeout_verification_dispatch(dir.path(), &task.id, deadline).unwrap().is_none());
+        assert_eq!(get_verification_dispatch(dir.path(), &advisory.id).unwrap().state, VerificationDispatchState::Pending);
         let dispatch = create_verification_dispatch(
             dir.path(),
             "cas-dispatch-a",
@@ -5805,6 +5836,13 @@ mod tests {
             deadline,
         )
         .expect("create dispatch");
+        assert_ne!(dispatch.id, advisory.id);
+        assert_eq!(get_latest_verification_dispatch(dir.path(), &task.id).unwrap().unwrap().id, dispatch.id);
+        assert!(has_active_verification_dispatch(dir.path(), &task.id).unwrap());
+        assert_eq!(get_verification_dispatch(dir.path(), &advisory.id).unwrap().state, VerificationDispatchState::Invalidated);
+        let after = tasks.get(&task.id).unwrap();
+        assert_eq!(after.pending_verification, before.pending_verification);
+        assert_eq!(after.updated_at, before.updated_at);
         assert_eq!(dispatch.state, VerificationDispatchState::Pending);
         assert_eq!(dispatch.owner_agent_id, "supervisor-a");
         assert_eq!(
