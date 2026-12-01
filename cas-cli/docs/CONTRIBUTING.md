@@ -5619,3 +5619,14 @@ excluded. These rows describe attested work, never an inferred automatic event.
 Commit-to-main unwraps release-train main landings into their individual
 integrations. The observed delivery log identifies the train; Git retains
 individual integrations even when their local observations are absent.
+
+## Compacting oversized task notes
+
+A live supervisor runs `task action=notes id=<task> note_type=compact_notes
+notes=<reason>`. Every ordinary note block except the newest 20 moves to
+`notes-archive-<sha12>.md` in the task's artifact directory, and one
+`NOTES_COMPACTED` note records the archive path, its sha256 and a fingerprint
+per archived block. Proof lines, lifecycle audit notes, earlier compaction notes
+and the newest evidence summary stay. `merge_task_notes` drops any block a
+compaction note fingerprints, so a peer's older copy cannot restore it, while
+notes written after the compaction merge as usual.

@@ -13,6 +13,63 @@ pub(crate) fn note_notification_ids(text: &str) -> Vec<i64> {
         .collect()
 }
 
+/// GH #2309: ordinary blocks, newest first, a compaction leaves in place.
+const COMPACT_KEEP_NEWEST: usize = 20;
+
+fn is_lifecycle_audit(block: &str) -> bool {
+    use super::audit::{
+        CANCELLED, CLOSED, MERGE_RECOVERY, PARKED, PROOF_SCOPE_FIX, REOPENED, RESET,
+        REVIEW_SCOPE_RESET, UNBLOCKED,
+    };
+    crate::cloud::syncer::pull::lifecycle_audit_note(block).is_some_and(|(_, event)| {
+        [REOPENED, REVIEW_SCOPE_RESET, UNBLOCKED, PROOF_SCOPE_FIX, MERGE_RECOVERY, CANCELLED, RESET, PARKED, CLOSED]
+            .iter()
+            .any(|prefix| event.starts_with(prefix))
+    })
+}
+
+/// Move the older ordinary note blocks into an archive file and replace them
+/// with one retained record that every peer honors when it merges notes.
+/// Proof, lifecycle, earlier compaction records, the newest evidence summary
+/// and the newest blocks stay. A note appended meanwhile is never touched.
+pub(crate) fn compact_task_notes(
+    store: &dyn cas_store::TaskStore,
+    archive_dir: &std::path::Path,
+    task_id: &str,
+) -> anyhow::Result<String> {
+    use cas_store::task_note_markers as markers;
+    use sha2::{Digest, Sha256};
+    let task = store.get(task_id)?;
+    let blocks = markers::note_blocks(&task.notes);
+    let newest_evidence = blocks.iter().rposition(|block| markers::is_evidence_sync_block(block));
+    let ordinary = blocks
+        .iter()
+        .enumerate()
+        .filter(|(index, block)| {
+            Some(*index) != newest_evidence
+                && !block.lines().any(markers::is_reserved_line)
+                && !markers::is_compaction_note(block)
+                && !is_lifecycle_audit(block)
+        })
+        .map(|(_, block)| *block)
+        .collect::<Vec<_>>();
+    let archived = &ordinary[..ordinary.len().saturating_sub(COMPACT_KEEP_NEWEST)];
+    anyhow::ensure!(!archived.is_empty(), "nothing to compact for task {task_id}");
+    let body = archived.join("\n\n");
+    let sha256 = format!("{:x}", Sha256::digest(body.as_bytes()));
+    std::fs::create_dir_all(archive_dir)?;
+    let path = archive_dir.join(format!("notes-archive-{}.md", &sha256[..12]));
+    std::fs::write(&path, &body)?;
+    let at = chrono::Utc::now().format("%Y-%m-%d %H:%M").to_string();
+    let record = markers::compaction_note(&at, &sha256, &path.display().to_string(), archived);
+    store.append_trusted_note(task_id, &record)?;
+    Ok(format!(
+        "Compacted {} note blocks of task {task_id}; archive {} sha256={sha256}",
+        archived.len(),
+        path.display()
+    ))
+}
+
 impl CasCore {
     pub async fn cas_task_notes_read(
         &self,
@@ -101,6 +158,19 @@ impl CasCore {
         })?;
 
         let outcome_kind = req.note_type.to_ascii_lowercase();
+        if outcome_kind == "compact_notes" {
+            self.resolve_live_supervisor_authority().map_err(|error| Self::error(
+                ErrorCode::INVALID_PARAMS,
+                format!("NOTES COMPACTION REJECTED: only a live registered supervisor compacts task notes ({error:?})"),
+            ))?;
+            let config = self.load_config();
+            let base = crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref());
+            let [archive_dir, _] = crate::config::factory_task_artifact_dirs(&self.cas_root, &base, &req.id);
+            let summary = compact_task_notes(task_store.as_ref(), &archive_dir, &req.id)
+                .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
+            crate::mcp::tools::service::mutation_receipt::task_terminal_committed(&req.id);
+            return Ok(Self::success(summary));
+        }
         if matches!(outcome_kind.as_str(), "model_eval_target" | "model_eval_receipt") {
             if outcome_kind == "model_eval_target" {
                 self.resolve_live_supervisor_authority().map_err(|error| Self::error(

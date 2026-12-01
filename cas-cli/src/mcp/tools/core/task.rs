@@ -6,7 +6,7 @@ pub(crate) mod repair_class;
 mod dependencies;
 pub(crate) mod lifecycle;
 mod notes;
-pub(crate) use notes::note_notification_ids;
+pub(crate) use notes::{compact_task_notes, note_notification_ids};
 mod proposals;
 mod query;
 pub(crate) mod rebind;
