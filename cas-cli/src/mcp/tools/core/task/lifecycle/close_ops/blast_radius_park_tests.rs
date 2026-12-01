@@ -778,6 +778,7 @@ async fn a_missing_or_failed_fast_lane_receipt_holds_the_close_cas_5ea7() {
     crate::factory_worker_check::record_passing_test_for_tests(
         &f.cas_dir(), &f.worker_path, &tip, "widget", "test(gear)",
     );
+    crate::test_paths::pass_self_review(&f.worker.inner, ID, &tip, "gear turns");
     let parked = call(&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "gear turns"})).await;
     assert!(parked.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{parked}");
     let notes = f.task().notes;

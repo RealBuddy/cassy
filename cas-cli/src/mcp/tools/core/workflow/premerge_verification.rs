@@ -295,13 +295,17 @@ mod peer;
 mod carryover;
 mod automatic;
 pub(crate) use automatic::{direct_verdict, waiting_on_exhausted_accounts};
+pub(crate) mod self_review;
 mod review_scope;
+pub(crate) use automatic::launch_with_preparation as launch_verifier_with;
 #[cfg(test)]
-pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prompt as verifier_prompt};
+pub(crate) use automatic::prompt as verifier_prompt;
 #[cfg(unix)]
 mod factory_launch;
 #[cfg(unix)]
 pub(crate) use factory_launch::launch as launch_factory_verifier;
+#[cfg(test)]
+pub(crate) use factory_launch::launch_with as launch_factory_verifier_with;
 /// The requester's launch entrypoint, for a test that runs it in a child process.
 #[cfg(test)]
 pub(crate) use automatic::launch as launch_automatic_verifier;
@@ -1304,7 +1308,7 @@ impl CasCore {
         dispatch: &VerificationDispatch,
     ) -> Result<Option<std::thread::JoinHandle<()>>, McpError> {
         let _phase = crate::mcp::tools::service::mutation_receipt::phase("dispatch");
-        if self.daemon.is_some() {
+        if self.daemon.is_some() || self_review::is_dispatch(&self.cas_root, &dispatch.id).map_err(fail)? {
             return match automatic::launch(self, task, dispatch) {
                 Ok(handle) => Ok(handle),
                 Err(error) => {
@@ -1509,6 +1513,10 @@ impl CasCore {
             error.data = Some(serde_json::json!({"reason": "premerge_repair_requires_new_commit", "dispatch_id": receipt.dispatch_id}));
             return Err(error);
         }
+        if let Some(dispatch) = cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id).map_err(fail)?
+            && self_review::is_dispatch(&self.cas_root, &dispatch.id).map_err(fail)?
+            && matches!(dispatch.state, cas_types::VerificationDispatchState::Pending | cas_types::VerificationDispatchState::Claimed)
+        { return Err(fail("worker_self_review_pending: wait for the worker preflight before the independent merge review")); }
         let config = self.load_config();
         let fast_lane =
             crate::fast_lane::owns_review(&self.cas_root, task, repo, Some((source, target)));
@@ -2038,7 +2046,7 @@ impl CasCore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn inheritance_candidate(task_id: &str, source: &str, target: &str) -> Candidate {
@@ -2234,11 +2242,11 @@ mod tests {
         .is_none(), "changed delivery content must require a fresh supervisor decision");
     }
 
-    pub(super) fn run(repo: &Path, args: &[&str]) -> String {
+    pub(crate) fn run(repo: &Path, args: &[&str]) -> String {
         git(repo, &["-c", "user.name=t", "-c", "user.email=t@example.invalid"].iter().chain(args).copied().collect::<Vec<_>>()).unwrap()
     }
 
-    pub(super) fn commit_file(repo: &Path, path: &str, body: &str, message: &str) -> String {
+    pub(crate) fn commit_file(repo: &Path, path: &str, body: &str, message: &str) -> String {
         let file = repo.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, body).unwrap();

@@ -333,6 +333,7 @@ async fn arm_delivery_with_selector(
 
     run_git(&["push", "origin", "main", &receipt.source_branch], &repo.root);
     let worker_service = delivery_service(&cas_root, &worker_id);
+    cas::test_paths::pass_self_review(&worker_service.inner, &task.id, &receipt.commit_sha, "worker handoff");
     let close = worker_service.task(Parameters(task_req(serde_json::json!({
         "action": "close", "id": task.id, "reason": "worker handoff",
     })))).await.expect("park pushed delivery");
@@ -824,6 +825,10 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
         // The worker's own close parks the delivery and keeps its reason.
         let parked_reason = format!("PASS: delivered.txt for {row}");
         env.set("CAS_AGENT_ROLE", "worker");
+        cas::test_paths::pass_self_review(
+            &delivery_service(&cas_root, &worker_id).inner, &task.id,
+            &git_stdout(&worker_path, &["rev-parse", "HEAD"]), &parked_reason,
+        );
         let park = get_text(
             &delivery_service(&cas_root, &worker_id)
                 .task(Parameters(task_req(serde_json::json!({
@@ -1357,6 +1362,10 @@ fn supervisor_merge_through_close_stays_under_stack_budget_cas_6a57() {
         .build()
         .unwrap();
     env.set("CAS_AGENT_ROLE", "worker");
+    cas::test_paths::pass_self_review(
+        &delivery_service(&cas_root, &worker_id).inner, &task.id,
+        &git_stdout(&worker_path, &["rev-parse", "HEAD"]), "PASS: delivered.txt",
+    );
     runtime
         .block_on(delivery_service(&cas_root, &worker_id).task(Parameters(task_req(serde_json::json!({
             "action": "close", "id": task.id, "reason": "PASS: delivered.txt",

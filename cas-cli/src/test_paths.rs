@@ -313,3 +313,70 @@ mod tests {
         );
     }
 }
+
+#[doc(hidden)]
+pub fn pass_self_review(core: &crate::mcp::CasCore, task: &str, tip: &str, reason: &str) {
+    use crate::mcp::tools::core::workflow::premerge_verification::{launch_verifier_with, self_review};
+    use std::process::Command;
+
+    let root = core.cas_root.clone();
+    let reviewed = core.open_task_store().unwrap().get(task).unwrap();
+    let repo = crate::mcp::tools::core::task::repo_context::resolve_task_metadata_repo(&root, &reviewed)
+        .unwrap();
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.invalid"),
+    ] {
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["config", key, value])
+            .status()
+            .unwrap()
+            .success());
+    }
+    let response = root.join("self-review-response.json");
+    std::fs::write(
+        &response,
+        serde_json::json!({
+            "status":"approved", "summary":"candidate reviewed", "issues":"[]",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    core.worker_self_review_with(task, Some(tip), Some(reason), move |core, task, dispatch| {
+        launch_verifier_with(
+            core,
+            task,
+            dispatch,
+            root.join(format!("{}.json", dispatch.id)),
+            move |_| {
+                let mut command = Command::new("sh");
+                command.args(["-c", "cat \"$1\"", "self-review"]).arg(response);
+                Ok((command, None))
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .join()
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let current = core.open_task_store().unwrap().get(task).unwrap();
+    self_review::park_receipt(core, &current, tip, reason).unwrap();
+    let dispatch = cas_store::get_latest_verification_dispatch(&core.cas_root, task)
+        .unwrap()
+        .unwrap();
+    let requested = reviewed.created_at - chrono::Duration::days(1);
+    rusqlite::Connection::open(core.cas_root.join("cas.db"))
+        .unwrap()
+        .execute(
+            "UPDATE verification_dispatches SET requested_at=?2,deadline_at=?3 WHERE id=?1",
+            rusqlite::params![
+                dispatch.id,
+                requested.to_rfc3339(),
+                (requested + chrono::Duration::minutes(10)).to_rfc3339(),
+            ],
+        )
+        .unwrap();
+}

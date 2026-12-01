@@ -21,7 +21,11 @@ The launch contract carries the lifecycle. Green lane CI on the exact tip plus n
    scaffold proof with `cas qa ledger init --task <id>` and validate with
    `cas qa ledger check <path> --task <id>`. Follow [close-gate.md](references/close-gate.md) and
    [verify-before-claim](../verify-before-claim/SKILL.md), then close with
-   `task action=close reason="PASS <sha>: <proof>"`.
+   `task action=close reason="PASS <sha>: <proof>"`. For a code delivery, first run
+   `verification action=self_review task_id=<id> head_sha=<pushed-tip> summary="<planned close reason>"`.
+   The shared pre-merge verifier returns findings to you while the task stays InProgress.
+   Read them with `verification action=self_review task_id=<id>`, fix blockers, commit
+   and push each correction, and rerun until approved. Park with that same close reason.
 3. A park reads `PARKED … awaiting merge verdict; nothing more to do`; the
    verdict wakes you once. VERIFICATION REQUIRED and MERGE REQUIRED refusals
    follow [recovery.md](references/recovery.md).
