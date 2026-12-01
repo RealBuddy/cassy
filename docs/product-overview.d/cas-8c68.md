@@ -1,3 +1,3 @@
 ## Core Concepts
 
-- Production browser batch QA covers deliveries that change Commander product inputs. Backend, tooling and generated Commander bundle changes alone do not require a browser receipt. Commander deliveries retain the exact candidate, base and tree binding.
+- With an installed CLI that lacks production batch admission, the release script checks Commander product inputs across the release inventory interval. Backend, tooling and generated bundle changes alone can proceed; Commander input changes require a CLI with production admission support.

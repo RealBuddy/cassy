@@ -31,9 +31,7 @@ pub(super) fn rendered_journeys(
         None => crate::qa_evidence::content_paths(repo, &format!("{anchor}^1"), anchor)?,
     };
     let rendered_paths: Vec<_> = paths.iter().filter(|path| {
-        path.starts_with("hub-web/")
-            && !path.starts_with("hub-web/dist/")
-            && !crate::qa_pass::is_non_surface_path(path)
+        !crate::qa_pass::is_non_surface_path(path)
             && crate::qa_pass::first_user_facing_path(std::slice::from_ref(*path), &qa.api_paths).is_none()
     }).cloned().collect();
     if rendered_paths.is_empty() {
