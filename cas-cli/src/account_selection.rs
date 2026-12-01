@@ -43,8 +43,6 @@ impl Selection<'_> {
         }) && self.recommended.is_none()
     }
 
-    /// The refusal and receipt list: each canonical account once, with the
-    /// observation behind its exclusion. A duplicate alias adds no evidence.
     pub(crate) fn excluded_notice(&self, now: DateTime<Utc>) -> String {
         self.excluded.iter()
             .filter(|(account, _)| account.flags.duplicate_of.is_none())
@@ -68,15 +66,15 @@ impl Selection<'_> {
     }
 }
 
-/// The observation a decision rests on, with its age: the login answer when the
-/// account is not logged in, otherwise its usage snapshot. Machine-readable
-/// `key=value` pairs; empty for a disabled account, which no observation affects.
 pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
     if account.flags.disabled {
         return String::new();
     }
     let (label, at) = if account.login_state == LoginState::LoggedIn {
-        ("usage".to_string(), account.usage_observed_at)
+        (format!("usage source={}", match account.provider {
+            Provider::Claude => "claude_statusline",
+            Provider::Codex => "codex_session",
+        }), account.usage_observed_at)
     } else {
         let state = match account.login_state {
             LoginState::LoggedIn => "logged_in",
@@ -85,7 +83,10 @@ pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
             LoginState::StaleLogin => "stale_login",
             LoginState::Unknown => "unknown",
         };
-        (format!("login state={state}"), account.login_observed_at)
+        (format!("login source={}_{} state={state}", account.provider.name(), match account.provider {
+            Provider::Claude => "auth_status",
+            Provider::Codex => "login_status",
+        }), account.login_observed_at)
     };
     let Some(at) = at else { return format!(" [{label} unobserved]") };
     let seconds = now.signed_duration_since(at).num_seconds();
