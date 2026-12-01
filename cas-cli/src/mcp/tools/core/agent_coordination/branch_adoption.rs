@@ -18,7 +18,17 @@ pub(crate) struct AdoptedBranch {
     pub branch: String,
     pub tip: String,
     pub base: Option<String>,
+    /// `tip` is a new commit carrying the delivery onto the target (a replay
+    /// or a merge), so the delivery's own anchor moves to history.
     replayed: bool,
+}
+
+/// What a takeover did with the task's delivery.
+pub(crate) enum Adoption {
+    Adopted(AdoptedBranch),
+    /// cas-7cf0: the delivery is already in the integration target. Nothing
+    /// is adopted and the receiver stays on its own branch.
+    Landed { target: String, delivery: String },
 }
 
 struct Git<'a> {
@@ -132,7 +142,7 @@ pub(super) fn adopt_task_branch(
     cas_root: &Path,
     task: &Task,
     receiver: &Agent,
-) -> Result<AdoptedBranch, String> {
+) -> Result<Adoption, String> {
     if task.is_terminal() || receiver.role != AgentRole::Worker {
         return Err("only a nonterminal task can adopt a registered worker's branch".into());
     }
@@ -158,25 +168,29 @@ pub(super) fn adopt_task_branch(
     adopt_into(cas_root, task, &receiver.name, &destination)
 }
 
-fn adopt_into(
-    cas_root: &Path,
-    task: &Task,
-    receiver: &str,
-    destination: &Path,
-) -> Result<AdoptedBranch, String> {
-    let deadline = Deadline::after(Duration::from_secs(20));
-    let git = Git {
-        root: destination,
-        deadline,
-    };
-    let repo_root = if let Some(target) = &task.deliverables.work_target {
+fn task_repo_root(cas_root: &Path, task: &Task) -> Result<PathBuf, String> {
+    Ok(if let Some(target) = &task.deliverables.work_target {
         super::super::task::repo_context::resolve_repo_context(cas_root, target)?.repo_root
     } else {
         cas_root
             .parent()
             .ok_or("missing project repository")?
             .to_path_buf()
+    })
+}
+
+fn adopt_into(
+    cas_root: &Path,
+    task: &Task,
+    receiver: &str,
+    destination: &Path,
+) -> Result<Adoption, String> {
+    let deadline = Deadline::after(Duration::from_secs(20));
+    let git = Git {
+        root: destination,
+        deadline,
     };
+    let repo_root = task_repo_root(cas_root, task)?;
     if git.common_dir()?
         != (Git {
             root: &repo_root,
@@ -224,15 +238,15 @@ fn adopt_into(
     for branch in candidates.iter().filter(|branch| branch.starts_with("factory/")
         && classify_worker_binding(receiver, Some(branch)) != WorkerBinding::Own)
     {
+        // cas-7cf0: keep the local and the origin ref. A stale local ref (the
+        // repair or queue merge landed on origin only) must not mask the one
+        // that holds the delivery.
         for prefix in ["refs/heads", "refs/remotes/origin"] {
             let reference = format!("{prefix}/{branch}^{{commit}}");
             let output = git.output(&["rev-parse", "--verify", "--end-of-options", &reference])?;
-            if output.status.success() {
-                resolved.push((
-                    branch.clone(),
-                    String::from_utf8_lossy(&output.stdout).trim().to_string(),
-                ));
-                break;
+            let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if output.status.success() && !resolved.contains(&(branch.clone(), head.clone())) {
+                resolved.push((branch.clone(), head));
             }
         }
     }
@@ -248,6 +262,20 @@ fn adopt_into(
         ])?),
         None => None,
     };
+    // cas-7cf0: a delivery already in the integration target has nothing to
+    // adopt; report that instead of refusing or re-adopting landed commits.
+    let target_ref = task.deliverables.work_target.as_ref().map(|target| {
+        close_ops::preferred_diff_target_ref_for_delivery(
+            &repo_root, &target.target_branch, task.delivery_mode,
+        )
+    });
+    let landed = |commit: &str| {
+        let target = target_ref.as_deref()?;
+        git.ancestor(commit, target).unwrap_or(false).then(|| Adoption::Landed {
+            target: target.to_string(),
+            delivery: commit.to_string(),
+        })
+    };
     let mut holding = None;
     if let Some(delivery) = &delivery {
         for (branch, head) in &resolved {
@@ -255,6 +283,9 @@ fn adopt_into(
                 holding = Some((branch.clone(), head.clone()));
                 break;
             }
+        }
+        if holding.is_none() && let Some(landed) = landed(delivery) {
+            return Ok(landed);
         }
     }
     let (source_branch, source_head) = holding
@@ -265,14 +296,18 @@ fn adopt_into(
             if !git.ancestor(&delivery, &source_head)? {
                 return Err("task delivery anchor is not on the source branch".into());
             }
-            if task.deliverables.factory_branch_anchor.is_some() {
+            let tip = if task.deliverables.factory_branch_anchor.is_some() {
                 delivery
             } else {
                 // A retired anchor (review return, conflict rework) can be
                 // followed by this task's own rework. Adopt that rework, and
                 // stop at the first commit that does not name this task.
                 task_rework_tip(&git, &delivery, &source_head, &task.id)?
+            };
+            if let Some(landed) = landed(&tip) {
+                return Ok(landed);
             }
+            tip
         }
         None => source_head,
     };
@@ -387,24 +422,34 @@ fn adopt_into(
         }
         (None, None) => None,
     };
-    Ok(AdoptedBranch {
+    Ok(Adoption::Adopted(AdoptedBranch {
         source_branch,
         branch,
         tip,
         base,
         replayed,
-    })
+    }))
 }
 
 /// Record an adopted branch as the task's delivery lane and its receiver's
 /// start, so start, rebind and close measure that lane (cas-faa9).
 pub(super) fn record_adoption(
     task: &mut Task,
-    adoption: &AdoptedBranch,
+    adoption: &Adoption,
     receiver: &str,
     actor: &str,
     reason: &str,
 ) {
+    let adoption = match adoption {
+        Adoption::Adopted(adoption) => adoption,
+        Adoption::Landed { target, delivery } => {
+            task.notes.push_str(&format!(
+                "\n[{}] DELIVERY ALREADY LANDED on {target} at {delivery}: nothing adopted for {receiver} by {actor}",
+                chrono::Utc::now().format("%Y-%m-%d %H:%M"),
+            ));
+            return;
+        }
+    };
     task.deliverables.record_handoff_branch(&adoption.source_branch);
     task.deliverables.parked_branch = Some(adoption.branch.clone());
     if adoption.replayed {
@@ -437,17 +482,58 @@ pub(super) fn record_adoption(
     }
 }
 
+/// cas-7cf0: a delivery cut before its target moved takes the target in, so
+/// the fresh worker needs no hand merge and no rebind. The delivery stays
+/// reachable as the merge's first parent and the new tip replaces its anchor.
+/// A merge that cannot complete is abandoned and leaves the plain delivery.
+fn merge_target_into_adoption(
+    cas_root: &Path,
+    task: &Task,
+    worktree: &Path,
+    adoption: &mut AdoptedBranch,
+) {
+    let (Some(target), Ok(repo_root)) = (
+        task.deliverables.work_target.as_ref(),
+        task_repo_root(cas_root, task),
+    ) else {
+        return;
+    };
+    let git = Git { root: worktree, deadline: Deadline::after(Duration::from_secs(20)) };
+    let reference = close_ops::preferred_diff_target_ref_for_delivery(
+        &repo_root, &target.target_branch, task.delivery_mode,
+    );
+    let Ok(target_tip) = git.run(&[
+        "rev-parse", "--verify", "--end-of-options", &format!("{reference}^{{commit}}"),
+    ]) else {
+        return;
+    };
+    if git.ancestor(&target_tip, "HEAD").unwrap_or(true) {
+        return;
+    }
+    let message = format!("fix({}): merge {reference} into the adopted delivery", task.id);
+    if git.run(&["merge", "--no-verify", "-m", &message, &target_tip]).is_err() {
+        let _ = git.run(&["merge", "--abort"]);
+        return;
+    }
+    if let Ok(tip) = git.run(&["rev-parse", "HEAD"]) {
+        adoption.tip = tip;
+        adoption.base = Some(target_tip);
+        adoption.replayed = true;
+    }
+}
+
 /// cas-0299: a worker spawned onto a task whose latest delivery is parked or
 /// declined starts on that delivery, as `transfer adopt_branch` would put it
-/// there. `None` when the task has no delivery; `Err` names why adoption was
-/// refused, which is also recorded on the task.
+/// there, with the target merged in when it moved on (cas-7cf0). `None` when
+/// the task has no delivery; `Err` names why adoption was refused, which is
+/// also recorded on the task.
 pub(crate) fn adopt_delivery_at_spawn(
     cas_root: &Path,
     task_id: &str,
     worker: &str,
     worktree: &Path,
     actor: &str,
-) -> Option<Result<AdoptedBranch, String>> {
+) -> Option<Result<Adoption, String>> {
     let store = match open_task_store(cas_root) {
         Ok(store) => store,
         Err(error) => return Some(Err(format!("cannot open the task store: {error}"))),
@@ -461,7 +547,10 @@ pub(crate) fn adopt_delivery_at_spawn(
     {
         return None;
     }
-    let adopted = adopt_into(cas_root, &task, worker, worktree);
+    let mut adopted = adopt_into(cas_root, &task, worker, worktree);
+    if let Ok(Adoption::Adopted(adoption)) = &mut adopted {
+        merge_target_into_adoption(cas_root, &task, worktree, adoption);
+    }
     match &adopted {
         Ok(adoption) => record_adoption(&mut task, adoption, worker, actor, "spawn adopt_branch"),
         Err(reason) => task.notes.push_str(&format!(
