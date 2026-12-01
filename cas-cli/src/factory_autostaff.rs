@@ -112,7 +112,7 @@ pub(crate) fn ineligible(
     if task.assignee.is_some() {
         return Some("assigned");
     }
-    if task.priority.0 > policy.max_priority {
+    if task.priority.0 > i32::from(policy.max_priority) {
         return Some("priority below policy");
     }
     if matches!(task.task_type, TaskType::Epic | TaskType::Gate | TaskType::Spike)
@@ -217,7 +217,10 @@ pub(crate) async fn run(cas_root: &Path, session: &str, now: DateTime<Utc>) -> V
     });
 
     let core = crate::mcp::CasCore::with_daemon(cas_root.to_path_buf(), None, None);
-    let service = crate::mcp::CasService::new(core, #[cfg(feature = "mcp-proxy")] None);
+    #[cfg(feature = "mcp-proxy")]
+    let service = crate::mcp::CasService::new(core, None);
+    #[cfg(not(feature = "mcp-proxy"))]
+    let service = crate::mcp::CasService::new(core);
     let ctx = crate::ops::fleet::FleetContext::operator(session);
     let mut spawned = 0;
     let mut refused = 0;
@@ -277,7 +280,7 @@ fn notify_supervisor(cas_root: &Path, session: &str, task: &cas_types::Task, use
                 &body,
                 Some(session),
                 Some(&summary),
-                Some(cas_store::NotificationPriority::Low),
+                Some(cas_store::NotificationPriority::Normal),
                 &format!("autostaff:{session}:{}", task.id),
                 Some(&cas_store::QueueOrigin::Daemon),
             )
@@ -317,15 +320,42 @@ impl GithubCounts for GhCounts {
     }
 }
 
+/// The four numbers of the morning line.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MorningReport {
+    pub since: DateTime<Utc>,
+    pub average_live: f64,
+    pub cap: usize,
+    pub merged_prs: Option<u64>,
+    pub closed_issues: Option<u64>,
+    pub auto_spawns: usize,
+}
+
+impl std::fmt::Display for MorningReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let unknown = |count: Option<u64>| count.map_or_else(|| "?".to_string(), |count| count.to_string());
+        write!(
+            f,
+            "Since {}: {:.1}/{} workers busy on average, {} PRs merged, {} GitHub issues closed, {} auto-spawns.",
+            self.since.with_timezone(&Local).format("%-I:%M %p"),
+            self.average_live,
+            self.cap,
+            unknown(self.merged_prs),
+            unknown(self.closed_issues),
+            self.auto_spawns,
+        )
+    }
+}
+
 /// At or after 7 AM local, once per local day: one line to the operator with
 /// average live workers vs cap since the operator was last active, PRs merged,
-/// GitHub issues closed and auto-spawns. Returns the line when written.
+/// GitHub issues closed and auto-spawns. Returns the report when written.
 pub(crate) fn morning_report(
     cas_root: &Path,
     session: &str,
     now: DateTime<Utc>,
     github: &dyn GithubCounts,
-) -> Option<String> {
+) -> Option<MorningReport> {
     let policy = crate::config::Config::load(cas_root).unwrap_or_default().factory().autostaff;
     let local = now.with_timezone(&Local);
     if !policy.enabled || local.hour() < MORNING_HOUR {
@@ -343,20 +373,19 @@ pub(crate) fn morning_report(
         .filter(|at| *at < now)
         .or_else(|| state.samples.first().map(|(at, _)| *at))
         .unwrap_or(now - Duration::hours(12));
-    let unknown = |count: Option<u64>| count.map_or_else(|| "?".to_string(), |count| count.to_string());
-    let line = format!(
-        "Since {}: {:.1}/{} workers busy on average, {} PRs merged, {} GitHub issues closed, {} auto-spawns.",
-        since.with_timezone(&Local).format("%-I:%M %p"),
-        state.average_live(since, now),
-        policy.max_workers,
-        unknown(github.merged_prs(since)),
-        unknown(github.closed_issues(since)),
-        state.staffed.values().filter(|at| **at >= since).count(),
-    );
+    let report = MorningReport {
+        since,
+        average_live: state.average_live(since, now),
+        cap: policy.max_workers,
+        merged_prs: github.merged_prs(since),
+        closed_issues: github.closed_issues(since),
+        auto_spawns: state.staffed.values().filter(|at| **at >= since).count(),
+    };
+    let line = report.to_string();
     let payload = serde_json::to_string(&crate::ui::factory::OperatorReplyPayload {
         schema_version: 2,
         reply_to: None,
-        message: line.clone(),
+        message: line,
         summary: "Autostaff morning report".to_string(),
         device_id: "*".to_string(),
         operator_label: None,
@@ -387,7 +416,7 @@ pub(crate) fn morning_report(
     }
     state.last_report = Some(local.date_naive());
     save_state(cas_root, session, &state);
-    Some(line)
+    Some(report)
 }
 
 /// The daemon's change detector: a pass runs only when the director snapshot
@@ -400,7 +429,7 @@ pub(crate) struct Trigger {
 
 impl Trigger {
     /// Whether this snapshot differs from the last one seen.
-    pub(crate) fn changed(&mut self, data: &crate::ui::factory::director::DirectorData) -> bool {
+    pub(crate) fn changed(&mut self, data: &crate::ui::factory::DirectorData) -> bool {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for task in data.ready_tasks.iter().chain(&data.in_progress_tasks) {
