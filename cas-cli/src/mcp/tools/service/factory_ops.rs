@@ -12080,6 +12080,9 @@ fn codex_sessions_dir_for_worker_account(account_dir: Option<&str>) -> Option<st
 /// Harness transcript roots for one registered worker.  Codex is special:
 /// each worker may have been spawned under a named `CODEX_HOME`, and querying
 /// from a supervisor must not silently substitute the supervisor's account.
+/// Claude searches its default roots plus the worker's own account (cas-7b23):
+/// the daemon reads that account's transcript for delivery, so `is-wedged`
+/// must not report `<unresolved>` for a worker on another account.
 fn transcript_roots_for_worker(
     cli: cas_mux::SupervisorCli,
     account_dir: Option<&str>,
@@ -12090,7 +12093,17 @@ fn transcript_roots_for_worker(
             .into_iter()
             .collect();
     }
-    default_transcript_roots(cli)
+    let mut roots = default_transcript_roots(cli);
+    if cli == cas_mux::SupervisorCli::Claude {
+        let account = account_dir.map(str::trim).filter(|dir| !dir.is_empty());
+        if let Some(account) = account {
+            let root = normalized_worker_account_path(account).join("projects");
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
 /// [`resolve_transcript`] over a set of roots rather than a single one.
@@ -20226,6 +20239,39 @@ effort = "high"
             worker_transcript_path_for_agent(account_home.path(), &agent),
             Some(expected_rollout),
             "the registered worker's spawn-time CODEX_HOME must reach all agent-aware callers"
+        );
+    }
+
+    /// cas-7b23 (GH #2295): delivery reads a Claude worker's transcript under
+    /// its spawn-time account; `is-wedged` ran from a supervisor on another
+    /// account and reported it `<unresolved>` with no call in flight. Both must
+    /// name the same file.
+    #[test]
+    fn claude_worker_account_dir_resolves_the_transcript_delivery_reads_cas_7b23() {
+        let account = tempfile::tempdir().unwrap();
+        let clone = "/tmp/cas-7b23-claude-worker";
+        let session = "7b23c0de-0000-4000-8000-000000000001";
+        let dir = account.path().join("projects").join(escaped_project_slug(clone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{session}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        let account_dir = account.path().to_str().expect("utf-8 account dir");
+
+        let delivery = worker_status_transcript_path_for_account(
+            Some(clone),
+            session,
+            cas_mux::SupervisorCli::Claude,
+            Some(account_dir),
+        );
+        assert_eq!(delivery, Some(file.canonicalize().unwrap()));
+        assert_eq!(
+            resolve_worker_transcript_path_for_account(
+                Some(clone),
+                session,
+                cas_mux::SupervisorCli::Claude,
+                Some(account_dir),
+            ),
+            delivery
         );
     }
 
