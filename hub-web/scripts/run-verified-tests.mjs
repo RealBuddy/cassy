@@ -3,7 +3,7 @@
 // labels (which may include skipped tests). The Rust runner uses this same
 // VERIFIED_TEST_COUNT_FILE receipt contract.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,8 @@ export function runVerified(runner, args, { spawn = spawnSync, cwd = process.cwd
       // Keep the report consumed by journey-bundles.py, even though this run
       // uses a fresh scratch report to reject stale/absent summaries.
       const dest = resolve(cwd, env.JOURNEY_OUTPUT ?? 'e2e/.results');
-      // Playwright creates outputDir itself when tests execute.
+      // A custom config's outputDir may leave this destination uncreated.
+      mkdirSync(dest, { recursive: true });
       writeFileSync(join(dest, 'report.json'), raw);
     }
     if (result.status !== 0) return result.status ?? 1;
