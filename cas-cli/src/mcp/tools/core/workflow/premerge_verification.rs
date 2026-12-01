@@ -1362,7 +1362,7 @@ impl CasCore {
             crate::mcp::tools::core::task::repair_class::class_audit_gap(&self.cas_root, &task.id));
         let action = match (rejection, class_gap) {
             (Some(_), Some(gap)) => format!("Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: {gap} Unrelated deliveries may continue."),
-            (Some(_), None) => "Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: findings are behavioural or incomplete, the worker is unavailable, or the repair round is exhausted. Unrelated deliveries may continue.".into(),
+            (Some(_), None) => "Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: the rejection has no blocking finding, the worker cannot be reached, or the repair round is exhausted. Unrelated deliveries may continue.".into(),
             (None, _) if status == VerificationStatus::Approved => "The existing task verifier approved the candidate. Retry this delivery's worktree_merge; an unchanged candidate reuses this verdict. Changed delivery code or review context requires a new review. No worker close retry is needed.".into(),
             _ => "This delivery remains unpublished. Resolve this verdict or return only this delivery for repair; unrelated deliveries may continue.".into(),
         };
@@ -1394,7 +1394,7 @@ impl CasCore {
         verdict: Option<&Verification>, findings: &str,
     ) -> Result<Option<String>, McpError> {
         use crate::mcp::tools::core::task::lifecycle::supervisor_push;
-        use cas_types::{FindingSeverity, IssueSeverity, TaskStatus};
+        use cas_types::{IssueSeverity, TaskStatus};
         if let Some(receipt) = &task.deliverables.premerge_repair {
             if receipt.dispatch_id == dispatch.id {
                 // A lost response/wake retries the same queue key, not the decline.
@@ -1413,17 +1413,15 @@ impl CasCore {
         if crate::mcp::tools::core::task::repair_class::class_audit_gap(&self.cas_root, &task.id).is_some() {
             return Ok(None);
         }
-        let eligible = verdict.is_some_and(|row| row.status == VerificationStatus::Rejected
-            && row.issues.iter().any(|issue| issue.severity == IssueSeverity::Blocking)
-            && row.issues.iter().all(|issue|
-                matches!(issue.triage.severity, FindingSeverity::Awkward | FindingSeverity::Cosmetic)
-                && matches!(issue.category.as_str(), "documentation" | "evidence" | "receipt"
-                    | "incomplete_close_reason" | "unnecessary_complexity")));
-        if !eligible || !matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Blocked)
-            || !supervisor_push::premerge_repair_worker_available(&self.cas_root, task).map_err(fail)?
+        // cas-1909: every blocking rejection restarts its owner on the finding;
+        // a dead owner is relaunched. A second rejection still holds.
+        let blocking = verdict.is_some_and(|row| row.status == VerificationStatus::Rejected
+            && row.issues.iter().any(|issue| issue.severity == IssueSeverity::Blocking));
+        if !blocking || !matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Blocked)
+            || !supervisor_push::returned_task_owner_reachable(&self.cas_root, task).map_err(fail)?
         { return Ok(None); }
         let Some(candidate) = candidate_for_dispatch(&self.cas_root, dispatch).map_err(fail)? else { return Ok(None); };
-        let reason = format!("Automatic non-behavioural repair for dispatch {}.\n{findings}", dispatch.id);
+        let reason = format!("Automatic repair for dispatch {}.\n{findings}", dispatch.id);
         let outcome = cas_store::auto_return_premerge_rejection(&self.cas_root, &task.id,
             &dispatch.owner_agent_id, &reason, &dispatch.id, &candidate.source_sha)
             .map_err(|error| crate::mcp::tools::core::task::repeat_review::transition_error(&self.cas_root, &task.id, error))?;
