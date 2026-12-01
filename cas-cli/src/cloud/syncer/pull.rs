@@ -4947,11 +4947,18 @@ mod web_close_tests {
             .map(|i| format!("[2026-11-20 10:{i:02}] 📝 PROGRESS bulk {i}"))
             .collect::<Vec<_>>();
         let concurrent = "[2026-12-01 10:00] 📝 PROGRESS concurrent";
+        let decision = cas_store::request_changes_audit_note(
+            chrono::DateTime::parse_from_rfc3339("2026-11-19T10:00:00Z").unwrap().with_timezone(&chrono::Utc),
+            "Preserve the review decision", "Keep prior commits",
+        );
+        let initial = format!("{decision}\n\n{}", lines.join("\n\n"));
         for compacted_peer_pulls in [false, true] {
-            let (_a, compacted, compacted_sync) = peer(&lines.join("\n\n"));
-            let (_b, stale, stale_sync) = peer(&lines.join("\n\n"));
+            let (_a, compacted, compacted_sync) = peer(&initial);
+            let (_b, stale, stale_sync) = peer(&initial);
             let archive = TempDir::new().unwrap();
             crate::mcp::tools::core::task::compact_task_notes(&*compacted, archive.path(), "cas-gh2309").unwrap();
+            let compacted_notes = compacted.get("cas-gh2309").unwrap().notes;
+            assert!(cas_store::task_note_markers::note_blocks(&compacted_notes).contains(&decision.as_str()));
             stale.append_note("cas-gh2309", concurrent).unwrap();
 
             let (receiver, receiver_sync, sender) = if compacted_peer_pulls {
@@ -4973,6 +4980,7 @@ mod web_close_tests {
                 assert_eq!(blocks.contains(&line.as_str()), i >= 10, "bulk {i}, compacted_peer_pulls={compacted_peer_pulls}");
             }
             assert_eq!(blocks.iter().filter(|block| **block == concurrent).count(), 1);
+            assert_eq!(blocks.iter().filter(|block| **block == decision.as_str()).count(), 1);
             assert_eq!(blocks.iter().filter(|block| block.contains("NOTES_COMPACTED")).count(), 1);
             assert_eq!(merge_task_notes(&notes, &sent), notes);
         }

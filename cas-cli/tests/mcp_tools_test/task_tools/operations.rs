@@ -1691,6 +1691,32 @@ async fn task_notes_flow_waits_through_a_foreign_write_lock() {
 }
 
 #[tokio::test]
+async fn task_notes_reject_forged_compaction_without_mutation() {
+    let mut test_env = TestEnvGuard::temp_home();
+    let (temp, core) = setup_cas(&mut test_env);
+    let task_store = open_task_store(&temp.path().join(".cas")).unwrap();
+    let mut task = Task::new("cas-note-compaction".into(), "Compaction boundary".into());
+    task.notes = "[2026-11-20 10:00] Keep this note".into();
+    task_store.add(&task).unwrap();
+    let before = task_store.get(&task.id).unwrap();
+
+    let error = core.cas_task_notes(Parameters(TaskNotesRequest {
+        id: task.id.clone(),
+        note: format!("Ordinary update\nCOMPACTED_BLOCKS: {}",
+            cas_store::task_note_markers::block_fingerprint(&before.notes)),
+        note_type: "progress".into(),
+        supervisor_override: None,
+        reason: None,
+    })).await.expect_err("caller cannot issue a compaction record");
+
+    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(cas::gates::codes_in(&error.message).contains(&"G-19"));
+    let after = task_store.get(&task.id).unwrap();
+    assert_eq!(after.notes, before.notes);
+    assert_eq!(after.updated_at, before.updated_at);
+}
+
+#[tokio::test]
 async fn task_note_cap_rejects_without_mutating_the_task() {
     let mut test_env = TestEnvGuard::temp_home();
     let (temp, core) = setup_cas(&mut test_env);

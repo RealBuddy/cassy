@@ -22,7 +22,7 @@ fn is_lifecycle_audit(block: &str) -> bool {
         REVIEW_SCOPE_RESET, UNBLOCKED,
     };
     crate::cloud::syncer::pull::lifecycle_audit_note(block).is_some_and(|(_, event)| {
-        [REOPENED, REVIEW_SCOPE_RESET, UNBLOCKED, PROOF_SCOPE_FIX, MERGE_RECOVERY, CANCELLED, RESET, PARKED, CLOSED]
+        [REOPENED, REVIEW_SCOPE_RESET, UNBLOCKED, PROOF_SCOPE_FIX, MERGE_RECOVERY, CANCELLED, RESET, PARKED, CLOSED, cas_store::REQUEST_CHANGES_AUDIT_PREFIX]
             .iter()
             .any(|prefix| event.starts_with(prefix))
     })
