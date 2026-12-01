@@ -519,6 +519,11 @@ if "$dry_run"; then
     say "dry run: v$version committed locally on $branch; nothing pushed"
     exit 0
 fi
+fetch_base
+candidate_sha="$(git rev-parse HEAD)"
+base_sha="$(git rev-parse "$remote/$base")"
+admit_production "$candidate_sha" "$base_sha" \
+    || die "production candidate $candidate_sha was not admitted; no release branch or PR was published"
 publish_branch
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
 open_or_update_pr "$version"

@@ -207,8 +207,8 @@ for result in failure missing; do
     fixture "$tmp/$result"
     before="$(git -C "$tmp/$result" rev-parse HEAD)"
     status=0
-    FAKE_MAIN_CI="$result" run "$tmp/$result" --hotfix --notes "$tmp/notes.md" >"$tmp/$result.log" 2>&1 || status=$?
-    check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/$result" rev-parse HEAD)" == "$before" ]] && [[ "$(git -C "$tmp/$result" branch --show-current)" == main ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' "$result main CI refuses before branch, commit or PR mutation"
+    FAKE_MAIN_CI="$result" run "$tmp/$result" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$result.log" 2>&1 || status=$?
+    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$result" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$result" branch --show-current)" == release/v9.99.1 ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' "$result main CI allows local release preparation"
 done
 for scenario in queue-green queue-with-failure no-queue-proof; do
     fixture "$tmp/$scenario"
@@ -234,11 +234,7 @@ for scenario in queue-green queue-with-failure no-queue-proof; do
     ' >"$FAKE_GH_STATE/main-runs"
     status=0
     run "$tmp/$scenario" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$scenario.log" 2>&1 || status=$?
-    if [[ "$scenario" == queue-green ]]; then
-        check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == release/v9.99.1 ]]' "$scenario prepares from the proven tip"
-    else
-        check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == main ]]' "$scenario refuses before release preparation"
-    fi
+    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == release/v9.99.1 ]]' "$scenario allows local release preparation"
 done
 for armed in false true; do
     fixture "$tmp/production-$armed"
