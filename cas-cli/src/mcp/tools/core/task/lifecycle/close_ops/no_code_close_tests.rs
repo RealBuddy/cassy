@@ -2424,7 +2424,7 @@ async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_g
         "unchanged", "light-depth", "rapid-unsampled", "release-tagged", "republished",
         "revoked-before-launch", "peer-report-revoked-before-launch", "bytes-changed-before-launch",
         "size-changed-before-launch", "cloud-unavailable-at-launch", "republished-while-merge-waits",
-        "opencode-worker",
+        "opencode-worker", "epic-report",
     ] {
         let f = fixture(&mut env, "main");
         let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
@@ -2471,6 +2471,15 @@ async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_g
                 git(&checkout, &["tag", "v1.0.0"]);
                 git(&checkout, &["push", "-q", "origin", "v1.0.0"]);
             }
+            "epic-report" => {
+                let mut epic = f.task(id);
+                epic.task_type = TaskType::Epic;
+                epic.demo_statement = "Operators read the published report".into();
+                f.put(&epic);
+                let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(&f.cas_dir(), &epic).unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("LEDGER.md"), "# Report notes\n").unwrap();
+            }
             _ => {}
         }
 
@@ -2487,6 +2496,13 @@ async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_g
             wrong.push(format!("{case}: no review requested before the merge: {held:?}"));
             continue;
         };
+        if case == "epic-report" {
+            let proof = crate::mcp::tools::core::task::lifecycle::report_proof::ReportProof::recorded(&f.cas_dir(), &reviewed.id).unwrap();
+            if proof.is_none() {
+                wrong.push(format!("{case}: the review does not record the report it covers"));
+            }
+            continue;
+        }
         if case.ends_with("-launch") {
             use cas_types::VerificationDispatchState::{Invalidated, Pending};
             use wiremock::matchers::{any, method, path};
