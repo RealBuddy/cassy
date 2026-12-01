@@ -71,6 +71,8 @@ cd "$repo_root"
 script_dir="$repo_root/scripts"
 remote="${RELEASE_REMOTE:-origin}"
 gh_bin="${GH_BIN:-gh}"
+cas_bin="${CAS_BIN:-cas}"
+release_store_root="${CAS_ROOT:-$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.cas}"
 release_input_report="$(git rev-parse --path-format=absolute --git-path cas/release-inputs.json)"
 release_date() { printf '%s\n' "${RELEASE_DATE:-$(date -u +%Y-%m-%d)}"; }
 
@@ -345,8 +347,30 @@ prepare() {
 
 pr_number=""
 
+admit_production() {
+    local head="$1" base_sha="$2" default target
+    if "$cas_bin" qa admit-production --help >/dev/null 2>&1; then
+        CAS_ROOT="$release_store_root" "$cas_bin" qa admit-production \
+            --target "$base" --base "$base_sha" --head "$head"
+        return
+    fi
+    default="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD || true)"
+    default="${default#origin/}"
+    if [[ -z "$default" ]]; then
+        if git show-ref --verify --quiet refs/heads/main; then default=main
+        elif git show-ref --verify --quiet refs/heads/master; then default=master; fi
+    fi
+    target="$(CAS_ROOT="$release_store_root" "$cas_bin" config get factory.epic_base_branch 2>/dev/null || true)"
+    if jq -e '(.included_task_ids // []) | length == 0' "$release_input_report" >/dev/null ||
+        [[ -n "$default" && ( "$base" != "$default" || ( -n "$target" && "$target" != "$default" ) ) ]]; then
+        return 0
+    fi
+    printf 'PRODUCTION_BATCH_QA_CLI_REQUIRED candidate_sha=%s\n' "$head" >&2
+    return 1
+}
+
 open_or_update_pr() {
-    local version="$1" title body
+    local version="$1" title body candidate_sha base_sha
     title="Release v$version: $branch"
     body="$(mktemp)"
     {
@@ -372,13 +396,18 @@ open_or_update_pr() {
     # cas-d637: batch landing can add another PR after this entry's prebuild.
     # Build concurrency stays independent; only landing must be a singleton.
     singleton_queue <<<"$state"
+    fetch_base
+    candidate_sha="$(git rev-parse HEAD)"
+    base_sha="$(git rev-parse "$remote/$base")"
+    admit_production "$candidate_sha" "$base_sha" \
+        || die "production candidate $candidate_sha was not admitted for PR #$pr_number"
     if ! admitted <<<"$state"; then
         if jq -e '.isDraft' <<<"$state" >/dev/null; then
             "$gh_bin" pr ready "$pr_number" >/dev/null
         fi
         head="$(git rev-parse HEAD)"
         wait_for_head_checks "$head"
-        "$gh_bin" pr merge "$pr_number" --auto --merge --match-head-commit "$head" >/dev/null
+        "$gh_bin" pr merge "$pr_number" --auto --merge --match-head-commit "$candidate_sha" >/dev/null
         state="$(pr_state)"
         singleton_queue <<<"$state"
     fi
@@ -490,6 +519,11 @@ if "$dry_run"; then
     say "dry run: v$version committed locally on $branch; nothing pushed"
     exit 0
 fi
+fetch_base
+candidate_sha="$(git rev-parse HEAD)"
+base_sha="$(git rev-parse "$remote/$base")"
+admit_production "$candidate_sha" "$base_sha" \
+    || die "production candidate $candidate_sha was not admitted; no release branch or PR was published"
 publish_branch
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
 open_or_update_pr "$version"
