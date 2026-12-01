@@ -519,9 +519,13 @@ async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
             base_sha: git(f.dir.path(), &["rev-parse", "main"]),
         });
         open_task_store(&f.cas_dir()).unwrap().update(&task).unwrap();
-        let independent = cas_store::create_verification_dispatch(
+        let boundary = super::super::repository_proof::capture_repository_proof_with_anchors(
+            f.dir.path(), &f.worker_path, vec![tip.clone()],
+        ).unwrap();
+        let independent = cas_store::create_verification_dispatch_bound(
             &f.cas_dir(), ID, "br-worker-session", "br-supervisor-session",
-            chrono::Utc::now() + chrono::Duration::minutes(10),
+            &cas_types::VerificationProofBoundary::task_at(boundary),
+            chrono::Utc::now() + chrono::Duration::minutes(10), false,
         ).unwrap();
         (claimed, independent)
     });
