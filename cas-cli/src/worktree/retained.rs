@@ -575,7 +575,7 @@ mod tests {
             assert!(!retained.is_partial(), "{retained:?}");
             assert_eq!(retained.entries.len(), 1, "{retained:?}");
             let entry = &retained.entries[0];
-            assert_eq!(entry.path, worker);
+            assert_eq!(entry.path, worker.canonicalize().unwrap());
             assert_eq!(entry.unpushed, Some(1));
             assert_eq!(entry.dirty, Some(1));
             assert_eq!(entry.push_remote.as_deref(), remote);
