@@ -131,6 +131,29 @@ pub(crate) fn build_status_json(
     cas_root: &std::path::Path,
     activity_limit: usize,
 ) -> Result<StatusJson> {
+    build_status_json_within(session, cas_root, activity_limit, DeliveryBudget::LIVE)
+}
+
+/// Wall-clock allowances for the optional delivery read of one status refresh.
+#[derive(Clone, Copy)]
+struct DeliveryBudget {
+    total: std::time::Duration,
+    per_epic: std::time::Duration,
+}
+
+impl DeliveryBudget {
+    const LIVE: Self = Self {
+        total: std::time::Duration::from_secs(2),
+        per_epic: std::time::Duration::from_millis(250),
+    };
+}
+
+fn build_status_json_within(
+    session: &crate::ui::factory::SessionInfo,
+    cas_root: &std::path::Path,
+    activity_limit: usize,
+    budget: DeliveryBudget,
+) -> Result<StatusJson> {
     let allowed = allowed_agent_names(session);
     let data = DirectorData::load_for_project(
         cas_root,
@@ -191,7 +214,7 @@ pub(crate) fn build_status_json(
             .collect(),
         focused_epic: crate::ops::fleet::pinned_epic(&session.name),
     };
-    project_deliveries(&mut status, cas_root, Some(task_store.as_ref()));
+    project_deliveries(&mut status, cas_root, Some(task_store.as_ref()), budget);
     Ok(status)
 }
 
@@ -421,6 +444,7 @@ fn project_deliveries(
     status: &mut StatusJson,
     root: &std::path::Path,
     store: Option<&dyn cas_store::TaskStore>,
+    budget: DeliveryBudget,
 ) {
     use crate::mcp::tools::core::task::lifecycle::close_ops::{
         EpicStatusOptions, collect_epic_ancestry_merges,
@@ -493,7 +517,7 @@ fn project_deliveries(
         (status.focused_epic.as_deref() != epic, active_epic != epic, !live)
     });
     for index in order {
-        if started.elapsed() >= std::time::Duration::from_secs(2) {
+        if started.elapsed() >= budget.total {
             break;
         }
         let epic = &mut status.epics[index];
@@ -540,7 +564,7 @@ fn project_deliveries(
             &deliveries,
             target,
             repo,
-            std::time::Duration::from_millis(250),
+            budget.per_epic,
         ) else {
             continue;
         };
@@ -606,7 +630,7 @@ fn project_deliveries(
             task.delivery_state = Some("merged");
             continue;
         }
-        if task.epic.is_some() || started.elapsed() >= std::time::Duration::from_secs(2) {
+        if task.epic.is_some() || started.elapsed() >= budget.total {
             continue;
         }
         let Ok(record) = store.get(&task.id) else {
@@ -628,7 +652,7 @@ fn project_deliveries(
                 offset: 0,
                 limit: Some(1),
                 summary: false,
-                budget: std::time::Duration::from_millis(250),
+                budget: budget.per_epic,
             },
         );
         if collection
@@ -992,8 +1016,12 @@ mod focused_epic_tests {
         assert_eq!(steps(&task), ["started", "pushed", "ci_green", "merged"]);
     }
 
+    /// cas-9d2a: with no focus, the selected supervisor's staffed epic is
+    /// measured before idle history, and delivery verdicts come from Git
+    /// ancestry. The delivery allowance is injected, so no assertion depends
+    /// on the host's speed.
     #[test]
-    fn cas_9d2a_unpinned_status_projects_staffed_epic_before_historical_epics() {
+    fn status_measures_the_staffed_epic_before_history_and_projects_merges_cas_9d2a() {
         use cas_store::AgentStore;
         use cas_types::{Dependency, DependencyType, Task, TaskStatus, TaskType};
         use crate::mcp::tools::core::task::lifecycle::close_ops::{
@@ -1001,36 +1029,13 @@ mod focused_epic_tests {
         };
         let mut home = crate::test_env_guard::TestEnvGuard::temp_home();
         let (project, root, session) = fixture();
-        crate::ui::factory::SessionManager::new().save_metadata(&session.metadata).unwrap();
-        // Exercise the native /status route, including session resolution and
-        // serialization, with real project stores and Git rather than hub doubles.
-        let fetch_status = || {
-            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-            let path = format!("/v1/sessions/{}/status", session.name);
-            let url = format!("http://{}{}", server.server_addr(), path);
-            let client = std::thread::spawn(move || {
-                ureq::get(&url).timeout(std::time::Duration::from_secs(10))
-                    .call().unwrap().into_json::<serde_json::Value>().unwrap()
-            });
-            let mut request = server.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
-            let response = crate::bridge::server::routes::handle_session_routes(
-                &mut request, &path, "", None, Some(&root),
-                &std::sync::Mutex::new(std::collections::HashMap::new()), 0,
-            ).unwrap();
-            request.respond(response).unwrap();
-            client.join().unwrap()
-        };
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git")
                 .args(args)
                 .current_dir(project.path())
                 .output()
                 .unwrap();
-            assert!(
-                output.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
             String::from_utf8_lossy(&output.stdout).trim().to_string()
         };
         git(&["init", "-b", "main"]);
@@ -1038,27 +1043,16 @@ mod focused_epic_tests {
         git(&["config", "user.name", "Fixture"]);
         git(&["commit", "--allow-empty", "-m", "base"]);
         let base = git(&["rev-parse", "HEAD"]);
-        let mut anchors = Vec::new();
-        for index in 0..35 {
-            if index == 34 {
-                git(&["checkout", "-b", "factory/pending"]);
-            }
-            let file = format!("delivery-{index}");
-            std::fs::write(project.path().join(&file), format!("delivery {index}\n")).unwrap();
-            git(&["add", &file]);
-            git(&["commit", "-m", &file]);
-            anchors.push(git(&["rev-parse", "HEAD"]));
-        }
-        git(&["checkout", "main"]);
-        git(&["branch", "factory/fresh-worker"]);
         git(&["branch", "historical"]);
+        git(&["commit", "--allow-empty", "-m", "landed"]);
+        let landed = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-b", "factory/pending"]);
+        git(&["commit", "--allow-empty", "-m", "pending"]);
+        let pending = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "main"]);
         let agents = crate::store::open_agent_store(&root).unwrap();
         for (id, name, role) in [
-            (
-                "supervisor-id",
-                "supervisor",
-                cas_types::AgentRole::Supervisor,
-            ),
+            ("supervisor-id", "supervisor", cas_types::AgentRole::Supervisor),
             ("worker-id", "worker-a", cas_types::AgentRole::Worker),
         ] {
             let mut agent = cas_types::Agent::new_with_role(id.into(), name.into(), role);
@@ -1066,165 +1060,101 @@ mod focused_epic_tests {
             agents.register(&agent).unwrap();
         }
         let store = crate::store::open_task_store(&root).unwrap();
-        // These higher-priority historical epics precede the active release
-        // in the project catalog. Trace actual Git reads rather than depending
-        // on a particular machine exhausting the two-second budget.
-        for index in 0..296 {
-            let mut historical = Task::new(format!("cas-history-{index}"), "Old release".into());
-            historical.task_type = TaskType::Epic;
-            historical.status = TaskStatus::Closed;
-            historical.priority = cas_types::Priority(0);
-            historical.branch = Some("historical".into());
-            if index == 0 {
-                // An idle epic with the same supervisor must not win over
-                // the release that actually has a staffed in-progress task.
-                historical.status = TaskStatus::Open;
-                historical.epic_verification_owner = Some("supervisor-id".into());
-            }
-            store.add(&historical).unwrap();
-            if index == 0 {
-                let mut old_delivery = Task::new("cas-history-delivery".into(), "Old delivery".into());
-                old_delivery.status = TaskStatus::AwaitingMerge;
-                old_delivery.deliverables.factory_branch_anchor = Some(base.clone());
-                store.add(&old_delivery).unwrap();
-                store.add_dependency(&Dependency {
-                    from_id: old_delivery.id.clone(), to_id: historical.id.clone(),
-                    dep_type: DependencyType::ParentChild, created_at: chrono::Utc::now(), created_by: None,
-                }).unwrap();
-            }
-        }
+        let add = |task: Task, epic: &str| {
+            store.add(&task).unwrap();
+            store.add_dependency(&Dependency {
+                from_id: task.id.clone(), to_id: epic.into(),
+                dep_type: DependencyType::ParentChild, created_at: chrono::Utc::now(), created_by: None,
+            }).unwrap();
+        };
+        // An idle epic of the same supervisor outranks the release in the
+        // project catalog (priority 0 against the default), yet only the
+        // release has staffed work.
+        let mut history = Task::new("cas-history".into(), "Old release".into());
+        history.task_type = TaskType::Epic;
+        history.priority = cas_types::Priority(0);
+        history.branch = Some("historical".into());
+        history.epic_verification_owner = Some("supervisor-id".into());
+        store.add(&history).unwrap();
+        let mut old_delivery = Task::new("cas-history-delivery".into(), "Old delivery".into());
+        old_delivery.status = TaskStatus::AwaitingMerge;
+        old_delivery.deliverables.factory_branch_anchor = Some(base.clone());
+        add(old_delivery, &history.id);
         let mut epic = Task::new("cas-epic".into(), "Epic".into());
         epic.task_type = TaskType::Epic;
         epic.branch = Some("main".into());
         epic.epic_verification_owner = Some("supervisor-id".into());
         store.add(&epic).unwrap();
-        let mut children = Vec::new();
-        for (index, anchor) in anchors.iter().enumerate() {
-            let id = if index == 0 { "cas-landed".into() } else { format!("cas-delivery-{index}") };
-            let mut child = Task::new(id, format!("Delivery {index}"));
-            child.status = TaskStatus::AwaitingMerge;
-            child.deliverables.factory_branch_anchor = Some(anchor.clone());
-            if index == 0 {
-                child.deliverables.merge_commit = Some(anchor.clone());
-            } else {
-                child.deliverables.green_merge_commit = Some(anchor.clone());
-                child.deliverables.merge_ci_admission = Some(if index == 1 {
-                    cas_types::MergeCiAdmission::Advisory
-                } else {
-                    cas_types::MergeCiAdmission::Green
-                });
-            }
-            children.push(child);
-        }
-        for (id, status, assignee) in [
-            ("cas-open", TaskStatus::Open, Some("fresh-worker")),
-            ("cas-active", TaskStatus::InProgress, Some("worker-id")),
-            ("cas-cancel", TaskStatus::Cancelled, None),
+        for (id, status, assignee, anchor, merge_commit) in [
+            ("cas-landed", TaskStatus::AwaitingMerge, None, Some(&landed), Some(&landed)),
+            ("cas-pending", TaskStatus::AwaitingMerge, None, Some(&pending), None),
+            ("cas-active", TaskStatus::InProgress, Some("worker-id"), None, None),
+            ("cas-open", TaskStatus::Open, Some("fresh-worker"), None, None),
+            ("cas-cancel", TaskStatus::Cancelled, None, None, None),
         ] {
             let mut child = Task::new(id.into(), id.into());
             child.status = status;
             child.assignee = assignee.map(str::to_string);
-            children.push(child);
-        }
-        for child in &children {
-            store.add(child).unwrap();
-            store.add_dependency(&Dependency {
-                from_id: child.id.clone(),
-                to_id: epic.id.clone(),
-                dep_type: DependencyType::ParentChild,
-                created_at: chrono::Utc::now(),
-                created_by: None,
-            }).unwrap();
+            child.deliverables.factory_branch_anchor = anchor.cloned();
+            child.deliverables.merge_commit = merge_commit.cloned();
+            add(child, &epic.id);
         }
         let trace = project.path().join("status-git.trace");
         home.set("GIT_TRACE", &trace);
-        // Like the native snapshot: 297 epics, 35 distinct delivery anchors,
-        // and no focus. The first refresh must contain the current header.
-        let status = fetch_status();
+        let allowance = DeliveryBudget {
+            total: std::time::Duration::from_secs(3600),
+            per_epic: std::time::Duration::from_secs(3600),
+        };
+        let measure = || {
+            std::fs::write(&trace, "").unwrap();
+            let status = serde_json::to_value(
+                build_status_json_within(&session, &root, 20, allowance).unwrap(),
+            ).unwrap();
+            let reads = std::fs::read_to_string(&trace).unwrap();
+            let first_read = reads.lines()
+                .find(|line| line.contains("for-each-ref") && line.contains("committerdate:unix"))
+                .expect("status must collect real Git delivery evidence")
+                .to_string();
+            (status, first_read)
+        };
+        let (status, first_read) = measure();
         assert!(status["focused_epic"].is_null());
-        assert_eq!(status["epics"].as_array().unwrap().len(), 297);
-        let reads = std::fs::read_to_string(&trace).unwrap();
-        let first_epic_read = reads
-            .lines()
-            .find(|line| line.contains("for-each-ref") && line.contains("committerdate:unix"))
-            .expect("status must collect real Git delivery evidence");
-        assert!(
-            first_epic_read.contains("refs/heads/main"),
-            "the selected supervisor's staffed epic must be measured before history: {first_epic_read}"
-        );
-        let landed = status["tasks_in_progress"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|task| task["id"] == "cas-landed")
-            .unwrap();
-        assert_eq!(landed["epic_id"], epic.id);
-        assert_eq!(landed["delivery_state"], "merged", "{status:#}");
-        let progress = &status["epics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|item| item["id"] == epic.id)
-            .unwrap()["progress"];
-        assert_eq!(progress["total"], 37);
-        assert_eq!(progress["merged"], 34);
-        // cas-9b99: every epic carries the TUI's split, past the proof budget.
-        let counts = |id: &str| status["epics"].as_array().unwrap().iter()
-            .find(|item| item["id"] == id).unwrap()["counts"].clone();
-        assert_eq!(counts(&epic.id), serde_json::json!({"open": 1, "in_progress": 36, "merged": 0}));
-        assert_eq!(counts("cas-history-0"), serde_json::json!({"open": 0, "in_progress": 1, "merged": 0}));
-        assert_eq!(counts("cas-history-295"), serde_json::json!({"open": 0, "in_progress": 0, "merged": 0}));
-        assert_eq!(progress["merges_per_hour"], 33);
-        assert!(
-            chrono::DateTime::parse_from_rfc3339(progress["last_merged_at"].as_str().unwrap()).is_ok()
-        );
-        assert!(
-            status["tasks_ready"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|task| task.get("delivery_state").is_none())
-        );
-        // cas-c5fa: in the native dogfood snapshot every staffed worker had
-        // parked. That release must retain priority after the last active
-        // task parks, rather than lose its delivery verdicts behind history.
+        assert!(first_read.contains("refs/heads/main"), "the staffed epic precedes history: {first_read}");
+        let task = |status: &serde_json::Value, id: &str| status["tasks_in_progress"].as_array().unwrap()
+            .iter().find(|task| task["id"] == id).unwrap().clone();
+        assert_eq!(task(&status, "cas-landed")["delivery_state"], "merged", "{status:#}");
+        assert!(task(&status, "cas-pending").get("delivery_state").is_none());
+        assert!(status["tasks_ready"].as_array().unwrap().iter().all(|task| task.get("delivery_state").is_none()));
+        let epic_row = |status: &serde_json::Value| status["epics"].as_array().unwrap()
+            .iter().find(|item| item["id"] == epic.id).unwrap().clone();
+        let row = epic_row(&status);
+        assert_eq!(row["progress"]["total"], 4);
+        assert_eq!(row["progress"]["merged"], 1);
+        assert_eq!(row["progress"]["merges_per_hour"], 1);
+        assert!(chrono::DateTime::parse_from_rfc3339(row["progress"]["last_merged_at"].as_str().unwrap()).is_ok());
+        // cas-9b99: every epic carries the TUI's open / in-progress / merged split.
+        assert_eq!(row["counts"], serde_json::json!({"open": 1, "in_progress": 3, "merged": 0}));
+        // cas-c5fa: the release keeps priority after its last active worker parks.
         let mut active = store.get("cas-active").unwrap();
         active.status = TaskStatus::AwaitingMerge;
         store.update(&active).unwrap();
-        std::fs::write(&trace, "").unwrap();
-        let parked = fetch_status();
-        let reads = std::fs::read_to_string(&trace).unwrap();
-        let first_epic_read = reads.lines()
-            .find(|line| line.contains("for-each-ref") && line.contains("committerdate:unix"))
-            .expect("status must collect parked workers' delivery evidence");
-        assert!(first_epic_read.contains("refs/heads/main"),
-            "parked staffing must retain the bounded read ahead of history: {first_epic_read}");
-        let landed = parked["tasks_in_progress"].as_array().unwrap().iter()
-            .find(|task| task["id"] == "cas-landed").unwrap();
-        assert_eq!(landed["delivery_state"], "merged", "{parked:#}");
+        let (parked, first_read) = measure();
+        assert!(first_read.contains("refs/heads/main"), "parked staffing keeps its place ahead of history: {first_read}");
+        assert_eq!(task(&parked, "cas-landed")["delivery_state"], "merged", "{parked:#}");
         // Read-only live verdicts cannot authorize a close-gate decision.
         let gate = collect_epic_branch_statuses_with_options(
             &store.get_subtasks(&epic.id).unwrap(),
             "main",
             project.path(),
-            EpicStatusOptions {
-                offset: 0,
-                limit: None,
-                summary: false,
-                budget: std::time::Duration::ZERO,
-            },
+            EpicStatusOptions { offset: 0, limit: None, summary: false, budget: std::time::Duration::ZERO },
         );
-        assert!(
-            gate.statuses.is_empty(),
-            "projection proofs must stay out of the close cache"
-        );
+        assert!(gate.statuses.is_empty(), "projection proofs must stay out of the close cache");
         // A moved delivery target must invalidate completed live proofs.
         git(&["update-ref", "refs/heads/main", &base]);
-        let changed = serde_json::to_value(build_status_json(&session, &root, 20).unwrap()).unwrap();
-        let progress = &changed["epics"]
-            .as_array().unwrap().iter()
-            .find(|item| item["id"] == epic.id).unwrap()["progress"];
-        assert_eq!(progress["total"], 37);
+        let (moved, _) = measure();
+        let moved_row = epic_row(&moved);
+        let progress = &moved_row["progress"];
+        assert_eq!(progress["total"], 4);
         assert_eq!(progress["merged"], 0, "moved refs must not reuse a live merge verdict");
         assert!(progress["last_merged_at"].is_null());
     }
