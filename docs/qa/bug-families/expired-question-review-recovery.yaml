@@ -1,0 +1,6 @@
+title: An expired review whose verifier asked a question must be recoverable by retry
+statement: A review claim that expires after its verifier asked a supervisor question and exited is reclaimed by the retry, from any live supervisor identity of the owner's factory session, and restarts the daemon-owned verifier on the same dispatch without changing its owner or candidate.
+found: The retry was refused with "finish this exact verdict" while no verifier existed, and the expiry notice said "no verdict" (GH #2405).
+tasks: [cas-a7a7]
+fixed_by: [cas-a7a7]
+journeys: [FACTORY-MERGE]
