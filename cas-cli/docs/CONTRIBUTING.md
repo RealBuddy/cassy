@@ -900,6 +900,13 @@ OS sandbox (cas-3751a):
   are regenerated at every spawn and recycle. Starting a task the running
   profile does not grant queues one recycle of that worker, and a queue
   boundary restarts a sandboxed worker before its successor starts.
+- **Live QA walks (GH #2387):** the profile denies binding or connecting to
+  loopback ports. A worker whose current tasks include one labelled `qa`,
+  `qa-pass` or `qa-walk` gets `network.allowLocalBinding`, so it can serve the
+  build under test. Starting such a task relaunches the worker, and the next
+  task's relaunch drops the grant. Account homes such as `CODEX_HOME` stay
+  read-only: a second harness keeps its state in a directory under the task's
+  artifact directory.
 - **`off`:** workers launch without the sandbox, and those guards enforce.
 
 Linux workers and supervisors are not sandboxed. The corpus test

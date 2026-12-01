@@ -52,6 +52,9 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     let tasks = crate::store::open_task_store(&root).unwrap();
     running(tasks.as_ref(), "cas-own", "w");
     running(tasks.as_ref(), "cas-sibling", "v");
+    let mut sibling = tasks.get("cas-sibling").unwrap();
+    sibling.labels = vec!["qa-walk".into()];
+    tasks.update(&sibling).unwrap();
 
     let profile = |worker: &str| {
         let (mut sandbox, launch) = profile_for(&root, Some("s"), worker).expect("macOS profile");
@@ -75,6 +78,8 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     ] {
         assert_eq!(writable(&sandbox, &path), expected, "{}", path.display());
     }
+    // GH #2387: loopback binding follows a held QA walk, never the code task.
+    assert_eq!(sandbox["network"].get("allowLocalBinding"), None);
 
     // Reassignment: the own task parks, the sibling moves to this worker.
     let mut own = tasks.get("cas-own").unwrap();
@@ -87,6 +92,7 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     assert_eq!(launch.tasks.as_deref(), Some(&["cas-sibling".to_string()][..]));
     assert!(writable(&sandbox, &artifacts.join("cas-sibling/EVIDENCE.md")));
     assert!(!writable(&sandbox, &artifacts.join("cas-own/EVIDENCE.md")));
+    assert_eq!(sandbox["network"]["allowLocalBinding"], true);
     drop(env);
 }
 
