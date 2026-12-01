@@ -929,6 +929,7 @@ mod tests {
             None,
             None,
             super::super::BuildProofs::DeferredToAssembly,
+            "macOS",
             &mut cache,
         )
     }
@@ -1368,7 +1369,7 @@ test('renders an example', async ({ page }) => {
                     .into_iter().filter(|code| refusal.contains(code)))
                 .collect::<Vec<_>>();
 
-            let rust_job = "Scoped Validation — impact own tests";
+            let rust_job = "Scoped Validation — impact tests 1/2";
             lane(rust_job, "in_progress", None);
             assert_eq!(codes(park_refusals(root.path(), repo.path(), &task, &paths, &head, "main", None)),
                 ["PLATFORM_TEST_PROOF_REQUIRED"], "no local run is owed, and pending lane CI proves nothing");

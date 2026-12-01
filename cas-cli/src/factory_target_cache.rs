@@ -35,6 +35,7 @@ pub use lane::LanePreviewRecord;
 const QUARANTINE_PREFIX: &str = ".cas-target-gc-";
 const MANAGED_BRANCH_PREFIXES: [&str; 2] = ["epic/", "release/"];
 const MANAGED_WORKTREE_PREFIXES: [&str; 2] = ["epic-", "release-"];
+pub(crate) const TERMINAL_RECLAIM_COMMAND: &str = "cas factory gc deep-reclaim --target <absolute-path>";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TargetCachePolicy {
@@ -137,6 +138,8 @@ pub struct TargetCacheReport {
     pub pending_reclaim_bytes: u64,
     pub dry_run: bool,
     pub remediation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reclaim_command: Option<String>,
     pub caches: Vec<TargetCacheRecord>,
     #[serde(default)]
     pub lane_previews: Vec<LanePreviewRecord>,
@@ -373,6 +376,11 @@ fn inspect_scoped_with_probe(
         .iter()
         .filter_map(|path| path.canonicalize().ok())
         .collect();
+    let report_probe: CacheProcessProbe = if cfg!(target_os = "macos") && named.is_some() {
+        |_, _, _, _, _| None
+    } else {
+        process_block_at
+    };
 
     let mut records = Vec::with_capacity(scanned.len());
     for cache in scanned.drain(..) {
@@ -397,13 +405,16 @@ fn inspect_scoped_with_probe(
                     "unknown owner; review-only. Remediation: manual review, then gc_cleanup reclaim_unknown_target=<exact absolute cache path> force=true dry_run=false; positive quiet window and native/build guards remain mandatory; no ownership adoption".into()
                 },
             )
-        } else if let Err((disposition, reason)) = cache_admission(
+        } else if let Err((disposition, reason)) = cache_admission_at(
             cas_root,
             &cache.worktree,
             &cache.path,
             &canonical_live_roots,
             cache.snapshot.as_ref(),
             false,
+            Path::new("/proc"),
+            false,
+            report_probe,
         ) {
             (disposition, reason)
         } else if cache.newest_write.is_some_and(|modified| {
@@ -523,6 +534,7 @@ fn inspect_scoped_with_probe(
         pending_reclaim_bytes: pending_reclaim_bytes.unwrap_or(0),
         dry_run,
         remediation: "Review gc_report, then run gc_cleanup force=true dry_run=false; Cassy revalidates ownership, liveness, recency, and path containment immediately before each rename.".to_string(),
+        terminal_reclaim_command: None,
         caches: records,
         lane_previews,
     })
@@ -562,6 +574,17 @@ pub fn cleanup_selected_with_opt_in(
         reclaim_unknown_target, proc_root)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn deep_reclaim_target(cas_root: &Path, target: &Path) -> io::Result<TargetCacheReport> {
+    let config = crate::config::Config::load(cas_root).map_err(io::Error::other)?;
+    let policy = TargetCachePolicy::from(config.factory());
+    let agents = crate::store::open_agent_store(cas_root).map_err(io::Error::other)?;
+    let live = crate::mcp::tools::service::factory_ops::live_target_cache_worktrees(agents.as_ref(), cas_root);
+    let mut report = inspect_named(cas_root, policy, target, &live, false)?;
+    cleanup_selected_with_opt_in(cas_root, &mut report, policy, &live, Some(target))?;
+    Ok(report)
+}
+
 fn cleanup_selected_using(
     cas_root: &Path,
     report: &mut TargetCacheReport,
@@ -590,6 +613,15 @@ fn cleanup_selected_with_capacity(
     proc_root: &Path,
     capacity_probe: Option<&dyn Fn(&Path, TargetCachePolicy) -> io::Result<FilesystemCapacity>>,
 ) -> io::Result<()> {
+    let process_probe: CacheProcessProbe = process_block_at;
+    #[cfg(target_os = "macos")]
+    let process_probe: CacheProcessProbe = if reclaim_unknown_target.is_some() && !report.dry_run {
+        |worktree, cache, descriptors, _, _| {
+            macos_deep_process_uses(worktree, cache, descriptors).then_some(CacheDisposition::Indeterminate)
+        }
+    } else {
+        process_probe
+    };
     let deadline = reclaim_unknown_target.map(|_| Instant::now() + Duration::from_secs(8));
     if let Some(path) = reclaim_unknown_target {
         // Named reclaim never widens into ordinary cache, preview or artifact GC.
@@ -687,6 +719,14 @@ fn cleanup_selected_with_capacity(
             record.reason = reason.clone();
             continue;
         }
+        if cfg!(target_os = "macos")
+            && explicit_unknown
+            && rescanned.newest_write.is_some_and(|modified| modified > cutoff)
+        {
+            record.disposition = CacheDisposition::RecentWrite;
+            record.reason = format!("newest write is younger than {}s", policy.min_idle_secs);
+            continue;
+        }
         let mut guard = match cache_admission_at(
             cas_root,
             &rescanned.worktree,
@@ -696,6 +736,7 @@ fn cleanup_selected_with_capacity(
             true,
             proc_root,
             explicit_unknown,
+            process_probe,
         ) {
             Ok(guard) => guard,
             Err((disposition, reason)) => {
@@ -768,7 +809,7 @@ fn cleanup_selected_with_capacity(
             .as_ref()
             .map_or_else(Vec::new, legacy::Guard::descriptors);
         let probe_root = probe_root(&record.worktree, &record.path);
-        if let Some(disposition) = process_block_at(
+        if let Some(disposition) = process_probe(
             probe_root,
             &record.path,
             &descriptors,
@@ -824,12 +865,12 @@ fn cleanup_selected_with_capacity(
             }
         }
         let process_block =
-            process_block_at(probe_root, &quarantine, &descriptors, guard.is_some() && !explicit_unknown, proc_root);
-        if guard
+            process_probe(probe_root, &quarantine, &descriptors, guard.is_some() && !explicit_unknown, proc_root);
+        let guard_changed = guard
             .as_ref()
-            .is_some_and(|guard| !guard.unchanged(&quarantine))
-            || process_block.is_some()
-        {
+            .is_some_and(|guard| !guard.unchanged(&quarantine));
+        if guard_changed || process_block.is_some() {
+            tracing::debug!(guard_changed, ?process_block, "target reclaim blocked after quarantine");
             if !record.interrupted_cleanup && !record.path.exists() {
                 let _ = fs::rename(&quarantine, &record.path);
             }
@@ -1512,25 +1553,7 @@ fn scan_cache_until(
     })
 }
 
-fn cache_admission(
-    cas_root: &Path,
-    worktree: &Path,
-    cache: &Path,
-    live: &HashSet<PathBuf>,
-    snapshot: Option<&legacy::Snapshot>,
-    lock: bool,
-) -> Result<Option<legacy::Guard>, (CacheDisposition, String)> {
-    cache_admission_at(
-        cas_root,
-        worktree,
-        cache,
-        live,
-        snapshot,
-        lock,
-        Path::new("/proc"),
-        false,
-    )
-}
+type CacheProcessProbe = fn(&Path, &Path, &[i32], bool, &Path) -> Option<CacheDisposition>;
 
 fn cache_admission_at(
     cas_root: &Path,
@@ -1541,6 +1564,7 @@ fn cache_admission_at(
     lock: bool,
     proc_root: &Path,
     explicit_unknown: bool,
+    process_probe: CacheProcessProbe,
 ) -> Result<Option<legacy::Guard>, (CacheDisposition, String)> {
     if live.contains(worktree) {
         return Err((
@@ -1549,10 +1573,6 @@ fn cache_admission_at(
         ));
     }
     if explicit_unknown {
-        // Unknown owners get no opaque-process exception, even under locks.
-        if let Some(disposition) = process_block_at(worktree, cache, &[], false, proc_root) {
-            return Err((disposition, "native process/handle evidence does not prove the unknown cache idle".into()));
-        }
         let snapshot = snapshot
             .filter(|snapshot| snapshot.admissible())
             .ok_or_else(|| {
@@ -1561,6 +1581,12 @@ fn cache_admission_at(
                     "unsafe unknown-cache snapshot".into(),
                 )
             })?;
+        if let Some(disposition) = process_probe(worktree, cache, &[], false, proc_root) {
+            return Err((
+                disposition,
+                "native process/handle evidence does not prove the unknown cache idle".into(),
+            ));
+        }
         if !lock {
             return Ok(None);
         }
@@ -1572,7 +1598,7 @@ fn cache_admission_at(
                 )
             })?;
         if let Some(disposition) =
-            process_block_at(worktree, cache, &guard.descriptors(), false, proc_root)
+            process_probe(worktree, cache, &guard.descriptors(), false, proc_root)
         {
             return Err((
                 disposition,
@@ -1614,7 +1640,7 @@ fn cache_admission_at(
         // target itself (cargo's lock, rustc output, a test binary). A worker's
         // MCP server or shell working in the checkout does not keep it warm.
         if let Some(disposition) =
-            process_block_at(cache, cache, &[], cfg!(target_os = "linux"), proc_root)
+            process_probe(cache, cache, &[], cfg!(target_os = "linux"), proc_root)
         {
             return Err((
                 disposition,
@@ -1630,7 +1656,7 @@ fn cache_admission_at(
                 format!("scratch target build guard refused: {error}"),
             )
         })?;
-        if let Some(disposition) = process_block_at(
+        if let Some(disposition) = process_probe(
             cache,
             cache,
             &guard.descriptors(),
@@ -1650,10 +1676,10 @@ fn cache_admission_at(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (cas_root, snapshot, lock, proc_root);
-        if live_process_uses(worktree, cache) {
+        let _ = (cas_root, snapshot, lock);
+        if let Some(disposition) = process_probe(worktree, cache, &[], false, proc_root) {
             Err((
-                CacheDisposition::Indeterminate,
+                disposition,
                 "process evidence does not establish idle".into(),
             ))
         } else {
@@ -1809,29 +1835,7 @@ pub(crate) fn review_output_in_use(path: &Path, lease: &fs::File) -> bool {
 /// A retention sweep shares one deadline across all native process probes.
 /// Unavailable or truncated evidence keeps the directory.
 pub(crate) fn review_output_in_use_until(path: &Path, lease: &fs::File, deadline: std::time::Instant) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() { return true; }
-        let deadline = crate::bounded_process::Deadline::after(remaining);
-        let cap = std::time::Duration::from_secs(2);
-        let Ok(output) = crate::bounded_process::run_command(
-            std::process::Command::new("/usr/sbin/lsof").args(["-nP", "-F0pfn"]), deadline, cap,
-        ) else { return true; };
-        if !output.status.success() || !output.stderr.is_empty()
-            || lsof_uses_many(&output.stdout, path, path, &[lease.as_raw_fd()]) { return true; }
-        let Ok(output) = crate::bounded_process::run_command(
-            std::process::Command::new("/bin/ps").args(["-axo", "pid=,command="]), deadline, cap,
-        ) else { return true; };
-        !output.status.success() || !output.stderr.is_empty()
-            || process_arguments_use(&output.stdout, path, path)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if std::time::Instant::now() >= deadline { return true; }
-        review_output_in_use(path, lease)
-    }
+    std::time::Instant::now() >= deadline || review_output_in_use(path, lease)
 }
 
 fn live_process_uses(worktree: &Path, cache: &Path) -> bool {
@@ -1844,7 +1848,9 @@ fn process_uses(worktree: &Path, cache: &Path, own_lock_fd: Option<i32>) -> bool
 }
 
 #[cfg(target_os = "macos")]
-fn process_uses_many(worktree: &Path, cache: &Path, own_lock_fds: &[i32]) -> bool {
+fn macos_deep_process_uses(worktree: &Path, cache: &Path, own_lock_fds: &[i32]) -> bool {
+    #[cfg(test)]
+    assert!(std::env::var_os(NO_LSOF_TEST_CHILD).is_none(), "deep inventory entered from a non-interactive route");
     // Unknown/inaccessible evidence must preserve the cache. Include fd fields
     // to exempt precisely the eviction lock, while keeping this process's
     // executable, mappings and every other output handle visible.
@@ -1852,55 +1858,162 @@ fn process_uses_many(worktree: &Path, cache: &Path, own_lock_fds: &[i32]) -> boo
         .args(["-nP", "-F0pfn"])
         .output()
     else {
+        tracing::debug!("cannot launch deep process inventory");
         return true;
     };
     if !output.status.success() || !output.stderr.is_empty() {
+        tracing::debug!(status = %output.status, stderr_bytes = output.stderr.len(), "deep process inventory unavailable");
         return true;
     }
     if lsof_uses_many(&output.stdout, worktree, cache, own_lock_fds) {
+        tracing::debug!("deep process inventory found live output or incomplete evidence");
         return true;
     }
-    // A build may name a target in argv before opening any file in it.
-    // Keep this in the existing native probe, matching Linux cmdline checks.
-    let Ok(output) = std::process::Command::new("/bin/ps")
-        .args(["-axo", "pid=,command="])
+    macos_process_arguments_use(worktree, cache)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+const NO_LSOF_TEST_CHILD: &str = "CAS_A46C_NO_LSOF_TEST_CHILD";
+
+#[cfg(all(test, target_os = "macos"))]
+fn run_test_in_lsof_denied_child() -> bool {
+    if std::env::var_os(NO_LSOF_TEST_CHILD).is_some() {
+        return false;
+    }
+    let test = std::thread::current();
+    let output = std::process::Command::new("/usr/bin/sandbox-exec")
+        .args(["-p", "(version 1)(allow default)(deny process-exec (literal \"/usr/sbin/lsof\"))"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test.name().unwrap(), "--nocapture"])
+        .env(NO_LSOF_TEST_CHILD, "1")
         .output()
-    else {
+        .unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_arguments_use(worktree: &Path, cache: &Path) -> bool {
+    let mut pids = vec![0 as libc::pid_t; 1024];
+    loop {
+        let count = unsafe {
+            libc::proc_listallpids(
+                pids.as_mut_ptr().cast(),
+                std::mem::size_of_val(pids.as_slice()) as libc::c_int,
+            )
+        };
+        if count <= 0 {
+            tracing::warn!(error = %io::Error::last_os_error(), "cannot list macOS processes");
+            return true;
+        }
+        if (count as usize) < pids.len() {
+            pids.truncate(count as usize);
+            break;
+        }
+        if pids.len() >= 65_536 {
+            tracing::warn!(count, "macOS process inventory may be truncated");
+            return true;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+    let own_pid = std::process::id() as libc::pid_t;
+    if !pids.contains(&own_pid) || pids.iter().any(|&pid| pid < 0) {
+        tracing::warn!("macOS process inventory is incomplete");
         return true;
+    }
+    let uid = unsafe { libc::geteuid() };
+    macos_argv_evidence_blocks(
+        pids.into_iter().filter(|&pid| pid != 0 && pid != own_pid),
+        worktree,
+        cache,
+        |pid| crate::cli::factory::wedged::process_commandline(pid as u32),
+        |pid| macos_unreadable_process_is_irrelevant(pid, uid),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn macos_argv_evidence_blocks(
+    pids: impl IntoIterator<Item = libc::pid_t>,
+    worktree: &Path,
+    cache: &Path,
+    read_argv: impl Fn(libc::pid_t) -> Option<Vec<u8>>,
+    irrelevant: impl Fn(libc::pid_t) -> bool,
+) -> bool {
+    let references_output = |pid, argv: &[u8]| {
+        let found = process_arguments_use(argv, worktree, cache);
+        if found {
+            tracing::warn!(pid, "macOS process arguments reference a fenced cache path");
+        }
+        found
     };
-    !output.status.success()
-        || !output.stderr.is_empty()
-        || process_arguments_use(&output.stdout, worktree, cache)
+    let mut deferred = Vec::new();
+    for pid in pids {
+        match read_argv(pid) {
+            Some(argv) if references_output(pid, &argv) => return true,
+            Some(_) => {}
+            None if irrelevant(pid) => {}
+            None => deferred.push(pid),
+        }
+    }
+    deferred.into_iter().any(|pid| {
+        match read_argv(pid) {
+            Some(argv) => references_output(pid, &argv),
+            None if irrelevant(pid) => false,
+            None => {
+                tracing::warn!(pid, "cannot establish macOS process argument evidence");
+                true
+            }
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_unreadable_process_is_irrelevant(pid: libc::pid_t, uid: libc::uid_t) -> bool {
+    #[repr(C)]
+    struct ProcBsdShortInfo {
+        _ids: [u32; 3],
+        status: u32,
+        _comm: [libc::c_char; libc::MAXCOMLEN],
+        _flags: u32,
+        uid: libc::uid_t,
+        _remaining_ids_and_reserved: [u32; 6],
+    }
+
+    const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
+    const INCLUDE_ZOMBIES: u64 = 1;
+    let mut info = std::mem::MaybeUninit::<ProcBsdShortInfo>::uninit();
+    let size = std::mem::size_of::<ProcBsdShortInfo>() as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, INCLUDE_ZOMBIES, info.as_mut_ptr().cast(), size)
+    };
+    if read == size {
+        let info = unsafe { info.assume_init() };
+        if info.status == libc::SZOMB || info.uid != uid {
+            return true;
+        }
+    } else if read == 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return true;
+    }
+    let probe = unsafe { libc::kill(pid, 0) };
+    probe == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 #[cfg(all(unix, any(target_os = "macos", test)))]
-fn process_arguments_use(output: &[u8], worktree: &Path, cache: &Path) -> bool {
-    let mut seen = false;
-    for line in output.split(|byte| *byte == b'\n').filter(|line| !line.iter().all(u8::is_ascii_whitespace)) {
-        let line = line.trim_ascii_start();
-        let split = line
-            .iter()
-            .position(u8::is_ascii_whitespace)
-            .unwrap_or(line.len());
-        if split == line.len() || line[split..].iter().all(u8::is_ascii_whitespace) {
-            return true;
+fn process_arguments_use(argv: &[u8], worktree: &Path, cache: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let matches_path = |bytes: &[u8]| {
+        let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
+        path.is_absolute() && (path.starts_with(worktree) || path.starts_with(cache))
+    };
+    argv.split(|byte| *byte == 0).any(|arg| {
+        if arg.starts_with(b"/") {
+            matches_path(arg)
+        } else {
+            matches_path(arg.strip_prefix(b"@").unwrap_or_default())
+                || arg.split(|byte| *byte == b'=').skip(1).any(matches_path)
         }
-        let Some(pid) = std::str::from_utf8(&line[..split])
-            .ok()
-            .and_then(|pid| pid.parse::<u32>().ok())
-        else {
-            return true;
-        };
-        seen = true;
-        // The invoking GC's argv may carry the explicit path itself. Its
-        // handles, mappings and cwd are still checked above, without waiver.
-        if pid == std::process::id() { continue; }
-        if [worktree, cache].iter().any(|path| {
-            let path = path.as_os_str().as_encoded_bytes();
-            !path.is_empty() && line[split..].windows(path.len()).any(|window| window == path)
-        }) { return true; }
-    }
-    !seen
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -1956,7 +2069,7 @@ fn process_uses_many(worktree: &Path, cache: &Path, own_lock_fds: &[i32]) -> boo
     process_probe::linux_uses_many(Path::new("/proc"), worktree, cache, own_lock_fds)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(target_os = "linux"))]
 fn process_uses_many(_worktree: &Path, _cache: &Path, _own_lock_fds: &[i32]) -> bool {
     true
 }
@@ -2303,9 +2416,21 @@ mod tests {
         assert!(lsof_uses(own_exe.as_bytes(), cache, cache, Some(17)));
         assert!(lsof_uses(b"", cache, cache, Some(17)));
         assert!(lsof_uses(b"pinvalid\0", cache, cache, Some(17)));
-        assert!(process_arguments_use(format!("{other} cargo --target-dir /tmp/cache/debug\n").as_bytes(), Path::new("/tmp/worktree"), Path::new("/tmp/cache")));
-        assert!(!process_arguments_use(format!("{other} sleep 30\n").as_bytes(), Path::new("/tmp/worktree"), Path::new("/tmp/cache")));
-        assert!(process_arguments_use(b"", cache, cache));
+        assert!(process_arguments_use(b"cargo\0--target-dir\0/repo with spaces/target/debug/output\0", cache, cache));
+        assert!(process_arguments_use(b"cargo\0--target-dir=/repo with spaces/target/debug\0", cache, cache));
+        assert!(!process_arguments_use(b"cargo\0--target-dir=/repo with spaces/target/debugger\0/nested/repo with spaces/target/debug\0", cache, cache));
+        assert!(!process_arguments_use(b"sleep\0--quiet\0", cache, cache));
+
+        #[cfg(target_os = "macos")]
+        {
+            let gone = std::cell::Cell::new(false);
+            assert!(!macos_argv_evidence_blocks(
+                [42, 43], cache, cache,
+                |pid| (pid == 43).then(|| { gone.set(true); b"sleep\0".to_vec() }),
+                |_| gone.get(),
+            ));
+            assert!(macos_argv_evidence_blocks([42], cache, cache, |_| None, |_| false));
+        }
     }
 
     #[test]
@@ -3071,8 +3196,6 @@ mod tests {
         cleanup_selected_using(cas, report, policy, &[], opt_in, proc).unwrap();
         #[cfg(target_os = "macos")]
         {
-            // The public entry point must use native lsof/ps, never the fake
-            // Linux process table returned by the shared fixture.
             let _ = proc;
             cleanup_selected_with_opt_in(cas, report, policy, &[], opt_in).unwrap();
         }
@@ -3089,7 +3212,7 @@ mod tests {
             // FD 2 holds the artifact without putting its path in argv. The
             // readiness pipe proves the shell is running; stdin keeps it live.
             let child = Command::new("/bin/sh")
-                .args(["-c", "printf 'ready\\n'; read release"])
+                .args(["-c", "test -f /dev/fd/2 || exit 2; printf 'ready\\n'; read release"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(fs::File::open(path).unwrap())
@@ -3101,18 +3224,6 @@ mod tests {
                 .read_line(&mut ready)
                 .unwrap();
             assert_eq!(ready, "ready\n");
-            let output = Command::new("/usr/sbin/lsof")
-                .args(["-nP", "-F0pfn", "-p", &child.0.id().to_string()])
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success() && output.stderr.is_empty(),
-                "native child FD observation failed"
-            );
-            assert!(
-                lsof_uses_many(&output.stdout, path.parent().unwrap(), path, &[]),
-                "child must really retain the artifact"
-            );
             child
         }
     }
@@ -3264,8 +3375,6 @@ mod tests {
                 "opaque" => fs::remove_dir(&proc).unwrap(),
                 "cargo-lock" | "assembly-lock" => {
                     held.lock_exclusive().unwrap();
-                    // lsof may veto the handle before lock admission. Prove
-                    // the real assembly/Cargo guard also refuses this lock.
                     let scan = scan_cache(target.parent().unwrap(), &target, false).unwrap();
                     let error = legacy::acquire_explicit(
                         &cas,
@@ -3350,13 +3459,24 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn cas_49b9_exact_unknown_target_opt_in_reclaims_only_quiet_regenerable_subtree() {
-        let (_temp, cas, target, proc, policy) = unknown_cache_fixture();
+        #[cfg(target_os = "macos")]
+        let _trace = tracing::subscriber::set_default(
+            tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).finish(),
+        );
+        let (_temp, cas, target, _proc, policy) = unknown_cache_fixture();
         let retired = cas.join("merge-sweeps/assembly-target");
         for (cache, expected_bytes) in [(&target, 11), (&retired, 7)] {
-            let mut report = inspect(&cas, policy, &[], &[], false).unwrap();
+            let report = inspect(&cas, policy, &[], &[], false).unwrap();
             let row = report.caches.iter().find(|row| &row.path == cache).unwrap();
             assert_eq!(row.disposition, CacheDisposition::OwnershipUncertain);
-            cleanup_unknown_fixture(&cas, &mut report, policy, Some(cache), &proc);
+            #[cfg(target_os = "linux")]
+            let report = {
+                let mut report = report;
+                cleanup_unknown_fixture(&cas, &mut report, policy, Some(cache), &_proc);
+                report
+            };
+            #[cfg(target_os = "macos")]
+            let report = deep_reclaim_target(&cas, cache).unwrap();
             let row = report.caches.iter().find(|row| &row.path == cache).unwrap();
             assert!(
                 !cache.exists(),

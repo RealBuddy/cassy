@@ -86,6 +86,10 @@ jobs:
     name: Classify CI diff
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # actions: write dispatches and cancels the Mac slot probe (mac-route).
+    permissions:
+      contents: read
+      actions: write
     outputs:
       full-set: ${{ steps.classify-diff.outputs.full-set }}
       comparison-base: ${{ steps.classify-diff.outputs.comparison-base }}
@@ -107,6 +111,7 @@ jobs:
       reuse-source: ${{ steps.tree-dedupe.outputs.reuse-source }}
       journeys-prior-url: ${{ steps.tree-dedupe.outputs.journeys-prior-url }}
       receipt-head: ${{ steps.tree-dedupe.outputs.receipt-head }}
+      mac-runner: ${{ steps.mac-route.outputs.mac-runner }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -171,6 +176,33 @@ jobs:
           QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MAIN_BASELINE: ${{ steps.classify-diff.outputs.main-baseline }}
         run: scripts/check-ci-merge-queue-validation.sh
+
+      # cas-e870: the macOS Check and Commander journeys run on prowl's
+      # cas-mac-runner slots only when one starts a probe run within 60 s.
+      # The routing script comes from the base revision, not the checkout: a PR
+      # head may predate it or rewrite it. Absent at the base, the lanes run hosted.
+      - id: mac-route
+        if: >-
+          vars.CASSY_MAC_RUNNERS == 'enabled'
+          && steps.classify-diff.outputs.class != 'docs-only'
+          && (!inputs.full-set
+          || (steps.classify-diff.outputs.journeys-check-needed == 'true'
+          && steps.tree-dedupe.outputs.run-fast-validation == 'true'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          ROUTE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          route="$RUNNER_TEMP/mac-ci-route.sh"
+          if git show "$ROUTE_BASE_SHA:scripts/mac-ci-route.sh" > "$route"; then
+            bash "$route"
+          else
+            echo 'mac-runner=false' >> "$GITHUB_OUTPUT"
+            echo "::notice::scripts/mac-ci-route.sh is absent at $ROUTE_BASE_SHA; the lanes run hosted"
+          fi
 
   docs-lint:
     name: Docs Lint
@@ -287,8 +319,8 @@ jobs:
           fi
           bin_dir="$RUNNER_TEMP/cas-bin"
           mkdir -p "$bin_dir" "$RUNNER_TEMP/cas-home"
-          gh release download --repo "$GITHUB_REPOSITORY" \
-            --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
+          bash scripts/ci-retry.sh gh release download --repo "$GITHUB_REPOSITORY" \
+            --clobber --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/cas-x86_64-unknown-linux-gnu.tar.gz" -C "$bin_dir"
           HOME="$RUNNER_TEMP/cas-home" "$bin_dir/cas" sync agents-md --check
 
@@ -795,7 +827,7 @@ jobs:
           [[ "$producer" =~ ^[0-9]+$ ]] || exit 0
           download="$(mktemp -d "$RUNNER_TEMP/preflight-cli.XXXXXX")"
           trap 'rm -rf "$download"' EXIT
-          if gh run download "$producer" --repo "$GITHUB_REPOSITORY" \
+          if bash scripts/ci-retry.sh gh run download "$producer" --repo "$GITHUB_REPOSITORY" \
               --name preflight-cli --dir "$download" \
               && chmod +x "$download/cas" && "$download/cas" --version; then
             mkdir -p "$RUNNER_TEMP/preflight-cli"
@@ -1026,7 +1058,7 @@ jobs:
           browser="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           libraries="$(ldd "$browser")"
           if grep -q 'not found' <<< "$libraries"; then
-            npx playwright install-deps chromium
+            bash "$GITHUB_WORKSPACE/scripts/ci-retry.sh" npx playwright install-deps chromium
           else
             echo "Chromium libraries present; skipping apt dependencies"
           fi
@@ -1080,7 +1112,7 @@ jobs:
       contents: read
       issues: read
       actions: read
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.ci-diff.outputs.mac-runner == 'true' && fromJSON('["self-hosted","macOS","ARM64","cas-mac-runner"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       # cas-e722: in the queue a red shard cancels its sibling, so the
@@ -1120,7 +1152,7 @@ jobs:
           browser="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           libraries="$(ldd "$browser")"
           if grep -q 'not found' <<< "$libraries"; then
-            npx playwright install-deps chromium
+            bash "$GITHUB_WORKSPACE/scripts/ci-retry.sh" npx playwright install-deps chromium
           else
             echo "Chromium libraries present; skipping apt dependencies"
           fi
@@ -1459,7 +1491,9 @@ jobs:
       # their own required lane because nextest cannot run them. Remap the
       # self-hosted producer workspace to this hosted checkout (cas-c4a5).
       # Insta also resolves snapshots at runtime from its producer path, so
-      # pin its workspace root to this hosted checkout.
+      # pin its workspace root to this hosted checkout. In merge_group runs a
+      # failing test retries once (cas-503b): a pass on retry passes the shard
+      # and writes the record the Cassy daemon files a deletion task from.
       - name: Test full suite shard ${{ matrix.shard }}/3
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         env:
@@ -1520,6 +1554,17 @@ jobs:
           path: target/queue-flakes/rust-${{ matrix.shard }}/
           include-hidden-files: true
           if-no-files-found: warn
+          retention-days: 14
+
+      # cas-503b: tests that passed only on their retry. The name stays outside
+      # the reconcile job's queue-flakes-* pattern.
+      - name: Publish queue rust retry-passed record
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && github.event_name == 'merge_group') }}"
+        uses: actions/upload-artifact@v6
+        with:
+          name: retry-passed-rust-${{ matrix.shard }}
+          path: target/queue-flakes/rust-${{ matrix.shard }}/retry-passed.json
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Publish exact-tree job receipt
@@ -1992,24 +2037,14 @@ jobs:
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
-    # cas-59d3: key on the PULL REQUEST (falling back to the branch ref for
-    # push events) and cancel superseded runs. Keying on the head SHA put every
-    # push in its own group, so a rapid second push left the first run's full
-    # validation consuming runners for work that could never be merged —
-    # measured on PR #482, where macOS Check sat queued ~5min and the suite
-    # archive build ~8min behind superseded runs of the same PR. Cancelling is
-    # safe for required checks: merging requires the checks on the PR's CURRENT
-    # head, which the newest run supplies, and a cancelled run always belonged
-    # to a head that can no longer be merged. Keying by ref for pushes means a
-    # factory branch only ever cancels its own older commit, never another
-    # branch's.
     concurrency:
-      group: macos-check-${{ github.event.pull_request.number || github.ref }}
+      group: macos-check-${{ github.ref == 'refs/heads/main' && format('main-run-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     # Zig 0.15.2 cannot link its build runner with the Xcode 26.6 / macOS 26.5
     # SDK that macos-latest selected in 2026-07. Keep the known-good Xcode 26.3
     # / macOS 26.2 SDK explicit until Zig is upgraded and verified against it.
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-26' }}
+    # cas-e870: prowl's cas-mac-runner slots when ci-diff's probe started.
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || (needs.ci-diff.outputs.mac-runner == 'true' && fromJSON('["self-hosted","macOS","ARM64","cas-mac-runner"]') || 'macos-26') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:

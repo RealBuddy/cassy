@@ -75,6 +75,9 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         .filter(|call| call.dispatch_id.as_deref() == Some(dispatch.id.as_str())
             && call.status == VerificationStatus::SupervisorCall)
         .collect::<Vec<_>>();
+    // The delta task input drops notes, and a verifier trusts only authenticated
+    // sources, so a supervisor's ruling on a criterion would never reach it.
+    let supervisor_decisions = crate::mcp::tools::core::task::lifecycle::close_ops::ac_checklist::supervisor_decisions(&core.cas_root, &task.id);
     let review = super::review_scope::inputs(core, task, parent.as_ref(), dispatch)?;
     let mut task_input = serde_json::to_value(task).map_err(|e| e.to_string())?;
     let mut parent_input = serde_json::to_value(&parent).map_err(|e| e.to_string())?;
@@ -83,11 +86,17 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
             "close_reason":task.close_reason, "deliverables":task.deliverables});
         parent_input = serde_json::Value::Null;
     }
+    // The measured tier, so the verifier never guesses which deliveries owe adversarial evidence.
+    let verification_tier = dispatch.repository.as_ref()
+        .and_then(|proof| review_tier::tier_for_delivery(task, Path::new(&proof.repository_root)))
+        .map(|decision| decision.tier.number());
     let inputs = serde_json::json!({
         "task": task_input, "parent": parent_input, "dispatch": dispatch, "review":review,
+        "verification_tier": verification_tier,
         "inherited_supervisor_call": inherited,
         "qa": {"mode": core.load_config().qa().mode},
         "supervisor_calls": supervisor_calls,
+        "supervisor_decisions": supervisor_decisions,
         "artifacts": artifacts,
     });
     let mut input = serde_json::to_string(&inputs).map_err(|e| e.to_string())?;
@@ -111,7 +120,7 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         .display(),
         input,
     );
-    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\n"))
+    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\nThe supervisor_decisions array holds the task's DECISION notes written by a live registered supervisor, oldest first, in full and delta reviews alike. A decision that revises or interprets an acceptance criterion is the authorized revision the criterion check asks for: judge the delivery against it instead of the superseded wording, and still verify the implementation independently.\n"))
 }
 
 /// The account spawn_workers would launch (cas-c386). With no eligible home,
@@ -396,8 +405,22 @@ pub(super) fn recover_expired_claim_with_probes(
         || !matches!(dispatch.state, cas_types::VerificationDispatchState::Claimed | cas_types::VerificationDispatchState::TimedOut)
     { return Ok(dispatch.clone()); }
     let agents = core.open_agent_store().map_err(|e| e.to_string())?;
-    let owner = agents.get(&core.get_agent_id().map_err(|e| e.to_string())?).map_err(|e| store_refusal(&e))?;
-    if owner.id != dispatch.owner_agent_id || owner.role != cas_types::AgentRole::Supervisor {
+    let caller = agents.get(&core.get_agent_id().map_err(|e| e.to_string())?).map_err(|e| store_refusal(&e))?;
+    let Ok(owner) = agents.get(&dispatch.owner_agent_id) else {
+        return Ok(dispatch.clone());
+    };
+    // GH #2405: one supervisor's session can hold several live identities. The
+    // owner stays the dispatch's owner; a live sibling of the same factory
+    // session on this machine may retry it, so the retry is not stranded behind
+    // an identity that never answers.
+    let sibling = caller.is_alive()
+        && caller.machine_id == owner.machine_id
+        && caller.factory_session.is_some()
+        && caller.factory_session == owner.factory_session;
+    if caller.role != cas_types::AgentRole::Supervisor
+        || owner.role != cas_types::AgentRole::Supervisor
+        || (caller.id != owner.id && !sibling)
+    {
         return Ok(dispatch.clone());
     }
     let Some(child) = dispatch.verifier_agent_id.as_deref().and_then(|id| agents.get(id).ok()) else {
@@ -1054,7 +1077,7 @@ mod tests {
     fn rereview_prompt_scopes_repair_and_expands_changed_scope_cas_8e19() {
         use cas_store::VerificationStore;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
-        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy"] {
+        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy", "guard"] {
             let (dir, core, owner, mut rows) = contention_fixture(&["cas-8e19-fixture"]);
             env.set("CAS_ROOT", &core.cas_root);
             env.set("CAS_AGENT_ROLE", "supervisor");
@@ -1093,7 +1116,9 @@ mod tests {
                     .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                     .find(|value| value.get("review").is_some()).unwrap()
             };
-            assert_eq!(context(&task, &dispatch)["review"]["mode"], "full");
+            let first = context(&task, &dispatch);
+            assert_eq!(first["review"]["mode"], "full");
+            assert_eq!(first["verification_tier"], 1);
             let mut rejected = Verification::new("ver-8e19".into(), task.id.clone());
             rejected.status = VerificationStatus::Rejected;
             rejected.dispatch_id = Some(dispatch.id.clone());
@@ -1103,12 +1128,21 @@ mod tests {
             rejected.issues.push(cas_types::VerificationIssue::new("src/review/policy.rs".into(), "correctness".into(), "Wrong result".into()));
             core.open_verification_store().unwrap().add(&rejected).unwrap();
             cas_store::request_changes_for_parked_delivery(&core.cas_root, &task.id, &owner.id, "Repair result").unwrap();
+            // The supervisor's ruling on the rejection (cas-840a) must reach the next verifier, delta or full.
+            core.set_agent_id_for_testing(owner.id.clone());
+            let ruling = format!("AC1 reads by its outcome ({change})");
+            tokio::runtime::Runtime::new().unwrap().block_on(core.cas_task_notes(rmcp::handler::server::wrapper::Parameters(
+                crate::mcp::tools::TaskNotesRequest {
+                    id: task.id.clone(), note_type: "decision".into(), note: ruling.clone(), reason: None, supervisor_override: None,
+                }
+            ))).unwrap();
             task = tasks.get(&task.id).unwrap();
             if change == "merged_repair" { task.deliverables.factory_branch_start.as_mut().unwrap().base_sha = head.clone(); }
             if change == "legacy" { std::fs::remove_file(core.cas_root.join("verification-scopes").join(format!("{}.json", dispatch.id))).unwrap(); }
             let next = match change {
                 "new_module" => commit("src/consumer.rs", "fn caller() { crate::review::apply(); }\nfn unrelated() {}\n"),
                 "same_module" => commit("src/review/extra.rs", "pub fn extra() {}\n"),
+                "guard" => commit("cas-cli/src/hooks/guard.rs", "pub fn refuse() {}\n"),
                 _ => commit("src/review/policy.rs", "pub fn apply() -> bool { true }\n"),
             };
             if change == "criteria" { task.acceptance_criteria.push_str(" and changed behavior"); }
@@ -1124,6 +1158,9 @@ mod tests {
                 chrono::Utc::now() + chrono::Duration::minutes(10), false,
             ).unwrap();
             let input = context(&task, &dispatch);
+            assert_eq!(input["supervisor_decisions"], serde_json::json!([ruling]), "{change}");
+            // Only a delivery that reaches guard code is Tier 2 (adversarial evidence owed).
+            assert_eq!(input["verification_tier"], if change == "guard" { 2 } else { 1 }, "{change}");
             if matches!(change, "repair" | "merged_repair" | "same_module") {
                 assert_eq!(input["review"]["mode"], "delta", "{change}");
                 assert_eq!(input["review"]["prior_reviewed_sha"], head);

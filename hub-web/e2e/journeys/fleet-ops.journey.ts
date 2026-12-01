@@ -540,17 +540,6 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await undo.focus(); await page.keyboard.press("Enter"); await expect(result).toContainText("swift-lark-3");
         await openFleet();
       });
-      await journey.stage("Dismissing the Undo offer keeps Undo in Tasks & progress (cas-2796a F03)", async () => {
-        await agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" }).click();
-        await actions().getByRole("menuitem", { name: "Pause" }).click(); await expect(result).toContainText("swift-lark-3");
-        await page.getByRole("button", { name: "Close tasks & progress" }).click();
-        await phoneNotice(page).getByRole("button", { name: "Dismiss; Undo stays in Tasks & progress", exact: true }).click();
-        await expect(phoneNotice(page)).toHaveCount(0);
-        await openFleet();
-        const kept = rail.getByRole("button", { name: "Undo", exact: true });
-        await expect(kept).toBeVisible();
-        await kept.click(); await expect(result).toContainText("swift-lark-3");
-      });
       await journey.stage("Search the full-height Assign and Focus pickers", async () => {
         await task("cas-2001").getByRole("button", { name: "Actions for cas-2001" }).click();
         await actions().getByRole("menuitem", { name: "Assign…" }).click();

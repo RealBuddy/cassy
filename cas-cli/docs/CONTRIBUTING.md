@@ -430,6 +430,16 @@ can be used alone. Explicit `--project-dir` and `--cas-root` must resolve to
 the selected session's store; conflicts fail before enqueueing. The success
 line and JSON `session` field name the session written to the queue.
 
+An external CLI message to the selected supervisor is inbox-only. The
+recipient can read it at the next hook or inbox poll. For a wake, send
+`coordination action=message` through an authenticated MCP session that
+can address the recipient. The CLI reports this route in JSON as
+`delivery_mode: "inbox_only"` and `wake_route: "authenticated_coordination"`.
+With `--wait-ack`, a successful enqueue still exits zero. JSON includes
+`transport_observed`, and `ack_event_id` appears when the CLI found a
+matching transport event. The terminal receipt also reports when the wait
+expired without observing transport. Recipient acknowledgement is separate.
+
 Planning recall at task creation and worker spawn requires matching content terms;
 weak incidental matches stay silent. Each recalled item and operation lesson is
 shown at most once in a harness session. Spawn lessons tagged for a harness are
@@ -890,6 +900,13 @@ OS sandbox (cas-3751a):
   are regenerated at every spawn and recycle. Starting a task the running
   profile does not grant queues one recycle of that worker, and a queue
   boundary restarts a sandboxed worker before its successor starts.
+- **Live QA walks (GH #2387):** the profile denies binding or connecting to
+  loopback ports. A worker whose current tasks include one labelled `qa`,
+  `qa-pass` or `qa-walk` gets `network.allowLocalBinding`, so it can serve the
+  build under test. Starting such a task relaunches the worker, and the next
+  task's relaunch drops the grant. Account homes such as `CODEX_HOME` stay
+  read-only: a second harness keeps its state in a directory under the task's
+  artifact directory.
 - **`off`:** workers launch without the sandbox, and those guards enforce.
 
 Linux workers and supervisors are not sandboxed. The corpus test
@@ -1552,7 +1569,7 @@ Close measures the delivered diff from the task's recorded start to its anchor a
 | --- | --- | --- | --- |
 | 0 | `docs/**` except `docs/design`, `docs/review` and the QA catalog, Markdown outside `src/` that does not instruct agents, `CHANGELOG.md`, `hub-web/e2e/**`, `**/tests/**` | No independent verifier; CI and mechanical close gates still run | No journeys and no ledger row |
 | 1 | Everything else, including skills, agents and an unmeasurable diff | One pre-merge verifier, including in `qa.mode=batch` | The impacted journeys |
-| 2 | Hooks and guards, `.github/workflows/**`, `scripts/release*`, merge-queue and close-gate code | Its own pre-merge verifier plus an adversarial probe | An `Adversarial probe:` row in the task ledger, in batch mode too |
+| 2 | Hooks and guards, `.github/workflows/**`, `scripts/release*`, merge-queue and close-gate code | Its own pre-merge verifier plus an adversarial probe | An `Adversarial probe:` row in the task ledger, or a passing test the park receipt names that exercises a refusal or negative case, in batch mode too |
 
 A missing assignment, expired heartbeat or retired worker never waives required
 verification, including a no-code task carrying external proof. Close reports a
@@ -3100,6 +3117,11 @@ This is an explicit supervisor attestation of the recorded process exit code.
 The task must be assigned to a registered worker; its checkout and the tested
 checkout must both still be clean at `head`. The command must satisfy the same
 single-package, named-test and explicit-harness rules as a worker run. The
+same workspace selector applies: run capped Cargo commands from the nested
+workspace, or append `--manifest-path app/Cargo.toml` to the scoped command
+and to `cargo_args` when recording from the checkout root. The manifest must
+resolve to a tracked Cargo workspace inside the checkout. Receipts retain the
+workspace as well as the checkout and commit. The
 non-empty UTF-8 log (at most 25 MiB) must contain exactly one nextest summary,
 with a nonzero selection and every executed test passed. Supply the selected
 run's log, without separate guard-run summaries. Ordinary capped runs print
@@ -3107,21 +3129,28 @@ run's log, without separate guard-run summaries. Ordinary capped runs print
 passing receipt (`test.selected_log` in its JSON). This is the untouched selected
 Cargo output, including ANSI bytes; automatic guards remain in the original
 producer log. Each attempt keeps a separate capture beside the redirected
-producer log, or under the receipt directory's `logs/` for foreground runs.
+producer log only when it is outside the checkout. Otherwise the capture goes
+under the receipt directory's `logs/`, keeping the checkout clean.
 Use that selected path as `log_path`; no extraction or filtering is needed.
 Optional `repeat_log_paths` records additional independent runs; no repeat
 count is required. Each supplied log must be a distinct passing run of the
 owned tests. Short, failed, reused or mismatched logs are refused.
 A failed recorded retry removes
 that exact command's previous receipt. An active worker run refuses recording.
+A record that outlasts the response budget answers `IN_PROGRESS` with the path of
+a receipt file under `.cas/test-receipt-records/`; read it for `state: completed`
+and `mutation_outcome` (`COMMITTED` or `NOT_COMMITTED`). An identical retry returns
+that receipt rather than recording again.
 The action writes the normal worker-check receipt key and adds
 `supervisor-recorded` provenance to both its displayed receipt and task audit
 note, including the issuer, tested checkout, command and log SHA-256. Park reads
 it through the existing receipt contract; the recording action runs no Cargo
 command and changes no worker admission guard.
 
-Build admission reads Linux `/proc/pressure/cpu` and `/proc/pressure/memory`
-`some avg10` stall percentages, plus `MemAvailable` from `/proc/meminfo`.
+Build admission reads Linux CPU PSI `some avg10`, memory PSI `some avg10`
+and `some avg60`, and `MemAvailable` from `/proc/meminfo`. When only the
+short memory average exceeds the limit, the guard reads PSI once more after
+2.1 seconds. If the follow-up reading is unavailable, it keeps the first.
 Valid CPU PSI replaces the raw load check, so unrelated I/O-heavy work does not
 block an otherwise healthy host. When neither CPU PSI nor a native CPU utilisation sample is available, admission
 falls back to one-minute load divided by CPU count. Missing memory probes remain
@@ -3142,6 +3171,12 @@ the builder cap would refuse the next build; heartbeat sampling never runs GC.
 a single-task `spawn_workers task_id=...` request can instead ask a live
 supervisor of the same account and repository on another machine to staff it.
 Teammates and peers whose account cannot be confirmed are never selected.
+Prefix a task title with `macOS:` or `Linux:` (or `macOS-only:` or `Linux-only:`)
+to require that operating system. `risk=platform` alone is not a host requirement.
+Automatic routing checks the OS in the peer's capacity sample before ranking;
+an older peer with no OS is eligible only for unpinned work. If no matching host
+has capacity, retry from a supervisor on the required OS when a slot frees up.
+`force=true` does not override the OS requirement for a local spawn.
 Task creation and assignment retain their existing local behavior. Both the
 heartbeat and capacity sample must be at most 90 seconds old, with no future timestamps. Unknown or unavailable capacity retains local
 behaviour. Selection prefers the most free slots, then the lowest load per CPU;
@@ -3474,10 +3509,13 @@ target commit already contained in the delivery, including train merges after
 task start. The recorded start base in `refs/cas/delivery-base/<branch>` is a
 fallback only when the target cannot be resolved and the record is an ancestor
 of HEAD. The plan logs selection and attribution bases separately.
-`Scoped Validation — impact own tests` builds the selection and runs the changed
-modules' unit tests, edited integration suites, directly changed crates and
-explicit file-reading contracts first; up to three `impact ring` shards run the
-rest from its archive after own tests pass. The plan's `own` expression is lane
+`Scoped Validation — impact build` compiles the selection once into a nextest
+archive on a lane slot (cas-260e). Up to four `impact tests` shards, one per
+500 tests, then run on the lane slots in parallel from that archive. Each shard
+runs its partition of own tests and the rest of the selection together. Own
+tests are the changed modules' unit tests, edited integration suites, directly
+changed crates and explicit file-reading contracts. A workspace plan's shards
+run own tests only; the train's full set owns the rest. The plan's `own` expression is lane
 CI's (regex and `or` included); the plan also logs `Worker proof`, one admitted
 named-filter `worker-check` command per package and harness covering each own
 part, and `lane CI only` for parts no named filter can express, such as a whole
@@ -3488,7 +3526,7 @@ functions with matching file literals, including local helper/constant reads.
 Cargo manifests/lockfiles, nextest configuration, `.cargo/`, `vendor/` and
 unmapped code retain conservative workspace/crate selection. No Rust match
 produces an explicit empty selection and invokes no Cargo. A failed test fails the lane only when it passes (or
-does not exist) at the delivery's base. The same job first looks for explicit
+does not exist) at the delivery's base. The failing shard first looks for explicit
 failure receipts from existing CI runs at that exact SHA, matching package,
 binary, test, compiler, nextest, runner image and profile/configuration. A prior
 lane's explicit base replay can supply this proof even when its own head differs.
@@ -4384,12 +4422,11 @@ Build profiles must use `panic = "unwind"`. The MCP tool-dispatch panic catcher 
 
 ## Skill & Rule Sync
 
-Rule-driven code and tests carry a `cas-rule:` comment with the rule id and
-JSON-quoted verbatim scope. The brief or close receipt declares each causal
-site; close checks adjacent markers at the delivered tip and verifier review
-checks omissions. `cas rules refs <id> --json` lists tracked sites. See
-[Rule references](../../docs/RULE_REFERENCES.md) for syntax, legacy behavior and
-the optional stakeholder provenance seam.
+The brief or close receipt records each rule-driven code and test site, with the
+rule ID, path, exact source anchor and verbatim scope. Close checks the anchor
+at the delivered tip and the scope against the stored rule; review checks for
+omissions. `cas rules refs <id> --json` lists legacy source markers but does not
+affect close. See [Rule references](../../docs/RULE_REFERENCES.md) for syntax.
 
 Cassy auto-syncs rules to `.claude/rules/` and skills to `.claude/skills/` as SKILL.md files with YAML frontmatter. The sync logic lives in `cas-cli/src/sync/`. Rule promotion uses configurable outcome evidence: `sync.promotion_threshold` defaults to 2 and `sync.promotion_evidence` accepts `helpful` and/or `retrieval`; one `mcp__cas__rule action=helpful` call never promotes. A reviewer's explicit decision uses `mcp__cas__rule action=promote id=<id> change_note="<why>"` instead of voting. Judgement-call decisions require two distinct `source_ids`; `rule action=update source_ids="<all contributing IDs>"` preserves merged evidence. An observed mechanical constraint tagged `enforceable:lint`, `enforceable:test`, `enforceable:hook`, `enforceable:gate`, or `enforceable:type` can be promoted after its first verified occurrence. Only an operator-authorised write from the registered non-factory operator session files its idempotent encode chore, even while draft. Agent and supervisor writes create no encode chore and name the operator command (`rule action=update id=<id> tags="<current tags>"`); previous rule authority does not grant a later writer permission to file one. Retired or harmful rules do not file chores. `factory action=epic_status` includes pending encode chores from the project backlog. Retrieval promotion requires useful outcomes across at least two distinct privacy-preserving sessions. Harmful feedback and negative retrieval outcomes require `sync.demotion_threshold` (default 2) before demoting Proven rules to Stale and removing their synced files. Existing Proven rules are grandfathered until new evidence crosses the configured threshold.
 
@@ -5114,6 +5151,21 @@ outside these:
   recorded as a DECISION note on the task. `cas config revoke-write --task
   <id> [--path <dir>]` removes it. Grants are stored in
   `.cas/operator/write-policy.toml`.
+
+For an assigned environment-template edit, the operator can grant the exact
+existing `.env.example`, `.env.sample` or `.env.template` file, including one
+inside the worker's checkout:
+
+```bash
+cas config grant-write --task <id> --path /absolute/worker/apps/backend/.env.example --mode edit --reason "Document the assigned feature flag"
+```
+
+H-33 then permits the assigned worker's file reads and edits while its task is
+in progress and its lease is valid. Directory grants and project write roots
+do not exempt templates. Grant only a sanitized template: `.env`, `.env.local`,
+`.env.production`, credential-pattern matches and symlink operands remain
+protected even with a grant. Without readable task, lease and grant state,
+the hook keeps refusing the template. Revoke the grant to end access early.
 
 Root paths are resolved to canonical absolute directories when set: `~`
 expands to `$HOME`, symlinks resolve to their target, and an entry with a `..`

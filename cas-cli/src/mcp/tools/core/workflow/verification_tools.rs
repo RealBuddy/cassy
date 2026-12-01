@@ -978,9 +978,10 @@ impl CasCore {
                     // gate[G-155 verification]: Conflicting terminal supervisor verification verdict
                     return Err(McpError {
                         code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(crate::gates::tag("G-155", concat!(
-                            "Supervisor-direct verification rejected: the exact dispatch was ",
-                            "already resolved with a different verdict."
+                        message: Cow::from(crate::gates::tag("G-155", format!(
+                            "Supervisor-direct verification rejected: the exact dispatch was already resolved with a different verdict. To change the outcome, record your ruling with {prefix}task action=notes id={task} note_type=decision notes=\"<ruling>\", then {prefix}task action=request_changes id={task} reason=\"<repair>\"; the next review receives the ruling in supervisor_decisions.",
+                            prefix = crate::mcp::tools::core::guidance::caller_prefix(),
+                            task = req.task_id,
                         ))),
                         data: None,
                     });

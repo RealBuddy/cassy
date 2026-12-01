@@ -1,0 +1,5 @@
+title: Capped Playwright runs accept an external runner on PATH
+statement: Run a capped Playwright spec with both a local runner and an external executable on PATH. The local runner wins. Remove the local executable and run the same spec with the external installation. The selected tests still earn proof.
+tasks: [cas-97af]
+journeys: [FACTORY-CLOSE]
+invariants: [FACTORY-JS-STABILITY-RUNNER-ROOT]

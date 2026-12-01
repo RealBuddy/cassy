@@ -2789,6 +2789,20 @@ impl CasService {
             let task = tasks.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
             crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None)
                 .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+            if let Some(branch) = crate::pending_delivery::pending_branch(&self.inner.cas_root, tasks.as_ref(), &task) {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has a delivery awaiting merge on `{branch}`; review that delivery instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_awaiting_merge", "task_id": id, "branch": branch}));
+                return Err(error);
+            }
+            if task.status == cas_types::TaskStatus::Open
+                && crate::factory_delivery_wake::ready_delivery_contained(&self.inner.cas_root, tasks.as_ref(), &task)
+            {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has its delivery on the target branch; reconcile it instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_already_merged", "task_id": id}));
+                return Err(error);
+            }
         }
         if let Some(ids) = req.task_ids.as_ref() {
             let distinct = ids.iter().collect::<std::collections::HashSet<_>>();
@@ -3340,6 +3354,11 @@ impl CasService {
                     .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
                 if let Some(receipt) = routed { return Ok(Self::success(receipt)) }
             }
+        }
+        for id in &source_ids {
+            let task = task_store.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
+            crate::factory_build_routing::ensure_local_platform(&task)
+                .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
         }
         // gate[G-135 spawn]: Local builder capacity admission
         if !build_guard.violations().is_empty() && !force_build_guard {
@@ -8608,6 +8627,12 @@ impl CasService {
             let report = cleanup_target_cache_report(&self.inner.cas_root, &config, agents.as_ref(),
                 worktrees.as_ref(), &live, req.force == Some(true) && req.dry_run == Some(false), Some(Path::new(path)));
             let output = match report {
+                Ok(report) if report.dry_run => format!(
+                    "Named target-cache preview; nothing reclaimed.\n{}{}{}",
+                    report.remediation,
+                    report.terminal_reclaim_command.as_deref().map(|command| format!("\nTerminal: {command}")).unwrap_or_default(),
+                    render_target_cache_report(&report),
+                ),
                 Ok(report) => format!("Named target-cache reclaim.{}", render_target_cache_report(&report)),
                 Err(error) => format!("Named cache reclaim refused (fail-closed): {error}"),
             };
@@ -8948,6 +8973,8 @@ fn cleanup_target_cache_report(
     unknown: Option<&std::path::Path>,
 ) -> std::io::Result<crate::factory_target_cache::TargetCacheReport> {
     let policy = crate::factory_target_cache::TargetCachePolicy::from(config.factory());
+    let terminal_required = cfg!(target_os = "macos") && unknown.is_some();
+    let authorized = authorized && !terminal_required;
     let mut report = if let Some(path) = unknown {
         crate::factory_target_cache::inspect_named(cas_root, policy, path, live, !authorized)?
     } else {
@@ -8956,6 +8983,11 @@ fn cleanup_target_cache_report(
     };
     if authorized || unknown.is_some() {
         crate::factory_target_cache::cleanup_selected_with_opt_in(cas_root, &mut report, policy, live, unknown)?;
+    }
+    if terminal_required {
+        let command = crate::factory_target_cache::TERMINAL_RECLAIM_COMMAND;
+        report.terminal_reclaim_command = Some(command.to_string());
+        report.remediation = format!("Named target-cache reclaim is preview-only here on macOS. In a terminal, run {command}; it may trigger macOS privacy prompts.");
     }
     Ok(report)
 }
@@ -9141,6 +9173,8 @@ fn summarize_gc_report(full_report: &str, detail: &str, cleanup: bool) -> String
     }).count();
     let mut summary = if full_report.starts_with("Named cache reclaim refused") {
         "[WARN] GC cleanup refused: named cache preserved\nReview cleanup tiers: cas factory gc cleanup --help\n\n".to_owned()
+    } else if full_report.starts_with("Named target-cache preview") {
+        "[INFO] GC cleanup preview: named cache preserved\n\n".to_owned()
     } else if cleanup {
         format!("[INFO] GC cleanup complete: {category_count} inventory categories\nReview cleanup tiers: cas factory gc cleanup --help\n\n")
     } else {
@@ -9586,6 +9620,7 @@ mod gc_report_render_tests {
             pending_reclaim_bytes: 0,
             dry_run: true,
             remediation: "Review gc_report before cleanup.".into(),
+            terminal_reclaim_command: None,
             caches,
             lane_previews: Vec::new(),
         }
@@ -9815,7 +9850,7 @@ fn live_factory_workers(agent_store: &dyn cas_store::AgentStore) -> LiveFactoryW
     live_factory_workers_from_agents(agent_store.list(None).unwrap_or_default())
 }
 
-fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     agent_store
         .list(None)
         .unwrap_or_default()
@@ -12045,6 +12080,9 @@ fn codex_sessions_dir_for_worker_account(account_dir: Option<&str>) -> Option<st
 /// Harness transcript roots for one registered worker.  Codex is special:
 /// each worker may have been spawned under a named `CODEX_HOME`, and querying
 /// from a supervisor must not silently substitute the supervisor's account.
+/// Claude searches its default roots plus the worker's own account (cas-7b23):
+/// the daemon reads that account's transcript for delivery, so `is-wedged`
+/// must not report `<unresolved>` for a worker on another account.
 fn transcript_roots_for_worker(
     cli: cas_mux::SupervisorCli,
     account_dir: Option<&str>,
@@ -12055,7 +12093,17 @@ fn transcript_roots_for_worker(
             .into_iter()
             .collect();
     }
-    default_transcript_roots(cli)
+    let mut roots = default_transcript_roots(cli);
+    if cli == cas_mux::SupervisorCli::Claude {
+        let account = account_dir.map(str::trim).filter(|dir| !dir.is_empty());
+        if let Some(account) = account {
+            let root = normalized_worker_account_path(account).join("projects");
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
 /// [`resolve_transcript`] over a set of roots rather than a single one.
@@ -20191,6 +20239,39 @@ effort = "high"
             worker_transcript_path_for_agent(account_home.path(), &agent),
             Some(expected_rollout),
             "the registered worker's spawn-time CODEX_HOME must reach all agent-aware callers"
+        );
+    }
+
+    /// cas-7b23 (GH #2295): delivery reads a Claude worker's transcript under
+    /// its spawn-time account; `is-wedged` ran from a supervisor on another
+    /// account and reported it `<unresolved>` with no call in flight. Both must
+    /// name the same file.
+    #[test]
+    fn claude_worker_account_dir_resolves_the_transcript_delivery_reads_cas_7b23() {
+        let account = tempfile::tempdir().unwrap();
+        let clone = "/tmp/cas-7b23-claude-worker";
+        let session = "7b23c0de-0000-4000-8000-000000000001";
+        let dir = account.path().join("projects").join(escaped_project_slug(clone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{session}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        let account_dir = account.path().to_str().expect("utf-8 account dir");
+
+        let delivery = worker_status_transcript_path_for_account(
+            Some(clone),
+            session,
+            cas_mux::SupervisorCli::Claude,
+            Some(account_dir),
+        );
+        assert_eq!(delivery, Some(file.canonicalize().unwrap()));
+        assert_eq!(
+            resolve_worker_transcript_path_for_account(
+                Some(clone),
+                session,
+                cas_mux::SupervisorCli::Claude,
+                Some(account_dir),
+            ),
+            delivery
         );
     }
 

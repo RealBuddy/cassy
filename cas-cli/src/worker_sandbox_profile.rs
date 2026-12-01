@@ -67,10 +67,22 @@ fn profile_for(
         tmp_root: Some(crate::factory_scratch::test_tmp_root(cas_root)),
         scratch_root: crate::factory_scratch::configured_scratch_root(cas_root),
     };
-    Some((
-        claude_sandbox_block(&ProfileRoots { write_roots: &roots, cas_root }),
-        serde_json::to_value(launch).ok()?,
-    ))
+    let mut block = claude_sandbox_block(&ProfileRoots { write_roots: &roots, cas_root });
+    if holds_qa_walk(cas_root, launch.tasks.as_deref().unwrap_or_default()) {
+        block["network"]["allowLocalBinding"] = true.into();
+    }
+    Some((block, serde_json::to_value(launch).ok()?))
+}
+
+/// GH #2387: a live QA walk starts its build and a second harness on loopback,
+/// which the sandbox denies by default. Only a worker whose current tasks
+/// include a QA walk gets loopback; the next task's relaunch drops it. The
+/// real harness account homes stay read-only: a walk keeps a second harness's
+/// state under its own artifact directory, which the profile already grants.
+fn holds_qa_walk(cas_root: &Path, tasks: &[String]) -> bool {
+    crate::store::open_task_store(cas_root).is_ok_and(|store| {
+        tasks.iter().any(|id| store.get(id).is_ok_and(|task| crate::qa_walk_progress::is_qa_walk_task(&task)))
+    })
 }
 
 /// The worker's current tasks: running or held work assigned to it by name

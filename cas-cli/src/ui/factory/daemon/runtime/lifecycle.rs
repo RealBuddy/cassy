@@ -304,12 +304,26 @@ pub(super) fn escalate_expired_verification_dispatches(
         .into_iter()
         .take(RELAYS_PER_SWEEP)
         .filter(|dispatch| {
-            let detail = format!(
-                "Verification dispatch {} for {} passed its deadline {} with no verdict. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
-                dispatch.id,
-                dispatch.task_id,
-                dispatch.deadline_at.to_rfc3339()
-            );
+            // GH #2405: a verifier that asked a question left a supervisor_call,
+            // not silence; the retry reclaims its expired claim on this dispatch.
+            let asked = cas_store::get_verification_for_dispatch(cas_dir, &dispatch.id)
+                .ok().flatten().is_some_and(|verdict| verdict.status == cas_types::VerificationStatus::SupervisorCall);
+            let detail = if asked {
+                format!(
+                    "Verification dispatch {} for {} passed its deadline {} with its verifier's question unanswered. Retry the close or merge that opened it to restart Cassy's daemon-owned verifier on this exact dispatch, or answer it directly. {}",
+                    dispatch.id,
+                    dispatch.task_id,
+                    dispatch.deadline_at.to_rfc3339(),
+                    crate::mcp::tools::core::workflow::premerge_verification::direct_verdict(dispatch),
+                )
+            } else {
+                format!(
+                    "Verification dispatch {} for {} passed its deadline {} with no verdict. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
+                    dispatch.id,
+                    dispatch.task_id,
+                    dispatch.deadline_at.to_rfc3339()
+                )
+            };
             let overdue = (now - dispatch.deadline_at).num_seconds().max(0) as u64;
             matches!(
                 enqueue_worker_attention_relay_detail(
@@ -400,7 +414,7 @@ fn enqueue_worker_attention_relay_for_episode(
         // free worker capacity can satisfy. A full machine is not a stall.
         let spawn_work = match next_step {
             crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                task_ids, idle_workers,
+                task_ids, idle_workers, ..
             } if *daemon_staff || idle_workers.is_empty() => {
                 let slots = crate::factory_build_routing::free_worker_slots(cas_dir);
                 if slots == 0 && idle_workers.is_empty() {
@@ -2473,7 +2487,7 @@ pub(super) mod worker_attention_tests {
         let held = enqueue_worker_attention_relay(&cas_dir,
             &crate::ui::factory::director::DirectorEvent::SupervisorStalled {
                 next_step: crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                    task_ids: vec!["cas-ready".into()], idle_workers: vec!["calm-owl".into()],
+                    task_ids: vec!["cas-ready".into()], idle_workers: vec!["calm-owl".into()], ready_total: None,
                 }, occurrence: "held-episode".into(), actionable_idle_secs: 600,
                 operator_page_episode: Some(chrono::Utc::now()),
                 daemon_staff: false,
@@ -2488,6 +2502,7 @@ pub(super) mod worker_attention_tests {
                     crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
                         task_ids: vec!["cas-ready".into()],
                         idle_workers: vec!["calm-owl".into()],
+                        ready_total: None,
                     },
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
@@ -2741,6 +2756,7 @@ pub(super) mod worker_attention_tests {
                 next_step: crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
                     task_ids: vec!["cas-ready".into()],
                     idle_workers: vec!["calm-owl".into()],
+                    ready_total: None,
                 },
                 occurrence: occurrence.into(),
                 actionable_idle_secs: 7200,
@@ -4928,6 +4944,7 @@ impl FactoryDaemon {
                             delivery_pr_observations,
                             ci_wakes,
                             ci_rearms,
+                            retry_flakes,
                         } = super::ci_watch::read_github(
                             &watch_cas_dir,
                             &project,
@@ -4946,6 +4963,7 @@ impl FactoryDaemon {
                             }
                             requeue_transport.as_ref().expect("set above").requeue(pr, head)
                         });
+                        super::merge_queue_ejection::file_retry_flakes(&watch_cas_dir, &retry_flakes);
                         for (supervisor, task, filter) in ci_rearms {
                             if let Err(error) = crate::factory_delivery_wake::arm_event(
                                 &watch_cas_dir, &supervisor, &task, "ci_completed", &filter, true,

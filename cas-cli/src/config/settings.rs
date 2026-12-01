@@ -787,7 +787,7 @@ pub struct BuildGuardConfig {
     pub max_load_ratio: f64,
     /// Maximum Linux CPU PSI `some avg10` or macOS measured CPU busy percentage.
     pub max_cpu_pressure_percent: f64,
-    /// Maximum memory `some avg10` stall time, as a percentage.
+    /// Maximum Linux memory PSI stall percentage across the admission windows.
     pub max_memory_pressure_percent: f64,
     /// Minimum MemAvailable; zero disables only this memory floor.
     pub min_available_memory_gib: u32,

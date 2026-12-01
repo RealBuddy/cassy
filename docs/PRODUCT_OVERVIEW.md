@@ -1254,6 +1254,24 @@ Sandboxed macOS Claude workers can run capped builds with a private compiler cac
 
 A task's recorded source branch follows a transfer. If the new assignee's branch already contains every tip of the previous source branch, task start binds it. Otherwise park binds it once that branch contains them, for example after the worker merges the previous branch in. Binding retires any earlier anchor to history and records an audited rebind in the task notes. If a previous tip is missing from the new branch, the recorded source stays unchanged and the supervisor's explicit `rebind_branch` remains the recovery.
 
+A capped Vitest run needs both a successful process exit and a valid passing JSON report. When either fails, worker-check shows the reason and retains valid diagnostic JSON after redaction. Passing assertions alone do not produce a receipt.
+
+An operator can use the existing task write grant to authorize an exact environment-template file. The assigned worker can read and edit that file while its task and lease remain active. Directory grants, live environment files and credential patterns retain their protection.
+
+For Linux-only host work, declare `execution_note=no-code`, `risk=platform`, and `labels=proof-platform:linux`. Keep the portable `external_ref`, and add a `platform_proof` note such as `platform=linux; command=findmnt /srv/storage; result=PASS` with the actual command and result. This label selects the close receipt only when the task has no attributed code delivery. It does not change peer staffing, review requirements, or the macOS proof required for code deliveries.
+
+Task starts and closes reach the supervisor through its native input, even while it is working. Cassy keeps the relay pending if an operator draft or harness approval blocks safe input, and retains the hold reason if delivery is late.
+
+Worker shutdown preserves a checkout used as a live shared server's working directory, including Git-ignored stand data. Stop the server with `server_stop` before removing the checkout.
+
+Merge-queue runs build their suite archive on a soundwave heavy slot when `CASSY_MERGE_QUEUE_SELF_HOSTED=enabled`. The hosted archive job adopts that archive, or builds it itself when the slot is not picked up within 5 minutes or not done within 10, so an offline slot never holds the required check. When a tracked PR leaves the queue because a runner was lost or the queue check timed out, and no test failed, the factory daemon requeues it once at the same head; a second exit on that head is relayed to the supervisor as before.
+
+Prefix a task title with `macOS:` or `Linux:` to make the operating system a requirement for worker spawns. Automatic overflow skips peers that run a different OS or have not advertised theirs. Tasks without a platform prefix still use normal capacity-based routing.
+
+Worker recycle validates package-local runs against the worker's private checkout and checks that checkout's build lease before stopping it. A run from a different checkout does not authorize a recycle.
+
+When a Claude or Codex supervisor approaches its context limit, Cassy waits for an idle boundary, saves the lane handoff and restarts only the supervisor session. The new session resumes from that handoff without an operator prompt. Workers and their leases stay in place, and the new session loads the installed Cassy build.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1469,6 +1487,10 @@ A factory worker keeps its launch model and effort when Cassy refreshes sandbox 
 Factory worker status distinguishes a queue start refusal that still needs action from an earlier refusal for a task the worker has since accepted. The historical entry keeps the task and gate IDs without repeating the obsolete retry instruction.
 
 When the macOS worker sandbox blocks pre-push fast rows, a registered supervisor can prepare the matching receipt from the clean delivery checkout. The push guard directs the supervisor to this handoff, and the assigned worker publishes the branch.
+
+Release preview uses proof for the exact audited candidate. A reviewed assembly can carry an unchanged, independently reviewed import through release preparation when the source and folded documentation still ship.
+
+When a worker redirects a capped test run to an ignored file inside the checkout, Cassy stores the generated test logs with the receipt. Real checkout edits still prevent the run from recording a passing receipt.
 
 ## Authoritative Sources
 

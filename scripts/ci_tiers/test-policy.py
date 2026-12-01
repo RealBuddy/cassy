@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Positive controls, parsed-data mutations and real routing/failure bodies."""
 import copy
+import hashlib
 import itertools
 import json
 import os
@@ -9,8 +10,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import policy
@@ -23,6 +26,7 @@ class PolicyTests(unittest.TestCase):
         # Workflow sources the behavioural cases below read beyond the registry.
         cls.files.update(['.github/actions/setup-rust-linux/action.yml', '.github/workflows/release.yml', '.github/workflows/lane.yml', '.github/workflows/full-validation.yml', '.github/actions/run-script-suite-tests/action.yml'])
         cls.files.update(['.github/actions/setup-linux-linker/action.yml', '.github/workflows/release-prebuild.yml'])
+        cls.files.add('scripts/ci-retry.sh')
 
     def setUp(self):
         self.owner = tempfile.TemporaryDirectory(prefix='ci-policy-')
@@ -75,7 +79,7 @@ class PolicyTests(unittest.TestCase):
                     wired[(name, job_id)] = count
         self.assertEqual(wired, {('ci', 'scoped-validation-fast'): 1, ('ci', 'scoped-validation'): 1,
                                  ('ci', 'fast-validation-suite-shards'): 1,
-                                 ('lane', 'lane-impact'): 1, ('lane', 'lane-impact-ring'): 1})
+                                 ('lane', 'lane-impact-tests'): 1})
 
     def test_hosted_precheck_selects_queue_jobs_without_advisory_builds(self):
         jobs = self.ci()['jobs']
@@ -411,6 +415,9 @@ out = pathlib.Path(args[args.index('--dir')+1]); out.mkdir(parents=True, exist_o
 shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
 ''')
         gh.chmod(0o755)
+        sleep = bin_dir/'sleep'
+        sleep.write_text('#!/bin/sh\nexit 0\n')
+        sleep.chmod(0o755)
         build = next(s for s in job['steps'] if shlex.split(s.get('run', ''))[-5:] == ['cargo', 'build', '-p', 'cas', '--no-default-features'])
         for cached, available, runnable, expected_run in [
             ('', True, True, ''),
@@ -629,16 +636,17 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         self.assertEqual(
             {job['name'] for job in slim_jobs.values()},
             {'Classify CI diff', 'Docs Lint', 'Scoped Validation (fast)', 'Scoped Validation (factory/PR)',
-             'Scoped Validation — impact own tests', 'Scoped Validation — impact overrun',
-             'Scoped Validation — impact ring ${{ matrix.shard }}/${{ needs.lane-impact.outputs.ring-total }}',
+             'Scoped Validation — impact build', 'Scoped Validation — impact overrun',
+             'Scoped Validation — impact tests ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}',
              'Scoped Validation — Commander journeys ${{ matrix.shard }}/${{ needs.ci-diff.outputs.journey-shard-total }}'},
             'merge admission and the CI watchers read these exact check names')
-        # Own builds use the trusted local lane slots; ring shards, overrun
-        # reporting and browser jobs retain their hosted placement.
-        impact = {name: slim_jobs.pop(name) for name in ('lane-impact', 'lane-impact-overrun', 'lane-impact-ring', 'lane-journeys')}
-        self.assertEqual(impact['lane-impact-ring']['needs'], 'lane-impact')
-        self.assertEqual(impact['lane-impact']['runs-on'], local)
-        self.assertEqual({job['runs-on'] for name, job in impact.items() if name != 'lane-impact'}, {'ubuntu-latest'})
+        # The impact build and its test shards use the trusted local lane
+        # slots (cas-260e); overrun reporting and browser jobs stay hosted.
+        impact = {name: slim_jobs.pop(name) for name in ('lane-impact', 'lane-impact-overrun', 'lane-impact-tests', 'lane-journeys')}
+        self.assertEqual(impact['lane-impact-tests']['needs'], 'lane-impact')
+        local_jobs = ('lane-impact', 'lane-impact-tests')
+        self.assertEqual([impact[name]['runs-on'] for name in local_jobs], [local, local])
+        self.assertEqual({job['runs-on'] for name, job in impact.items() if name not in local_jobs}, {'ubuntu-latest'})
         for slim, unaffected in itertools.product(('true', ''), ('true', 'false')):
             ctx = {'vars.CAS_LANE_SLIM': slim, 'needs.ci-diff.outputs.rust-unaffected': unaffected}
             self.assertEqual(self.gh_expr(impact['lane-impact']['if'], ctx), slim == 'true' and unaffected == 'false')
@@ -657,9 +665,9 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         for name, job in ci['jobs'].items():
             self.assertNotIn('cas-ci-32core', json.dumps(job.get('runs-on', '')), name)
 
-    def test_lane_own_step_retains_both_streams_without_masking_failure(self):
+    def test_lane_build_step_retains_both_streams_without_masking_failure(self):
         job = policy.load(self.root / '.github/workflows/lane.yml')['jobs']['lane-impact']
-        step = next(step for step in job['steps'] if step.get('id') == 'own')
+        step = next(step for step in job['steps'] if step.get('id') == 'build')
         self.assertEqual(step.get('shell'), 'bash')
         body = step['run']
         commands = self.root / 'bin'
@@ -677,7 +685,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
                 GITHUB_OUTPUT=str(self.root / 'outputs'), FIXTURE_EXIT=str(status), CALLS=str(calls)))
             self.assertEqual(result.returncode, status, result.stdout + result.stderr)
             self.assertEqual(calls.read_text().splitlines(), ['own'])
-            log = self.root / 'target/ci-impact/own-build.log'
+            log = self.root / 'target/ci-impact/build.log'
             self.assertEqual(log.read_text().splitlines(),
                 ['{"phase":"compile","seconds":7}', '{"phase":"tests","count":3}'])
             uploads = [step['with']['path'] for step in job['steps']
@@ -1035,14 +1043,14 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         self.write('.github/workflows/ci.yml', data)
         self.assertNotEqual(*counts())
 
-    def run_body(self, body, values):
+    def run_body(self, body, values, cwd=None):
         environment = os.environ.copy();environment.update(values)
         environment['HOME'] = str(self.root)
         # Resolve the host-selected Bash before fixture PATH isolation. On
         # Darwin /usr/bin:/bin otherwise replaces Homebrew Bash with Bash 3.2,
         # which cannot execute these Ubuntu workflow bodies (e.g. mapfile).
         bash = shutil.which('bash')
-        return subprocess.run([bash, '-euo', 'pipefail', '-c', body], env=environment, cwd=self.root, capture_output=True, text=True)
+        return subprocess.run([bash, '-euo', 'pipefail', '-c', body], env=environment, cwd=cwd or self.root, capture_output=True, text=True)
 
     def dependency_fixture(self):
         commands = self.root / 'bin'; commands.mkdir()
@@ -1360,7 +1368,7 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
         action = policy.load(self.root / '.github/actions/run-script-suite-tests/action.yml')
         run = action['runs']['steps'][-1]['run']
         scripts = self.root / 'scripts'
-        scripts.mkdir()
+        scripts.mkdir(exist_ok=True)
         shutil.copyfile(policy.ROOT / 'scripts/ci-script-tests-for-diff.py',
                         scripts / 'ci-script-tests-for-diff.py')
         # Registered provisioned names exercise the action's real selection.
@@ -1523,6 +1531,69 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
             self.assertTrue(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'false'}), label)
             self.assertFalse(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'true'}), label)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'installer only runs on Linux')
+    def test_self_hosted_nextest_installs_do_not_touch_the_shared_bin(self):
+        installer = Path('scripts/install-cassy-actions-nextest.sh')
+        (self.root / installer.parent).mkdir(exist_ok=True)
+        shutil.copyfile(policy.ROOT / installer, self.root / installer)
+        setup = policy.load(self.root / '.github/actions/setup-rust-linux/action.yml')
+        cache = next(step for step in setup['runs']['steps'] if step.get('id') == 'cargo-cache')['with']
+        self.assertFalse(self.gh_expr(cache['cache-bin'], {'runner.environment': 'self-hosted'}))
+        self.assertTrue(self.gh_expr(cache['cache-bin'], {'runner.environment': 'github-hosted'}))
+        shared = self.root / 'cargo/bin'
+        shared.mkdir(parents=True)
+        existing = shared / 'cargo-nextest'
+        shutil.copy2(shutil.which('false'), existing)
+        fixture = self.root / 'download'
+        fixture.mkdir()
+        asset = 'cargo-nextest-0.9.152-x86_64-unknown-linux-gnu'
+        archive = fixture / f'{asset}.tar.gz'
+        with tarfile.open(archive, 'w:gz', dereference=True) as tar:
+            tar.add(shutil.which('true'), arcname='cargo-nextest')
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (fixture / f'{asset}.sha256').write_text(f'{checksum}  {archive.name}\n')
+        curl = fixture / 'curl'
+        # cas-92991: curl's -f exit 22 on a status such as 618 is retried only under --retry-all-errors.
+        curl.write_text('''#!/bin/sh
+set -eu
+echo >> "$DOWNLOAD/requests"
+case " $* " in *" --retry-all-errors "*) ;; *) exit 22 ;; esac
+for arg; do
+    case "$arg" in https://*) cp "$DOWNLOAD/${arg##*/}" . ;; esac
+done
+''')
+        curl.chmod(0o755)
+
+        def install(workflow_job):
+            workflow, job = workflow_job
+            steps = policy.load(self.root / f'.github/workflows/{workflow}.yml')['jobs'][job]['steps']
+            step = next(step for step in steps if str(installer) in step.get('run', ''))
+            temp = Path(tempfile.mkdtemp(prefix=f'{job}-', dir=self.root))
+            path = temp / 'path'
+            env = dict(CARGO_HOME=str(shared.parent), RUNNER_TEMP=str(temp), GITHUB_PATH=str(path),
+                       RUNNER_TOOL_CACHE=str(self.root / 'tool'),
+                       DOWNLOAD=str(fixture), PATH=f'{fixture}:{shared}:{os.environ["PATH"]}')
+            result = self.run_body(step['run'], env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            env['PATH'] = ':'.join([*reversed(path.read_text().splitlines()), env['PATH']])
+            installed = Path(shutil.which('cargo-nextest', path=env['PATH']))
+            self.assertTrue(installed.is_relative_to(temp))
+            self.assertEqual(subprocess.run([installed, '--version'], env=env, capture_output=True, timeout=10).returncode, 0)
+
+        sites = [('full-validation', 'suite-archive-heavy'), ('lane', 'lane-impact'), ('lane', 'lane-impact-tests')]
+        with existing.open('r+b'), ThreadPoolExecutor(max_workers=len(sites)) as slots:
+            list(slots.map(install, sites))
+        self.assertEqual(existing.read_bytes(), Path(shutil.which('false')).read_bytes())
+
+        # cas-92991: the verified download is reused with no request; a damaged copy is not trusted.
+        requests = lambda: len((fixture / 'requests').read_text().splitlines())
+        first = requests()
+        install(sites[0])
+        self.assertEqual(requests(), first)
+        (self.root / 'tool/cassy-nextest/0.9.152' / archive.name).write_bytes(b'damaged')
+        install(sites[0])
+        self.assertEqual(requests(), first + 1)
+
     def test_queue_run_fails_fast_on_its_first_red_lane_cas_e722(self):
         """cas-e722: #2680's first lane failed at 10 min but its run held the
         queue head for 52. A red or timed-out lane fails the required context
@@ -1636,6 +1707,34 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
                 self.assertEqual(mode, expected)
                 # A probe that never started is cancelled so it cannot hold the runner later.
                 self.assertEqual('actions/runs/42/cancel' in calls, expected == 'hosted' and not dispatch_fails)
+
+
+    def test_mac_route_runs_the_base_revision_script_whatever_the_pr_head_holds_cas_4bfa(self):
+        step = next(s for s in self.ci()['jobs']['ci-diff']['steps'] if s.get('id') == 'mac-route')
+        repo = self.root / 'repo'; repo.mkdir()
+        def git(*args):
+            return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        script = repo / 'scripts/mac-ci-route.sh'
+        git('init', '-q'); (repo / 'README').write_text('x')
+        git('add', '.'); git('commit', '-qm', 'older head: no script'); older = git('rev-parse', 'HEAD')
+        script.parent.mkdir(); shutil.copyfile(policy.ROOT / 'scripts/mac-ci-route.sh', script)
+        git('add', '.'); git('commit', '-qm', 'base: the script'); base = git('rev-parse', 'HEAD')
+        git('checkout', '-q', older)
+        script.parent.mkdir(exist_ok=True)
+        script.write_text('#!/bin/bash\necho mac-runner=true >> "$GITHUB_OUTPUT"\n')
+        git('add', '.'); git('commit', '-qm', 'head rewrites the script'); rewritten = git('rev-parse', 'HEAD')
+        for name, head, route_base, expected in [('older head lacks the script', older, base, 'false'),
+                                                  ('head rewrites the script', rewritten, base, 'false'),
+                                                  ('base lacks the script', older, older, 'false')]:
+            with self.subTest(name):
+                git('checkout', '-q', head)
+                output = self.root / 'route.output'; output.write_text('')
+                result = self.run_body(step['run'], dict(
+                    RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), ROUTE_BASE_SHA=route_base,
+                    REPO='Richards-LLC/cassy', EVENT_NAME='pull_request', REF='refs/pull/1/merge', REF_NAME='1/merge'), cwd=repo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text().splitlines(), [f'mac-runner={expected}'])
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)

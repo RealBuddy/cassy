@@ -103,7 +103,7 @@ fn structured_targets_accept_non_rust_runners_and_parallelism_forms_without_sha(
         let task = concurrency_task(receipt);
         validate_loaded_proof(&task)
             .unwrap_or_else(|error| panic!("valid receipt {receipt}: {error}"));
-        assert!(declared_risk_close_gaps(&task, &[], std::path::Path::new(".")).is_empty());
+        assert!(declared_risk_close_gaps(&task, &[], std::path::Path::new("."), "macOS").is_empty());
     }
 }
 
@@ -192,7 +192,7 @@ async fn exercise_close_receipts_cas_69b4(receipts: &[(&str, &str)], missing: Op
         let persisted = store.get(&task.id).unwrap();
         assert_ne!(response.is_error, Some(true), "{name}: {receipt}: {text}");
         assert_eq!(persisted.status, TaskStatus::Closed, "{name}: {text}");
-        let gaps = declared_risk_close_gaps(&persisted, &[], dir.path());
+        let gaps = declared_risk_close_gaps(&persisted, &[], dir.path(), "macOS");
         if let Some(missing) = missing {
             assert_eq!(persisted.notes.matches("[G-76]").count(), 1, "{name}: {text}");
             assert!(gaps.join(";").contains(&format!("missing=[{missing}]")), "{name}: {gaps:?}");
@@ -296,7 +296,7 @@ fn missing_or_contradictory_fields_keep_precise_diagnostics() {
             validate_loaded_proof(&task).expect_err(receipt);
         assert!(error.contains(expected), "{receipt}: {error}");
 
-        let gaps = declared_risk_close_gaps(&task, &[], std::path::Path::new(".")).join("; ");
+        let gaps = declared_risk_close_gaps(&task, &[], std::path::Path::new("."), "macOS").join("; ");
         assert!(gaps.contains(expected), "audit differs: {gaps}");
         assert!(
             gaps.contains("Accepted example: LOADED_PROOF: target="),
@@ -363,7 +363,7 @@ async fn mcp_typed_note_persistence_preserves_issue_receipt_for_close_and_audit(
     );
     validate_loaded_proof(&persisted)
         .expect("real typed-note write/reload must satisfy the production close gate");
-    assert!(declared_risk_close_gaps(&persisted, &[], dir.path()).is_empty());
+    assert!(declared_risk_close_gaps(&persisted, &[], dir.path(), "macOS").is_empty());
 }
 
 // Fixture families accepted before cas-69b4. Keep this inventory explicit so

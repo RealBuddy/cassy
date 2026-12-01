@@ -7,6 +7,32 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.66.0] - 2026-11-30
+
+### Fixed — Factory
+
+- **Separate Vitest process failures from assertion failures** — Worker-check shows the child status even when Vitest writes no usable JSON, and keeps a passing JSON report for diagnosis if the process exits unsuccessfully.
+- **Scoped environment-template edits** — H-33 honors an operator's exact-file edit grant for an assigned `.env.example`, `.env.sample` or `.env.template`. Access requires an in-progress task and valid worker lease; live env files and credential patterns remain protected.
+- **Close Linux-only host work with Linux proof** — A `no-code` task labeled `proof-platform:linux` can use a passing Linux receipt when it has no code delivery. It does not need a macOS run, merge, or risk waiver.
+- **Deliver task lifecycle relays promptly** — The supervisor receives task starts and closes without waiting for its next inbox poll. Late relays show the recorded hold or where the delay occurred.
+- **Redirected worker checks keep the checkout clean** — A worker can redirect output to an ignored file in the checkout without generated test logs making the passing run fail its clean-commit check.
+- **Worker shutdown preserves live shared server data** — A worker can shut down without removing the checkout or ignored stand files that a shared server still uses.
+- **Keep platform-specific tasks on the right OS** — Worker spawns for tasks titled `macOS:` or `Linux:` now route only to a host running that OS or tell the supervisor where to retry. A platform-risk declaration by itself does not change routing.
+- **Isolated workers recycle after package-local runs** — Clearing or recycling a worker checks its checkout's build lease even if a run started in a package directory and ended without an exit code. Runs outside the worker's private checkout still block recycle.
+- **Supervisors refresh their context without asking you to restart** — Cassy saves the supervisor's handoff and starts a fresh Claude or Codex session at an idle boundary while workers keep running. Routine build updates no longer ask you to reconnect a supervisor.
+
+### Fixed — Release
+
+- **Release preview binds the audited assembly** — Audited previews use QA receipts from the exact audited commit. Release closeout recognizes a reviewed, authorized single-source assembly after its documentation fragments are folded, while still holding a real source revert.
+
+### Changed — CI
+
+- **Merge-queue suite archive builds on the warm heavy slots** — Was: the queue's suite archive compiled on a GitHub-hosted runner in 8–15 minutes, and a lost hosted runner held the entry for up to 50 minutes. Now: with `CASSY_MERGE_QUEUE_SELF_HOSTED=enabled`, a soundwave heavy slot builds it in about 3–4 minutes from its warm target directory. The hosted job adopts that archive, or builds it itself when the slot is not picked up within 5 minutes or not done within 10. An offline slot never holds the required check.
+- **Runner-caused merge-queue exits go back in the queue** — Was: a PR that left the queue because its hosted runner lost contact with GitHub or its queue check timed out woke the supervisor. If the failed run named a job, it also returned the task to its worker for a repair cycle. Now: the factory daemon reads GitHub's removal reason and the failed job's annotations. A runner-caused exit with no failing test is requeued once per PR head at that exact head. A second exit on the same head, or a refused requeue, is relayed as before.
+- **The stale merge-queue run watchdog matches queue job names** — Was: queue runs prefix the archive job's name ("Merge queue proof / …"), so the watchdog never matched it and a hung run held its entry until GitHub's 60-minute check timeout. Now: it matches the prefixed name and cancels after 40 minutes. The hosted archive job also times out at 30 minutes, which the daemon requeues.
+
+<!-- ci-steps-moved: ci.yml:fast-validation-suite-build -->
+
 ## [4.65.0] - 2026-11-30
 
 ### Fixed — Factory Accounts

@@ -118,18 +118,21 @@ async fn never_merge_workflow_proof_closes_without_foreign_delivery_cas_3d72() {
     assert_eq!(unchanged.deliverables.factory_branch_anchor, foreign.deliverables.factory_branch_anchor);
 }
 
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .args(args)
+fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.args(args)
         .current_dir(repo)
         .env("GIT_AUTHOR_NAME", "CAS Test")
         .env("GIT_AUTHOR_EMAIL", "cas@example.test")
         .env("GIT_COMMITTER_NAME", "CAS Test")
         .env("GIT_COMMITTER_EMAIL", "cas@example.test")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
-        .unwrap();
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+    command
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = git_command(repo, args).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -652,6 +655,61 @@ async fn repark_replaces_older_evidence_summary_cas_7c35() {
     assert!(task.notes.contains("keep this decision"), "{}", task.notes);
 }
 
+/// cas-6897 (GH #2442): a no-code close that supplies its portable proof inline
+/// parks although its own evidence publication advanced the task clock, while a
+/// scope or ownership change that lands before the park write still refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_no_code_park_survives_its_own_evidence_sync_gh2442() {
+    let mut env = TestEnvGuard::temp_home();
+    for concurrent in [None, Some("scope"), Some("owner")] {
+        let f = fixture(&mut env, "main");
+        let id = "cas-2442";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        let mut declared = f.task(id);
+        declared.execution_note = Some("no-code".into());
+        f.put(&declared);
+        std::fs::write(checkout.join("runbook.md"), "deploy runbook\n").unwrap();
+        git(&checkout, &["add", "runbook.md"]);
+        git(&checkout, &["commit", "-qm", "docs(cas-2442): deploy runbook"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(
+            &f.cas_dir(), &f.task(id),
+        ).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("capture.txt"), b"").unwrap();
+        if let Some(change) = concurrent {
+            let root = f.cas_dir();
+            lifecycle_race_hook::before_park(id, move || {
+                let store = open_task_store(&root).unwrap();
+                let mut task = store.get(id).unwrap();
+                match change {
+                    "scope" => task.proof_targets = vec!["corrected::scope".into()],
+                    _ => task.assignee = Some("another-worker".into()),
+                }
+                store.update(&task).unwrap();
+            });
+        }
+        let reply = call(&f.worker, serde_json::json!({
+            "action": "close", "id": id, "external_ref": PROOF,
+            "reason": "PASS runbook delivered; no code changed.",
+        })).await;
+        let task = f.task(id);
+        match concurrent {
+            None => {
+                assert_eq!(task.status, TaskStatus::AwaitingMerge, "{reply}");
+                assert_eq!(task.external_ref.as_deref(), Some(PROOF), "the close's own proof is kept");
+                assert_eq!(task.notes.lines().filter(|line| line.starts_with("EVIDENCE_SYNC: ")).count(), 1);
+            }
+            Some(change) => {
+                assert!(reply.contains("PARK REFUSED"), "{change}: {reply}");
+                assert_eq!(task.status, TaskStatus::InProgress, "{change}: {reply}");
+                assert_eq!(task.proof_targets == ["corrected::scope"], change == "scope", "{change}");
+                assert_eq!(task.assignee.as_deref() == Some("another-worker"), change == "owner", "{change}");
+            }
+        }
+    }
+}
+
 /// cas-fd1c (GH #2212): a no-code delivery with a portable external_ref, whose
 /// bundle files an earlier publication already receipted, parks through the
 /// real close handler without uploading those files again, and the nested raw
@@ -806,6 +864,56 @@ async fn integrated_squash_receipt_survives_large_source_history_gh1454() {
         "commit_receipt": receipt,
     })).await;
     assert_eq!(f.task(id).status, TaskStatus::Closed, "{response}");
+}
+
+/// GH #1442: task A parks and lands as a squash; the worker then commits task
+/// B on top of A, with A's tip as B's start base. A's merged receipt still
+/// closes A, whether B shares A's lane or A's merged lane was deleted.
+#[tokio::test]
+async fn merged_receipt_closes_after_next_task_commits_gh1442() {
+    let mut env = TestEnvGuard::temp_home();
+    for shared_lane in [true, false] {
+        let f = fixture(&mut env, "main");
+        let repo = f.dir.path();
+        let id = "cas-a0a0";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        std::fs::write(checkout.join("a.rs"), "pub fn a() {}\n").unwrap();
+        git(&checkout, &["add", "a.rs"]);
+        git(&checkout, &["commit", "-qm", "fix(cas-a0a0): delivery A"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let a_tip = git(&checkout, &["rev-parse", "HEAD"]);
+        let parked = call(&f.worker, serde_json::json!({"action":"close", "id":id, "reason":"Delivery A ready"})).await;
+        assert_eq!(f.task(id).status, TaskStatus::AwaitingMerge, "{parked}");
+        git(repo, &["merge", "-q", "--squash", &lane]);
+        git(repo, &["commit", "-qm", "fix(cas-a0a0): delivery A (#1)"]);
+        let receipt = git(repo, &["rev-parse", "HEAD"]);
+        git(repo, &["push", "-q", "origin", "main"]);
+        let b_lane = if shared_lane { lane.clone() } else { format!("{LANE}-cas-b0b0") };
+        if !shared_lane {
+            git(&checkout, &["checkout", "-q", "-b", &b_lane]);
+        }
+        let mut b = assigned("cas-b0b0", TaskType::Bug, "main");
+        b.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: b.deliverables.work_target.clone().unwrap(),
+            assignee: WORKER.into(), branch: b_lane.clone(), base_sha: a_tip,
+        });
+        f.put(&b);
+        std::fs::write(checkout.join("b.rs"), "pub fn b() {}\n").unwrap();
+        git(&checkout, &["add", "b.rs"]);
+        git(&checkout, &["commit", "-qm", "fix(cas-b0b0): delivery B"]);
+        git(&checkout, &["push", "-q", "origin", &b_lane]);
+        let caller = if shared_lane { &f.worker } else {
+            git(repo, &["branch", "-D", &lane]);
+            git(repo, &["push", "-q", "origin", "--delete", &lane]);
+            &f.supervisor
+        };
+        let response = call(caller, serde_json::json!({
+            "action":"close", "id":id, "reason":"Delivery A merged",
+            "commit_receipt": receipt, "supervisor_override": !shared_lane,
+        })).await;
+        assert_eq!(f.task(id).status, TaskStatus::Closed, "shared_lane={shared_lane}: {response}");
+        assert_eq!(f.task("cas-b0b0").status, TaskStatus::InProgress);
+    }
 }
 
 #[tokio::test]
@@ -1281,6 +1389,67 @@ async fn deploy_task_closes_on_no_code_proof_over_a_foreign_lane_gh1133() {
     assert_eq!(task.execution_note.as_deref(), Some("no-code"));
     assert_eq!(task.external_ref.as_deref(), Some(PROOF));
     assert!(task.notes.contains(PROOF), "{}", task.notes);
+}
+
+#[tokio::test]
+async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586() {
+    use cas_store::VerificationStore;
+
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&f.cas_dir()).unwrap();
+    env.set("CAS_AGENT_ROLE", "supervisor");
+
+    for (id, linux_scope, receipt, accepted) in [
+        ("cas-a586", false, "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-b586", true, "platform=macos; command=findmnt /srv/linux; result=PASS", false),
+        ("cas-c586", true, "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
+        ("cas-2586", true, "platform=linux; command=findmnt /srv/storage; result=PASS", true),
+    ] {
+        let mut task = assigned(id, TaskType::Task, "main");
+        task.execution_note = Some("no-code".into());
+        task.external_ref = Some(PROOF.into());
+        task.risk = vec![TaskRisk::Platform];
+        if linux_scope {
+            task.labels.push("proof-platform:linux".into());
+        }
+        f.put(&task);
+        call(&f.supervisor, serde_json::json!({
+            "action": "notes", "id": id, "note_type": "platform_proof", "notes": receipt,
+        })).await;
+        let supervisor = "nocode-supervisor-session";
+        let dispatch = cas_store::create_verification_dispatch_bound(
+            &f.cas_dir(), id, supervisor, supervisor, &cas_types::VerificationProofBoundary::task(),
+            chrono::Utc::now() + chrono::Duration::minutes(10), false,
+        ).unwrap();
+        let mut verdict = cas_types::Verification::approved(
+            format!("ver-{id}"), id.into(), "Storage validated".into(),
+        );
+        verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some(supervisor.into());
+        verdict.issuer_agent_id = verdict.agent_id.clone();
+        verdict.dispatch_id = Some(dispatch.id.clone());
+        cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap().add(&verdict).unwrap();
+        let conn = rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, supervisor, None, true).unwrap();
+
+        let response = call(&f.supervisor, serde_json::json!({
+            "action": "close", "id": id, "reason": "Storage migration validated",
+        })).await;
+        let current = f.task(id);
+        if accepted {
+            assert_closed_without_lane(&f, id, &response);
+            assert!(current.deliverables.merge_commit.is_none());
+            assert!(current.deliverables.commit_hash.is_none());
+            assert_eq!(current.external_ref, task.external_ref);
+            assert_eq!(current.risk, task.risk);
+        } else {
+            assert!(crate::gates::codes_in(&response).contains(&"G-78"), "{id}: {response}");
+            assert_eq!(current.status, TaskStatus::InProgress);
+        }
+    }
 }
 
 /// Every proof correction and reopen must survive both terminal race windows.
@@ -3556,14 +3725,15 @@ async fn replacement_reaches_a_bound_lane_without_override_cas_dae4() {
 #[tokio::test]
 async fn reused_lane_start_attributes_unnamed_delivery_cas_ead0() {
     let mut env = TestEnvGuard::temp_home();
-    for (lane, foreign_after_start, rebase_after_start) in [
-        (LANE, false, false),
-        (LANE, true, false),
+    for (lane, foreign_after_start, sync) in [
+        (LANE, false, None),
+        (LANE, true, None),
         // cas-ff6c: a per-task lane is this task's own; start refuses
         // another task's per-task branch rather than reusing it.
-        ("factory/nocode-worker-cas-ead0", false, false),
-        ("factory/nocode-worker-cas-ead0", true, false),
-        (LANE, false, true),
+        ("factory/nocode-worker-cas-ead0", false, None),
+        ("factory/nocode-worker-cas-ead0", true, None),
+        (LANE, false, Some("rebase")),
+        (LANE, false, Some("merge")),
     ] {
         let f = fixture(&mut env, "main");
         let repo = f.dir.path();
@@ -3612,7 +3782,7 @@ async fn reused_lane_start_attributes_unnamed_delivery_cas_ead0() {
             f.task(id).deliverables.factory_branch_start.as_ref(),
             Some(&boundary)
         );
-        if rebase_after_start {
+        if sync == Some("rebase") {
             // A target update is already integrated work, even when a rebase
             // puts its ordinary foreign-named commit after our start boundary.
             std::fs::write(repo.join("target.rs"), "pub fn integrated() {}\n").unwrap();
@@ -3620,6 +3790,24 @@ async fn reused_lane_start_attributes_unnamed_delivery_cas_ead0() {
             git(repo, &["commit", "-q", "-m", "fix(cas-a0b1): target delivery"]);
             git(repo, &["push", "-q", "origin", "main"]);
             git(&worker_path, &["rebase", "origin/main"]);
+        }
+        if sync == Some("merge") {
+            std::fs::write(repo.join("target.rs"), "pub fn integrated() {}\n").unwrap();
+            git(repo, &["add", "target.rs"]);
+            let commit_at = |date: &str, subject: &str| {
+                let output = git_command(repo, &["commit", "-q", "--allow-empty", "-m", subject])
+                    .env("GIT_COMMITTER_DATE", date)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            };
+            commit_at("2026-03-01T00:00:00Z", "fix(cas-a0b1): target delivery");
+            git(&worker_path, &["merge", "-q", "--no-edit", "main"]);
+            for day in 1..=7 {
+                commit_at(&format!("2026-02-{day:02}T00:00:00Z"), "Advance target");
+            }
+            commit_at("2026-04-01T00:00:00Z", "Publish target");
+            git(repo, &["push", "-q", "origin", "main"]);
         }
         if foreign_after_start {
             std::fs::write(worker_path.join("foreign.rs"), "pub fn foreign() {}\n").unwrap();
@@ -3750,6 +3938,55 @@ async fn artifact_only_close_after_released_trunk_sync_gh1983() {
         }
         assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), tip);
     }
+}
+
+/// GH #2406: a no-code task anchored to its train epic starts on a worker lane
+/// already merged there, so start resets the lane to the epic tip. The lane
+/// has no commit of its own and no origin ref, and an artifact-only close must
+/// finish without publishing it: a branch push meets the pre-push fast-rows
+/// gate, which judged main's SHA instead of the lane.
+#[tokio::test]
+async fn artifact_only_close_on_a_reset_reused_lane_never_pushes_gh2406() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "epic/train");
+    let repo = f.dir.path();
+    let worker_path = f.cas_dir().join("worktrees").join(WORKER);
+    git(repo, &["checkout", "-q", "epic/train"]);
+    git(repo, &["merge", "-q", "--ff-only", LANE]);
+    std::fs::write(repo.join("sibling.rs"), "pub fn sibling() {}\n").unwrap();
+    git(repo, &["add", "sibling.rs"]);
+    git(repo, &["commit", "-q", "-m", "fix(cas-a0b2): sibling delivery"]);
+    git(repo, &["push", "-q", "origin", "epic/train"]);
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["push", "-q", "origin", "--delete", LANE]);
+    let agents = open_agent_store(&f.cas_dir()).unwrap();
+    let mut worker = agents.get("nocode-worker-session").unwrap();
+    worker.metadata.insert("clone_path".into(), worker_path.display().to_string());
+    agents.update(&worker).unwrap();
+
+    let id = "cas-a2406";
+    let mut task = assigned(id, TaskType::Task, "epic/train");
+    task.status = TaskStatus::Open;
+    task.execution_note = Some("no-code".into());
+    task.external_ref = Some("artifact:art-2406".into());
+    f.put(&task);
+    let started = call(&f.worker, serde_json::json!({"action":"start", "id":id, "full":true})).await;
+    assert!(started.contains("REUSED FACTORY BRANCH RESET"), "{started}");
+    assert_eq!(git(&worker_path, &["rev-parse", "HEAD"]), git(repo, &["rev-parse", "epic/train"]));
+    assert!(git(repo, &["ls-remote", "--heads", "origin", LANE]).is_empty());
+
+    // Any push from here meets the pre-push gate and is refused.
+    let hook = repo.join(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\necho refused >> \"$(dirname \"$0\")/pre-push.ran\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let origin_refs = git(repo, &["ls-remote", "origin"]);
+
+    let response = call(&f.worker, serde_json::json!({
+        "action":"close", "id":id, "reason":"Report published with portable artifact proof",
+    })).await;
+    assert_closed_without_lane(&f, id, &response);
+    assert_eq!(git(repo, &["ls-remote", "origin"]), origin_refs, "{response}");
+    assert!(!repo.join(".git/hooks/pre-push.ran").exists(), "{response}");
 }
 
 /// GH #2022: read-only work in artifacts does not own the shared checkout.
@@ -4259,6 +4496,23 @@ async fn ops_only_epic_on_root_commit_closes_by_ordinary_path_gh2384() {
 
     child.deliverables.commit_hash = None;
     f.put(&child);
+
+    // GH #2411: the repository is on GitHub with no merge queue and no
+    // declared required checks. The root-commit epic has no delivery, so no
+    // CI authority is owed for it.
+    let gh = env.home().join("gh");
+    crate::test_paths::warm_stub(&gh, r#"#!/bin/sh
+case "$1 $2" in
+'repo view') printf '%s\n' '{"nameWithOwner":"acme/epic"}' ;;
+'api graphql') printf '%s\n' '{"data":{"repository":{"mergeQueue":null}}}' ;;
+*) exit 1 ;;
+esac
+"#);
+    env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
+    let bare = f._origin.path().to_str().unwrap();
+    git(f.dir.path(), &["config", &format!("url.{bare}.insteadOf"), "https://github.com/acme/epic"]);
+    git(f.dir.path(), &["config", "remote.origin.url", "https://github.com/acme/epic"]);
+
     let response = call(&f.supervisor, close).await;
     let closed = f.task(&epic.id);
     assert_eq!(closed.status, TaskStatus::Closed, "{response}");

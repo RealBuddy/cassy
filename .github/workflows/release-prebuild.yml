@@ -82,7 +82,7 @@ jobs:
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          git fetch --quiet --depth=1 origin "$BASE_SHA"
+          bash scripts/ci-retry.sh git fetch --quiet --depth=1 origin "$BASE_SHA"
           base_version="$(git show "$BASE_SHA:cas-cli/Cargo.toml" \
             | sed -n 's/^version = "\([^"]*\)"/\1/p' | head -n 1)"
           ./scripts/detect-pending-release.sh --base-version "$base_version" | tee -a "$GITHUB_OUTPUT"

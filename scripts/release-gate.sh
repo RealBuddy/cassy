@@ -202,7 +202,7 @@ if [[ "${1:-}" == --fast-rows ]]; then
         fallback_ref="${ZERO_BASE_REF:-origin/main}"
         if ! git rev-parse --verify --quiet "$fallback_ref^{commit}" >/dev/null \
             && [[ "$fallback_ref" == origin/* ]]; then
-            GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags origin \
+            GIT_TERMINAL_PROMPT=0 bash scripts/ci-retry.sh git fetch --quiet --no-tags origin \
                 "+refs/heads/${fallback_ref#origin/}:refs/remotes/$fallback_ref" 2>/dev/null || true
         fi
         if fallback_base="$(git merge-base "$fast_head" "$fallback_ref" 2>/dev/null)"; then
@@ -2114,7 +2114,8 @@ check_ci_script_tests_changed() (
         exit 0
     fi
     if lane_touches .github scripts/ci_tiers docs/branch-protection \
-        scripts/setup-cassy-actions-rust.sh scripts/check-cassy-actions-runner-isolation.sh \
+        scripts/setup-cassy-actions-rust.sh scripts/install-cassy-actions-nextest.sh \
+        scripts/check-cassy-actions-runner-isolation.sh \
         scripts/ci-queue-flakes.py scripts/ci-script-tests-for-diff.py \
         cas-cli/Makefile scripts/release-gate.sh; then
         if ! python3 -c 'import yaml' 2>/dev/null; then

@@ -3121,6 +3121,59 @@ fn cloud_project_set_across_differing_stores_refuses_and_writes_nothing() {
     );
 }
 
+#[test]
+fn cloud_project_set_here_refuses_without_a_local_store() {
+    let temp = TempDir::new().unwrap();
+    let inherited = temp.path().join("inherited/.cas");
+    let working = temp.path().join("working");
+    std::fs::create_dir_all(&inherited).unwrap();
+    std::fs::create_dir(&working).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&working)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = inherited.join("config.toml");
+    let original = "[project]\ncanonical_id = \"inherited-project\"\n";
+    std::fs::write(&config, original).unwrap();
+    cas::cloud::CloudConfig {
+        endpoint: "http://127.0.0.1:1".into(),
+        token: Some("fixture-token".into()),
+        ..Default::default()
+    }
+    .save_to(&inherited.join("cloud.json"))
+    .unwrap();
+
+    let set_project = |store| {
+        let mut command = cas_cmd(temp.path());
+        command
+            .current_dir(&working)
+            .env("CAS_ROOT", &inherited)
+            .args([
+                "cloud",
+                "project",
+                "set",
+                "working-project",
+                "--store",
+                store,
+            ]);
+        command
+    };
+    set_project("here").assert().failure();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    assert!(!working.join(".cas").exists());
+
+    set_project("cas-root").assert().success();
+    let updated: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(
+        updated["project"]["canonical_id"].as_str(),
+        Some("working-project")
+    );
+}
+
 /// The other half of the honesty contract: when there is nothing to
 /// disambiguate — CAS_ROOT pointing at the very store the working directory
 /// would have resolved on its own — there must be no notice at all. A banner
@@ -3735,7 +3788,10 @@ mod factory_message_tests {
                 .env("CAS_ROOT", self.a.join(".cas"))
                 .env("CAS_FACTORY_SESSION", "project-a")
                 .env("CAS_CLONE_PATH", &self.a)
-                .args(["factory", "message", "--from", "notifier", "--message", "fixture message"]);
+                .args([
+                    "factory", "message", "--from", "supervisor-a", "--message",
+                    "Begin the next phase.",
+                ]);
             cmd
         }
     }
@@ -3745,35 +3801,61 @@ mod factory_message_tests {
         let fixture = Fixture::new();
         // Session and project selectors work independently, and both enqueue
         // paths report the session that a destination daemon can consume.
-        for (session, project, operator, json) in [
-            (true, true, false, false),
-            (true, false, false, true),
-            (false, true, false, true),
-            (true, true, true, true),
+        for (session, project, target, json, wait_ack) in [
+            (true, true, "supervisor", false, true),
+            (true, false, "supervisor-b", true, true),
+            (false, true, "supervisor", true, false),
+            (true, true, "operator", true, false),
         ] {
             let mut cmd = fixture.command();
             if session { cmd.args(["--session", "project-b"]); }
             if project { cmd.arg("--project-dir").arg(&fixture.b); }
+            let operator = target == "operator";
+            cmd.args(["--target", target]);
             if operator {
-                cmd.args(["--target", "operator", "--kind", "status"]);
-            } else {
-                cmd.args(["--target", "supervisor"]);
+                cmd.args(["--kind", "status"]);
             }
             if json { cmd.arg("--json"); }
+            if wait_ack {
+                cmd.args(["--wait-ack", "--timeout-ms", "0"]);
+            }
             let output = cmd.assert().success().get_output().stdout.clone();
             let queue = cas::store::open_prompt_queue_store(&fixture.b.join(".cas")).unwrap();
             let row = queue.peek_all(20).unwrap().into_iter().max_by_key(|row| row.id)
                 .expect("explicit destination must receive the message");
             assert_eq!(row.factory_session.as_deref(), Some("project-b"));
             assert_eq!(row.target, if operator { "operator" } else { "supervisor-b" });
+            if !operator {
+                assert_eq!(row.source, "supervisor-a");
+                assert!(row.origin.is_none());
+                assert!(!row.urgent);
+            }
             if json {
                 let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(report["enqueued"], true);
                 assert_eq!(report["session"], row.factory_session.unwrap());
                 assert_eq!(report["message_id"], row.id);
                 assert_eq!(report["target"], row.target);
+                if operator {
+                    assert!(report.get("delivery_mode").is_none());
+                    assert!(report.get("wake_route").is_none());
+                } else {
+                    assert_eq!(report["delivery_mode"], "inbox_only");
+                    assert_eq!(report["wake_route"], "authenticated_coordination");
+                }
+                if wait_ack {
+                    assert_eq!(report["transport_observed"], false);
+                    assert!(report.get("ack_event_id").is_none());
+                    let delivery = queue.message_delivery_report(row.id).unwrap().unwrap();
+                    assert!(delivery.delivered_at.is_none());
+                    assert!(delivery.confirmed_at.is_none());
+                } else {
+                    assert!(report.get("transport_observed").is_none());
+                }
             } else {
                 let text = String::from_utf8(output).unwrap();
-                assert!(text.contains(&format!("Enqueued message {} for {} (session: project-b)", row.id, row.target)), "{text}");
+                assert!(text.contains(&row.target), "{text}");
+                assert!(text.contains("project-b"), "{text}");
             }
         }
         assert!(cas::store::open_prompt_queue_store(&fixture.a.join(".cas"))

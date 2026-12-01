@@ -1,0 +1,6 @@
+title: Takeover of a retired worker's delivery refused, merged by hand or re-adopted after landing
+statement: Spawn and transfer adoption find the delivery on the local or the origin ref, a replacement spawn takes the moved target into the adopted branch, and a delivery already in the target is reported as landed.
+found: Three Nov 30 takeovers (adoption refused with an exact origin anchor, a hand merge plus rebind, and a worker idle on a delivery that had already landed) each needed supervisor repair.
+tasks: [cas-7cf0]
+fixed_by: [cas-7cf0]
+journeys: [FACTORY-SPAWN]

@@ -633,6 +633,7 @@
         "stranded_branch_override",
         "superseded_by",
         "supervisor_override",
+        "tail",
         "target_branch",
         "target_repo",
         "task_ids",

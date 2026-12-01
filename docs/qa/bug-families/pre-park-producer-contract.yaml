@@ -1,0 +1,6 @@
+title: Producer-contract feedback before park
+statement: The worker check locates changed TypeScript test code that bypasses producer type checking without changing the selected tests or starting another review.
+found: Impossible reaction output passed TypeScript when asserted as never and was found only in independent review after park.
+tasks: [cas-10f0]
+fixed_by: [cas-10f0]
+journeys: [FACTORY-CLOSE]

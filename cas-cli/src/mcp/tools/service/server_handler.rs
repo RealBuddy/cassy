@@ -570,11 +570,16 @@ impl CasService {
         let send = tool_name == "coordination" && matches!(action, "message" | "interrupt");
         let merge = tool_name == "factory" && action == "worktree_merge";
         let spawn = tool_name == "factory" && action == "spawn_workers";
+        // cas-c475 (GH #2323): a record slower than the budget answered a bare UNKNOWN.
+        let record = tool_name == "factory" && action == "record_test_receipt";
         // Candidate/Git/CI waits have separate local bounds, not a bound on
         // their combined duration. Persist before starting non-cancellable work.
-        let durable_receipt = if merge || spawn {
-            let (operation, name) = if spawn { ("Spawn", "spawn") } else { ("Merge", "merge") };
-            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, spawn)
+        let durable_receipt = if merge || spawn || record {
+            use super::merge_response::Kind;
+            let (kind, operation, name) = if spawn { (Kind::Spawn, "Spawn", "spawn") }
+                else if record { (Kind::Record, "Test receipt", "record") }
+                else { (Kind::Merge, "Merge", "merge") };
+            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, kind)
                 .map_err(|error| rmcp::ErrorData {
                     code: if error.kind() == std::io::ErrorKind::InvalidInput {
                         rmcp::model::ErrorCode::INVALID_PARAMS
@@ -672,9 +677,9 @@ impl CasService {
                 }
                 if let Some(durable) = &durable_receipt {
                     let saved = durable.finish(&joined, &receipt, None);
-                    if spawn {
+                    if spawn || record {
                         if let Err(error) = saved {
-                            warn!(%error, "Spawn outcome receipt could not be updated");
+                            warn!(%error, "Outcome receipt could not be updated");
                         }
                         if receipt.spawn_request_id.get().is_some()
                             && !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true))

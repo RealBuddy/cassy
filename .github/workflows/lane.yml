@@ -12,8 +12,8 @@
 #
 # With CAS_LANE_SLIM unset, the `full` job calls ci.yml itself, so a factory
 # push validates exactly as before (rollback: unset CAS_LANE_SLIM). Runner
-# placement follows cas-14e0: the own-test build uses trusted cas-lane-light
-# slots; other local jobs opt in with CASSY_LANE_SELF_HOSTED (cas-3b5e), so a
+# placement follows cas-14e0: the impact build and its test shards use trusted
+# cas-lane-light slots (cas-260e); other local jobs opt in with CASSY_LANE_SELF_HOSTED (cas-3b5e), so a
 # burst of lanes never queues behind merge-queue Rust jobs on cas-ci-32core.
 # This workflow has no pull_request trigger, so a fork cannot reach self-hosted
 # runners. scripts/ci_tiers/test-policy.py pins all of this.
@@ -198,8 +198,8 @@ jobs:
           fi
           bin_dir="$RUNNER_TEMP/cas-bin"
           mkdir -p "$bin_dir" "$RUNNER_TEMP/cas-home"
-          gh release download --repo "$GITHUB_REPOSITORY" \
-            --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
+          bash scripts/ci-retry.sh gh release download --repo "$GITHUB_REPOSITORY" \
+            --clobber --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/cas-x86_64-unknown-linux-gnu.tar.gz" -C "$bin_dir"
           HOME="$RUNNER_TEMP/cas-home" "$bin_dir/cas" sync agents-md --check
 
@@ -377,16 +377,17 @@ jobs:
 
   # cas-2e1b: the train's impact selector (scripts/ci-test-impact.py), scoped
   # to this delivery's range, runs here before merge instead of surfacing as a
-  # train red. Fail fast: this job builds the selection and runs the changed
-  # modules' own tests; the ring shards below start only if those pass. A
-  # workspace plan (build/test policy, scripts or an unmappable path) runs
-  # whole, as the train's selector decided, still own tests first.
+  # train red. cas-260e: this job compiles the selection once into a nextest
+  # archive; lane-impact-tests runs own tests and the ring together from it,
+  # in up to four parallel shards on the lane slots. A workspace plan
+  # (build/test policy, scripts or an unmappable path) runs own tests only;
+  # the train's full set owns the rest (cas-3a12).
   lane-impact:
-    name: Scoped Validation — impact own tests
+    name: Scoped Validation — impact build
     if: vars.CAS_LANE_SLIM == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true'
     needs: ci-diff
     runs-on: [self-hosted, Linux, X64, cas-lane-light]
-    # Two 25-minute own-test attempts plus setup and the archive (cas-02ab).
+    # Two 25-minute build attempts plus setup and the upload (cas-02ab).
     timeout-minutes: 60
     env: &lane-impact-env
       CARGO_TERM_COLOR: always
@@ -402,8 +403,8 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: debuginfo
       INSTA_WORKSPACE_ROOT: ${{ github.workspace }}
     outputs:
-      ring-shards: ${{ steps.own.outputs.ring-shards }}
-      ring-total: ${{ steps.own.outputs.ring-total }}
+      shards: ${{ steps.build.outputs.shards }}
+      shard-total: ${{ steps.build.outputs.shard-total }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -417,10 +418,10 @@ jobs:
           shared-key: fast-validation-suite-build
           cache-save-if: "false"
 
-      - uses: ./.github/actions/setup-native-test-deps
-
+      # Lane slots share HOME and CARGO_HOME/bin; the script downloads and runs a
+      # pinned nextest from this job's temp dir, never overwriting the shared bin.
       - name: Install nextest
-        uses: taiki-e/install-action@nextest
+        run: bash scripts/install-cassy-actions-nextest.sh
 
       # After the cache restore, which replaces target/.
       - id: plan
@@ -434,71 +435,39 @@ jobs:
         # start base is a fallback only when the target cannot be resolved.
         run: |
           record="refs/cas/delivery-base/$GITHUB_REF_NAME"
-          git fetch --no-tags --quiet origin "+$record:$record" 2>/dev/null || true
+          bash scripts/ci-retry.sh git fetch --no-tags --quiet origin "+$record:$record" 2>/dev/null || true
           python3 scripts/ci-test-impact.py history
           python3 scripts/ci-test-impact.py lane --phase plan --out target/ci-impact/lane.json \
             --recorded-base-ref "$record" --github-output "$GITHUB_OUTPUT"
 
-      # cas-02ab: 38 green runs on Nov 17 took 0.0-19.1 min here (p50 9.6). A
-      # wedged compile stops at 25 min with its last cargo/rustc/linker phase
-      # named in an ::error:: and reruns once; heartbeats print every 3 min
-      # and are kept in the evidence upload. Only the deadline retries.
-      - id: own
-        name: Build the selection and run own tests
+      # cas-02ab: a wedged compile stops at 25 min with its last
+      # cargo/rustc/linker phase named in an ::error:: and reruns once;
+      # heartbeats print every 3 min and are kept in the evidence upload.
+      # Only the deadline retries.
+      - id: build
+        name: Build the selection archive
         timeout-minutes: 52
         shell: bash
         run: |
           mkdir -p target/ci-impact
-          python3 scripts/ci-step-watchdog.py --label "Build the selection and run own tests" \
-            --timeout-minutes 25 --log target/ci-impact/own-watchdog.log -- \
-            python3 scripts/ci-test-impact.py lane --phase own --out target/ci-impact/lane.json \
-              --github-output "$GITHUB_OUTPUT" 2>&1 | tee target/ci-impact/own-build.log
+          python3 scripts/ci-step-watchdog.py --label "Build the selection archive" \
+            --timeout-minutes 25 --log target/ci-impact/build-watchdog.log -- \
+            python3 scripts/ci-test-impact.py lane --phase build --archive lane-impact.tar.zst \
+              --out target/ci-impact/lane.json --github-output "$GITHUB_OUTPUT" 2>&1 | tee target/ci-impact/build.log
           mkdir -p target/ci-impact
           cargo tree --workspace --locked --target x86_64-unknown-linux-gnu > target/ci-impact/aws-lc.log 2>&1
           if grep -q 'aws-lc-rs v' target/ci-impact/aws-lc.log; then cat target/ci-impact/aws-lc.log; exit 1; fi
 
-      # Publish the named failures before archiving or rebuilding the base.
-      # cas-rule: rule-176 scope: "(3) Remove steps before adding them. A new check must fit an existing stage budget or replace something."
-      - name: Publish own failure receipt before attribution
-        if: always() && steps.own.outputs.failed == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: lane-impact-${{ github.run_id }}-own-failures
-          path: target/ci-impact/
-          if-no-files-found: error
-
-      - name: Archive the selection for the ring shards
-        if: steps.own.outputs.ring-shards != '' && steps.own.outputs.ring-shards != '[]'
-        env:
-          BUILD_ARGS: ${{ steps.plan.outputs.build-args }}
-        run: |
-          read -ra build <<< "$BUILD_ARGS"
-          cargo nextest archive "${build[@]}" --archive-file lane-impact.tar.zst
-          # Integration tests spawn target/debug/cas; artifacts drop mode bits.
-          if [[ -x target/debug/cas ]]; then
-            tar -C target/debug --transform='s,^cas$,target/debug/cas,' -czf lane-impact-runner.tar.gz cas
-          fi
-
       - name: Upload the selection archive
-        if: steps.own.outputs.ring-shards != '' && steps.own.outputs.ring-shards != '[]'
+        if: steps.build.outputs.shards != '' && steps.build.outputs.shards != '[]'
         uses: actions/upload-artifact@v6
         with:
           name: lane-impact-archive
           path: |
             lane-impact.tar.zst
-            lane-impact-runner.tar.gz
             target/ci-impact/lane.json
           if-no-files-found: error
           retention-days: 1
-
-      # A red own test fails the job only if it passes at the delivery's base;
-      # a base failure is reported as inherited, by name. Runs after the
-      # archive because the base build replaces target/debug/cas.
-      - name: Attribute own failures at the base
-        if: steps.own.outputs.failed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci-test-impact.py lane --phase attribute --receipt own --out target/ci-impact/lane.json
 
       # Not named ci-test-impact-*: a delivery's own red must not widen every
       # other plan through failure history.
@@ -506,21 +475,21 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: lane-impact-${{ github.run_id }}-own
+          name: lane-impact-${{ github.run_id }}-build
           path: target/ci-impact/
           if-no-files-found: ignore
 
       - name: Report sccache stats
         if: always()
-        run: ./scripts/ci-sccache-summary.sh "Scoped Validation — impact own tests"
+        run: ./scripts/ci-sccache-summary.sh "Scoped Validation — impact build"
 
-  # A hosted runner that stops responding uploads no log and runs no always()
-  # step, so its 60-minute timeout reads only as "cancelled" (cas-3a12). Name
-  # the plan and elapsed time as a failure instead; a superseded run skips this.
+  # A runner that stops responding uploads no log and runs no always() step,
+  # so its timeout reads only as "cancelled" (cas-3a12). Name the plan and
+  # elapsed time as a failure instead; a superseded run skips this.
   lane-impact-overrun:
     name: Scoped Validation — impact overrun
-    if: ${{ !cancelled() && needs.lane-impact.result == 'cancelled' }}
-    needs: [ci-diff, lane-impact]
+    if: ${{ !cancelled() && (needs.lane-impact.result == 'cancelled' || needs.lane-impact-tests.result == 'cancelled') }}
+    needs: [ci-diff, lane-impact, lane-impact-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -536,18 +505,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 scripts/ci-test-impact.py history
-          python3 scripts/ci-test-impact.py lane --phase overrun --budget-minutes 60
+          python3 scripts/ci-test-impact.py lane --phase overrun
 
-  lane-impact-ring:
-    name: Scoped Validation — impact ring ${{ matrix.shard }}/${{ needs.lane-impact.outputs.ring-total }}
-    if: needs.lane-impact.outputs.ring-shards != '' && needs.lane-impact.outputs.ring-shards != '[]'
+  # cas-260e: each shard runs its partition of own tests plus the ring from
+  # the one archive, on its own lane slot.
+  lane-impact-tests:
+    name: Scoped Validation — impact tests ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}
+    if: needs.lane-impact.outputs.shards != '' && needs.lane-impact.outputs.shards != '[]'
     needs: lane-impact
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, cas-lane-light]
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.lane-impact.outputs.ring-shards) }}
+        shard: ${{ fromJSON(needs.lane-impact.outputs.shards) }}
     env: *lane-impact-env
     steps:
       - uses: actions/checkout@v5
@@ -557,8 +528,18 @@ jobs:
 
       - uses: ./.github/actions/setup-native-test-deps
 
+      # Puts cargo on PATH for the shard run; before the download, as its cache
+      # restore replaces target/, which holds lane.json.
+      - uses: ./.github/actions/setup-rust-linux
+        with:
+          cache-key: fast-validation-suite-archive
+          shared-key: fast-validation-suite-build
+          cache-save-if: "false"
+
+      # Lane slots share HOME and CARGO_HOME/bin; the script downloads and runs a
+      # pinned nextest from this job's temp dir, never overwriting the shared bin.
       - name: Install nextest
-        uses: taiki-e/install-action@nextest
+        run: bash scripts/install-cassy-actions-nextest.sh
 
       - name: Download the selection archive
         uses: actions/download-artifact@v7
@@ -566,46 +547,38 @@ jobs:
           name: lane-impact-archive
           path: .
 
-      # Results live outside target/, which the attribution cache restore replaces.
-      - id: ring
-        name: Run ring shard ${{ matrix.shard }}/${{ needs.lane-impact.outputs.ring-total }}
+      - id: shard
+        name: Run tests shard ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}
         env:
-          SHARD: ${{ matrix.shard }}/${{ needs.lane-impact.outputs.ring-total }}
+          SHARD: ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}
         run: |
-          if [[ -f lane-impact-runner.tar.gz ]]; then
-            tar -xzf lane-impact-runner.tar.gz
-          fi
           mkdir -p lane-impact && cp target/ci-impact/lane.json lane-impact/
-          python3 scripts/ci-test-impact.py lane --phase ring --shard "$SHARD" \
+          python3 scripts/ci-test-impact.py lane --phase shard --shard "$SHARD" \
             --archive lane-impact.tar.zst --out lane-impact/lane.json --github-output "$GITHUB_OUTPUT"
 
+      # Publish the named failures before rebuilding the base.
       # cas-rule: rule-176 scope: "(3) Remove steps before adding them. A new check must fit an existing stage budget or replace something."
-      - name: Publish ring failure receipt before attribution
-        if: always() && steps.ring.outputs.failed == 'true'
+      - name: Publish shard failure receipt before attribution
+        if: always() && steps.shard.outputs.failed == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: lane-impact-${{ github.run_id }}-ring-${{ matrix.shard }}-failures
+          name: lane-impact-${{ github.run_id }}-shard-${{ matrix.shard }}-failures
           path: lane-impact/
           if-no-files-found: error
 
-      - uses: ./.github/actions/setup-rust-linux
-        if: steps.ring.outputs.failed == 'true'
-        with:
-          cache-key: fast-validation-suite-archive
-          shared-key: fast-validation-suite-build
-          cache-save-if: "false"
-
-      - name: Attribute ring failures at the base
-        if: steps.ring.outputs.failed == 'true'
+      # A red test fails the job only if it passes at the delivery's base; a
+      # base failure is reported as inherited, by name.
+      - name: Attribute shard failures at the base
+        if: steps.shard.outputs.failed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci-test-impact.py lane --phase attribute --receipt ring --out lane-impact/lane.json
+        run: python3 scripts/ci-test-impact.py lane --phase attribute --out lane-impact/lane.json
 
       - name: Publish lane impact evidence
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: lane-impact-${{ github.run_id }}-ring-${{ matrix.shard }}
+          name: lane-impact-${{ github.run_id }}-shard-${{ matrix.shard }}
           path: lane-impact/
           if-no-files-found: ignore
 
@@ -641,7 +614,7 @@ jobs:
           browser="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           libraries="$(ldd "$browser")"
           if grep -q 'not found' <<< "$libraries"; then
-            npx playwright install-deps chromium
+            bash "$GITHUB_WORKSPACE/scripts/ci-retry.sh" npx playwright install-deps chromium
           else
             echo "Chromium libraries present; skipping apt dependencies"
           fi

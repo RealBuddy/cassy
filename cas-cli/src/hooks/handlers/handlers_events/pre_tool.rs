@@ -1668,8 +1668,12 @@ fn handle_pre_tool_use_checked(
             .into_iter()
             .chain(shell_targets.iter().map(String::as_str))
         {
+            let template_granted = has_env_template_edit_grant(cas_root, &mut stores, input, path);
             // Block access to protected files (e.g., .env files)
             for pattern in &protection.files {
+                if pattern == ".env" && template_granted {
+                    continue;
+                }
                 if path.ends_with(pattern) || path.contains(&format!("/{pattern}")) {
                     let reason = crate::gates::tag("H-33", format!("Protected file: {pattern} files may contain secrets"));
                     if !(sandbox_denies_secret(path) && shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason)) {
@@ -1950,7 +1954,7 @@ fn literal_worker_check_command(command: &str) -> Option<(Vec<String>, String)> 
     // Single quotes make the mandatory filter a literal shell argument. Match
     // the suffix after the filter so '&' within a filter is not backgrounding.
     if command.starts_with("cargo nextest ") {
-        let pattern = regex::Regex::new(r"^cargo\s+nextest\s+run\s+-p\s+([A-Za-z0-9_@.+-]+)(?:\s+(--lib)|\s+--test\s+([A-Za-z0-9_-]+))?\s+-E\s+'([^'\n]+)'(\s*(?:>{1,2}\s*[A-Za-z0-9_/.-]+\s*(?:2>&1\s*)?)?&?\s*)$").ok()?;
+        let pattern = regex::Regex::new(r"^cargo\s+nextest\s+run\s+-p\s+([A-Za-z0-9_@.+-]+)(?:\s+(--lib)|\s+--test\s+([A-Za-z0-9_-]+))?\s+-E\s+'([^'\n]+)'(?:\s+--manifest-path\s+([A-Za-z0-9_/.-]+))?(\s*(?:>{1,2}\s*[A-Za-z0-9_/.-]+\s*(?:2>&1\s*)?)?&?\s*)$").ok()?;
         let matched = pattern.captures(command)?;
         let mut args = vec![
             "nextest".into(),
@@ -1965,10 +1969,13 @@ fn literal_worker_check_command(command: &str) -> Option<(Vec<String>, String)> 
             args.extend(["--test".into(), harness.as_str().into()]);
         }
         args.extend(["-E".into(), matched[4].into()]);
+        if let Some(path) = matched.get(5) {
+            args.extend(["--manifest-path".into(), path.as_str().into()]);
+        }
         if !crate::factory_worker_check::allowed_args(&args) {
             return None;
         }
-        let suffix = matched.get(5)?.as_str();
+        let suffix = matched.get(6)?.as_str();
         return Some((
             args,
             if suffix.trim().is_empty() {
@@ -2913,6 +2920,9 @@ enum GitHeadAction {
     Navigate { reference: Option<String>, guess: bool },
     RefRewrite,
     Recover { branch: Option<String> },
+    /// `checkout [<tree-ish>] -- <paths>`: rewrites only index and worktree
+    /// files, never HEAD or a ref (cas-7e76a).
+    RestorePaths,
     Guarded,
 }
 
@@ -2972,7 +2982,13 @@ fn git_head_action(operation: &str, args: &[String]) -> GitHeadAction {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--" => {
-                if operation == "checkout" && words.peek().is_some() { return GitHeadAction::Guarded; }
+                if operation == "checkout" && words.peek().is_some() {
+                    return if references.len() <= 1 && !(creates || detach || track) {
+                        GitHeadAction::RestorePaths
+                    } else {
+                        GitHeadAction::Guarded
+                    };
+                }
                 references.extend(words.cloned());
                 break;
             }
@@ -3642,6 +3658,12 @@ fn check_worker_git_commit_scope_at_target(
             std::path::Path::new(&cwd),
         ) {
             crate::factory_isolation::WorkerBinding::Own => {}
+            // cas-7e76a: restoring files inside the registered worktree is
+            // the cleanup an authorized takeover needs before adoption; it
+            // cannot put a commit on the other worker's branch.
+            crate::factory_isolation::WorkerBinding::Sibling { .. }
+            | crate::factory_isolation::WorkerBinding::Unowned
+                if is_isolated && matches!(target.head_action, GitHeadAction::RestorePaths) => {}
             crate::factory_isolation::WorkerBinding::Sibling { owner } => {
                 // cas-ea31 (takeover case 1): inside the worker's own registered
                 // checkout the refusal carries the admitted way back.
@@ -5085,13 +5107,15 @@ pub(super) struct HeredocBody {
     pub(super) python_source: bool,
     /// A shell reads the body as commands.
     pub(super) shell_commands: bool,
+    /// GH #2556: unexpanded text an `apply_patch` reads as a patch. Nothing runs it.
+    pub(super) patch_text: bool,
 }
 
 /// Each heredoc body with its consumer. Anything else (an unknown tool, several
 /// heredocs on one line) reads or executes the body in a way not judged here,
 /// so it is never Python source data.
 pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBody> {
-    let mut pending: std::collections::VecDeque<(HeredocDelimiter, String, (bool, bool))> =
+    let mut pending: std::collections::VecDeque<(HeredocDelimiter, String, (bool, bool, bool))> =
         std::collections::VecDeque::new();
     let mut bodies = Vec::new();
     for line in command.split_inclusive('\n') {
@@ -5104,11 +5128,12 @@ pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBo
             };
             let is_delimiter = candidate == delimiter.value;
             if is_delimiter {
-                let (delimiter, text, (python, shell)) = pending.pop_front().expect("heredoc body is pending");
+                let (delimiter, text, (python, shell, patch)) = pending.pop_front().expect("heredoc body is pending");
                 bodies.push(HeredocBody {
                     text,
                     python_source: delimiter.literal_body && python,
                     shell_commands: shell,
+                    patch_text: delimiter.literal_body && patch,
                 });
             } else {
                 body.push_str(line);
@@ -5116,26 +5141,29 @@ pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBo
             continue;
         }
         let delimiters = heredoc_delimiters(line);
-        let consumer = if delimiters.len() == 1 { heredoc_consumer(line) } else { (false, false) };
+        let consumer = if delimiters.len() == 1 { heredoc_consumer(line) } else { (false, false, false) };
         pending.extend(delimiters.into_iter().map(|delimiter| (delimiter, String::new(), consumer)));
     }
     bodies
 }
 
-/// `(python_stdin, shell)` for the command a heredoc on `line` feeds: Python
-/// reading its program from stdin as the only command, or a shell last in the
-/// line.
-fn heredoc_consumer(line: &str) -> (bool, bool) {
+/// `(python_stdin, shell, patch)` for the command a heredoc on `line` feeds:
+/// Python reading its program from stdin as the only command, a shell last in
+/// the line, or a bare `apply_patch` last in the line with only `cd` before it.
+fn heredoc_consumer(line: &str) -> (bool, bool, bool) {
     let statements = shell_statement_arguments(line);
-    let Some(last) = statements.last() else { return (false, false) };
-    let Some((executable, args)) = last.split_first() else { return (false, false) };
+    let Some(last) = statements.last() else { return (false, false, false) };
+    let Some((executable, args)) = last.split_first() else { return (false, false, false) };
     let name = shell_word_basename(executable);
     let shell = matches!(name, "bash" | "sh" | "zsh" | "dash" | "ksh");
     let python = statements.len() == 1
         && name.strip_prefix("python").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
         && args.last().is_some_and(|last| last == "-")
         && args.iter().all(|arg| matches!(arg.as_str(), "-" | "-u" | "-B" | "-I" | "-S" | "-s" | "-E"));
-    (python, shell)
+    let patch = args.is_empty()
+        && matches!(name, "apply_patch" | "applypatch")
+        && statements[..statements.len() - 1].iter().all(|words| words.first().is_some_and(|word| word == "cd"));
+    (python, shell, patch)
 }
 
 /// Extract targets from known script write APIs only. The script itself is
@@ -7907,6 +7935,37 @@ fn operator_write_policy_for(
         });
     }
     (policy, task_ids)
+}
+
+fn has_env_template_edit_grant(
+    cas_root: &Path,
+    stores: &mut ToolHookStores<'_>,
+    input: &HookInput,
+    path: &str,
+) -> bool {
+    use crate::config::operator_policy::{OperatorWriteMode, load_operator_policy};
+
+    let path = Path::new(&input.cwd).join(path);
+    if !matches!(path.file_name().and_then(|name| name.to_str()), Some(".env.example" | ".env.sample" | ".env.template"))
+        || !path.symlink_metadata().is_ok_and(|metadata| metadata.is_file())
+    {
+        return false;
+    }
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(policy) = load_operator_policy(cas_root) else {
+        return false;
+    };
+    let tasks = agent_active_tasks(stores, input);
+    let agent_id = current_agent_id(input);
+    policy.grants.iter().any(|grant| {
+        grant.path == path
+            && grant.modes.contains(&OperatorWriteMode::Edit)
+            && tasks.iter().any(|task| task.id == grant.task)
+            && stores.agents().and_then(|agents| agents.get_lease(&grant.task).ok().flatten())
+                .is_some_and(|lease| lease.agent_id == agent_id && lease.is_valid())
+    })
 }
 
 /// cas-3147 (GH #1169 item 3): audit every out-of-tree change a write root or

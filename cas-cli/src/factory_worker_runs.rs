@@ -130,6 +130,14 @@ pub(crate) fn attend(
     record(root, repo, log, Some(pid), now)
 }
 
+fn registered_checkout(root: &Path, worker: &cas_types::Agent) -> PathBuf {
+    worker
+        .metadata
+        .get("clone_path")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("worktrees").join(&worker.name))
+}
+
 fn record(
     root: &Path,
     repo: &Path,
@@ -150,11 +158,7 @@ fn record(
         .collect();
     // cas-c152: a run anywhere inside a worker's checkout (e.g. its hub-web
     // package) is that worker's; the deepest checkout wins over an enclosing one.
-    let clone = |agent: &cas_types::Agent| {
-        agent.metadata.get("clone_path").map(PathBuf::from)
-            .unwrap_or_else(|| root.join("worktrees").join(&agent.name))
-            .canonicalize().ok()
-    };
+    let clone = |agent: &cas_types::Agent| registered_checkout(root, agent).canonicalize().ok();
     let depth = workers.iter()
         .filter_map(|agent| clone(agent).filter(|path| repo.starts_with(path)))
         .map(|path| path.components().count())
@@ -245,8 +249,7 @@ pub(crate) fn recycle_waits_for_build(root: &Path, worker: &str, session: &str) 
     }).max_by_key(|agent| agent.registered_at) else {
         return Ok(false);
     };
-    let repo = owner.metadata.get("clone_path").map(PathBuf::from)
-        .unwrap_or_else(|| root.join("worktrees").join(worker));
+    let repo = registered_checkout(root, owner);
     // Non-isolated workers need not have a conventional private checkout.
     if !repo.exists() { return Ok(false); }
     let repo = repo.canonicalize()?;
@@ -256,7 +259,7 @@ pub(crate) fn recycle_waits_for_build(root: &Path, worker: &str, session: &str) 
     if let Ok(Some((pid, fingerprint))) = crate::factory_target_cache::owner::builder_identity(root, &repo)
         && entries(root)?.iter().any(|run| {
             run.worker_id == owner.id && run.worker == worker
-                && run.session.as_deref() == Some(session) && run.repo == repo
+                && run.session.as_deref() == Some(session) && run.repo.starts_with(&repo)
                 && run.finished_at.is_none() && run.exit_code.is_none()
                 && run.pid == Some(pid) && run.fingerprint == Some(fingerprint)
         })
@@ -270,13 +273,31 @@ pub(crate) fn recycle_waits_for_build(root: &Path, worker: &str, session: &str) 
 /// Stop the registered producer before recycle can kill its worker cgroup.
 /// Cargo may be in a sibling scope, so killing only the producer strands its
 /// inherited target lease. The producer's TERM handler drains that tree first.
-pub(crate) async fn stop_before_recycle(root: &Path, workers: Vec<String>) -> Result<()> {
+pub(crate) async fn stop_before_recycle(root: &Path, workers: &[&cas_types::Agent]) -> Result<()> {
+    let workers: std::collections::HashMap<_, _> = workers
+        .iter()
+        .map(|worker| {
+            (worker.id.clone(), (worker.name.clone(), registered_checkout(root, worker)))
+        })
+        .collect();
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let runs: Vec<_> = entries(&root)?.into_iter()
-            .filter(|run| workers.contains(&run.worker_id) && run.exit_code.is_none())
-            .collect();
-        for run in &runs {
+        let runs = entries(&root)?.into_iter()
+            .filter(|run| run.exit_code.is_none())
+            .filter_map(|run| workers.get(&run.worker_id).map(|owner| (run, owner)))
+            .map(|(run, (name, checkout))| {
+                let checkout = checkout.canonicalize()?;
+                if checkout != root.join("worktrees").canonicalize()?.join(name)
+                    || !run.repo.canonicalize()?.starts_with(&checkout)
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("Run {} is not in the private checkout for {name}", run.id),
+                    ).into());
+                }
+                Ok((run, checkout))
+            }).collect::<Result<Vec<_>>>()?;
+        for (run, _) in &runs {
             if run.finished_at.is_some() { continue; }
             let (Some(pid), Some(fingerprint)) = (run.pid, run.fingerprint) else {
                 bail!("Detached run {} has not bound its process identity; retry recycle after launch", run.id);
@@ -303,11 +324,11 @@ pub(crate) async fn stop_before_recycle(root: &Path, workers: Vec<String>) -> Re
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        for run in runs {
+        for (_, checkout) in runs {
             // Also catch a previously lost producer with inherited survivors.
             // An unverifiable or still-held lease refuses teardown; never kill
             // descendants guessed from a stale PID or another worker's name.
-            crate::factory_target_cache::owner::for_retirement(&root, &run.repo)?;
+            crate::factory_target_cache::owner::for_retirement(&root, &checkout)?;
         }
         Ok(())
     }).await?
@@ -532,6 +553,33 @@ mod tests {
         let log = repo.join("run.log");
         std::fs::write(&log, "").unwrap();
         (env, root, repo, log)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn recycle_refuses_runs_outside_the_workers_private_checkout() {
+        let (_env, root, repo, log) = fixture();
+        let checkout = root.join("worktrees/run-worker");
+        let foreign = root.join("worktrees/another-worker");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(&foreign).unwrap();
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        let mut worker = agents.get("run-worker-id").unwrap();
+        for (recorded, registered) in [(&repo, &repo), (&foreign, &checkout), (&foreign, &foreign)] {
+            worker.metadata.insert("clone_path".into(), recorded.display().to_string());
+            agents.update(&worker).unwrap();
+            let now = Utc::now();
+            let id = register(&root, recorded, &log, now - chrono::Duration::minutes(3))
+                .unwrap().unwrap();
+            reconcile(&root, Some("run-session"), now).unwrap();
+            worker.metadata.insert("clone_path".into(), registered.display().to_string());
+            agents.update(&worker).unwrap();
+            let error = stop_before_recycle(&root, &[&worker]).await.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::PermissionDenied,
+            );
+            std::fs::remove_file(path(&root, &id).unwrap()).unwrap();
+        }
     }
 
     #[test]

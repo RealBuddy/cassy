@@ -156,7 +156,7 @@ fn shell_references_store_with(command: &str, initial_cwd: &Path, depth: usize, 
                 return true;
             }
         }
-        if super::pre_tool::shell_heredoc_bodies_with_consumer(&context.command).iter().any(|body| {
+        if super::pre_tool::shell_heredoc_bodies_with_consumer(&context.command).iter().filter(|body| !body.patch_text).any(|body| {
             directories.iter().any(|cwd| {
                 script_constructs_store_path(&body.text, cwd, body.python_source)
                     // A shell executes the body, including any substitution in it.
