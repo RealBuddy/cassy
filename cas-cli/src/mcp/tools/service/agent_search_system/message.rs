@@ -7338,7 +7338,7 @@ mod cas_89e1_post_merge_message_type_tests {
             assert!(held.rows.is_empty());
             assert_eq!(held.over_budget.first().map(|(row, _)| *row), Some(id));
             if claimed {
-                assert!(queue.claim_recipient_transport(id, "supervisor").unwrap());
+                assert!(queue.claim_recipient_transport(id, "supervisor-a").unwrap());
             }
             let service = gh_1171_service(&core);
             let response = response_text(
