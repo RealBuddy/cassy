@@ -430,6 +430,16 @@ can be used alone. Explicit `--project-dir` and `--cas-root` must resolve to
 the selected session's store; conflicts fail before enqueueing. The success
 line and JSON `session` field name the session written to the queue.
 
+An external CLI message to the selected supervisor is inbox-only. The
+recipient can read it at the next hook or inbox poll. For a wake, send
+`coordination action=message` through an authenticated MCP session that
+can address the recipient. The CLI reports this route in JSON as
+`delivery_mode: "inbox_only"` and `wake_route: "authenticated_coordination"`.
+With `--wait-ack`, a successful enqueue still exits zero. JSON includes
+`transport_observed`, and `ack_event_id` appears when the CLI found a
+matching transport event. The terminal receipt also reports when the wait
+expired without observing transport. Recipient acknowledgement is separate.
+
 Planning recall at task creation and worker spawn requires matching content terms;
 weak incidental matches stay silent. Each recalled item and operation lesson is
 shown at most once in a harness session. Spawn lessons tagged for a harness are
