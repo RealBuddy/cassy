@@ -4175,16 +4175,31 @@ process.exit(listed.length ? 0 : 1);
     /// which lists no such spec, so no stability proof could be earned.
     #[test]
     fn playwright_spec_runs_under_the_config_that_lists_it_gh2195() {
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        let external_bin = env.home().join("external/node_modules/.bin");
-        std::fs::create_dir_all(&external_bin).unwrap();
-        let external_playwright = external_bin.join("playwright");
-        std::fs::write(&external_playwright, "#!/bin/sh\nexit 73\n").unwrap();
+        const CHILD_BIN: &str = "CAS_TEST_CAPPED_PLAYWRIGHT_BIN";
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&external_playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let original_path = std::env::var_os("PATH").unwrap();
-        let path = std::env::join_paths(std::iter::once(external_bin).chain(std::env::split_paths(&original_path))).unwrap();
-        env.set("PATH", path);
+
+        let Some(external_bin) = std::env::var_os(CHILD_BIN).map(PathBuf::from) else {
+            let external = tempfile::tempdir().unwrap();
+            let bin = external.path().join("node_modules/.bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let playwright = bin.join("playwright");
+            std::fs::write(&playwright, "#!/bin/sh\nexit 73\n").unwrap();
+            std::fs::set_permissions(&playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let original_path = std::env::var_os("PATH").unwrap();
+            let path = std::env::join_paths(
+                std::iter::once(bin.clone()).chain(std::env::split_paths(&original_path)),
+            ).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "factory_worker_check::javascript::tests::playwright_spec_runs_under_the_config_that_lists_it_gh2195", "--nocapture"])
+                .env(CHILD_BIN, bin)
+                .env("PATH", path)
+                .output().unwrap();
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert_eq!(std::fs::read_to_string(playwright).unwrap(), STAND_IN_PLAYWRIGHT);
+            return;
+        };
+        let _env = crate::test_support::TestEnvGuard::temp_home();
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = Command::new("git").current_dir(repo.path())
@@ -4251,7 +4266,7 @@ process.exit(listed.length ? 0 : 1);
         let default = repo.path().join("playwright.config.js");
         assert!(execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&default), &tests, None, &[]).is_err());
 
-        std::fs::rename(local_playwright, external_playwright).unwrap();
+        std::fs::rename(local_playwright, external_bin.join("playwright")).unwrap();
         let proof = execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&explicit), &tests, None, &[]).unwrap();
         assert_eq!(proof.tests, tests);
     }
