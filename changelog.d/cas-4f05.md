@@ -1,0 +1,3 @@
+### Added — Scorecard
+
+- **Scorecard tallies supervisor slips per project per week** — Was: a verifier rejection after a supervisor moved a delivery to merge, an override later proved wrong, and repeated asks cost time the scorecard never counted. Now: `cas scorecard` lists weekly counts and minutes per project. A rejection needs a recorded pre-merge dispatch. An override needs stored CI results showing the same check failed at the refused tip and passed after a code change in the same delivery cycle. Supervisor repeats match the whole request in its session and task context, including quoted choices without a question mark. Unproven correlations show as unknown; slips without a duration show as unmeasured.

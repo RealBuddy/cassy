@@ -1,0 +1,3 @@
+## Core Concepts
+
+- **Supervisor slips are measured, not felt** — `cas scorecard` reports weekly counts and minutes per project: independent verifier rejections after a pre-merge dispatch, red-CI overrides later proved wrong, repeated operator prompts, and repeated supervisor decision requests. An override counts only when stored CI results show the same check failed at the refused tip and passed on a later tip with a code change in the same delivery cycle; minutes end at that pass. Quoted-choice requests can count without a question mark, but sharing answer choices does not make distinct questions repeats. Supervisor repeats match within their session and task context. Missing evidence is unknown, and a missing duration is unmeasured.
