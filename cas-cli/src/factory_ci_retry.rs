@@ -297,6 +297,26 @@ fn mark_rerun(root: &Path, request: &Retry, checks: &[u64]) -> Result<bool> {
     Ok(true)
 }
 
+fn current_supervisor(
+    agents: &[cas_types::Agent],
+    recorded: cas_types::Agent,
+    session: &str,
+) -> Option<cas_types::Agent> {
+    let live = |agent: &cas_types::Agent| {
+        agent.role == cas_types::AgentRole::Supervisor
+            && agent.is_alive()
+            && agent.factory_session.as_deref() == Some(session)
+    };
+    if live(&recorded) {
+        return Some(recorded);
+    }
+    agents
+        .iter()
+        .filter(|agent| live(agent) && agent.name == recorded.name)
+        .max_by_key(|agent| agent.registered_at)
+        .cloned()
+}
+
 async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
     let agents = crate::store::open_agent_store(root)?;
     let supervisor = match agents.get(&request.supervisor) {
@@ -312,10 +332,7 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         }
         Err(error) => return Err(error.into()),
     };
-    if supervisor.role != cas_types::AgentRole::Supervisor
-        || !supervisor.is_alive()
-        || supervisor.factory_session.as_deref() != Some(&request.session)
-    {
+    let Some(supervisor) = current_supervisor(&agents.list(None)?, supervisor, &request.session) else {
         notice(
             root,
             request,
@@ -323,7 +340,7 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             false,
         )?;
         return Ok(true);
-    }
+    };
     let tasks = crate::store::open_task_store(root)?;
     let task = match tasks.get(&request.task) {
         Ok(task) => task,
@@ -419,7 +436,7 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
     }
     let core = CasCore::with_daemon(root.to_path_buf(), None, None);
     core.bind_agent_identity(
-        request.supervisor.clone(),
+        supervisor.id.clone(),
         crate::mcp::AgentIdentitySource::ServerInternal,
     )
     .map_err(|e| anyhow::anyhow!("retry identity binding failed: {e}"))?;

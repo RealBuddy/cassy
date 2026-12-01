@@ -1125,6 +1125,20 @@ fn batch_offer_evidence(root: &Path, task: &Task) -> Result<Option<(String, Stri
     }
 }
 
+fn premerge_notice_scope(root: &Path, payload: &serde_json::Value, key: Option<&str>) -> Result<(String, Option<String>)> {
+    let context = &payload["context"];
+    let dispatch = context["dispatch_id"].as_str().map(str::to_owned).or_else(|| {
+        key?.split(':').find(|part| part.starts_with("vdispatch-")).map(str::to_owned)
+    });
+    let task = match (context["task_id"].as_str(), dispatch.as_deref()) {
+        (Some(task), _) => task.to_owned(),
+        (None, Some(dispatch)) => cas_store::get_verification_dispatch(root, dispatch)
+            .with_context(|| format!("premerge notice dispatch {dispatch} unresolvable"))?.task_id,
+        (None, None) => anyhow::bail!("premerge notice names no task or dispatch"),
+    };
+    Ok((task, dispatch))
+}
+
 /// Recheck CAS-authored batch notices at each read/transport boundary. Old
 /// hourly overdue notices are obsolete; current offers need both current
 /// ownership and outstanding evidence. Unknown state holds rather than routes.
@@ -1175,6 +1189,20 @@ pub(crate) fn batch_notice_deliverable(root: &Path, queue: &dyn cas_store::Promp
                 crate::mcp::tools::core::task::close_refusal::key(&refusal)).as_str()),
             None => false,
         }
+    } else if payload["kind"] == "post_merge_close_recovery" {
+        // GH #2485: only a delivery still parked at the held tip needs recovery.
+        let task = crate::store::open_task_store_local(root)?
+            .get(payload["context"]["task_id"].as_str().context("recovery task identity unavailable")?)?;
+        task.status == cas_types::TaskStatus::AwaitingMerge
+            && task.deliverables.factory_branch_anchor.as_deref() == payload["context"]["delivery"].as_str()
+    } else if payload["kind"] == "premerge_verification" {
+        let (task, dispatch) = premerge_notice_scope(root, &payload, notice.transition_key.as_deref())?;
+        !crate::store::open_task_store_local(root)?.get(&task)?.is_terminal()
+            && match dispatch {
+                Some(dispatch) => cas_store::get_latest_verification_dispatch(root, &task)?
+                    .is_none_or(|latest| latest.id == dispatch),
+                None => true,
+            }
     } else if payload["kind"] == "batch_close_hold" {
         let tasks = crate::store::open_task_store_local(root)?;
         let mut context = payload["context"].clone();
@@ -1236,7 +1264,7 @@ pub(crate) fn refresh_batch_notices(root: &Path, queue: &dyn cas_store::PromptQu
         for notice in notices.list_pending(&agent.id)? {
             let payload: serde_json::Value = serde_json::from_str(&notice.payload)?;
             let source = match payload["kind"].as_str() {
-                Some("qa_batch_overdue" | "batch_receipt_offer" | "batch_close_hold") => format!("supervisor-notice:{}", notice.id),
+                Some("qa_batch_overdue" | "batch_receipt_offer" | "batch_close_hold" | "post_merge_close_recovery" | "premerge_verification") => format!("supervisor-notice:{}", notice.id),
                 Some("progress_close_refused") => format!("lifecycle-wake:worker-attention:{}", notice.id),
                 _ => continue,
             };
@@ -1505,4 +1533,62 @@ fn terminal_close_hold_notices_retire_before_transport_gh1813() {
     other.status = cas_types::TaskStatus::Closed;
     tasks.update(&other).unwrap();
     assert!(!batch_notice_deliverable(&root, queue.as_ref(), &remaining[0]).unwrap());
+}
+
+/// GH #2485: a recovery or review notice outlives the state it reported. It is
+/// retired at the transport boundary once its task closed, re-delivered or
+/// moved to a newer dispatch.
+#[cfg(test)]
+#[test]
+fn closed_or_superseded_recovery_notices_retire_before_transport_gh2485() {
+    use cas_types::{AgentRole, Task, TaskStatus};
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    env.set("CAS_FACTORY_SESSION", "stale-notices");
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::store::init_cas_dir(temp.path()).unwrap();
+    let mut supervisor = cas_types::Agent::new_with_role("owner".into(), "supervisor".into(), AgentRole::Supervisor);
+    supervisor.factory_session = Some("stale-notices".into());
+    crate::store::open_agent_store(&root).unwrap().register(&supervisor).unwrap();
+    let tasks = crate::store::open_task_store_local(&root).unwrap();
+    let anchor = "a".repeat(40);
+    let mut landed = Task::new("cas-landed".into(), "landed delivery".into());
+    landed.status = TaskStatus::AwaitingMerge;
+    landed.deliverables.factory_branch_anchor = Some(anchor.clone());
+    tasks.add(&landed).unwrap();
+    let mut review = Task::new("cas-review".into(), "reviewed delivery".into());
+    review.deliverables.factory_branch_anchor = Some(anchor.clone());
+    tasks.add(&review).unwrap();
+    let dispatch = cas_store::create_verification_dispatch_bound(&root, &review.id, "worker", "owner",
+        &cas_types::VerificationProofBoundary::task_at(cas_types::RepositoryProofBoundary {
+            peer_premerge: None, repository_root: "/fixture".into(), worktree_root: "/fixture".into(),
+            head_commit: anchor.clone(), state_digest: "state".into(), target_branch: None, anchor_commits: vec![anchor.clone()],
+        }), chrono::Utc::now() + chrono::Duration::minutes(10), false).unwrap();
+    let to = crate::supervisor_notices::Recipient::agent(&supervisor);
+    let send = |kind: &str, detail: &str, context: serde_json::Value| {
+        crate::supervisor_notices::enqueue_with_context(&root, &to, kind, detail, detail, Some(context)).unwrap();
+    };
+    send("post_merge_close_recovery", "recovery", serde_json::json!({"task_id": landed.id, "delivery": anchor}));
+    send("premerge_verification", "current", serde_json::json!({"task_id": review.id, "dispatch_id": dispatch.id}));
+    send("premerge_verification", "superseded", serde_json::json!({"task_id": review.id, "dispatch_id": "vdispatch-old"}));
+    for (detail, dispatch) in [("legacy-open", dispatch.id.as_str()), ("legacy-lost", "vdispatch-unknown")] {
+        crate::supervisor_notices::enqueue(&root, &to, "premerge_verification", detail, &format!("{dispatch}:rejected")).unwrap();
+    }
+    let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+    let rows = queue.peek_all(10).unwrap();
+    assert_eq!(rows.len(), 5);
+    let row = |detail: &str| rows.iter().find(|row| row.prompt.contains(detail)).unwrap();
+    let deliverable = |detail: &str| batch_notice_deliverable(&root, queue.as_ref(), row(detail)).unwrap();
+    assert!(deliverable("recovery"));
+    assert!(deliverable("current"));
+    assert!(deliverable("legacy-open"));
+    assert!(batch_notice_deliverable(&root, queue.as_ref(), row("legacy-lost")).is_err(), "an unresolvable notice is held, not retired");
+    assert!(!deliverable("superseded"));
+    assert!(queue.queued_prompt(row("superseded").id).unwrap().unwrap().processed_at.is_some());
+    for task in [&mut landed, &mut review] {
+        task.status = TaskStatus::Closed;
+        tasks.update(task).unwrap();
+    }
+    assert!(!deliverable("recovery"));
+    assert!(!deliverable("current"));
+    assert!(!deliverable("legacy-open"));
 }
