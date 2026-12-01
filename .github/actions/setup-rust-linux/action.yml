@@ -103,5 +103,6 @@ runs:
         # Cold-build measurements immediately clean target; retain only the
         # registry cache instead of restoring binaries with no consumer.
         cache-targets: ${{ inputs.save-cache }}
+        cache-bin: ${{ runner.environment != 'self-hosted' }}
         cache-on-failure: ${{ inputs.cache-on-failure }}
         save-if: ${{ inputs.save-cache == 'true' && inputs.cache-save-if == 'true' }}
