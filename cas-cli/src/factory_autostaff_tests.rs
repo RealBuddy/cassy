@@ -1,5 +1,5 @@
 use super::*;
-use cas_types::{Agent, AgentRole, Priority, Task, TaskStatus, TaskType, WorkTarget};
+use cas_types::{Agent, AgentRole, Priority, Task, TaskStatus, TaskType};
 
 const SESSION: &str = "autostaff-fixture";
 
@@ -54,7 +54,8 @@ impl Fixture {
         task.priority = Priority(priority);
         task.description = format!("Reported in https://github.com/o/r/issues/{}", id.len() + priority as usize);
         task.deliverables.work_target =
-            Some(WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() });
+            crate::mcp::tools::core::task::repo_context::declare_work_target(&self.root, None, Some("main"))
+                .unwrap();
         edit(&mut task);
         crate::store::open_task_store(&self.root).unwrap().add(&task).unwrap();
         // Distinct created_at order for the oldest-first tie break.
