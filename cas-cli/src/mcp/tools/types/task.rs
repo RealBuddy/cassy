@@ -159,7 +159,7 @@ pub struct TaskCreateRequest {
 
     /// Optional, advisory delivery risk declaration.
     #[schemars(
-        description = "Comma-separated delivery risks: blast-radius, platform, concurrency, or none. Optional and advisory; proof_targets may describe the intended test scope."
+        description = "Comma-separated delivery risks: blast-radius, platform, concurrency, or none. Optional and advisory. platform does not pick a host: start the title with \"macOS:\" or \"Linux:\" to pin the task to that platform. proof_targets may describe the intended test scope."
     )]
     #[serde(default)]
     pub risk: Option<String>,
@@ -466,7 +466,7 @@ pub struct TaskUpdateRequest {
 
     /// Update delivery risk declaration.
     #[schemars(
-        description = "Comma-separated delivery risks: blast-radius, platform, concurrency, or none. Optional and advisory. Pass an empty string to clear."
+        description = "Comma-separated delivery risks: blast-radius, platform, concurrency, or none. Optional and advisory. platform does not pick a host: start the title with \"macOS:\" or \"Linux:\" to pin the task to that platform. Pass an empty string to clear."
     )]
     #[serde(default)]
     pub risk: Option<String>,

@@ -2491,7 +2491,9 @@ impl CasCore {
             no_code_external_ref_guidance(&task),
             assignment_warning,
             policy_override_tags,
-        )))
+        ) + &crate::factory_build_routing::platform_prefix_warning(&task.title, &task.risk)
+            .map(|warning| format!("\n\n{warning}"))
+            .unwrap_or_default()))
     }
 
     /// List ready tasks
@@ -4994,6 +4996,38 @@ mod related_recall_response_tests {
         assert!(tasks.iter().all(|task| crate::gates::codes_in(&task.notes).contains(&"G-129")));
     }
 
+
+    #[tokio::test]
+    async fn platform_risk_without_title_prefix_warns_on_create_and_update_gh_2314() {
+        let _env = TestEnvGuard::temp_home();
+        let temp = TempDir::new().expect("temporary project");
+        let core = CasCore::with_daemon(temp.path().to_path_buf(), None, None);
+        let warning = crate::factory_build_routing::platform_prefix_warning(
+            "Repair gear rotation", &[cas_types::TaskRisk::Platform],
+        ).expect("an unprefixed platform-risk title warns");
+        let create = |title: &str| {
+            let mut request = plain_task_request(title);
+            request.risk = Some("platform".to_string());
+            request
+        };
+        let bare = text(core.cas_task_create(Parameters(create("Repair gear rotation"))).await.unwrap());
+        assert!(bare.contains(&warning), "{bare}");
+        let pinned = text(core.cas_task_create(Parameters(create("Linux: swap spindle bearings"))).await.unwrap());
+        assert!(!pinned.contains(&warning), "{pinned}");
+
+        let id = core.open_task_store().unwrap().list(None).unwrap().into_iter()
+            .find(|task| task.title == "Linux: swap spindle bearings").unwrap().id;
+        for (fields, warns) in [
+            (serde_json::json!({"title": "Calibrate lens focus"}), true),
+            (serde_json::json!({"title": "macOS: swap spindle bearings"}), false),
+        ] {
+            let mut fields = fields;
+            fields["id"] = serde_json::json!(id);
+            let request: crate::mcp::tools::types::TaskUpdateRequest = serde_json::from_value(fields).unwrap();
+            let updated = text(core.cas_task_update(Parameters(request)).await.unwrap());
+            assert_eq!(updated.contains(&warning), warns, "{updated}");
+        }
+    }
 
     #[tokio::test]
     async fn standalone_create_targets_main_without_creating_a_train() {
