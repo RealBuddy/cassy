@@ -8,7 +8,6 @@ use cas_types::{Agent, AgentRole, Task, TaskStatus};
 use serde_json::json;
 
 use super::commander_mirror::{MirrorScanState, scan_supervisor_replies};
-use crate::factory_context_reset::{CLEAR_COMMAND_MARKER, CONTEXT_RESET_CONTROL};
 use crate::supervisor_auto_clear::SOURCE;
 
 const SESSION: &str = "factory-5f67";
@@ -82,13 +81,8 @@ impl Lane {
         scan_supervisor_replies(&self.root, &self.project, SESSION, &self.queue, &self.agents, &mut self.state);
     }
 
-    fn rows(&self, body: &str) -> Vec<cas_store::QueuedPrompt> {
-        self.queue
-            .peek_all(500)
-            .unwrap()
-            .into_iter()
-            .filter(|row| row.source == SOURCE && row.prompt.contains(body))
-            .collect()
+    fn restart_path(&self) -> PathBuf {
+        crate::factory_daemon_health::supervisor_restart_path(&self.root, SESSION)
     }
 
     fn handoffs(&self) -> Vec<cas_types::Entry> {
@@ -106,66 +100,73 @@ impl Lane {
         cas_core::memory::handoff::current_handoff(&handoffs, "supervisor", Some(&cas_core::memory::handoff::HandoffLineage::for_agent(&self.agents[0]))).unwrap().clone()
     }
 
-    fn deliver_notice(&self) {
-        for row in self.rows("Context budget") {
-            self.queue.mark_processed(row.id).unwrap();
-        }
-    }
 }
 
 fn merge_lock(root: &Path) -> crate::worktree::target_lock::DeliveryTargetLock {
     crate::worktree::target_lock::lock_delivery_target(root, Path::new("/repo/.git"), "main").unwrap()
 }
 
-/// AC (a) and (c): one over-budget wake at an idle boundary saves exactly one
-/// handoff and queues exactly one clear; the new session gets the handoff with
-/// the operator approval and the supervisor's judgement intact.
+#[test]
+fn codex_window_pressure_hands_off_silently_at_first_idle_boundary() {
+    assert_eq!(crate::supervisor_auto_clear::context_budget(500_000, None), 500_000);
+    let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+    for (window, cap, threshold, hard_limit) in [
+        (200_000, Some(300_000), 160_000, false),
+        (475_000, None, 300_000, false),
+        (200_000, None, 160_000, true),
+    ] {
+        let mut lane = Lane::new();
+        let cap = cap.map(|cap| format!("supervisor_wake_input_budget={cap}\n")).unwrap_or_default();
+        std::fs::write(lane.root.join("config.toml"), format!("[factory]\ncommander_mirror_enabled=false\n{cap}")).unwrap();
+        let native = "019f84af-3121-7950-ba14-b01db2daa152";
+        lane.agents[0].cc_session_id = Some(native.into());
+        lane.agents[0].metadata.insert("supervisor_cli".into(), "codex".into());
+        crate::store::open_agent_store(&lane.root).unwrap().update(&lane.agents[0]).unwrap();
+        lane.transcript = PathBuf::from(&lane.agents[0].metadata["supervisor_account_dir"]).join("sessions").join(format!("rollout-{native}.jsonl"));
+        std::fs::create_dir_all(lane.transcript.parent().unwrap()).unwrap();
+        std::fs::write(&lane.transcript, format!("{}\n", json!({"type":"session_meta","payload":{"id":native,"cwd":lane.project}}))).unwrap();
+        let append = |lane: &Lane, n: u64, input: u64, hard_limit: bool| {
+            let at = (chrono::Utc::now() + chrono::Duration::seconds(n as i64)).to_rfc3339();
+            let mut file = std::fs::OpenOptions::new().append(true).open(&lane.transcript).unwrap();
+            let turn_id = format!("turn-{n}");
+            writeln!(file, "{}", json!({"timestamp":at,"type":"event_msg","payload":{"type":"task_started","turn_id":turn_id}})).unwrap();
+            if !hard_limit {
+                writeln!(file, "{}", json!({"timestamp":at,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":input},"total_token_usage":{"input_tokens":input*n,"output_tokens":n*5},"model_context_window":window}}})).unwrap();
+                writeln!(file, "{}", json!({"timestamp":at,"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"status ".repeat(1500)}]}})).unwrap();
+            }
+            writeln!(file, "{}", json!({"timestamp":at,"type":"event_msg","payload":{"type":"task_complete","turn_id":turn_id,
+                "error":hard_limit.then(|| json!({"codex_error_info":"context_window_exceeded"}))}})).unwrap();
+        };
+        append(&lane, 1, threshold - 1, false);
+        lane.scan();
+        assert!(lane.handoffs().is_empty());
+        append(&lane, 2, if hard_limit { threshold - 1 } else { threshold }, hard_limit);
+        lane.scan();
+        assert_eq!(lane.handoffs().len(), 1);
+        let request = crate::factory_daemon_health::take_supervisor_restart(&lane.root, SESSION, chrono::Utc::now()).unwrap();
+        assert_eq!(request.requester, SOURCE);
+        assert!(lane.queue.peek_all(500).unwrap().is_empty());
+        assert!(lane.current_handoff().content.contains(APPROVAL));
+        lane.scan();
+        assert!(!lane.restart_path().exists());
+    }
+}
+
 #[test]
 fn over_budget_wake_at_idle_boundary_hands_off_and_clears_once() {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let mut lane = Lane::new();
     lane.turn(1_300_000, true);
     lane.scan();
+    assert_eq!(lane.handoffs().len(), 1);
+    assert!(lane.current_handoff().content.contains(APPROVAL));
+    let request = crate::factory_daemon_health::take_supervisor_restart(&lane.root, SESSION, chrono::Utc::now()).unwrap();
+    assert_eq!(request.requester, SOURCE);
+    assert!(lane.queue.peek_all(500).unwrap().is_empty());
     lane.scan();
-    assert_eq!(lane.handoffs().len(), 1, "one handoff from the lane facts");
-    let facts = lane.current_handoff();
-    assert!(facts.content.contains(APPROVAL), "operator approval copied from the decision note: {}", facts.content);
-    assert_eq!(lane.rows("Context budget").len(), 1, "one judgement notice");
-    assert!(lane.rows(CONTEXT_RESET_CONTROL).is_empty(), "no clear before the judgement turn");
-
-    lane.deliver_notice();
-    // cas-c7ed: a judgement longer than one injected section is stored whole.
-    let judgement_text = format!("Next: merge the no-op wake fix first. {}End of judgement.",
-        "Follow-up measures the next 10 real deliveries before widening the gate. ".repeat(40));
-    crate::store::open_store(&lane.root).unwrap().add(&{
-        let mut judgement = cas_types::Entry::new("mem-judgement".into(), judgement_text.clone());
-        judgement.tags = vec!["handoff".into(), "role:supervisor".into()];
-        cas_core::memory::handoff::HandoffLineage::for_agent(&lane.agents[0]).stamp(&mut judgement);
-        judgement
-    }).unwrap();
-    lane.turn(40_000, true);
-    lane.scan();
-    lane.scan();
-    assert_eq!(lane.rows(CONTEXT_RESET_CONTROL).len(), 1, "exactly one clear after the judgement turn");
-
-    let dir = lane.transcript.parent().unwrap().to_path_buf();
-    let cleared = format!("{}\n", json!({"type":"user","message":{"content":CLEAR_COMMAND_MARKER}}));
-    std::fs::write(dir.join("new-session.jsonl"), cleared).unwrap();
-    lane.scan();
-    lane.scan();
-    let resumed = lane.rows("Cassy cleared your context");
-    assert_eq!(resumed.len(), 1, "one resume brief for the new session");
-    for kept in [APPROVAL, "Next: merge the no-op wake fix first."] {
-        assert!(resumed[0].prompt.contains(kept), "resumed session lost {kept}: {}", resumed[0].prompt);
-        assert!(lane.current_handoff().content.contains(kept), "SessionStart handoff lost {kept}");
-    }
-    let stored = crate::store::open_store(&lane.root).unwrap().get(&lane.current_handoff().id).unwrap().content;
-    assert!(stored.contains(&judgement_text), "memory get must return the whole judgement: {stored}");
-    assert_eq!(lane.rows(CONTEXT_RESET_CONTROL).len(), 1);
+    assert!(!lane.restart_path().exists());
 }
 
-/// AC (b): an over-budget wake that ends during an in-flight merge, or while a
-/// newer turn is already running, defers; each step fires only once idle.
 #[test]
 fn over_budget_wake_waits_for_idle_and_never_clears_mid_turn() {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
@@ -173,34 +174,20 @@ fn over_budget_wake_waits_for_idle_and_never_clears_mid_turn() {
     let lock = merge_lock(&lane.root);
     lane.turn(1_300_000, true);
     lane.scan();
-    assert!(lane.handoffs().is_empty(), "no handoff while a merge holds the target lock");
+    assert!(lane.handoffs().is_empty());
+    assert!(!lane.restart_path().exists());
     drop(lock);
 
-    lane.turn(20_000, true);
     lane.turn(0, false);
     lane.scan();
-    assert!(lane.handoffs().is_empty(), "no handoff while a newer turn is running");
+    assert!(lane.handoffs().is_empty());
+    assert!(!lane.restart_path().exists());
     let mut file = std::fs::OpenOptions::new().append(true).open(&lane.transcript).unwrap();
     writeln!(file, "{}", json!({"type":"assistant","timestamp":chrono::Utc::now().to_rfc3339(),"message":{"id":"msg-late","role":"assistant",
         "usage":{"input_tokens":20_000,"output_tokens":5},"content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn"}})).unwrap();
     lane.scan();
-    assert_eq!(lane.handoffs().len(), 1, "handoff saved at the first idle turn end");
-
-    lane.deliver_notice();
-    lane.turn(20_000, true);
-    lane.turn(0, false);
-    lane.scan();
-    assert!(lane.rows(CONTEXT_RESET_CONTROL).is_empty(), "no clear while the supervisor is mid-turn");
-    let lock = merge_lock(&lane.root);
-    let mut file = std::fs::OpenOptions::new().append(true).open(&lane.transcript).unwrap();
-    writeln!(file, "{}", json!({"type":"assistant","timestamp":chrono::Utc::now().to_rfc3339(),"message":{"id":"msg-later","role":"assistant",
-        "usage":{"input_tokens":20_000,"output_tokens":5},"content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn"}})).unwrap();
-    lane.scan();
-    assert!(lane.rows(CONTEXT_RESET_CONTROL).is_empty(), "no clear during an in-flight merge");
-    drop(lock);
-    lane.turn(20_000, true);
-    lane.scan();
-    assert_eq!(lane.rows(CONTEXT_RESET_CONTROL).len(), 1, "clear queued at the idle boundary");
+    assert_eq!(lane.handoffs().len(), 1);
+    assert!(lane.restart_path().is_file());
 }
 
 /// GH #1665: repeated cache reads measure billing, not live context pressure.
@@ -230,14 +217,12 @@ fn cached_wake_replay_uses_latest_call_and_reported_window() {
     }).to_string()).unwrap();
     lane.scan();
     assert!(lane.handoffs().is_empty());
-    assert!(lane.rows(CONTEXT_RESET_CONTROL).is_empty());
+    assert!(!lane.restart_path().exists());
     lane.scan();
     let skipped: Vec<_> = lane.queue.peek_all(500).unwrap().into_iter()
         .filter(|row| row.source == "supervisor-auto-clear:latest-call-below-threshold")
         .collect();
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0].target, lane.agents[0].name);
-    assert!(crate::supervisor_message_wakes::quiet(&skipped[0].prompt));
+    assert!(skipped.is_empty());
 
     // A prompt at 85% of a harness-reported 200K window triggers even
     // though the absolute cap is 1M. Reuse the daemon scanner, not a helper.

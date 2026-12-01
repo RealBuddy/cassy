@@ -1,6 +1,7 @@
 //! Provenance for newly created private targets. Legacy output is never adopted.
 //! The external lease survives target quarantine and is inherited by builders.
 use super::*;
+use cas_types::factory_scratch::{is_target_slot, target_slot_records, target_slots_dir, WORKER_TARGET_OWNERS};
 use sha2::{Digest, Sha256};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -22,6 +23,10 @@ struct Record {
     boot: String,
     active: bool,
     generation: String,
+    #[serde(default)]
+    released: bool,
+    #[serde(default)]
+    task_id: Option<String>,
 }
 
 pub(crate) struct Lease {
@@ -168,7 +173,7 @@ fn write_record(path: &Path, record: &Record) -> io::Result<()> {
     result
 }
 
-fn paths(cas_root: &Path, worktree: &Path) -> io::Result<(PathBuf, PathBuf)> {
+fn owner_directory(cas_root: &Path, worktree: &Path) -> io::Result<PathBuf> {
     let cas_root = cas_root.canonicalize()?;
     let worktree = worktree.canonicalize().or_else(|error| {
         if crate::factory_scratch::removed_worker(&cas_root, worktree) {
@@ -182,7 +187,7 @@ fn paths(cas_root: &Path, worktree: &Path) -> io::Result<(PathBuf, PathBuf)> {
             "target ownership requires a private worker checkout",
         ));
     }
-    let directory = cas_root.join("worker-target-owners");
+    let directory = cas_root.join(WORKER_TARGET_OWNERS);
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -191,11 +196,166 @@ fn paths(cas_root: &Path, worktree: &Path) -> io::Result<(PathBuf, PathBuf)> {
     if !private_metadata(&directory)?.is_dir() {
         return Err(io::Error::other("invalid ownership directory"));
     }
-    let key = hex::encode(Sha256::digest(worktree.as_os_str().as_encoded_bytes()));
+    Ok(directory)
+}
+
+pub(crate) fn slot_key(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    if is_target_slot(name) {
+        return Some(name);
+    }
+    let (slot, suffix) = name.strip_prefix(QUARANTINE_PREFIX)?.rsplit_once("--")?;
+    (is_target_slot(slot) && uuid::Uuid::parse_str(suffix).is_ok()).then_some(slot)
+}
+
+fn paths(cas_root: &Path, worktree: &Path, target: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let directory = owner_directory(cas_root, worktree)?;
+    let key = slot_key(target).filter(|_| target.parent() == Some(slot_directory(cas_root).as_path()))
+        .map(str::to_owned)
+        .unwrap_or_else(|| hex::encode(Sha256::digest(worktree.as_os_str().as_encoded_bytes())));
     Ok((
         directory.join(format!("{key}.json")),
         directory.join(format!("{key}.lock")),
     ))
+}
+
+pub(super) fn slot_directory(cas_root: &Path) -> PathBuf {
+    target_slots_dir(crate::factory_scratch::configured_scratch_root(cas_root).as_deref(), cas_root)
+}
+
+fn read_record(path: &Path) -> io::Result<Record> {
+    private_metadata(path)?;
+    serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
+}
+
+pub(super) fn slot_worktree(cas_root: &Path, path: &Path) -> Option<PathBuf> {
+    if path.parent()? != slot_directory(cas_root) { return None; }
+    let record = read_record(&cas_root.join(WORKER_TARGET_OWNERS)
+        .join(format!("{}.json", slot_key(path)?))).ok()?;
+    (record.worktree.parent()? == cas_root.join("worktrees")).then_some(record.worktree)
+}
+
+pub(crate) fn assign_slot(cas_root: &Path, worktree: &Path, task_id: Option<&str>) -> io::Result<()> {
+    let cas_root = cas_root.canonicalize()?;
+    let worktree = worktree.canonicalize()?;
+    let owner_dir = owner_directory(&cas_root, &worktree)?;
+    let allocator = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(owner_dir.join("slot-allocation.lock"))?;
+    allocator.lock_exclusive()?;
+
+    let root = slot_directory(&cas_root);
+    let mut available = Vec::new();
+    for (slot, path) in target_slot_records(&cas_root) {
+        let Ok(record) = read_record(&path) else { continue };
+        let target = root.join(slot);
+        if !record.released && record.worktree == worktree {
+            let mut lease = open_target(&cas_root, &worktree, &target, false)?
+                .ok_or_else(|| io::Error::other("assigned build slot could not be verified"))?;
+            lease.record.task_id = task_id.map(str::to_owned).or_else(|| lease.record.task_id.take());
+            return write_record(&lease.record_path, &lease.record);
+        }
+        if record.released && target.is_dir() {
+            let same_task = task_id.is_some() && task_id == record.task_id.as_deref();
+            available.push((!same_task, !target.join("debug").is_dir(), target, record));
+        }
+    }
+    available.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+    for (different_task, _, target, previous) in available {
+        if different_task && previous.task_id.as_ref().is_some_and(|id| {
+            crate::store::open_task_store_local(&cas_root).ok()
+                .and_then(|store| store.get(id).ok()).is_some_and(|task| !task.is_terminal())
+        }) {
+            continue;
+        }
+        let Ok(Some(mut lease)) = open_target(&cas_root, &previous.worktree, &target, false) else { continue };
+        if lease.record != previous || !lease.record.released { continue; }
+        let tree = worktree_metadata(&worktree)?;
+        lease.record.worktree = worktree;
+        lease.record.worktree_dev = tree.dev();
+        lease.record.worktree_ino = tree.ino();
+        lease.record.released = false;
+        lease.record.task_id = task_id.map(str::to_owned);
+        return write_record(&lease.record_path, &lease.record);
+    }
+    let target = root.join(format!("slot-{}", uuid::Uuid::new_v4().simple()));
+    let mut lease = open_target(&cas_root, &worktree, &target, true)?
+        .ok_or_else(|| io::Error::other("new build slot has no ownership record"))?;
+    lease.record.task_id = task_id.map(str::to_owned);
+    write_record(&lease.record_path, &lease.record)
+}
+
+pub(super) fn assigned_predecessor(cas_root: &Path, worktree: &Path, task_id: &str) -> Option<PathBuf> {
+    target_slot_records(cas_root).filter_map(|(_, path)| read_record(&path).ok())
+        .find(|record| !record.released && record.worktree != worktree && record.task_id.as_deref() == Some(task_id))
+        .map(|record| record.worktree)
+}
+
+pub(super) fn displaced_slot_artifact_owner(
+    cas_root: &Path,
+    worktree: &Path,
+    task_id: &str,
+) -> io::Result<Option<String>> {
+    let target = crate::factory_scratch::worker_target_dir(worktree);
+    if slot_key(&target).is_none() {
+        return Ok(None);
+    }
+    let worktree = worktree.canonicalize()?;
+    let (record, _) = paths(cas_root, &worktree, &target)?;
+    let current = read_record(&record)?;
+    if current.released || current.worktree != worktree {
+        return Err(io::Error::other("build slot assignment changed"));
+    }
+    if current.task_id.as_deref() == Some(task_id) {
+        return Ok(None);
+    }
+    let slots = slot_directory(cas_root);
+    let has_predecessor = target_slot_records(cas_root).any(|(name, path)| {
+        read_record(&path).is_ok_and(|record| {
+            record.worktree != worktree && record.task_id.as_deref() == Some(task_id)
+                && slots.join(name).is_dir()
+        })
+    });
+    Ok(has_predecessor.then(|| current.task_id.unwrap_or_else(|| "_retired-workers".to_owned())))
+}
+
+pub(crate) fn bind_task(cas_root: &Path, worktree: &Path, task_id: &str) -> io::Result<bool> {
+    let cas_root = cas_root.canonicalize()?;
+    if displaced_slot_artifact_owner(&cas_root, worktree, task_id)?.is_some() {
+        let worktree = worktree.canonicalize()?;
+        if let Some(predecessor) = assigned_predecessor(&cas_root, &worktree, task_id) {
+            if super::retirement::registered_live_owner(&cas_root, &predecessor)? {
+                return Ok(false);
+            }
+            match for_retirement(&cas_root, &predecessor) {
+                Ok(Some(_)) => {},
+                Ok(None) => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(true);
+    }
+    let target = crate::factory_scratch::worker_target_dir(worktree);
+    if slot_key(&target).is_some() && let Some(mut lease) = for_retirement(&cas_root, worktree)? {
+        if lease.record.task_id.as_deref() == Some(task_id) {
+            return Ok(false);
+        }
+        lease.record.task_id = Some(task_id.to_owned());
+        write_record(&lease.record_path, &lease.record)?;
+    }
+    Ok(false)
+}
+
+pub(crate) fn release_unlaunched_slot(worktree: &Path) -> io::Result<()> {
+    let Some(root) = cas_types::factory_scratch::managed_worktree_store(worktree) else { return Ok(()) };
+    if slot_key(&crate::factory_scratch::worker_target_dir(worktree)).is_some()
+        && let Some(mut lease) = for_retirement(root, worktree)?
+        && !super::retirement::registered_live_owner(root, &lease.record.worktree)?
+    {
+        lease.release_slot(None)?;
+    }
+    Ok(())
 }
 
 /// Must precede seed data or Cargo. Existing unmarked targets remain legacy.
@@ -225,7 +385,8 @@ pub(crate) fn for_retirement(cas_root: &Path, worktree: &Path) -> io::Result<Opt
 /// its provenance. Inherited survivors alone cannot qualify for a recycle wait.
 pub(crate) fn builder_identity(cas_root: &Path, worktree: &Path) -> io::Result<Option<(u32, u64)>> {
     let worktree = worktree.canonicalize()?;
-    let (record_path, lock_path) = paths(cas_root, &worktree)?;
+    let target = crate::factory_scratch::worker_target_dir(&worktree);
+    let (record_path, lock_path) = paths(cas_root, &worktree, &target)?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -241,7 +402,7 @@ pub(crate) fn builder_identity(cas_root: &Path, worktree: &Path) -> io::Result<O
         file, record_path, lock_path, record, builder: false, removed_worktree: false,
     };
     if lease.record.worktree == worktree
-        && lease.revalidate(&crate::factory_scratch::worker_target_dir(&worktree))?
+        && lease.revalidate(&target)?
         && owner_live(&lease.record)?
     {
         Ok(Some((lease.record.pid, lease.record.start)))
@@ -253,7 +414,11 @@ pub(crate) fn builder_identity(cas_root: &Path, worktree: &Path) -> io::Result<O
 /// Caller has already validated the exact managed target/quarantine layout.
 /// The durable inode/generation record still has to match this actual target.
 pub(super) fn for_gc(cas_root: &Path, worktree: &Path, target: &Path) -> io::Result<Option<Lease>> {
-    open_target(cas_root, worktree, target, false)
+    let lease = open_target(cas_root, worktree, target, false)?;
+    if slot_key(target).is_some() && lease.as_ref().is_some_and(|lease| !lease.record.released) {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "build slot is assigned"));
+    }
+    Ok(lease)
 }
 
 fn open(cas_root: &Path, worktree: &Path, create: bool) -> io::Result<Option<Lease>> {
@@ -262,7 +427,7 @@ fn open(cas_root: &Path, worktree: &Path, create: bool) -> io::Result<Option<Lea
     open_target(cas_root, &worktree, &target, create)
 }
 
-fn open_target(
+pub(super) fn open_target(
     cas_root: &Path,
     worktree: &Path,
     target: &Path,
@@ -287,7 +452,7 @@ fn open_target(
         tracing::warn!(worktree = %worktree.display(), "worker target is not ignored; using legacy output without ownership; retirement disabled");
         return Ok(None);
     }
-    let (record_path, lock_path) = paths(cas_root, &worktree)?;
+    let (record_path, lock_path) = paths(cas_root, &worktree, target)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -340,6 +505,8 @@ fn open_target(
             boot: boot()?,
             active: true,
             generation: uuid::Uuid::new_v4().to_string(),
+            released: false,
+            task_id: None,
         };
         use std::io::Write;
         let mut marker = OpenOptions::new()
@@ -355,10 +522,7 @@ fn open_target(
         // Durable external provenance exists before any build data is written.
         write_record(&record_path, &record)?;
     }
-    let record: Record = match private_metadata(&record_path)
-        .and_then(|_| fs::read(&record_path))
-        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
-    {
+    let record = match read_record(&record_path) {
         Ok(record) => record,
         Err(error) => {
             if target.join(MARKER).exists() {
@@ -367,7 +531,10 @@ fn open_target(
             return Ok(None);
         }
     };
-    if record.worktree != worktree {
+    if record.worktree != worktree || (create && record.released) {
+        if slot_key(target).is_some() {
+            return Err(io::Error::other("build slot assignment changed"));
+        }
         return Ok(None);
     }
     let mut lease = Lease {
@@ -397,8 +564,16 @@ fn open_target(
 }
 
 impl Lease {
+    pub(super) fn release_slot(&mut self, task_id: Option<&str>) -> io::Result<()> {
+        self.record.released = true;
+        self.record.task_id = task_id.map(str::to_owned).or_else(|| self.record.task_id.take());
+        write_record(&self.record_path, &self.record)
+    }
+
     pub(crate) fn revalidate(&self, actual_target: &Path) -> io::Result<bool> {
-        let tree_matches = if self.removed_worktree {
+        let tree_matches = if self.record.released {
+            true
+        } else if self.removed_worktree {
             let cas_root = self
                 .record_path
                 .parent()
@@ -475,11 +650,29 @@ exec "$@"
 
 /// cas-4ad0: write [`RELEASE_RUNNER`] into `dir` (0700) and return its path.
 pub(crate) fn write_release_runner(dir: &Path) -> io::Result<PathBuf> {
+    write_executable(dir, "release-target-lease-runner.sh", RELEASE_RUNNER)
+}
+
+pub(crate) fn write_sccache_wrapper(dir: &Path) -> io::Result<PathBuf> {
+    let entry = r#"if [[ ! -x "$CAS_WORKER_SCCACHE" ]]; then exec "$@"; fi
+if [[ -n "${CAS_WORKER_SANDBOX_SCCACHE_DIR:-}" ]]; then
+  export TMPDIR="$CAS_WORKER_SANDBOX_SCCACHE_DIR"
+  export SCCACHE_SERVER_UDS="$TMPDIR/s"
+  export SCCACHE_DIR="$TMPDIR/cache"
+else
+  export TMPDIR=/tmp
+fi
+set -- "$CAS_WORKER_SCCACHE" "$@"
+"#;
+    write_executable(dir, "worker-sccache-wrapper.sh", &RELEASE_RUNNER.replacen("#!/bin/bash\n", &format!("#!/bin/bash\n{entry}"), 1))
+}
+
+fn write_executable(dir: &Path, name: &str, content: &str) -> io::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(dir)?;
-    let path = dir.join("release-target-lease-runner.sh");
-    let temp = dir.join(format!(".release-target-lease-runner.{}.tmp", std::process::id()));
-    fs::write(&temp, RELEASE_RUNNER)?;
+    let path = dir.join(name);
+    let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    fs::write(&temp, content)?;
     fs::set_permissions(&temp, fs::Permissions::from_mode(0o700))?;
     fs::rename(&temp, &path)?;
     Ok(path)

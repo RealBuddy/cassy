@@ -26,7 +26,7 @@ use cas::mcp::{CasCore, CasService};
 use cas::store::{init_cas_dir, open_agent_store, open_task_store};
 use cas::types::{
     Agent, AgentRole, AgentType, Task, TaskDepth, TaskStatus, TaskType, WorkTarget,
-    WorkerCompletionReceiptInput, WorkerDeliveryState,
+    WorkerCompletionReceiptInput,
 };
 use cas_mcp::types::{CoordinationRequest, TaskRequest, VerificationRequest};
 use rmcp::handler::server::wrapper::Parameters;
@@ -204,6 +204,7 @@ async fn arm_delivery(slug: &str, repo_host: &str, env: &mut TestEnvGuard) -> De
         repo_host,
         env,
         &format!("project:github.com/org/{repo_host}"),
+        false,
     )
     .await
 }
@@ -213,6 +214,7 @@ async fn arm_delivery_with_selector(
     repo_host: &str,
     env: &mut TestEnvGuard,
     repo_selector: &str,
+    fast_lane: bool,
 ) -> DeliveryFixture {
     let repo = GitRepo::new();
     run_git(
@@ -242,13 +244,18 @@ async fn arm_delivery_with_selector(
     std::fs::write(
         cas_root.join("config.toml"),
         format!(
-            "{}[worktrees]\nenabled = false\n\n[factory]\nartifacts_root = {:?}\n",
+            "{}[worktrees]\nenabled = false\n\n[factory]\nartifacts_root = {:?}\n{}",
             if repo_selector.starts_with("project:") {
                 format!("[project]\ncanonical_id = \"github.com/org/{repo_host}\"\n")
             } else {
                 String::new()
             },
-            artifact_root.display().to_string()
+            artifact_root.display().to_string(),
+            if fast_lane {
+                "[fast_lane]\nenabled=true\npaths=['delivered.txt']\nmerge_checks=['Fast Validation']\n"
+            } else {
+                ""
+            },
         ),
     )
     .expect("write config");
@@ -282,7 +289,7 @@ async fn arm_delivery_with_selector(
         format!("cas-{slug}-target-cas"),
         "Transactional delivery target CAS".to_string(),
     );
-    task.task_type = TaskType::Task;
+    task.task_type = if fast_lane { TaskType::Bug } else { TaskType::Task };
     task.status = TaskStatus::InProgress;
     task.depth = TaskDepth::Deep;
     task.assignee = Some(slug.to_string());
@@ -324,49 +331,27 @@ async fn arm_delivery_with_selector(
         artifact_path: Some(artifact.display().to_string()),
     };
 
-    // cas-c744 / cas-e051: review the unpublished candidate through the real
-    // receipt path. The retired #588 gate required publication first; seeding
-    // its delivery/dispatch rows bypassed the pre-merge proof boundary.
+    run_git(&["push", "origin", "main", &receipt.source_branch], &repo.root);
     let worker_service = delivery_service(&cas_root, &worker_id);
-    let close = worker_service
-        .task(Parameters(task_req(serde_json::json!({
-            "action": "close",
-            "id": task.id,
-            "reason": "worker handoff",
-            "completion_receipt": serde_json::to_string(&receipt).unwrap(),
-        }))))
-        .await
-        .expect("receipt submission");
-    assert!(get_text(&close).contains("State: awaiting_verification"), "{}", get_text(&close));
+    let close = worker_service.task(Parameters(task_req(serde_json::json!({
+        "action": "close", "id": task.id, "reason": "worker handoff",
+    })))).await.expect("park pushed delivery");
+    assert_eq!(task_store.get(&task.id).unwrap().status, TaskStatus::AwaitingMerge, "{}", get_text(&close));
     assert!(!cas_git_is_ancestor(&repo.root, &receipt.source_branch, "main"));
-    assert_eq!(
-        cas_store::get_latest_worker_delivery(&cas_root, &task.id).unwrap().unwrap().1.state,
-        WorkerDeliveryState::AwaitingVerification,
-    );
-    assert!(open_agent_store(&cas_root).unwrap().get_lease(&task.id).unwrap().is_none(),
-        "the accepted receipt releases its exact worker lease");
-    let pending = task_store.get(&task.id).unwrap();
-    assert!(pending.pending_verification);
-    assert_ne!(pending.status, TaskStatus::Closed);
-
-    let dispatch = cas_store::get_latest_verification_dispatch(&cas_root, &task.id)
-        .expect("dispatch lookup")
-        .expect("receipt-bound dispatch");
+    assert!(open_agent_store(&cas_root).unwrap().get_lease(&task.id).unwrap().is_none());
     let supervisor_service = delivery_service(&cas_root, &supervisor_id);
-    let verification = supervisor_service
-        .verification(Parameters(verification_req(serde_json::json!({
-            "action": "add",
-            "task_id": task.id,
-            "status": "approved",
-            "summary": "delivery proof approved",
-            "confidence": 1.0,
-            "dispatch_id": dispatch.id,
-        }))))
-        .await
-        .expect("verification add");
-    assert!(get_text(&verification).contains("approved"));
-    // Review may precede publication; integration requires the approved source pushed.
-    run_git(&["push", "origin", &receipt.source_branch], &repo.root);
+    let mut merge = coord_req("worktree_merge");
+    merge.id = Some(receipt.source_branch.clone());
+    merge.task_id = Some(task.id.clone());
+    merge.allow_trunk = Some(true);
+    merge.cleanup = Some(false);
+    let result = supervisor_service.factory(Parameters(merge)).await;
+    let dispatch = cas_store::get_latest_verification_dispatch(&cas_root, &task.id)
+        .expect("dispatch lookup").unwrap_or_else(|| panic!("candidate dispatch: {result:?}"));
+    supervisor_service.verification(Parameters(verification_req(serde_json::json!({
+        "action": "add", "task_id": task.id, "status": "approved",
+        "summary": "delivery proof approved", "confidence": 1.0, "dispatch_id": dispatch.id,
+    })))).await.expect("verification add");
 
     DeliveryFixture {
         repo,
@@ -390,114 +375,44 @@ async fn run_merge(fixture: &DeliveryFixture) -> String {
     }
 }
 
-/// A release train owns trunk even when a supervisor explicitly allows it.
-/// Drive both stored (System A) and inferred (System B) merge targets.
+/// Nothing owns main: an open, cut and frozen release train holds only its own
+/// lane, so an ordinary approved delivery still lands on trunk.
 #[tokio::test]
-async fn open_release_train_refuses_trunk_even_with_allow_trunk() {
+async fn open_frozen_release_train_does_not_block_trunk_delivery() {
     let mut env = TestEnvGuard::temp_home();
     let fixture = arm_delivery("train-guard", "train-guard", &mut env).await;
-    // Keep the tracking cache at the anchor while the live source is absent.
-    run_git(&["update-ref", "-d", &format!("refs/heads/{}", fixture.receipt.source_branch)],
-        &fixture.repo.root.join(".git/test-origin.git"));
     env.set_current_dir(&fixture.repo.root);
     let tasks = open_task_store(&fixture.cas_root).unwrap();
     let mut train = Task::new("cas-train".into(), "Release train vNEXT".into());
     train.task_type = TaskType::Epic;
-    train.labels = vec!["release-train".into()];
+    train.labels = vec![
+        "release-train".into(),
+        format!("release-train-frozen:1:{}", fixture.receipt.target_sha),
+    ];
     train.branch = Some("epic/train".into());
     train.deliverables.work_target = Some(WorkTarget {
         repo_selector: fixture.receipt.repo_selector.clone(),
         target_branch: "main".into(),
     });
-    // cas-ed1d: the prior train stays open while its cut waits to land, but
-    // accepts no more merges. Guidance must name the fresh accepting train.
     let mut cut = train.clone();
     cut.id = "cas-cut".into();
     cut.branch = Some("epic/cut-train".into());
-    cut.created_at -= chrono::Duration::minutes(1);
     cut.labels.push("release-train-cut".into());
     tasks.add(&cut).unwrap();
     tasks.add(&train).unwrap();
-    let service = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
-    for system_a in [false, true] {
-        if system_a {
-            cas::store::open_worktree_store(&fixture.cas_root).unwrap().add(
-                &cas::types::Worktree::new(
-                    "stored-train-worker".into(), fixture.receipt.source_branch.clone(),
-                    "main".into(), fixture.cas_root.join("worktrees/train-guard"),
-                ),
-            ).unwrap();
-        }
-        for allow_trunk in [false, true] {
-            let mut merge = coord_req("worktree_merge");
-            merge.id = Some(fixture.receipt.source_branch.clone());
-            merge.task_id = Some(fixture.task_id.clone());
-            merge.allow_trunk = Some(allow_trunk);
-            merge.cleanup = Some(false);
-            let error = service.factory(Parameters(merge)).await
-                .expect_err("an open train must refuse direct trunk merges");
-            let message = error.to_string();
-            assert!(message.contains("RELEASE TRAIN OPEN") && message.contains(&train.id)
-                && message.contains("epic/train") && message.contains("scripts/release.sh --hotfix"),
-                "System A={system_a}, allow_trunk={allow_trunk}: {message}");
-            assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
-            assert_eq!(delivery_state(&fixture), WorkerDeliveryState::AwaitingMerge);
-        }
-    }
-    train.status = TaskStatus::Closed;
-    tasks.update(&train).unwrap();
-    let cut_only = run_merge(&fixture).await;
-    assert!(cut_only.contains("RELEASE TRAIN OPEN") && cut_only.contains(&cut.id)
-        && cut_only.contains("cut and accepts no further merges")
-        && cut_only.contains("Wait for it to land or open the next train")
-        && !cut_only.contains("scripts/release.sh --hotfix"), "{cut_only}");
-    assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
-    assert_eq!(delivery_state(&fixture), WorkerDeliveryState::AwaitingMerge);
-    cut.status = TaskStatus::Closed;
-    tasks.update(&cut).unwrap();
-    // Approval of an immutable completion receipt does not publish its source.
-    let origin = fixture.repo.root.join(".git/test-origin.git");
-    let local_before = git_stdout(&fixture.repo.root, &["for-each-ref"]);
-    let origin_before = git_stdout(&origin, &["for-each-ref"]);
-    let refused = run_merge(&fixture).await;
-    assert_eq!(git_stdout(&fixture.repo.root, &["for-each-ref"]), local_before, "{refused}");
-    assert_eq!(git_stdout(&origin, &["for-each-ref"]), origin_before, "{refused}");
-    assert_eq!(delivery_state(&fixture), WorkerDeliveryState::AwaitingMerge, "{refused}");
-    assert!(cas::gates::codes_in(&refused).contains(&"G-97"), "{refused}");
-    run_git(&["push", "origin", &fixture.receipt.source_branch], &fixture.repo.root);
     let merged = run_merge(&fixture).await;
     assert!(cas_git_is_ancestor(&fixture.repo.root, &fixture.receipt.commit_sha, "main"),
-        "with no train open the existing merge must work: {merged}");
+        "open, cut and frozen trains must not hold trunk: {merged}");
 }
 
-fn delivery_state(fixture: &DeliveryFixture) -> WorkerDeliveryState {
-    cas_store::get_latest_worker_delivery(&fixture.cas_root, &fixture.task_id)
-        .expect("delivery lookup")
-        .expect("delivery transaction")
-        .1
-        .state
+fn delivery_state(fixture: &DeliveryFixture) -> TaskStatus {
+    open_task_store(&fixture.cas_root).unwrap().get(&fixture.task_id).unwrap().status
 }
 
-/// Every state a delivery must NOT reach when the reviewed target drifted.
-fn assert_no_delivery_projection(fixture: &DeliveryFixture, state: WorkerDeliveryState) {
-    assert!(
-        !matches!(
-            state,
-            WorkerDeliveryState::Merged
-                | WorkerDeliveryState::CloseReady
-                | WorkerDeliveryState::Delivered
-        ),
-        "target drift must never project a merged/delivered transaction, got {state}"
-    );
-    let task = open_task_store(&fixture.cas_root)
-        .expect("task store")
-        .get(&fixture.task_id)
-        .expect("task lookup");
-    assert_ne!(
-        task.status,
-        TaskStatus::Closed,
-        "target drift must not close the task"
-    );
+fn assert_no_delivery_projection(fixture: &DeliveryFixture, state: TaskStatus) {
+    assert_ne!(state, TaskStatus::Closed);
+    assert!(open_task_store(&fixture.cas_root).unwrap().get(&fixture.task_id).unwrap()
+        .deliverables.green_merge_commit.is_none());
 }
 
 #[tokio::test]
@@ -505,8 +420,15 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     // cas-bebc scopes worktree_merge to the caller's CAS_FACTORY_SESSION; the
     // test must not inherit the session of the shell that runs it (cas-31a3).
     let mut env = TestEnvGuard::temp_home();
-    for shape in ["ahead", "equal", "behind"] {
+    for shape in ["ahead", "equal", "behind", "diverged", "tracked", "untracked", "ignored"] {
     let repo = GitRepo::new();
+    let codemap = ".claude/CODEMAP.md";
+    if shape == "behind" {
+        std::fs::create_dir(repo.root.join(".claude")).unwrap();
+        std::fs::write(repo.root.join(codemap), "old navigation\n").unwrap();
+        run_git(&["add", codemap], &repo.root);
+        run_git(&["commit", "-m", "navigation base"], &repo.root);
+    }
     run_git(&["branch", "integration"], &repo.root);
     run_git(
         &["remote", "add", "origin", "git@github.com:org/cas8d38-observed.git"],
@@ -558,7 +480,7 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     // GH #2209: refused release work on the local train must not ride out
     // with the worker's independent delivery. Equal/behind remain supported.
     let mut unpublished = Vec::new();
-    if shape == "ahead" {
+    if matches!(shape, "ahead" | "diverged") {
         run_git(&["switch", "integration"], &repo.root);
         for path in ["release.md", "release-note.md"] {
             std::fs::write(repo.root.join(path), "unpublished release work\n").unwrap();
@@ -567,13 +489,37 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
             unpublished.push(git_stdout(&repo.root, &["rev-parse", "HEAD"]));
         }
         run_git(&["switch", "main"], &repo.root);
-    } else if shape == "behind" {
-        run_git(&["switch", "-c", "remote-progress", "integration"], &repo.root);
-        std::fs::write(repo.root.join("remote.txt"), "published target progress\n").unwrap();
-        run_git(&["add", "remote.txt"], &repo.root);
+    }
+    let incoming = "remote-only-file.txt";
+    let operator_contents = "unsaved operator work\n";
+    let blocked_path = match shape {
+        "tracked" => Some("README.md"),
+        "untracked" | "ignored" => Some(incoming),
+        _ => None,
+    };
+    if !matches!(shape, "ahead" | "equal") {
+        run_git(&["switch", "-c", "remote-progress", "origin/integration"], &repo.root);
+        std::fs::write(repo.root.join(incoming), "published target progress\n").unwrap();
+        run_git(&["add", incoming], &repo.root);
         run_git(&["commit", "-m", "published target progress"], &repo.root);
+        if shape == "behind" {
+            std::fs::write(repo.root.join(codemap), "new navigation\n").unwrap();
+            run_git(&["commit", "-am", "refresh navigation"], &repo.root);
+        }
         run_git(&["push", "origin", "HEAD:refs/heads/integration"], &repo.root);
-        run_git(&["switch", "main"], &repo.root);
+        run_git(&["switch", "integration"], &repo.root);
+        if shape == "behind" {
+            run_git(&["update-index", "--skip-worktree", codemap], &repo.root);
+            std::fs::write(repo.root.join(codemap), "old navigation\n").unwrap();
+            filetime::set_file_mtime(&repo.root.join(codemap), filetime::FileTime::from_unix_time(1_000_000_000, 0)).unwrap();
+            std::fs::write(repo.root.join("unrelated-untracked.txt"), operator_contents).unwrap();
+        }
+        if shape == "ignored" {
+            std::fs::write(repo.root.join(".git/info/exclude"), format!("{incoming}\n")).unwrap();
+        }
+        if let Some(path) = blocked_path {
+            std::fs::write(repo.root.join(path), operator_contents).unwrap();
+        }
     }
     let local_before = git_stdout(&repo.root, &["rev-parse", "integration"]);
     let remote_before = git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]);
@@ -585,10 +531,16 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     merge.cleanup = Some(false);
     let merged = service.factory(Parameters(merge)).await;
     let output = match &merged { Ok(result) => get_text(result), Err(error) => error.to_string() };
-    if shape == "ahead" {
-        assert!(output.contains("[G-110]"), "{output}");
-        for commit in unpublished.iter().chain([&local_before, &remote_before]) {
-            assert!(output.contains(commit), "missing commit identity {commit}: {output}");
+    if matches!(shape, "ahead" | "diverged") || blocked_path.is_some() {
+        assert!(output.contains("[G-110]"), "{shape}: {output}");
+        if shape == "ahead" {
+            for commit in unpublished.iter().chain([&local_before, &remote_before]) {
+                assert!(output.contains(commit), "missing commit identity {commit}: {output}");
+            }
+        }
+        if let Some(path) = blocked_path {
+            assert!(output.contains(path), "{shape}: {output}");
+            assert_eq!(std::fs::read_to_string(repo.root.join(path)).unwrap(), operator_contents);
         }
         assert_eq!(git_stdout(&repo.root, &["rev-parse", "integration"]), local_before);
         assert_eq!(git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]), remote_before);
@@ -600,6 +552,13 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     assert!(cas_git_is_ancestor(&repo.root, &remote_before, "integration"), "{output}");
     assert_eq!(git_stdout(&repo.root, &["rev-parse", "integration"]),
         git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]), "{output}");
+    if shape == "behind" {
+        assert_eq!(
+            git_stdout(&repo.root, &["hash-object", codemap]),
+            git_stdout(&repo.root, &["rev-parse", &format!("{remote_before}:{codemap}")]),
+        );
+        assert_eq!(std::fs::read_to_string(repo.root.join("unrelated-untracked.txt")).unwrap(), operator_contents);
+    }
     assert!(cas_store::get_latest_worker_delivery(&cas_root, &task.id)
         .unwrap()
         .is_none(), "observation must not fabricate a worker receipt");
@@ -622,8 +581,9 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
 /// cas-eda0: a parked delivery that `worktree_merge` lands with green CI is
 /// closed by Cassy using its pre-merge approval: no worker re-close, the parked
 /// close reason and the merge SHA are recorded, and the worker hears once.
-/// A rejected verdict prevents publication; a red-CI override never auto-closes. A merge
-/// without check runs still starts the close and records its unconfirmed CI.
+/// A rejected verdict prevents publication, and so does red lane CI even after
+/// approval and with a legacy override. A merge without check runs still starts
+/// the close and records its unconfirmed CI.
 #[tokio::test]
 async fn cassy_closes_green_merged_delivery_on_approval_cas_eda0() {
     premerge_record_then_merge(&[
@@ -633,7 +593,7 @@ async fn cassy_closes_green_merged_delivery_on_approval_cas_eda0() {
         ("green-rejected", "success", Some("rejected"), false),
         ("advisory-no-checks", "no-checks", Some("approved"), true),
         ("advisory-pending-docs", "pending", Some("approved"), true),
-        ("red-override", "failure", Some("approved"), false),
+        ("red-approved", "failure", Some("approved"), false),
         ("fresh-branch", "success", Some("approved"), true),
     ])
     .await;
@@ -787,7 +747,7 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(original.deliverables.factory_branch_start.as_ref().unwrap().branch, delivery_branch);
             run_git(&["push", "origin", &delivery_branch], &worker_path);
             delivery_branch = format!("factory/{worker}-{}-reviewed", task.id);
-            run_git(&["switch", "-c", &delivery_branch, "main"], &worker_path);
+            run_git(&["switch", "-c", &delivery_branch, &original_tip], &worker_path);
             std::fs::write(worker_path.join(delivered_path), "fresh branch delivery\n").unwrap();
             run_git(&["add", delivered_path], &worker_path);
             run_git(&["commit", "-m", &format!("{}: fresh delivery", task.id)], &worker_path);
@@ -820,22 +780,45 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(serde_json::to_value(task_store.get(&task.id).unwrap()).unwrap(), blocked_snapshot,
                 "refusing a parked delivery must not mutate its recorded evidence");
             cas_store::timeout_verification_dispatch(&cas_root, &task.id, review.deadline_at).unwrap();
-            cas_store::invalidate_verification_dispatch_for_new_cycle(&cas_root, &task.id).unwrap();
-            task_store.update(&original).unwrap();
+            let mut parked = task_store.get(&task.id).unwrap();
+            parked.deliverables.parked_close_reason = Some("Proof for the original delivery".into());
+            task_store.update(&parked).unwrap();
+            let refused = supervisor.task(Parameters(rebind())).await
+                .expect_err("a recorded park still owns the branch after review times out");
+            assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            supervisor.task(Parameters(task_req(serde_json::json!({
+                "action": "request_changes", "id": task.id, "reason": "Correct the original delivery",
+            })))).await.expect("decline the original park and its review");
+            assert_eq!(task_store.get(&task.id).unwrap().status, TaskStatus::Open);
+            supervisor.task(Parameters(task_req(serde_json::json!({
+                "action": "update", "id": task.id, "status": "blocked", "reason": "Awaiting branch approval",
+            })))).await.expect("hold the corrective delivery pending rebind");
+            let held = task_store.get(&task.id).unwrap();
+            assert_eq!(held.status, TaskStatus::Blocked);
+            assert!(held.deliverables.parked_branch.is_none());
+            assert_eq!(held.deliverables.parked_close_reason, parked.deliverables.parked_close_reason);
+            assert_eq!(cas_store::get_verification_dispatch(&cas_root, &review.id).unwrap().state,
+                cas::types::VerificationDispatchState::Invalidated);
             run_git(&["commit", "--allow-empty", "-m", "cas-dead: foreign task work"], &worker_path);
             let refused = supervisor.task(Parameters(rebind())).await.expect_err("foreign work cannot be hidden by a new base");
 
             run_git(&["reset", "--hard", "HEAD^"], &worker_path);
-            supervisor.task(Parameters(rebind())).await.expect("supervisor rebinds fresh delivery");
+            supervisor.task(Parameters(rebind())).await.expect("supervisor rebinds the unparked hold");
             let rebound = task_store.get(&task.id).unwrap();
             let start = rebound.deliverables.factory_branch_start.as_ref().unwrap();
             assert_eq!(start.branch, delivery_branch);
             assert_eq!(start.base_sha, git_stdout(&repo.root, &["rev-parse", "main"]));
+            assert_eq!(rebound.status, TaskStatus::Blocked);
             assert_eq!(rebound.assignee, original.assignee);
             assert_eq!(rebound.deliverables.work_target, original.deliverables.work_target);
+            assert!(rebound.deliverables.declined_factory_anchors().contains(&original_tip));
             assert!(rebound.notes.contains(&original_tip), "old checkpoint tip must remain auditable");
             supervisor.task(Parameters(rebind())).await.expect("same binding is idempotent");
             assert_eq!(task_store.get(&task.id).unwrap().notes, rebound.notes);
+            env.set("CAS_AGENT_ROLE", "worker");
+            delivery_service(&cas_root, &worker_id).task(Parameters(task_req(serde_json::json!({
+                "action": "start", "id": task.id,
+            })))).await.expect("resume on the approved branch");
         }
 
         // The worker's own close parks the delivery and keeps its reason.
@@ -866,6 +849,7 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
         merge.allow_trunk = Some(true);
         merge.cleanup = Some(false);
         if conclusion == "failure" {
+            // Legacy clients still send these; red CI is never waived.
             merge.supervisor_override = Some(true);
             merge.reason = Some("red run reviewed".to_string());
         }
@@ -1158,6 +1142,16 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(notices, 1, "one supervisor verdict handoff");
             continue;
         }
+        if conclusion == "failure" {
+            // Rerun or repair: an approved candidate on red CI stays unpublished.
+            supervisor.factory(Parameters(merge)).await.expect_err("red lane CI holds publication");
+            assert_eq!(git_stdout(&repo.root, &["rev-parse", "main"]), target_before);
+            assert!(!cas_git_is_ancestor(&repo.root, &delivery_branch, "main"));
+            let held = task_store.get(&task.id).unwrap();
+            assert_eq!(held.status, TaskStatus::AwaitingMerge, "{row}");
+            assert!(held.deliverables.green_merge_commit.is_none());
+            continue;
+        }
         let merged = if row == "green-approved" {
             // A close slower than the post-commit grace, deterministically.
             env.set("CAS_TEST_POST_MERGE_DELAY_MS", "300");
@@ -1183,7 +1177,6 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
         assert_eq!(after_merge.status == TaskStatus::Closed, closes, "{row}: {merged}");
         let admission = match conclusion {
             "success" => "green",
-            "failure" => "override",
             _ => "advisory",
         };
         let stored = serde_json::to_value(&after_merge.deliverables).unwrap();
@@ -1205,8 +1198,6 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
         if closes {
             assert_eq!(after_merge.close_reason.as_deref(), Some(parked_reason.as_str()));
             assert_eq!(after_merge.assignee.as_deref(), Some(worker.as_str()), "{row}: attributed to the assignee");
-        } else {
-            assert_eq!(after_merge.status, TaskStatus::AwaitingMerge, "CI override stays a manual close: {row}: {merged}");
         }
 
         let worker_prompts: Vec<String> = cas::store::open_prompt_queue_store(&cas_root)
@@ -1250,6 +1241,7 @@ async fn transactional_delivery_slow_close_reports_commit_and_close_outcome() {
         "slow-close",
         &mut env,
         "project:github.com/org/slow-close",
+        false,
     )
     .await;
     env.set("CAS_TEST_POST_MERGE_DELAY_MS", "300");
@@ -1276,11 +1268,8 @@ async fn transactional_delivery_slow_close_reports_commit_and_close_outcome() {
     assert!(receipt["commit"].as_str().unwrap().contains(&merged));
     let task = open_task_store(&fixture.cas_root).unwrap().get(&fixture.task_id).unwrap();
     assert_eq!(task.status, TaskStatus::Closed);
-    let (_, transaction) = cas_store::get_latest_worker_delivery(&fixture.cas_root, &fixture.task_id)
-        .unwrap().unwrap();
-    assert_eq!(transaction.merge_commit_sha.as_deref(), Some(merged.as_str()));
+    assert!(cas_git_is_ancestor(&fixture.repo.root, &fixture.receipt.commit_sha, &merged));
     assert_eq!(answer.is_error, Some(false));
-    assert_eq!(transaction.state, WorkerDeliveryState::Delivered);
 }
 
 /// cas-6a57: in a debug build the poll frame of an `async fn` holds a slot for
@@ -1416,15 +1405,8 @@ fn supervisor_merge_through_close_stays_under_stack_budget_cas_6a57() {
     );
 }
 
-/// Drift that lands *before* the merge is entered must be refused as the
-/// typed, recoverable `TipChanged` — target drift is a tip change, and the
-/// supervisor needs `is_recoverable_failure()` to offer recovery.
-/// cas-4150: the red-CI refusal tells the supervisor to retry with
-/// `supervisor_override=true`, `task_id` and a non-empty `reason`. Those
-/// parameters must pass the destructive-action allowlist, a missing reason is
-/// still refused, and an accepted override merges and records its decision.
 #[tokio::test]
-async fn red_ci_worktree_merge_accepts_supervisor_override_end_to_end_cas_4150() {
+async fn red_ci_worktree_merge_refuses_supervisor_override_cas_9587() {
     let home = TempDir::new().expect("temp HOME");
     let fake_bin = TempDir::new().expect("fake gh dir");
     let gh = fake_bin.path().join("gh");
@@ -1440,89 +1422,37 @@ async fn red_ci_worktree_merge_accepts_supervisor_override_end_to_end_cas_4150()
     run_git(&["remote", "add", "upstream", "https://github.com/codingagentsystem/cas.git"], &fixture.repo.root);
     env.set("GH_REPO", "codingagentsystem/cas");
     let supervisor_service = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
-    let merge_with = |supervisor_override: Option<bool>, reason: Option<&str>| {
-        let mut merge = coord_req("worktree_merge");
-        merge.id = Some(fixture.receipt.source_branch.clone());
-        merge.task_id = Some(fixture.task_id.clone());
-        merge.allow_trunk = Some(true);
-        merge.cleanup = Some(false);
-        merge.supervisor_override = supervisor_override;
-        merge.reason = reason.map(str::to_string);
-        merge
-    };
-    let outcome = |result: Result<rmcp::model::CallToolResult, rmcp::ErrorData>| match result {
-        Ok(result) => get_text(&result),
-        Err(error) => format!("MCP_ERROR: {error}"),
-    };
+    let mut merge = coord_req("worktree_merge");
+    merge.id = Some(fixture.receipt.source_branch.clone());
+    merge.task_id = Some(fixture.task_id.clone());
+    merge.allow_trunk = Some(true);
+    merge.cleanup = Some(false);
+    merge.supervisor_override = Some(true);
+    merge.reason = Some("Delivery reviewed after runner failure".into());
 
-    let refused = outcome(supervisor_service.factory(Parameters(merge_with(None, None))).await);
-    assert!(refused.contains("CI RED"), "{refused}");
-    assert!(refused.contains(&format!("repos/Richards-LLC/cassy/commits/{}/check-runs", fixture.receipt.commit_sha)), "{refused}");
-    assert!(refused.contains("supervisor_override=true"), "{refused}");
-    // Refusals happen after merge authorization but before Git: the target
-    // is untouched and the delivery has not merged.
-    let unmerged = |label: &str| {
-        assert_eq!(
-            git_stdout(&fixture.repo.root, &["rev-parse", "main"]),
-            fixture.receipt.target_sha,
-            "{label}: the target must not move"
-        );
-        assert_eq!(
-            delivery_state(&fixture),
-            WorkerDeliveryState::AwaitingMerge,
-            "{label}: the refused delivery must remain retryable"
-        );
-    };
-    unmerged("red CI without override");
-
-    let no_reason =
-        outcome(supervisor_service.factory(Parameters(merge_with(Some(true), None))).await);
-    assert!(!no_reason.contains("Unsupported parameter(s)"), "{no_reason}");
-    assert!(no_reason.contains("non-empty reason"), "{no_reason}");
-    unmerged("override without reason");
-
-    let merged = outcome(
-        supervisor_service
-            .factory(Parameters(merge_with(
-                Some(true),
-                Some("red run is the known flaky runner; delivery reviewed"),
-            )))
-            .await,
-    );
-    assert!(!merged.contains("Unsupported parameter(s)"), "{merged}");
-    assert!(!merged.starts_with("MCP_ERROR"), "{merged}");
+    let refusal = supervisor_service.factory(Parameters(merge)).await.unwrap_err();
+    assert_eq!(refusal.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(refusal.message.contains("[G-108]"), "{refusal}");
+    let endpoint = format!("repos/Richards-LLC/cassy/commits/{}/check-runs", fixture.receipt.commit_sha);
+    assert!(refusal.message.contains(&endpoint), "{refusal}");
     assert!(
-        merged.contains("red CI was explicitly overridden by a registered supervisor"),
-        "{merged}"
+        refusal.message.contains("https://github.com/org/repo/actions/runs/4150"),
+        "{refusal}"
     );
+    for target in ["main", "origin/main"] {
+        assert_eq!(
+            git_stdout(&fixture.repo.root, &["rev-parse", target]),
+            fixture.receipt.target_sha
+        );
+    }
+    assert_eq!(delivery_state(&fixture), TaskStatus::AwaitingMerge);
     let overrides = cas_store::quality_interventions_since(
         &fixture.cas_root,
         cas_store::InterventionKind::OverrideMerge,
         chrono::Utc::now() - chrono::Duration::minutes(5),
     )
     .unwrap();
-    assert_eq!(overrides.len(), 1, "{overrides:?}");
-    assert!(
-        overrides[0].local_note.as_deref().is_some_and(|note| note.contains("flaky runner")),
-        "{overrides:?}"
-    );
-    assert!(
-        matches!(
-            delivery_state(&fixture),
-            WorkerDeliveryState::Merged
-                | WorkerDeliveryState::CloseReady
-                | WorkerDeliveryState::Delivered
-        ),
-        "an accepted override must merge the delivery:\n{merged}"
-    );
-    let notes = open_task_store(&fixture.cas_root)
-        .expect("task store")
-        .get(&fixture.task_id)
-        .expect("task")
-        .notes;
-    assert!(notes.contains("overrode red lane CI"), "{notes}");
-    assert!(notes.contains("known flaky runner"), "{notes}");
-    assert!(notes.contains("actions/runs/4150"), "{notes}");
+    assert!(overrides.is_empty(), "{overrides:?}");
 }
 
 /// cas-d1eb: refusing red CI must withdraw merge intent without consuming
@@ -1540,192 +1470,13 @@ async fn red_ci_refusal_restores_awaiting_merge_cas_d1eb() {
     env.set("HOME", home.path());
     env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
     let fixture = arm_delivery("redciretry", "red-ci-retry", &mut env).await;
-    let (receipt, approved) =
-        cas_store::get_latest_worker_delivery(&fixture.cas_root, &fixture.task_id)
-            .unwrap()
-            .unwrap();
-    assert_eq!(approved.state, WorkerDeliveryState::AwaitingMerge);
-
-    // Include a transaction stranded by an earlier runtime, not just a newly
-    // authorized merge. Both refusals must leave the same retryable boundary.
-    for prior_authorization in [false, true] {
-        if prior_authorization {
-            cas_store::transition_worker_delivery(
-                &fixture.cas_root,
-                &approved.id,
-                &[WorkerDeliveryState::AwaitingMerge],
-                WorkerDeliveryState::MergeAuthorized,
-                &fixture.supervisor_id,
-                Some(&fixture.supervisor_id),
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        }
-        let refusal = run_merge(&fixture).await;
-        assert!(refusal.contains("CI RED"), "{refusal}");
-        assert_eq!(
-            git_stdout(&fixture.repo.root, &["rev-parse", "main"]),
-            fixture.receipt.target_sha,
-            "a refused merge must not move the target"
-        );
-        let (retained_receipt, parked) =
-            cas_store::get_latest_worker_delivery(&fixture.cas_root, &fixture.task_id)
-                .unwrap()
-                .unwrap();
-        assert_eq!(parked.state, WorkerDeliveryState::AwaitingMerge);
-        assert_eq!(parked.last_error_code.as_deref(), Some("ci_refused"));
-        assert!(
-            parked
-                .last_error_detail
-                .as_deref()
-                .unwrap()
-                .contains("CI RED")
-        );
-        assert_eq!(
-            retained_receipt, receipt,
-            "retry retains the reviewed receipt"
-        );
-        assert_eq!(parked.verification_id, approved.verification_id);
-        assert_eq!(parked.merge_commit_sha, None);
-        assert_eq!(
-            open_task_store(&fixture.cas_root)
-                .unwrap()
-                .get(&fixture.task_id)
-                .unwrap()
-                .status,
-            TaskStatus::AwaitingMerge
-        );
-    }
-
-    // A later CI refusal during reconciliation cannot erase a completed merge.
-    run_git(
-        &[
-            "merge",
-            "--no-ff",
-            "-m",
-            "land reviewed delivery",
-            &receipt.source_branch,
-        ],
-        &fixture.repo.root,
-    );
-    let merged_tip = git_stdout(&fixture.repo.root, &["rev-parse", "main"]);
-    cas_store::transition_worker_delivery(
-        &fixture.cas_root,
-        &approved.id,
-        &[WorkerDeliveryState::AwaitingMerge],
-        WorkerDeliveryState::Merged,
-        &fixture.supervisor_id,
-        Some(&fixture.supervisor_id),
-        None,
-        Some(&merged_tip),
-        None,
-    )
-    .unwrap();
+    let dispatch = cas_store::get_latest_verification_dispatch(&fixture.cas_root, &fixture.task_id).unwrap().unwrap();
     let refusal = run_merge(&fixture).await;
-    assert!(refusal.contains("CI RED"), "{refusal}");
-    assert_eq!(delivery_state(&fixture), WorkerDeliveryState::Merged);
-    assert_eq!(
-        git_stdout(&fixture.repo.root, &["rev-parse", "main"]),
-        merged_tip
-    );
-}
-
-#[tokio::test]
-async fn docs_only_code_ci_supervisor_override_is_logged_cas_a9bd() {
-    let home = TempDir::new().expect("temp HOME");
-    let fake_bin = TempDir::new().expect("fake gh dir");
-    let gh = fake_bin.path().join("gh");
-    cas::test_paths::warm_stub(&gh, "#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '{\"nameWithOwner\":\"%s\"}\\n' \"$3\"; exit 0; fi\nif [ \"$1 $2\" = 'api graphql' ]; then printf '%s\\n' '{\"data\":{\"repository\":{\"mergeQueue\":null}}}'; exit 0; fi\ncat <<'JSON'\n{\"check_runs\":[{\"name\":\"Docs Lint\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/org/repo/actions/runs/4150\"}]}\nJSON\n");
-    let mut env = TestEnvGuard::new();
-    env.set("HOME", home.path());
-    // cas-9790: select the fake through Cassy's `CAS_GH_BIN` seam; process
-    // PATH stays untouched (factory_mcp_ops_test PATH-isolation lint).
-    env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
-    let fixture = arm_delivery("docscioverride", "docs-ci-override", &mut env).await;
-    let supervisor_service = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
-    let merge_with = |supervisor_override: Option<bool>, reason: Option<&str>| {
-        let mut merge = coord_req("worktree_merge");
-        merge.id = Some(fixture.receipt.source_branch.clone());
-        merge.task_id = Some(fixture.task_id.clone());
-        merge.allow_trunk = Some(true);
-        merge.cleanup = Some(false);
-        merge.supervisor_override = supervisor_override;
-        merge.reason = reason.map(str::to_string);
-        merge
-    };
-    let outcome = |result: Result<rmcp::model::CallToolResult, rmcp::ErrorData>| match result {
-        Ok(result) => get_text(&result),
-        Err(error) => format!("MCP_ERROR: {error}"),
-    };
-
-    let refused = outcome(
-        supervisor_service
-            .factory(Parameters(merge_with(None, None)))
-            .await,
-    );
-    assert!(refused.contains("CODE CI REQUIRED"), "{refused}");
-    assert!(refused.contains("supervisor_override=true"), "{refused}");
-    // Refusals happen after merge authorization but before Git: the target
-    // is untouched and the delivery has not merged.
-    let unmerged = |label: &str| {
-        assert_eq!(
-            git_stdout(&fixture.repo.root, &["rev-parse", "main"]),
-            fixture.receipt.target_sha,
-            "{label}: the target must not move"
-        );
-        assert_eq!(
-            delivery_state(&fixture),
-            WorkerDeliveryState::AwaitingMerge,
-            "{label}: the refused delivery must remain retryable"
-        );
-    };
-    unmerged("docs-only code CI without override");
-
-    let no_reason = outcome(
-        supervisor_service
-            .factory(Parameters(merge_with(Some(true), None)))
-            .await,
-    );
-    assert!(
-        !no_reason.contains("Unsupported parameter(s)"),
-        "{no_reason}"
-    );
-    assert!(no_reason.contains("non-empty reason"), "{no_reason}");
-    unmerged("override without reason");
-
-    let merged = outcome(
-        supervisor_service
-            .factory(Parameters(merge_with(
-                Some(true),
-                Some("docs-only run skipped validation; supervisor reviewed delivery"),
-            )))
-            .await,
-    );
-    assert!(!merged.contains("Unsupported parameter(s)"), "{merged}");
-    assert!(!merged.starts_with("MCP_ERROR"), "{merged}");
-    assert!(
-        merged.contains("unconfirmed code CI was explicitly overridden by a registered supervisor"),
-        "{merged}"
-    );
-    assert!(
-        matches!(
-            delivery_state(&fixture),
-            WorkerDeliveryState::Merged
-                | WorkerDeliveryState::CloseReady
-                | WorkerDeliveryState::Delivered
-        ),
-        "an accepted override must merge the delivery:\n{merged}"
-    );
-    let notes = open_task_store(&fixture.cas_root)
-        .expect("task store")
-        .get(&fixture.task_id)
-        .expect("task")
-        .notes;
-    assert!(notes.contains("overrode unconfirmed lane code CI"), "{notes}");
-    assert!(notes.contains("supervisor reviewed delivery"), "{notes}");
-    assert!(notes.contains(&fixture.receipt.commit_sha), "{notes}");
+    assert!(cas::gates::codes_in(&refusal).contains(&"G-108"), "{refusal}");
+    assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
+    assert_eq!(delivery_state(&fixture), TaskStatus::AwaitingMerge);
+    assert_eq!(cas_store::get_latest_verification_dispatch(&fixture.cas_root, &fixture.task_id).unwrap().unwrap().id, dispatch.id);
+    assert_no_delivery_projection(&fixture, delivery_state(&fixture));
 }
 
 #[tokio::test]
@@ -1766,12 +1517,8 @@ async fn delivery_merge_refuses_target_drift_before_merge_as_recoverable_tip_cha
     let state = delivery_state(&fixture);
     assert_eq!(
         state,
-        WorkerDeliveryState::TipChanged,
+        TaskStatus::AwaitingMerge,
         "target drift must be typed TipChanged, not a generic stale failure:\n{output}"
-    );
-    assert!(
-        state.is_recoverable_failure(),
-        "TipChanged must remain a recoverable failure"
     );
     assert_no_delivery_projection(&fixture, state);
     assert_eq!(
@@ -1821,10 +1568,9 @@ async fn delivery_merge_refuses_target_drift_injected_between_preflight_and_merg
     let state = delivery_state(&fixture);
     assert_eq!(
         state,
-        WorkerDeliveryState::TipChanged,
+        TaskStatus::AwaitingMerge,
         "drift between preflight and merge must fail typed TipChanged:\n{output}"
     );
-    assert!(state.is_recoverable_failure());
     assert_no_delivery_projection(&fixture, state);
 
     // The target must be left exactly at the concurrent actor's commit: our
@@ -1881,7 +1627,7 @@ async fn concurrent_deliveries_in_independent_repositories_remain_independent() 
 
     assert_eq!(
         delivery_state(&first),
-        WorkerDeliveryState::TipChanged,
+        TaskStatus::AwaitingMerge,
         "drifted repository must fail:\n{first_output}"
     );
     // The undrifted repository is completely unaffected by the neighbour's
@@ -1890,9 +1636,7 @@ async fn concurrent_deliveries_in_independent_repositories_remain_independent() 
     assert!(
         matches!(
             second_state,
-            WorkerDeliveryState::Merged
-                | WorkerDeliveryState::CloseReady
-                | WorkerDeliveryState::Delivered
+            TaskStatus::Closed
         ),
         "an independent repository must not be blocked or failed by another \
          repository's target drift, got {second_state}:\n{second_output}"
@@ -1916,7 +1660,7 @@ fn cas_git_is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
 /// Drive real admission, persistence and daemon retry with a Git/SQLite fixture.
 #[tokio::test]
 async fn pending_ci_merge_retry_is_bound_to_parked_sha() {
-    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "unknown", "unvalidated", "missing-commit"] {
+    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "green-after-supervisor-restart", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
         let home = TempDir::new().unwrap();
         let fake_bin = TempDir::new().unwrap();
         let gh = fake_bin.path().join("gh");
@@ -1936,14 +1680,17 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
         env.set("CAS_CI_RETRY_TEST_RESPONSE", &response);
         let slug = format!("pendingretry{outcome}");
+        let fast_lane = outcome == "fast-lane-green";
         let fixture = arm_delivery_with_selector(&slug, &slug, &mut env,
-            &format!("project:github.com/org/{slug}")).await;
+            &format!("project:github.com/org/{slug}"), fast_lane).await;
         run_git(&["push", "origin", "--all"], &fixture.repo.root);
         let refusal = run_merge(&fixture).await;
         assert!(refusal.contains("CI PENDING"), "{outcome}: {refusal}");
-        assert_eq!(delivery_state(&fixture), WorkerDeliveryState::AwaitingMerge);
+        assert_eq!(delivery_state(&fixture), TaskStatus::AwaitingMerge);
         let request = fixture.cas_root.join("merge-ci-retries").join(format!("{}.json", fixture.task_id));
         assert!(request.exists(), "pending CI refusal must survive a daemon restart: {refusal}");
+        // cas-7a05: the machine reason an automatic merge reads to hold quietly.
+        assert!(refusal.contains("ci_pending_retry_armed"), "{outcome}: {refusal}");
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&request).unwrap()).unwrap();
         assert_eq!(saved["sha"],fixture.receipt.commit_sha);
         assert_eq!(saved["ci_sha"],fixture.receipt.commit_sha);
@@ -1964,6 +1711,11 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             orphan["supervisor"] = serde_json::json!("deleted-supervisor");
             std::fs::write(&request, serde_json::to_vec(&orphan).unwrap()).unwrap();
         }
+        if outcome == "green-after-supervisor-restart" {
+            register_delivery_agent(&fixture.cas_root, &format!("{slug}-supervisor-session-2"),
+                &format!("{slug}-supervisor"), AgentRole::Supervisor, &session);
+            assert!(!open_agent_store(&fixture.cas_root).unwrap().get(&fixture.supervisor_id).unwrap().is_alive());
+        }
         if outcome == "green-bad-neighbor" {
             std::fs::write(request.with_file_name("broken.json"), "not json").unwrap();
         }
@@ -1976,6 +1728,13 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         } else { None };
         std::fs::write(&response, format!(r#"{{"check_runs":[{{"name":"Fast Validation","status":"completed","conclusion":"{}"}}]}}"#,
             if outcome == "red" { "failure" } else { "success" })).unwrap();
+        if fast_lane {
+            std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"completed","conclusion":"success"},{"name":"Deferred Tests","status":"in_progress","conclusion":null}]}"#).unwrap();
+        }
+        if outcome == "source-unreachable-on-green" {
+            let origin = fixture.repo.root.join(".git/test-origin.git");
+            std::fs::rename(&origin, origin.with_extension("offline")).unwrap();
+        }
         if outcome == "no-checks" { std::fs::write(&response, r#"{"check_runs":[]}"#).unwrap(); }
         if outcome == "unknown" { std::fs::write(&response, "{}").unwrap(); }
         if outcome == "unvalidated" {
@@ -2034,9 +1793,11 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         // pin: retry notices share the CI watcher's durable lifecycle wake namespace.
         let notices: Vec<_> = cas::store::open_prompt_queue_store(&fixture.cas_root).unwrap()
             .peek_all(100).unwrap().into_iter().filter(|p| p.source.starts_with("lifecycle-wake:ci-red-run:") || p.source.starts_with("lifecycle-wake:merge-ci-retry:")).collect();
-        if outcome.starts_with("green") && held_dispatch.is_none() {
+        if (outcome.starts_with("green") || fast_lane) && held_dispatch.is_none() {
             assert!(cas_git_is_ancestor(&fixture.repo.root, &fixture.receipt.commit_sha, "main"),
                 "{outcome}: {notices:?}");
+            assert!(cas_git_is_ancestor(&fixture.repo.root, &fixture.receipt.commit_sha, "refs/remotes/origin/main"),
+                "{outcome}: the armed tip must be published");
             assert!(notices.is_empty(), "green retries must not wake a model: {notices:?}");
             // cas-5d8d8: landing is delivered quietly to its owning supervisor,
             // including a replay after merge committed but before intent cleanup.

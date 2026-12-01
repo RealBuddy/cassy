@@ -38,6 +38,24 @@ impl SyncQueue {
         Ok(())
     }
 
+    /// The newest pull watermark of this store: the personal pull or the
+    /// team pull for `project_id`, whichever is later.
+    pub fn newest_pull_at(
+        &self,
+        team_id: Option<&str>,
+        project_id: Option<&str>,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        let mut keys = vec!["last_pull_at".to_string()];
+        if let (Some(team_id), Some(project_id)) = (team_id, project_id) {
+            keys.push(format!("last_team_pull_at_{team_id}_{project_id}"));
+        }
+        keys.iter()
+            .filter_map(|key| self.get_metadata(key).ok().flatten())
+            .filter_map(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
+            .map(|at| at.with_timezone(&chrono::Utc))
+            .max()
+    }
+
     /// Delete sync metadata value.
     pub fn delete_metadata(&self, key: &str) -> Result<(), CasError> {
         let conn = self.conn.lock().unwrap();

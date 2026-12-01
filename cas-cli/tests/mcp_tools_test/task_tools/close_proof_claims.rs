@@ -18,17 +18,7 @@ async fn cas_b8e8_close_proof_claims_need_a_receipt() {
         "[verification]\nenabled = false\n",
     )
     .unwrap();
-    cas_store::SqliteArtifactStore::open(&root)
-        .unwrap()
-        .record_local(&cas_store::NewArtifact {
-            id: "art-1234abcd".into(),
-            task_id: "cas-proof".into(),
-            name: "receipt.log".into(),
-            mime: "text/plain".into(),
-            size_bytes: 1,
-            sha256: "a".repeat(64),
-        })
-        .unwrap();
+    let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
     std::fs::write(root.join("Proof.log"), "PASS\n").unwrap();
     std::fs::write(env.home().join("Proof.log"), "PASS\n").unwrap();
     let refused = [
@@ -93,7 +83,7 @@ async fn cas_b8e8_close_proof_claims_need_a_receipt() {
                 .map(|(reason, citation)| (*reason, Some(*citation))),
         )
         .chain(accepted.iter().map(|reason| (*reason, None)));
-    for (reason, rejection) in cases {
+    for (index, (reason, rejection)) in cases.enumerate() {
         // One project, one fresh task per reason: the same title by design.
         let request: cas_mcp::TaskRequest = serde_json::from_value(serde_json::json!({
             "action": "create", "title": "Proof claim boundary", "priority": 2,
@@ -102,6 +92,18 @@ async fn cas_b8e8_close_proof_claims_need_a_receipt() {
         .unwrap();
         let created = unified.task(Parameters(request)).await.unwrap();
         let id = extract_task_id(&extract_text(created)).unwrap().to_string();
+        let artifact_id = format!("art-{index:08x}");
+        if reason.contains("art-1234abcd") {
+            artifacts.record_local(&cas_store::NewArtifact {
+                id: artifact_id.clone(),
+                task_id: id.clone(),
+                name: "receipt.log".into(),
+                mime: "text/plain".into(),
+                size_bytes: 1,
+                sha256: "a".repeat(64),
+            }).unwrap();
+        }
+        let reason = reason.replace("art-1234abcd", &artifact_id);
         service
             .cas_task_start(Parameters(IdRequest { id: id.clone() }))
             .await
@@ -116,7 +118,7 @@ async fn cas_b8e8_close_proof_claims_need_a_receipt() {
             .cas_task_close(Parameters(TaskCloseRequest {
                 no_delivery: None,
                 id: id.clone(),
-                reason: Some(reason.to_string()),
+                reason: Some(reason.clone()),
                 stranded_branch_override: None,
                 supervisor_override: None,
                 search_manifest: None,

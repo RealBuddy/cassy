@@ -11,7 +11,7 @@ Tests assert behavior or stable machine identifiers such as error codes and rule
 
 Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, `memory`, `search`, `verification`). Call them with your harness's prefix: `mcp__cas__` in Claude Code, `mcp__cs__` in Codex, `cas__` in Grok, `cas_` in OpenCode.
 
-The launch contract carries start, one task at a time, push, close and the 80% checkpoint; this skill adds what it does not.
+The launch contract carries the lifecycle. Green lane CI on the exact tip plus named tests is the proof; missing local receipts and upkeep warn at park.
 
 ## Lifecycle
 
@@ -21,7 +21,11 @@ The launch contract carries start, one task at a time, push, close and the 80% c
    scaffold proof with `cas qa ledger init --task <id>` and validate with
    `cas qa ledger check <path> --task <id>`. Follow [close-gate.md](references/close-gate.md) and
    [verify-before-claim](../verify-before-claim/SKILL.md), then close with
-   `task action=close reason="PASS <sha>: <proof>"`.
+   `task action=close reason="PASS <sha>: <proof>"`. Optionally run
+   `verification action=self_review task_id=<id> head_sha=<pushed-tip> summary="<planned close reason>"`
+   to get the shared pre-merge verifier's findings before park. Read them with
+   `verification action=self_review task_id=<id>`. Self-review is advisory: missing,
+   pending, stale or failing results are logged and counted while park proceeds.
 3. A park reads `PARKED … awaiting merge verdict; nothing more to do`; the
    verdict wakes you once. VERIFICATION REQUIRED and MERGE REQUIRED refusals
    follow [recovery.md](references/recovery.md).

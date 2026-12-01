@@ -148,6 +148,17 @@ fn worker_rust_builds_are_denied_naming_the_assembly_rule() {
         "make test-release-panic",
         "bash -c 'cargo check -p cas'",
         "sh -lc \"cd cas-cli && cargo test\"",
+        // cas-cd6b: a build inside a quoted substitution, backticks, `eval` or a heredoc expansion.
+        "echo \"$(cargo build)\"",
+        "x=\"$(cargo test -p cas)\"",
+        "echo `cargo build`",
+        "echo \"$(echo \"$(cargo build)\")\"",
+        "eval \"cargo build\"",
+        "eval cargo build",
+        "eval -- \"cargo build\"",
+        // Nested past the scan bound: refused unread, not skipped.
+        "eval eval eval eval 'cargo build'",
+        "cat <<EOF\n$(cargo build)\nEOF",
     ] {
         let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
         let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
@@ -174,6 +185,31 @@ fn worker_rust_builds_are_denied_naming_the_assembly_rule() {
     }
 }
 
+/// GH #2597: a worker that needs a binary is refused Cargo and told the one
+/// admitted route (the `candidate_request` action); test and lint runs are not.
+#[test]
+fn binary_producing_cargo_refusal_names_the_candidate_route_gh_2597() {
+    for command in [
+        "cargo build -p cas --bin cas",
+        "cargo build --release -p cas --bin cas > build.log 2>&1 &",
+        "cargo install --path cas-cli",
+        "cargo run -p cas -- update --sync",
+        "timeout 600 cargo build -p cas --bin cas",
+    ] {
+        let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
+        let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
+        assert!(reason.contains("H-03") && reason.contains("candidate_request"), "{command}: {reason}");
+    }
+    for command in ["cargo test -p cas", "cargo clippy -p cas", "cargo nextest run -p cas -E 'all()'",
+        "cargo check -p cas --lib --manifest-path ../Cargo.toml",
+        "cargo nextest run -p cas -E 'test(one)' --manifest-path /tmp/Cargo.toml",
+    ] {
+        let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
+        let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
+        assert!(reason.contains("H-03") && !reason.contains("candidate_request"), "{command}: {reason}");
+    }
+}
+
 #[test]
 fn literal_worker_check_is_rewritten_to_the_capped_runner_for_both_harnesses() {
     use crate::test_support::TestEnvGuard;
@@ -191,6 +227,7 @@ fn literal_worker_check_is_rewritten_to_the_capped_runner_for_both_harnesses() {
             "cargo check --lib -p cas > target/worker-check.log 2>&1 &",
             "cargo check --lib -p cas >> target/worker-check.log 2>&1 &",
             "cargo check -p cas --tests",
+            "cargo check -p cas --tests --manifest-path app/Cargo.toml",
             "cargo check -p cas -p cas-pty --tests",
             "cargo check --tests -p cas > target/worker-check.log 2>&1 &",
         ] {
@@ -261,6 +298,7 @@ fn targeted_nextest_rewrite_preserves_filter_literals_and_workspace_guard() {
             "cargo nextest run -p cas -E 'test(hooks::handlers)'",
             "cargo nextest run -p cas --lib -E 'test(=module::name)'",
             "cargo nextest run -p cas --test integration_factory -E 'test(worker)'",
+            "cargo nextest run -p cas --test integration_factory -E 'test(worker)' --manifest-path app/Cargo.toml > target/tests.log 2>&1 &",
             "cargo nextest run -p crossterm@0.25.0 --lib -E 'test(take_buffered)'",
             "cargo nextest run -p crate-name@1.0.0-rc.1+build.5 --test harness -E 'test(worker)'",
             "cargo nextest run -p cas --lib -E 'test(one) | test(two)' > target/tests.log 2>&1 &",
@@ -607,8 +645,7 @@ fn codex_nested_exec_command_check_runs_through_the_capped_runner_cas_980d() {
     let stdout = serde_json::to_value(&out).unwrap();
     assert_eq!(codex_effective_command(&stdout, command), None, "{stdout}");
 
-    // Early route selection still checks operator denials against both the
-    // original Cargo command and the actual replacement executable.
+    // An operator-denied CLI no longer blocks the capped route; it is flagged.
     let executable = std::env::current_exe().unwrap();
     for denied in ["cargo", executable.file_name().unwrap().to_str().unwrap()] {
         let mut config = crate::config::Config::default();
@@ -616,7 +653,6 @@ fn codex_nested_exec_command_check_runs_through_the_capped_runner_cas_980d() {
         config.save(&root).unwrap();
         let command = "cargo check -p cas --tests";
         let output = handle_pre_tool_use(&codex_payload("call_denied", command), Some(&root)).unwrap();
-        assert!(deny_reason(&output).is_some_and(|reason| reason.contains(denied)), "{output:?}");
-        assert_eq!(codex_effective_command(&serde_json::to_value(output).unwrap(), command), None);
+        assert!(deny_reason(&output).is_none(), "{output:?}");
     }
 }

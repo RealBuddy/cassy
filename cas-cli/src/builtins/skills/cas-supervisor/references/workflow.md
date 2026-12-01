@@ -13,7 +13,7 @@ Spawn with `isolate=true`: each worker gets its own worktree and branch, and lan
 
 **Severity × reach for review findings.** Every finding names its impact, reach and journey with `severity:money|data_loss|broken|awkward|cosmetic`, `reach:main|secondary|theoretical` and `journey:<id>` labels plus `repro` and `affected` for observed failures; see `docs/qa/triage.md`. Priority derives from those labels, so do not hand-pick P0: a code-read finding is theoretical P4 backlog, a reproduced main-journey failure outranks it, and money or data loss on a declared main journey is the only theoretical exception (P2). Declare main journeys in `docs/qa/journeys.yaml` and set `factory.focus_mode` for inherited operator intent. A nit never reopens a merged task. At release prep, `cas qa polish --epic <id>` lists warnings by file; batch observed improvements or leave them in the backlog.
 
-**Verification tiers.** Close records the tier. Tier 0 (docs, non-agent Markdown, `CHANGELOG.md`, or tests and journeys only) gets no independent verifier and walks no journeys. Tier 1 gets its own pre-merge verifier in every QA mode. Tier 2 (guards and hooks, `.github/workflows`, `scripts/release*`, integration and close-gate code) also needs an `Adversarial probe:` ledger row. The release cut combines existing merge approvals and the green frozen-train receipt; it needs no separate review ledger.
+**Verification tiers.** Close records the tier. Tier 0 (docs, non-agent Markdown, `CHANGELOG.md`, or tests and journeys only) gets no independent verifier and walks no journeys. Tier 1 gets its own pre-merge verifier in every QA mode. Tier 2 (guards and hooks, `.github/workflows`, `scripts/release*`, integration and close-gate code) also needs an `Adversarial probe:` ledger row. The release version PR uses the same merge queue proof as deliveries.
 
 **Standalone follow-up work.** For one loose task after an epic closes, create the task and spawn onto it rather than a single-child epic; an open, unassigned `task_id` authorizes the spawn:
 
@@ -34,11 +34,11 @@ A worker cannot recover a goal or a proof method the brief never named, so fill 
 | Scope: files to edit, and what is off-limits | `description` (or `design`) |
 | Acceptance: the observable pass condition | `acceptance_criteria` |
 | Proof expected: the touched tests; never name suites or evals | `proof_targets`, `demo_statement`, or the named command or grep in `acceptance_criteria` |
-| Test plan: extend one existing test; assert behaviour, ids or codes; no message/text assertions; failing-first ([Fewest tests](../../cas-writing-tests/SKILL.md#fewest-tests)) | `acceptance_criteria` or `design` |
+| Test plan: extend one existing test; assert behaviour, ids or codes; no message/text assertions; failing-first is optional ([Fewest tests](../../cas-writing-tests/SKILL.md#fewest-tests)) | `acceptance_criteria` or `design` |
 
 A brief names a full or stress run only as a named, justified exception.
 
-For rule-driven work, cite each rule id and its verbatim stakeholder scope. Declare known causal anchors with `Rule-driven sites:` (`rule_id`, `path`, `anchor`) or require them in the close receipt; code and tests carry `cas-rule: <id> scope: <JSON string>` comments. Unrelated work does not inherit the rule's scope.
+For rule-driven work, declare causal code and test anchors with `Rule-driven sites:` (`rule_id`, `path`, `anchor`, `scope`) in the brief or close receipt. Use the verbatim stakeholder scope without adding source comments or including unrelated work.
 
 Tasks with `qa.user_facing_labels` need a `demo_statement` (`As a <user>, I <do X> and see <Y>`). Human-facing output follows [DESIGN.md first](../../design-spec/references/design-md-first.md); name the target project only when it is not the worker's checkout, and review the close's `design:` line against the output.
 
@@ -111,7 +111,7 @@ Before landing a lane, check that the worker's capped `check: PASS <sha>` and ta
 G-61 changed-test stability covers Jest, Vitest and Playwright as well as Rust: the worker runs `cas factory worker-check --cas-root "$CAS_ROOT" -- jest|vitest|playwright <files>`, and the refusal names the exact command. Never waive it as cargo-only.
 
 - **Contract changes first.** If the diff changes a public contract (API shape, persisted field, CLI/MCP response, or behavior callers rely on), search for tests that still pin the old contract, for example `git grep -n '<old contract token>' -- '*test*'`, and update or reject the lane.
-- **Lane CI.** The merge refuses red, pending or unvalidated code CI and names the gate; a pending refusal arms an exact-SHA retry that merges on green. Override red or unvalidated CI with `supervisor_override=true` and a reason only for a CI defect, never to skip a real failure.
+- **Lane CI.** The merge refuses red, pending or unvalidated code CI; a pending refusal arms an exact-SHA retry that merges on green. Rerun infrastructure failures, repair code failures, and ensure code CI actually runs.
 
 `force=true` merges a dirty worktree; never use it over a worker's uncommitted work without the operator. `allow_trunk=true` is only for a genuine missing-target fallback to trunk.
 
@@ -152,7 +152,10 @@ Workers commit directly and close their own tasks. Review their commits, then ap
 
 ### Lessons must remove causes
 
-Fix a recurring failure on the highest rung that fits: a default or auto-fix, then a seconds-long preflight, then a gate row, prose last. A lesson learned twice needs an open P0/P1 task that removes the cause, not another note. Tag lessons `operation:release-cut|spawn|report|epic-close`; starting that operation surfaces them.
+Fix recurring Cassy friction at the source as a default, auto-fix or warning.
+A new blocking gate needs operator sign-off or must replace a deleted gate.
+One manual workaround is fine; file only when it recurs. Upkeep is generated
+or warned at release prep, never a park refusal.
 
 ## Handling Blockers
 
@@ -179,25 +182,6 @@ with `scripts/release.sh --hotfix`.
 as a hotfix release.
 <!-- cas-src:end -->
 
-## Before freeze
-
-<!-- cas-src:begin -->
-At the exact train tip, `train_freeze` dispatches or adopts `full-validation.yml`
-and returns its run URL (train branches have no push CI). Read green for that
-SHA. If no run is reported, read its skip/failure reason; the manual command is
-`gh workflow run full-validation.yml --ref <train branch>`. On that tip run
-`cargo tree -i aws-lc-rs --target x86_64-unknown-linux-gnu` (empty graph), capped
-`cargo nextest run -p cas --lib -E 'test(gates::registry_tests)'`, and
-`python3 scripts/check-test-shape.py`. Lint the committed
-notes with `python3 scripts/release-train-announce.py --lint <draft>`.
-<!-- cas-src:end -->
-
-Draft, commit and lint notes while jobs run, before the suite goes green. Once
-frozen, inspect suite jobs between short reminders until terminal; do not wait
-blind on a long reminder or use a blocking watch. A newer tip needs its own proof.
-
-Lift a release freeze on your own train with `factory action=train_freeze id=<train> decision=lift reason="<why>"` only when a Cassy gate blocks the cut on a green frozen tip or the operator asked for new work in the release, never as a CI hold. The lift is recorded on the train and sent to the operator; a freeze the operator applied in Commander (or one from before supervisor lifts existed) stays theirs unless they set `release.supervisor_lifts_operator_freeze`.
-
 ## Queue precheck
 
 <!-- cas-src:begin -->
@@ -218,7 +202,7 @@ commands the project's CLAUDE.md or AGENTS.md names) are the precheck.
    <!-- cas-src:end -->
 4. Run the final assembled-tree gate:
    <!-- cas-src:begin -->
-   On Cassy's release train, `train_freeze` immediately dispatches or adopts the full set (`full-validation.yml`: six Rust shards, web, journeys and doctests) once per frozen train tip; a repair tip gets one run of its own, and a run that stays queued with zero jobs for ninety seconds is replaced once at the same head. Read the complete log artifact and failure list. A known red holds `train_merge` until green or a visible supervisor override for that run; do not treat a baseline red as safe. A repair targeting the frozen train merges once its lane's two no-build checks pass, without waiting for its unfinished Rust impact jobs (a finished red one still refuses), because the frozen tip's full set supplies its Rust proof. `scripts/release.sh` requires a green full-set receipt for the train tip before version preparation, so run no local pre-cut full suite. The merge queue remains the final-tree gate and proves the version commit once. Workers run only touched tests before park; batch QA owns the release's user-path walk.
+   Cassy deliveries target main through the merge queue. Keep lane CI and pre-merge verification. The queue runs the full suite on each landing tree; `scripts/release.sh` prepares the version PR from green main. Workers run touched tests before park; batch QA owns the user-path walk.
    <!-- cas-src:else -->
    the epic's single full-suite run on the tree that lands; skip it when CI already ran it. Workers run only the tests covering the lines they touched, before park. The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic. QA walks impacted journeys once per release batch. Read receipts; never rerun a passing check. Without check-runs on the exact default-branch SHA, run the project's full suite (the commands its CLAUDE.md or AGENTS.md names) on that SHA. A matching code tree reuses its durable PASS. On exit 0, note on the epic: `ASSEMBLY_PROOF: head=<epic tip sha> result=PASS command=<cmd> log=<path>`, with the log under `[factory] artifacts_root/<epic-id>/`.
    <!-- cas-src:end -->

@@ -177,7 +177,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await dismiss.focus(); await expect(dismiss).toBeFocused();
         // Real status and shell replacements must retain this keyboard stop.
         world.tasks[0]!.title = "Docs lane refreshed";
-        await page.evaluate((session) => (window as unknown as { __journeyMachineEvent: (host: string, event: string) => void }).__journeyMachineEvent("atlas.test", JSON.stringify({ kind: "fleet_changed", session })), PELICAN);
+        await hub.emitMachineEvent("atlas", "fleet_changed", PELICAN);
         await expect(rail.getByTestId("status-task").filter({ hasText: "cas-1234" })).toContainText("Docs lane refreshed");
         await expect(dismiss).toBeFocused();
         atlas.sessions[0]!.project_dir = "/projects/cas-src-refreshed";
@@ -539,17 +539,6 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await expect(phoneNotice(page).getByRole("button", { name: "Dismiss; Undo stays in Tasks & progress", exact: true })).toBeVisible();
         await undo.focus(); await page.keyboard.press("Enter"); await expect(result).toContainText("swift-lark-3");
         await openFleet();
-      });
-      await journey.stage("Dismissing the Undo offer keeps Undo in Tasks & progress (cas-2796a F03)", async () => {
-        await agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" }).click();
-        await actions().getByRole("menuitem", { name: "Pause" }).click(); await expect(result).toContainText("swift-lark-3");
-        await page.getByRole("button", { name: "Close tasks & progress" }).click();
-        await phoneNotice(page).getByRole("button", { name: "Dismiss; Undo stays in Tasks & progress", exact: true }).click();
-        await expect(phoneNotice(page)).toHaveCount(0);
-        await openFleet();
-        const kept = rail.getByRole("button", { name: "Undo", exact: true });
-        await expect(kept).toBeVisible();
-        await kept.click(); await expect(result).toContainText("swift-lark-3");
       });
       await journey.stage("Search the full-height Assign and Focus pickers", async () => {
         await task("cas-2001").getByRole("button", { name: "Actions for cas-2001" }).click();

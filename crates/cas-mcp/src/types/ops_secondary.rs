@@ -387,7 +387,7 @@ pub struct VerificationRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::verification_action_schema",
-        description = "Operation. batch_receipt: immutable PASS ledger in qa.mode=batch (registered supervisor, no self-review). qa_record: independent reviewer's verdict. qa_waive: logged supervisor waiver; qa_request: open review; qa_status: rounds and batch receipts. qa_reconcile: retire obsolete QA children of one closed task (registered supervisor), preserving current rounds/evidence. external_verify: receipted supervisor-only external checks."
+        description = "Operation. self_review: worker pre-park review; summary=close reason, omit head_sha to read. batch_receipt: immutable supervisor-only batch PASS. qa_record: independent verdict; qa_waive: logged waiver; qa_request/qa_status: open/read QA. qa_reconcile: retire obsolete children, preserving current evidence. external_verify: supervisor-only checks."
     )]
     pub action: String,
 
@@ -480,7 +480,7 @@ pub struct VerificationRequest {
 
     /// Explicit waiver or reopened QA binding, checked against the live pushed task tip.
     #[schemars(
-        description = "qa_waive or qa_request: full SHA of the delivery's pushed task branch tip. qa_request with head_sha can review Open or InProgress work without bypassing close/merge gates. Must match the live origin branch exactly."
+        description = "self_review: pushed tip (local_merge: local). qa_waive or qa_request: full SHA of the delivery's pushed task branch tip. qa_request with head_sha can review Open or InProgress work without bypassing close/merge gates. Must match the live origin branch exactly."
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_sha: Option<String>,
@@ -673,7 +673,7 @@ pub struct FactoryRequest {
     pub json: Option<bool>,
 
     /// Return the original unabridged GC report.
-    #[schemars(description = "gc_report/gc_cleanup: original full report including raw status; incompatible with limit/offset")]
+    #[schemars(description = "worker_status, epic_status, remind_list, gc_report/gc_cleanup: full detail. gc_report/gc_cleanup: incompatible with limit/offset")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 
@@ -740,7 +740,7 @@ pub struct FactoryRequest {
     pub task_id: Option<String>,
 
     /// Ordered task queue for one spawned worker, replacement pending IDs for
-    /// worker_queue, or exact parked delivery order for train_merge id=<epic>.
+    /// worker_queue.
     #[serde(default)]
     pub task_ids: Option<Vec<String>>,
 
@@ -1052,7 +1052,7 @@ pub struct CoordinationRequest {
     pub json: Option<bool>,
 
     /// Original GC report including complete machine-status lines.
-    #[schemars(description = "gc_report/gc_cleanup: unabridged; not with limit/offset")]
+    #[schemars(description = "worker_status, epic_status, remind_list, gc_report/gc_cleanup: full detail; GC not with limit/offset")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 
@@ -1073,7 +1073,7 @@ pub struct CoordinationRequest {
     pub external_ref: Option<String>,
 
     /// Immutable idempotency key for external-work mutations; claim_status lookup key.
-    #[schemars(description = "External-work mutation: optional lowercase UUID request_id. claim_status: required original request_id")]
+    #[schemars(description = "spawn_workers or external-work mutation: optional UUID identifying one dispatch. Reuse it with the same arguments to recover an uncertain outcome, or use a new UUID for a deliberate new dispatch. claim_status: required original request_id")]
     #[serde(default)]
     pub request_id: Option<String>,
 
@@ -1249,11 +1249,9 @@ pub struct CoordinationRequest {
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub cleanup: Option<bool>,
 
-    /// worktree_merge only: allow an already failed lane CI result to merge.
-    /// Requires a live registered supervisor and a non-empty reason; the
-    /// decision is appended to the task notes before Git changes the target.
+    /// Legacy worktree_merge input; it cannot waive CI.
     #[schemars(
-        description = "worktree_merge only: allow a red lane CI result to merge. Requires a live registered supervisor, an explicit task_id, and a non-empty reason; records a decision note on that task. Independent of force= (dirty worktree only)."
+        description = "Legacy worktree_merge input, ignored. Rerun or repair failing CI before merging."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub supervisor_override: Option<bool>,
@@ -1325,9 +1323,9 @@ pub struct CoordinationRequest {
     #[serde(default)]
     pub completion_promise: Option<String>,
 
-    /// Reason for loop_cancel or a worktree_merge CI override.
+    /// Reason for loop_cancel or train_freeze.
     #[schemars(
-        description = "Reason for loop_cancel; worktree_merge requires a non-empty audit reason with supervisor_override=true"
+        description = "Reason for loop_cancel or train_freeze."
     )]
     #[serde(default)]
     pub reason: Option<String>,

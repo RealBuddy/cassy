@@ -12,7 +12,7 @@ mod query;
 pub(crate) mod rebind;
 mod recover_delivery;
 pub(crate) mod repo_context;
-pub(crate) mod release_train;
+pub(crate) mod retired_trains;
 pub(crate) mod repeat_review;
 pub(crate) mod source_claim;
 mod update;
@@ -112,6 +112,18 @@ impl ProjectScope {
             || task_belongs_to_project(task, self.project_id.as_deref())
             || self.accepted.contains(&task.id)
     }
+}
+
+pub(crate) fn list_ready_tasks(
+    cas_root: &std::path::Path,
+    store: &dyn cas_store::TaskStore,
+) -> cas_store::Result<Vec<cas_types::Task>> {
+    let mut tasks = store.list_ready()?;
+    tasks.retain(|task| {
+        !crate::factory_delivery_wake::ready_delivery_contained(cas_root, store, task)
+            && crate::pending_delivery::pending_branch(cas_root, store, task).is_none()
+    });
+    Ok(tasks)
 }
 
 /// Resolve one task assignee/caller token to the registered agent it names.

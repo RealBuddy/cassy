@@ -46,6 +46,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+#[cfg(target_os = "macos")]
+use crate::agent_id::{macos_bsd_info, process_executable};
+pub(crate) use crate::agent_id::process_commandline;
 use crate::mcp::tools::service::factory_ops::{
     resolve_worker_transcript_path_for_account, worker_cli_from_agent, worker_scope_paths,
 };
@@ -723,12 +726,21 @@ pub(crate) fn has_in_flight_tool_call<R: Read>(
 /// Counting the replay reopened every finished call, so an idle supervisor's
 /// unchanging tail read "tool call in flight" and the wake gate declined its
 /// reminders and relays for 12.6 h.
+///
+/// cas-7b23 (GH #2295): a turn end (the same predicate the director's liveness
+/// uses) closes every call opened before it. A call left unanswered when the
+/// turn ended is abandoned, not running, so it cannot hold a message to an
+/// idle worker. Only a call opened after the last turn end is in flight.
 fn claude_has_pending_tool_call(lines: &[String]) -> bool {
     let mut pending: std::collections::HashSet<String> = std::collections::HashSet::new();
     for line in lines {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+        if crate::mcp::tools::service::harness_observation::claude_is_turn_end(&value) {
+            pending.clear();
+            continue;
+        }
         let record = value.get("type").and_then(|t| t.as_str());
         let Some(content) = value.pointer("/message/content").and_then(|c| c.as_array()) else {
             continue;
@@ -1728,7 +1740,7 @@ pub(crate) fn background_processes_for(root_pid: u32) -> BackgroundProcessState 
         let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
             return BackgroundProcessState::Unavailable;
         };
-        let root_agent = macos_process_cmdline(root_pid)
+        let root_agent = process_commandline(root_pid)
             .and_then(|raw| agent_name_from_cmdline(&raw));
         let mut queue = VecDeque::from([root_pid]);
         let mut visited = HashSet::from([root_pid]);
@@ -1748,7 +1760,7 @@ pub(crate) fn background_processes_for(root_pid: u32) -> BackgroundProcessState 
                 let Some(start_micros) = crate::mcp::daemon::read_pid_starttime(child) else {
                     continue;
                 };
-                let raw = macos_process_cmdline(child);
+                let raw = process_commandline(child);
                 let command = raw
                     .as_deref()
                     .and_then(|raw| raw.split(|byte| *byte == 0).next())
@@ -1756,8 +1768,7 @@ pub(crate) fn background_processes_for(root_pid: u32) -> BackgroundProcessState 
                     .and_then(|arg| Path::new(arg).file_name()?.to_str())
                     .map(str::to_owned)
                     .or_else(|| {
-                        macos_process_executable(child)
-                            .ok()?
+                        process_executable(child)?
                             .file_name()?
                             .to_str()
                             .map(str::to_owned)
@@ -1818,47 +1829,6 @@ fn macos_descendant_pids(parent: u32) -> Option<Vec<u32>> {
         }
         pids.resize(pids.len() * 2, 0);
     }
-}
-
-#[cfg(target_os = "macos")]
-fn macos_process_cmdline(pid: u32) -> Option<Vec<u8>> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.try_into().ok()?];
-    // SAFETY: sysconf is a read-only query without pointer arguments.
-    let max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).ok()?;
-    let mut raw = vec![0u8; max];
-    let mut size = raw.len();
-    // SAFETY: sysctl writes at most `size` bytes into the allocated buffer.
-    // The MIB and size pointers live through the call and are not retained.
-    if unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as u32,
-            raw.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    } != 0
-    {
-        return None;
-    }
-    raw.truncate(size);
-    // KERN_PROCARGS2: argc, executable path, NUL padding, argv, environ.
-    // Return only argc arguments: an inherited environment marker must not
-    // turn an ordinary build into a supposedly persistent MCP sidecar.
-    let argc = i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?);
-    if argc <= 0 {
-        return None;
-    }
-    let mut start = 4 + raw.get(4..)?.iter().position(|byte| *byte == 0)?;
-    while raw.get(start) == Some(&0) {
-        start += 1;
-    }
-    let mut end = start;
-    for _ in 0..argc {
-        end += raw.get(end..)?.iter().position(|byte| *byte == 0)? + 1;
-    }
-    Some(raw.get(start..end)?.to_vec())
 }
 
 /// Discover immediate children spawned from *any* thread of `parent`.
@@ -1973,13 +1943,7 @@ fn is_cas_sidecar(command: &str, pid: u32) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn is_known_sidecar_commandline(command: &str, raw: &[u8]) -> bool {
-    // Match executable identity, not an argument or the truncated kernel comm.
-    // Keep walking descendants: the host's actual tool jobs still count.
-    if raw.split(|byte| *byte == 0).next().is_some_and(|arg0| {
-        Path::new(std::str::from_utf8(arg0).unwrap_or_default())
-            .file_name()
-            .is_some_and(|name| name == "codex-code-mode-host")
-    }) {
+    if is_codex_tool_host(raw) {
         return true;
     }
     if (command == "cas" || command.starts_with("cas-"))
@@ -2020,6 +1984,14 @@ fn is_known_sidecar_commandline(command: &str, raw: &[u8]) -> bool {
     .any(|marker| commandline.contains(marker))
 }
 
+fn is_codex_tool_host(raw: &[u8]) -> bool {
+    raw.split(|byte| *byte == 0)
+        .next()
+        .and_then(|arg0| std::str::from_utf8(arg0).ok())
+        .and_then(|arg0| Path::new(arg0).file_name()?.to_str())
+        .is_some_and(|name| matches!(name, "codex-code-mode-host" | "node_repl"))
+}
+
 /// Sum of user+system jiffies from `/proc/<pid>/stat` (fields 14 and 15
 /// after the parenthesized `comm`). `None` when unreadable or non-Linux.
 pub(crate) fn process_cpu_ticks(pid: u32) -> Option<u64> {
@@ -2054,11 +2026,16 @@ pub(crate) fn worker_cpu_samples(root_pid: u32) -> Option<Vec<(u32, String, u64)
                 continue; // A descendant can exit during the sample.
             };
             for child in children {
-                if !visited.insert(child) || is_cas_sidecar(&process_command_name(child), child) {
+                if !visited.insert(child) {
+                    continue;
+                }
+                let raw = process_commandline(child).unwrap_or_default();
+                let sidecar = is_known_sidecar_commandline(&process_command_name(child), &raw);
+                if sidecar && !is_codex_tool_host(&raw) {
                     continue;
                 }
                 queue.push_back(child);
-                if let Some((fingerprint, ticks)) = process_cpu_sample(child) {
+                if !sidecar && let Some((fingerprint, ticks)) = process_cpu_sample(child) {
                     samples.push((child, fingerprint, ticks));
                 }
             }
@@ -2116,7 +2093,7 @@ pub(crate) fn worker_child_samples(root: u32) -> Option<Vec<(u32, u64, u64, u64)
                 let sidecar = is_known_sidecar_commandline(command, &raw);
                 // Code-mode hosts launch real tool children. The host itself
                 // cannot prove work; daemon/MCP service subtrees cannot either.
-                if sidecar && command != "codex-code-mode-host" { continue; }
+                if sidecar && !is_codex_tool_host(&raw) { continue; }
                 if process_parent(pid) != Some(parent)
                     || crate::mcp::daemon::read_pid_starttime(parent) != Some(parent_start) { continue; }
                 queue.push_back((pid, start));
@@ -2135,15 +2112,6 @@ pub(crate) fn worker_child_samples(root: u32) -> Option<Vec<(u32, u64, u64, u64)
     { let _ = root; None }
 }
 
-pub(crate) fn process_commandline(pid: u32) -> Option<Vec<u8>> {
-    #[cfg(target_os = "linux")]
-    { std::fs::read(format!("/proc/{pid}/cmdline")).ok() }
-    #[cfg(target_os = "macos")]
-    { macos_process_cmdline(pid) }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    { let _ = pid; None }
-}
-
 pub(crate) fn process_parent(pid: u32) -> Option<u32> {
     #[cfg(target_os = "linux")]
     { parent_pid_from_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?) }
@@ -2151,19 +2119,6 @@ pub(crate) fn process_parent(pid: u32) -> Option<u32> {
     { Some(macos_bsd_info(pid)?.pbi_ppid) }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     { let _ = pid; None }
-}
-
-/// libproc's BSD info for `pid`; `None` for a zombie or a reaped process.
-#[cfg(target_os = "macos")]
-fn macos_bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>();
-    // SAFETY: libproc writes at most the allocated structure and keeps no pointer.
-    let read = unsafe { libc::proc_pidinfo(pid.try_into().ok()?, libc::PROC_PIDTBSDINFO,
-        0, info.as_mut_ptr().cast(), size as libc::c_int) };
-    if read != size as libc::c_int { return None; }
-    // SAFETY: exact-size success initializes all fields.
-    Some(unsafe { info.assume_init() })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2269,27 +2224,6 @@ fn macos_kill_identity_matches(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn macos_process_executable(pid: u32) -> Result<PathBuf> {
-    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: proc_pidpath writes at most the supplied buffer size and does
-    // not retain its pointer. The returned byte count bounds every read.
-    let written = unsafe {
-        libc::proc_pidpath(
-            pid as libc::c_int,
-            path.as_mut_ptr().cast(),
-            path.len() as u32,
-        )
-    };
-    if written <= 0 {
-        bail!("cannot read executable path for tracked pid {pid}; refusing kill");
-    }
-    let bytes = &path[..written as usize];
-    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
-    use std::os::unix::ffi::OsStrExt;
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end])))
-}
-
 /// The process `cas factory kill` must verify and stop on macOS, with the
 /// fingerprint recorded for it. Eager MCP registration stores the `cas serve`
 /// helper as `pid` and the harness as `ppid`; the helper is not the worker, so
@@ -2355,7 +2289,8 @@ fn kill_descendant_tree(root: u32) -> Option<usize> {
 
 #[cfg(target_os = "macos")]
 fn verify_macos_tracked_worker(w: &ResolvedWorker, pid: u32, fingerprint: Option<u64>) -> Result<()> {
-    let executable = macos_process_executable(pid)?;
+    let executable = process_executable(pid)
+        .with_context(|| format!("cannot read executable path for tracked pid {pid}; refusing kill"))?;
     let started_at = crate::mcp::daemon::read_pid_starttime(pid)
         .ok_or_else(|| anyhow!("cannot read start time for tracked pid {pid}; refusing kill"))?;
     let registered_at = u64::try_from(w.registered_at.timestamp_micros())
@@ -4184,6 +4119,35 @@ mod tests {
         ));
     }
 
+    /// cas-7b23 (GH #2295): the file delivery and `is-wedged` both read. A call
+    /// the turn ended without answering is abandoned and releases the worker; a
+    /// call opened after that turn end is real and still holds it.
+    #[test]
+    fn claude_turn_end_releases_an_unanswered_call_but_not_a_later_one_cas_7b23() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("transcript.jsonl");
+        let call = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{id}","name":"mcp__cas__task","input":{{}}}}]}}}}"#
+            )
+        };
+        let turn_end = r#"{"type":"system","subtype":"turn_duration","durationMs":4474000}"#;
+        std::fs::write(&path, format!("{}\n{turn_end}\n", call("toolu_stale"))).unwrap();
+        assert!(!transcript_has_in_flight_tool_call(
+            &path,
+            cas_mux::SupervisorCli::Claude
+        ));
+        std::fs::write(
+            &path,
+            format!("{}\n{turn_end}\n{}\n", call("toolu_stale"), call("toolu_live")),
+        )
+        .unwrap();
+        assert!(transcript_has_in_flight_tool_call(
+            &path,
+            cas_mux::SupervisorCli::Claude
+        ));
+    }
+
     /// cas-7e85 AC4: this is the SAME signal `classify_from_evidence` (the
     /// core of `cas factory is-wedged`) consults — a stale-by-mtime but
     /// in-flight transcript must classify Alive, not Starved, matching the
@@ -4404,6 +4368,7 @@ mod tests {
             b"node\0.../@playwright/mcp/cli.js\0"
         ));
         for (command, raw) in [
+            ("node_repl", b"/vendor/bin/node_repl\0".as_slice()),
             ("node", b"node\0node_modules/playwright/cli.js\0mcp\0".as_slice()),
             ("node", b"node\0node_modules/.bin/playwright\0mcp\0".as_slice()),
             ("npm", b"npm\0exec\0--prefix\0hub-web\0playwright\0mcp\0".as_slice()),
@@ -4416,6 +4381,7 @@ mod tests {
         for (command, raw) in [
             ("cargo", b"cargo\0test\0".as_slice()),
             ("cargo", b"cargo\0test\0codex-code-mode-host\0".as_slice()),
+            ("cargo", b"cargo\0test\0node_repl\0".as_slice()),
             ("node", b"node\0codex-code-mode-host.js\0".as_slice()),
             ("cargo-nextest", b"cargo-nextest\0nextest\0run\0".as_slice()),
             ("node", b"node\0node_modules/playwright/cli.js\0test\0".as_slice()),
@@ -5107,7 +5073,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_process_executable_reads_the_current_binary() {
-        let actual = macos_process_executable(std::process::id()).unwrap();
+        let actual = process_executable(std::process::id()).unwrap();
         let expected = std::env::current_exe().unwrap();
         assert_eq!(actual.file_name(), expected.file_name());
         assert!(crate::mcp::daemon::read_pid_starttime(std::process::id()).is_some());

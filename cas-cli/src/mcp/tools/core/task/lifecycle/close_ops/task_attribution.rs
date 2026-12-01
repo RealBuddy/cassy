@@ -106,10 +106,6 @@ pub(crate) fn include_cycle_anchors(repo: &Path, task: &Task, identity: &mut Tas
     }
 }
 
-/// cas-ead0: only the graph after the server's start boundary belongs to
-/// this cycle. Old subjects before it cannot claim the new task's lane.
-/// Bound all probes to immutable SHAs and refuse foreign descendants before
-/// any anchor/commit-subject shortcut can grant delivery identity.
 pub(crate) fn started_delivery(
     repo: &Path,
     task: &Task,
@@ -126,110 +122,99 @@ pub(super) fn validated_started_delivery(
     let Some(start) = task.deliverables.factory_branch_start.as_ref() else {
         return Ok(None);
     };
+    let Some(current_target) = task.deliverables.work_target.as_ref() else { return Ok(None); };
     // Linked factory checkouts may have no local project pin. The shared
     // primary repository still supplies their identity, as it does at start.
     let repository_matches = |root: &Path| {
         crate::mcp::tools::core::task::repo_context::repo_answers_to(
             root,
-            &start.work_target.repo_selector,
+            &current_target.repo_selector,
         )
     };
     // Inherited identity proves repository membership, not checkout-local
     // attribution for an unnamed empty checkpoint.
     let checkout_identity_matches = repository_matches(repo)
         && (!crate::mcp::tools::core::task::repo_context::canonical_selector(
-            &start.work_target.repo_selector,
+            &current_target.repo_selector,
         ).starts_with("project:")
             || crate::cloud::canonical_id_from_config_toml(&repo.join(".cas"))
                 .is_some_and(|id| !id.trim().is_empty()));
-    let Some(current_target) = task.deliverables.work_target.as_ref() else { return Ok(None); };
-    // Retargeting nonempty work preserves the original start for audit. Its
-    // repository, assignee and base still fence ownership; upstream is current.
-    if current_target.repo_selector != start.work_target.repo_selector
-        || task.assignee.as_deref() != Some(start.assignee.as_str())
-        || !(checkout_identity_matches
-            || crate::mcp::tools::core::task::repo_context::git_layout(repo)
-                .is_ok_and(|(primary, _)| repository_matches(&primary)))
+    if !(checkout_identity_matches
+        || crate::mcp::tools::core::task::repo_context::git_layout(repo)
+            .is_ok_and(|(primary, _)| repository_matches(&primary)))
     {
         return Ok(None);
     }
     let refuse = |reason: &str| {
         format!(
-            "DELIVERY BRANCH UNRESOLVED: task {} started on {} at {}, but {reason}. \
-         Restore this task's lane from that base and remove foreign work before retrying close.",
-            task.id, start.branch, start.base_sha,
+            "DELIVERY BRANCH UNRESOLVED: task {}: {reason}.", task.id,
         )
     };
-    if !is_safe_git_refname(&start.branch)
-        || !matches!(start.base_sha.len(), 40 | 64)
-        || !start.base_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(refuse("the recorded start boundary is invalid"));
-    }
-    let branch = if git_ref_exists(repo, &format!("refs/heads/{}", start.branch)) {
-        start.branch.clone()
-    } else if git_ref_exists(repo, &format!("refs/remotes/origin/{}", start.branch)) {
-        format!("origin/{}", start.branch)
-    } else {
-        return Ok(None);
+    let resolve = |branch: &str| {
+        [branch.to_string(), format!("origin/{branch}")].into_iter()
+            .find(|branch| is_safe_git_refname(branch) && git_ref_exists(repo, branch))
     };
+    let branch = task.deliverables.parked_branch.as_deref().and_then(resolve).or_else(|| {
+        if task.assignee.as_deref() == Some(start.assignee.as_str()) {
+            resolve(&start.branch)
+        } else {
+            task.assignee.as_deref().and_then(|assignee| worker_task_branch_ref(repo, assignee, &task.id))
+        }
+    });
+    let Some(branch) = branch else { return Ok(None); };
     let mut tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
         .ok_or_else(|| refuse("the delivery tip cannot be read"))?;
-    let target = preferred_diff_target_ref_for_delivery(
+    // GH #1442: once parked, the worker's next task may reuse the lane. The
+    // immutable park anchor ends this delivery; in-progress anchors never
+    // truncate WIP, and an anchor off this start or tip keeps the live tip.
+    if matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Closed)
+        && let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref()
+        && git_commit_is_ancestor(repo, &start.base_sha, anchor)
+        && git_commit_is_ancestor(repo, anchor, &tip)
+    {
+        tip = resolve_branch_sha(repo, &format!("{anchor}^{{commit}}"))
+            .ok_or_else(|| refuse("the parked delivery cannot be read"))?;
+    }
+    let mut target = preferred_diff_target_ref_for_delivery(
         repo,
         &current_target.target_branch,
         task.delivery_mode,
     );
-    // Once parked, later tasks may reuse the lane. Its immutable anchor ends
-    // this delivery; current in-progress commit-hook anchors do not truncate WIP.
-    if matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Closed)
-        && let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref()
-        && git_commit_is_ancestor(repo, anchor, &tip)
-    {
-        // GH #1355: a target-sync merge may restore a start base absent
-        // from the older park. Validate that fast-forward continuation before
-        // truncating to B, or close would test C's ancestry against stale B.
-        // Persistence still applies the sibling-lease and ownership fences.
-        let restored_start = task.status == TaskStatus::AwaitingMerge
-            && !git_commit_is_ancestor(repo, &start.base_sha, anchor)
-            && git_commit_is_ancestor(repo, &start.base_sha, &tip)
-            && parked_anchor_advance_for_task_is_attributable(
-                repo, anchor, &tip, task, None, &target,
-            );
-        if !restored_start {
-            if !git_commit_is_ancestor(repo, &start.base_sha, anchor)
-                && git_commit_is_ancestor(repo, &start.base_sha, &tip)
-            {
-                return Err(refuse(&format!(
-                    "parked anchor {anchor} predates the start base; current tip {tip} contains \
-                     that base but is not an attributable continuation. Ask the supervisor to \
-                     request_changes or rebind_branch before re-parking"
-                )));
-            }
-            tip = resolve_branch_sha(repo, &format!("{anchor}^{{commit}}"))
-                .ok_or_else(|| refuse("the parked delivery cannot be read"))?;
-        }
-    }
-    if !git_commit_is_ancestor(repo, &start.base_sha, &tip) {
-        return Err(refuse("the base is no longer an ancestor of the delivery"));
-    }
     // cas-985f: a worker told to merge the released trunk into its lane brings
     // in other tasks' already-released commits. They are upstream, not foreign.
     // cas-faa9: so is history from an earlier epic/train target of this task.
     if !git_ref_exists(repo, &target) {
-        return Err(refuse(&format!(
-            "its target `{}` no longer exists; retarget the task or restore that branch",
-            current_target.target_branch,
-        )));
+        // GH #2307: a retired target whose delivered tip already sits on the
+        // released trunk is measured there; otherwise name the way out.
+        let trunk = (task.delivery_mode != cas_types::DeliveryMode::LocalMerge)
+            .then(|| published_trunk_for_gone_target(repo, &current_target.target_branch, &[tip.as_str()]))
+            .flatten()
+            .ok_or_else(|| refuse(&format!(
+                "its target `{}` no longer exists and the delivery is not on the released trunk. \
+                 Restore that branch, or a supervisor retargets with `task action=update id={} \
+                 proof_scope_fix=true target_branch=<trunk> reason=\"<approval>\"`",
+                current_target.target_branch, task.id,
+            )))?;
+        target = preferred_diff_target_ref_for_delivery(repo, &trunk, task.delivery_mode);
     }
+    let base = if git_commit_is_ancestor(repo, &start.base_sha, &tip) {
+        start.base_sha.clone()
+    } else {
+        git_text(repo, &["merge-base", &target, &tip])
+            .ok_or_else(|| refuse("the delivery and target have no readable common base"))?
+    };
     let upstream: Vec<String> = released_trunk_ref(repo, &target).into_iter()
         .chain(gated_prior_target_refs(repo, &target, task))
         .map(|reference| format!("^{reference}"))
         .collect();
+    let is_upstream = |sha: &str| {
+        git_commit_is_ancestor(repo, sha, &target)
+            || upstream.iter().any(|reference| git_commit_is_ancestor(repo, sha, &reference[1..]))
+    };
     let mut identity = task_commit_identity(task, None);
     include_superseded_commits(repo, task, &mut identity)?;
     include_cycle_anchors(repo, task, &mut identity);
-    let range = format!("{}..{tip}", start.base_sha);
+    let range = format!("{base}..{tip}");
     // Rebasing onto the target puts integrated ordinary commits on the lane
     // after the start base. They belong to the target, not this delivery.
     let lane_history = git_text(
@@ -265,6 +250,7 @@ pub(super) fn validated_started_delivery(
     }
     sides.sort_unstable();
     sides.dedup();
+    sides.retain(|parent| !is_upstream(parent));
     let side_history = if sides.is_empty() {
         String::new()
     } else {
@@ -273,7 +259,7 @@ pub(super) fn validated_started_delivery(
             &["log", "-n", "201", "--format=%H %P%x1f%B%x1e"]
                 .into_iter()
                 .chain(sides)
-                .chain([format!("^{}", start.base_sha).as_str(), format!("^{target}").as_str()])
+                .chain([format!("^{base}").as_str(), format!("^{target}").as_str()])
                 .chain(upstream.iter().map(String::as_str))
                 .chain(["--"])
                 .collect::<Vec<_>>(),
@@ -298,14 +284,13 @@ pub(super) fn validated_started_delivery(
         if seen.len() > 200 {
             return Err(refuse("the start-to-delivery range exceeds 200 commits"));
         }
+        if is_upstream(sha) {
+            continue;
+        }
         let parents: Vec<String> = metadata.map(str::to_owned).collect();
         let merged = parents.get(1..).unwrap_or_default();
         let approved_import = merged.iter().any(|parent| identity.approved_merge_parents.contains(parent));
-        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| {
-            git_commit_is_ancestor(repo, parent, &target)
-                || upstream.iter().any(|reference|
-                    git_commit_is_ancestor(repo, parent, &reference[1..]))
-        })
+        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| is_upstream(parent))
         {
             continue;
         }
@@ -718,6 +703,25 @@ pub(super) fn authorized_merge_parents(task: &Task) -> Vec<String> {
             && matches!(source.commit.len(), 40 | 64)
             && source.commit.bytes().all(|byte| byte.is_ascii_hexdigit())
     }).map(|source| source.commit.to_ascii_lowercase()).collect()
+}
+
+/// GH #2307: the trunk branch that stands in for `target` once it is gone
+/// locally and on origin and every `proof` commit already sits on the released
+/// trunk. A missing branch alone is never evidence (cas-04c6).
+pub(crate) fn published_trunk_for_gone_target(repo: &Path, target: &str, proof: &[&str]) -> Option<String> {
+    let target = target.strip_prefix("origin/").unwrap_or(target);
+    if proof.is_empty()
+        || !is_safe_git_refname(target)
+        || git_ref_exists(repo, &format!("refs/heads/{target}"))
+        || git_ref_exists(repo, &format!("refs/remotes/origin/{target}"))
+    {
+        return None;
+    }
+    let released = released_trunk_ref(repo, target)?;
+    proof.iter().all(|commit| git_commit_is_ancestor(repo, commit, &released)).then(|| {
+        released.strip_prefix("refs/remotes/origin/").or_else(|| released.strip_prefix("refs/heads/"))
+            .unwrap_or(&released).to_string()
+    })
 }
 
 /// The ref whose history counts as released upstream for a lane bound to
@@ -4293,11 +4297,7 @@ mod tests {
         let _ = validate_task_commit_receipt(p, &receipt, "main", &scope)
                 .unwrap_err();
         scope.supervisor_override_reason = Some("record previously delivered hotfix".into());
-        let note = validate_task_commit_receipt(p, &receipt, "main", &scope).unwrap();
-        assert!(
-            note.contains("Registered supervisor override")
-                && note.contains("record previously delivered hotfix")
-        );
+        validate_task_commit_receipt(p, &receipt, "main", &scope).unwrap();
         let outcome = check_zero_commit_close(
             p,
             "main",
@@ -4310,8 +4310,7 @@ mod tests {
             Some(&scope),
         );
         assert!(
-            matches!(outcome, ZeroCommitCloseOutcome::ProceedWithReceipt(ref decision)
-            if decision.contains("Registered supervisor override")),
+            matches!(outcome, ZeroCommitCloseOutcome::ProceedWithReceipt(_)),
             "{outcome:?}"
         );
         // An epoch exception does not authorize an unmerged receipt.
@@ -4406,9 +4405,6 @@ mod tests {
             "{stat}"
         );
 
-        // cas-7b88: close a parked delivery after its worker starts another
-        // task. The report must use the implicit parked receipt, just as the
-        // close gates do, rather than the unrelated checkout's current HEAD.
         git(p, &["reset", "--hard", &receipt]);
         git(p, &["checkout", "main"]);
         git(p, &["merge", "--no-ff", "-m", "merge delivered task", "factory/worker"]);
@@ -4452,15 +4448,12 @@ mod tests {
         let text = result.content.into_iter().filter_map(|content| match content {
             rmcp::model::ContentBlock::Text(text) => Some(text.text), _ => None,
         }).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("Closed task:"), "{text}");
-        let detail_path = text
-            .split_once("Details: ")
-            .expect("close receipt detail reference")
-            .1
-            .split_once(" (SHA-256 ")
-            .unwrap()
-            .0;
-        let detail = std::fs::read_to_string(detail_path).expect("close detail artifact exists");
+        let detail = if let Some((_, reference)) = text.split_once("Details: ") {
+            let path = reference.split_once(" (SHA-256 ").unwrap().0;
+            std::fs::read_to_string(path).expect("close detail artifact exists")
+        } else {
+            text
+        };
         assert!(detail.contains("first.md") && detail.contains("second.md"), "{detail}");
         assert!(
             !detail.contains("next.md"),

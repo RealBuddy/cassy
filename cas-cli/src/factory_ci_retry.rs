@@ -35,18 +35,20 @@ pub(crate) struct Retry {
     /// until the rerun's own check runs appear.
     #[serde(default)]
     pub ci_rerun: Vec<u64>,
+    #[serde(default)]
+    pub fast_lane: bool,
 }
 
 pub(crate) const CI_CANCELLED_STOP: &str =
     "CI was cancelled and no replacement check is running; inspect CI and request the merge again";
+pub(crate) const CI_PENDING_RETRY_ARMED: &str = "ci_pending_retry_armed";
+pub(crate) const PR_MERGE_QUEUED: &str = "delivery_pr_merge_queued";
 
 fn directory(root: &Path) -> PathBuf {
     root.join("merge-ci-retries")
 }
 
 pub(crate) fn arm(root: &Path, request: &Retry) -> Result<()> {
-    crate::mcp::tools::core::workflow::release_freeze::check_merge(root, &request.target, Some(&request.task))
-        .map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         request
             .task
@@ -295,6 +297,26 @@ fn mark_rerun(root: &Path, request: &Retry, checks: &[u64]) -> Result<bool> {
     Ok(true)
 }
 
+fn current_supervisor(
+    agents: &[cas_types::Agent],
+    recorded: cas_types::Agent,
+    session: &str,
+) -> Option<cas_types::Agent> {
+    let live = |agent: &cas_types::Agent| {
+        agent.role == cas_types::AgentRole::Supervisor
+            && agent.is_alive()
+            && agent.factory_session.as_deref() == Some(session)
+    };
+    if live(&recorded) {
+        return Some(recorded);
+    }
+    agents
+        .iter()
+        .filter(|agent| live(agent) && agent.name == recorded.name)
+        .max_by_key(|agent| agent.registered_at)
+        .cloned()
+}
+
 async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
     let agents = crate::store::open_agent_store(root)?;
     let supervisor = match agents.get(&request.supervisor) {
@@ -310,10 +332,7 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         }
         Err(error) => return Err(error.into()),
     };
-    if supervisor.role != cas_types::AgentRole::Supervisor
-        || !supervisor.is_alive()
-        || supervisor.factory_session.as_deref() != Some(&request.session)
-    {
+    let Some(supervisor) = current_supervisor(&agents.list(None)?, supervisor, &request.session) else {
         notice(
             root,
             request,
@@ -321,7 +340,7 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             false,
         )?;
         return Ok(true);
-    }
+    };
     let tasks = crate::store::open_task_store(root)?;
     let task = match tasks.get(&request.task) {
         Ok(task) => task,
@@ -365,7 +384,8 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         )?;
         return Ok(true);
     }
-    if !source_matches(request)? {
+    let source = source_matches(request);
+    if matches!(source, Ok(false)) {
         notice(
             root,
             request,
@@ -375,13 +395,8 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         return Ok(true);
     }
     use crate::mcp::tools::core::workflow::retry_ci_status;
-    match retry_ci_status(
-        Some(root),
-        &request.sha,
-        &request.target,
-        &request.repo,
-        &request.ci_sha,
-    ) {
+    let lane = request.fast_lane.then(|| crate::fast_lane::configured(root)).flatten();
+    match retry_ci_status(lane.as_ref(), &request.sha, &request.target, &request.repo, &request.ci_sha) {
         CiStatus::Pending => return Ok(false),
         // cas-fef6: a lane job that hits its timeout reports `cancelled`, and
         // nothing replaces it. Re-run it once and keep waiting while the
@@ -413,9 +428,15 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         }
         CiStatus::Green => {}
     }
+    if let Err(error) = source {
+        notice(root, request, &format!(
+            "CI passed but the exact source could not be verified ({error}); check origin access and retry the parked merge"
+        ), false)?;
+        return Ok(true);
+    }
     let core = CasCore::with_daemon(root.to_path_buf(), None, None);
     core.bind_agent_identity(
-        request.supervisor.clone(),
+        supervisor.id.clone(),
         crate::mcp::AgentIdentitySource::ServerInternal,
     )
     .map_err(|e| anyhow::anyhow!("retry identity binding failed: {e}"))?;
@@ -426,15 +447,14 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             Some(&request.task),
             request.allow_trunk,
             request.cleanup,
-            false,
-            None,
             Some(request),
         )
         .await;
     match result {
         // CI may change again between the poll and admission. Leave that
         // refused request queued, preserving the fresh exact-SHA check.
-        Err(error) if error.message.contains("CI PENDING") => Ok(false),
+        Err(error) if error.data.as_ref().and_then(|data| data["reason"].as_str())
+            == Some(CI_PENDING_RETRY_ARMED) => Ok(false),
         Err(error) => {
             notice(
                 root,
@@ -468,6 +488,21 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         }
         Ok(result) => {
             landing_notice(root, request, &supervisor)?;
+            let queued = result.structured_content.as_ref().and_then(|data| data["reason"].as_str())
+                == Some(PR_MERGE_QUEUED);
+            let target_ref = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
+                format!("refs/heads/{}", request.target)
+            } else {
+                format!("refs/remotes/origin/{}", request.target)
+            };
+            if !queued && !crate::worktree::GitOperations::new(request.repo.clone())
+                .is_ancestor(&request.sha, &target_ref)
+            {
+                notice(root, request, &format!(
+                    "CI passed but the exact delivery is absent from {target_ref}; inspect the target and retry the parked merge"
+                ), false)?;
+                return Ok(true);
+            }
             let close_held = result.content.iter().any(|content| matches!(content,
                 rmcp::model::ContentBlock::Text(text) if text.text.contains("Merge landed; close held")));
             tasks
@@ -505,7 +540,7 @@ async fn reopened_merge_intent_retires_without_worker_blocker_cas_ae2c() {
     let request = Retry { task: task.id, worktree: "worker".into(), branch: "factory/worker".into(),
         sha: "a".repeat(40), ci_sha: "a".repeat(40), target: "epic/train".into(), repo: temp.path().into(),
         supervisor: supervisor.id, session: "ci-retry".into(), force: false, allow_trunk: false,
-        cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new() };
+        cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false };
     assert!(attempt(&root, &request).await.unwrap());
     assert!(crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap().is_empty());
 }

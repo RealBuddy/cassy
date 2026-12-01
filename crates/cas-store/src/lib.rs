@@ -176,11 +176,11 @@ pub use external_verification_gate::{
     assessment_for_outcome, authorize_request, record_assessment,
 };
 pub use qa_batch_store::{
-    ProductionCandidate, QA_BATCH_RECEIPT_SCHEMA, QA_BATCH_SCHEMA_STATEMENTS, QaBatchReceipt,
+    QA_BATCH_RECEIPT_SCHEMA, QA_BATCH_SCHEMA_STATEMENTS, QaBatchReceipt,
     RELEASE_TAG_VERDICT_SCHEMA, RELEASE_VERDICT_SCHEMA,
     defer_qa_batch_evidence, get_qa_batch_receipt,
     has_qa_batch_deferral, import_qa_batch_receipt,
-    list_qa_batch_receipts, pending_qa_batch_deferrals, production_qa_batch_deferrals, qa_batch_receipts_for_task,
+    list_qa_batch_receipts, pending_qa_batch_deferrals, qa_batch_receipts_for_task,
     qa_task_implementation_actors,
     record_qa_batch_receipt, release_verdicts_for_task,
 };
@@ -254,10 +254,10 @@ pub use loop_store::{LOOP_SCHEMA, LoopStore, SqliteLoopStore};
 pub use verification_store::{
     IssuedVerifierCapability, ParentDependencyUpdate, ProofScopeCorrectionOutcome,
     REPEAT_REVIEW_REQUIRED, REQUEST_CHANGES_AUDIT_PREFIX, RequestChangesBoundary, RequestChangesOutcome,
-    SqliteVerificationStore, TaskReopenLifecycleOutbox,
+    SqliteVerificationStore,
     VERIFICATION_DISPATCH_REPOSITORY_PROOF_STATEMENT, VERIFICATION_DISPATCH_REVIEWED_PROOF_STATEMENT,
     VERIFICATION_DURATION_SOURCE_STATEMENT,
-    VERIFICATION_SCHEMA, VERIFICATION_ISSUE_TRIAGE_STATEMENT,
+    VERIFICATION_SCHEMA, VERIFICATION_ISSUE_TRIAGE_STATEMENT, VERIFICATION_ISSUE_IMPACT_STATEMENT,
     VERIFICATION_STATUS_DETAIL_STATEMENT, VERIFICATION_STATUS_NORMALIZE_STATEMENT,
     VerificationStore, add_system_verification, add_verification_with_conn,
     adopt_orphaned_verification_dispatches, adopt_retired_verification_dispatch, bind_server_verifier_handoff,
@@ -273,6 +273,7 @@ pub use verification_store::{
     unlaunched_pending_verification_dispatches,
     extend_verification_dispatch_deadline,
     get_latest_verification_dispatch, get_latest_verification_dispatch_with_conn,
+    get_latest_verification_dispatch_including_self_review, verification_dispatch_is_self_review,
     get_verification_dispatch, get_verification_dispatch_with_conn, get_verification_for_dispatch,
     get_verification_for_dispatch_with_conn,
     has_active_verification_dispatch, import_peer_premerge_verification, verification_dispatch_is_stale, inspect_bound_server_verifier_handoff,
@@ -312,7 +313,7 @@ pub use surfaced_artifact_store::{
 // Prompt queue store for supervisor → worker communication
 // (includes enqueue outcomes for message dedup and cas-ecff lifecycle outbox)
 pub use prompt_queue_store::{
-    AdmissionOutcome, RecipientDelivery, BudgetedSurface, ClaimToken, ConfirmationSource, DeliveryRetryState, DeliveryStage,
+    DeliveryClass, delivery_class, AdmissionOutcome, RecipientDelivery, BudgetedSurface, ClaimToken, ConfirmationSource, DeliveryRetryState, DeliveryStage,
     EnqueueIdempotentResult, EnqueueOutcome, HOOK_SURFACE_BUDGET_CHARS,
     HOOK_SURFACE_ROW_OVERHEAD_CHARS, HookDrain, InboxHandoffState, MessageDeliveryReport,
     MessageStatus, NOTICE_DIGEST_KIND, OPERATOR_CLOUD_SCHEMA_STATEMENTS,

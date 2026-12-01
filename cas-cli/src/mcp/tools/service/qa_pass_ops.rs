@@ -16,10 +16,8 @@ impl CasService {
         -> Result<CallToolResult, McpError> {
         let reject = |reason: String| Self::error(ErrorCode::INVALID_PARAMS,
             crate::gates::tag("G-116", format!("batch_receipt rejected: {reason}")));
-        // Release review is computed from existing delivery approvals and
-        // the green train run; there is no ledger recorder to authenticate.
         if req.verification_type.as_deref() == Some("release") {
-            return Err(reject("RELEASE_REVIEW_COMPUTED: release cuts reuse merge approvals and the green frozen-train receipt; no release review ledger is accepted".into()));
+            return Err(reject("RELEASE_REVIEW_COMPUTED: deliveries use merge approvals and main merge-queue proof; no release review ledger is accepted".into()));
         }
         let recorder = self.inner.resolve_live_supervisor_authority()
             .map_err(|_| reject("requires a live registered supervisor".into()))?;
@@ -294,7 +292,6 @@ impl CasService {
     }
 
     // gate[G-119 release-verdict]: qa_waive authority and head binding
-    // gate-audit[production_waiver]: bypass G-94 The authenticated supervisor waiver is logged and additionally bound to the exact production candidate.
     pub(super) async fn verification_qa_waive(
         &self,
         req: VerificationRequest,
@@ -386,9 +383,6 @@ impl CasService {
                 )),
             ));
         };
-        let production_waiver = crate::qa_batch::production::candidate_for_waiver(
-            &self.inner.cas_root, &repo, &task, &target, &chosen.head,
-        ).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-119", error)))?;
         let (pass, retired) = self.inner.waive_qa_round(
             task_id,
             &supervisor,
@@ -398,10 +392,6 @@ impl CasService {
             reason,
         )
         .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-119", format!("qa_waive rejected: {error}"))))?;
-        if let Some(candidate) = production_waiver {
-            crate::qa_pass::sync::record_production_waiver(&self.inner.cas_root, &pass, candidate)
-                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
-        }
         // What the receipt adds: why a newer tip was chosen, or that the
         // branch has moved past the waived tip so the merge will still refuse.
         let short = |sha: &str| sha[..sha.len().min(8)].to_string();

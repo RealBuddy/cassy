@@ -397,14 +397,7 @@ fn persist_epic_focus(factory_session: &str, epic: &cas_types::Task) -> Result<(
 /// This is local session state, never an epic ownership transfer.
 pub(crate) fn restore_epic_focus(root: &Path, session: &str, epic_id: &str) -> String {
     let Ok(tasks) = crate::store::open_task_store(root) else { return String::new() };
-    let Ok(mut epic) = tasks.get(epic_id) else { return String::new() };
-    let mut seen = std::collections::HashSet::new();
-    while crate::mcp::tools::core::task::release_train::is_cut_train(&epic) {
-        if !seen.insert(epic.id.clone()) { return String::new() }
-        let Some(next) = epic.labels.iter().find_map(|label| label.strip_prefix("release-train-successor:")) else { return String::new() };
-        let Ok(next) = tasks.get(next) else { return String::new() };
-        epic = next;
-    }
+    let Ok(epic) = tasks.get(epic_id) else { return String::new() };
     if epic.task_type != cas_types::TaskType::Epic || epic.is_terminal()
         || pinned_epic(session).as_deref() == Some(epic.id.as_str())
     { return String::new() }
@@ -421,7 +414,6 @@ pub(crate) fn auto_focus_epic(root: &Path, session: &str, epic_id: &str) -> Stri
         && let Ok(tasks) = crate::store::open_task_store(root)
         && let Ok(epic) = tasks.get(&current)
         && !epic.is_terminal()
-        && !crate::mcp::tools::core::task::release_train::is_cut_train(&epic)
     { return String::new() }
     restore_epic_focus(root, session, epic_id)
 }

@@ -17,7 +17,7 @@ fn concurrency_task(notes: &str) -> Task {
 #[test]
 fn cas_a576_exact_issue_receipt_passes_real_risk_close_gate() {
     let task = concurrency_task(ISSUE_RECEIPT);
-    validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+    validate_loaded_proof(&task)
         .expect("the exact GH #1222 typed receipt must satisfy the real close gate");
 }
 
@@ -37,7 +37,7 @@ fn cas_a576_rust_module_filter_target_is_refused() {
         let task = concurrency_task(&format!(
             "target={target}; parallelism=16; loops=3; result=PASS"
         ));
-        let error = validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+        let error = validate_loaded_proof(&task)
             .expect_err("a structured Rust subset must not satisfy whole-target scope");
     }
 }
@@ -46,7 +46,7 @@ fn cas_a576_rust_module_filter_target_is_refused() {
 fn cas_a576_refusal_reports_parsed_missing_fields_and_example() {
     let task =
         concurrency_task("non-Rust target: vitest src/example.test.ts --jobs 16; result=PASS");
-    let error = validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).unwrap_err();
+    let error = validate_loaded_proof(&task).unwrap_err();
     for expected in [
         "parsed=[target, parallelism, result]",
         "missing=[loops]",
@@ -66,7 +66,7 @@ fn cas_a576_split_notes_report_each_incomplete_receipt() {
     let mut task = concurrency_task("whole target; -j16");
     task.notes
         .push_str("\n[2026-10-15 22:26] 🧪 LOADED_PROOF 3 loops; result=PASS");
-    let error = validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).unwrap_err();
+    let error = validate_loaded_proof(&task).unwrap_err();
     for expected in [
         "note 1",
         "parsed=[target, parallelism]",
@@ -101,9 +101,9 @@ fn structured_targets_accept_non_rust_runners_and_parallelism_forms_without_sha(
         "entire suite; -j 16; runs 1 2 3; status=0",
     ] {
         let task = concurrency_task(receipt);
-        validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+        validate_loaded_proof(&task)
             .unwrap_or_else(|error| panic!("valid receipt {receipt}: {error}"));
-        assert!(declared_risk_close_gaps(&task, &[], std::path::Path::new(".")).is_empty());
+        assert!(declared_risk_close_gaps(&task, &[], std::path::Path::new("."), "macOS").is_empty());
     }
 }
 
@@ -190,39 +190,21 @@ async fn exercise_close_receipts_cas_69b4(receipts: &[(&str, &str)], missing: Op
             .collect::<Vec<_>>()
             .join("\n");
         let persisted = store.get(&task.id).unwrap();
-        if missing.is_none() {
-            assert_ne!(response.is_error, Some(true), "{name}: {receipt}: {text}");
-            assert_eq!(persisted.status, TaskStatus::Closed, "{name}: {text}");
-            assert!(
-                declared_risk_close_gaps(&persisted, &[], dir.path()).is_empty(),
-                "{name}: audit differs"
-            );
+        assert_ne!(response.is_error, Some(true), "{name}: {receipt}: {text}");
+        assert_eq!(persisted.status, TaskStatus::Closed, "{name}: {text}");
+        let gaps = declared_risk_close_gaps(&persisted, &[], dir.path(), "macOS");
+        if let Some(missing) = missing {
+            assert_eq!(persisted.notes.matches("[G-76]").count(), 1, "{name}: {text}");
+            assert!(gaps.join(";").contains(&format!("missing=[{missing}]")), "{name}: {gaps:?}");
         } else {
-            assert_eq!(
-                response.is_error,
-                Some(true),
-                "{name}: accepted {receipt}: {text}"
-            );
-            assert_eq!(persisted.status, TaskStatus::InProgress, "{name}: {text}");
-            let missing = format!("missing=[{}]", missing.unwrap());
-            assert!(
-                text.contains("loaded_proof") && text.contains(&missing),
-                "{name}: {text}"
-            );
-            assert!(text.contains("parsed=[target,"), "{name}: {text}");
-            assert!(text.contains("Accepted example:"), "{name}: {text}");
-            assert!(
-                declared_risk_close_gaps(&persisted, &[], dir.path())
-                    .join(";")
-                    .contains(&missing),
-                "{name}: audit differs"
-            );
+            assert!(gaps.is_empty(), "{name}: {gaps:?}");
+            assert!(!persisted.notes.contains("[G-76]"), "{name}: {text}");
         }
     }
 }
 
 #[tokio::test]
-async fn cas_69b4_close_handler_refuses_borrowed_loop_counts() {
+async fn cas_69b4_close_handler_warns_for_borrowed_loop_counts() {
     exercise_close_receipts_cas_69b4(
         &[
             (
@@ -269,7 +251,7 @@ async fn cas_69b4_close_handler_accepts_issue_receipt_forms() {
 }
 
 #[test]
-fn missing_or_contradictory_fields_remain_refused_with_precise_diagnostics() {
+fn missing_or_contradictory_fields_keep_precise_diagnostics() {
     for (receipt, expected) in [
         ("-j16 loops=3 result=PASS", "missing=[target]"),
         ("target= -j16 loops=3 result=PASS", "missing=[target]"),
@@ -311,10 +293,10 @@ fn missing_or_contradictory_fields_remain_refused_with_precise_diagnostics() {
     ] {
         let task = concurrency_task(receipt);
         let error =
-            validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).expect_err(receipt);
+            validate_loaded_proof(&task).expect_err(receipt);
         assert!(error.contains(expected), "{receipt}: {error}");
 
-        let gaps = declared_risk_close_gaps(&task, &[], std::path::Path::new(".")).join("; ");
+        let gaps = declared_risk_close_gaps(&task, &[], std::path::Path::new("."), "macOS").join("; ");
         assert!(gaps.contains(expected), "audit differs: {gaps}");
         assert!(
             gaps.contains("Accepted example: LOADED_PROOF: target="),
@@ -324,21 +306,14 @@ fn missing_or_contradictory_fields_remain_refused_with_precise_diagnostics() {
 }
 
 #[test]
-fn no_typed_note_reports_all_missing_fields_and_executable_example() {
+fn no_typed_note_remains_missing_loaded_proof() {
     let mut task = concurrency_task("");
     task.notes = "progress: target=vitest parallelism=16 loops=3 result=PASS".into();
-    let error = validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
+    let error = validate_loaded_proof(&task)
         .expect_err("untyped progress cannot satisfy concurrency risk");
 
-    let example = error
-        .split("Accepted example: ")
-        .nth(1)
-        .unwrap()
-        .split(". Add one with")
-        .next()
-        .unwrap();
-    validate_risk_close_proofs(&concurrency_task(example), &[], std::path::Path::new("."))
-        .expect("the refusal's accepted example must pass without adding SHA/log");
+    assert_eq!(crate::gates::codes_in(&error), ["G-76"]);
+    assert!(!has_loaded_proof_note(&task.notes));
 }
 
 #[tokio::test]
@@ -386,9 +361,9 @@ async fn mcp_typed_note_persistence_preserves_issue_receipt_for_close_and_audit(
             .notes
             .contains("🧪 LOADED_PROOF LOADED_PROOF: target=explicit non-Rust")
     );
-    validate_risk_close_proofs(&persisted, &[], dir.path())
+    validate_loaded_proof(&persisted)
         .expect("real typed-note write/reload must satisfy the production close gate");
-    assert!(declared_risk_close_gaps(&persisted, &[], dir.path()).is_empty());
+    assert!(declared_risk_close_gaps(&persisted, &[], dir.path(), "macOS").is_empty());
 }
 
 // Fixture families accepted before cas-69b4. Keep this inventory explicit so
@@ -470,7 +445,7 @@ async fn cas_69b4_close_handler_preserves_legacy_receipt_families() {
 }
 
 #[tokio::test]
-async fn cas_69b4_close_handler_refuses_borrowed_parallelism() {
+async fn cas_69b4_close_handler_warns_for_borrowed_parallelism() {
     exercise_close_receipts_cas_69b4(
         &[
             (
@@ -519,7 +494,7 @@ fn cas_69b4_numeric_and_word_run_aliases_keep_their_own_values() {
             format!("three {label}"),
         ] {
             let receipt = format!("whole target; -j16; {runs}; PASS");
-            validate_risk_close_proofs(&concurrency_task(&receipt), &[], std::path::Path::new("."))
+            validate_loaded_proof(&concurrency_task(&receipt))
                 .expect(&receipt);
         }
         for runs in [
@@ -528,11 +503,7 @@ fn cas_69b4_numeric_and_word_run_aliases_keep_their_own_values() {
             format!("{label} 2"),
         ] {
             let receipt = format!("whole target jobs=16 {runs} result=PASS");
-            let error = validate_risk_close_proofs(
-                &concurrency_task(&receipt),
-                &[],
-                std::path::Path::new("."),
-            )
+            let error = validate_loaded_proof(&concurrency_task(&receipt))
             .expect_err(&receipt);
         }
     }
@@ -547,7 +518,7 @@ fn cas_69b4_numeric_and_word_run_aliases_keep_their_own_values() {
     ] {
         let receipt = format!("whole target; -j16; {runs}; PASS");
         let error =
-            validate_risk_close_proofs(&concurrency_task(&receipt), &[], std::path::Path::new("."))
+            validate_loaded_proof(&concurrency_task(&receipt))
                 .expect_err(&receipt);
     }
 }

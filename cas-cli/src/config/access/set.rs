@@ -280,9 +280,10 @@ impl Config {
             }
             "factory.release_train" => {
                 let factory = self.factory.get_or_insert_with(FactoryConfig::default);
-                factory.release_train = value.parse().map_err(|_| {
-                    MemError::Parse(format!("Invalid boolean value for factory.release_train: {value}"))
-                })?;
+                if value != "false" {
+                    return Err(MemError::Parse("Release trains have been retired; deliveries target main".into()));
+                }
+                factory.release_train = false;
             }
             "factory.target_cache_high_watermark_percent" => {
                 let factory = self.factory.get_or_insert_with(FactoryConfig::default);
@@ -380,6 +381,39 @@ impl Config {
                         "Invalid boolean value for factory.auto_route_builds: {value}"
                     )))?;
             }
+            "factory.autostaff.enabled" | "factory.autostaff.require_github_issue" | "factory.autostaff.bugs_only" => {
+                let flag: bool = value.parse().map_err(|_| MemError::Parse(format!("Invalid boolean value for {key}: {value}")))?;
+                let policy = &mut self.factory.get_or_insert_with(FactoryConfig::default).autostaff;
+                match key {
+                    "factory.autostaff.enabled" => policy.enabled = flag,
+                    "factory.autostaff.require_github_issue" => policy.require_github_issue = flag,
+                    _ => policy.bugs_only = flag,
+                }
+            }
+            "factory.autostaff.max_workers" | "factory.autostaff.max_priority" => {
+                let number: u8 = value.parse().map_err(|_| MemError::Parse(format!("Invalid integer for {key}: {value}")))?;
+                if key.ends_with("max_priority") && number > 4 {
+                    return Err(MemError::Parse(format!("{key} must be between 0 and 4")));
+                }
+                let policy = &mut self.factory.get_or_insert_with(FactoryConfig::default).autostaff;
+                match key {
+                    "factory.autostaff.max_workers" => policy.max_workers = number.into(),
+                    _ => policy.max_priority = number,
+                }
+            }
+            "factory.autostaff.target" | "factory.autostaff.cli" | "factory.autostaff.model" | "factory.autostaff.effort" => {
+                let policy = &mut self.factory.get_or_insert_with(FactoryConfig::default).autostaff;
+                let value = value.trim().to_string();
+                match key {
+                    "factory.autostaff.target" if value.is_empty() => {
+                        return Err(MemError::Parse(format!("{key} must name a branch")));
+                    }
+                    "factory.autostaff.target" => policy.target = value,
+                    "factory.autostaff.cli" => policy.cli = value,
+                    "factory.autostaff.model" => policy.model = value,
+                    _ => policy.effort = value,
+                }
+            }
             "factory.build_guard.max_load_ratio"
             | "factory.build_guard.max_cpu_pressure_percent"
             | "factory.build_guard.max_memory_pressure_percent" => {
@@ -462,16 +496,15 @@ impl Config {
                     ))
                 })?;
             }
-            "factory.design_review_bug_threshold" | "factory.design_review_window_hours" | "factory.release_train_max_age_hours" => {
+            "factory.design_review_bug_threshold" | "factory.design_review_window_hours" => {
                 let number: u32 = value.parse().map_err(|_| MemError::Parse(format!("Invalid integer for {key}: {value}")))?;
-                let maximum = match key { "factory.design_review_bug_threshold" => 1000, "factory.release_train_max_age_hours" => 168, _ => 8760 };
+                let maximum = match key { "factory.design_review_bug_threshold" => 1000, _ => 8760 };
                 if !(1..=maximum).contains(&number) {
                     return Err(MemError::Parse(format!("{key} must be between 1 and {maximum}")));
                 }
                 let factory = self.factory.get_or_insert_with(FactoryConfig::default);
                 match key {
                     "factory.design_review_bug_threshold" => factory.design_review_bug_threshold = number,
-                    "factory.release_train_max_age_hours" => factory.release_train_max_age_hours = number,
                     _ => factory.design_review_window_hours = number,
                 }
             }
@@ -1362,25 +1395,6 @@ impl Config {
                     .map(|entry| entry.trim().to_ascii_lowercase())
                     .filter(|entry| !entry.is_empty())
                     .collect();
-            }
-            "release.auto_cut_max_per_day" | "release.auto_cut_min_interval_hours" => {
-                let number: u32 = value.trim().parse().map_err(|_| MemError::Parse(format!("Invalid integer for {key}: {value}")))?;
-                let (minimum, maximum) = if key == "release.auto_cut_max_per_day" { (0, 24) } else { (1, 168) };
-                if !(minimum..=maximum).contains(&number) {
-                    return Err(MemError::Parse(format!("{key} must be between {minimum} and {maximum}")));
-                }
-                let release = self.release.get_or_insert_with(ReleaseConfig::default);
-                if key == "release.auto_cut_max_per_day" {
-                    release.auto_cut_max_per_day = number;
-                } else {
-                    release.auto_cut_min_interval_hours = number;
-                }
-            }
-            "release.supervisor_lifts_operator_freeze" => {
-                self.release.get_or_insert_with(ReleaseConfig::default).supervisor_lifts_operator_freeze = value
-                    .trim()
-                    .parse()
-                    .map_err(|_| MemError::Parse(format!("Invalid boolean value: {value}")))?;
             }
             // Notifications section
             "notifications.enabled" => {

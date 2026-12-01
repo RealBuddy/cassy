@@ -20,6 +20,8 @@ use super::commander_mirror::{RolloutOwnership, codex_rollout_owns_recipient, no
 use super::work_events::{
     SupervisorSource, WorkEventScope, codex_call, published_success, result_facts,
 };
+use crate::mcp::tools::service::factory_ops::{ContextUsage, context_usage};
+use crate::mcp::tools::service::harness_observation::context_limit_exceeded;
 
 #[derive(Default)]
 pub(super) struct Scanner {
@@ -48,10 +50,14 @@ struct Cursor {
     /// (its turns belong to the one task it is working).
     identity: crate::agent_model::AgentModel,
     worker_name: Option<String>,
-    outbox: VecDeque<NewQualityEvent>,
+    outbox: VecDeque<(NewQualityEvent, Vec<String>)>,
+    legacy_actors: Vec<String>,
+    native_session: Option<String>,
     retry_at: Option<Instant>,
-    /// cas-5f67: input tokens and end time of turns newly written this pass.
-    recorded: Vec<(Option<u64>, DateTime<Utc>)>,
+    context_usage: Option<ContextUsage>,
+    context_exhausted: bool,
+    clear_boundary: Option<DateTime<Utc>>,
+    caught_up: bool,
     #[cfg(test)]
     before_read: Option<Box<dyn FnOnce(&Path) + Send>>,
     #[cfg(test)]
@@ -66,6 +72,7 @@ struct Pending {
     may_answer: bool,
     actions: BTreeSet<TurnAction>,
     calls: HashMap<String, (TurnAction, bool)>,
+    tool_timing: ToolTiming,
     // Claude streams multiple rows with one message id; use its final usage once.
     messages: HashMap<String, (u64, u64)>,
     usage: Option<(u64, u64)>,
@@ -77,6 +84,59 @@ struct Pending {
     model: Option<String>,
     effort: Option<String>,
     reply: String,
+}
+
+#[derive(Default)]
+struct ToolTiming {
+    calls: HashMap<String, (DateTime<Utc>, Option<DateTime<Utc>>)>,
+    incomplete: bool,
+}
+
+impl ToolTiming {
+    fn call(&mut self, id: Option<&str>, at: Option<DateTime<Utc>>) {
+        match id.zip(at) {
+            Some((id, at)) if self.calls.len() < 4096 => {
+                self.calls.entry(id.to_owned()).or_insert((at, None));
+            }
+            _ => self.incomplete = true,
+        }
+    }
+
+    fn settle(&mut self, id: Option<&str>, at: Option<DateTime<Utc>>) {
+        match id.and_then(|id| self.calls.get_mut(id)).zip(at) {
+            Some(((start, end), at)) if at >= *start => {
+                end.get_or_insert(at);
+            }
+            _ => self.incomplete = true,
+        }
+    }
+
+    fn windows(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> Option<Vec<(u64, u64)>> {
+        if self.incomplete || start > end {
+            return None;
+        }
+        let mut windows = Vec::new();
+        for &(called, done) in self.calls.values() {
+            let done = done?;
+            if called < start || done > end {
+                return None;
+            }
+            let range = ((called - start).num_milliseconds() as u64, (done - start).num_milliseconds() as u64);
+            if range.0 < range.1 {
+                windows.push(range);
+            }
+        }
+        windows.sort_unstable();
+        let mut union: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in windows {
+            if let Some(last) = union.last_mut().filter(|last| start <= last.1) {
+                last.1 = last.1.max(end);
+            } else {
+                union.push((start, end));
+            }
+        }
+        Some(union)
+    }
 }
 
 /// Identity strings are stored as slugs; anything else would refuse the whole event.
@@ -167,7 +227,7 @@ fn wake(
     session: &str,
     queue: &dyn PromptQueueStore,
     agents: &[Agent],
-) -> (WakeChannel, bool, Option<String>) {
+) -> (WakeChannel, bool, Option<String>, Option<i64>) {
     use crate::hooks::handlers::handlers_middle::factory_inbox::{envelope_ids, wake_named_ids};
     let ids = envelope_ids(prompt)
         .into_iter()
@@ -195,7 +255,7 @@ fn wake(
             WakeChannel::Daemon => Some("delivery_watchdog"),
             _ => None,
         };
-        return (channel, false, notice.map(str::to_string));
+        return (channel, false, notice.map(str::to_string), None);
     };
     let channel = match &row.origin {
         Some(QueueOrigin::PairedDevice { .. }) => WakeChannel::Operator,
@@ -230,7 +290,9 @@ fn wake(
         Some(payload.get("kind").or_else(|| payload.get("transition")).and_then(Value::as_str)
             .unwrap_or(&event.event_type).to_string())
     });
-    let stamped = row.kind.as_deref().and_then(|kind| kind.split(':').next()).map(str::to_string);
+    let stamped = row.kind.as_deref()
+        .filter(|kind| *kind != row.source && !kind.starts_with("notice:") && !kind.starts_with("reminder_fired:"))
+        .and_then(|kind| kind.split(':').next()).map(str::to_string);
     let notice = stamped.filter(|kind| !matches!(kind.as_str(), "worker-attention" | "task_lifecycle" | "unknown"))
         .or(durable)
         .or_else(|| match &row.origin {
@@ -252,7 +314,7 @@ fn wake(
         });
     let notice = notice.filter(|kind| !kind.is_empty() && kind.len() <= 96
         && kind.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':' | b'/')));
-    (channel, may_answer, notice)
+    (channel, may_answer, notice, Some(row.id))
 }
 
 /// A candidate isn't an action until its result succeeds. Reads, waits, polls,
@@ -415,6 +477,7 @@ impl Pending {
             may_answer: false,
             actions: BTreeSet::new(),
             calls: HashMap::new(),
+            tool_timing: ToolTiming::default(),
             messages: HashMap::new(),
             usage: None,
             baseline,
@@ -461,7 +524,11 @@ impl Pending {
         if self.wake.is_some() || launch_context(prompt) {
             return;
         }
-        let (channel, may_answer, notice_kind) = wake(root, prompt, origin, agent, session, queue, agents);
+        let (channel, may_answer, notice_kind, message_id) = wake(root, prompt, origin, agent, session, queue, agents);
+        if agent.role == AgentRole::Supervisor && let (Some(id), Some(at)) = (message_id, self.started)
+            && let Err(error) = crate::supervisor_message_wakes::record_started(root, id, &agent.name, at) {
+            tracing::warn!(%error, "could not record supervisor wake start");
+        }
         self.wake = Some(channel);
         self.notice_kind = notice_kind;
         self.may_answer = may_answer;
@@ -498,8 +565,13 @@ impl Cursor {
             },
             worker_name: None,
             outbox: VecDeque::new(),
+            legacy_actors: Vec::new(),
+            native_session: None,
             retry_at: None,
-            recorded: Vec::new(),
+            context_usage: None,
+            context_exhausted: false,
+            clear_boundary: None,
+            caught_up: false,
             #[cfg(test)]
             before_read: None,
             #[cfg(test)]
@@ -512,6 +584,7 @@ impl Cursor {
         let Some(turn) = self.pending.take() else {
             return;
         };
+        self.clear_boundary = Some(at);
         if self.since.is_some_and(|since| at < since) { return }
         let usage = if turn.messages.is_empty() {
             turn.usage
@@ -533,11 +606,16 @@ impl Cursor {
             model: recorded(&turn.model, &self.identity.model),
             effort: recorded(&turn.effort, &self.identity.effort),
             cached_input_tokens: cached,
+            tool_windows_ms: if matches!(self.source.cli, cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex) {
+                turn.started.and_then(|started| turn.tool_timing.windows(started, at))
+            } else {
+                None
+            },
         };
         let mut event = NewQualityEvent::new(
             format!(
                 "turn|{}|{}|{}",
-                self.source.agent_id, self.source.harness_session, turn.id
+                self.source.cli.backend().name(), self.native_session.as_deref().unwrap_or(&self.source.harness_session), turn.id
             ),
             QualityPayload::Turn { supersedes: None, notice_kind: turn.notice_kind,
                 woken_by: turn.wake.unwrap_or(WakeChannel::Unknown),
@@ -558,7 +636,8 @@ impl Cursor {
         if self.since.is_none() && let Some(worker) = &self.worker_name {
             event.task_id = active_task(root, &[worker, &self.source.agent_id]);
         }
-        self.outbox.push_back(event);
+        let aliases = self.legacy_actors.iter().map(|actor| format!("turn|{actor}|{}|{}", self.source.harness_session, turn.id)).collect();
+        self.outbox.push_back((event, aliases));
         self.flush(root);
     }
 
@@ -566,14 +645,10 @@ impl Cursor {
         if self.retry_at.is_some_and(|next| Instant::now() < next) {
             return;
         }
-        while let Some(event) = self.outbox.front() {
-            match crate::quality_ledger::emit_turn_checked(root, event) {
-                Ok((inserted, new_wake)) => {
+        while let Some((event, aliases)) = self.outbox.front() {
+            match crate::quality_ledger::emit_turn_checked(root, event, aliases) {
+                Ok((inserted, _)) => {
                     self.inserted += usize::from(inserted);
-                    // A replayed turn is already in the ledger; only a new row is a wake.
-                    if new_wake && let QualityPayload::Turn { input_tokens, .. } = &event.payload {
-                        self.recorded.push((*input_tokens, event.occurred_at));
-                    }
                     self.outbox.pop_front();
                 }
                 Err(error) => {
@@ -602,6 +677,18 @@ impl Cursor {
         }
         let at = timestamp(value);
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        let hard_limit = agent.role == AgentRole::Supervisor && context_limit_exceeded(value, self.source.cli);
+        if agent.role == AgentRole::Supervisor
+            && let Some(mut usage) = context_usage(value, self.source.cli)
+        {
+            usage.model_context_window = usage.model_context_window
+                .or(self.context_usage.and_then(|previous| previous.model_context_window));
+            self.context_usage = Some(usage);
+        }
+        self.context_exhausted |= hard_limit;
+        if kind == "session_meta" && self.source.cli == cas_mux::SupervisorCli::Codex {
+            self.native_session = value.pointer("/payload/id").and_then(Value::as_str).map(str::to_owned);
+        }
         if self.source.cli == cas_mux::SupervisorCli::Claude {
             let content = value.pointer("/message/content").unwrap_or(&Value::Null);
             if kind == "user" {
@@ -614,6 +701,7 @@ impl Cursor {
                 if !results.is_empty() {
                     if let Some(turn) = &mut self.pending {
                         for result in results {
+                            turn.tool_timing.settle(result["tool_use_id"].as_str(), at);
                             if let Some(id) = result["tool_use_id"].as_str() {
                                 turn.settle(id, result, true);
                             }
@@ -669,6 +757,11 @@ impl Cursor {
                         turn.model = Some(model.to_owned());
                     }
                     for part in content.as_array().into_iter().flatten() {
+                        match part["type"].as_str() {
+                            Some("tool_use") => turn.tool_timing.call(part["id"].as_str(), at),
+                            Some("server_tool_use") => turn.tool_timing.incomplete = true,
+                            _ => {}
+                        }
                         if part["type"] == "tool_use"
                             && let (Some(id), Some(name)) =
                                 (part["id"].as_str(), part["name"].as_str())
@@ -676,14 +769,14 @@ impl Cursor {
                             turn.call(id, name, &part["input"]);
                         }
                     }
-                    if value
+                    if hard_limit || value
                         .pointer("/message/stop_reason")
                         .and_then(Value::as_str)
                         == Some("end_turn")
                     {
                         turn.reply(content);
                         // Thinking-only end_turn rows precede a final text row in some harness versions.
-                        if !text(content).is_empty() {
+                        if hard_limit || !text(content).is_empty() {
                             self.complete(at, root);
                         }
                     }
@@ -757,15 +850,20 @@ impl Cursor {
                     turn.reply(&payload["content"])
                 }
                 "function_call" | "custom_tool_call" => {
+                    turn.tool_timing.call(payload["call_id"].as_str(), at);
                     if let Some(id) = payload["call_id"].as_str() {
                         let (name, input) = codex_call(payload);
                         turn.call(id, &name, &input);
                     }
                 }
                 "function_call_output" | "custom_tool_call_output" => {
+                    turn.tool_timing.settle(payload["call_id"].as_str(), at);
                     if let Some(id) = payload["call_id"].as_str() {
                         turn.settle(id, &payload["output"], true);
                     }
+                }
+                "web_search_call" | "local_shell_call" | "image_generation_call" => {
+                    turn.tool_timing.incomplete = true;
                 }
                 _ => {}
             }
@@ -893,7 +991,10 @@ impl Cursor {
         queue: &dyn PromptQueueStore,
         agents: &[Agent],
     ) -> std::io::Result<()> {
+        self.caught_up = false;
         self.identity = crate::agent_model::AgentModel::from_agent(agent);
+        self.legacy_actors = agents.iter().filter(|a| a.cc_session_id.as_deref().unwrap_or(&a.id) == self.source.harness_session)
+            .map(|a| a.id.clone()).collect();
         self.worker_name = (agent.role == AgentRole::Worker).then(|| agent.name.clone());
         self.flush(root);
         // Backpressure bounds memory on a temporarily unavailable local store.
@@ -912,6 +1013,9 @@ impl Cursor {
             self.pending = None;
             self.usage = (0, 0);
             self.cached_usage = 0;
+            self.context_usage = None;
+            self.context_exhausted = false;
+            self.clear_boundary = None;
         }
         #[cfg(test)]
         if let Some(hook) = self.before_read.take() {
@@ -942,6 +1046,7 @@ impl Cursor {
         // Cache metadata from the file just read, so the next idle poll cannot
         // mistake that append for a same-length rewrite and replay the file.
         let after = reader.get_ref().metadata()?;
+        self.caught_up = self.offset == after.len();
         self.created = after.created().ok();
         self.modified = after.modified().ok();
         Ok(())
@@ -952,24 +1057,27 @@ impl Cursor {
 /// clear; a queued clear is confirmed from the new transcript.
 fn auto_clear(root: &Path, session: &str, queue: &dyn PromptQueueStore, agent: &Agent, cursor: &mut Cursor) {
     use crate::supervisor_auto_clear as auto;
-    if let Err(error) = auto::poll(root, queue, agent, session) {
-        tracing::warn!(%error, "automatic supervisor clear confirmation deferred");
-    }
-    let recorded = std::mem::take(&mut cursor.recorded);
-    let Some((wake_input_tokens, at)) = recorded.into_iter().max_by_key(|(_, at)| *at) else { return };
+    if !cursor.caught_up { return; }
+    let Some(at) = cursor.clear_boundary else { return; };
     let turn = auto::TurnEnd {
         agent,
         cli: cursor.source.cli,
         factory_session: session,
         harness_session: &cursor.source.harness_session,
-        transcript: &cursor.path,
+        usage: cursor.context_usage,
+        hard_limit: cursor.context_exhausted,
         at,
-        wake_input_tokens,
         mid_turn: cursor.pending.is_some(),
     };
-    if let Err(error) = auto::on_turn_end(root, queue, &turn) {
-        tracing::warn!(%error, "automatic supervisor clear step deferred");
+    match auto::on_turn_end(root, queue, &turn) {
+        Ok(false) => cursor.clear_boundary = None,
+        Ok(true) => {}
+        Err(error) => tracing::warn!(%error, "automatic supervisor clear step deferred"),
     }
+}
+
+fn source_key(source: &SupervisorSource) -> String {
+    format!("{}|{}|{}", source.cli.backend().name(), source.account_dir.as_deref().unwrap_or(""), source.harness_session)
 }
 
 impl Scanner {
@@ -986,16 +1094,19 @@ impl Scanner {
         agents: &[Agent],
     ) {
         let scope = WorkEventScope::from_agents(session, agents);
-        let sources = scope
+        let mut sources = scope
             .supervisors
             .into_iter()
             .chain(scope.workers)
             .collect::<Vec<_>>();
+        sources.sort_by_key(|source| agents.iter().find(|a| a.id == source.agent_id).map(|a| a.registered_at));
+        let sources: std::collections::BTreeMap<_, _> = sources.into_iter()
+            .map(|source| (source_key(&source), source)).collect();
         self.cursors
-            .retain(|id, _| sources.iter().any(|source| source.agent_id == *id));
+            .retain(|id, _| sources.contains_key(id));
         self.misses
-            .retain(|id, _| sources.iter().any(|source| source.agent_id == *id));
-        for source in sources {
+            .retain(|id, _| sources.contains_key(id));
+        for (key, source) in sources {
             if !matches!(
                 source.cli,
                 cas_mux::SupervisorCli::Claude
@@ -1009,15 +1120,15 @@ impl Scanner {
             };
             if self
                 .cursors
-                .get(&source.agent_id)
-                .is_some_and(|c| c.source != source || !c.path.is_file())
+                .get(&key)
+                .is_some_and(|c| !c.path.is_file())
             {
-                self.cursors.remove(&source.agent_id);
+                self.cursors.remove(&key);
             }
-            if !self.cursors.contains_key(&source.agent_id) {
+            if !self.cursors.contains_key(&key) {
                 if self
                     .misses
-                    .get(&source.agent_id)
+                    .get(&key)
                     .is_some_and(|(prior, until)| prior == &source && Instant::now() < *until)
                 {
                     continue;
@@ -1082,16 +1193,17 @@ impl Scanner {
                 };
                 let Some(path) = path else {
                     self.misses.insert(
-                        source.agent_id.clone(),
+                        key.clone(),
                         (source, Instant::now() + Duration::from_secs(30)),
                     );
                     continue;
                 };
-                self.misses.remove(&source.agent_id);
+                self.misses.remove(&key);
                 self.cursors
-                    .insert(source.agent_id.clone(), Cursor::new(source.clone(), path));
+                    .insert(key.clone(), Cursor::new(source.clone(), path));
             }
-            if let Some(cursor) = self.cursors.get_mut(&source.agent_id) {
+            if let Some(cursor) = self.cursors.get_mut(&key) {
+                cursor.source = source;
                 cursor.since = self.since;
                 #[cfg(test)]
                 {
@@ -1100,7 +1212,7 @@ impl Scanner {
                 if let Err(error) = cursor.refresh(root, agent, session, queue, agents) {
                     tracing::debug!(%error, "turn ledger transcript read deferred");
                 }
-                if !self.history && agent.role == AgentRole::Supervisor {
+                if !self.history && agent.role == AgentRole::Supervisor && agent.is_alive() {
                     auto_clear(root, session, queue, agent, cursor);
                 }
             }

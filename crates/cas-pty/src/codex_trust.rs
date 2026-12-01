@@ -100,7 +100,7 @@ fn escape_toml_basic(value: &str) -> String {
 /// The tool guards are required in every file CAS generates. The lifecycle
 /// handlers (cas-d0fe) are written only to the user-level `hooks.json`, so a
 /// project file without them is still a complete CAS file.
-const CAS_CODEX_HOOKS: [CasCodexHook; 4] = [
+const CAS_CODEX_HOOKS: [CasCodexHook; 5] = [
     CasCodexHook {
         event: "PreToolUse",
         event_key: "pre_tool_use",
@@ -112,6 +112,12 @@ const CAS_CODEX_HOOKS: [CasCodexHook; 4] = [
         event_key: "post_tool_use",
         command: "cas hook PostToolUse",
         required: true,
+    },
+    CasCodexHook {
+        event: "UserPromptSubmit",
+        event_key: "user_prompt_submit",
+        command: "CAS_HOOK_HARNESS=codex cas hook UserPromptSubmit",
+        required: false,
     },
     CasCodexHook {
         event: "SessionStart",
@@ -196,7 +202,15 @@ fn cas_hook_trust_entries(hooks_path: &Path) -> io::Result<Vec<HookTrustEntry>> 
         ));
     }
     let contents = std::fs::read_to_string(hooks_path)?;
-    let hooks: serde_json::Value = serde_json::from_str(&contents).map_err(|error| {
+    cas_hook_trust_entries_from(hooks_path, &contents)
+}
+
+fn cas_hook_trust_entries_from(
+    hooks_path: &Path,
+    contents: &str,
+) -> io::Result<Vec<HookTrustEntry>> {
+    let source = hooks_path.to_string_lossy().to_string();
+    let hooks: serde_json::Value = serde_json::from_str(contents).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("failed to parse {}: {error}", visible_hook_path(hooks_path)),
@@ -546,22 +560,11 @@ fn ensure_main_hooks_current(main: &Path, main_hooks: &Path, own: &Path) -> io::
     if !has_cas_tool_hooks(main_hooks)? {
         return Ok(());
     }
-    if hashes(main_hooks)? == hashes(own)? {
+    let own_hashes = hashes(own)?;
+    if hashes(main_hooks)? == own_hashes {
         return Ok(());
     }
-    // Ordinary single quotes preserve spaces, history tokens and substitutions.
-    // cas-pty cannot depend on the CLI's Git remedy renderer.
-    let main_text = main.display().to_string();
-    let advice = if visible_hook_path(main) != main_text {
-        // Escaping inside ordinary shell quotes would change the target path.
-        "Update the main checkout by hand, then respawn; its path contains control or invisible Unicode characters, so no copyable command is available.".to_string()
-    } else {
-        let main_arg = format!("'{}'", main_text.replace('\'', "'\\''"));
-        format!(
-            "Update the main checkout (`git -C {main_arg} pull`, or `git -C {main_arg} \
-             checkout .codex/hooks.json`), then respawn."
-        )
-    };
+    let advice = main_hooks_advice(main, main_hooks, &own_hashes);
     Err(io::Error::new(
         io::ErrorKind::InvalidData,
         format!(
@@ -572,6 +575,74 @@ fn ensure_main_hooks_current(main: &Path, main_hooks: &Path, own: &Path) -> io::
             visible_hook_path(own),
         ),
     ))
+}
+
+fn main_hooks_at(main: &Path, rev: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(main)
+        .args(["show", &format!("{rev}:.codex/hooks.json")])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+fn main_hooks_advice(main: &Path, main_hooks: &Path, own_hashes: &[String]) -> String {
+    let matches_own = |text: &str| {
+        cas_hook_trust_entries_from(main_hooks, text)
+            .is_ok_and(|entries| entries.iter().map(|entry| &entry.hash).eq(own_hashes))
+    };
+    let Some(committed) = main_hooks_at(main, "HEAD") else {
+        return "Update the main checkout so its CAS hooks match this worker's, then respawn; a \
+                Claude worker does not read the main checkout's hooks and can take the task \
+                meanwhile."
+            .to_string();
+    };
+    let edited = std::fs::read_to_string(main_hooks).is_ok_and(|text| text != committed);
+    let upstream_has_own =
+        main_hooks_at(main, "@{upstream}").is_some_and(|text| matches_own(&text));
+    let restore = edited && (upstream_has_own || matches_own(&committed));
+    let pull = !matches_own(&committed) && upstream_has_own;
+    if !restore && !pull {
+        return "Neither the main checkout's committed copy nor its fetched upstream carries \
+                this worker's hooks, so `git pull` and `git checkout` cannot clear this: they \
+                exist only on the branch the worker was cut from (for example an epic). Land \
+                that hooks change on the main checkout (merge it or cherry-pick its \
+                `.codex/hooks.json` commit; if it is already on the remote, fetch so this check \
+                can name the exact pull), then respawn. A Claude worker does not read the main \
+                checkout's hooks and can take the task meanwhile."
+            .to_string();
+    }
+    let main_text = main.display().to_string();
+    if visible_hook_path(main) != main_text {
+        // Escaping inside ordinary shell quotes would change the target path.
+        return "Update the main checkout by hand, then respawn; its path contains control or invisible Unicode characters, so no copyable command is available.".to_string();
+    }
+    // Ordinary single quotes preserve spaces, history tokens and substitutions.
+    // cas-pty cannot depend on the CLI's Git remedy renderer.
+    let main_arg = format!("'{}'", main_text.replace('\'', "'\\''"));
+    let mut steps = Vec::new();
+    if restore {
+        steps.push(format!(
+            "`git -C {main_arg} checkout -- .codex/hooks.json` (discards its local edits)"
+        ));
+    }
+    if pull {
+        steps.push(format!(
+            "`git -C {main_arg} pull` (its upstream carries this worker's hooks)"
+        ));
+    }
+    format!(
+        "Update the main checkout: {}, then respawn.",
+        steps.join(", then ")
+    )
 }
 
 /// Trust every project `hooks.json` Codex may load for a session in `cwd`.
@@ -1605,6 +1676,9 @@ mod tests {
     ],
     "PostToolUse": [
       {"matcher":"^Bash$","hooks":[{"type":"command","command":"cas hook PostToolUse","timeout":3}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks":[{"type":"command","command":"CAS_HOOK_HARNESS=codex cas hook UserPromptSubmit","timeout":3}]}
     ]
   }
 }"#,
@@ -1629,6 +1703,7 @@ mod tests {
             3
         );
         let entries = cas_hook_trust_entries(&hooks_path).unwrap();
+        assert_eq!(entries.len(), 3);
         assert_eq!(
             entries[0].key,
             format!("{}:pre_tool_use:1:0", hooks_path.display())
@@ -1637,6 +1712,7 @@ mod tests {
             entries[1].key,
             format!("{}:post_tool_use:0:0", hooks_path.display())
         );
+        assert_eq!(entries[2].key, format!("{}:user_prompt_submit:0:0", hooks_path.display()));
         for entry in &entries {
             assert!(hook_state_is_trusted(&after_first, entry).unwrap());
         }
@@ -1692,6 +1768,145 @@ mod tests {
         std::fs::write(main.join(".codex/hooks.json"), main_hooks).unwrap();
         std::fs::write(linked.join(".codex/hooks.json"), own_hooks).unwrap();
         (main, linked)
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=cas",
+                "-c",
+                "user.email=cas@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn commit_hooks(checkout: &Path, hooks: &str) {
+        std::fs::create_dir_all(checkout.join(".codex")).unwrap();
+        std::fs::write(checkout.join(".codex/hooks.json"), hooks).unwrap();
+        git(checkout, &["add", ".codex/hooks.json"]);
+        git(checkout, &["commit", "-q", "-m", "hooks"]);
+    }
+
+    fn real_main(dir: &TempDir, name: &str, hooks: &str) -> PathBuf {
+        let origin = dir.join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+        let main = dir.join(name);
+        std::fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        commit_hooks(&main, hooks);
+        git(
+            &main,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&main, &["push", "-q", "-u", "origin", "main"]);
+        main
+    }
+
+    fn publish_hooks(dir: &TempDir, main: &Path, hooks: &str) {
+        let other = dir.join("other");
+        git(
+            &dir.0,
+            &[
+                "clone",
+                "-q",
+                dir.join("origin.git").to_str().unwrap(),
+                "other",
+            ],
+        );
+        commit_hooks(&other, hooks);
+        git(&other, &["push", "-q", "origin", "main"]);
+        git(main, &["fetch", "-q"]);
+    }
+
+    fn add_worker(main: &Path, linked: &Path, start: &str) {
+        git(
+            main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "factory/w",
+                linked.to_str().unwrap(),
+                start,
+            ],
+        );
+    }
+
+    fn printed_commands(message: &str) -> Vec<&str> {
+        message
+            .split('`')
+            .filter(|part| part.starts_with("git -C "))
+            .collect()
+    }
+
+    #[test]
+    fn hooks_divergence_refusal_prints_only_a_recovery_that_clears_it_gh_2589() {
+        let epic = CURRENT_HOOKS.replace("\"^Bash$\"", "\"^Bash$|^mcp__cs__\"");
+        let stale = CURRENT_HOOKS.replace("\"timeout\":120", "\"timeout\":3");
+        for scenario in ["epic", "behind", "edited"] {
+            let dir = TempDir::new();
+            let main = real_main(&dir, "main", CURRENT_HOOKS);
+            let linked = dir.join("linked");
+            match scenario {
+                "epic" => {
+                    add_worker(&main, &linked, "main");
+                    commit_hooks(&linked, &epic);
+                }
+                "behind" => {
+                    publish_hooks(&dir, &main, &epic);
+                    add_worker(&main, &linked, "origin/main");
+                }
+                _ => {
+                    add_worker(&main, &linked, "main");
+                    std::fs::write(main.join(".codex/hooks.json"), &stale).unwrap();
+                }
+            }
+            let config_path = dir.join("config.toml");
+            let message = prepare_codex_project_hooks_in(&config_path, &linked)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.starts_with("codex_main_checkout_hooks_stale: "),
+                "{scenario}: {message}"
+            );
+            let commands = printed_commands(&message);
+            if scenario == "epic" {
+                assert!(commands.is_empty(), "{message}");
+                for args in [["pull"].as_slice(), &["checkout", ".codex/hooks.json"]] {
+                    git(&main, args);
+                    assert!(prepare_codex_project_hooks_in(&config_path, &linked).is_err());
+                }
+                git(&main, &["merge", "-q", "--ff-only", "factory/w"]);
+            } else {
+                assert_eq!(commands.len(), 1, "{scenario}: {message}");
+                let status = std::process::Command::new("sh")
+                    .args(["-c", commands[0]])
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{scenario}: {}", commands[0]);
+            }
+            prepare_codex_project_hooks_in(&config_path, &linked)
+                .unwrap_or_else(|error| panic!("{scenario}: recovery did not clear: {error}"));
+        }
     }
 
     #[test]
@@ -1764,14 +1979,16 @@ mod tests {
             .replace("^(Bash|apply_patch)$", "^Bash$")
             .replace("\"timeout\":120", "\"timeout\":3");
         let dir = TempDir::new();
-        let (plain_main, linked) = linked_pair(&dir, &stale, CURRENT_HOOKS);
-        let main = dir.join("main 'quote' {a,b}!e $(touch${IFS}SUBSTITUTED)");
-        std::fs::rename(&plain_main, &main).unwrap();
-        std::fs::write(
-            linked.join(".git"),
-            format!("gitdir: {}\n", main.join(".git/worktrees/w").display()),
-        )
-        .unwrap();
+        let main = real_main(
+            &dir,
+            "main 'quote' {a,b}!e $(touch${IFS}SUBSTITUTED)",
+            &stale,
+        );
+        publish_hooks(&dir, &main, CURRENT_HOOKS);
+        let linked = dir.join("linked");
+        add_worker(&main, &linked, "origin/main");
+        let edited = format!("{stale}\n");
+        std::fs::write(main.join(".codex/hooks.json"), &edited).unwrap();
         let main_hooks = main.join(".codex/hooks.json");
         let config_path = dir.join("config.toml");
         let message = prepare_codex_project_hooks_in(&config_path, &linked)
@@ -1787,14 +2004,11 @@ mod tests {
         );
         // Exercise both printed alternatives in interactive Bash with history
         // expansion enabled. Git is the subprocess boundary, not a parser fake.
-        let commands: Vec<_> = message
-            .split('`')
-            .filter(|part| part.starts_with("git -C "))
-            .collect();
+        let commands = printed_commands(&message);
         assert_eq!(commands.len(), 2, "{message}");
         for (command, tail) in commands
             .iter()
-            .zip([vec!["pull"], vec!["checkout", ".codex/hooks.json"]])
+            .zip([vec!["checkout", "--", ".codex/hooks.json"], vec!["pull"]])
         {
             use std::io::Write;
             let mut shell = std::process::Command::new("bash")
@@ -1828,7 +2042,7 @@ mod tests {
             !dir.join("SUBSTITUTED").exists(),
             "a printed remedy ran path substitution"
         );
-        assert_eq!(std::fs::read_to_string(&main_hooks).unwrap(), stale);
+        assert_eq!(std::fs::read_to_string(&main_hooks).unwrap(), edited);
         let config = std::fs::read_to_string(&config_path).unwrap_or_default();
         assert!(
             !config.contains(&main_hooks.display().to_string()),
@@ -1875,7 +2089,7 @@ mod tests {
                 linked.join(".git"),
                 format!(
                     "gitdir: {}\n",
-                    unsafe_main.join(".git/worktrees/w").display()
+                    unsafe_main.join(".git/worktrees/linked").display()
                 ),
             )
             .unwrap();

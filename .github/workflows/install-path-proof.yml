@@ -77,16 +77,15 @@ jobs:
 
           echo "Installer: $installer_url"
           echo 'Command shape: curl ... cas-install.sh | bash'
-          installer_output="$(
-            curl --fail --silent --show-error --location --retry 3 "$installer_url" \
-              | env "${installer_env[@]}" bash
-          )"
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors "$installer_url" \
+            -o "$RUNNER_TEMP/cas-install.sh"
+          installer_output="$(env "${installer_env[@]}" bash < <(cat "$RUNNER_TEMP/cas-install.sh"))"
           printf '%s\n' "$installer_output"
 
           echo 'Checking the installer success contract.'
           grep -qF 'Verified SHA-256 against the published GitHub release receipt.' <<<"$installer_output"
           grep -qF 'Cassy installed successfully!' <<<"$installer_output"
-          grep -qF 'A new terminal can run `cas`.' <<<"$installer_output"
+          grep -qF "A new terminal can run \`cas\`." <<<"$installer_output"
 
           echo 'Checking a fresh zsh login shell from the pre-install PATH.'
           fresh_login_output="$(
@@ -110,7 +109,7 @@ jobs:
               /bin/zsh -lc 'set -e; cas; cas doctor'
           )"
           printf '%s\n' "$fresh_commands_output"
-          grep -qF 'Welcome to Cassy. Run `cas setup` in a project directory to get started.' \
+          grep -qF "Welcome to Cassy. Run \`cas setup\` in a project directory to get started." \
             <<<"$fresh_commands_output"
           grep -qF "Not found. Run 'cas init'" <<<"$fresh_commands_output"
 
@@ -118,7 +117,7 @@ jobs:
           # `cas claude <account>` for every operator on the default config.
           echo 'Checking that an operator can launch the installed binary.'
           smoke_url="https://raw.githubusercontent.com/$INSTALLER_REPOSITORY/${release_version:-main}/scripts/check-operator-launch.sh"
-          curl --fail --silent --show-error --location --retry 3 "$smoke_url" \
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors "$smoke_url" \
             -o "$RUNNER_TEMP/check-operator-launch.sh"
           bash "$RUNNER_TEMP/check-operator-launch.sh" "$HOME/.local/bin/cas"
 
@@ -149,8 +148,8 @@ jobs:
           set -Eeuo pipefail
           : >"$PROOF_TRANSCRIPT"
           exec > >(tee -a "$PROOF_TRANSCRIPT") 2>&1
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          apt-get -o Acquire::Retries=3 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             bash bsdutils ca-certificates coreutils curl git grep tar
           rm -rf -- /var/lib/apt/lists/*
           if command -v rustc >/dev/null 2>&1; then
@@ -202,16 +201,15 @@ jobs:
 
           echo "Installer: $installer_url"
           echo 'Command shape: curl ... cas-install.sh | bash'
-          installer_output="$(
-            curl --fail --silent --show-error --location --retry 3 "$installer_url" \
-              | env "${installer_env[@]}" bash
-          )"
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors "$installer_url" \
+            -o "$RUNNER_TEMP/cas-install.sh"
+          installer_output="$(env "${installer_env[@]}" bash < <(cat "$RUNNER_TEMP/cas-install.sh"))"
           printf '%s\n' "$installer_output"
 
           echo 'Checking the installer success contract.'
           grep -qF 'Verified SHA-256 against the published GitHub release receipt.' <<<"$installer_output"
           grep -qF 'Cassy installed successfully!' <<<"$installer_output"
-          grep -qF 'A new terminal can run `cas`.' <<<"$installer_output"
+          grep -qF "A new terminal can run \`cas\`." <<<"$installer_output"
 
           echo 'Checking a fresh bash login shell from the pre-install PATH.'
           fresh_login_output="$(
@@ -228,7 +226,7 @@ jobs:
               /bin/bash -lc 'set -e; cas; cas doctor'
           )"
           printf '%s\n' "$fresh_commands_output"
-          grep -qF 'Welcome to Cassy. Run `cas setup` in a project directory to get started.' \
+          grep -qF "Welcome to Cassy. Run \`cas setup\` in a project directory to get started." \
             <<<"$fresh_commands_output"
           grep -qF "Not found. Run 'cas init'" <<<"$fresh_commands_output"
 
@@ -236,7 +234,7 @@ jobs:
           # `cas claude <account>` for every operator on the default config.
           echo 'Checking that an operator can launch the installed binary.'
           smoke_url="https://raw.githubusercontent.com/$INSTALLER_REPOSITORY/${release_version:-main}/scripts/check-operator-launch.sh"
-          curl --fail --silent --show-error --location --retry 3 "$smoke_url" \
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors "$smoke_url" \
             -o "$RUNNER_TEMP/check-operator-launch.sh"
           bash "$RUNNER_TEMP/check-operator-launch.sh" "$HOME/.local/bin/cas"
 

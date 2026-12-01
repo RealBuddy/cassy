@@ -2318,6 +2318,11 @@ impl CasService {
         if role == "supervisor" && req.kind.as_deref() == Some("ask") {
             message = crate::supervisor_message_wakes::attach_waking_kind(&message, "ask");
         }
+        let supervisor_answer = role == "supervisor"
+            && matches!(req.kind.as_deref(), None | Some("answer"))
+            && resolved_target_agent
+                .as_ref()
+                .is_some_and(|agent| agent.role == cas_types::AgentRole::Worker);
         let linked_worker_reply = worker_to_own_supervisor && explicit_reply_to.is_some();
         if role == "worker"
             && let Some(kind @ ("ask" | "answer")) = req.kind.as_deref()
@@ -2552,12 +2557,9 @@ impl CasService {
                             )
                         })
                         .and_then(|live_tip| {
-                            let store = open_task_store_local(&self.inner.cas_root).ok()?;
                             self.inner.eligible_awaiting_merge_advance(
-                                store.as_ref(),
                                 &task,
                                 &repo.repo_root,
-                                &repo.target_branch,
                                 Some(&live_tip),
                             )
                         })
@@ -2982,7 +2984,22 @@ impl CasService {
                 // the addressed worker before either metadata or queue state
                 // is touched. This closes the reserved-but-never-created id
                 // race while preserving ordinary urgent stop messages.
-                let assignment_task_id = urgent_assignment_task_id(&message);
+                // The caller's task_id argument is the binding when the target
+                // is a single worker; prose is only the fallback.
+                let explicit_task_id = req
+                    .task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .filter(|_| {
+                        resolved_target_agent.as_ref().is_some_and(|agent| {
+                            agent.role == AgentRole::Worker
+                                && agent.name.eq_ignore_ascii_case(&resolved_target)
+                        })
+                    });
+                let assignment_task_id = explicit_task_id
+                    .map(str::to_owned)
+                    .or_else(|| urgent_assignment_task_id(&message));
                 if let Some(task_id) = assignment_task_id.as_deref() {
                     let Some(target_agent) = resolved_target_agent.as_ref().filter(|agent| {
                         agent.role == AgentRole::Worker
@@ -3233,7 +3250,9 @@ impl CasService {
                         action_origin,
                     )
                 } else {
-                    queue.enqueue_urgent_with_outcome(
+                    let attribution = supervisor_answer
+                        .then(|| serde_json::json!({"message_kind": "answer"}));
+                    queue.enqueue_attributed_urgent_with_outcome(
                         &row_source,
                         &resolved_target,
                         &message,
@@ -3241,6 +3260,7 @@ impl CasService {
                         Some(summary.as_str()),
                         priority,
                         urgent,
+                        attribution.as_ref(),
                         queue_origin.as_ref(),
                     )
                 };
@@ -4112,10 +4132,24 @@ impl CasService {
                     .unwrap_or(false),
                 _ => false,
             };
-            match inbox_redelivery_decision(
+            let mut redelivery = inbox_redelivery_decision(
                 message.processed_at.is_some(),
                 solicited_action_observed,
-            ) {
+            );
+            // cas-bfef: a hook that showed only a wake line wrote the same
+            // receipt as one that showed the body. This poll is the body's
+            // first showing; the next one is the replay.
+            if redelivery == InboxRedelivery::MarkRedelivery
+                && queue
+                    .take_wake_line_only(message.id, &aliases)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(prompt_id = message.id, %error, "cas-bfef: could not read the wake-line-only mark");
+                        false
+                    })
+            {
+                redelivery = InboxRedelivery::FirstDelivery;
+            }
+            match redelivery {
                 InboxRedelivery::WithholdConsumed => {
                     let task_id = solicited_task.unwrap_or_default();
                     tracing::info!(
@@ -4210,7 +4244,7 @@ impl CasService {
                         message.id,
                         message.source,
                         message.summary.as_deref().unwrap_or("(no summary)"),
-                        queued_message_provenance(message),
+                        first_message_provenance(message),
                         commander_reply_framing(message).unwrap_or_default(),
                         message.prompt,
                     ));
@@ -7247,7 +7281,7 @@ mod cas_89e1_post_merge_message_type_tests {
             );
             if rows.len() != 1
                 || crate::supervisor_message_wakes::quiet(&row.prompt) != quiet
-                || transports.len() != usize::from(!quiet)
+                || !transports.is_empty()
                 || messages
                     .iter()
                     .any(|(body, _)| !row.prompt.contains(body) || !full.contains(body))
@@ -7392,6 +7426,92 @@ mod cas_89e1_post_merge_message_type_tests {
             assert!(repeated.contains(&format!("Message {untouched}:")), "{repeated}");
             assert!(!repeated.contains(&long));
         }
+    }
+
+    /// cas-bfef: a supervisor pane that was handed only a wake line has not had
+    /// the body. Its first named poll is the first delivery; the next is a replay.
+    #[tokio::test(flavor = "current_thread")]
+    async fn cas_bfef_named_poll_after_a_wake_line_is_the_first_delivery() {
+        let mut env = TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", "factory-a");
+        env.set("CAS_AGENT_NAME", "supervisor-a");
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        env.set("CAS_FACTORY_SUPERVISOR_CLI", "claude");
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let core = crate::mcp::server::CasCore::with_daemon(root.clone(), None, None);
+        register_gh_1171_fleet(&core, false);
+        let agents = core.open_agent_store().unwrap();
+        let mut supervisor = agents.get("supervisor-a-id").unwrap();
+        supervisor.factory_session = Some("factory-a".into());
+        agents.update(&supervisor).unwrap();
+        core.set_agent_id_for_testing(supervisor.id.clone());
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let body = "choose retry or abandon";
+        let id = queue
+            .enqueue_with_session(
+                "worker-a",
+                "supervisor",
+                &crate::supervisor_message_wakes::attach_waking_kind(body, "ask"),
+                "factory-a",
+            )
+            .unwrap();
+        // The daemon's handoff, then the turn its pointer wake started.
+        assert!(queue.claim_recipient_transport(id, "supervisor").unwrap());
+        queue.mark_transport_delivered(id).unwrap();
+        let hook: crate::hooks::HookInput = serde_json::from_value(serde_json::json!({
+            "session_id": "sup-session", "hook_event_name": "UserPromptSubmit",
+            "agent_role": "supervisor", "agent_id": "supervisor@factory-a", "cwd": "/tmp",
+            "prompt": crate::ui::factory::daemon::runtime::delivery::pointer_wake_payload("worker-a", Some(id)),
+        }))
+        .unwrap();
+        let surfaced =
+            crate::hooks::handlers::handlers_middle::factory_inbox::surface_factory_inbox(Some(&root), &hook)
+                .unwrap();
+        assert!(surfaced.contains(&format!("(msg {id})")), "{surfaced}"); // pin: the hook handed over the wake line.
+        assert!(!surfaced.contains(body), "{surfaced}"); // pin: and not the body.
+        assert_eq!(
+            queue.recipient_receipt(id, "supervisor-a").unwrap(),
+            Some(cas_store::SurfacingSource::HookSurfaced)
+        );
+
+        let service = gh_1171_service(&core);
+        let poll = async || {
+            response_text(
+                service
+                    .inbox_poll(
+                        serde_json::from_value(serde_json::json!({
+                            "action":"inbox_poll", "notification_id":id, "limit":1
+                        }))
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap(),
+            )
+        };
+        let header = |response: &str| {
+            response
+                .lines()
+                .find(|line| line.starts_with(&format!("**[{id}]")))
+                .unwrap_or_else(|| panic!("no row header: {response}"))
+                .to_string()
+        };
+        let provenance = |response: &str| {
+            response
+                .lines()
+                .find(|line| line.starts_with(&format!("[cas #{id} ")))
+                .unwrap_or_else(|| panic!("no provenance line: {response}"))
+                .to_string()
+        };
+        let first = poll().await;
+        assert!(first.contains(body), "{first}");
+        assert!(!header(&first).contains(INBOX_REDELIVERY_MARKER), "{first}");
+        assert!(!first.contains(&format!("marked {INBOX_REDELIVERY_MARKER}")), "{first}");
+        assert!(provenance(&first).contains(" first]"), "{first}");
+        let second = poll().await;
+        assert!(second.contains(body), "{second}");
+        assert!(header(&second).contains(INBOX_REDELIVERY_MARKER), "{second}");
+        assert!(provenance(&second).contains(" replay]"), "{second}");
     }
 
     /// GH #1171: a worker's `target=supervisor` failed with "Cannot resolve

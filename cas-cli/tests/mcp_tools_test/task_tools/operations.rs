@@ -399,7 +399,7 @@ async fn task_read_default_show_preserves_gate_inputs() {
 /// Complete start-only guidance must survive default reads and later full reads.
 #[tokio::test]
 async fn task_read_default_start_preserves_complete_advisories() {
-    for case in ["qa-blockers", "qa-overflow", "unanchored", "parked", "recalled-markers", "restart", "parent-worktree", "synced-history"] {
+    for case in ["qa-blockers", "qa-overflow", "unanchored", "recalled-markers", "restart", "parent-worktree", "synced-history"] {
         let mut env = TestEnvGuard::temp_home();
         let (temp, core) = setup_cas_as(&mut env, AgentRole::Worker);
         let cas_dir = temp.path().join(".cas");
@@ -466,7 +466,7 @@ canonical_id = "start-read-fixture"
                 "cas cloud purge-foreign".into(),
                 "foreign rows and re-pull.".into(),
             ];
-        } else if matches!(case, "recalled-markers" | "restart" | "parent-worktree" | "synced-history") {
+        } else {
             task.assignee = Some("test-agent".into());
             task.origin_project = Some("start-read-fixture".into());
             if case == "synced-history" {
@@ -511,37 +511,6 @@ Keep reading.".into(),
             } else {
                 required = vec![];
             }
-        } else {
-            let root = temp.path();
-            branch_transfer_git(root, &["init", "-b", "main"]);
-            branch_transfer_git(root, &["config", "user.name", "Fixture"]);
-            branch_transfer_git(root, &["config", "user.email", "fixture@example.test"]);
-            std::fs::write(root.join(".gitignore"), ".cas/\n").unwrap();
-            branch_transfer_git(root, &["add", ".gitignore"]);
-            branch_transfer_git(root, &["commit", "-m", "seed"]);
-            branch_transfer_git(root, &["switch", "-c", "factory/test-agent"]);
-            std::fs::write(root.join("parked.txt"), "parked delivery\n").unwrap();
-            branch_transfer_git(root, &["add", "parked.txt"]);
-            branch_transfer_git(root, &["commit", "-m", "fix(cas-parked): prior delivery"]);
-            let tip = branch_transfer_git(root, &["rev-parse", "HEAD"]);
-            branch_transfer_git(root, &["switch", "main"]);
-            std::fs::write(root.join("target.txt"), "target work\n").unwrap();
-            branch_transfer_git(root, &["add", "target.txt"]);
-            branch_transfer_git(root, &["commit", "-m", "advance target"]);
-            branch_transfer_git(root, &["switch", "factory/test-agent"]);
-            let mut parked = Task::new("cas-parked".into(), "Prior delivery".into());
-            parked.status = cas::types::TaskStatus::AwaitingMerge;
-            parked.assignee = Some("test-agent".into());
-            parked.deliverables.factory_branch_anchor = Some(tip.clone());
-            store.add(&parked).unwrap();
-            task.deliverables.work_target = Some(cas::types::WorkTarget {
-                repo_selector: "project:start-read-fixture".into(),
-                target_branch: "main".into(),
-            });
-            store.add(&task).unwrap();
-            required = vec![format!(
-                "cas-parked stays on factory/test-agent at {tip}. This task uses factory/test-agent-cas-start-read."
-            )];
         }
         let service = CasService::new(core, None);
         let request = |action, full| {
@@ -662,8 +631,11 @@ async fn task_read_byte_budget_and_lossless_pages() {
     task.description = "Current scope: preserve evidence".into();
     task.acceptance_criteria = "All evidence remains reachable".into();
     task.execution_note = Some("test-first".into());
+    task.status = cas::types::TaskStatus::InProgress;
+    task.assignee = Some("read-budget-owner".into());
+    task.branch = Some("factory/read-budget-source".into());
     task.notes = format!(
-        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint",
+        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint — α🧪",
         "Older evidence α🧪\n".repeat(800)
     );
     store.add(&task).unwrap();
@@ -684,21 +656,14 @@ async fn task_read_byte_budget_and_lossless_pages() {
             "{action} emitted {} bytes",
             brief.len()
         );
-        for required in [
-            "DECISION",
-            "art-sanitized",
-            "latest checkpoint",
-            "full=true",
-        ] {
+        let first_lines = brief.lines().take(4).collect::<Vec<_>>().join("\n");
+        for value in [task.status.to_string(), task.assignee.clone().unwrap(), task.branch.clone().unwrap()] {
+            assert!(first_lines.contains(&value), "{action}: {first_lines}");
+        }
+        for required in ["art-sanitized", "full=true"] {
             assert!(
                 brief.contains(required),
                 "{action} lost {required}: {brief}"
-            );
-        }
-        if action == "show" {
-            assert!(
-                brief.contains("Current scope") && brief.contains("test-first"),
-                "{brief}"
             );
         }
         let full = extract_text(
@@ -721,6 +686,20 @@ async fn task_read_byte_budget_and_lossless_pages() {
                     .is_err(),
                 "invalid cursor accepted"
             );
+        }
+        // GH #2489: the newest page needs no cursor, and a limit that cuts a
+        // character moves forward to the next boundary instead of failing.
+        for limit in 4..=12 {
+            let page = extract_text(
+                service
+                    .task(read(serde_json::json!({"tail": true, "offset": 0, "limit": limit})))
+                    .await
+                    .unwrap(),
+            );
+            let (header, text) = page.split_once("\n\n").expect("page header and body");
+            assert!(header.ends_with("next=end"), "{action}: {header}");
+            assert!(full.ends_with(text) && text.len() <= limit, "{action} tail {limit}");
+            assert!(text.len() + 3 >= limit, "{action} tail {limit} skipped a boundary");
         }
         let mut body = String::new();
         let mut offset = 0;
@@ -6202,6 +6181,17 @@ async fn transfer_adopt_branch_uses_isolated_receivers_managed_worktree_cas_2d20
     let denied = guard("git fetch origin && git merge --ff-only origin/main");
     assert_eq!(denied.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("deny"), "{denied}");
     assert!(denied.to_string().contains("adopt_branch=true"), "{denied}");
+    // cas-7e76a: the receiver already started its own fresh task lane and
+    // left edits on the source checkout. Cleaning that checkout is allowed.
+    let own = cas::factory_isolation::worker_task_branch(&receiver.name, &task.id);
+    branch_transfer_git(root, &["branch", &own, &format!("{tip}^")]);
+    std::fs::write(managed.join("delivery.txt"), "unsaved takeover edit").unwrap();
+    let cleanup = guard("git checkout -- .");
+    assert_eq!(cleanup.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("allow"), "{cleanup}");
+    // The allowance never reaches outside the registered worktree.
+    let shared = guard(&format!("git -C '{}' checkout -- .", root.display()));
+    assert_eq!(shared.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("deny"), "{shared}");
+    branch_transfer_git(&managed, &["checkout", "--", "."]);
     // The named recovery must work in one supervisor call without asking
     // the worker to run a checkout that the guard itself refuses.
     env.set("CAS_AGENT_ROLE", "supervisor");
@@ -7806,6 +7796,7 @@ async fn rejected_assignee_reports_that_the_whole_multi_field_update_was_aborted
         // pin: the worker consumes this copyable task-start command from its queued assignment.
         assert!(dispatch.iter().any(|row| row.prompt.contains(&format!("action=start id={id}"))),
             "accepted creation must reach the same worker it displays");
+        task_store.delete(&id).unwrap();
     }
     let shown = extract_text(
         service

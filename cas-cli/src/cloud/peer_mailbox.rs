@@ -26,6 +26,7 @@ use crate::store::{AgentStore, PromptQueueStore};
 use crate::types::{AgentRole, AgentStatus};
 
 mod outbox;
+pub(crate) mod build_routes;
 mod workers;
 pub(crate) mod train_parks;
 pub(crate) mod verification_answers;
@@ -1049,15 +1050,6 @@ fn live_supervisor(agent: &crate::types::Agent) -> bool {
         .is_live()
 }
 
-/// Whether `id` is a registered supervisor that is still live. An unreadable
-/// registry counts as live, so callers hold rather than release authority.
-pub(crate) fn supervisor_is_live(root: &Path, id: &str) -> bool {
-    match crate::store::open_agent_store(root) {
-        Ok(store) => store.get(id).is_ok_and(|agent| live_supervisor(&agent)),
-        Err(_) => true,
-    }
-}
-
 /// Reuse the mailbox's machine/session/retirement checks for owner restart.
 /// A matching name or a dead heartbeat alone never transfers authority.
 pub(crate) fn owns_recipient(root: &Path, actor: &crate::types::Agent, recipient: &str) -> bool {
@@ -1546,6 +1538,9 @@ fn deliver_claimed_with_history(
                         continue; // Only transient recording failures are retried.
                     }
                 }
+                if let Some((root, _)) = workers {
+                    crate::efficiency_facts::peer_admitted(root, message, chrono::Utc::now());
+                }
                 match admitted {
                     EnqueueIdempotentResult::Created(id) => {
                         report.delivered += 1;
@@ -1626,7 +1621,7 @@ pub(crate) fn send_build_route(root: &Path, message: PeerSend, label: &str) -> R
     outbox::enqueue_and_send(root, message, label)
 }
 
-pub(crate) use outbox::{build_route_ownership, build_route_recent_peers, cancel_build_route, retire_build_route};
+pub(crate) use outbox::{BuildRouteOwnership, build_route_ownership, build_route_recent_peers, cancel_build_route, retire_build_route};
 
 /// One durable logical expiry notice, reused if reconciliation restarts after
 /// Cloud acceptance but before its split work flag is settled.

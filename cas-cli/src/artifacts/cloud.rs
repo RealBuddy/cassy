@@ -134,6 +134,7 @@ pub enum UploadFailure {
     /// `begin` answered 404/501: this deployment has no artifact storage.
     /// A boundary to report, not an error to alarm about.
     NotLive { reason: String },
+    TaskNotFound { interaction: String },
     /// `complete` answered 409: what the server stored is not what we declared.
     Mismatch {
         declared: ArtifactDigest,
@@ -174,6 +175,9 @@ impl fmt::Display for UploadFailure {
                 "unsupported_content_type: Cloud artifact uploads do not allow {mime}; publish a QA screencast as .webm or .mp4, or package other files as a .zip archive (application/zip)"
             ),
             UploadFailure::NotLive { reason } => write!(f, "{reason}"),
+            UploadFailure::TaskNotFound { interaction } => write!(
+                f, "artifact begin failed: the server answered 422\n  Failing interaction: {interaction}"
+            ),
             UploadFailure::Mismatch {
                 declared,
                 stored,
@@ -597,10 +601,16 @@ impl ArtifactUploadClient {
             });
         }
         if !(200..300).contains(&status) {
+            let interaction = format!("POST {url} -> {status}: {}", body_excerpt(&body));
+            if status == 422 && serde_json::from_str::<serde_json::Value>(&body)
+                .is_ok_and(|reply| reply["error"] == "task_not_found")
+            {
+                return Err(UploadFailure::TaskNotFound { interaction });
+            }
             return Err(UploadFailure::failed(
                 UploadStep::Begin,
                 format!("the server answered {status}"),
-                format!("POST {url} -> {status}: {}", body_excerpt(&body)),
+                interaction,
             ));
         }
 

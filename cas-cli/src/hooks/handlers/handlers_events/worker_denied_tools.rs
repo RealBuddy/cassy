@@ -68,8 +68,9 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
     true
 }
 
-/// The refusal for a factory worker's tool call, or `None` when it may run.
-pub(super) fn denial(input: &HookInput, tool: &str, cas_root: Option<&Path>) -> Option<String> {
+/// Whether the call is a worker's `neonctl` (the production-database rail) and the refusal for a
+/// factory worker's tool call, or `None` when it may run.
+pub(super) fn denial(input: &HookInput, tool: &str, cas_root: Option<&Path>) -> Option<(bool, String)> {
     if !crate::harness_policy::is_factory_agent(input) || !crate::harness_policy::is_worker(input) {
         return None;
     }
@@ -77,9 +78,13 @@ pub(super) fn denial(input: &HookInput, tool: &str, cas_root: Option<&Path>) -> 
     let tool_input = input.tool_input.as_ref();
     if tool == "Bash" {
         let command = tool_input?.get("command")?.as_str()?;
-        return denied_cli(&policy, command).map(|cli| cli_refusal(&cli));
+        let invocations = super::pre_tool::shell_invocations(command);
+        if invocations.iter().any(|(name, args)| neon_cli_writes(name, args, input, cas_root)) {
+            return Some((true, cli_refusal("neonctl")));
+        }
+        return denied_cli(&policy, &invocations).map(|cli| (false, cli_refusal(&cli)));
     }
-    denied_mcp_tool(&policy, tool, tool_input).map(|(name, pattern)| tool_refusal(&name, &pattern))
+    denied_mcp_tool(&policy, tool, tool_input).map(|(name, pattern)| (false, tool_refusal(&name, &pattern)))
 }
 
 /// Refuse factory workers' access to operator-authenticated stores before
@@ -131,18 +136,104 @@ fn worker_policy(cas_root: Option<&Path>) -> WorkerDenials {
         .unwrap_or_default()
 }
 
-/// The first denied CLI a shell command runs. Package runners count:
-/// `npx vercel`, `bunx vercel`, `pnpm dlx vercel`, `yarn exec vercel` run it.
-fn denied_cli(policy: &WorkerDenials, command: &str) -> Option<String> {
-    super::pre_tool::shell_invocations(command)
-        .into_iter()
-        .find_map(|(name, args)| {
-            let runs = package_runner_target(&name, &args).unwrap_or(name.as_str());
-            let runs = runs.rsplit('/').next().unwrap_or(runs);
-            // `npx vercel@latest`
-            let runs = runs.split('@').next().filter(|cli| !cli.is_empty()).unwrap_or(runs);
-            policy.denies_cli(runs).then(|| runs.to_string())
-        })
+/// The CLI an invocation runs. Package runners count: `npx vercel`, `bunx vercel`,
+/// `pnpm dlx vercel`, `yarn exec vercel` run it.
+fn runs_cli(name: &str, args: &[String]) -> String {
+    let runs = package_runner_target(name, args).unwrap_or(name);
+    let runs = runs.rsplit('/').next().unwrap_or(runs);
+    // `npx vercel@latest`
+    runs.split('@').next().filter(|cli| !cli.is_empty()).unwrap_or(runs).to_string()
+}
+
+/// The first denied CLI among the invocations a shell command runs.
+fn denied_cli(policy: &WorkerDenials, invocations: &[(String, Vec<String>)]) -> Option<String> {
+    invocations
+        .iter()
+        .map(|(name, args)| runs_cli(name, args))
+        .find(|runs| policy.denies_cli(runs))
+}
+
+fn neon_cli_writes(
+    name: &str,
+    args: &[String],
+    input: &HookInput,
+    cas_root: Option<&Path>,
+) -> bool {
+    if !runs_cli(name, args).eq_ignore_ascii_case("neonctl") {
+        return false;
+    }
+    let args = match package_runner_target(name, args) {
+        Some(target) => &args[args.iter().position(|arg| arg == target).unwrap() + 1..],
+        None => args,
+    };
+    let mut words = Vec::new();
+    let mut branch = None;
+    let mut project = None;
+    let mut unresolved = false;
+    let mut args = args.iter().map(String::as_str).peekable();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            words.extend(args);
+            break;
+        }
+        if matches!(arg, "--help" | "-h" | "--version" | "-v") {
+            return false;
+        }
+        if !arg.starts_with('-') {
+            words.push(arg);
+            continue;
+        }
+        let (flag, inline) = arg.split_once('=').map_or((arg, None), |(flag, value)| (flag, Some(value)));
+        if matches!(flag, "--yes" | "-y" | "--no-color" | "--debug" | "--verbose") {
+            continue;
+        }
+        if !matches!(flag, "--project-id" | "--org-id" | "--branch" | "--branch-id" | "--branch-name"
+            | "--name" | "--database-name" | "--role-name" | "--output" | "-o" | "--context"
+            | "--config-dir" | "--api-key" | "--api-host" | "--endpoint-id") {
+            unresolved = true;
+            continue;
+        }
+        let value = inline.or_else(|| args.next_if(|value| !value.starts_with('-')));
+        if value.is_none_or(|value| value.is_empty() || value.contains('$') || value.contains('`')) {
+            unresolved = true;
+        }
+        match flag {
+            "--project-id" => project = value,
+            "--branch" | "--branch-id" | "--branch-name" => branch = value,
+            _ => {}
+        }
+    }
+    if words.first().is_none_or(|group| matches!(*group, "connection-string" | "schema-diff" | "me" | "completion"))
+        || words.get(1).is_some_and(|verb| matches!(*verb, "list" | "ls" | "get" | "show" | "schema-diff")) {
+        return false;
+    }
+    let positional = (words.first() == Some(&"branches")).then(|| words.get(2).copied()).flatten();
+    if unresolved || (positional.is_some() && branch.is_some() && positional != branch) {
+        return true;
+    }
+    let Some(branch) = positional.or(branch) else { return true };
+    if matches!(branch.to_ascii_lowercase().as_str(), "main" | "production" | "prod") {
+        return true;
+    }
+    let mut known_nonproduction = false;
+    for root in std::iter::once(Path::new(&input.cwd)).chain(cas_root.and_then(Path::parent)) {
+        for relative in [".claude/skills/neon-database/SKILL.md", ".cursor/skills/neon-database/SKILL.md"] {
+            let Ok(text) = std::fs::read_to_string(root.join(relative)) else { continue };
+            let Some((recorded_project, branches)) = crate::cli::integrate::neon::recorded_branches(&text) else { continue };
+            if project.is_some_and(|project| project != recorded_project) {
+                continue;
+            }
+            for (label, id) in branches {
+                if id == branch {
+                    if matches!(label.as_str(), "production" | "prod" | "main") {
+                        return true;
+                    }
+                    known_nonproduction = true;
+                }
+            }
+        }
+    }
+    !known_nonproduction
 }
 
 /// The command a package runner executes, if `name` is one.
@@ -274,7 +365,7 @@ mod tests {
             "yarn exec vercel ls",
             "git status; vercel ls | head",
         ] {
-            assert_eq!(denied_cli(&policy, command).as_deref(), Some("vercel"), "{command}");
+            assert_eq!(denied_cli(&policy, &super::super::pre_tool::shell_invocations(command)).as_deref(), Some("vercel"), "{command}");
         }
         for command in [
             "git log --grep vercel",
@@ -284,7 +375,7 @@ mod tests {
             "npm run build",
             "cas config get factory.worker_denied_clis",
         ] {
-            assert_eq!(denied_cli(&policy, command), None, "{command}");
+            assert_eq!(denied_cli(&policy, &super::super::pre_tool::shell_invocations(command)), None, "{command}");
         }
     }
 

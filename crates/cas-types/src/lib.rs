@@ -120,7 +120,7 @@ pub use task::{
     validate_task_execution_state,
 };
 pub use verification::{
-    FindingReach, FindingSeverity, FindingTriage, IssueSeverity, PeerPremergeAttestation, PeerPremergeReceipt, RepositoryProofBoundary, Verification, VerificationDispatch,
+    FindingReach, FindingSeverity, FindingTriage, IssueSeverity, ReviewImpact, PeerPremergeAttestation, PeerPremergeReceipt, RepositoryProofBoundary, Verification, VerificationDispatch,
     VerificationDispatchState, VerificationIssue, VerificationProofBoundary,
     VerificationProvenance, VerificationReceipt, VerificationRecoveryAction, VerificationStatus, VerificationType,
     VerifierCapability,

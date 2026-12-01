@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run native tests once and publish first-failure repair issues."""
+"""Run native tests and publish first-failure repair issues.
+
+Merge-queue Rust shards retry a failing test once (cas-503b). A pass on the
+retry passes the shard and writes retry-passed.json, from which the Cassy
+daemon files the test's deletion task. Every other run gets one attempt.
+"""
 from __future__ import annotations
 
 import argparse
@@ -140,8 +145,10 @@ def read_results(engine, report):
                 if case.find('skipped') is not None:
                     continue
                 failed = case.find('failure') is not None or case.find('error') is not None
+                # nextest records a pass on retry as a success with the failed attempt inside.
+                flaky = case.find('flakyFailure') is not None or case.find('flakyError') is not None
                 tests.append({'runner':'rust','binary':suite.attrib['name'], 'name':case.attrib['name'],
-                              'passed':not failed, 'output':'\n'.join(case.itertext()).strip()[:16000]})
+                              'passed':not failed, 'flaky':flaky, 'output':'\n'.join(case.itertext()).strip()[:16000]})
     else:
         data = json.loads(report.read_text())
         if data.get('errors'):
@@ -185,7 +192,8 @@ def run(args):
         command = [str(HERE/'run-verified-tests.sh'),'nextest','run',
                    '--archive-file',str(repo/'fast-validation-suite.tar.zst'),
                    '--workspace-remap',str(repo),'--no-fail-fast','--profile','queue',
-                   '--retries','0','--partition',f'count:{args.shard}']
+                   '--retries','1' if os.environ.get('GITHUB_EVENT_NAME')=='merge_group' else '0',
+                   '--partition',f'count:{args.shard}']
         native = repo/'target/nextest/queue/junit.xml'
         native.unlink(missing_ok=True)
     else:
@@ -217,6 +225,11 @@ def run(args):
                'attempts':[{'status':status,'seconds':time.monotonic()-started,'tests':tests}]}
     write_json(out/'receipt.json',receipt)
     print(f'{receipt["outcome"]}: {", ".join(label(t) for t in failed) or error or args.shard}; receipt {out/"receipt.json"}')
+    flaky = [test for test in tests if test.get('flaky')]
+    if flaky:
+        write_json(out/'retry-passed.json',{'schema':1,'run_id':receipt['run_id'],'head':head,'shard':args.shard,
+                                            'tests':[{'id':label(t),'log':t['output']} for t in flaky]})
+        print(f'PASSED ON RETRY: {", ".join(label(t) for t in flaky)}; record {out/"retry-passed.json"}')
     return 0 if success else (status if status>0 else 1)
 
 
@@ -228,8 +241,10 @@ def next_working_day(today):
 
 
 def reconcile(args):
-    if not (os.environ.get('GITHUB_EVENT_NAME') == 'merge_group' or (os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and os.environ.get('GITHUB_REF', '').startswith('refs/heads/epic/release-train-'))):
-        raise ValueError('flake publication requires a train or merge-queue run')
+    if not (os.environ.get('GITHUB_EVENT_NAME') == 'merge_group' or (
+            os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and
+            os.environ.get('FULL_SET') == 'true')):
+        raise ValueError('flake publication requires a full-set or merge-queue run')
     receipts = sorted(args.receipts.rglob('receipt.json'))
     if not receipts:
         raise ValueError('no queue receipts found; publication cannot silently pass')

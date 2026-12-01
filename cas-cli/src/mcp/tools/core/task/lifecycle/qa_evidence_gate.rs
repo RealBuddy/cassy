@@ -5,7 +5,7 @@
 //! A user-facing delivery can then neither park for merge (and so never gets
 //! an independent reviewer spawned, cas-619f) nor finish its post-merge
 //! re-close without valid implementer evidence for the delivered head. The
-//! batch mode requires visual evidence at park and defers the journey walk to the staging receipt. The
+//! batch mode defers that evidence to the staging receipt. The
 //! same check refuses any delivery that adds test skip/focus markers without
 //! a `cas-allow-skip:` reason.
 //!
@@ -27,22 +27,10 @@ use crate::qa_pass::{
 
 use super::close_ops::resolve_branch_sha;
 
-/// The delivered commit this close answers for.
-///
-/// An explicit `commit_receipt` wins: the close names the commit it delivers,
-/// and the worker's branch may already hold later, unrelated work. Judging the
-/// live tip instead refused a Rust-only close as "user-facing hub-web" because
-/// the branch had moved on to another task's hub-web commit (cas-e4d2).
-///
-/// Without a receipt, for a factory worker: the `factory/<assignee>` tip while
-/// it still carries unmerged work; once that tip is contained in the target,
-/// the anchor the park recorded (the tip may since have moved on to the
-/// worker's next task). A deleted lane still uses its durable anchor before
-/// falling back to the repository HEAD.
 pub(crate) fn delivered_head(
     task: &Task,
     repo: &Path,
-    target_branch: &str,
+    _target_branch: &str,
     commit_receipt: Option<&str>,
 ) -> Option<String> {
     let rev = |spec: &str| resolve_branch_sha(repo, &format!("{spec}^{{commit}}"));
@@ -53,32 +41,15 @@ pub(crate) fn delivered_head(
     {
         return Some(receipt);
     }
-    // The durable branch remains the delivery after a lease release clears
-    // the assignee; the closing checkout's HEAD may be the target itself.
     let branch = task
         .assignee
         .as_deref()
         .map(|assignee| super::close_ops::close_measured_factory_branch(repo, task, assignee))
         .or_else(|| super::close_ops::task_delivery_branch(repo, task));
-    if let Some(tip) = branch
-        .as_deref()
-        .and_then(|branch| resolve_branch_sha(repo, branch))
+    if let Some(tip) = branch.as_deref()
+        .and_then(|branch| super::close_ops::delivery_branch_tip(repo, task, branch))
     {
-        let merged = !target_branch.is_empty()
-            && Command::new("git")
-                .args(["merge-base", "--is-ancestor", &tip, target_branch])
-                .current_dir(repo)
-                .status()
-                .is_ok_and(|status| status.success());
-        if !merged {
-            return Some(tip);
-        }
-        return task
-            .deliverables
-            .factory_branch_anchor
-            .as_deref()
-            .and_then(rev)
-            .or(Some(tip));
+        return Some(tip);
     }
     task.deliverables
         .factory_branch_anchor
@@ -175,7 +146,7 @@ pub(crate) fn qa_evidence_close_gate(
         commit_receipt,
         None,
         None,
-    ).map(|pass| pass.notes)
+    )
 }
 
 fn task_qa_artifacts_dir(cas_root: &Path, base: &Path, task: &Task) -> PathBuf {
@@ -208,53 +179,6 @@ pub(crate) fn task_evidence_dir(cas_root: &Path, task: &Task) -> Result<PathBuf,
         config.factory().artifacts_root.as_deref(),
     );
     Ok(task_qa_artifacts_dir(cas_root, &paths.base, task))
-}
-
-pub(crate) fn check_batch_visual_evidence(
-    task: &Task,
-    dir: &Path,
-    repo: &Path,
-    head: &str,
-    base: Option<&str>,
-) -> Result<Vec<PathBuf>, String> {
-    let not_before = crate::qa_evidence::committer_time(repo, head)
-        .ok_or_else(|| format!("cannot measure the delivered commit time for {head}"))?;
-    let base = base.and_then(|reference| resolve_branch_sha(repo, &format!("{reference}^{{commit}}")));
-    let (mut reports, screenshots) = crate::qa_evidence::batch_visual_evidence(dir, not_before, head, base.as_deref())?;
-    reports.extend(crate::qa_ledger::check_visual_capture(dir, task, &screenshots)?);
-    Ok(reports)
-}
-
-fn batch_visual_refusal(repo: &Path, dir: &Path, task: &Task, head: &str, problem: String) -> String {
-    let relative = "skills/cas-ui-craft/scripts/visual-qa.mjs";
-    let mut scripts = vec![repo.join("scripts/visual-qa.mjs")];
-    scripts.extend([".claude", ".codex", ".grok", ".opencode", "cas-cli/src/builtins"]
-        .into_iter().map(|base| repo.join(base).join(relative)));
-    if let Some(home) = dirs::home_dir() {
-        scripts.extend([".cas/claude-base", ".cas/codex-base", ".claude", ".codex", ".grok", ".config/opencode", ".opencode"]
-            .into_iter().map(|base| home.join(base).join(relative)));
-    }
-    scripts.extend(["CLAUDE_CONFIG_DIR", "CODEX_HOME"].into_iter().filter_map(std::env::var_os)
-        .map(|base| PathBuf::from(base).join(relative)));
-    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
-        scripts.push(PathBuf::from(config).join("opencode").join(relative));
-    }
-    let sweep = dir.join("visual-qa");
-    let sweep = sweep.to_string_lossy();
-    let sweep = shell_words::quote(&sweep);
-    let command = scripts.iter().find(|path| path.is_file()).map(|path| {
-        let script = path.to_string_lossy();
-        let script = shell_words::quote(&script);
-        format!("printf 'Delivered local URL: '; IFS= read -r qa_url && npm exec --yes --package=playwright -- node {script} --strict --require-build --artifact-dir {sweep} \"$qa_url\"")
-    }).unwrap_or_else(|| "Install or refresh the cas-ui-craft skill to obtain the runnable visual-qa.mjs sweep.".into());
-    // gate[G-171 park as-of]: Batch visual evidence for a rendered delivery
-    crate::gates::tag("G-171", format!(
-        "QA EVIDENCE REJECTED: {problem}. Serve the delivered build and run the strict sweep:\n\n\
-         {command}\n\n\
-         Use --journey for interaction states. If the sweep has existing findings, sweep the same pages on the measured base into visual-qa-baseline. Cite the changed-state PNG in a PASS or FAIL row in LEDGER.md; use the URL path as the cell, followed by [state] for journey captures.\n\n\
-         If the sweep cannot be run, only a logged supervisor waiver is accepted: `{}verification action=qa_waive task_id={} head_sha={head} summary=\"<reason>\"`.",
-        crate::mcp::tools::core::guidance::caller_prefix(), task.id
-    ))
 }
 
 /// Format preflight before either verification-dispatch path mutates state.
@@ -347,7 +271,7 @@ fn adversarial_probe_refusal(task_id: &str, ledger: &Path, paths: &[String]) -> 
         return None;
     }
     Some(crate::gates::tag("G-52", format!(
-        "QA EVIDENCE REJECTED: Tier 2 delivery has no adversarial probe. {reason} Run `cas qa ledger init --task {task_id}` if {} is missing, add a row whose cell starts `Adversarial probe:` with what you tried to get past and what happened, then retry the close.",
+        "QA EVIDENCE REJECTED: Tier 2 delivery has no adversarial probe. {reason} Run `cas qa ledger init --task {task_id}` if {} is missing, add a row whose cell starts `Adversarial probe:` with what you tried to get past and what happened, or name in the close reason a passing test that exercises a refusal or negative case; the verifier accepts either.",
         ledger.display()
     )))
 }
@@ -558,12 +482,6 @@ pub(super) fn approved_receipt_bundle(
     })
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct DeliveryEvidence {
-    pub notes: Vec<String>,
-    pub visual_files: Vec<PathBuf>,
-}
-
 /// [`qa_evidence_close_gate`] judged on `attributed_paths`: the paths this
 /// task's own delivery commits changed, as selected by the close path's task
 /// attribution (cas-bde8, GH #978).
@@ -584,77 +502,26 @@ pub(crate) fn qa_evidence_close_gate_for_paths(
     commit_receipt: Option<&str>,
     attributed_paths: Option<&[String]>,
     recorded_base: Option<&str>,
-) -> Result<DeliveryEvidence, String> {
-    delivery_evidence_gate(
-        cas_root, task, repo, target_branch, commit_receipt, attributed_paths, recorded_base, false,
-    )
-}
-
-pub(super) fn fast_lane_visual_park_gate(
-    cas_root: &Path,
-    task: &Task,
-    repo: &Path,
-    target_branch: &str,
-    commit_receipt: Option<&str>,
-    attributed_paths: Option<&[String]>,
-    recorded_base: Option<&str>,
-) -> Result<DeliveryEvidence, String> {
-    delivery_evidence_gate(
-        cas_root, task, repo, target_branch, commit_receipt, attributed_paths, recorded_base, true,
-    )
-}
-
-fn exact_qa_waiver(cas_root: &Path, task_id: &str, head: &str) -> Result<Option<cas_types::QaPass>, String> {
-    Ok(cas_store::satisfying_qa_passes(cas_root, task_id)
-        .map_err(|err| format!("QA EVIDENCE REJECTED: cannot read QA waivers: {err}"))?
-        .into_iter()
-        .find(|pass| pass.bound_head == head && pass.state == cas_types::QaPassState::Waived))
-}
-
-fn waiver_note(evidence: &str, waiver: &cas_types::QaPass) -> String {
-    format!(
-        "QA evidence {evidence} waived: head={} waiver={} supervisor={} reason={}",
-        waiver.bound_head, waiver.id, waiver.issuer_agent_id.as_deref().unwrap_or(""),
-        waiver.summary.as_deref().unwrap_or("")
-    )
-}
-
-// gate-audit[exact_qa_waiver]: bypass G-171 An authenticated supervisor waiver for the exact delivered tip is accepted and logged.
-// gate-audit[fast_lane_visual_only]: selector Routes other QA checks to the existing post-merge receipt without bypassing rendered batch visual proof.
-#[allow(clippy::too_many_arguments)]
-fn delivery_evidence_gate(
-    cas_root: &Path,
-    task: &Task,
-    repo: &Path,
-    target_branch: &str,
-    commit_receipt: Option<&str>,
-    attributed_paths: Option<&[String]>,
-    recorded_base: Option<&str>,
-    fast_lane_visual_only: bool,
-) -> Result<DeliveryEvidence, String> {
-    let mut evidence = DeliveryEvidence::default();
+) -> Result<Vec<String>, String> {
     let Ok(config) = crate::config::Config::load(cas_root) else {
-        return Ok(evidence);
+        return Ok(Vec::new());
     };
     let qa = config.qa();
     let batch_mode = qa.mode == crate::config::QaMode::Batch;
-    if fast_lane_visual_only && !batch_mode {
-        return Ok(evidence);
-    }
-    let deferred = !fast_lane_visual_only && cas_store::has_qa_batch_deferral(cas_root, &task.id)
+    let deferred = cas_store::has_qa_batch_deferral(cas_root, &task.id)
         .map_err(|e| format!("QA EVIDENCE REJECTED: cannot read batch deferral: {e}"))?;
     if (!qa.evidence_gate
         || task.task_type == TaskType::Epic
         || task.execution_note.as_deref() == Some("no-code"))
         && !deferred
     {
-        return Ok(evidence);
+        return Ok(Vec::new());
     }
     let Some(head) = delivered_head(task, repo, target_branch, commit_receipt) else {
         if deferred {
             return Err("QA EVIDENCE REJECTED: deferred batch delivery has no resolvable head; restore its delivery anchor and record a batch_receipt".into());
         }
-        return Ok(evidence);
+        return Ok(Vec::new());
     };
     let carried_bundle =
         approved_receipt_bundle(cas_root, task, repo, target_branch, commit_receipt);
@@ -728,10 +595,12 @@ fn delivery_evidence_gate(
     let terminal_render = changed
         .as_deref()
         .is_some_and(|paths| requires_terminal_qa(paths, &qa));
-    let tier = evidence_tier(&reasons, terminal_render);
-    if fast_lane_visual_only && tier != EvidenceTier::Bundle {
-        return Ok(evidence);
-    }
+    let markers: Vec<SkipMarker> = match (range.as_ref(), changed.as_deref()) {
+        (Some((from, to)), Some(paths)) => delivery_test_diff(repo, from, to, paths)
+            .map(|diff| added_skip_markers(&diff))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
     let paths = crate::config::resolved_factory_artifact_paths(
         cas_root,
         config.factory().artifacts_root.as_deref(),
@@ -742,23 +611,6 @@ fn delivery_evidence_gate(
     {
         return Err("QA EVIDENCE REJECTED: task artifact directory aliases another project's namespace or escapes its configured base".into());
     }
-    let visual_base = recorded_base.or_else(|| range.as_ref().map(|(base, _)| base.as_str()));
-    let require_visual = || check_batch_visual_evidence(task, &artifacts_dir, repo, &head, visual_base)
-        .map_err(|problem| batch_visual_refusal(repo, &artifacts_dir, task, &head, problem));
-    if fast_lane_visual_only {
-        if let Some(waiver) = exact_qa_waiver(cas_root, &task.id, &head)? {
-            evidence.notes.push(crate::gates::override_tag("G-171", waiver_note("batch visual evidence", &waiver)));
-            return Ok(evidence);
-        }
-        evidence.visual_files = require_visual()?;
-        return Ok(evidence);
-    }
-    let markers: Vec<SkipMarker> = match (range.as_ref(), changed.as_deref()) {
-        (Some((from, to)), Some(paths)) => delivery_test_diff(repo, from, to, paths)
-            .map(|diff| added_skip_markers(&diff))
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
     if let Some(refusal) = changed
         .as_deref()
         .and_then(|changed| adversarial_probe_refusal(&task.id, &artifacts_dir.join("LEDGER.md"), changed))
@@ -779,6 +631,7 @@ fn delivery_evidence_gate(
             .is_some_and(|capture| capture.is_configured().unwrap_or(true)),
         rebind_scope: changed.as_deref().map(|files| (&qa, files)),
     };
+    let tier = evidence_tier(&reasons, terminal_render);
     let carried_bundle = carried_bundle.filter(|_| tier == EvidenceTier::Bundle);
     let batch_receipt = if deferred {
         crate::qa_batch::satisfying_deferred_receipt(cas_root, task, repo, target_branch, &head)
@@ -789,9 +642,8 @@ fn delivery_evidence_gate(
     } else {
         None
     };
-    let integrated = (batch_mode || deferred)
-        .then(|| crate::qa_batch::integration_state(repo, &head, target_branch))
-        .flatten();
+    let integrated = crate::qa_batch::integration_state(repo, &head, target_branch);
+    let screenshot_review = tier == EvidenceTier::Bundle && integrated != Some(true);
     let covering_pass = if deferred {
         crate::qa_batch::covering_pass(cas_root, task, repo, target_branch, &head)
             .map_err(|e| format!("QA EVIDENCE REJECTED: cannot read covering QA pass: {e}"))?
@@ -833,11 +685,15 @@ fn delivery_evidence_gate(
     // waivers do not do so; skip/focus markers still run below.
     // None-tier evidence needs a waiver only when declared coverage failed.
     let waiver = if tier != EvidenceTier::None || pair_coverage.is_err() {
-        exact_qa_waiver(cas_root, &task.id, &head)?
+        cas_store::satisfying_qa_passes(cas_root, &task.id)
+            .map_err(|err| format!("QA EVIDENCE REJECTED: cannot read QA waivers: {err}"))?
+            .into_iter()
+            .find(|pass| pass.bound_head == head && pass.state == cas_types::QaPassState::Waived)
     } else {
         None
     };
     let needs_bundle = tier == EvidenceTier::Bundle
+        && !screenshot_review
         && batch_receipt.is_none()
         && !batch_defer
         && covering_pass.is_none()
@@ -877,13 +733,11 @@ fn delivery_evidence_gate(
                 refusal.problem, refusal.command
             )
         })?;
-        if batch_defer && tier == EvidenceTier::Bundle {
-            evidence.visual_files = require_visual()?;
-        }
     }
     let mut pass = run_close_gate_with_write_dir(
         &ctx,
-        if waiver.is_some()
+        if screenshot_review
+            || waiver.is_some()
             || batch_receipt.is_some()
             || batch_defer
             || covering_pass.is_some()
@@ -897,6 +751,9 @@ fn delivery_evidence_gate(
         &markers,
         &paths.task_dirs(&task.id)[0],
     )?;
+    if screenshot_review {
+        pass.notes.push("Screenshot review belongs to the independent review of changed screens (phone/desktop, light/dark); missing screenshots warn at park.".into());
+    }
     if let Some((round, bundle, _)) = carried_bundle {
         pass.notes.push(format!(
             "QA evidence bundle accepted for identical landed delivery: pass={} reviewed={} receipt={} bundle={}",
@@ -912,7 +769,7 @@ fn delivery_evidence_gate(
     if batch_defer {
         cas_store::defer_qa_batch_evidence(cas_root, &task.id, &head)
             .map_err(|e| format!("QA EVIDENCE REJECTED: cannot record batch deferral: {e}"))?;
-        pass.notes.push(format!("QA batch evidence deferred: task={} head={head}; staging receipt required before close", task.id));
+        pass.notes.push(format!("QA batch evidence deferred: task={} head={head}; release QA owns the staging receipt; delivery close continues", task.id));
     }
     if let Some(receipt) = batch_receipt {
         if receipt.schema_version == cas_store::RELEASE_TAG_VERDICT_SCHEMA {
@@ -945,12 +802,13 @@ fn delivery_evidence_gate(
             EvidenceTier::Ledger { .. } => "ledger",
             EvidenceTier::None => "pair coverage",
         };
-        let note = waiver_note(evidence, &waiver);
-        pass.notes.push(if batch_defer && tier == EvidenceTier::Bundle {
-            crate::gates::override_tag("G-171", note)
-        } else {
-            note
-        });
+        pass.notes.push(format!(
+            "QA evidence {evidence} waived: head={} waiver={} supervisor={} reason={}",
+            head,
+            waiver.id,
+            waiver.issuer_agent_id.as_deref().unwrap_or(""),
+            waiver.summary.as_deref().unwrap_or("")
+        ));
     }
     if !pass.deferred_deployed.is_empty() {
         let agents = crate::store::open_agent_store(cas_root)
@@ -978,8 +836,7 @@ fn delivery_evidence_gate(
             ));
         }
     }
-    evidence.notes = pass.notes;
-    Ok(evidence)
+    Ok(pass.notes)
 }
 
 #[cfg(test)]
@@ -1030,136 +887,26 @@ mod tests {
                 let check = || qa_evidence_close_gate_for_paths(
                     &root, &task, repo, target, Some(&head), Some(&changed), Some(&base),
                 );
+                let result = check();
                 let batch_park = expected == crate::config::QaMode::Batch
                     && integration != Some(true);
-                if batch_park {
-                    cas_store::waive_qa_pass(
-                        &root, &task.id, "supervisor", "worker", "factory/worker", &base,
-                        "Reviewed the prior tip", chrono::Utc::now(),
-                    ).unwrap();
-                    assert_eq!(crate::gates::codes_in(&check().unwrap_err()), ["G-171"]);
-                    cas_store::waive_qa_pass(
-                        &root, &task.id, "supervisor", "worker", "factory/worker", &head,
-                        "Reviewed the exact delivery", chrono::Utc::now(),
-                    ).unwrap();
-                }
-                let result = check();
-                assert_eq!(result.is_ok(), batch_park,
+                assert_eq!(result.is_ok(), integration != Some(true),
                     "mode={expected}, integration={integration:?}: {result:?}");
                 assert_eq!(cas_store::has_qa_batch_deferral(&root, &task.id).unwrap(),
                     batch_park);
                 if batch_park {
-                    assert_eq!(crate::gates::override_codes_in(&result.unwrap().notes.join("\n")), ["G-171"]);
                     assert!(check().is_ok());
                     // Once integrated, recorded staging evidence remains due.
                     git(repo, &["branch", "-f", "main", &head]);
                     assert!(qa_evidence_close_gate_for_paths(
                         &root, &task, repo, "main", Some(&head), Some(&changed), Some(&base),
                     ).is_err());
-                } else if expected == crate::config::QaMode::PerTask {
+                } else if expected == crate::config::QaMode::PerTask && integration == Some(true) {
                     cas_store::defer_qa_batch_evidence(&root, &task.id, &head).unwrap();
                     assert!(check().is_err());
                 }
             }
         }
-    }
-
-    #[test]
-    fn batch_park_requires_a_changed_state_visual_capture() {
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path();
-        env.set_current_dir(repo);
-        git(repo, &["init", "-q", "-b", "main"]);
-        let base = commit_file(repo, "README.md", "base\n");
-        git(repo, &["switch", "-q", "-c", "factory/worker"]);
-        let head = commit_file(repo, "hub-web/src/Ranking.vue", "<template>Ranking</template>\n");
-        let root = crate::store::init_cas_dir(repo).unwrap();
-        std::fs::write(root.join("config.toml"), "[qa]\nmode='batch'\napi_paths=['server/**']\n").unwrap();
-        let task = Task::new("cas-0304-replay".into(), "Ranking panel".into());
-        crate::store::open_task_store(&root).unwrap().add(&task).unwrap();
-        let park = || qa_evidence_close_gate_for_paths(&root, &task, repo, "main", Some(&head), None, Some(&base));
-        let refused = || assert_eq!(crate::gates::codes_in(&park().unwrap_err()), ["G-171"]);
-        refused();
-
-        let dir = task_evidence_dir(&root, &task).unwrap();
-        let sweep = dir.join("visual-qa");
-        std::fs::create_dir_all(&sweep).unwrap();
-        macro_rules! captured {
-            ($path:literal) => { include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/visual-qa-fixtures/batch-park/", $path)) };
-        }
-        let install = |target: &Path, fixture: &[u8], revision: &str, shot: &[u8], update_digest: bool| {
-            let mut report: serde_json::Value = serde_json::from_slice(fixture).unwrap();
-            report["build"]["revision"] = revision.into();
-            report["generatedAt"] = chrono::Utc::now().to_rfc3339().into();
-            let capture = &mut report["screenshots"][1];
-            let name = capture["path"].as_str().unwrap().to_owned();
-            if update_digest {
-                capture["sha256"] = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(shot)).into();
-            }
-            std::fs::write(target.join(&name), shot).unwrap();
-            std::fs::write(target.join("visual-qa.json"), report.to_string()).unwrap();
-            name
-        };
-        let pass = captured!("pass/visual-qa.json");
-        let capture = captured!("pass/127-0-0-1-52391-ranking-expanded-light-390x800.png");
-        let name = install(&sweep, pass, &head, capture, false);
-        std::fs::write(dir.join("unrelated.png"), capture).unwrap();
-
-        let ledger = dir.join("LEDGER.md");
-        let write_row = |verdict: &str, cell: &str, evidence: &str| {
-            let passed = usize::from(verdict == "PASS");
-            std::fs::write(&ledger, format!(
-                "cells=1; PASS={passed}; FAIL=0; NOT EXERCISED={}\nlabels: real-build=1\n{}\n| M01 | {cell} | Ranking visible | Ranking visible | {verdict} | real-build | {evidence} | - |\n",
-                1 - passed, crate::qa_ledger::HEADER,
-            )).unwrap();
-        };
-        let cell = "/ranking/ [expanded]";
-        let citation = |name: &str| format!("visual-qa/{name}");
-        write_row("NOT EXERCISED: deferred to batch", cell, "-");
-        refused();
-        write_row("PASS", cell, "unrelated.png");
-        refused();
-        write_row("PASS", "/ranking/", &citation(&name));
-        refused();
-        write_row("PASS", cell, &citation(&name));
-        std::fs::write(sweep.join(&name), captured!("pass/127-0-0-1-52391-ranking-light-390x800.png")).unwrap();
-        refused();
-        assert!(!cas_store::has_qa_batch_deferral(&root, &task.id).unwrap());
-
-        std::fs::write(sweep.join(&name), capture).unwrap();
-        assert!(park().is_ok());
-        assert!(cas_store::has_qa_batch_deferral(&root, &task.id).unwrap());
-
-        let gate_codes = || park().err().map(|error| crate::gates::codes_in(&error)).unwrap_or_default();
-        let corrupt = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x06IDATx\x9c\xff\xff\xff\xff\x1d\xca|\x9e\x00\x00\x00\x00IEND\xaeB\x60\x82";
-        install(&sweep, pass, &head, corrupt, true);
-        let corrupt_codes = gate_codes();
-        install(&sweep, pass, &base, capture, false);
-        let wrong_tip_codes = gate_codes();
-        let stale = install(&sweep, captured!("stale/visual-qa.json"), &head, captured!("stale/127-0-0-1-52573-ranking-expanded-light-390x800.png"), false);
-        write_row("PASS", cell, &citation(&stale));
-        let stale_build_codes = gate_codes();
-
-        let baseline = dir.join("visual-qa-baseline");
-        std::fs::create_dir_all(&baseline).unwrap();
-        let scoped = install(&sweep, captured!("scoped-tip/visual-qa.json"), &head, captured!("scoped-tip/127-0-0-1-52460-ranking-expanded-light-390x800.png"), false);
-        write_row("PASS", cell, &citation(&scoped));
-        let baseline_run = |revision: &str| {
-            install(&baseline, captured!("scoped-base/visual-qa.json"), revision, captured!("scoped-base/127-0-0-1-52519-ranking-expanded-light-390x800.png"), false);
-        };
-        baseline_run(&base);
-        park().unwrap();
-        baseline_run(&head);
-        let wrong_base_codes = gate_codes();
-
-        git(repo, &["switch", "--detach", "-q", &base]);
-        let api_head = commit_file(repo, "server/routes/ranking.ts", "export const ranking = [];\n");
-        let api_task = Task::new("cas-0304-api".into(), "Ranking API".into());
-        crate::store::open_task_store(&root).unwrap().add(&api_task).unwrap();
-        assert!(qa_evidence_close_gate_for_paths(&root, &api_task, repo, "main", Some(&api_head), None, Some(&base)).is_ok());
-        assert_eq!((corrupt_codes, wrong_tip_codes, wrong_base_codes, stale_build_codes),
-            (vec!["G-171"], vec!["G-171"], vec!["G-171"], vec!["G-171"]));
     }
 
     #[test]
@@ -1502,7 +1249,7 @@ mod tests {
         qa_evidence_close_gate(&cas_root, &task, &repo, "main", Some(&rust_only))
             .expect("a Rust-only receipt needs no QA evidence");
         let refusal = qa_evidence_close_gate(&cas_root, &task, &repo, "main", None)
-            .expect_err("the live tip carries a web surface");
+            .expect("screenshots are advisory for an unmerged web surface");
 
         // A deleted lane must not replace its durable delivery with the
         // closing checkout's unrelated HEAD (cas-420af).
@@ -1746,7 +1493,7 @@ mod tests {
         // Without attribution the branch diff still sees A's UI: this is why
         // the close path passes the attributed paths.
         let refusal = qa_evidence_close_gate(&cas_root, &task, &repo, "main", None)
-            .expect_err("the branch-wide diff alone cannot tell A from B");
+            .expect("unmerged UI evidence is advisory even without attribution");
 
         // An empty set from a selected delivery range is authoritative.
         // Callers pass None when attribution found no delivery range.

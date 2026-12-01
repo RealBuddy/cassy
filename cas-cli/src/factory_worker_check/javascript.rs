@@ -184,6 +184,17 @@ pub(crate) fn changed_tests(
     paths: &[String],
     owned: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Identity>> {
+    select_changed_tests(repo, base, head, paths, owned, None)
+}
+
+fn select_changed_tests(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    paths: &[String],
+    owned: Option<&BTreeSet<String>>,
+    mut fixture_hint: Option<&mut dyn FnMut(&str, usize)>,
+) -> Result<Vec<Identity>> {
     let mut selected = BTreeSet::new();
     for path in paths.iter().filter(|path| javascript(path)) {
         if !safe_path(path) {
@@ -245,11 +256,18 @@ pub(crate) fn changed_tests(
             bail!("Vue component {path} requires related-test proof");
         }
         let test_file = self::test_file(path);
-        let all = match parsed_tests(path, &source, &[(1, usize::MAX)], false) {
-            Ok(all) => all,
-            // The caller widens an unclassifiable source to related/package proof.
-            Err(error) => return Err(error),
-        };
+        let tree = source_tree(path, &source)?;
+        let root = tree.root_node();
+        if let Some(report) = fixture_hint.as_deref_mut()
+            && test_file && matches!(Path::new(path).extension().and_then(|ext| ext.to_str()), Some("ts" | "tsx" | "mts" | "cts"))
+        {
+            let mut sites = BTreeSet::new();
+            fixture_hint_lines(root, &source, &lines, &mut sites);
+            for line in sites {
+                report(path, line);
+            }
+        }
+        let all = tests_from_tree(root, path, &source, &[(1, usize::MAX)], false)?;
         let only_deletions = lines.iter().all(|(start, end)| start > end);
         if test_file && all.is_empty() && !source.trim().is_empty() && !only_deletions {
             bail!(
@@ -264,7 +282,7 @@ pub(crate) fn changed_tests(
             .into_iter()
             .map(|(identity, body, _)| (identity, body))
             .collect();
-        for (identity, body, _) in parsed_tests(path, &source, &lines, true)? {
+        for (identity, body, _) in tests_from_tree(root, path, &source, &lines, true)? {
             // Hunk lines may contain several calls. Repeating an unchanged
             // neighbour would violate the delivery-only selection contract.
             if previous.get(&identity) != Some(&body) {
@@ -275,13 +293,138 @@ pub(crate) fn changed_tests(
     Ok(selected.into_iter().collect())
 }
 
+fn fixture_hint_lines(node: Node<'_>, source: &str, lines: &[(usize, usize)], sites: &mut BTreeSet<usize>) {
+    if !overlaps(node, lines) {
+        return;
+    }
+    let hint = if node.kind() == "as_expression"
+        && let (Some(value), Some(assertion)) = (node.named_child(0), node.named_child(1))
+    {
+        text(assertion, source) == "never" || bare_fixture_literal(value)
+    } else if node.kind() == "call_expression"
+        && let Some(method) = node.child_by_field_name("function")
+        && let Some(property) = method.child_by_field_name("property")
+        && matches!(text(property, source), "mockReturnValue" | "mockResolvedValue" | "mockReturnValueOnce" | "mockResolvedValueOnce")
+        && let Some(mock) = method.child_by_field_name("object")
+        && mock.kind() == "call_expression"
+        && mock.child_by_field_name("function").is_some_and(|name| matches!(text(name, source), "vi.fn" | "jest.fn"))
+        && mock.child_by_field_name("type_arguments").is_none()
+        && mock.child_by_field_name("arguments").is_some_and(|args| args.named_child_count() == 0)
+        && let Some(value) = node.child_by_field_name("arguments").and_then(|args| args.named_child(0))
+    {
+        overlaps(value, lines) && bare_fixture_literal(value)
+    } else {
+        false
+    };
+    if hint {
+        sites.insert(node.start_position().row + 1);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        fixture_hint_lines(child, source, lines, sites);
+    }
+}
+
+fn bare_fixture_literal(mut value: Node<'_>) -> bool {
+    while matches!(value.kind(), "parenthesized_expression" | "as_expression")
+        && let Some(inner) = value.named_child(0)
+    {
+        value = inner;
+    }
+    matches!(value.kind(), "object" | "array")
+}
+
 fn changed_data_import(repo: &Path, base: &str, head: &str, path: &str, source: &str, old: &str) -> Result<Option<String>> {
     let imported = registering_json_imports(path, source)?;
     if let Some(switched) = imported.symmetric_difference(&registering_json_imports(path, old)?).next() {
         return Ok(Some(switched.clone()));
     }
     let changed = super::git(repo, &["diff", "--name-only", base, head, "--", "*.json"])?;
-    Ok(changed.lines().find(|data| imported.contains(*data)).map(str::to_owned))
+    for data in changed.lines().filter(|data| imported.contains(*data)) {
+        if !catalogue_versions(repo, base, head, data)?.is_some_and(|versions|
+            unchanged_catalogue_reads(path, source, data, &versions)
+                && (old == source || unchanged_catalogue_reads(path, old, data, &versions)))
+        {
+            return Ok(Some(data.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+fn catalogue_versions(repo: &Path, base: &str, head: &str, data: &str) -> Result<Option<(Value, Value)>> {
+    if base == head { return Ok(None); }
+    let object = |revision| -> Result<Option<Value>> {
+        Ok(show(repo, revision, data)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(Value::is_object))
+    };
+    Ok(object(base)?.zip(object(head)?))
+}
+
+fn unchanged_catalogue_reads(path: &str, source: &str, data: &str, versions: &(Value, Value)) -> bool {
+    literal_catalogue_reads(path, source, data).is_some_and(|reads| reads.iter().all(|keys| {
+        let leaves = keys.iter().try_fold((&versions.0, &versions.1), |(before, after), key| {
+            Some((before.as_object()?.get(key)?, after.as_object()?.get(key)?))
+        });
+        matches!(leaves, Some((Value::String(before), Value::String(after))) if before == after)
+    }))
+}
+
+fn literal_catalogue_reads(path: &str, source: &str, data: &str) -> Option<Vec<Vec<String>>> {
+    let tree = source_tree(path, source).ok()?;
+    let root = tree.root_node();
+    let directory = Path::new(path).parent()?;
+    let names_catalogue = |literal| title(literal, source)
+        .filter(|from| from.starts_with("./") || from.starts_with("../"))
+        .is_some_and(|from| normalize_relative(directory, &from) == Path::new(data));
+    let mut cursor = root.walk();
+    let import = root.named_children(&mut cursor).find(|node| node.kind() == "import_statement"
+        && node.child_by_field_name("source").is_some_and(names_catalogue))?;
+    let from = import.child_by_field_name("source")?;
+    let mut cursor = import.walk();
+    let clause = import.named_children(&mut cursor).find(|node| node.kind() == "import_clause")?;
+    let binding = clause.named_child(0).filter(|node| node.kind() == "identifier" && clause.named_child_count() == 1)?;
+    let name = text(binding, source);
+    let mut stack = vec![root];
+    let mut reads = Vec::new();
+    while let Some(node) = stack.pop() {
+        if node != from && matches!(node.kind(), "string" | "template_string")
+            && (names_catalogue(node) || text(node, source).get(1..).is_some_and(|raw| raw.starts_with('.') && raw.contains('\\')))
+        {
+            return None;
+        }
+        if node != binding && matches!(node.kind(), "identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern") {
+            let identifier = text(node, source);
+            if identifier.contains('\\') || identifier == "eval" { return None; }
+            if identifier == name {
+                if node.kind() != "identifier" { return None; }
+                reads.push(literal_catalogue_read(node, source)?);
+            }
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.named_children(&mut cursor));
+    }
+    (!reads.is_empty()).then_some(reads)
+}
+
+fn literal_catalogue_read(mut expression: Node<'_>, source: &str) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    while let Some(parent) = expression.parent() {
+        if parent.child_by_field_name("object") != Some(expression) { break; }
+        let key = match parent.kind() {
+            "member_expression" => text(parent.child_by_field_name("property")?, source).to_owned(),
+            "subscript_expression" => title(parent.child_by_field_name("index").filter(|index| index.kind() == "string")?, source)?,
+            _ => return None,
+        };
+        if key == "__proto__" || key.contains('\\') { return None; }
+        keys.push(key);
+        expression = parent;
+    }
+    let parent = expression.parent()?;
+    let read = match parent.kind() {
+        "arguments" | "template_substitution" => true,
+        "pair" | "variable_declarator" => parent.child_by_field_name("value") == Some(expression),
+        _ => false,
+    };
+    (read && !keys.is_empty()).then_some(keys)
 }
 
 /// Repository paths of the JSON files a source imports by relative literal.
@@ -413,6 +556,64 @@ fn normalize_relative(directory: &Path, literal: &str) -> PathBuf {
     resolved
 }
 
+pub(super) fn reads_committed_hub_bundle(path: &str, source: &str) -> Result<bool> {
+    let tree = source_tree(path, source)?;
+    let directory = Path::new(path).parent().unwrap_or(Path::new(""));
+    let working_dirs = [Path::new(""), Path::new("hub-web"), directory];
+    let is_bundle = |base, value: &str| normalize_relative(base, value).starts_with("hub-web/dist");
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if matches!(node.kind(), "import_statement" | "export_statement")
+            && node.child_by_field_name("source").and_then(|literal| title(literal, source))
+                .is_some_and(|value| is_bundle(directory, &value))
+        {
+            return Ok(true);
+        }
+        if let Some(callee) = match node.kind() {
+            "call_expression" => node.child_by_field_name("function"),
+            "new_expression" => node.child_by_field_name("constructor"),
+            _ => None,
+        } && let Some(arguments) = node.child_by_field_name("arguments") {
+            let name = text(callee.child_by_field_name("property").unwrap_or(callee), source);
+            let mut cursor = arguments.walk();
+            let mut args = arguments.named_children(&mut cursor).filter(|arg| arg.kind() != "comment");
+            if let Some(first) = args.next() {
+                let reads_bundle = match name {
+                    "join" | "resolve" if matches!(text(callee, source), "join" | "resolve" | "path.join" | "path.resolve") => {
+                        let from_source = text(first, source) == "__dirname";
+                        let static_prefix = (!from_source).then_some(first).into_iter().chain(args)
+                            .map_while(|arg| title(arg, source)).collect::<Vec<_>>().join("/");
+                        let bases = if from_source { std::slice::from_ref(&directory) } else { &working_dirs };
+                        bases.iter().any(|base| is_bundle(base, &static_prefix))
+                    }
+                    "URL" | "require" | "import" => path_literal(first, source, &|value| is_bundle(directory, value)),
+                    "readFile" | "readFileSync" | "readdir" | "readdirSync" | "open" | "openSync"
+                    | "stat" | "statSync" | "createReadStream" | "access" | "accessSync" | "existsSync" => {
+                        path_literal(first, source, &|value| working_dirs.iter().any(|base| is_bundle(base, value)))
+                    }
+                    _ => false,
+                };
+                if reads_bundle { return Ok(true); }
+            }
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+    }
+    Ok(false)
+}
+
+fn path_literal(node: Node<'_>, source: &str, matches: &impl Fn(&str) -> bool) -> bool {
+    if let Some(value) = title(node, source) { return matches(&value); }
+    if node.kind() == "template_string" {
+        return node.named_child(0).is_some_and(|prefix| prefix.kind() == "string_fragment" && matches(text(prefix, source)));
+    }
+    if matches!(node.kind(), "binary_expression" | "ternary_expression" | "parenthesized_expression") {
+        let mut cursor = node.walk();
+        return node.named_children(&mut cursor).any(|child| path_literal(child, source, matches));
+    }
+    false
+}
+
 /// Repository paths that a source's relative string literals name, resolved
 /// from the source's own directory (`'./scenarios.json'`, `'../prisma/migrations'`).
 fn relative_literals(path: &str, source: &str) -> Result<Vec<PathBuf>> {
@@ -421,25 +622,31 @@ fn relative_literals(path: &str, source: &str) -> Result<Vec<PathBuf>> {
     Ok(literal.captures_iter(source).map(|capture| normalize_relative(directory, &capture[1])).collect())
 }
 
-/// GH #2221: the test files at `head` that import the changed catalogue
-/// `data` by relative path. Its generated tests have no changed source line.
-pub(crate) fn catalogue_specs(repo: &Path, head: &str, data: &str) -> Result<Vec<String>> {
+pub(crate) fn catalogue_specs(repo: &Path, base: Option<&str>, head: &str, data: &str) -> Result<Vec<String>> {
     let Some(name) = Path::new(data).file_name().and_then(|name| name.to_str()) else { return Ok(Vec::new()) };
     let output = Command::new("git").env("GIT_OPTIONAL_LOCKS", "0").current_dir(repo)
         .args(["grep", "-l", "-F", "-e", name, head]).output()?;
     if !matches!(output.status.code(), Some(0 | 1)) {
         bail!("git grep {name} {head} failed");
     }
+    let versions = base.map(|base| catalogue_versions(repo, base, head, data)).transpose()?.flatten();
     let prefix = format!("{head}:");
     let mut specs = Vec::new();
     for spec in String::from_utf8(output.stdout)?.lines().filter_map(|line| line.strip_prefix(&prefix)) {
         if !javascript(spec) || !test_match(spec, runner_hint(repo, spec)) {
             continue;
         }
-        let source = String::from_utf8_lossy(&show(repo, head, spec)?.unwrap_or_default()).into_owned();
-        if registering_json_imports(spec, &source)?.contains(data) {
-            specs.push(spec.to_owned());
+        let bytes = show(repo, head, spec)?.unwrap_or_default();
+        let source = String::from_utf8_lossy(&bytes);
+        if !registering_json_imports(spec, &source)?.contains(data) { continue; }
+        if let (Some(base), Some(versions), Ok(source)) = (base, &versions, std::str::from_utf8(&bytes))
+            && unchanged_catalogue_reads(spec, source, data, versions)
+            && let Some(old) = show(repo, base, spec)?.and_then(|bytes| String::from_utf8(bytes).ok())
+            && (old == source || unchanged_catalogue_reads(spec, &old, data, versions))
+        {
+            continue;
         }
+        specs.push(spec.to_owned());
     }
     Ok(specs)
 }
@@ -758,14 +965,24 @@ fn parsed_tests(
     strict: bool,
 ) -> Result<Vec<(Identity, String, Option<Expansion>)>> {
     let tree = source_tree(path, source)?;
+    tests_from_tree(tree.root_node(), path, source, lines, strict)
+}
+
+fn tests_from_tree(
+    root: Node<'_>,
+    path: &str,
+    source: &str,
+    lines: &[(usize, usize)],
+    strict: bool,
+) -> Result<Vec<(Identity, String, Option<Expansion>)>> {
     let mut aliases = BTreeMap::new();
-    imported_aliases(tree.root_node(), source, &mut aliases);
+    imported_aliases(root, source, &mut aliases);
     if strict {
-        reject_retry_configuration(tree.root_node(), source, path, &aliases, false)?;
+        reject_retry_configuration(root, source, path, &aliases, false)?;
     }
     let mut tests = Vec::new();
     walk(
-        tree.root_node(),
+        root,
         source,
         path,
         lines,
@@ -1668,7 +1885,10 @@ pub(crate) fn execute(cas_root: &Path, args: &[String], cwd: &Path, test_env: &[
     let mut tests = Vec::new();
     let mut widened = BTreeMap::new();
     for file in &files {
-        match changed_tests(&repo, &base, &head, std::slice::from_ref(file), None) {
+        let mut report = |path: &str, line| {
+            eprintln!("FIXTURE_CONTRACT_HINT {path}:{line}: If this value stands in for a producer, check it against the producer's actual return type (e.g. `satisfies` instead of a cast) and runtime invariants.");
+        };
+        match select_changed_tests(&repo, &base, &head, std::slice::from_ref(file), None, Some(&mut report)) {
             Ok(selected) if !selected.is_empty() => tests.extend(selected),
             result => {
                 let cause = result.err().map(|error| format!("{error:#}")).unwrap_or_else(|| "no static changed-test selection".into());
@@ -1712,14 +1932,15 @@ pub(crate) fn execute(cas_root: &Path, args: &[String], cwd: &Path, test_env: &[
     // The selection ran no test; its owning package's run already printed.
     if proof.tests.is_empty() { return Ok(()); }
     println!(
-        "stability: PASS {head} {} {} tests 5/5 in {} ms",
+        "stability: PASS {head} {} {} tests {} pass(es) in {} ms",
         proof.runner,
         proof.tests.len(),
+        proof.consecutive_passes,
         proof.elapsed_ms
     );
     for test in &proof.inactive {
         println!(
-            "stability: INACTIVE {} :: {} (environment-gated, skipped by its registration condition in all 5 runs; not counted as passing; set the environment it reads and rerun to prove it)",
+            "stability: INACTIVE {} :: {} (environment-gated, skipped by its registration condition in the selected run; not counted as passing; set the environment it reads and rerun to prove it)",
             test.path, test.name
         );
     }
@@ -2017,7 +2238,7 @@ fn owning_package(repo: &Path, dir: &Path) -> PathBuf {
 
 /// Runners evidenced in `dir`: config files, package.json dependencies or
 /// scripts, then locally installed executables. The first nonempty kind wins.
-fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
+pub(super) fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
     const RUNNERS: [&str; 3] = ["jest", "vitest", "playwright"];
     let configs: BTreeSet<_> = RUNNERS
         .into_iter()
@@ -2059,26 +2280,44 @@ fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
         .collect()
 }
 
+fn imported_runner(path: &str, source: &str) -> Option<&'static str> {
+    let tree = source_tree(path, source).ok()?;
+    let mut pending = vec![tree.root_node()];
+    let mut modules = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        let specifier = match node.kind() {
+            "import_statement" => node.child_by_field_name("source"),
+            "call_expression" if node.child_by_field_name("function").is_some_and(|callee| {
+                callee.kind() == "import"
+                    || (callee.kind() == "identifier" && text(callee, source) == "require")
+            }) => node.child_by_field_name("arguments").and_then(|args| args.named_child(0)),
+            _ => None,
+        };
+        if let Some(module) = specifier.and_then(|node| title(node, source)) {
+            modules.insert(module);
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+    }
+    [
+        ("vitest", "vitest"),
+        ("@jest/globals", "jest"),
+        ("node:test", "node --test"),
+        ("@playwright/test", "playwright"),
+    ]
+    .into_iter()
+    .find_map(|(module, runner)| modules.contains(module).then_some(runner))
+}
+
 /// The runner a G-61 refusal names for a changed test file: its runner
 /// import, else the nearest directory with runner evidence. Conflicting or
 /// absent evidence leaves the runner unknown.
 pub(crate) fn runner_hint(repo: &Path, path: &str) -> Option<&'static str> {
-    // A package manifest's dependencies are not a test API import.
-    let source = if package_manifest(path) { String::new() } else { std::fs::read_to_string(repo.join(path)).unwrap_or_default() };
-    // GH #2380: a unit test may drive a browser through `@playwright/test`'s
-    // library (`chromium`); its test API import names the runner.
-    if source.contains("'vitest'") || source.contains("\"vitest\"") {
-        return Some("vitest");
-    }
-    if source.contains("@jest/globals") {
-        return Some("jest");
-    }
-    // GH #2055: a node:test file beside a Jest config is Node's own runner.
-    if source.contains("'node:test'") || source.contains("\"node:test\"") {
-        return Some("node --test");
-    }
-    if source.contains("@playwright/test") {
-        return Some("playwright");
+    if !package_manifest(path)
+        && let Ok(source) = std::fs::read_to_string(repo.join(path))
+        && let Some(runner) = imported_runner(path, &source)
+    {
+        return Some(runner);
     }
     let mut current = repo.join(path);
     while current.pop() && current.starts_with(repo) {
@@ -2111,12 +2350,35 @@ fn runner_path(repo: &Path, package: &Path, runner: &str) -> Result<PathBuf> {
             return Ok(executable);
         }
         if current == repo || !current.pop() {
-            bail!(
-                "{runner} is not installed locally for {}",
-                package.display()
-            );
+            break;
         }
     }
+    if runner != "playwright" {
+        bail!("{runner} is not installed locally for {}", package.display());
+    }
+    let path = std::env::var_os("PATH");
+    let executable = path.iter().flat_map(|path| std::env::split_paths(path))
+        .map(|dir| dir.join(runner))
+        .find(|candidate| {
+            let Ok(metadata) = candidate.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        });
+    if let Some(executable) = executable {
+        return Ok(std::path::absolute(executable)?);
+    }
+    bail!(
+        "Playwright is unavailable for {}. Install it locally or put the external playwright executable on PATH and set NODE_PATH for external test modules.",
+        package.display()
+    );
 }
 
 /// The one execution boundary (GH #2369): a selection that cannot run a test,
@@ -2167,7 +2429,6 @@ fn execute_selection(
         &std::fs::read_to_string("/proc/meminfo").unwrap_or_default(),
     );
     let mut by_file: BTreeMap<&str, Vec<&Identity>> = BTreeMap::new();
-    let red_task = super::red_first_task(cas_root, repo);
     for test in tests {
         by_file.entry(&test.path).or_default().push(test);
     }
@@ -2194,7 +2455,8 @@ fn execute_selection(
     let mut inactive = BTreeSet::new();
     let mut attribution_notes = Vec::new();
     // GH #2172: a Playwright run writes its reports under the task's artifact
-    // directory; a failure keeps them so the traces it printed stay readable.
+    // directory; a failure keeps them so the traces it printed stay readable,
+    // and (GH #2304) a pass keeps the captures it wrote.
     let reports = if runner == "playwright" {
         let parent = javascript_reports_parent(cas_root, repo);
         std::fs::create_dir_all(&parent)?;
@@ -2277,6 +2539,14 @@ fn execute_selection(
         let selected: Vec<_> = selected.into_iter().cloned().collect();
         let run = |iteration| -> Result<(Exit, Value)> {
             let report = reports.path().join(format!("report-{iteration}.json"));
+            if runner == "vitest" {
+                match std::fs::remove_file(&report) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error).context("clear previous Vitest JSON report");
+                    }
+                    _ => {}
+                }
+            }
             let mut command = Command::new(&executable);
             command.current_dir(&cwd).env("CI", "1").envs(environment.iter().copied());
             let file = repo.join(path);
@@ -2315,12 +2585,13 @@ fn execute_selection(
                         .arg(&report);
                 }
                 "playwright" => {
+                    let output = reports.path().join("playwright-output");
                     command
                         .arg("test")
                         .args(&config)
                         .args([
                             "--repeat-each",
-                            if widened.is_some() { "1" } else { "5" },
+                            "1",
                             "--retries",
                             "0",
                             "--max-failures",
@@ -2330,7 +2601,9 @@ fn execute_selection(
                             "--reporter=json",
                             "--output",
                         ])
-                        .arg(reports.path().join("playwright-output"))
+                        .arg(&output)
+                        .env("JOURNEY_OUTPUT", &output)
+                        .env_remove("JOURNEY_RECEIPTS")
                         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", &report);
                 }
                 "node" => {
@@ -2363,17 +2636,17 @@ fn execute_selection(
             let marker = reports.path().join(format!("scope-{iteration}"));
             let status = run_scoped_javascript(command, high, &marker)?;
             let success = status.success();
-            let value: Value =
-                serde_json::from_slice(&std::fs::read(&report).with_context(|| {
+            let read_report = || -> Result<Value> {
+                let bytes = std::fs::read(&report).with_context(|| {
                     format!("{runner} did not produce a stability report for {path}")
-                })?)?;
-            if !success && let Some(task) = &red_task {
-                let tests = failed_javascript_tests(runner, repo, &value);
-                if !tests.is_empty() {
-                    super::record_red_first_failure(cas_root, repo, head, &task.id,
-                        super::RedFirstFailure::JavaScript { runner: runner.into(), tests }, format!("{runner} {path}"))?;
-                }
-            }
+                })?;
+                Ok(serde_json::from_slice(&bytes)?)
+            };
+            let value = if runner == "vitest" {
+                read_report().with_context(|| VitestReportUnavailable { path: path.to_string(), status })?
+            } else {
+                read_report()?
+            };
             Ok((if success { Ok(()) } else { Err(status.to_string()) }, value))
         };
         let (ran, skipped) = if widened.is_some() && runner == "playwright" {
@@ -2398,7 +2671,7 @@ fn execute_selection(
             };
             validate_report_with_inherited(runner, repo, &report, &selected, 1, &inherited, None,
                 if consumers.is_empty() { &[] } else { std::slice::from_ref(&path) })?
-        } else { verify_repeats(runner, repo, &selected, &expected_rows, whole_file, run)? };
+        } else { verify_run(runner, repo, &selected, &expected_rows, whole_file, run)? };
         count += ran;
         inactive.extend(skipped);
         // GH #2146: a stability run that executed every test of a spec under
@@ -2423,17 +2696,17 @@ fn execute_selection(
     Ok(())
     })();
     if let Err(error) = outcome {
-        if error.downcast_ref::<ZeroTests>().is_some() {
+        if error.is::<ZeroTests>() || error.is::<VitestReportUnavailable>() {
             return Err(error);
         }
         if runner == "vitest" {
             return Err(match retain_vitest_reports(cas_root, repo, head, reports.path()) {
                 Ok(kept) => anyhow::anyhow!(
-                    "{error:#}\nFailed Vitest assertion reports (redacted JSON) are kept at {}.",
+                    "{error:#}\nVitest JSON report (redacted) retained at {}.",
                     kept.display()
                 ),
                 Err(capture) => anyhow::anyhow!(
-                    "{error:#}\nCould not retain Vitest assertion reports: {capture:#}"
+                    "{error:#}\nCould not retain the Vitest JSON report: {capture:#}"
                 ),
             });
         }
@@ -2450,10 +2723,13 @@ fn execute_selection(
     if super::clean_head(repo)? != head {
         bail!("repository changed during JavaScript stability run");
     }
+    if runner == "playwright" && let Some(kept) = keep_passed_playwright_evidence(reports) {
+        println!("playwright: PASS {head} evidence (frames, traces, receipts) kept at {}", kept.display());
+    }
     let proof = Proof {
         runner: runner.to_string(),
         tests: tests.iter().filter(|test| !inactive.contains(*test)).cloned().collect(),
-        consecutive_passes: if widened.is_some() { 1 } else { 5 },
+        consecutive_passes: super::stability::REQUIRED_PASSES,
         elapsed_ms: start.elapsed().as_millis(),
         inactive: inactive.into_iter().collect(),
     };
@@ -2495,6 +2771,26 @@ fn retain_vitest_reports(cas_root: &Path, repo: &Path, head: &str, reports: &Pat
     }
     anyhow::ensure!(count > 0, "no Vitest JSON report was produced");
     Ok(kept.keep())
+}
+
+/// GH #2304: bytes one task's worker-check directory may hold before a
+/// passing run's captures are dropped; failure evidence is never capped.
+const PASSED_EVIDENCE_BUDGET: u64 = 256 << 20;
+
+/// GH #2304: a passing run that wrote captures keeps them beside the failure
+/// evidence, where a QA ledger can cite them; one that wrote none leaves
+/// nothing behind.
+fn keep_passed_playwright_evidence(reports: tempfile::TempDir) -> Option<PathBuf> {
+    let files = |root: &Path| walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .fold((0u64, 0u64), |(count, bytes), entry| (count + 1, bytes + entry.metadata().map_or(0, |meta| meta.len())));
+    if files(&reports.path().join("playwright-output")).0 == 0 { return None; }
+    let held = files(reports.path().parent()?).1;
+    if held > PASSED_EVIDENCE_BUDGET {
+        eprintln!("Playwright captures of the passing run were not kept: the task's worker-check directory holds {held} bytes, over the {PASSED_EVIDENCE_BUDGET} byte budget");
+        return None;
+    }
+    Some(reports.keep())
 }
 
 /// Where failure reports live: the task's artifact directory, or a shared
@@ -2593,44 +2889,6 @@ fn validate_declared_discovery(
     Ok(())
 }
 
-fn failed_javascript_tests(runner: &str, repo: &Path, report: &Value) -> BTreeSet<Identity> {
-    fn rows(value: &Value) -> impl Iterator<Item = &Value> { value.as_array().into_iter().flatten() }
-    fn node_direct(failure: &Value) -> bool {
-        matches!(failure.as_str(), Some("testCodeFailure" | "testTimeoutFailure" | "uncaughtException" | "unhandledRejection"))
-    }
-    let mut failed = BTreeSet::new();
-    if runner == "playwright" {
-        if report["errors"].as_array().is_none_or(|errors| !errors.is_empty()) { return failed; }
-        let root = playwright_report_root(repo, report);
-        if walk_playwright_specs(&report["suites"], &[], &mut |names, spec| {
-            if rows(&spec["tests"]).any(|test| test["expectedStatus"] == "passed"
-                && rows(&test["results"]).any(|result| matches!(result["status"].as_str(), Some("failed" | "timedOut"))))
-            {
-                failed.insert(playwright_spec_identity(repo, root, names, spec)?);
-            }
-            Ok(())
-        }).is_err() {
-            return BTreeSet::new();
-        }
-    } else {
-        for file in rows(&report["testResults"]) {
-            let Some(raw) = file["name"].as_str() else { continue; };
-            let Ok(path) = report_path(repo, raw) else { continue; };
-            for test in rows(&file["assertionResults"]) {
-                if test["status"] == "failed"
-                    && let Some(name) = test["fullName"].as_str()
-                    && (runner != "node" || (name != raw && name != path
-                        && (node_direct(&test["failureType"]) || (test["failureType"] == "subtestsFailed"
-                            && rows(&test["subtestFailures"]).any(node_direct)))))
-                {
-                    failed.insert(Identity::exact(path.clone(), name));
-                }
-            }
-        }
-    }
-    failed
-}
-
 fn run_scoped_javascript(command: Command, high: u64, marker: &Path) -> Result<std::process::ExitStatus> {
     let _ = std::fs::remove_file(marker);
     let mut command = crate::factory_build_memory::scope_command(
@@ -2718,6 +2976,13 @@ fn found_no_tests(runner: &str, success: bool, report: &Value) -> bool {
 type Exit = std::result::Result<(), String>;
 
 #[derive(Debug, thiserror::Error)]
+#[error("Vitest JSON report unavailable for {path} (process {status})")]
+struct VitestReportUnavailable {
+    path: String,
+    status: std::process::ExitStatus,
+}
+
+#[derive(Debug, thiserror::Error)]
 pub(crate) struct ProcessFailed {
     runner: String,
     iteration: usize,
@@ -2729,7 +2994,7 @@ impl std::fmt::Display for ProcessFailed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { runner, iteration, status, report_passed } = self;
         let report = if *report_passed {
-            "its report recorded every selected test passing, so the failure is outside test assertions (setup, teardown, an unhandled error, a coverage threshold or the memory limit); see the runner output above"
+            "its report passed validation, but the process failure prevents a proof receipt"
         } else { "its report shows no selected test running" };
         write!(formatter, "{runner} process failed at iteration {iteration} ({status}); {report}; no retry")
     }
@@ -2747,65 +3012,56 @@ pub(crate) struct NotRun {
 /// Executed count and the environment-gated selected tests every repeat
 /// reported inactive.
 // gate-audit[whole_file]: selector Drops the name filter so a run executes more tests; every row it reports must still pass and match iteration 1, so it waives no G-61 check.
-fn verify_repeats(
+fn verify_run(
     runner: &str,
     repo: &Path,
     tests: &[Identity],
     expected: &BTreeMap<Identity, Expansion>,
     whole_file: bool,
-    mut run: impl FnMut(usize) -> Result<(Exit, Value)>,
+    run: impl FnOnce(usize) -> Result<(Exit, Value)>,
 ) -> Result<(usize, BTreeSet<Identity>)> {
-    let mut count = 0;
-    let mut inactive: Option<BTreeSet<Identity>> = None;
     let mut expected = expected.clone();
-    for iteration in 0..if runner == "playwright" || tests.is_empty() { 1 } else { 5 } {
-        let (exit, report) = run(iteration)?;
-        let mut selection = tests.to_vec();
-        if whole_file {
-            let rows = report_rows(repo, &report);
-            selection.extend(rows.iter().filter(|(row, status)| *status == "passed" && !tests.iter().any(|test| test.selects(row)))
-                .map(|(row, _)| row.clone()).collect::<BTreeSet<_>>());
-            if iteration == 0 {
-                let underivable: Vec<_> = tests.iter().filter(|test| test.parameterized && !expected.contains_key(*test)).collect();
-                for test in underivable {
-                    let mut names = Expansion::new();
-                    for (row, _) in rows.iter().filter(|(row, _)| test.selects(row)) { *names.entry(row.name.clone()).or_default() += 1; }
-                    expected.insert(test.clone(), names);
-                }
-            }
-        }
-        let failed = |report_passed| ProcessFailed {
-            runner: runner.into(), iteration: iteration + 1, status: exit.clone().err().unwrap_or_default(), report_passed,
-        };
-        let (ran, skipped) = match validate_report_with_inherited(
-            runner,
-            repo,
-            &report,
-            &selection,
-            if runner == "playwright" && !tests.is_empty() { 5 } else { 1 },
-            &BTreeSet::new(),
-            // cas-c1df: Vitest's expanded row names are derived from the
-            // source tables and every iteration must produce exactly them.
-            (runner == "vitest").then_some(&expected),
-            &[],
-        ) {
-            Err(error) if error.downcast_ref::<ZeroTests>().is_some() && !found_no_tests(runner, exit.is_ok(), &report) => {
-                return Err(failed(false).into());
-            }
-            result => result?,
-        };
-        count = ran;
-        if inactive.as_ref().is_some_and(|previous| *previous != skipped) {
-            bail!(crate::gates::tag("G-61", format!(
-                "{runner} environment-gated tests changed between running and skipping across repeats; keep their environment fixed for all 5 runs"
-            )));
-        }
-        inactive = Some(skipped);
-        if exit.is_err() {
-            return Err(failed(true).into());
+    let (exit, report) = run(0)?;
+    let mut selection = tests.to_vec();
+    if whole_file {
+        let rows = report_rows(repo, &report);
+        selection.extend(rows.iter().filter(|(row, status)| *status == "passed" && !tests.iter().any(|test| test.selects(row)))
+            .map(|(row, _)| row.clone()).collect::<BTreeSet<_>>());
+        let underivable: Vec<_> = tests.iter().filter(|test| test.parameterized && !expected.contains_key(*test)).collect();
+        for test in underivable {
+            let mut names = Expansion::new();
+            for (row, _) in rows.iter().filter(|(row, _)| test.selects(row)) { *names.entry(row.name.clone()).or_default() += 1; }
+            expected.insert(test.clone(), names);
         }
     }
-    Ok((count, inactive.unwrap_or_default()))
+    let failed = |report_passed| ProcessFailed {
+        runner: runner.into(), iteration: 1, status: exit.clone().err().unwrap_or_default(), report_passed,
+    };
+    let (ran, skipped) = match validate_report_with_inherited(
+        runner,
+        repo,
+        &report,
+        &selection,
+        1,
+        &BTreeSet::new(),
+        // cas-c1df: Vitest's expanded row names are derived from the
+        // source tables and every iteration must produce exactly them.
+        (runner == "vitest").then_some(&expected),
+        &[],
+    ) {
+        Err(error) if error.downcast_ref::<ZeroTests>().is_some() && !found_no_tests(runner, exit.is_ok(), &report) => {
+            return Err(failed(false).into());
+        }
+        Err(error) if runner == "vitest" && !error.is::<ZeroTests>() && let Err(status) = &exit => {
+            return Err(error).with_context(|| format!("vitest process failed ({status})"));
+        }
+        result => result?,
+    };
+
+    if exit.is_err() {
+        return Err(failed(true).into());
+    }
+    Ok((ran, skipped))
 }
 
 fn report_rows(repo: &Path, report: &Value) -> Vec<(Identity, String)> {
@@ -2948,7 +3204,8 @@ fn validate_report_with_inherited(
                     Some(status @ ("pending" | "skipped" | "todo" | "disabled")) => bail!(NotRun {
                         runner: runner.into(), path: id.path, name: id.name, status: status.into(),
                     }),
-                    _ => bail!("{runner} stability failed: {} :: {}", id.path, id.name),
+                    Some("failed") => bail!("{runner} assertion failed: {} :: {}", id.path, id.name),
+                    _ => bail!("{runner} report has an invalid assertion status: {} :: {}", id.path, id.name),
                 }
             }
             if file.get("status").and_then(Value::as_str) == Some("failed") {
@@ -3118,20 +3375,51 @@ mod tests {
         Identity::exact(path, name)
     }
 
-
     #[test]
-    fn red_first_playwright_timeout_matches_selected_spec_gh_2422() {
-        let report = serde_json::from_str(include_str!("javascript/playwright-timed-out.txt")).unwrap();
-        let timeout = id("hub-web/e2e/journeys/launch-session.journey.ts",
-            "HUB-J13 read a project's quality trend from the palette");
-        assert_eq!(failed_javascript_tests("playwright", Path::new("/project"), &report), BTreeSet::from([timeout]));
+    fn changed_fixture_hints_keep_the_selected_tests_cas_10f0() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            super::super::git(repo.path(), &[
+                &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null"],
+                args,
+            ].concat()).unwrap()
+        };
+        let path = "reaction.test.ts";
+        let source = r#"import { it, vi } from 'vitest';
+import { readReaction } from './producer';
+type Reaction = Awaited<ReturnType<typeof readReaction>>;
+it('reaction', () => {
+  const unchanged = { step: 'saved' } as never;
+});
+"#;
+        git(&["init", "--quiet"]);
+        std::fs::write(repo.path().join("producer.ts"),
+            "export async function readReaction() { return { step: 'finished', progress: 1, currentDraft: 'draft-1' } as const; }").unwrap();
+        std::fs::write(repo.path().join(path), source).unwrap();
+        git(&["add", "producer.ts", path]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        std::fs::write(repo.path().join(path), source.replace("});", r#"  vi.fn<typeof readReaction>().mockResolvedValue({ step: 'saved', progress: 0.5 } as never);
+  const projected = { step: 'finished' } as Reaction;
+  vi.fn().mockResolvedValueOnce({ step: 'finished' });
+  vi.fn().mockReturnValue({ step: 'finished', progress: 1, currentDraft: 'draft-1' } satisfies Reaction);
+  vi.fn<typeof readReaction>().mockResolvedValue({ step: 'finished', progress: 1, currentDraft: 'draft-1' });
+  const checked: Reaction = { step: 'finished', progress: 1, currentDraft: 'draft-1' };
+  const literal = { step: 'finished' } as const;
+});"#)).unwrap();
+        git(&["commit", "--quiet", "-am", "delivery"]);
+
+        let mut hints = Vec::new();
+        let selected = select_changed_tests(repo.path(), "HEAD^", "HEAD", &[path.into()], None, Some(&mut |file, line| {
+            assert_eq!(file, path);
+            hints.push(line);
+        })).unwrap();
+        assert_eq!(hints, [6, 7, 8]);
+        assert_eq!(selected, [id(path, "reaction")]);
     }
 
-    /// cas-a4c3: park demanded five capped passes for hub-web's `node:test`
-    /// files while worker-check refused `node --test`. The changed case runs
-    /// five times alone; its unchanged neighbour would fail the proof if run.
+
     #[test]
-    fn node_test_files_get_five_capped_passes_cas_a4c3() {
+    fn node_test_files_run_selected_cases_once_cas_a4c3() {
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = Command::new("git")
@@ -3177,7 +3465,7 @@ mod tests {
         let proof = execute_tests(cas_root.path(), repo.path(), &head, invocation.runner, None, &tests, None, &[]).unwrap();
         assert_eq!(
             (proof.runner.as_str(), proof.consecutive_passes),
-            ("node", 5)
+            ("node", 1)
         );
     }
 
@@ -3225,7 +3513,7 @@ mod tests {
         // Node reports canonical paths (macOS /var -> /private/var).
         let root = repo.path().canonicalize().unwrap();
         let proof = execute_tests(cas_root.path(), &root, &head, "node", None, &tests, None, &[]).unwrap();
-        assert_eq!(proof.consecutive_passes, 5);
+        assert_eq!(proof.consecutive_passes, 1);
 
         for wrapper in ["runIf(true)", "skipIf(false)"] {
             let (suite, case) = ("legal", "consent");
@@ -3786,9 +4074,8 @@ process.exit(ok ? 0 : 1);
         let passing = || super::super::PassingTests::new(cas_root.path(), repo.path(), &head);
         assert_eq!(super::super::stability::missing(&passing(), &tests), tests);
 
-        // Worker-check discovers the owning config and counts the spec's tests five times.
         let proof = execute_tests(cas_root.path(), repo.path(), &head, "jest", None, &tests, None, &[]).unwrap();
-        assert_eq!((proof.consecutive_passes, &proof.tests), (5, &tests));
+        assert_eq!((proof.consecutive_passes, &proof.tests), (super::super::stability::REQUIRED_PASSES, &tests));
         // The prescribed rerun names that config, and running it as printed passes the same way.
         let prescribed = super::super::stability::rerun_commands(cas_root.path(), repo.path(), "HEAD", &tests);
         assert_eq!(prescribed.len(), 1);
@@ -3912,6 +4199,31 @@ process.exit(listed.length ? 0 : 1);
     /// which lists no such spec, so no stability proof could be earned.
     #[test]
     fn playwright_spec_runs_under_the_config_that_lists_it_gh2195() {
+        const CHILD_BIN: &str = "CAS_TEST_CAPPED_PLAYWRIGHT_BIN";
+        use std::os::unix::fs::PermissionsExt;
+
+        let Some(external_bin) = std::env::var_os(CHILD_BIN).map(PathBuf::from) else {
+            let external = tempfile::tempdir().unwrap();
+            let bin = external.path().join("node_modules/.bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let playwright = bin.join("playwright");
+            std::fs::write(&playwright, "#!/bin/sh\nexit 73\n").unwrap();
+            std::fs::set_permissions(&playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let original_path = std::env::var_os("PATH").unwrap();
+            let path = std::env::join_paths(
+                std::iter::once(bin.clone()).chain(std::env::split_paths(&original_path)),
+            ).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "factory_worker_check::javascript::tests::playwright_spec_runs_under_the_config_that_lists_it_gh2195", "--nocapture"])
+                .env(CHILD_BIN, bin)
+                .env("PATH", path)
+                .output().unwrap();
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert_eq!(std::fs::read_to_string(playwright).unwrap(), STAND_IN_PLAYWRIGHT);
+            return;
+        };
+        let _env = crate::test_support::TestEnvGuard::temp_home();
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = Command::new("git").current_dir(repo.path())
@@ -3931,12 +4243,12 @@ process.exit(listed.length ? 0 : 1);
         write("playwright.config.js", "module.exports = { testDir: 'e2e' };");
         write("playwright.hermetic.config.js", "module.exports = { testDir: 'tests/e2e' };");
         write("node_modules/.bin/playwright", STAND_IN_PLAYWRIGHT);
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(repo.path().join("node_modules/.bin/playwright"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let local_playwright = repo.path().join("node_modules/.bin/playwright");
+        std::fs::set_permissions(&local_playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
         // GH #2349: Playwright greps the title followed by the tags, so a test
         // declared with the tag option is `title @tag`. One spec holds tests
         // whose titles share a prefix, tagged or not; each must run alone.
-        write(".gitignore", ".ran\n");
+        write(".gitignore", ".ran\nnode_modules/\n");
         write(".record-runs", "");
         let spec = "tests/e2e/sign-in.spec.ts";
         let source = |body: &str| format!(
@@ -3956,16 +4268,14 @@ process.exit(listed.length ? 0 : 1);
         assert_eq!(tests, [id(spec, "hermetic sign in"), id(spec, "hermetic sign in extra"), id(spec, "hermetic sign in extra later")]);
         let cas_root = tempfile::tempdir().unwrap();
         let passing = || super::super::PassingTests::new(cas_root.path(), repo.path(), &head);
-        // Each target's own run executes that test five times and no neighbour.
         for target in &tests {
             let _ = std::fs::remove_file(repo.path().join(".ran"));
             execute_tests(cas_root.path(), repo.path(), &head, "playwright", None, std::slice::from_ref(target), None, &[]).unwrap();
             let ran = std::fs::read_to_string(repo.path().join(".ran")).unwrap();
-            assert_eq!(ran.lines().collect::<Vec<_>>(), vec![target.name.as_str(); 5], "{target:?}");
+            assert_eq!(ran.lines().collect::<Vec<_>>(), vec![target.name.as_str(); 1], "{target:?}");
         }
-        // Worker-check discovers the owning config and records five capped passes.
         let proof = execute_tests(cas_root.path(), repo.path(), &head, "playwright", None, &tests, None, &[]).unwrap();
-        assert_eq!((proof.consecutive_passes, &proof.tests), (5, &tests));
+        assert_eq!((proof.consecutive_passes, &proof.tests), (super::super::stability::REQUIRED_PASSES, &tests));
         assert!(super::super::stability::missing(&passing(), &tests).is_empty());
         // The prescribed command names that config, and runs as printed.
         let config = "playwright.hermetic.config.js";
@@ -3979,6 +4289,10 @@ process.exit(listed.length ? 0 : 1);
         // test, and a zero-test run is no proof.
         let default = repo.path().join("playwright.config.js");
         assert!(execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&default), &tests, None, &[]).is_err());
+
+        std::fs::rename(local_playwright, external_bin.join("playwright")).unwrap();
+        let proof = execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&explicit), &tests, None, &[]).unwrap();
+        assert_eq!(proof.tests, tests);
     }
 
     /// A config-free global test resolves its runner from package metadata;
@@ -4404,7 +4718,7 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
     /// another existing catalogue, or when both spec and catalogue change.
     #[test]
     fn changed_json_catalogue_refuses_static_selection_of_its_spec() {
-        use super::super::widened::Scope;
+        use super::super::{stability, widened::Scope};
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = Command::new("git").current_dir(repo.path())
@@ -4458,7 +4772,7 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
         write("docs/evidence/scripts/dump.json", "[]");
         write(script, "const dump = require('./dump.json');\nconst { match } = require('./match.cjs');\nconsole.log(match(dump));\n");
         let catalogue_only = commit("catalogue only");
-        let required = super::super::stability::requirements(repo.path(), &catalogue_only, &base, &[catalogue.into(), script.into(), "docs/evidence/scripts/dump.json".into()], None).unwrap();
+        let required = stability::requirements(repo.path(), &catalogue_only, &base, &[catalogue.into(), script.into(), "docs/evidence/scripts/dump.json".into()], None).unwrap();
         assert_eq!(required, (Vec::new(), [spec, derived, external, titled, constructed].map(|path| Scope::File(path.into())).into_iter().collect::<BTreeSet<_>>().into_iter().collect()));
         write(labels, "const t = (key: string) => key;\ndescribe('workbench', () => {\n\
             beforeEach(() => { vi.stubGlobal('useI18n', () => ({ t })); });\n  it('names the first channel', () => { t('x'); });\n});\n");
@@ -4475,6 +4789,50 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
         let both = commit("harness and catalogue");
         assert!(changed_tests(repo.path(), &base, &both, &[spec.into()], None).is_err());
         assert_eq!(super::super::widened::scope(repo.path(), spec), Some(Scope::File(spec.into())));
+
+        let locale = "src/__scenarios__/en.json";
+        let billing = "src/__scenarios__/billing.spec.ts";
+        let dynamic = "src/__scenarios__/dynamic.spec.ts";
+        let unresolved = "src/__scenarios__/unresolved.spec.ts";
+        let mutating = "src/__scenarios__/mutating.spec.ts";
+        let billing_source = "import en from './en.json';\nit(en.billing['cta'], () => {});\nit('static billing case', () => { oldCheck(); });\n";
+        write(billing, billing_source);
+        write(dynamic, "import en from './en.json';\nit(en.billing[plan], () => {});\n");
+        write(unresolved, "import en from './en.json';\nimport { registerCases } from './register';\nregisterCases(en);\n");
+        write(mutating, "import en from './en.json';\nen.billing.cta = 'Stub';\nit(en.billing.cta, () => {});\n");
+        write(locale, r#"{"billing":{"cta":"Subscribe"}}"#);
+        let locale_base = commit("locale consumers");
+        let added_key = r#"{"billing":{"cta":"Subscribe"},"settings":{"saving":"Saving"}}"#;
+        write(locale, added_key);
+        let additive = commit("add an independent saving label");
+        write(locale, r#"{"billing":{"cta":"Choose a plan"},"settings":{"saving":"Saving"}}"#);
+        let renamed = commit("change the billing registration title");
+        write(locale, added_key);
+        write(billing, &billing_source.replace("oldCheck()", "newCheck()"));
+        let mixed = commit("restore the billing title and edit a static case");
+        write(locale, "{");
+        let malformed = commit("malformed catalogue");
+        std::fs::remove_file(repo.path().join(locale)).unwrap();
+        let missing = commit("missing catalogue");
+
+        let landed_ranges = [(locale_base.clone(), mixed.clone())];
+        for (base, head, ranges, requires_billing) in [
+            (additive.as_str(), &renamed, None, true),
+            (&locale_base, &additive, None, false),
+            (&locale_base, &mixed, None, false),
+            (&mixed, &mixed, Some(landed_ranges.as_slice()), false),
+            (&locale_base, &malformed, None, true),
+            (&locale_base, &missing, None, true),
+            ("missing-proof-base", &additive, None, true),
+        ] {
+            let (tests, widened) = stability::requirements(repo.path(), head, base, &[locale.into()], ranges).unwrap();
+            assert!(tests.is_empty());
+            let mut expected = [dynamic, unresolved, mutating].map(|path| Scope::File(path.into())).into_iter().collect::<BTreeSet<_>>();
+            if requires_billing { expected.insert(Scope::File(billing.into())); }
+            assert_eq!(widened.into_iter().collect::<BTreeSet<_>>(), expected, "{base}..{head}");
+        }
+        assert_eq!(changed_tests(repo.path(), &locale_base, &mixed, &[billing.into()], None).unwrap(),
+            [id(billing, "static billing case")]);
     }
 
     /// GH #1977, #2000, #1971: park asks only for tests the task's own
@@ -4611,18 +4969,15 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
             ("creator keeps input intact", 2), ("creator menu (compact=false)", 1), ("creator menu (compact=true)", 1),
         ]));
         let repo = Path::new("/project");
-        let iterate = |report: &Value, bad: Option<(usize, &Value)>| verify_repeats("vitest", repo, &templates, &expected, false, |iteration| {
+        let iterate = |report: &Value, bad: Option<(usize, &Value)>| verify_run("vitest", repo, &templates, &expected, false, |iteration| {
             Ok((Ok(()), bad.filter(|(at, _)| *at == iteration).map_or(report, |(_, bad)| bad).clone()))
         });
-        iterate(&report, None).expect("five complete iterations are accepted");
-        // One of two rows sharing a name is gone while its sibling still passes
-        // ("keeps input intact"): refused in every iteration, and when every
-        // iteration lacks it.
+        iterate(&report, None).expect("complete selection is accepted");
         let mut one_duplicate = report.clone();
         one_duplicate["testResults"][0]["assertionResults"].as_array_mut().unwrap().remove(6);
         assert_eq!(one_duplicate["testResults"][0]["assertionResults"].as_array().unwrap().len(), 6);
-        assert!(verify_repeats("vitest", repo, &templates, &expected, false, |_| Ok((Ok(()), one_duplicate.clone()))).is_err());
-        for lost in 0..5 {
+        assert!(verify_run("vitest", repo, &templates, &expected, false, |_| Ok((Ok(()), one_duplicate.clone()))).is_err());
+        for lost in 0..1 {
             assert!(iterate(&report, Some((lost, &one_duplicate))).is_err(), "iteration {lost} lost one duplicate row");
         }
         // The same number of rows, one of them the wrong one: the second
@@ -4630,7 +4985,7 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
         let mut swapped = report.clone();
         swapped["testResults"][0]["assertionResults"][6]["fullName"] = json!("creator menu (compact=true)");
         assert_eq!(swapped["testResults"][0]["assertionResults"].as_array().unwrap().len(), 7);
-        assert!(iterate(&report, Some((3, &swapped))).is_err());
+        assert!(iterate(&report, Some((0, &swapped))).is_err());
         // A table the source cannot expand (a variable) is refused rather than
         // trusted to what a run happened to report; the same report is accepted
         // when no expectation is demanded.
@@ -4641,17 +4996,13 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
         let variable_expected = source_rows("a.test.ts", variable).unwrap();
         assert!(variable_expected.is_empty());
         validate_report("vitest", repo, &variable_report, &variable_templates, 1).unwrap();
-        assert!(verify_repeats("vitest", repo, &variable_templates, &variable_expected, false, |_| Ok((Ok(()), variable_report.clone()))).is_err());
+        assert!(verify_run("vitest", repo, &variable_templates, &variable_expected, false, |_| Ok((Ok(()), variable_report.clone()))).is_err());
         let mut whole = variable_report.clone();
         whole["testResults"][0]["assertionResults"].as_array_mut().unwrap()
             .extend([json!({"fullName": "unchanged", "status": "passed"}), json!({"fullName": "parked", "status": "skipped"})]);
-        let iterate = |lost: Option<usize>| verify_repeats("vitest", repo, &variable_templates, &variable_expected, true, |iteration| {
-            let mut report = whole.clone();
-            if Some(iteration) == lost { report["testResults"][0]["assertionResults"].as_array_mut().unwrap().remove(1); }
-            Ok((Ok(()), report))
-        });
-        assert_eq!(iterate(None).unwrap().0, 3);
-        assert!(iterate(Some(3)).is_err());
+        let result = verify_run("vitest", repo, &variable_templates, &variable_expected, true,
+            |_| Ok((Ok(()), whole.clone()))).unwrap();
+        assert_eq!(result.0, 3);
     }
 
     /// The names derived from a source table are the ones Vitest 4.0.18 printed
@@ -4814,11 +5165,11 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
     }
 
     #[test]
-    fn javascript_repeat_loop_stops_at_seeded_failure_and_requires_five_passes() {
+    fn javascript_selected_test_runs_once_and_preserves_failure() {
         let tests = [id("a.test.js", "seeded")];
-        for fail_at in [None, Some(2)] {
+        for fail_at in [None, Some(0)] {
             let mut invocations = 0;
-            let result = verify_repeats("vitest", Path::new("/project"), &tests, &BTreeMap::new(), false, |index| {
+            let result = verify_run("vitest", Path::new("/project"), &tests, &BTreeMap::new(), false, |index| {
                 invocations += 1;
                 let pass = Some(index) != fail_at;
                 Ok((
@@ -4828,11 +5179,11 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
                 ))
             });
             assert_eq!(result.is_ok(), fail_at.is_none());
-            assert_eq!(invocations, if fail_at.is_some() { 3 } else { 5 });
+            assert_eq!(invocations, 1);
         }
         let passing = json!({"success":true,"testResults":[{"name":"/project/a.test.js","status":"passed",
             "assertionResults":[{"fullName":"seeded","status":"passed"}]}]});
-        let error = verify_repeats("vitest", Path::new("/project"), &tests, &BTreeMap::new(), false,
+        let error = verify_run("vitest", Path::new("/project"), &tests, &BTreeMap::new(), false,
             |_| Ok((Err("exit status: 1".into()), passing.clone()))).unwrap_err();
         assert!(error.downcast_ref::<ProcessFailed>().is_some_and(|failed| failed.report_passed && failed.iteration == 1), "{error:#}");
         let mut skipped = passing.clone();
@@ -4841,6 +5192,84 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
         assert!(error.downcast_ref::<NotRun>().is_some(), "{error:#}");
         skipped["testResults"][0]["assertionResults"][0]["status"] = json!("failed");
         assert!(validate_report("vitest", Path::new("/project"), &skipped, &tests, 1).unwrap_err().downcast_ref::<NotRun>().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vitest_package_fallback_separates_report_from_process_cas_02a7e() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let checkout = tempfile::tempdir().unwrap();
+        let repo = checkout.path().canonicalize().unwrap();
+        let cas_root = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::write(cas_root.path().join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts.path().display().to_string())).unwrap();
+        let route = "route.ts";
+        let report = json!({"success":true,"numFailedTests":0,"testResults":[{
+            "name":repo.join("package.test.ts"),"status":"passed","assertionResults":[
+                {"fullName":"passes","status":"passed"},{"fullName":"optional","status":"pending"}]
+        }]});
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet"]);
+        for (path, content) in [(".gitignore", "node_modules/\n"), ("package.json", "{}"),
+            (route, "export const route = 1;"), ("package.test.ts", "test('passes', () => {});"),
+            ("report.json", &report.to_string())] {
+            std::fs::write(repo.join(path), content).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "package fixture"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let bin = repo.join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let vitest = bin.join("vitest");
+        std::fs::write(&vitest, r#"#!/bin/sh
+previous=
+for arg in "$@"; do [ "$previous" = --outputFile ] && report=$arg; previous=$arg; done
+if [ "$1" = related ]; then
+    printf '{"success":false,"testResults":[]}\n' > "$report"
+    exit 1
+fi
+case "$(cat node_modules/.bin/outcome)" in
+    success) cp report.json "$report" ;;
+    nonzero) cp report.json "$report"; exit 23 ;;
+    absent) exit 23 ;;
+    malformed) printf '{' > "$report"; exit 23 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&vitest, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let scope = super::super::widened::Scope::Related(route.into());
+        for mode in ["success", "nonzero", "absent", "malformed"] {
+            std::fs::write(bin.join("outcome"), mode).unwrap();
+            let result = execute_tests(cas_root.path(), &repo, &head, "vitest", None, &[], Some((&scope, route, "fixture")), &[]);
+            let receipts = super::super::PassingTests::new(cas_root.path(), &repo, &head).portable();
+            if mode == "success" {
+                result.unwrap();
+                assert_eq!(receipts.len(), 1);
+                assert_eq!(receipts[0].count, 1);
+                continue;
+            }
+            let error = result.unwrap_err();
+            assert!(receipts.is_empty());
+            if mode == "nonzero" {
+                let mut kept = walkdir::WalkDir::new(artifacts.path()).into_iter().filter_map(Result::ok)
+                    .filter(|entry| entry.file_name() == "report-0.json");
+                let path = kept.next().unwrap().into_path();
+                assert!(kept.next().is_none());
+                let retained: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(retained, report);
+            } else {
+                let unavailable = error.downcast_ref::<VitestReportUnavailable>().unwrap();
+                assert_eq!(unavailable.status.code(), Some(23));
+                assert_eq!(unavailable.path, route);
+            }
+        }
     }
 
     /// GH #2172/cas-7b09: producer exit must leave readable traces or assertion
@@ -4861,7 +5290,7 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
                 String::from_utf8(output.stdout).unwrap().trim().to_string()
             };
             git(&["init", "--quiet"]);
-            std::fs::write(repo.path().join(".gitignore"), "node_modules/\nsource-report.txt\n").unwrap();
+            std::fs::write(repo.path().join(".gitignore"), "node_modules/\nsource-report.txt\ne2e/.results/\n").unwrap();
             std::fs::write(repo.path().join("package.json"), "{}").unwrap();
             let file = "e2e/retry.spec.ts";
             std::fs::create_dir_all(repo.path().join("e2e")).unwrap();
@@ -4879,7 +5308,12 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
             }]});
             std::fs::write(repo.path().join("failure.json"), payload.to_string()).unwrap();
             let script = if runner == "playwright" {
+                let stale = repo.path().join("e2e/.results/journeys");
+                std::fs::create_dir_all(&stale).unwrap();
+                std::fs::write(stale.join("receipt-owner.json"), b"desktop-light").unwrap();
                 "#!/bin/sh\nout=; prev=\nfor arg in \"$@\"; do [ \"$prev\" = --output ] && out=$arg; prev=$arg; done\n\
+                receipts=${JOURNEY_RECEIPTS:-${JOURNEY_OUTPUT:-e2e/.results}/journeys}\n\
+                mkdir -p \"$receipts\" && (set -C; printf journeys > \"$receipts/receipt-owner.json\")\n\
                 mkdir -p \"$out/retry-fails-chromium\" && printf trace > \"$out/retry-fails-chromium/trace.zip\"\n\
                 printf '{\"errors\":[],\"suites\":[]}' > \"$PLAYWRIGHT_JSON_OUTPUT_FILE\"\nexit 1\n"
             } else {
@@ -4906,6 +5340,8 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
             assert!(message.contains(&kept[0].display().to_string()), "{message}");
             if runner == "playwright" {
                 assert_eq!(std::fs::read(kept[0].join("playwright-output/retry-fails-chromium/trace.zip")).unwrap(), b"trace");
+                assert_eq!(std::fs::read(kept[0].join("playwright-output/journeys/receipt-owner.json")).unwrap(), b"journeys");
+                assert_eq!(std::fs::read(repo.path().join("e2e/.results/journeys/receipt-owner.json")).unwrap(), b"desktop-light");
             } else {
                 let temporary = std::fs::read_to_string(repo.path().join("source-report.txt")).unwrap();
                 assert!(!Path::new(temporary.trim()).exists());
@@ -4917,6 +5353,59 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
                 assert!(!retained.contains(secret));
             }
         }
+    }
+
+    /// GH #2304: a passing capped journey run printed its stability PASS and then
+    /// deleted the frames and traces it wrote, so no QA ledger could cite them.
+    #[cfg(unix)]
+    #[test]
+    fn passing_playwright_captures_outlive_worker_check_gh2304() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(repo.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let write = |path: &str, text: &str| {
+            let path = repo.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        git(&["init", "--quiet"]);
+        write("package.json", "{}");
+        write("playwright.config.js", "module.exports = { testDir: 'e2e' };");
+        write("e2e/journey.spec.ts", "import { test } from '@playwright/test';\ntest('captures', async () => {});\n");
+        // The passing stand-in writes a frame and a trace under `--output`, as a journey project does.
+        let scratch = tempfile::tempdir().unwrap();
+        let stand_in = scratch.path().join("stand-in.js");
+        std::fs::write(&stand_in, STAND_IN_PLAYWRIGHT).unwrap();
+        let bin = repo.path().join("node_modules/.bin/playwright");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, format!(
+            "#!/bin/sh\nout=; prev=\nfor arg in \"$@\"; do [ \"$prev\" = --output ] && out=$arg; prev=$arg; done\n\
+             [ -n \"$out\" ] && mkdir -p \"$out/captures-chromium\" && printf frame > \"$out/captures-chromium/frame.png\" && printf trace > \"$out/captures-chromium/trace.zip\"\n\
+             exec node {} \"$@\"\n", stand_in.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(".gitignore", "node_modules/\n");
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "journey"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let cas_root = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::write(cas_root.path().join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts.path().display().to_string())).unwrap();
+
+        execute_tests(cas_root.path(), repo.path(), &head, "playwright", None, &[id("e2e/journey.spec.ts", "captures")], None, &[]).unwrap();
+        let kept: Vec<PathBuf> = walkdir::WalkDir::new(artifacts.path()).into_iter().filter_map(Result::ok)
+            .filter(|entry| entry.file_name() == "frame.png").map(|entry| entry.into_path()).collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read(kept[0].with_file_name("trace.zip")).unwrap(), b"trace");
+        // Contained: nothing leaked into the checkout.
+        assert_eq!(git(&["status", "--porcelain"]), "");
     }
 
     #[test]

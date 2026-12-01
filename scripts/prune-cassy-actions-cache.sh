@@ -100,14 +100,10 @@ require_safe_delete_path() {
     done <<<"$mount_tree"
 }
 
-safe_rm_rf() {
-    require_safe_delete_path "$1"
-    rm -rf -- "$1"
-}
-
-safe_rm_f() {
-    require_safe_delete_path "$1"
-    rm -f -- "$1"
+safe_rm() {
+    require_safe_delete_path "$2"
+    rm "$1" -- "$2"
+    entries_removed=$((entries_removed + 1))
 }
 
 bytes_for() {
@@ -116,17 +112,29 @@ bytes_for() {
 
 # Return 0 for known idle, 1 for busy, and 2 for missing/unreadable state.
 runner_job_state() {
-    local unit cgroup cgroup_file pid comm busy=0
+    local unit properties property value cgroup active_state load_state cgroup_file pid comm busy=0
     for unit in "${runner_services[@]}"; do
-        cgroup="$("$systemctl_bin" show --property=ControlGroup --value "$unit")" || return 2
+        properties="$("$systemctl_bin" show --property=ControlGroup,ActiveState,LoadState "$unit")" || return 2
+        cgroup=unknown active_state= load_state=
+        while IFS='=' read -r property value; do
+            case "$property" in
+                ControlGroup) cgroup="$value" ;;
+                ActiveState) active_state="$value" ;;
+                LoadState) load_state="$value" ;;
+            esac
+        done <<< "$properties"
+        if [[ -z "$cgroup" && "$active_state" == inactive && "$load_state" == loaded ]]; then
+            continue
+        fi
         [[ "$cgroup" == /* ]] || return 2
         cgroup_file="$cgroup_root$cgroup/cgroup.procs"
         [[ -r "$cgroup_file" ]] || return 2
         while IFS= read -r pid; do
             [[ "$pid" =~ ^[0-9]+$ ]] || return 2
-            [[ -r "$proc_root/$pid/comm" ]] || return 2
-            comm="$(tr -d '\n' < "$proc_root/$pid/comm")" || return 2
-            [[ -n "$comm" ]] || return 2
+            if ! comm="$(tr -d '\n' 2>/dev/null < "$proc_root/$pid/comm")" || [[ -z "$comm" ]]; then
+                [[ -d "$proc_root/$pid" ]] || continue
+                return 2
+            fi
             [[ "$comm" == Runner.Worker ]] && busy=1
         done < "$cgroup_file"
     done
@@ -149,13 +157,13 @@ remove_stale() {
     while IFS= read -r -d '' tree; do
         while IFS= read -r -d '' path; do
             require_idle
-            safe_rm_rf "$path"
+            safe_rm -rf "$path"
         done < <(find "$tree" -xdev -mindepth 1 -maxdepth 1 \
             -mtime "+$max_age_days" -print0)
     done < <(find "$target" -xdev -type d -name incremental -print0)
     while IFS= read -r -d '' path; do
         require_idle
-        safe_rm_f "$path"
+        safe_rm -f "$path"
     done < <(find "$target" -xdev -type d -name deps -print0 | while IFS= read -r -d '' path; do
         find "$path" -xdev -mindepth 1 -maxdepth 1 \( -type f -o -type l \) \
             -mtime "+$max_age_days" -print0
@@ -164,10 +172,11 @@ remove_stale() {
 
 prune_slot() {
     local index="$1" target="${target_dirs[$1]}" sccache="${sccache_dirs[$1]}"
-    local target_bytes sccache_bytes allowed_target profile
+    local target_bytes initial_target_bytes sccache_bytes allowed_target profile
     [[ -d "$target" && ! -L "$target" ]] || fail "target directory is unsafe or missing: $target"
     [[ -d "$sccache" && ! -L "$sccache" ]] || fail "sccache directory is unsafe or missing: $sccache"
 
+    initial_target_bytes="$(bytes_for "$target")"
     remove_stale "$target"
     sccache_bytes="$(bytes_for "$sccache")"
     (( sccache_bytes <= sccache_budget_bytes )) ||
@@ -183,7 +192,7 @@ prune_slot() {
             "$target/release-fast" "$target/x86_64-unknown-linux-gnu/release-fast"; do
             [[ -e "$profile" && ! -L "$profile" ]] || continue
             require_idle
-            safe_rm_rf "$profile"
+            safe_rm -rf "$profile"
             target_bytes="$(bytes_for "$target")"
             (( target_bytes <= allowed_target )) && break
         done
@@ -193,12 +202,13 @@ prune_slot() {
         fail "slot $((index + 1)) target remains above its safe budget: $target_bytes > $allowed_target"
     (( target_bytes + sccache_bytes <= slot_budget_bytes )) ||
         fail "slot $((index + 1)) total exceeds $slot_budget_bytes bytes"
+    bytes_freed=$((bytes_freed + initial_target_bytes - target_bytes))
     log "slot=$((index + 1)) target=$target_bytes sccache=$sccache_bytes total=$((target_bytes + sccache_bytes)) cap=$slot_budget_bytes"
 }
 
 # gate[W-65 watchdog]: Scheduled Actions cache prune when runners are idle
 prune_all() {
-    local mode="$1" index state
+    local mode="$1" index state bytes_freed=0 entries_removed=0
     exec 9>>"$cache_root/.cassy-actions-cache-job.lock"
     if ! flock -n -x 9; then
         if [[ "$mode" == --scheduled ]]; then
@@ -224,6 +234,7 @@ prune_all() {
     cache_mount="$("$findmnt_bin" -f -r -n -o TARGET -T "$cache_root")" ||
         fail 'cannot resolve cache mount'
     for index in 0 1; do prune_slot "$index"; done
+    log "bytes_freed=$bytes_freed entries_removed=$entries_removed"
 }
 
 main() {

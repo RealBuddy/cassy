@@ -204,10 +204,6 @@ async fn reopen_rolls_back_every_later_write_and_retries_idempotently() {
                 fixture.task_id
             ),
         ),
-        (
-            "fail_reopen_outbox",
-            "BEFORE INSERT ON supervisor_queue WHEN NEW.event_type = 'task_lifecycle'".to_string(),
-        ),
     ];
 
     for (name, body) in failures {
@@ -272,10 +268,11 @@ async fn dedicated_reopen_is_failure_atomic_and_exact_retry_is_a_noop() {
     let before = snapshot(&fixture);
     let db_path = fixture.cas_dir().join("cas.db");
     let conn = Connection::open(&db_path).expect("trigger db");
+    // cas-3e412: reopen writes no supervisor relay; fail its last durable write.
     install_failure(
         &conn,
-        "fail_dedicated_outbox",
-        "BEFORE INSERT ON supervisor_queue WHEN NEW.event_type = 'task_lifecycle'",
+        "fail_dedicated_event",
+        &format!("BEFORE INSERT ON events WHEN NEW.entity_id = '{}'", fixture.task_id),
     );
     let request = || TaskReopenRequest {
         id: fixture.task_id.clone(),
@@ -283,7 +280,7 @@ async fn dedicated_reopen_is_failure_atomic_and_exact_retry_is_a_noop() {
     };
     let failed = fixture.service.cas_task_reopen(Parameters(request())).await;
     assert!(failed.is_err());
-    conn.execute_batch("DROP TRIGGER fail_dedicated_outbox;")
+    conn.execute_batch("DROP TRIGGER fail_dedicated_event;")
         .expect("drop trigger");
     assert_eq!(snapshot(&fixture), before);
 

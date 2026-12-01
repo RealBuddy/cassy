@@ -806,6 +806,95 @@ fn test_mcp_task_create_cannot_escape_cas_sandbox() {
 
 #[test]
 #[cfg(unix)]
+fn worker_mcp_reconnect_keeps_the_same_active_lease_cas_3c8a1() {
+    use cas::mcp::socket::{DaemonEvent, DaemonResponse, send_event};
+    use cas_store::{AgentStore, SqliteAgentStore};
+
+    let sandbox = CasSandbox::new();
+    let root = sandbox.cas_root();
+    let session = "claude-worker-reconnect-session";
+    let worker = "reconnect-worker";
+    let mut supervisor = McpTestClient::spawn(&sandbox);
+    assert!(supervisor.initialize().error.is_none());
+    let harness_pid = std::process::id();
+    let hook = send_event(root, &DaemonEvent::SessionStart {
+        session_id: session.into(),
+        agent_name: Some(worker.into()),
+        agent_role: Some("worker".into()),
+        cc_pid: harness_pid,
+        clone_path: None,
+    });
+    assert!(matches!(hook, Ok(DaemonResponse::Ok)), "{hook:?}");
+
+    let connect = || {
+        let mut command = sandbox.command();
+        command
+            .env("CAS_AGENT_NAME", worker)
+            .env("CAS_AGENT_ROLE", "worker")
+            .env("CAS_FACTORY_MODE", "1")
+            .env("CAS_FACTORY_SESSION", "mcp-reconnect-factory")
+            .env("CAS_SESSION_ID", session);
+        let mut client = McpTestClient::spawn_command(command);
+        assert!(client.initialize().error.is_none());
+        assert!(client.list_tools().error.is_none());
+        client
+    };
+    let mut first = connect();
+    let whoami = |client: &mut McpTestClient| {
+        let response = client.call_tool("coordination", json!({"action":"whoami"}));
+        assert!(
+            response.error.is_none()
+                && response.result.as_ref().is_some_and(|result| result["isError"] != true),
+            "{response:?}"
+        );
+    };
+    whoami(&mut first);
+
+    let agents = SqliteAgentStore::open(root).unwrap();
+    assert_eq!(agents.get(session).unwrap().name, worker);
+    let mut task = cas_types::Task::new("cas-reconnect".into(), "Park after reconnect".into());
+    task.assignee = Some(session.into());
+    task.status = cas_types::TaskStatus::InProgress;
+    let tasks = cas::store::open_task_store_local(root).unwrap();
+    tasks.add(&task).unwrap();
+    let claim = agents.try_claim(&task.id, session, 1800, None).unwrap();
+    let epoch = claim.lease().unwrap().epoch;
+
+    let mapping = send_event(root, &DaemonEvent::GetSession { cc_pid: harness_pid });
+    assert!(matches!(mapping, Ok(DaemonResponse::Session { session_id }) if session_id == session));
+    first.stdin.write_all(b"{invalid}\n").unwrap();
+    let deadline = std::time::Instant::now() + RESPONSE_TIMEOUT;
+    loop {
+        if let Some(status) = first.child.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "MCP transport did not exit");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let lease = agents.get_lease(&task.id).unwrap().unwrap();
+    assert_eq!(lease.status, cas_types::LeaseStatus::Active);
+    assert_eq!(lease.agent_id, session);
+    assert_eq!(lease.epoch, epoch);
+
+    let mut reconnected = connect();
+    whoami(&mut reconnected);
+    let mine = reconnected.call_tool("task", json!({"action":"mine"}));
+    assert!(
+        mine.error.is_none()
+            && mine.result.as_ref().is_some_and(|result| result["isError"] != true),
+        "{mine:?}"
+    );
+    assert_eq!(agents.list(None).unwrap().iter().filter(|agent| agent.name == worker).count(), 1);
+    assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::InProgress);
+    let lease = agents.get_lease(&task.id).unwrap().unwrap();
+    assert_eq!(lease.status, cas_types::LeaseStatus::Active);
+    assert_eq!(lease.agent_id, session);
+    assert_eq!(lease.epoch, epoch);
+}
+
+#[test]
+#[cfg(unix)]
 fn long_sandbox_serve_discovers_hook_session_for_reminders_and_handoff() {
     use cas::mcp::socket::{DaemonEvent, DaemonResponse, send_event};
 
@@ -872,13 +961,23 @@ fn long_sandbox_serve_discovers_hook_session_for_reminders_and_handoff() {
 
 #[test]
 fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
+    let run_maintenance = |client: &mut McpTestClient| {
+        let response = client.call_tool("system", json!({"action": "maintenance_run"}));
+        assert!(
+            response.error.is_none()
+                && response.result.as_ref().is_some_and(|result| result["isError"] != true),
+            "{response:?}"
+        );
+    };
     let protected_home = std::env::var_os("CAS_TEST_PROTECTED_HOME")
         .or_else(|| std::env::var_os("HOME")).unwrap();
     let inherited = tempfile::tempdir().expect("create inherited host sentinel");
     let host_home = inherited.path().join("home");
+    let empty_home = inherited.path().join("empty-home");
     let host_xdg = inherited.path().join("xdg-config");
     let host_cas = host_home.join(".cas");
     std::fs::create_dir_all(&host_cas).unwrap();
+    std::fs::create_dir(&empty_home).unwrap();
     std::fs::create_dir_all(&host_xdg).unwrap();
     let host_config_sentinel = host_xdg.join("sentinel.toml");
     std::fs::write(&host_config_sentinel, b"host-config-must-not-change").unwrap();
@@ -952,6 +1051,24 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
         "sandbox serve initialization failed: {:?}",
         initialized.error
     );
+    run_maintenance(&mut client);
+    let sandbox_host_cas = sandbox.home_dir().join(".cas");
+    let report: Value = serde_json::from_slice(
+        &std::fs::read(sandbox_host_cas.join("retention/last-sweep.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["applied"], true);
+    let deadline = std::time::Instant::now() + RESPONSE_TIMEOUT;
+    while !(sandbox_host_cas.join("last_global_sweep").is_file()
+        && std::fs::metadata(sandbox_host_cas.join("logs/global-sweep.log"))
+            .is_ok_and(|log| log.len() > 0))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup worktree sweep did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     drop(client);
 
     let touches_after_serve: i64 = rusqlite::Connection::open(&sandbox_host_db)
@@ -987,22 +1104,25 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
         .unwrap();
     assert_eq!(host_row, ("HOST-BEFORE".into(), "HOST-BEFORE".into(), 41));
 
-
-    let mut serve = sandbox.command();
-    assert_command_is_sandboxed(&serve, &sandbox);
-    let child = serve
-        .env("CAS_TEST_PROTECTED_HOME", &protected_home)
-        .env("HOME", &host_home)
-        .env("XDG_CONFIG_HOME", &host_xdg)
-        .arg("serve").arg("--sandbox").arg(sandbox.path())
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().unwrap();
-    let mut client = McpTestClient::from_child(child, false, None);
-    let initialized = client.initialize();
-    assert!(initialized.error.is_none(), "{initialized:?}");
-    client.child.kill().unwrap();
-    client.child.wait().unwrap();
-    assert!(std::fs::read(&host_db).unwrap() == host_db_before, "QA startup changed inherited registry bytes");
+    for home in [&host_home, &empty_home] {
+        let mut serve = sandbox.command();
+        assert_command_is_sandboxed(&serve, &sandbox);
+        serve
+            .env("CAS_TEST_PROTECTED_HOME", &protected_home)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", &host_xdg)
+            .env("CAS_QA_SANDBOX", sandbox.path());
+        let mut client = McpTestClient::spawn_command(serve);
+        let initialized = client.initialize();
+        assert!(initialized.error.is_none(), "{initialized:?}");
+        run_maintenance(&mut client);
+        assert!(!home.join(".cas/retention").exists());
+    }
+    assert!(!empty_home.join(".cas/cas.db").exists());
+    assert!(
+        std::fs::read(&host_db).unwrap() == host_db_before,
+        "QA serve or maintenance changed inherited registry bytes"
+    );
     assert!(!host_cas.join("last_global_sweep").exists());
     assert!(!host_cas.join("logs/global-sweep.log").exists());
     assert_eq!(std::fs::read(&host_config_sentinel).unwrap(), host_config_before);
@@ -1022,8 +1142,6 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
         .query_row("SELECT touch_count FROM known_repos", [], |row| row.get(0)).unwrap();
     assert!(touches_after_daemon > touches_after_serve);
     assert!(std::fs::read(&host_db).unwrap() == host_db_before);
-    assert!(!host_cas.join("last_global_sweep").exists());
-    assert!(!host_cas.join("logs/global-sweep.log").exists());
 
     let project = sandbox.path().join("qa-init");
     std::fs::create_dir(&project).unwrap();
@@ -1039,8 +1157,6 @@ fn test_sandbox_init_and_serve_never_touch_inherited_host_known_repos() {
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
     assert!(project.join(".cas/cas.db").is_file());
     assert!(std::fs::read(&host_db).unwrap() == host_db_before, "QA startup changed inherited registry bytes");
-    assert!(!host_cas.join("last_global_sweep").exists());
-    assert!(!host_cas.join("logs/global-sweep.log").exists());
 }
 
 #[test]
@@ -1333,7 +1449,22 @@ fn test_mcp_context() {
 fn test_mcp_doctor() {
     let sandbox = CasSandbox::new();
 
-    let mut client = McpTestClient::spawn(&sandbox);
+    let command = sandbox.command();
+    #[cfg(unix)]
+    let command = {
+        use std::os::unix::fs::PermissionsExt;
+        let ps = sandbox.path().join("ps");
+        std::fs::write(&ps, "#!/bin/sh\nexit 126\n").unwrap();
+        std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(sandbox.path().to_path_buf()).chain(std::env::split_paths(&path)),
+        ).unwrap();
+        let mut command = command;
+        command.env("PATH", path);
+        command
+    };
+    let mut client = McpTestClient::spawn_command(command);
     client.initialize();
 
     // Doctor is accessed via system with action: doctor

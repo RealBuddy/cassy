@@ -290,6 +290,12 @@ pub(super) fn ensure_schema(conn: &Connection) -> Result<()> {
     )?;
     crate::shared_db::ensure_column(
         &conn,
+        "prompt_queue_recipient_seen",
+        "wake_line_only_at",
+        PROMPT_QUEUE_RECIPIENT_SEEN_WAKE_LINE_ONLY_MIGRATION,
+    )?;
+    crate::shared_db::ensure_column(
+        &conn,
         "prompt_queue_recipient_transport",
         "device_id",
         PROMPT_QUEUE_RECIPIENT_TRANSPORT_DEVICE_MIGRATION,

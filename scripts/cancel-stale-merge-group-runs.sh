@@ -23,11 +23,13 @@ now_epoch="$WATCHDOG_NOW_EPOCH"
 in_progress_runs="$(gh api "repos/$repository/actions/runs?event=merge_group&status=in_progress&per_page=100")"
 queued_runs="$(gh api "repos/$repository/actions/runs?event=merge_group&status=queued&per_page=100")"
 runs="$(printf '%s\n%s\n' "$in_progress_runs" "$queued_runs" | jq -s '{workflow_runs: map(.workflow_runs[]) }')"
+# Queue runs call ci.yml from full-validation.yml, which prefixes job names
+# ("Merge queue proof / ..."); the heavy-slot job's own name never matches.
 archive_job='Fast Validation — suite archive build'
 archive_job_state() {
     gh api "repos/$repository/actions/runs/$1/jobs?filter=latest&per_page=100" \
         | jq -r --arg name "$archive_job" \
-            '(.jobs | map(select(.name == $name)) | first) as $job
+            '(.jobs | map(select(.name == $name or (.name | endswith(" / " + $name)))) | first) as $job
              | if $job == null then empty else [$job.status, ($job.started_at // $job.created_at)] | @tsv end'
 }
 

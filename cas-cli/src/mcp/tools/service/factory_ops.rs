@@ -734,7 +734,15 @@ fn account_dir_harness(dir: &str) -> Option<cas_mux::SupervisorCli> {
     .map(|(_, cli)| cli)
 }
 
-pub(crate) fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
+fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
+    if let Some(mut spec) = agent
+        .metadata
+        .get(crate::mcp::daemon::WORKER_LAUNCH_SPEC)
+        .and_then(|recipe| serde_json::from_str::<cas_mux::WorkerSpec>(recipe).ok())
+    {
+        spec.name = Some(agent.name.clone());
+        return spec;
+    }
     let cli = recycle_worker_cli(agent);
     cas_mux::WorkerSpec {
         name: Some(agent.name.clone()),
@@ -752,6 +760,29 @@ pub(crate) fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::Worke
         requester_config_dir: None,
         requester_secure_storage_dir: None,
     }
+}
+
+pub(crate) fn resolve_worker_relaunch_spec(
+    agent: &cas_types::Agent,
+) -> Result<cas_mux::WorkerSpec, cas_factory::RoutingError> {
+    let mut spec = worker_spec_from_agent(agent);
+    resolve_worker_recipe(&mut spec, false)?;
+    Ok(spec)
+}
+
+fn resolve_worker_recipe(
+    spec: &mut cas_mux::WorkerSpec,
+    effort_omitted: bool,
+) -> Result<(), cas_factory::RoutingError> {
+    if effort_omitted {
+        spec.effort = (spec.cli != cas_mux::SupervisorCli::OpenCode).then(|| {
+            spec.model
+                .as_deref()
+                .and_then(|model| cas_factory::default_effort_for_model(spec.cli, model))
+                .unwrap_or_else(|| default_worker_effort_for_cli(spec.cli))
+        });
+    }
+    cas_factory::validate_explicit(spec, &cas_factory::CapabilitySnapshot::default())
 }
 
 fn parse_spawn_cli(cli: Option<&str>) -> Result<Option<cas_mux::SupervisorCli>, String> {
@@ -1057,7 +1088,7 @@ fn shutdown_worker_snapshot(
                 }) {
                     format!("worktree {} kept (shared checkout)", path.display())
                 } else {
-                    shutdown_worktree_cleanup_verdict(&path, !assigned.is_empty())
+                    shutdown_worktree_cleanup_verdict(cas_root, &path, !assigned.is_empty())
                 };
                 (state, verdict, unsafe_worktree, Some(path))
             }
@@ -1091,9 +1122,18 @@ pub(crate) fn worker_shutdown_state(cas_root: &std::path::Path, worker: &cas_typ
     snapshot.render_state()
 }
 
-fn shutdown_worktree_cleanup_verdict(path: &std::path::Path, has_open_tasks: bool) -> String {
+fn shutdown_worktree_cleanup_verdict(
+    cas_root: &std::path::Path,
+    path: &std::path::Path,
+    has_open_tasks: bool,
+) -> String {
     if !crate::worktree::should_finalize_worker_worktree(false, has_open_tasks) {
         return format!("worktree {} kept (nonterminal tasks)", path.display());
+    }
+    if let Err(error) =
+        crate::ui::factory::server_registry::ensure_worktree_unused_by_shared_servers(cas_root, path)
+    {
+        return format!("worktree {} kept ({error})", path.display());
     }
     match dirty_file_count(path) {
         Ok(0) => format!("worktree {} will be removed at shutdown", path.display()),
@@ -1332,7 +1372,7 @@ pub(crate) fn build_spawn_spec_json_with_project_config(
 /// not smuggle in a partial explicit recipe through `workers=[...]`. Reject
 /// those fields before queueing so the lane's fallback policy remains
 /// unambiguous and explicit recipes retain their fail-closed behavior.
-fn build_lane_spawn_specs(
+pub(crate) fn build_lane_spawn_specs(
     slots: usize,
     lane: &str,
     config_dir: Option<&str>,
@@ -1555,13 +1595,11 @@ fn resolve_spawn_specs_with_project_config(
         // Codex role default must not supply model/effort to OpenCode (or
         // another harness) selected by explicit input or factory config.
         let llm_applies = llm.cli.is_none_or(|cli| cli == spec.cli);
-        let mut llm_effort = llm.effort.filter(|_| llm_applies);
         let mut model_source = source(
             model_explicit,
             configured_model,
             llm_applies && llm.model.is_some(),
         );
-        let mut effort_source = source(effort_explicit, configured_effort, llm_effort.is_some());
         if !model_explicit
             && !configured_model
             && llm_applies
@@ -1569,14 +1607,6 @@ fn resolve_spawn_specs_with_project_config(
         {
             spec.model = Some(model.clone());
         }
-        if !effort_explicit
-            && !configured_effort
-            && let Some(effort) = llm_effort
-        {
-            spec.effort = Some(effort);
-        }
-        // A role default belongs to its configured harness. An explicit
-        // harness/model switch must not inherit an incompatible role recipe.
         if !model_explicit
             && !configured_model
             && spec
@@ -1587,40 +1617,33 @@ fn resolve_spawn_specs_with_project_config(
         {
             spec.model = None;
             model_source = "registry";
-            if !effort_explicit && !configured_effort {
-                llm_effort = None;
-                spec.effort = Some(default_worker_effort_for_cli(spec.cli));
-                effort_source = "registry";
-            }
         }
         if !model_explicit && spec.model.is_none() {
             spec.model = Some(default_worker_model_for_cli(spec.cli).to_string());
         }
+        let llm_effort = llm.effort.filter(|_| {
+            llm_applies
+                && llm.model.as_deref().is_none_or(|model| {
+                    spec.model.as_deref().is_some_and(|chosen| model.eq_ignore_ascii_case(chosen))
+                })
+        });
+        let effort_source = source(effort_explicit, configured_effort, llm_effort.is_some());
         if !effort_explicit
             && !configured_effort
-            && llm_effort.is_none()
-            && spec.cli == cas_mux::SupervisorCli::OpenCode
+            && let Some(effort) = llm_effort
         {
-            // The shared resolver's High placeholder is not an OpenCode
-            // endpoint contract. Omitted effort means let the configured
-            // local provider choose its own default; only explicit/configured
-            // effort values go through model-aware validation below.
-            spec.effort = None;
-        } else if !effort_explicit
-            && !configured_effort
-            && llm_effort.is_none()
-            && spec.effort == Some(cas_mux::Effort::High)
-            && spec.cli != cas_mux::SupervisorCli::OpenCode
-        {
-            spec.effort = Some(default_worker_effort_for_cli(spec.cli));
+            spec.effort = Some(effort);
         }
 
         // Static registry policy is authoritative and always runs before the
         // route-specific OpenCode support/receipt checks below. This makes a
         // malformed recipe fail with one stable policy reason while keeping
         // the hosted pre-queue gate authoritative for otherwise valid routes.
-        cas_factory::validate_explicit(spec, &cas_factory::CapabilitySnapshot::default())
-            .map_err(|error| error.to_string())?;
+        resolve_worker_recipe(
+            spec,
+            !effort_explicit && !configured_effort && llm_effort.is_none(),
+        )
+        .map_err(|error| error.to_string())?;
         if spec.cli == cas_mux::SupervisorCli::OpenCode {
             let model = spec.model.as_deref().ok_or_else(|| {
                 "cli=opencode requires a configured provider/model selector".to_string()
@@ -1645,9 +1668,6 @@ fn resolve_spawn_specs_with_project_config(
                     );
                 }
             }
-        }
-        if let Some(model) = spec.model.as_deref() {
-            validate_model_matches_cli(spec.cli, model)?;
         }
         source_notices.push(format!(
             "slot {}: cli={cli_source}, model={model_source}, effort={effort_source}",
@@ -1698,14 +1718,11 @@ fn spawn_worker_entries_len(raw: Option<&str>) -> Result<Option<usize>, String> 
     Ok(Some(values.len()))
 }
 
-/// Fill only unresolved worker accounts. The queue persists the selected directory;
-/// the receipt explains the choice even when no account is eligible. A Codex
-/// lane keeps its requester's account unless factory.codex_home is configured.
 fn recommend_spawn_accounts(
     specs: &mut [cas_mux::WorkerSpec], lane_request: bool, factory: &crate::config::FactoryConfig, policy: &crate::config::AccountsConfig,
     now: chrono::DateTime<chrono::Utc>,
     mut collect: impl FnMut(crate::accounts::Provider) -> std::io::Result<Vec<crate::account_registry::Account>>,
-) -> String {
+) -> Result<String, String> {
     let mut notices = Vec::new();
     if let Some(directory) = factory.codex_home.as_deref().map(str::trim).filter(|dir| !dir.is_empty()) {
         for (slot, spec) in specs.iter_mut().enumerate() {
@@ -1715,34 +1732,53 @@ fn recommend_spawn_accounts(
             }
         }
     }
-    let unresolved = |spec: &cas_mux::WorkerSpec| {
-        spec.config_dir.is_none()
-            && !(lane_request && spec.cli == cas_mux::SupervisorCli::Codex
-                && spec.requester_config_dir.as_deref().is_some_and(|dir| !dir.trim().is_empty()))
-    };
     for (provider, cli) in [(crate::accounts::Provider::Claude, cas_mux::SupervisorCli::Claude),
         (crate::accounts::Provider::Codex, cas_mux::SupervisorCli::Codex)] {
-        if !specs.iter().any(|s| s.cli == cli && unresolved(s)) { continue }
+        let automatic = |spec: &cas_mux::WorkerSpec| spec.cli == cli && spec.config_dir.is_none();
+        if !specs.iter().any(automatic) { continue }
         let accounts = match collect(provider) {
             Ok(rows) => rows,
-            Err(error) => { notices.push(format!("{} recommendation unavailable: {error}; using default/inherited account", provider.name())); continue },
+            Err(error) => {
+                notices.push(format!("{} recommendation unavailable: {error}", provider.name()));
+                Vec::new()
+            }
         };
         let selection = crate::account_selection::launch_choice(&accounts, provider, now, policy);
-        if let Some(recommended) = selection.recommended {
-            for spec in specs.iter_mut().filter(|s| s.cli == cli && unresolved(s)) {
+        let inherited = |spec: &cas_mux::WorkerSpec| spec.requester_config_dir.as_deref()
+            .map(str::trim).filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from);
+        let exhausted = |spec: &cas_mux::WorkerSpec| {
+            inherited(spec).or_else(|| accounts.iter().find(|account| account.name == "main")
+                .map(|account| account.folder.clone()))
+                .filter(|dir| selection.exhausted_folder(dir, now))
+        };
+        let unresolved = |spec: &cas_mux::WorkerSpec| automatic(spec)
+            && !(lane_request && cli == cas_mux::SupervisorCli::Codex
+                && inherited(spec).is_some() && exhausted(spec).is_none());
+        let excluded = || selection.excluded_notice(now);
+        if selection.all_exhausted() {
+            return Err(format!("No {} worker can start: all configured accounts are exhausted ({}). Wait for capacity or select an eligible account.", provider.name(), excluded()));
+        }
+        if let Some(recommended) = selection.recommended.as_ref() {
+            if !specs.iter().any(unresolved) { continue }
+            for spec in specs.iter_mut().filter(|spec| unresolved(spec)) {
                 if let Some(inherited) = spec.requester_config_dir.as_deref() {
                     notices.push(format!("{} recommended over inherited {inherited}", provider.name()));
                 }
                 spec.config_dir = Some(recommended.account.folder.to_string_lossy().into_owned());
             }
-            notices.push(format!("{} recommended account={} ({}): {}", provider.name(), recommended.account.display_name,
-                recommended.account.folder.display(), recommended.reason));
+            notices.push(format!("{} recommended account={} ({}): {}{}", provider.name(), recommended.account.display_name,
+                recommended.account.folder.display(), recommended.reason, crate::account_selection::evidence(recommended.account, now)));
         } else {
-            let why = selection.excluded.iter().map(|(a, why)| format!("{}: {why}", a.display_name)).collect::<Vec<_>>().join("; ");
+            if let Some(folder) = specs.iter().filter(|spec| automatic(spec)).find_map(exhausted) {
+                return Err(format!("No {} worker can start: {} has exhausted capacity and no eligible alternate is available ({}). Wait for capacity or select an eligible account.",
+                    provider.name(), folder.display(), excluded()));
+            }
+            if !specs.iter().any(unresolved) { continue }
+            let why = excluded();
             notices.push(format!("{}: no eligible account ({}); using default/inherited account", provider.name(), if why.is_empty() { "no accounts found" } else { &why }));
         }
     }
-    notices.into_iter().map(|notice| format!("\nAccount selection: {notice}")).collect()
+    Ok(notices.into_iter().map(|notice| format!("\nAccount selection: {notice}")).collect())
 }
 
 /// Automatic accounts may fall through to another eligible subscription;
@@ -2661,6 +2697,7 @@ fn factory_provision_build_compatibility(
     session: &str,
     provisioner_build: Option<&str>,
 ) -> FactoryProvisionBuildCheck {
+    let session_arg = shell_words::quote(session);
     let metadata_path = crate::ui::factory::metadata_path(session);
     let raw = match std::fs::read_to_string(&metadata_path) {
         Ok(raw) => raw,
@@ -2685,7 +2722,7 @@ fn factory_provision_build_compatibility(
             FactoryProvisionBuildCheck::Compatible
         } else {
             FactoryProvisionBuildCheck::Mismatch(format!(
-                "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from its pinned provisioner build {pinned}. Update this factory daemon before spawning: run `cas factory reexec --session <session>`."
+                "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from its pinned provisioner build {pinned}. Update this factory daemon before spawning: run `cas factory reexec --session={session_arg}`."
             ))
         };
     }
@@ -2694,7 +2731,7 @@ fn factory_provision_build_compatibility(
     };
     if daemon_build != provisioner_build {
         return FactoryProvisionBuildCheck::Mismatch(format!(
-            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session <session>`. Only daemons too old to support reexec require stopping with `cas factory kill <session>` and relaunching `cas factory` before spawning."
+            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session={session_arg}`. Only daemons too old to support reexec require stopping with `cas kill {session_arg}` and relaunching `cas factory` before spawning."
         ));
     }
     FactoryProvisionBuildCheck::Compatible
@@ -2715,8 +2752,37 @@ impl CasService {
     pub(crate) async fn factory_spawn_workers_in(
         &self,
         ctx: &crate::ops::fleet::FleetContext,
+        req: FactoryRequest,
+    ) -> Result<CallToolResult, McpError> {
+        let task = match req.task_ids.as_deref() {
+            Some([id]) => Some(id.clone()),
+            Some(_) => None,
+            None => req.task_id.clone(),
+        };
+        let mut result = self.factory_spawn_task_worker(ctx, req).await;
+        // A routed task that cannot be staffed here goes back to its requester.
+        if let (Err(error), Some(task)) = (&mut result, task) {
+            match crate::cloud::peer_mailbox::build_routes::refuse_failed_spawn(&self.inner.cas_root, &task, &error.message) {
+                Ok(Some(requester)) => error.message = format!(
+                    "{}\nBuild route refused back to {requester}: it re-routes or staffs {task}; do not retry here.",
+                    error.message,
+                ).into(),
+                Ok(None) => {}
+                Err(refusal) => tracing::warn!(%task, %refusal, "build route refusal failed"),
+            }
+        }
+        result
+    }
+
+    async fn factory_spawn_task_worker(
+        &self,
+        ctx: &crate::ops::fleet::FleetContext,
         mut req: FactoryRequest,
     ) -> Result<CallToolResult, McpError> {
+        if req.task_ids.as_ref().is_some_and(|ids| ids.len() != 1) {
+            return Err(Self::error(ErrorCode::INVALID_PARAMS,
+                "Each worker owns one task; spawn a fresh worker with task_id for each task"));
+        }
         let tasks = self.inner.open_task_store()?;
         for id in req.task_ids.as_deref().unwrap_or_default().iter().map(String::as_str)
             .chain(req.task_id.as_deref())
@@ -2724,6 +2790,20 @@ impl CasService {
             let task = tasks.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
             crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None)
                 .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+            if let Some(branch) = crate::pending_delivery::pending_branch(&self.inner.cas_root, tasks.as_ref(), &task) {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has a delivery awaiting merge on `{branch}`; review that delivery instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_awaiting_merge", "task_id": id, "branch": branch}));
+                return Err(error);
+            }
+            if task.status == cas_types::TaskStatus::Open
+                && crate::factory_delivery_wake::ready_delivery_contained(&self.inner.cas_root, tasks.as_ref(), &task)
+            {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has its delivery on the target branch; reconcile it instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_already_merged", "task_id": id}));
+                return Err(error);
+            }
         }
         if let Some(ids) = req.task_ids.as_ref() {
             let distinct = ids.iter().collect::<std::collections::HashSet<_>>();
@@ -2786,7 +2866,7 @@ impl CasService {
     async fn factory_spawn_workers_in_with_name_source(
         &self,
         ctx: &crate::ops::fleet::FleetContext,
-        req: FactoryRequest,
+        mut req: FactoryRequest,
         provisioner_build: Option<&str>,
         next_name: &mut (dyn FnMut() -> String + Send),
     ) -> Result<CallToolResult, McpError> {
@@ -2952,6 +3032,16 @@ impl CasService {
                     .patch_execution_state(task_id, &serde_json::json!({"class_audit": class}))
                     .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
             }
+            let mut recipe = crate::factory_build_routing::Recipe::from_request(&req);
+            crate::factory_build_routing::apply_route_recipe(&task, &mut recipe, req.workers.as_deref())
+                .map_err(|mismatch| {
+                    let mut error = Self::error(ErrorCode::INVALID_PARAMS, mismatch.to_string());
+                    error.data = Some(serde_json::json!({"code": crate::factory_build_routing::RecipeMismatch::CODE,
+                        "task_id": mismatch.task_id, "field": mismatch.field, "slot": mismatch.slot,
+                        "routed": mismatch.routed, "requested": mismatch.requested}));
+                    error
+                })?;
+            (req.cli, req.model, req.effort, req.lane) = (recipe.cli, recipe.model, recipe.effort, recipe.lane);
             preassigned_task = Some(task.clone());
             if task.is_terminal() {
                 return Err(Self::error(
@@ -3255,15 +3345,21 @@ impl CasService {
                     self.inner.cas_root.clone(), task_id.to_string(), spawn_brief.clone(),
                     factory_config.clone(), build_guard.clone(),
                 );
+                let recipe = crate::factory_build_routing::Recipe::from_request(&req);
                 let routed = tokio::task::spawn_blocking(move || {
                     let mut config = config;
                     // A forced local spawn releases a prior automatic route.
                     config.auto_route_builds &= !force_build_guard;
-                    crate::factory_build_routing::route(&root, &sender, &id, brief.as_deref(), &config, &guard)
+                    crate::factory_build_routing::route(&root, &sender, &id, brief.as_deref(), &recipe, &config, &guard)
                 }).await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
                     .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
                 if let Some(receipt) = routed { return Ok(Self::success(receipt)) }
             }
+        }
+        for id in &source_ids {
+            let task = task_store.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
+            crate::factory_build_routing::ensure_local_platform(&task)
+                .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
         }
         // gate[G-135 spawn]: Local builder capacity admission
         if !build_guard.violations().is_empty() && !force_build_guard {
@@ -3373,7 +3469,7 @@ impl CasService {
         let mut account_selection_notice = recommend_spawn_accounts(&mut specs, req.lane.is_some(), &factory_config, &account_policy, chrono::Utc::now(), |provider| {
             let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home directory unavailable"))?;
             crate::account_registry::collect_for(provider, &home, false)
-        });
+        }).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
         if let (Some(lane), Some(snapshot)) = (req.lane.as_deref(), lane_snapshot.as_ref()) {
             let previous_harnesses = specs.iter().map(|spec| spec.cli).collect::<Vec<_>>();
             (lane_recipe, lane_warnings) = resolve_spawn_lane_accounts(lane, &mut specs, &lane_automatic_accounts, snapshot, cas_mux::gateway::codex_hub_models(&self.inner.cas_root).as_deref(), &account_policy, chrono::Utc::now(), || {
@@ -3391,7 +3487,7 @@ impl CasService {
                 account_selection_notice.push_str(&recommend_spawn_accounts(&mut specs, true, &factory_config, &account_policy, chrono::Utc::now(), |provider| {
                     let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home directory unavailable"))?;
                     crate::account_registry::collect_for(provider, &home, false)
-                }));
+                }).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?);
             }
         }
         let account_error = |error: String| Self::error(ErrorCode::INVALID_PARAMS,
@@ -3540,7 +3636,7 @@ impl CasService {
             crate::factory_session_scope::foreign_owner_in_store(
                 &self.inner.cas_root,
                 |agents, caller, now| {
-                    crate::factory_session_scope::foreign_owner_of_worker(agents, caller, name, now)
+                    crate::factory_session_scope::foreign_owner_of_worker(Some(&self.inner.cas_root), agents, caller, name, now)
                 },
             )
             .map(|(owner, caller)| {
@@ -3549,7 +3645,7 @@ impl CasService {
         }) {
             return Err(Self::error(
                 ErrorCode::INVALID_PARAMS,
-                format!("{refusal} Pick a different worker name."),
+                crate::gates::tag("G-93", format!("{refusal} Pick a different worker name.")),
             ));
         }
 
@@ -3653,6 +3749,7 @@ impl CasService {
                     format!("Failed to queue spawn request: {e}"),
                 )
             })?;
+        super::mutation_receipt::spawn_queued(request_id);
 
         // cas-ea9c (GH #1005): prefetch the issues the pre-assigned task
         // cites while the worker boots. The supervisor holds the GitHub
@@ -4243,6 +4340,11 @@ impl CasService {
                 &held,
                 "adopted worker shutdown",
             );
+            if !held.is_empty() {
+                crate::cloud::peer_claims::release_retired_worker_claims_off_runtime(
+                    &self.inner.cas_root, vec![(worker.id.clone(), held)],
+                ).await;
+            }
             retire_dead_worker_for_shutdown(
                 &self.inner.cas_root,
                 &worker.name,
@@ -4297,11 +4399,14 @@ impl CasService {
         // Do this only after selector and force validation, and re-read all
         // same-name identities so a recycled live worker cannot lose its mail.
         for worker in &selected {
-            retire_dead_worker_for_shutdown(
-                &self.inner.cas_root,
-                &worker.name,
-                factory_session.as_deref(),
-            )
+            let (root, name, session) = (
+                self.inner.cas_root.clone(), worker.name.clone(), factory_session.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                retire_dead_worker_for_shutdown(&root, &name, session.as_deref())
+            })
+            .await
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
             .map_err(|error| {
                 Self::error(
                     ErrorCode::INTERNAL_ERROR,
@@ -4515,26 +4620,20 @@ impl CasService {
             ));
         }
 
-        let spec = worker_spec_from_agent(&worker);
         // cas-033a: the daemon stops the worker before it relaunches it, so a
         // recipe the routing policy refuses must be refused here, while the
         // worker is still running, not after it is gone.
-        if let Err(error) =
-            cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default())
-        {
-            return Err(Self::error(
+        let spec = resolve_worker_relaunch_spec(&worker).map_err(|error| {
+            Self::error(
                 ErrorCode::INVALID_PARAMS,
                 format!(
-                    "recycle_worker refused: {worker_name}'s recorded recipe (cli={}, model={}, \
-                     effort={}) would not relaunch: {error}. Nothing was stopped or queued. \
+                    "recycle_worker refused: {worker_name}'s recorded recipe would not relaunch: \
+                     {error}. Nothing was stopped or queued. \
                      Respawn it explicitly with spawn_workers cli=<harness> model=<model> \
-                     effort=<effort> once it is idle.",
-                    spec.cli.backend().name(),
-                    spec.model.as_deref().unwrap_or("default"),
-                    spec.effort.map(|effort| effort.to_string()).unwrap_or_else(|| "default".into()),
+                     effort=<effort> once it is idle."
                 ),
-            ));
-        }
+            )
+        })?;
         // GH #1870: a relaunch on an account or Codex install that cannot run
         // commands only advertises another dead worker; refuse it like a spawn.
         // Unlike a spawn, the recorded account is not re-selected: only an
@@ -4685,8 +4784,7 @@ impl CasService {
         )))
     }
 
-    /// Ask the daemon to replace only this supervisor's pane (cas-b492). Its
-    /// workers keep running; a plain supervisor exit still stops the factory.
+    /// Ask the daemon to replace only this supervisor's pane (cas-b492).
     pub(super) async fn factory_restart_supervisor(
         &self,
         _req: FactoryRequest,
@@ -5051,8 +5149,11 @@ impl CasService {
     pub(super) async fn factory_worker_queue(&self, req: FactoryRequest) -> Result<CallToolResult, McpError> {
         let worker = req.id.as_deref().or(req.target.as_deref()).ok_or_else(|| Self::error(
             ErrorCode::INVALID_PARAMS, "worker_queue requires id=<worker>"))?;
-        if let Some(ids) = req.task_ids.as_ref() { self.refresh_task_sources(ids).await?; }
-        self.inner.configure_worker_task_queue(worker, req.task_ids, req.expected_generation).await.map(Self::success)
+        if req.task_ids.is_some() {
+            return Err(Self::error(ErrorCode::INVALID_PARAMS,
+                "Worker task queues are retired; spawn a fresh worker with task_id for each task"));
+        }
+        self.inner.inspect_worker_task_queue(worker).map(Self::success)
     }
 
     pub(super) async fn factory_worker_status(
@@ -5099,7 +5200,7 @@ impl CasService {
                     let queue = queues.get(session, &worker.name).map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
                     if queue.revision > 0 {
                         let tasks = self.inner.open_task_store()?;
-                        let report = crate::worker_task_queue::render(&worker, &queue, tasks.as_ref())
+                        let report = crate::worker_task_queue::render(&worker, &queue, tasks.as_ref(), store.as_ref())
                             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
                         binary_versions.push_str(&format!("\n{report}"));
                     }
@@ -5107,12 +5208,15 @@ impl CasService {
             },
             Err(error) => binary_versions.push_str(&format!("\nTask queues unavailable: {error}")),
         }
-        let (scoped_worker_count, outside_scope_worker_count) =
-            worker_status_scope_counts(store.as_ref(), factory_session.as_deref())
+        let (scoped_workers, outside_scope_worker_count) =
+            worker_status_scope_workers(store.as_ref(), factory_session.as_deref())
                 .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
-        if req.summary.unwrap_or(false) {
+        let scoped_worker_count = scoped_workers.len();
+        let compact = req.full != Some(true) && req.detail != Some(true) && req.summary != Some(true);
+        if req.summary == Some(true) && req.full != Some(true) {
             let mut summary = render_worker_liveness_summary_scoped(
                 &liveness_rows,
+                &scoped_workers,
                 factory_session.as_deref(),
                 scoped_worker_count,
                 outside_scope_worker_count,
@@ -5160,11 +5264,12 @@ impl CasService {
             let shutdown = crate::cloud::shutdown::health(&self.inner.cas_root, chrono::Utc::now());
             let session_ends = crate::supervisor_continuity::status_section(&self.inner.cas_root);
             let mailbox_health = format!("{presence}{shutdown}{mailbox_health}{session_ends}");
-            return Ok(Self::success(if health.is_empty() {
+            let answer = if health.is_empty() {
                 format!("{summary}\n{}", mailbox_health.trim_end())
             } else {
                 format!("{}\n{summary}\n{}", health.trim_end(), mailbox_health.trim_end())
-            }));
+            };
+            return Ok(Self::success(answer));
         }
 
         // cas-e477: supervisors of this repo on other machines or sessions,
@@ -5547,7 +5652,9 @@ impl CasService {
                 ));
             }
             msg.push_str(&format!("\n{binary_versions}\n"));
-            return Ok(Self::success(msg));
+            return Ok(Self::success(if compact {
+                bounded_tool_summary(&msg, "factory action=worker_status full=true")
+            } else { msg }));
         }
 
         let owned = supervisor_owned_workers();
@@ -6450,7 +6557,7 @@ impl CasService {
                 // the verdict with evidence makes every row lose its alert,
                 // which hides both healthy turn boundaries and real stalls.
                 let activity_info = if let Some((_, observation)) =
-                    liveness_rows.iter().find(|(name, _)| name == &agent.name)
+                    liveness_rows.iter().filter(|_| !compact).find(|(name, _)| name == &agent.name)
                 {
                     format!("{activity_info}\n    evidence: {}", observation.evidence)
                 } else {
@@ -6493,34 +6600,50 @@ impl CasService {
                     .find(|(name, _)| name == &agent.name)
                     .map(|(_, observation)| observation.state.as_str())
                     .unwrap_or("stalled");
-                output.push_str(&format!(
-                    "  liveness: {execution} | {} (heartbeat: {}){}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n    session: {}\n",
-                    &agent.name,
-                    since,
-                    if usage_limited {
+                if compact {
+                    let availability = if usage_limited {
                         match worker_cli {
                             cas_mux::SupervisorCli::Claude => " [UNAVAILABLE: Claude usage limit]",
                             _ => " [UNAVAILABLE: Codex usage limit]",
                         }
-                    } else {
-                        liveness_label
-                    },
-                    held_label,
-                    clone_info,
-                    git_info,
-                    transcript_info,
-                    model_info,
-                    account_info,
-                    context_info,
-                    compaction_info,
-                    activity_info,
-                    progress_timestamps,
-                    harness_turn_info,
-                    task_info,
-                    inbox_info,
-                    rehome_info,
-                    session_uuid
-                ));
+                    } else { liveness_label };
+                    let resets = if usage_limited {
+                        worker_usage_reset_lines(agent, transcript_path_for_worker.as_deref(), now)
+                    } else { String::new() };
+                    output.push_str(&format!(
+                        "  liveness: {execution} | {} (heartbeat: {since}){availability}{held_label}{clone_info}{model_info}{context_info}{activity_info}{task_info}{inbox_info}{rehome_info}{resets}\n",
+                        agent.name,
+                    ));
+                } else {
+                    output.push_str(&format!(
+                        "  liveness: {execution} | {} (heartbeat: {}){}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n    session: {}\n",
+                        &agent.name,
+                        since,
+                        if usage_limited {
+                            match worker_cli {
+                                cas_mux::SupervisorCli::Claude => " [UNAVAILABLE: Claude usage limit]",
+                                _ => " [UNAVAILABLE: Codex usage limit]",
+                            }
+                        } else {
+                            liveness_label
+                        },
+                        held_label,
+                        clone_info,
+                        git_info,
+                        transcript_info,
+                        model_info,
+                        account_info,
+                        context_info,
+                        compaction_info,
+                        activity_info,
+                        progress_timestamps,
+                        harness_turn_info,
+                        task_info,
+                        inbox_info,
+                        rehome_info,
+                        session_uuid
+                    ));
+                }
                 if worker_cli == cas_mux::SupervisorCli::OpenCode {
                     let opencode_info =
                         crate::mcp::tools::service::opencode_liveness::render_status(
@@ -6556,7 +6679,9 @@ impl CasService {
 
         output.push_str(&format!("\n{binary_versions}\n"));
         output.push_str(&crate::supervisor_continuity::status_section(&self.inner.cas_root));
-        Ok(Self::success(output))
+        Ok(Self::success(if compact {
+            bounded_tool_summary(&output, "factory action=worker_status full=true")
+        } else { output }))
     }
 
     pub(super) async fn factory_worker_activity(
@@ -8279,19 +8404,17 @@ impl CasService {
         report.push_str(&retained.render());
         // cas-9452: merged-to-epic is not shipped. Same determination epic
         // close refuses on, printed as one token.
-        report.push_str(&format!(
-            "\n{}\n",
-            crate::mcp::tools::core::task::lifecycle::close_ops::epic_shipping(
-                &close_project_root,
-                epic.branch.as_deref(),
-                declared_repo_context.as_ref().map(|context| context.target_branch.as_str()),
-            ).status_token()
-        ));
+        let shipping = crate::mcp::tools::core::task::lifecycle::close_ops::epic_shipping(
+            &close_project_root, epic.branch.as_deref(),
+            declared_repo_context.as_ref().map(|context| context.target_branch.as_str()),
+        ).status_token();
+        report.push_str(&format!("\n{shipping}\n"));
         if let Some(gain) = crate::mcp::tools::core::task::lifecycle::review_loop::epic_loop_gain(&self.inner.cas_root, epic_id) {
             report.push_str(&gain.status_line());
         }
         // cas-fd4c: a successor stacked on an open predecessor epic must not
         // silently fall behind it until the predecessor lands.
+        let mut stale_base = String::new();
         if let Some(branch) = epic.branch.as_deref().filter(|branch| !branch.trim().is_empty()) {
             use crate::mcp::tools::core::task::lifecycle::epic_lane;
             let blockers: Vec<String> = task_store
@@ -8303,14 +8426,15 @@ impl CasService {
             if let Some((predecessor, predecessor_branch)) =
                 epic_lane::open_predecessor_epic(task_store.as_ref(), &blockers)
             {
-                report.push_str(&epic_lane::stale_base_note(
+                stale_base = epic_lane::stale_base_note(
                     &close_project_root,
                     branch,
                     &predecessor,
                     &predecessor_branch,
-                ));
+                );
             }
         }
+        report.push_str(&stale_base);
         let staged: Vec<_> = subtasks.iter().filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge).filter_map(|task| task.deliverables.integration_batch.as_ref().map(|batch| (task, batch))).collect();
         if !staged.is_empty() {
             report.push_str("\nStaged integration batch receipts:\n");
@@ -8332,8 +8456,43 @@ impl CasService {
                 format!("Failed to list encode chores: {error}"),
             )
         })?;
-        report.push_str(&crate::mcp::tools::core::rules::render_pending_encode_chores(&project_tasks));
+        let encode_chores = crate::mcp::tools::core::rules::render_pending_encode_chores(&project_tasks);
+        report.push_str(&encode_chores);
 
+        if req.full != Some(true) && req.limit.is_none() && req.offset.is_none() && req.summary.is_none() {
+            let count = |state| subtasks.iter().filter(|task| task.status == state).count();
+            let unknown = collection.statuses.iter().filter(|row| row.refs_unresolved).count();
+            let unmerged = collection.statuses.iter().filter(|row| row.unmerged_count > 0).count();
+            let content_issues = collection.statuses.iter().filter(|row| !row.dropped_paths.is_empty() || row.content_check_error.is_some()).count();
+            let mut summary = format!(
+                "Epic {epic_id}: {} children; {} open, {} in progress, {} blocked, {} awaiting merge, {} terminal\nParent branch: {parent_branch}\nChecked: {}/{}; partial={}\nUnmerged: {unmerged}; unreadable refs: {unknown}; content issues: {content_issues}\nRetained local work: {}; inventory partial={}\n{}\nNext: inspect full detail before merging or closing.\n",
+                subtasks.len(), count(cas_types::TaskStatus::Open), count(cas_types::TaskStatus::InProgress),
+                count(cas_types::TaskStatus::Blocked), count(cas_types::TaskStatus::AwaitingMerge),
+                subtasks.iter().filter(|task| task.is_terminal()).count(),
+                collection.statuses.len(), collection.total_children, collection.budget_exhausted,
+                retained_tasks.len(), retained.is_partial(),
+                shipping,
+            );
+            summary.push_str(&stale_base);
+            summary.push_str(&encode_chores);
+            if !stacked_on.is_empty() {
+                let quoted: Vec<_> = stacked_on.iter().map(|branch| format!("'{branch}'")).collect();
+                let mut order = quoted.clone();
+                order.push(format!("'{parent_branch}'"));
+                summary.push_str(&format!(
+                    "Stacked on: {} unlanded epic branch(es) — {}\nLanding order: {}\n",
+                    stacked_on.len(), quoted.join(" → "), order.join(" → "),
+                ));
+            }
+            if !collection.statuses.is_empty()
+                && unmerged == 0 && content_issues == 0
+                && unknown == 0 && retained_tasks.is_empty()
+                && !retained.is_partial() && !collection.budget_exhausted
+            {
+                summary.push_str("✓ All child factory branches are merged into the parent epic branch.\n");
+            }
+            return Ok(Self::success(bounded_tool_summary(&summary, &format!("factory action=epic_status id={epic_id} full=true"))));
+        }
         Ok(Self::success(report))
     }
 
@@ -8469,6 +8628,12 @@ impl CasService {
             let report = cleanup_target_cache_report(&self.inner.cas_root, &config, agents.as_ref(),
                 worktrees.as_ref(), &live, req.force == Some(true) && req.dry_run == Some(false), Some(Path::new(path)));
             let output = match report {
+                Ok(report) if report.dry_run => format!(
+                    "Named target-cache preview; nothing reclaimed.\n{}{}{}",
+                    report.remediation,
+                    report.terminal_reclaim_command.as_deref().map(|command| format!("\nTerminal: {command}")).unwrap_or_default(),
+                    render_target_cache_report(&report),
+                ),
                 Ok(report) => format!("Named target-cache reclaim.{}", render_target_cache_report(&report)),
                 Err(error) => format!("Named cache reclaim refused (fail-closed): {error}"),
             };
@@ -8809,6 +8974,8 @@ fn cleanup_target_cache_report(
     unknown: Option<&std::path::Path>,
 ) -> std::io::Result<crate::factory_target_cache::TargetCacheReport> {
     let policy = crate::factory_target_cache::TargetCachePolicy::from(config.factory());
+    let terminal_required = cfg!(target_os = "macos") && unknown.is_some();
+    let authorized = authorized && !terminal_required;
     let mut report = if let Some(path) = unknown {
         crate::factory_target_cache::inspect_named(cas_root, policy, path, live, !authorized)?
     } else {
@@ -8817,6 +8984,11 @@ fn cleanup_target_cache_report(
     };
     if authorized || unknown.is_some() {
         crate::factory_target_cache::cleanup_selected_with_opt_in(cas_root, &mut report, policy, live, unknown)?;
+    }
+    if terminal_required {
+        let command = crate::factory_target_cache::TERMINAL_RECLAIM_COMMAND;
+        report.terminal_reclaim_command = Some(command.to_string());
+        report.remediation = format!("Named target-cache reclaim is preview-only here on macOS. In a terminal, run {command}; it may trigger macOS privacy prompts.");
     }
     Ok(report)
 }
@@ -8879,6 +9051,19 @@ fn serve_memory_report(agents: &[cas_types::Agent]) -> String {
         "\nServe memory (registered project sessions)\n  processes={} rss_bytes={total} unavailable={unavailable}\n{rows}",
         seen.len()
     )
+}
+
+pub(super) fn bounded_tool_summary(summary: &str, detail: &str) -> String {
+    let footer = format!("\nFull: {detail}");
+    let budget = 1499usize.saturating_sub(footer.len());
+    let mut end = summary.len().min(budget);
+    if end < summary.len() {
+        end = end.saturating_sub(3);
+        while !summary.is_char_boundary(end) { end -= 1; }
+        format!("{}...{footer}", summary[..end].trim_end())
+    } else {
+        format!("{}{footer}", summary.trim_end())
+    }
 }
 
 const GC_REPORT_PAGE_SIZE: usize = 100;
@@ -8963,12 +9148,16 @@ fn render_gc_report_response(full_report: &str, view: GcReportView) -> String {
                 "{}\n",
                 serde_json::json!({
                     "schema_version": 1,
-                    "report_text": summarize_gc_report(full_report, detail, cleanup),
+                    "report_text": render_gc_report_response(full_report, GcReportView::Summary),
                     "full_report": full_report,
                     "machine_status": machine_status,
                 })
             )
         }
+        _ if !cleanup => bounded_tool_summary(
+            &summarize_gc_report(full_report, detail, cleanup),
+            "factory action=gc_report full=true",
+        ),
         _ => summarize_gc_report(full_report, detail, cleanup),
     }
 }
@@ -8985,6 +9174,8 @@ fn summarize_gc_report(full_report: &str, detail: &str, cleanup: bool) -> String
     }).count();
     let mut summary = if full_report.starts_with("Named cache reclaim refused") {
         "[WARN] GC cleanup refused: named cache preserved\nReview cleanup tiers: cas factory gc cleanup --help\n\n".to_owned()
+    } else if full_report.starts_with("Named target-cache preview") {
+        "[INFO] GC cleanup preview: named cache preserved\n\n".to_owned()
     } else if cleanup {
         format!("[INFO] GC cleanup complete: {category_count} inventory categories\nReview cleanup tiers: cas factory gc cleanup --help\n\n")
     } else {
@@ -9303,6 +9494,73 @@ mod resume_brief_sender_tests {
 mod gc_report_render_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn tool_output_size_receipt_cas_06b1() {
+        use cas_types::{Agent, AgentRole, Dependency, DependencyType, Task, TaskType};
+        let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        env.remove("CAS_FACTORY_SESSION");
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "--allow-empty", "-m", "fixture"]] {
+            assert!(std::process::Command::new("git").args(args).current_dir(dir.path()).status().unwrap().success());
+        }
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        core.register_agent("size-caller".into(), "size-caller".into(), None).unwrap();
+        let agents = core.open_agent_store().unwrap();
+        let mut caller = agents.get("size-caller").unwrap();
+        caller.role = AgentRole::Supervisor;
+        agents.update(&caller).unwrap();
+        let tasks = core.open_task_store().unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        let fixed_time: chrono::DateTime<chrono::Utc> = "2035-01-01T00:00:00Z".parse().unwrap();
+        let mut epic = Task::new("cas-size-epic".into(), "Output budget".into());
+        epic.task_type = TaskType::Epic;
+        epic.branch = Some("main".into());
+        epic.created_at = fixed_time;
+        epic.updated_at = fixed_time;
+        tasks.add(&epic).unwrap();
+        let payload = "caller-payload-α🧪".repeat(200);
+        for index in 0..20 {
+            let mut task = Task::new(format!("cas-size-child-{index:02}"), payload.clone());
+            task.created_at = fixed_time;
+            task.updated_at = fixed_time;
+            tasks.add(&task).unwrap();
+            tasks.add_dependency(&Dependency::new(task.id, epic.id.clone(), DependencyType::ParentChild)).unwrap();
+            let mut agent = Agent::new_with_role(format!("size-worker-{index}"), format!("worker-{index}-{}", "x".repeat(100)), AgentRole::Worker);
+            agent.last_heartbeat = fixed_time;
+            agent.registered_at = fixed_time;
+            agents.register(&agent).unwrap();
+            reminders.create("size-caller", None, &payload, cas_store::ReminderTriggerType::Event,
+                None, Some("worker_idle"), None, 3600, None).unwrap();
+        }
+        let service = CasService::new(core, None);
+        let mut measurements = serde_json::Map::new();
+        for (tool, action) in [("factory", "worker_status"), ("coordination", "remind_list"), ("factory", "epic_status")] {
+            let mut args = serde_json::json!({"action": action});
+            if action == "epic_status" { args["id"] = epic.id.clone().into(); }
+            let result = if tool == "coordination" {
+                service.coordination(Parameters(serde_json::from_value(args.clone()).unwrap())).await.unwrap()
+            } else {
+                service.factory(Parameters(serde_json::from_value(args.clone()).unwrap())).await.unwrap()
+            };
+            let text = result.content.iter().filter_map(|block| block.as_text().map(|value| value.text.as_str())).collect::<Vec<_>>().join("\n");
+            measurements.insert(action.into(), serde_json::json!({"tool": tool, "arguments": args, "bytes": text.len(), "chars": text.chars().count(), "text": text}));
+        }
+        let gc_input = format!("Factory GC Report\n=================\n\nStale agents: 0\n\n{}",
+            (0..40).map(|index| format!("Inventory {index}:\n  - /fixture/cache-{index} bytes=1234\n\n")).collect::<String>());
+        let gc_text = render_gc_report_response(&gc_input, GcReportView::Summary);
+        measurements.insert("gc_report".into(), serde_json::json!({"view": "summary", "bytes": gc_text.len(), "chars": gc_text.chars().count(), "text": gc_text}));
+        let capture = serde_json::json!({
+            "fixture": {"workers": 20, "children": 20, "reminders": 20, "payload": payload,
+                "agent_time": fixed_time, "worker_name_suffix": "x".repeat(100), "gc_report": gc_input},
+            "measurements": measurements,
+        });
+        let output = crate::test_paths::workspace_root().join("target/tool-output-size-receipt.json");
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::write(output, serde_json::to_vec_pretty(&capture).unwrap()).unwrap();
+    }
+
     #[test]
     fn cleanup_summary_bounds_inventory_and_keeps_largest_items() {
         let artifacts = (0..1_000).map(|index| format!("  - /artifact-{index}")).collect::<Vec<_>>().join("\n");
@@ -9330,27 +9588,47 @@ mod gc_report_render_tests {
     fn summary_bounds_inventory_and_preserves_opt_in_machine_status() {
         let caches = (0..1_000)
             .map(|index| {
-                serde_json::json!({
-                    "path": format!("/tmp/factory/cache-{index}"),
-                    "bytes": index,
-                    "disposition": "selected",
-                    "reason": "stale regenerable cache; review before cleanup",
-                })
+                serde_json::from_value::<crate::factory_target_cache::TargetCacheRecord>(
+                    serde_json::json!({
+                        "path": format!("/tmp/factory/cache-{index}"),
+                        "worktree": "/tmp/factory",
+                        "bytes": index,
+                        "newest_write_unix_secs": null,
+                        "disposition": "selected",
+                        "reason": "stale regenerable cache; review before cleanup",
+                        "interrupted_cleanup": false,
+                    }),
+                )
+                .unwrap()
             })
             .collect::<Vec<_>>();
-        let status = serde_json::json!({
-            "schema_version": 1,
-            "filesystem": {"total_bytes": 10_000, "available_bytes": 5_000},
-            "candidate_bytes": 499_500,
-            "selected_bytes": 499_500,
-            "reclaimed_bytes": 0,
-            "dry_run": true,
-            "remediation": "Review gc_report before cleanup.",
-            "caches": caches,
-            "lane_previews": [],
-        });
+        let machine_json = crate::factory_target_cache::TargetCacheReport {
+            schema_version: 1,
+            filesystem: crate::factory_target_cache::FilesystemCapacity {
+                total_bytes: 10_000,
+                available_bytes: 5_000,
+                used_percent: 50,
+                high_watermark_percent: 85,
+                low_watermark_percent: 70,
+                pressure: false,
+            },
+            filesystem_path: "/tmp/factory".into(),
+            reserved_builders: 0,
+            candidate_bytes: 499_500,
+            inventory_complete: true,
+            selected_bytes: 499_500,
+            reclaimed_bytes: 0,
+            pending_reclaim_bytes: 0,
+            dry_run: true,
+            remediation: "Review gc_report before cleanup.".into(),
+            terminal_reclaim_command: None,
+            caches,
+            lane_previews: Vec::new(),
+        }
+        .machine_json();
+        let status: serde_json::Value = serde_json::from_str(&machine_json).unwrap();
         let report = format!(
-            "Factory GC Report\n=================\n\nStale agents: 0\n\nCargo target cache pressure:\n  - /tmp/factory/cache-0 bytes=0\nTARGET_CACHE_STATUS_JSON={status}\n"
+            "Factory GC Report\n=================\n\nStale agents: 0\n\nCargo target cache pressure:\n  - /tmp/factory/cache-0 bytes=0\nTARGET_CACHE_STATUS_JSON={machine_json}\n"
         );
 
         let report = format!("{report}\nPaths \u{00e9}:\n  - /{}\n\nNote: these are not auto-deleted. Inspect, then commit/salvage/discard.\n", "a".repeat(200));
@@ -9373,6 +9651,10 @@ mod gc_report_render_tests {
         assert!(summary.contains("Cargo target cache pressure"));
         assert!(summary.contains("Note: these are not auto-deleted."));
 
+        assert!(summary.len() < 1_500);
+        let many = format!("{report}{}", "\n\nExtra inventory:\n  - /tmp/α🧪\n".repeat(200));
+        assert!(render_gc_report_response(&many, GcReportView::Summary).len() < 1_500);
+        assert_eq!(render_gc_report_response(&many, GcReportView::Full), many);
         assert_eq!(
             render_gc_report_response(&report, GcReportView::Full),
             report
@@ -9569,7 +9851,7 @@ fn live_factory_workers(agent_store: &dyn cas_store::AgentStore) -> LiveFactoryW
     live_factory_workers_from_agents(agent_store.list(None).unwrap_or_default())
 }
 
-fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     agent_store
         .list(None)
         .unwrap_or_default()
@@ -9833,6 +10115,7 @@ pub(crate) fn retire_dead_worker_for_shutdown(
     let detail =
         format!("Cancelled: shutdown requested for dead worker {name}; its recipient is retired");
     let mut recipients = std::collections::BTreeSet::from([name.to_string()]);
+    let mut retired = Vec::new();
     for agent in &matching {
         let held_task_ids = agents.graceful_shutdown(&agent.id)?;
         if agent.status != cas_types::AgentStatus::Shutdown {
@@ -9849,11 +10132,15 @@ pub(crate) fn retire_dead_worker_for_shutdown(
         if let Some(session_id) = &agent.cc_session_id {
             recipients.insert(session_id.clone());
         }
+        if !held_task_ids.is_empty() {
+            retired.push((agent.id.clone(), held_task_ids));
+        }
     }
     let mut cancelled = 0;
     for recipient in recipients {
         cancelled += queue.cancel_unread_for_shutdown(&recipient, factory_session, &detail)?;
     }
+    crate::cloud::peer_claims::release_retired_worker_claims(cas_root, &retired);
     Ok(Some(cancelled))
 }
 
@@ -11794,6 +12081,9 @@ fn codex_sessions_dir_for_worker_account(account_dir: Option<&str>) -> Option<st
 /// Harness transcript roots for one registered worker.  Codex is special:
 /// each worker may have been spawned under a named `CODEX_HOME`, and querying
 /// from a supervisor must not silently substitute the supervisor's account.
+/// Claude searches its default roots plus the worker's own account (cas-7b23):
+/// the daemon reads that account's transcript for delivery, so `is-wedged`
+/// must not report `<unresolved>` for a worker on another account.
 fn transcript_roots_for_worker(
     cli: cas_mux::SupervisorCli,
     account_dir: Option<&str>,
@@ -11804,7 +12094,17 @@ fn transcript_roots_for_worker(
             .into_iter()
             .collect();
     }
-    default_transcript_roots(cli)
+    let mut roots = default_transcript_roots(cli);
+    if cli == cas_mux::SupervisorCli::Claude {
+        let account = account_dir.map(str::trim).filter(|dir| !dir.is_empty());
+        if let Some(account) = account {
+            let root = normalized_worker_account_path(account).join("projects");
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
 /// [`resolve_transcript`] over a set of roots rather than a single one.
@@ -12819,10 +13119,10 @@ pub(crate) fn worker_liveness_rows(
     Ok(rows)
 }
 
-fn worker_status_scope_counts(
+fn worker_status_scope_workers(
     store: &dyn cas_store::AgentStore,
     session: Option<&str>,
-) -> Result<(usize, usize), String> {
+) -> Result<(Vec<cas_types::Agent>, usize), String> {
     let workers: Vec<cas_types::Agent> = store
         .list(None)
         .map_err(|e| format!("Cannot read worker roster for session scope: {e}"))?
@@ -12843,7 +13143,7 @@ fn worker_status_scope_counts(
         .collect();
     let (scoped, _) = dedupe_authoritative_agents(scoped);
     let (outside_scope, _) = dedupe_authoritative_agents(outside_scope);
-    Ok((scoped.len(), outside_scope.len()))
+    Ok((scoped, outside_scope.len()))
 }
 
 fn render_worker_status_scope(
@@ -12863,6 +13163,7 @@ fn render_worker_status_scope(
 
 fn render_worker_liveness_summary_scoped(
     rows: &[(String, super::worker_liveness::Observation)],
+    agents: &[cas_types::Agent],
     session: Option<&str>,
     scoped_worker_count: usize,
     outside_scope_worker_count: usize,
@@ -12871,7 +13172,14 @@ fn render_worker_liveness_summary_scoped(
         render_worker_status_scope(session, scoped_worker_count, outside_scope_worker_count);
     let workers = rows
         .iter()
-        .map(|(name, observation)| observation.summary(name))
+        .map(|(name, observation)| {
+            let rehome = agents
+                .iter()
+                .find(|agent| &agent.name == name)
+                .map(factory_rehome_label)
+                .unwrap_or_default();
+            format!("{}{rehome}", observation.summary(name))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     if workers.is_empty() {
@@ -13158,7 +13466,7 @@ pub(crate) fn worker_context_usage(
     path: &std::path::Path,
 ) -> Option<ContextUsage> {
     let cli = worker_cli_from_agent(agent);
-    if cli == cas_mux::SupervisorCli::Codex
+    if matches!(cli, cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex)
         && let Some(boundary) = agent.factory_session.as_deref().and_then(|session| {
             crate::factory_context_reset::worker_recycle_boundary(root, session, &agent.name)
         })
@@ -13299,26 +13607,19 @@ pub(crate) fn read_context_usage_from_tail_for_cli(
     let (_, buf) = super::worker_liveness::read_jsonl_tail(path, 8192)?;
 
     for line in buf.lines().rev() {
-        let value: serde_json::Value = match serde_json::from_str(line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if cli != cas_mux::SupervisorCli::Codex {
-            if value["type"] != "assistant" { continue; }
-            let Some(usage) = value.pointer("/message/usage") else { continue };
-            let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0)
-                .saturating_add(usage["cache_creation_input_tokens"].as_u64().unwrap_or(0))
-                .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0));
-            return Some(ContextUsage {
-                input_tokens,
-                // Use only explicit harness metadata, never a model-name guess.
-                model_context_window: value.get("model_context_window")
-                    .or_else(|| usage.get("model_context_window"))
-                    .and_then(|window| window.as_u64()),
-            });
+        if let Ok(value) = serde_json::from_str(line)
+            && let Some(usage) = context_usage(&value, cli)
+        {
+            return Some(usage);
         }
+    }
+    None
+}
+
+pub(crate) fn context_usage(value: &serde_json::Value, cli: cas_mux::SupervisorCli) -> Option<ContextUsage> {
+    if cli == cas_mux::SupervisorCli::Codex {
         if value.pointer("/payload/type").and_then(|v| v.as_str()) != Some("token_count") {
-            continue;
+            return None;
         }
         let input_tokens = value
             .pointer("/payload/info/last_token_usage/input_tokens")
@@ -13330,7 +13631,19 @@ pub(crate) fn read_context_usage_from_tail_for_cli(
                 .and_then(|v| v.as_u64()),
         });
     }
-    None
+    if value["type"] != "assistant" || value["isApiErrorMessage"] == true {
+        return None;
+    }
+    let usage = value.pointer("/message/usage")?;
+    let input_tokens = usage["input_tokens"].as_u64()?
+        .saturating_add(usage["cache_creation_input_tokens"].as_u64().unwrap_or(0))
+        .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0));
+    Some(ContextUsage {
+        input_tokens,
+        model_context_window: value.get("model_context_window")
+            .or_else(|| usage.get("model_context_window"))
+            .and_then(|window| window.as_u64()),
+    })
 }
 
 // =============================================================================
@@ -14169,7 +14482,7 @@ mod spawn_lifecycle_tests {
             &Default::default(),
             chrono::Utc::now(),
             |provider| crate::account_registry::collect_for(provider, env.home(), false),
-        );
+        ).unwrap();
         assert_eq!(unresolved[0].config_dir.as_deref(), logged_in.to_str(), "{selection_notice}");
         assert!(selection_notice.contains("usage unknown"), "{selection_notice}");
         preflight_account_auth(&unresolved)
@@ -14224,7 +14537,7 @@ mod spawn_lifecycle_tests {
         let resolve = || {
             let mut specs = vec![spec_for(cas_mux::SupervisorCli::Codex, None)];
             let notice = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(),
-                chrono::Utc::now(), |provider| crate::account_registry::collect_for(provider, &home, false));
+                chrono::Utc::now(), |provider| crate::account_registry::collect_for(provider, &home, false))?;
             preflight_account_auth(&specs).map(|()| specs[0].config_dir.clone()).map_err(|error| format!("{error}{notice}"))
         };
         // A single spawn is the baseline; the parallel ones then overlap
@@ -15132,7 +15445,7 @@ mod tests {
         let mut epic = cas_types::Task::new("cas-1174-epic".into(), "worker build check".into());
         epic.task_type = TaskType::Epic;
         tasks.add(&epic).expect("add active epic");
-        let session = "older-daemon-1174";
+        let session = "older daemon 1174";
         let metadata = crate::ui::factory::create_metadata(
             session,
             std::process::id(),
@@ -15175,8 +15488,18 @@ mod tests {
         assert!(message.contains("provision_build_mismatch"), "{message}");
         assert!(message.contains("older-daemon-build"), "{message}");
         assert!(message.contains(&provisioner_build), "{message}");
-        assert!(message.contains("cas factory kill"), "{message}");
-        assert!(message.contains(session), "{message}");
+        // The recovery commands are copy-pasted into a shell, so a session
+        // with a space must still parse back to one session argument.
+        let command_args = |command: &str| {
+            let start = message.find(command).expect("recovery command");
+            shell_words::split(message[start..].split('`').next().unwrap())
+                .expect("recovery command parses")
+        };
+        assert_eq!(
+            command_args("cas factory reexec"),
+            ["cas", "factory", "reexec", &format!("--session={session}")]
+        );
+        assert_eq!(command_args("cas kill"), ["cas", "kill", session]);
 
         let queue = crate::store::open_spawn_queue_store(&cas_root).expect("open spawn queue");
         assert!(queue.peek(10).expect("read spawn queue").is_empty());
@@ -15213,6 +15536,7 @@ mod tests {
     #[test]
     fn shutdown_snapshot_renders_worker_specific_cleanup_verdict_gh_1035() {
         let repo = tempfile::tempdir().expect("test repo");
+        let cas_root = repo.path().join(".cas");
         assert!(std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(repo.path())
@@ -15225,16 +15549,16 @@ mod tests {
             task_states: vec![],
             has_in_progress_task: false,
             worktree_state: "worktree=/repo/.cas/worktrees/calm-hawk-84 (dirty_files=0)".to_string(),
-            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(repo.path(), false),
+            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false),
             unsafe_worktree: false,
             clone_path: None,
         };
         assert!(snapshot.render().contains("will be removed at shutdown"));
         std::fs::write(repo.path().join("unfinished.txt"), "work").expect("write dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), false);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false);
         assert!(snapshot.render().contains("kept (dirty)"));
         std::fs::remove_file(repo.path().join("unfinished.txt")).expect("remove dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), true);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), true);
         assert!(snapshot.render().contains("kept (nonterminal tasks)"));
     }
 
@@ -16902,6 +17226,23 @@ mod tests {
         assert_eq!(spec.effort, Some(cas_mux::Effort::High));
     }
 
+    #[test]
+    fn spawn_uses_selected_sonnet_recipe_when_effort_is_omitted_gh_2513() {
+        let home = TestEnvGuard::temp_home();
+        std::fs::write(
+            home.home().join(".cas/config.toml"),
+            "[llm.worker]\nharness = \"claude\"\nmodel = \"claude-opus-5-5\"\nreasoning_effort = \"xhigh\"\n",
+        )
+        .unwrap();
+        let model = "claude-sonnet-5-5";
+        let spec =
+            decoded_spawn_spec(&build_spawn_spec_json(Some("claude"), Some(model), None).unwrap());
+        assert_eq!(spec.cli, cas_mux::SupervisorCli::Claude);
+        assert_eq!(spec.model.as_deref(), Some(model));
+        assert_eq!(spec.effort, Some(cas_mux::Effort::High));
+        assert!(build_spawn_spec_json(Some("claude"), Some(model), Some("minimal")).is_err());
+    }
+
     /// cas-7eed: connect request resolution, queue serialization, receipt,
     /// launcher construction and registration metadata under a Claude default.
     #[test]
@@ -17074,7 +17415,7 @@ mod tests {
             specs[1].requester_config_dir = Some("/fixture/.codex-personal".into());
             let receipt = recommend_spawn_accounts(&mut specs, lane, &config.factory(), &Default::default(), now, |provider| {
                 Ok(vec![crate::account_selection::tests::row(provider, "personal", 6, 0.0, 0.0)])
-            });
+            }).unwrap();
             assert_eq!(specs[0].config_dir.as_deref(), Some("~/.codex-support"));
             assert_eq!(specs[1].config_dir, specs[0].config_dir);
             assert_eq!(specs[2].config_dir.as_deref(), Some("~/.codex-explicit"));
@@ -17105,8 +17446,99 @@ mod tests {
             let daniel = row(provider, "daniel", 150, 3.0, 40.0);
             let pippenz = row(provider, "pippenz", 120, 6.0, 0.0);
             Ok(vec![support, daniel, pippenz])
-        });
+        }).unwrap();
         assert_eq!(specs[0].config_dir.as_deref(), Some("/fixture/.codex-pippenz"), "{receipt}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_claude_spawn_observations_stay_consistent_gh_2590() {
+        use crate::account_registry::{LoginState, collect_for};
+        use crate::accounts::Provider;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().to_path_buf();
+        let folder = home.join(".claude-fixture");
+        let alias = home.join(".claude-zalias");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"stable-account"}}"#).unwrap();
+        symlink(&folder, &alias).unwrap();
+        let binary = home.join("claude-fixture");
+        std::fs::write(&binary, r#"#!/bin/sh
+if /bin/mkdir "$CLAUDE_CONFIG_DIR/probed" 2>/dev/null; then
+    echo '{"loggedIn":true}'
+else
+    echo '{"loggedIn":false}'
+fi
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set("CAS_TEST_CLAUDE_BIN", &binary);
+        let now = chrono::Utc::now();
+        let identity = crate::account_registry::account(Provider::Claude, &home, folder.clone()).identity;
+        let write_usage = |used: f64, observed_at: chrono::DateTime<chrono::Utc>| {
+            std::fs::write(folder.join(".cas-claude-usage.json"), serde_json::to_vec(&serde_json::json!({
+                "identity": serde_json::to_string(&identity).unwrap(),
+                "observed_at": observed_at,
+                "windows": [{"name":"weekly", "used_percent":used,
+                    "reset_at":(now + chrono::Duration::days(1)).to_rfc3339(), "spend_dollars":null}]
+            })).unwrap()).unwrap();
+        };
+        let observed_at = now - chrono::Duration::hours(3);
+        write_usage(0.0, observed_at);
+        let recommend = || {
+            let mut specs = build_spawn_specs_with_project_config(1, Some("claude"), None, None, None, None, None).unwrap();
+            let mut rows = Vec::new();
+            let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+                |provider| {
+                    rows = collect_for(provider, &home, false)?;
+                    Ok(rows.clone())
+                });
+            (rows, specs[0].config_dir.clone(), receipt)
+        };
+        let start = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..2).map(|_| scope.spawn(|| { start.wait(); recommend() })).collect();
+            calls.into_iter().map(|call| call.join().unwrap()).collect::<Vec<_>>()
+        });
+        let login_at = results[0].0[0].login_observed_at.unwrap();
+        for (rows, selected, receipt) in &results {
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.login_state == LoginState::LoggedIn));
+            assert!(rows.iter().all(|row| row.login_observed_at == Some(login_at)));
+            assert_eq!(rows[1].flags.duplicate_of.as_ref(), Some(&folder));
+            assert_eq!(selected.as_deref(), folder.to_str());
+            let receipt = receipt.as_ref().unwrap();
+            assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+            assert!(!receipt.contains(alias.to_str().unwrap()));
+            assert!(receipt.contains("source=claude_statusline"));
+            assert!(receipt.contains(&format!("observed_at={}", observed_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))));
+            assert!(receipt.contains("age=3h"));
+        }
+        write_usage(100.0, now);
+        let (rows, selected, receipt) = recommend();
+        assert!(selected.is_none());
+        assert_eq!(rows[0].windows[0].used_percent, Some(100.0));
+        assert_eq!(rows[0].usage_observed_at, Some(now));
+        let receipt = receipt.unwrap_err();
+        assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+        assert!(!receipt.contains(alias.to_str().unwrap()));
+        assert!(receipt.contains("age=0s"));
+
+        std::fs::remove_file(folder.join(".cas-claude-usage.json")).unwrap();
+        std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+        let (rows, selected, receipt) = recommend();
+        assert!(selected.is_none());
+        assert_eq!(rows[0].login_state, LoginState::StaleLogin);
+        assert!(rows[0].windows.is_empty());
+        assert!(rows[0].usage_observed_at.is_none());
+        assert!(rows[0].login_observed_at.unwrap() >= login_at);
+        let receipt = receipt.unwrap();
+        assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+        assert!(!receipt.contains(alias.to_str().unwrap()));
+        assert!(receipt.contains("state=stale_login"));
+        assert!(receipt.contains("source=claude_auth_status"));
     }
 
     #[test]
@@ -17119,11 +17551,11 @@ mod tests {
             let mut requester = base.clone(); requester.requester_config_dir = Some("/requester/account".into());
             specs.extend([base, explicit, requester]);
         }
-        let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
+        recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
             let mut idle = crate::account_selection::tests::row(provider, "chosen", 6, 59.0, 0.0);
             idle.windows.remove(0);
             Ok(vec![idle, crate::account_selection::tests::row(provider, "later", 48, 80.0, 0.0)])
-        });
+        }).unwrap();
         for (offset, provider) in [(0, crate::accounts::Provider::Claude), (3, crate::accounts::Provider::Codex)] {
             assert_eq!(specs[offset].config_dir.as_deref(), Some(format!("/fixture/{}chosen", provider.prefix()).as_str()));
             assert_eq!(specs[offset + 1].config_dir.as_deref(), Some("/explicit/account"));
@@ -17136,12 +17568,6 @@ mod tests {
         assert!(preflight_codex_config_dir(specs[3].config_dir.as_deref().unwrap()).unwrap_err().contains("auth.json"));
         specs[0].config_dir = None;
         specs[0].requester_config_dir = Some("/fallback/account".into());
-        let fallback = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now, |provider| {
-            let mut row = crate::account_selection::tests::row(provider, "full", 6, 100.0, 100.0);
-            row.login_state = crate::account_registry::LoginState::LoggedIn;
-            Ok(vec![row])
-        });
-        assert!(specs[0].config_dir.is_none());
 
         // Registry -> persisted disabled flag -> selection -> spawn. Capacity is
         // fixture data; discovery and the policy write use their real paths.
@@ -17167,7 +17593,7 @@ mod tests {
             assert!(selection.excluded.iter().any(|(row, reason)| row.name == "soonest"
                 && row.flags.disabled && reason == "disabled"));
             Ok(rows)
-        });
+        }).unwrap();
         for (offset, provider) in [(0, crate::accounts::Provider::Claude), (3, crate::accounts::Provider::Codex)] {
             assert_eq!(specs[offset].config_dir.as_deref(),
                 Some(home.path().join(format!("{}later", provider.prefix())).to_str().unwrap()));
@@ -17185,13 +17611,28 @@ mod tests {
             assert_eq!(p, provider);
             Ok(vec![crate::account_selection::tests::row(p, "a-low", 6, 84.0, 0.0),
                 crate::account_selection::tests::row(p, "z-headroom", 6, 34.0, 0.0)])
-        });
+        }).unwrap();
         assert!(lane_specs[0].config_dir.is_none(), "a lane must not override the requester's account");
         assert_eq!(lane_specs[0].requester_config_dir.as_deref(), Some("/fixture/.codex-a-low"));
         assert_eq!(lane_specs[1].config_dir.as_deref(), Some("/fixture/.codex-z-headroom"),
             "without a requester, use shared quota policy rather than path order");
         assert!(receipt.contains("codex recommended account=z-headroom") && receipt.contains("66% left"),
             "account substitution must name the recommended account and headroom: {receipt}");
+
+        let full = crate::account_selection::tests::row(provider, "a-low", 6, 100.0, 0.0);
+        let alternate = crate::account_selection::tests::row(provider, "z-headroom", 6, 34.0, 0.0);
+        for (accounts, refused, chosen) in [
+            (vec![], false, None),
+            (vec![full.clone()], true, None),
+            (vec![full, alternate], false, Some("/fixture/.codex-z-headroom")),
+        ] {
+            let mut lane_slot = lane_specs[0].clone();
+            let result = recommend_spawn_accounts(std::slice::from_mut(&mut lane_slot), true,
+                &Default::default(), &Default::default(), now, |_| Ok(accounts.clone()));
+            assert_eq!(result.is_err(), refused);
+            assert_eq!(lane_slot.config_dir.as_deref(), chosen);
+            assert_eq!(lane_slot.requester_config_dir, lane_specs[0].requester_config_dir);
+        }
     }
 
     #[test]
@@ -19900,6 +20341,39 @@ effort = "high"
             worker_transcript_path_for_agent(account_home.path(), &agent),
             Some(expected_rollout),
             "the registered worker's spawn-time CODEX_HOME must reach all agent-aware callers"
+        );
+    }
+
+    /// cas-7b23 (GH #2295): delivery reads a Claude worker's transcript under
+    /// its spawn-time account; `is-wedged` ran from a supervisor on another
+    /// account and reported it `<unresolved>` with no call in flight. Both must
+    /// name the same file.
+    #[test]
+    fn claude_worker_account_dir_resolves_the_transcript_delivery_reads_cas_7b23() {
+        let account = tempfile::tempdir().unwrap();
+        let clone = "/tmp/cas-7b23-claude-worker";
+        let session = "7b23c0de-0000-4000-8000-000000000001";
+        let dir = account.path().join("projects").join(escaped_project_slug(clone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{session}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        let account_dir = account.path().to_str().expect("utf-8 account dir");
+
+        let delivery = worker_status_transcript_path_for_account(
+            Some(clone),
+            session,
+            cas_mux::SupervisorCli::Claude,
+            Some(account_dir),
+        );
+        assert_eq!(delivery, Some(file.canonicalize().unwrap()));
+        assert_eq!(
+            resolve_worker_transcript_path_for_account(
+                Some(clone),
+                session,
+                cas_mux::SupervisorCli::Claude,
+                Some(account_dir),
+            ),
+            delivery
         );
     }
 

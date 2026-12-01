@@ -193,7 +193,7 @@ resolve_version() {
   # and retried, and a failure names the HTTP status and body.
   if [ -z "$github_token" ] && command -v curl &>/dev/null; then
     local effective
-    effective="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$redirect_url" 2>/dev/null)" || effective=""
+    effective="$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$redirect_url" 2>/dev/null)" || effective=""
     case "$effective" in
       */releases/tag/*) VERSION="${effective##*/}" ;;
     esac
@@ -354,18 +354,24 @@ download_and_install() {
 
   local archive_path="${tmp_dir}/${asset_name}"
 
+  local delay
+  local -a download
   if command -v curl &>/dev/null; then
-    curl -fSL --progress-bar "$download_url" -o "$archive_path" || {
+    download=(curl -fSL --progress-bar "$download_url" -o "$archive_path")
+  else
+    download=(wget -q --tries=1 --show-progress "$download_url" -O "$archive_path")
+  fi
+  for delay in 1 2 4 0; do
+    if "${download[@]}"; then
+      break
+    fi
+    if [ "$delay" -eq 0 ]; then
       error "Download failed: $download_url"
       error "Check that version ${VERSION} exists and has a release asset."
       exit 1
-    }
-  elif command -v wget &>/dev/null; then
-    wget -q --show-progress "$download_url" -O "$archive_path" || {
-      error "Download failed: $download_url"
-      exit 1
-    }
-  fi
+    fi
+    sleep "$delay"
+  done
 
   actual_sha256="$(sha256_file "$archive_path")" || {
     error "Cannot verify the archive: install sha256sum or shasum and try again."

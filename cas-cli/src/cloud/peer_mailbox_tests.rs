@@ -1160,10 +1160,14 @@ async fn owner_and_worker_host_send_directly_and_lifecycle_notices_survive_park_
     let payloads = connection.prepare("SELECT payload FROM peer_message_outbox").unwrap()
         .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
     assert_eq!(payloads.len(), 3); // one explicit message, one result, one auto-unblock
+    let mut intents = Vec::new();
     for payload in payloads {
         let sent: PeerSend = serde_json::from_str(&payload).unwrap();
         assert_eq!((sent.sender_agent_id.as_str(), sent.recipient_agent_id.as_str()), ("owner", "worker"));
+        intents.push(split_message_intent(&sent.body).0);
     }
+    assert_eq!(intents.iter().filter(|kind| **kind == Some(PeerMessageKind::Ask)).count(), 1);
+    assert_eq!(intents.iter().filter(|kind| **kind == Some(PeerMessageKind::Status)).count(), 2);
     let root = host_machine.cas.clone();
     tokio::task::spawn_blocking(move || {
         use supervisor_push::{LifecycleTransition as Transition, LifecyclePushResult};
@@ -1171,7 +1175,7 @@ async fn owner_and_worker_host_send_directly_and_lifecycle_notices_survive_park_
         core.set_agent_id_for_testing("worker".into());
         let tasks = crate::store::open_task_store_local(&root).unwrap();
         for (kind,old,new,occurrence) in [
-            (Transition::Started,crate::types::TaskStatus::Open,crate::types::TaskStatus::InProgress,"started"),
+            (Transition::Closed,crate::types::TaskStatus::InProgress,crate::types::TaskStatus::Closed,"closed"),
             (Transition::Blocked,crate::types::TaskStatus::InProgress,crate::types::TaskStatus::Blocked,"blocked"),
         ] {
             let mut current = lifecycle_task.clone(); current.status = new; tasks.update(&current).unwrap();
@@ -1374,22 +1378,13 @@ async fn remote_park_admission_binds_identity_evidence_and_g91_cas_b674() {
     let mut competing = Agent::new_with_role("other".into(),"other".into(),AgentRole::Supervisor);
     competing.factory_session = Some("owner-session".into()); competing.machine_id = Some("soundwave".into());
     agents.register(&competing).unwrap();
-    let core = crate::mcp::CasCore::with_daemon(owner.cas.clone(),None,None);
-    core.set_agent_id_for_testing(competing.id.clone());
-    let error = core.prepare_premerge_verification(&task,repo,"origin/factory/w","main").err().expect("competing supervisor cannot issue review");
-    assert!(error.message.contains("G-113"));
-    let request = serde_json::from_value(serde_json::json!({"id":task.id,"reason":"fixture proof"})).unwrap();
-    let error = core.cas_task_close(rmcp::handler::server::wrapper::Parameters(request)).await.err().expect("competing supervisor cannot close");
-    assert!(error.message.contains("G-113"));
-    env.set("CAS_AGENT_ROLE", "supervisor");
-    let request = serde_json::from_value(serde_json::json!({"id":task.id,"reason":"repair fixture"})).unwrap();
-    let correction = core.cas_task_request_changes(rmcp::handler::server::wrapper::Parameters(request)).await;
-    let service = crate::mcp::tools::service::CasService::new(core,
-        #[cfg(feature = "mcp-proxy")] None);
-    let request = serde_json::from_value(serde_json::json!({"action":"qa_waive","task_id":task.id,"summary":"fixture waiver"})).unwrap();
-    let waiver = service.verification(rmcp::handler::server::wrapper::Parameters(request)).await;
-    assert!(correction.err().is_some_and(|error| error.message.contains("G-113")), "only the pinned owner may return a delivery");
-    assert!(waiver.err().is_some_and(|error| error.message.contains("G-113")), "only the pinned owner may waive its delivery QA");
+    assert!(train_parks::authorize(&owner.cas, &task, &competing).is_ok());
+    let mut ineligible = competing.clone();
+    ineligible.role = AgentRole::Worker;
+    assert!(train_parks::authorize(&owner.cas, &task, &ineligible).is_err());
+    ineligible = competing.clone();
+    ineligible.last_heartbeat -= chrono::Duration::seconds(crate::factory_supervisor_overlap::SUPERVISOR_LIVE_SECS + 1);
+    assert!(train_parks::authorize(&owner.cas, &task, &ineligible).is_err());
     assert!(cas_store::list_qa_passes(&owner.cas,&task.id).unwrap().is_empty());
     assert_eq!(crate::store::open_task_store_local(&owner.cas).unwrap().get(&task.id).unwrap().status,crate::types::TaskStatus::AwaitingMerge);
     assert!(cas_store::get_latest_verification_dispatch(&owner.cas,&task.id).unwrap().is_none());

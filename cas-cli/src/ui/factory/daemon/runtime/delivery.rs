@@ -1369,11 +1369,6 @@ impl FactoryDaemon {
             return false;
         }
         let channel = choose_channel(self.app.harness_for(pane_target), self.teams.is_some());
-        // A refreshed supersession notice has no merge demand. Preserve its
-        // direct PTY fallback even when the external lane is shutting down.
-        if channel == DeliveryChannel::Pty && prompt.text.starts_with("Superseded delivery ") {
-            return false;
-        }
         let teams = (channel == DeliveryChannel::TeamsInbox)
             .then(|| self.teams.as_ref().expect("Teams channel requires teams").snapshot());
         let request = self.app.deliverability_request();
@@ -1960,7 +1955,12 @@ impl FactoryDaemon {
             };
         };
 
-        if !self.app.mux.pane_ready_for_injection(&pane_target) {
+        if !self.app.mux.pane_ready_for_injection(&pane_target)
+            || self.app.mux.pane_composer_dirty(&pane_target)
+            || self.app.mux.pane_inject_busy(&pane_target)
+            || (pane_target == self.app.supervisor_name()
+                && super::supervisor_commands::command_turn_idle(self.app.cas_dir(), &self.session_name, &pane_target, harness) != Some(true))
+        {
             return ContextResetDelivery::NotReady;
         }
 
@@ -1981,12 +1981,10 @@ impl FactoryDaemon {
             "lifecycle-wake:context-reset",
             None,
         );
-        // cas-786a6: the settle is a per-pane state, not an inline await.
-        // A destructive control: no composer preservation, as before.
         match self
             .app
             .mux
-            .begin_interrupt_and_inject(&pane_target, command, settle, false)
+            .begin_interrupt_and_inject(&pane_target, command, settle, true)
             .await
         {
             Ok(cas_mux::InjectStart::Started(ticket)) => ContextResetDelivery::Started(ticket),
@@ -2820,10 +2818,10 @@ mod tests {
             .unwrap();
         let mut peer = queue.queued_prompt(ids.supervisor_copy_id).unwrap().unwrap();
         peer.id = 4196667;
-        let peer_card = compact_routine_supervisor_body(&peer).unwrap();
-        assert!(peer_card.contains(&peer.id.to_string()));
-        assert!(peer_card.contains(peer.summary.as_deref().unwrap()));
-        assert!(peer_card.lines().count() <= 4);
+        assert!(compact_routine_supervisor_body(&peer).is_none());
+        let named = queue.poll_named_for_recipient("true-leopard-45", Some("factory-1"), &[ids.supervisor_copy_id]).unwrap();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].prompt, copy);
     }
 
     /// cas-8cbe: decisions, operator turns and anything CAS cannot prove

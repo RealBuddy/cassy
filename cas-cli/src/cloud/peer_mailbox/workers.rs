@@ -225,8 +225,9 @@ pub(crate) fn worker_notice(root: &Path, task: &cas_types::Task, target: &str, k
         _ => prompt.into(),
     };
     let project_id = crate::cloud::resolve_canonical_id(root).ok_or("Project has no canonical identity")?;
+    let kind = if crate::supervisor_message_wakes::quiet(prompt) { "status" } else { "ask" };
     let message = PeerSend { project_id, sender_agent_id:sender.id, recipient_agent_id:recipient.clone(),
-        body:attach_message_intent(&body, Some("status"), false)?, summary:Some(summary.into()),
+        body:attach_message_intent(&body, Some(kind), false)?, summary:Some(summary.into()),
         in_reply_to:None, dedupe_key:format!("{key}:{recipient}"), scope:PeerScope::Project, recipient_project_id:None };
     outbox::enqueue_notice(root, message, &label).map(Some)
 }

@@ -346,7 +346,9 @@ async fn refusals_overrides_and_false_positives_are_counted_per_code() {
     crate::store::open_skill_store(dir.path()).unwrap().init().unwrap();
     let agents = crate::store::open_agent_store(dir.path()).unwrap();
     agents.init().unwrap();
-    agents.register(&Agent::new_with_role("gate-supervisor".into(), "supervisor".into(), AgentRole::Supervisor)).unwrap();
+    let mut actor = Agent::new_with_role("gate-supervisor".into(), "supervisor".into(), AgentRole::Supervisor);
+    actor.metadata.insert("supervisor_cli".into(), "codex".into());
+    agents.register(&actor).unwrap();
     core.set_agent_id_for_testing("gate-supervisor".into());
     assert!(core.load_config().verification_enabled());
     crate::store::open_verification_store(dir.path()).unwrap();
@@ -370,6 +372,29 @@ async fn refusals_overrides_and_false_positives_are_counted_per_code() {
     let response = client.call_tool(request).await;
     assert!(response.is_err());
     assert!(codes_in(&format!("{response:?}")).contains(&"G-116"));
+    let request = serde_json::from_value(serde_json::json!({
+        "name":"task", "arguments":{"action":"show", "id":"cas-does-not-exist"},
+    })).unwrap();
+    let response = client.call_tool(request).await;
+    assert!(response.as_ref().map_or(true, |answer| answer.is_error == Some(true)));
+    work.wait_idle().await;
+    let uncoded = store.list_by_type(cas_types::EventType::GateRefused, 100).unwrap().into_iter()
+        .find(|event| event.entity_id == UNCODED && event.metadata.as_ref().is_some_and(|m| m["task_id"] == "cas-does-not-exist"))
+        .expect("uncoded MCP refusal must be retained");
+    let refusal_id = uncoded.id.to_string();
+    let metadata = uncoded.metadata.unwrap();
+    assert_eq!(metadata["actor"], "gate-supervisor");
+    assert_eq!(metadata["role"], "supervisor");
+    assert_eq!(metadata["harness"], "codex");
+    assert_eq!(metadata["tool"], "task");
+    assert_eq!(metadata["action"], "show");
+    let retry_args = serde_json::json!({"action":"close","id":task.id});
+    facts::observe_tool_result_as(dir.path(), retry_args.as_object(),
+        &Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(tag("G-68","fixture"))])),
+        Some(&crate::agent_model::AgentModel::from_agent(&actor)), Some("task"));
+    let retry_refusal = store.list_by_type(cas_types::EventType::GateRefused, 100).unwrap().into_iter()
+        .find(|event| event.entity_id == "G-68" && event.metadata.as_ref().is_some_and(|m| m["task_id"] == task.id)).unwrap().id.to_string();
+
     // The real task-close producer must identify the verification gate it
     // waived, and the common MCP observer must persist exactly one fact.
     let request = serde_json::from_value(serde_json::json!({
@@ -383,7 +408,12 @@ async fn refusals_overrides_and_false_positives_are_counted_per_code() {
     // handler-drain signal, including its observer, rather than polling facts.
     work.wait_idle().await;
     assert_eq!(facts::summarize(&store, before).unwrap().get("G-68"),
-        Some(&facts::Counts { refused: 0, overridden: 1, false_positive: 0, shadowed: 0 }), "{response:?}; {:?}", tasks.get(&task.id).unwrap().notes);
+        Some(&facts::Counts { refused: 1, overridden: 1, false_positive: 0, shadowed: 0 }), "{response:?}; {:?}", tasks.get(&task.id).unwrap().notes);
+    let db = rusqlite::Connection::open(dir.path().join("cas.db")).unwrap();
+    let recovered = |id: &str| db.query_row("SELECT count(*) FROM efficiency_observations WHERE kind='refusal_recovered' AND observation_key=?1",
+        [id], |row| row.get::<_,i64>(0)).unwrap();
+    assert_eq!(recovered(&retry_refusal),1);
+    assert_eq!(recovered(&refusal_id),0);
     client.cancel().await.unwrap();
     server.await.unwrap();
     assert_eq!(facts::summarize(&store, before).unwrap().get("G-116"),
@@ -414,8 +444,9 @@ async fn refusals_overrides_and_false_positives_are_counted_per_code() {
     tasks.add(&epic).unwrap();
     let mut input: serde_json::Value = serde_json::from_str(&input).unwrap();
     input["tool_input"]["epic_id"] = serde_json::json!(epic.id);
+    // H-07 is demoted: the call proceeds and its refusal is still one counted fact.
     let output = crate::cli::hook::process_hook_input("PreToolUse", Ok(input.to_string()), false).unwrap();
-    assert!(facts::hook_denial(&output).is_some());
+    assert!(facts::hook_denial(&output).is_none());
     assert_eq!(facts::summarize(&store, before).unwrap().get("H-07"),
         Some(&facts::Counts { refused: 1, overridden: 1, false_positive: 0, shadowed: 0 }));
 
@@ -428,7 +459,7 @@ async fn refusals_overrides_and_false_positives_are_counted_per_code() {
     facts::observe_tool_result(dir.path(), arguments.as_object(), &override_reply);
     assert!(!facts::summarize(&store, before).unwrap().contains_key("G-108"));
     let override_reply = Ok(rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(
-        override_tag("G-108", override_tag("G-108", tag("G-114", "accepted"))))]));
+        override_tag("G-108", override_tag("G-108", tag("G-108", "accepted"))))]));
     facts::observe_tool_result(dir.path(), None, &override_reply);
     assert_eq!(facts::summarize(&store, before).unwrap()["G-108"],
         facts::Counts { refused: 0, overridden: 1, false_positive: 0, shadowed: 0 });
