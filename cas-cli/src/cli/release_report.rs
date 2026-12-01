@@ -1906,11 +1906,6 @@ fn assemble_markdown(
         })
         .collect::<Vec<_>>();
     let source_refs = source_reference_line(sources, tag, project_root);
-    let release_pr_label = sources
-        .release_pr
-        .as_ref()
-        .map(|pr| format!("PR #{}", pr.number));
-
     // Page one shows measured, nonzero values only; zeros and missing
     // measurements are named in the counting note instead.
     let mut glance = Vec::<(String, String, String)>::new();
@@ -1944,10 +1939,7 @@ fn assemble_markdown(
         glance.push((
             "GitHub issues closed".to_string(),
             issue_count.to_string(),
-            match &release_pr_label {
-                Some(pr) => format!("Closed from {pr} opening to {CLOSURE_WINDOW_MINUTES} min after merge"),
-                None => "Referenced issues that are closed; no release PR found".to_string(),
-            },
+            "Referenced closures (within the release PR window when available) and closures at or after publication with a comment linking to this release".to_string(),
         ));
     } else {
         zero_notes.push("No GitHub issues are counted in this report's fixes ledger.".to_string());
