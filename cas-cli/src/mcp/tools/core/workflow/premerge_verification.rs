@@ -2741,6 +2741,7 @@ mod tests {
         for category in ["documentation", "evidence", "receipt", "incomplete_close_reason"] {
             let mut issue = simplicity.clone();
             issue.category = category.into();
+            issue.problem = "AC3 evidence is missing".into();
             cases.push((category, vec![issue], true));
         }
         for category in ["missing_validation", "code_duplication", "correctness", "security", "unknown"] {
@@ -2789,7 +2790,7 @@ mod tests {
                 }
             ));
             // A ruling the reviewer already had does not amend anything afterwards.
-            if name == "documentation" { decide("AC1 reads by its outcome").await.unwrap(); }
+            if name == "documentation" { decide("AC3 reads by its outcome").await.unwrap(); }
             if name == "failing_tests" {
                 crate::mcp::tools::core::task::repair_class::record_failing_tests(&root, &task.id, &["ui::list::sorts".into()]);
             }
@@ -2863,14 +2864,22 @@ mod tests {
                 let stale = restarted.prepare_premerge_verification(&task, repo, "factory/w", "main").unwrap_err();
                 assert_eq!(stale.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit");
                 assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id);
-                if name == "documentation" {
-                    // cas-e54c: a live supervisor's decision recorded after the rejection
-                    // amends the criteria, so the unchanged tip is reviewed once more.
-                    decide("AC2 amended after the rejection").await.unwrap();
+                if matches!(name, "documentation" | "evidence") {
+                    // cas-e54c: only a live supervisor's decision recorded after the rejection
+                    // that is about it amends the criteria. An unrelated one keeps both refusals.
+                    decide("AC1 reads by its outcome").await.unwrap();
+                    let refused = restarted.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
+                    assert_eq!(refused.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit", "{name}");
+                    let minted = cas_store::create_verification_dispatch(&root, &task.id, &worker.id, &owner.id,
+                        chrono::Utc::now() + chrono::Duration::minutes(10)).unwrap_err();
+                    assert!(matches!(minted, cas_store::StoreError::PremergeRepairRequiresNewCommit { .. }), "{name}: {minted:?}");
+                    // The decision names the rejected dispatch or the criterion it flagged.
+                    decide(&if name == "documentation" { format!("amends the review {}", dispatch.id) }
+                        else { "AC3 reads by its outcome".into() }).await.unwrap();
                     let held = core.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
-                    assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")));
+                    assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")), "{name}");
                     let amended = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
-                    assert_ne!(amended.id, dispatch.id);
+                    assert_ne!(amended.id, dispatch.id, "{name}");
                 }
                 if name != "cas-2f46" { continue; }
                 // A corrected delivery in this repair cycle gets review, but

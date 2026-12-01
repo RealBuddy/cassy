@@ -1075,10 +1075,12 @@ pub fn get_latest_verification_dispatch(
 }
 
 /// cas-e54c: whether a live registered supervisor recorded a DECISION note on
-/// this task after the rejected review closed. The notes tool stamps
-/// `supervisor_decision` only for that authority, so a worker cannot author
-/// one. The unchanged rejected tip then earns a review of the amended
-/// requirements; without such a note the same tip stays refused.
+/// this task after the rejected review closed, and that note is about the
+/// rejection: it names the rejected dispatch or an acceptance criterion
+/// (`AC<n>`) the rejection flagged. The notes tool stamps `supervisor_decision`
+/// only for that authority, so a worker cannot author one. The unchanged
+/// rejected tip then earns a review of the amended requirements; without such a
+/// note, including an unrelated decision, the same tip stays refused.
 fn premerge_repair_amended_with_conn(
     conn: &Connection,
     task_id: &str,
@@ -1089,16 +1091,36 @@ fn premerge_repair_amended_with_conn(
         [], |row| row.get(0),
     )?;
     if !has_events { return Ok(false); }
-    Ok(conn.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM verification_dispatches d JOIN events e
-              ON e.entity_type = 'task' AND e.entity_id = d.task_id AND e.event_type = 'task_note_added'
-            WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
-              AND json_extract(CASE WHEN json_valid(e.metadata) THEN e.metadata ELSE '{}' END,
-                               '$.supervisor_decision') IS NOT NULL
-              AND julianday(e.created_at) > julianday(d.resolved_at))",
-        params![repair.dispatch_id, task_id], |row| row.get(0),
-    )?)
+    let notes = conn.prepare(
+        "SELECT json_extract(m.meta, '$.supervisor_decision')
+         FROM verification_dispatches d
+         JOIN (SELECT entity_id, created_at,
+                      CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END AS meta
+               FROM events WHERE entity_type = 'task' AND event_type = 'task_note_added') m
+           ON m.entity_id = d.task_id
+         WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
+           AND json_type(m.meta, '$.supervisor_decision') = 'text'
+           AND julianday(m.created_at) > julianday(d.resolved_at)",
+    )?.query_map(params![repair.dispatch_id, task_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if notes.iter().any(|note| note.contains(&repair.dispatch_id)) { return Ok(true); }
+    if notes.is_empty() { return Ok(false); }
+    let Some(rejection) = get_verification_for_dispatch_with_conn(conn, &repair.dispatch_id)? else {
+        return Ok(false);
+    };
+    let flagged: std::collections::HashSet<String> = std::iter::once(rejection.summary.as_str())
+        .chain(rejection.issues.iter().flat_map(|issue|
+            [issue.problem.as_str(), issue.suggestion.as_deref().unwrap_or_default(), issue.code.as_str()]))
+        .flat_map(criteria_named).collect();
+    Ok(notes.iter().flat_map(|note| criteria_named(note)).any(|id| flagged.contains(&id)))
+}
+
+/// The `AC<n>` acceptance criteria a text names, upper-cased.
+fn criteria_named(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_ascii_alphanumeric()).filter_map(|word| {
+        let number = word.get(2..).filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))?;
+        word[..2].eq_ignore_ascii_case("ac").then(|| format!("AC{number}"))
+    })
 }
 
 /// See [`premerge_repair_amended_with_conn`].
