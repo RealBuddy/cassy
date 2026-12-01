@@ -20,6 +20,13 @@ are not a pass. Report a subset by what it ran (`412 tests, 38 files`), never as
 
 ## Check the committed change before parking
 
+Address fixture contract hints when running changed tests. Follow [the real
+producer](../../cas-writing-tests/references/mocking.md#choose-the-boundary)
+before fixing a cast or untyped mock. Add the fixture and producer source locations
+to the existing proof when they matter to the result, using the same evidence as
+[Fake seams](../../cas-qa-craft/references/verifier-evidence-gate.md#fake-seams).
+A hint is not a verdict and does not request another review.
+
 <!-- cas-src:begin -->
 Workers may run exactly `cargo check -p <crate> [-p <crate> ...] --lib` or
 the same command with `--tests`. Choose `--lib` for lib-only edits and `--tests`
