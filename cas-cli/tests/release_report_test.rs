@@ -545,6 +545,90 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn cli_release_report_counts_exact_release_links_after_publication() {
+    let project = TempDir::new().unwrap();
+    fs::write(
+        project.path().join("CHANGELOG.md"),
+        "# Changelog\n\n## [4.53.0] - 2026-11-24\n\n### Fixed\n\n- Count release close-out.\n",
+    )
+    .unwrap();
+    cas_cmd(&project).args(["init", "--yes"]).assert().success();
+    cas_cmd(&project)
+        .args(["config", "set", "issues.repo", "example/project"])
+        .assert()
+        .success();
+
+    let release_url = "https://github.com/example/project/releases/tag/v4.53.0";
+    let issue = |number: u64, closed_at: &str, tag_link: &str| {
+        serde_json::json!({
+            "number": number, "title": "Issue", "state": "CLOSED", "closedAt": closed_at,
+            "comments": [{"body": format!("Fixed in [this release]({tag_link}).")}],
+        })
+    };
+    let in_window = issue(2355, "2026-11-24T07:15:00Z", release_url);
+    let close_out = issue(2380, "2026-11-24T07:22:20Z", release_url);
+    let tagged = serde_json::json!([
+        in_window,
+        close_out,
+        issue(2381, "2026-11-24T07:22:30Z", &format!("{release_url}1")),
+        issue(2340, "2026-11-24T07:12:59Z", release_url),
+    ]);
+    let fake_gh = project.path().join("fake-gh-tagged-closures");
+    cas::test_paths::warm_stub(
+        &fake_gh,
+        &format!(
+            r##"#!/bin/sh
+case "$1 $2 $5 $6" in
+  "release view --repo example/project")
+    printf '%s' '{{"name":"v4.53.0","url":"{release_url}","publishedAt":"2026-11-24T07:13:12Z","isDraft":false,"assets":[]}}'
+    ;;
+  "pr list --state merged")
+    printf '%s' '[{{"number":2408,"title":"Release v4.53.0","body":"Closes #2355","createdAt":"2026-11-24T06:54:20Z","mergedAt":"2026-11-24T07:03:40Z"}}]'
+    ;;
+  "issue list --state all") printf '%s' '[{in_window},{close_out}]' ;;
+  "issue list --state closed")
+    case "$7 $8" in
+      '--search "{release_url}" in:comments closed:>=2026-11-24') printf '%s' '{tagged}' ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+"##,
+        ),
+    );
+
+    let output = cas_cmd(&project)
+        .env("GH_BIN", &fake_gh)
+        .args(["--json", "release", "report", "4.53.0", "--refresh-sources"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let result: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(result["issue_count"], 2, "{result}");
+    let source = fs::read_to_string(project.path().join("docs/release-reports/v4.53.0.md")).unwrap();
+    let ledger = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("| [#"))
+        .map(|line| {
+            let number = line.split(']').next().unwrap();
+            let closed = line.split('|').nth(2).unwrap().trim();
+            (number, closed)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ledger,
+        [
+            ("2355", "24 November 2026 · 2:15 AM ET"),
+            ("2380", "24 November 2026 · 2:22 AM ET"),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_release_report_resolves_main_config_from_a_git_worktree() {
     let project = TempDir::new().unwrap();
     let run = |args: &[&str]| {
