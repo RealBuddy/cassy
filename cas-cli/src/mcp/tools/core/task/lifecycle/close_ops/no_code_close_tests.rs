@@ -118,18 +118,21 @@ async fn never_merge_workflow_proof_closes_without_foreign_delivery_cas_3d72() {
     assert_eq!(unchanged.deliverables.factory_branch_anchor, foreign.deliverables.factory_branch_anchor);
 }
 
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .args(args)
+fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.args(args)
         .current_dir(repo)
         .env("GIT_AUTHOR_NAME", "CAS Test")
         .env("GIT_AUTHOR_EMAIL", "cas@example.test")
         .env("GIT_COMMITTER_NAME", "CAS Test")
         .env("GIT_COMMITTER_EMAIL", "cas@example.test")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
-        .unwrap();
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+    command
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = git_command(repo, args).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -3617,14 +3620,15 @@ async fn replacement_reaches_a_bound_lane_without_override_cas_dae4() {
 #[tokio::test]
 async fn reused_lane_start_attributes_unnamed_delivery_cas_ead0() {
     let mut env = TestEnvGuard::temp_home();
-    for (lane, foreign_after_start, rebase_after_start) in [
-        (LANE, false, false),
-        (LANE, true, false),
+    for (lane, foreign_after_start, sync) in [
+        (LANE, false, None),
+        (LANE, true, None),
         // cas-ff6c: a per-task lane is this task's own; start refuses
         // another task's per-task branch rather than reusing it.
-        ("factory/nocode-worker-cas-ead0", false, false),
-        ("factory/nocode-worker-cas-ead0", true, false),
-        (LANE, false, true),
+        ("factory/nocode-worker-cas-ead0", false, None),
+        ("factory/nocode-worker-cas-ead0", true, None),
+        (LANE, false, Some("rebase")),
+        (LANE, false, Some("merge")),
     ] {
         let f = fixture(&mut env, "main");
         let repo = f.dir.path();
@@ -3673,7 +3677,7 @@ async fn reused_lane_start_attributes_unnamed_delivery_cas_ead0() {
             f.task(id).deliverables.factory_branch_start.as_ref(),
             Some(&boundary)
         );
-        if rebase_after_start {
+        if sync == Some("rebase") {
             // A target update is already integrated work, even when a rebase
             // puts its ordinary foreign-named commit after our start boundary.
             std::fs::write(repo.join("target.rs"), "pub fn integrated() {}\n").unwrap();
@@ -3681,6 +3685,24 @@ async fn reused_lane_start_attributes_unnamed_delivery_cas_ead0() {
             git(repo, &["commit", "-q", "-m", "fix(cas-a0b1): target delivery"]);
             git(repo, &["push", "-q", "origin", "main"]);
             git(&worker_path, &["rebase", "origin/main"]);
+        }
+        if sync == Some("merge") {
+            std::fs::write(repo.join("target.rs"), "pub fn integrated() {}\n").unwrap();
+            git(repo, &["add", "target.rs"]);
+            let commit_at = |date: &str, subject: &str| {
+                let output = git_command(repo, &["commit", "-q", "--allow-empty", "-m", subject])
+                    .env("GIT_COMMITTER_DATE", date)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            };
+            commit_at("2026-03-01T00:00:00Z", "fix(cas-a0b1): target delivery");
+            git(&worker_path, &["merge", "-q", "--no-edit", "main"]);
+            for day in 1..=7 {
+                commit_at(&format!("2026-02-{day:02}T00:00:00Z"), "Advance target");
+            }
+            commit_at("2026-04-01T00:00:00Z", "Publish target");
+            git(repo, &["push", "-q", "origin", "main"]);
         }
         if foreign_after_start {
             std::fs::write(worker_path.join("foreign.rs"), "pub fn foreign() {}\n").unwrap();
