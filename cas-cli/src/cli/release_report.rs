@@ -1152,7 +1152,9 @@ fn parse_changelog_section(content: &str, version: &str) -> Option<ChangelogSect
                 .unwrap_or(value)
                 .trim()
                 .to_string();
-        } else if let Some(value) = line.trim_start().strip_prefix("- ") {
+        } else if let Some(value) = line.strip_prefix("- ") {
+            // Only a column-zero bullet starts an entry; an indented bullet is
+            // a sub-point of the entry above and joins its text below.
             if let Some(entry) = current.take() {
                 entries.push(entry);
             }
@@ -1288,6 +1290,11 @@ fn plain_change_title(title: &str) -> String {
         .trim_matches('*')
         .trim()
         .replace(';', ",");
+    // A first word with its own capitals (`macOS`, `iOS`) is a name as written.
+    let first_word = title.split_whitespace().next().unwrap_or_default();
+    if first_word.chars().any(char::is_uppercase) {
+        return title;
+    }
     let mut chars = title.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -1359,7 +1366,9 @@ fn changelog_changes(body: &str) -> Vec<ShippedChange> {
             titled_has_entry |= line.starts_with("- ");
             text.push(' ');
             text.push_str(trimmed);
-        } else if let Some(value) = line.trim_start().strip_prefix("- ") {
+        } else if let Some(value) = line.strip_prefix("- ") {
+            // Column-zero bullets are changes; indented ones are sub-points of
+            // the bullet above and fall through to its continuation text.
             flush_bullet(&mut bullet, &kind, &mut changes);
             bullet = Some(value.trim().to_string());
         } else if let Some(text) = bullet.as_mut() {
@@ -3554,6 +3563,43 @@ mod tests {
             "The report reports supervisor delivery evidence without truncation."
         );
         assert!(heading_from_entry(&section.entries[0].text).starts_with('`'));
+    }
+
+    /// GH #2328: an indented sub-bullet belongs to its parent entry. It is
+    /// neither counted nor charted, in an untitled or a grouped heading, and a
+    /// title keeps the case a product name was written in.
+    #[test]
+    fn indented_sub_bullets_are_not_separate_changes_gh_2328() {
+        let section = parse_changelog_section(
+            "## [9.99.4] - 2026-12-01\n\n### Fixed\n\n\
+             - **macOS test fixtures stay private** — Was: shared. Now: per run.\n\
+             - **A worker's sandbox covers only its own task** — Was: wide. Now:\n\
+             \x20 narrow.\n\
+             \x20 - Git paths are exact.\n\
+             \x20 - `factory.claude.worker_sandbox=off` restores the old launch.\n\n\
+             ### Added — Factory\n\n\
+             - **Sandboxed workers** — Was: none. Now: sandboxed.\n\
+             \x20 - Write and Edit stay guarded.\n\
+             - **Task notes tail** — Was: lost. Now: kept.\n",
+            "9.99.4",
+        )
+        .expect("section");
+
+        let titles = changelog_changes(&section.body)
+            .into_iter()
+            .map(|change| change.title)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            vec![
+                "macOS test fixtures stay private",
+                "A worker's sandbox covers only its own task",
+                "Sandboxed workers",
+                "Task notes tail",
+            ]
+        );
+        assert_eq!(section.entries.len(), 4);
+        assert!(section.entries[1].text.contains("Git paths are exact."));
     }
 
     #[test]
