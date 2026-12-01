@@ -184,6 +184,17 @@ pub(crate) fn changed_tests(
     paths: &[String],
     owned: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Identity>> {
+    select_changed_tests(repo, base, head, paths, owned, None)
+}
+
+fn select_changed_tests(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    paths: &[String],
+    owned: Option<&BTreeSet<String>>,
+    mut fixture_hint: Option<&mut dyn FnMut(&str, usize)>,
+) -> Result<Vec<Identity>> {
     let mut selected = BTreeSet::new();
     for path in paths.iter().filter(|path| javascript(path)) {
         if !safe_path(path) {
@@ -245,11 +256,18 @@ pub(crate) fn changed_tests(
             bail!("Vue component {path} requires related-test proof");
         }
         let test_file = self::test_file(path);
-        let all = match parsed_tests(path, &source, &[(1, usize::MAX)], false) {
-            Ok(all) => all,
-            // The caller widens an unclassifiable source to related/package proof.
-            Err(error) => return Err(error),
-        };
+        let tree = source_tree(path, &source)?;
+        let root = tree.root_node();
+        if let Some(report) = fixture_hint.as_deref_mut()
+            && test_file && matches!(Path::new(path).extension().and_then(|ext| ext.to_str()), Some("ts" | "tsx" | "mts" | "cts"))
+        {
+            let mut sites = BTreeSet::new();
+            fixture_hint_lines(root, &source, &lines, &mut sites);
+            for line in sites {
+                report(path, line);
+            }
+        }
+        let all = tests_from_tree(root, path, &source, &[(1, usize::MAX)], false)?;
         let only_deletions = lines.iter().all(|(start, end)| start > end);
         if test_file && all.is_empty() && !source.trim().is_empty() && !only_deletions {
             bail!(
@@ -264,7 +282,7 @@ pub(crate) fn changed_tests(
             .into_iter()
             .map(|(identity, body, _)| (identity, body))
             .collect();
-        for (identity, body, _) in parsed_tests(path, &source, &lines, true)? {
+        for (identity, body, _) in tests_from_tree(root, path, &source, &lines, true)? {
             // Hunk lines may contain several calls. Repeating an unchanged
             // neighbour would violate the delivery-only selection contract.
             if previous.get(&identity) != Some(&body) {
@@ -273,6 +291,47 @@ pub(crate) fn changed_tests(
         }
     }
     Ok(selected.into_iter().collect())
+}
+
+fn fixture_hint_lines(node: Node<'_>, source: &str, lines: &[(usize, usize)], sites: &mut BTreeSet<usize>) {
+    if !overlaps(node, lines) {
+        return;
+    }
+    let hint = if node.kind() == "as_expression"
+        && let (Some(value), Some(assertion)) = (node.named_child(0), node.named_child(1))
+    {
+        text(assertion, source) == "never" || bare_fixture_literal(value)
+    } else if node.kind() == "call_expression"
+        && let Some(method) = node.child_by_field_name("function")
+        && let Some(property) = method.child_by_field_name("property")
+        && matches!(text(property, source), "mockReturnValue" | "mockResolvedValue" | "mockReturnValueOnce" | "mockResolvedValueOnce")
+        && let Some(mock) = method.child_by_field_name("object")
+        && mock.kind() == "call_expression"
+        && mock.child_by_field_name("function").is_some_and(|name| matches!(text(name, source), "vi.fn" | "jest.fn"))
+        && mock.child_by_field_name("type_arguments").is_none()
+        && mock.child_by_field_name("arguments").is_some_and(|args| args.named_child_count() == 0)
+        && let Some(value) = node.child_by_field_name("arguments").and_then(|args| args.named_child(0))
+    {
+        overlaps(value, lines) && bare_fixture_literal(value)
+    } else {
+        false
+    };
+    if hint {
+        sites.insert(node.start_position().row + 1);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        fixture_hint_lines(child, source, lines, sites);
+    }
+}
+
+fn bare_fixture_literal(mut value: Node<'_>) -> bool {
+    while matches!(value.kind(), "parenthesized_expression" | "as_expression")
+        && let Some(inner) = value.named_child(0)
+    {
+        value = inner;
+    }
+    matches!(value.kind(), "object" | "array")
 }
 
 fn changed_data_import(repo: &Path, base: &str, head: &str, path: &str, source: &str, old: &str) -> Result<Option<String>> {
@@ -906,14 +965,24 @@ fn parsed_tests(
     strict: bool,
 ) -> Result<Vec<(Identity, String, Option<Expansion>)>> {
     let tree = source_tree(path, source)?;
+    tests_from_tree(tree.root_node(), path, source, lines, strict)
+}
+
+fn tests_from_tree(
+    root: Node<'_>,
+    path: &str,
+    source: &str,
+    lines: &[(usize, usize)],
+    strict: bool,
+) -> Result<Vec<(Identity, String, Option<Expansion>)>> {
     let mut aliases = BTreeMap::new();
-    imported_aliases(tree.root_node(), source, &mut aliases);
+    imported_aliases(root, source, &mut aliases);
     if strict {
-        reject_retry_configuration(tree.root_node(), source, path, &aliases, false)?;
+        reject_retry_configuration(root, source, path, &aliases, false)?;
     }
     let mut tests = Vec::new();
     walk(
-        tree.root_node(),
+        root,
         source,
         path,
         lines,
@@ -1816,7 +1885,10 @@ pub(crate) fn execute(cas_root: &Path, args: &[String], cwd: &Path, test_env: &[
     let mut tests = Vec::new();
     let mut widened = BTreeMap::new();
     for file in &files {
-        match changed_tests(&repo, &base, &head, std::slice::from_ref(file), None) {
+        let mut report = |path: &str, line| {
+            eprintln!("FIXTURE_CONTRACT_HINT {path}:{line}: If this value stands in for a producer, check it against the producer's actual return type (e.g. `satisfies` instead of a cast) and runtime invariants.");
+        };
+        match select_changed_tests(&repo, &base, &head, std::slice::from_ref(file), None, Some(&mut report)) {
             Ok(selected) if !selected.is_empty() => tests.extend(selected),
             result => {
                 let cause = result.err().map(|error| format!("{error:#}")).unwrap_or_else(|| "no static changed-test selection".into());
@@ -3251,6 +3323,48 @@ mod tests {
 
     fn id(path: &str, name: &str) -> Identity {
         Identity::exact(path, name)
+    }
+
+    #[test]
+    fn changed_fixture_hints_keep_the_selected_tests_cas_10f0() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            super::super::git(repo.path(), &[
+                &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null"],
+                args,
+            ].concat()).unwrap()
+        };
+        let path = "reaction.test.ts";
+        let source = r#"import { it, vi } from 'vitest';
+import { readReaction } from './producer';
+type Reaction = Awaited<ReturnType<typeof readReaction>>;
+it('reaction', () => {
+  const unchanged = { step: 'saved' } as never;
+});
+"#;
+        git(&["init", "--quiet"]);
+        std::fs::write(repo.path().join("producer.ts"),
+            "export async function readReaction() { return { step: 'finished', progress: 1, currentDraft: 'draft-1' } as const; }").unwrap();
+        std::fs::write(repo.path().join(path), source).unwrap();
+        git(&["add", "producer.ts", path]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        std::fs::write(repo.path().join(path), source.replace("});", r#"  vi.fn<typeof readReaction>().mockResolvedValue({ step: 'saved', progress: 0.5 } as never);
+  const projected = { step: 'finished' } as Reaction;
+  vi.fn().mockResolvedValueOnce({ step: 'finished' });
+  vi.fn().mockReturnValue({ step: 'finished', progress: 1, currentDraft: 'draft-1' } satisfies Reaction);
+  vi.fn<typeof readReaction>().mockResolvedValue({ step: 'finished', progress: 1, currentDraft: 'draft-1' });
+  const checked: Reaction = { step: 'finished', progress: 1, currentDraft: 'draft-1' };
+  const literal = { step: 'finished' } as const;
+});"#)).unwrap();
+        git(&["commit", "--quiet", "-am", "delivery"]);
+
+        let mut hints = Vec::new();
+        let selected = select_changed_tests(repo.path(), "HEAD^", "HEAD", &[path.into()], None, Some(&mut |file, line| {
+            assert_eq!(file, path);
+            hints.push(line);
+        })).unwrap();
+        assert_eq!(hints, [6, 7, 8]);
+        assert_eq!(selected, [id(path, "reaction")]);
     }
 
 
