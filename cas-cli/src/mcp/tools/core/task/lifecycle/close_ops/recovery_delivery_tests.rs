@@ -2477,12 +2477,28 @@ async fn missing_stability_proof_warns_and_parks_without_override_gh2041() {
         .packages().is_empty());
 }
 
+/// The request arguments of the command a refusal emits (its backticked span
+/// containing every needle); prose and reason wording stay free to change.
+fn emitted_command(refusal: &str, needles: &[&str]) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let command = refusal.split('`').find(|part| needles.iter().all(|needle| part.contains(needle)))?;
+    let mut arguments = serde_json::Map::new();
+    for token in shell_words::split(command).unwrap() {
+        if let Some((key, value)) = token.split_once('=') {
+            if key == "action" { continue; }
+            arguments.insert(key.into(), if key == "supervisor_override" {
+                serde_json::Value::Bool(value.parse().unwrap())
+            } else { value.into() });
+        }
+    }
+    Some(arguments)
+}
+
 /// pulse-card PR638: a worker anchor and a foreign test follow-up are already
 /// integrated, but neither merge CI nor a supervisor's note is a review verdict.
 #[tokio::test]
 async fn contained_pr_accepts_authenticated_supervisor_review_cas_b73e() {
     let mut env = TestEnvGuard::temp_home();
-    for history in ["review", "typed-error", "legacy-error", "absent"] {
+    for history in ["review", "typed-error", "legacy-error", "typed-rejected", "absent"] {
     let f = fixture_with_surface(&mut env, "service.py", false);
     let repo = f.dir.path();
     let root = repo.join(".cas");
@@ -2528,8 +2544,8 @@ async fn contained_pr_accepts_authenticated_supervisor_review_cas_b73e() {
     });
     let verifications = supervisor.open_verification_store().unwrap();
     let mut prior_error = None;
-    if history.ends_with("error") {
-        let dispatch = (history == "typed-error").then(|| {
+    if history.ends_with("error") || history.ends_with("rejected") {
+        let dispatch = history.starts_with("typed").then(|| {
             let proof = crate::mcp::tools::core::task::lifecycle::repository_proof::capture_repository_proof_at_target(
                 repo, "main", vec![f.final_tip.clone()],
             ).unwrap();
@@ -2540,7 +2556,7 @@ async fn contained_pr_accepts_authenticated_supervisor_review_cas_b73e() {
             ).unwrap()
         });
         let mut error = cas_types::Verification::new("ver-bwrap-error".into(), TASK.into());
-        error.status = VerificationStatus::Error;
+        error.status = if history.ends_with("rejected") { VerificationStatus::Rejected } else { VerificationStatus::Error };
         error.summary = "Reviewer sandbox startup failed before review".into();
         error.dispatch_id = dispatch.as_ref().map(|dispatch| dispatch.id.clone());
         if dispatch.is_some() {
@@ -2565,19 +2581,28 @@ async fn contained_pr_accepts_authenticated_supervisor_review_cas_b73e() {
     assert!(crate::gates::codes_in(&held).contains(&"G-70"), "{held}");
     assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
     assert_eq!(serde_json::to_value(cas_store::get_latest_verification_dispatch(&root, TASK).unwrap()).unwrap(), serde_json::to_value(&dispatch_before).unwrap());
+    if history == "typed-rejected" {
+        // A rejection keeps its authority: G-70 recommends no override, the
+        // override itself is refused, and the verdict survives both. The route
+        // it names declines the delivery so a correction is reviewed again.
+        assert!(emitted_command(&held, &["supervisor_override=true"]).is_none(), "{held}");
+        let overridden = text(supervisor.cas_task_close(Parameters(TaskCloseRequest {
+            id: TASK.into(), reason: Some("Reviewed the integrated historical delivery".into()),
+            commit_receipt: Some(f.final_tip.clone()), supervisor_override: Some(true),
+            no_delivery: None, stranded_branch_override: None, search_manifest: None,
+        })).await.unwrap());
+        assert!(crate::gates::codes_in(&overridden).contains(&"G-70"), "{overridden}");
+        assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
+        assert_eq!(verifications.get_latest_for_task(TASK).unwrap().unwrap().status, VerificationStatus::Rejected);
+        let route = emitted_command(&held, &["task action=request_changes"]).unwrap_or_else(|| panic!("{held}"));
+        supervisor.cas_task_request_changes(Parameters(serde_json::from_value(route.into()).unwrap())).await.unwrap();
+        assert_ne!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
+        continue;
+    }
     if history != "review" {
         // Replay the machine command actually emitted by G-70, including its
         // reason; changes to human prose or reason wording cannot break this.
-        let command = held.split('`').find(|part| part.contains("task action=close") && part.contains("supervisor_override=true")).unwrap();
-        let mut arguments = serde_json::Map::new();
-        for token in shell_words::split(command).unwrap() {
-            if let Some((key, value)) = token.split_once('=') {
-                if key == "action" { continue; }
-                arguments.insert(key.into(), if key == "supervisor_override" {
-                    serde_json::Value::Bool(value.parse().unwrap())
-                } else { value.into() });
-            }
-        }
+        let arguments = emitted_command(&held, &["task action=close", "supervisor_override=true"]).unwrap();
         let replay = || Parameters(serde_json::from_value::<TaskCloseRequest>(arguments.clone().into()).unwrap());
         assert_eq!(replay().0.id, TASK);
         assert_eq!(replay().0.commit_receipt.as_deref(), Some(f.final_tip.as_str()));

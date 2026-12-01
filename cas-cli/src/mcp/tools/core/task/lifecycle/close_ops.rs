@@ -9076,6 +9076,7 @@ impl CasCore {
                     },
                 };
                 let mut superseded_approved_verdict_id = None;
+                let mut rejected_review_dispatch = None;
 
                 let resolved_verdict = match report_gate.approval() {
                     Some(approval) => Ok(Some(approval.verdict.clone())),
@@ -9106,6 +9107,7 @@ impl CasCore {
                         dispatch.id, verdict.id, verdict.summary
                     );
                     close_notes.record(&mut task, &rejection_note);
+                    rejected_review_dispatch = Some(dispatch.id.clone());
                     typed_dispatch = None;
                 }
 
@@ -9604,6 +9606,10 @@ impl CasCore {
                                 format!(
                                     "PRE-MERGE APPROVAL MISSING: no-code report {} has no approved independent verdict for its current report. Close does not dispatch a post-merge verifier. The report closes on a fresh approval that matches it: request changes so it is delivered and reviewed again.",
                                     task.id,
+                                )
+                            } else if let Some(dispatch) = rejected_review_dispatch.as_deref() {
+                                gate_text::rejected_premerge_review(
+                                    &task.id, dispatch, crate::mcp::tools::core::guidance::supervisor_prefix(),
                                 )
                             } else {
                                 format!(
