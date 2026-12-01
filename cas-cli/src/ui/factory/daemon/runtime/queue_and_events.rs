@@ -17790,7 +17790,7 @@ mod tests {
             "a caller-settable source must not by itself buy a PTY write into the supervisor pane"
         );
 
-        let fyi = lifecycle_prompt_source(LifecycleTransition::ReadyReopened, 42);
+        let fyi = lifecycle_prompt_source(LifecycleTransition::Closed, 42);
         assert!(
             !FactoryDaemon::delivery_should_nudge_pane(
                 &data,

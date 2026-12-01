@@ -1175,7 +1175,7 @@ async fn owner_and_worker_host_send_directly_and_lifecycle_notices_survive_park_
         core.set_agent_id_for_testing("worker".into());
         let tasks = crate::store::open_task_store_local(&root).unwrap();
         for (kind,old,new,occurrence) in [
-            (Transition::Started,crate::types::TaskStatus::Open,crate::types::TaskStatus::InProgress,"started"),
+            (Transition::Closed,crate::types::TaskStatus::InProgress,crate::types::TaskStatus::Closed,"closed"),
             (Transition::Blocked,crate::types::TaskStatus::InProgress,crate::types::TaskStatus::Blocked,"blocked"),
         ] {
             let mut current = lifecycle_task.clone(); current.status = new; tasks.update(&current).unwrap();

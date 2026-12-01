@@ -254,7 +254,7 @@ pub use loop_store::{LOOP_SCHEMA, LoopStore, SqliteLoopStore};
 pub use verification_store::{
     IssuedVerifierCapability, ParentDependencyUpdate, ProofScopeCorrectionOutcome,
     REPEAT_REVIEW_REQUIRED, REQUEST_CHANGES_AUDIT_PREFIX, RequestChangesBoundary, RequestChangesOutcome,
-    SqliteVerificationStore, TaskReopenLifecycleOutbox,
+    SqliteVerificationStore,
     VERIFICATION_DISPATCH_REPOSITORY_PROOF_STATEMENT, VERIFICATION_DISPATCH_REVIEWED_PROOF_STATEMENT,
     VERIFICATION_DURATION_SOURCE_STATEMENT,
     VERIFICATION_SCHEMA, VERIFICATION_ISSUE_TRIAGE_STATEMENT, VERIFICATION_ISSUE_IMPACT_STATEMENT,

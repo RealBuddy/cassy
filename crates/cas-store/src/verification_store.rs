@@ -19,9 +19,6 @@ use crate::error::StoreError;
 use crate::event_store::record_event_with_conn;
 use std::fmt;
 
-use crate::supervisor_queue_store::{
-    NotificationPriority, SqliteSupervisorQueueStore, SupervisorQueueStore,
-};
 use crate::task_store::SqliteTaskStore;
 use cas_types::{
     Agent, AgentRole, AgentStatus, AgentType, Dependency, DependencyType, Event, EventEntityType,
@@ -30,15 +27,6 @@ use cas_types::{
     VerificationProvenance, VerificationRecoveryAction, VerificationStatus, VerificationType,
     VerifierCapability, WorkerDeliveryState,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskReopenLifecycleOutbox {
-    pub supervisor_id: String,
-    pub payload: String,
-    pub priority: NotificationPriority,
-    pub transition_key: String,
-    pub prompt_delivered_at: Option<DateTime<Utc>>,
-}
 
 #[derive(Debug, Clone)]
 pub enum ParentDependencyUpdate {
@@ -2185,16 +2173,14 @@ fn invalidate_drifted_dispatch(conn: &Connection, dispatch: &VerificationDispatc
 
 /// Reopen a closed task and invalidate its reusable proof as one durable mutation.
 ///
-/// The full task row, optional parent dependency replacement, task event/recording,
-/// and durable supervisor lifecycle occurrence share the same immediate transaction.
+/// The full task row, optional parent dependency replacement and task event/recording
+/// share the same immediate transaction.
 /// Any injected or real failure therefore leaves the prior closed proof cycle intact.
-#[allow(clippy::too_many_arguments)]
 pub fn reopen_closed_task_atomic(
     cas_dir: &Path,
     task: &Task,
     expected_updated_at: DateTime<Utc>,
     parent_dependency: ParentDependencyUpdate,
-    lifecycle_outbox: Option<&TaskReopenLifecycleOutbox>,
 ) -> Result<Option<VerificationDispatch>> {
     reopen_terminal_task_atomic(
         cas_dir,
@@ -2202,7 +2188,6 @@ pub fn reopen_closed_task_atomic(
         TaskStatus::Closed,
         expected_updated_at,
         parent_dependency,
-        lifecycle_outbox,
     )
 }
 
@@ -2210,14 +2195,13 @@ pub fn reopen_closed_task_atomic(
 ///
 /// `expected_status` keeps the compare-and-swap explicit: callers cannot use
 /// this as a generic status rewrite, and a concurrent terminal-state mutation
-/// leaves the original row and lifecycle outbox untouched.
+/// leaves the original row untouched.
 pub fn reopen_terminal_task_atomic(
     cas_dir: &Path,
     task: &Task,
     expected_status: TaskStatus,
     expected_updated_at: DateTime<Utc>,
     parent_dependency: ParentDependencyUpdate,
-    lifecycle_outbox: Option<&TaskReopenLifecycleOutbox>,
 ) -> Result<Option<VerificationDispatch>> {
     if !matches!(expected_status, TaskStatus::Closed | TaskStatus::Cancelled) {
         return Err(StoreError::Parse(
@@ -2231,10 +2215,6 @@ pub fn reopen_terminal_task_atomic(
     }
 
     SqliteEventStore::open(cas_dir)?;
-    if lifecycle_outbox.is_some() {
-        let supervisor_queue = SqliteSupervisorQueueStore::open(cas_dir)?;
-        supervisor_queue.init()?;
-    }
     let store = SqliteVerificationStore::open(cas_dir)?;
     let tx = crate::shared_db::begin_immediate_pooled(&store.conn)?;
 
@@ -2306,23 +2286,6 @@ pub fn reopen_terminal_task_atomic(
         format!("Task reopened: {}", task.title),
     );
     record_event_with_conn(&tx, &event)?;
-
-    if let Some(outbox) = lifecycle_outbox {
-        tx.execute(
-            "INSERT INTO supervisor_queue
-             (supervisor_id, event_type, payload, priority, created_at, transition_key,
-              prompt_delivered_at)
-             VALUES (?1, 'task_lifecycle', ?2, ?3, ?4, ?5, ?6)",
-            params![
-                outbox.supervisor_id,
-                outbox.payload,
-                i32::from(outbox.priority),
-                task.updated_at.to_rfc3339(),
-                outbox.transition_key,
-                outbox.prompt_delivered_at.map(|at| at.to_rfc3339()),
-            ],
-        )?;
-    }
 
     tx.commit()?;
     Ok(dispatch)
