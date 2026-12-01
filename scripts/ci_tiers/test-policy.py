@@ -23,6 +23,7 @@ class PolicyTests(unittest.TestCase):
         # Workflow sources the behavioural cases below read beyond the registry.
         cls.files.update(['.github/actions/setup-rust-linux/action.yml', '.github/workflows/release.yml', '.github/workflows/lane.yml', '.github/workflows/full-validation.yml', '.github/actions/run-script-suite-tests/action.yml'])
         cls.files.update(['.github/actions/setup-linux-linker/action.yml', '.github/workflows/release-prebuild.yml'])
+        cls.files.add('scripts/ci-retry.sh')
 
     def setUp(self):
         self.owner = tempfile.TemporaryDirectory(prefix='ci-policy-')
@@ -288,6 +289,9 @@ out = pathlib.Path(args[args.index('--dir')+1]); out.mkdir(parents=True, exist_o
 shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
 ''')
         gh.chmod(0o755)
+        sleep = bin_dir/'sleep'
+        sleep.write_text('#!/bin/sh\nexit 0\n')
+        sleep.chmod(0o755)
         build = next(s for s in job['steps'] if shlex.split(s.get('run', ''))[-5:] == ['cargo', 'build', '-p', 'cas', '--no-default-features'])
         for cached, available, runnable, expected_run in [
             ('', True, True, ''),
@@ -1232,7 +1236,7 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
         action = policy.load(self.root / '.github/actions/run-script-suite-tests/action.yml')
         run = action['runs']['steps'][-1]['run']
         scripts = self.root / 'scripts'
-        scripts.mkdir()
+        scripts.mkdir(exist_ok=True)
         shutil.copyfile(policy.ROOT / 'scripts/ci-script-tests-for-diff.py',
                         scripts / 'ci-script-tests-for-diff.py')
         # Registered provisioned names exercise the action's real selection.

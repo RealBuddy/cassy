@@ -197,8 +197,8 @@ jobs:
           fi
           bin_dir="$RUNNER_TEMP/cas-bin"
           mkdir -p "$bin_dir" "$RUNNER_TEMP/cas-home"
-          gh release download --repo "$GITHUB_REPOSITORY" \
-            --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
+          bash scripts/ci-retry.sh gh release download --repo "$GITHUB_REPOSITORY" \
+            --clobber --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/cas-x86_64-unknown-linux-gnu.tar.gz" -C "$bin_dir"
           HOME="$RUNNER_TEMP/cas-home" "$bin_dir/cas" sync agents-md --check
 
@@ -432,7 +432,7 @@ jobs:
         # start base is a fallback only when the target cannot be resolved.
         run: |
           record="refs/cas/delivery-base/$GITHUB_REF_NAME"
-          git fetch --no-tags --quiet origin "+$record:$record" 2>/dev/null || true
+          bash scripts/ci-retry.sh git fetch --no-tags --quiet origin "+$record:$record" 2>/dev/null || true
           python3 scripts/ci-test-impact.py history
           python3 scripts/ci-test-impact.py lane --phase plan --out target/ci-impact/lane.json \
             --recorded-base-ref "$record" --github-output "$GITHUB_OUTPUT"
@@ -639,7 +639,7 @@ jobs:
           browser="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           libraries="$(ldd "$browser")"
           if grep -q 'not found' <<< "$libraries"; then
-            npx playwright install-deps chromium
+            bash "$GITHUB_WORKSPACE/scripts/ci-retry.sh" npx playwright install-deps chromium
           else
             echo "Chromium libraries present; skipping apt dependencies"
           fi

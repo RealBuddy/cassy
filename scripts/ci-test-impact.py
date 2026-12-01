@@ -25,6 +25,8 @@ import urllib.request
 from urllib.parse import urlparse
 import zipfile
 
+from ci_download import retry_download
+
 VERSION = 1
 SAFE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
 # The capped worker's positive named-filter grammar (factory_worker_check::named_filter).
@@ -538,11 +540,13 @@ def github_fetcher():
     def fetch(path):
         request = urllib.request.Request("https://api.github.com/repos/" + repo + path,
             headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"})
-        with opener.open(request, timeout=15) as response:
-            data = response.read(5_000_001)
-            if len(data) > 5_000_000:
-                raise ValueError("proof response too large")
-            return data
+        def read():
+            with opener.open(request, timeout=15) as response:
+                data = response.read(5_000_001)
+                if len(data) > 5_000_000:
+                    raise ValueError("proof response too large")
+                return data
+        return retry_download(read)
     return repo, fetch
 
 
