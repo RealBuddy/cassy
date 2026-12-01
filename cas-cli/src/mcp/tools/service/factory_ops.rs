@@ -2731,7 +2731,7 @@ fn factory_provision_build_compatibility(
     };
     if daemon_build != provisioner_build {
         return FactoryProvisionBuildCheck::Mismatch(format!(
-            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session={session_arg}`. Only daemons too old to support reexec require stopping with `cas factory kill {session_arg}` and relaunching `cas factory` before spawning."
+            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session={session_arg}`. Only daemons too old to support reexec require stopping with `cas kill {session_arg}` and relaunching `cas factory` before spawning."
         ));
     }
     FactoryProvisionBuildCheck::Compatible
@@ -15490,16 +15490,16 @@ mod tests {
         assert!(message.contains(&provisioner_build), "{message}");
         // The recovery commands are copy-pasted into a shell, so a session
         // with a space must still parse back to one session argument.
-        let command_args = |verb: &str| {
-            let start = message.find(&format!("cas factory {verb}")).expect("recovery command");
+        let command_args = |command: &str| {
+            let start = message.find(command).expect("recovery command");
             shell_words::split(message[start..].split('`').next().unwrap())
                 .expect("recovery command parses")
         };
         assert_eq!(
-            command_args("reexec"),
+            command_args("cas factory reexec"),
             ["cas", "factory", "reexec", &format!("--session={session}")]
         );
-        assert_eq!(command_args("kill"), ["cas", "factory", "kill", session]);
+        assert_eq!(command_args("cas kill"), ["cas", "kill", session]);
 
         let queue = crate::store::open_spawn_queue_store(&cas_root).expect("open spawn queue");
         assert!(queue.peek(10).expect("read spawn queue").is_empty());
