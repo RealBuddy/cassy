@@ -8537,12 +8537,10 @@ impl CasCore {
                     let park_anchor = anchor.clone();
 
                     if let Some(source) = park_anchor.as_deref() {
-                        match crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
+                        if let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_advisory(
                             self, &task, source, req.reason.as_deref().unwrap_or_default(),
                         ) {
-                            Ok(Some(receipt)) => close_notes.record(&mut parking, &receipt),
-                            Ok(None) => {}
-                            Err(error) => gate_refusals.push(error.to_string()),
+                            close_notes.record(&mut parking, &receipt);
                         }
                     }
 
@@ -11072,9 +11070,9 @@ impl CasCore {
                     parking.deliverables.historical_factory_branch_anchors.clear();
                     parking.deliverables.parked_branch = None;
                 } else if let Some(source) = parking.deliverables.factory_branch_anchor.as_deref()
-                    && let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_admission(
+                    && let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_advisory(
                         self, &task, source, req.reason.as_deref().unwrap_or_default(),
-                    ).map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error.to_string()))?
+                    )
                 {
                     close_notes.record(&mut parking, &receipt);
                 }

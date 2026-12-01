@@ -20,15 +20,14 @@ A configured pre-push hook gives early feedback; CI owns that proof.
 <!-- cas-src:end -->
 Green lane CI on the exact tip plus named tests is the proof; missing local receipts warn. Park never runs checks.
 
-After pushing a code delivery, run
+After pushing a code delivery, you can optionally run
 `verification action=self_review task_id=<id> head_sha=<tip> summary="<planned close reason>"`.
 For `local_merge`, use the committed local tip. Read the result with
 `verification action=self_review task_id=<id>`. This uses the same prompt, model and
-candidate as pre-merge review, and returns findings before you park. Fix blockers in
-this session and submit each corrected tip. A source, criteria, evidence or close-reason
-change needs a new self-review. G-170 refuses a missing, pending, stale or nonpassing
-self-verdict and includes its findings. Park records the passing receipt. The supervisor
-still requests its independent verifier after park; self-review grants no merge approval.
+candidate as pre-merge review and returns findings before park. Park records a current
+passing receipt; missing, pending, stale or failing results produce an advisory and
+an allowed G-170 fact. Self-review never refuses park. The supervisor still requests
+its independent verifier after park; self-review grants no merge approval.
 
 ## Rule-driven sites
 

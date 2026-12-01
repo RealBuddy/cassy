@@ -111,13 +111,13 @@ pub(super) fn attention(
     Ok(())
 }
 
-// gate[G-170 park as-of]: Worker self-review must pass at the delivered source and review context
-pub(crate) fn park_admission(
+// gate[G-170 notice]: Advisory worker self-review at the delivered source and review context
+pub(crate) fn park_advisory(
     core: &CasCore,
     task: &Task,
     source: &str,
     reason: &str,
-) -> cas_store::Result<Option<String>> {
+) -> Option<String> {
     let check = || -> Result<Option<String>, String> {
         let Ok(id) = core.get_registered_agent_id_read_only() else {
             return Ok(None);
@@ -137,26 +137,36 @@ pub(crate) fn park_admission(
         {
             return Ok(None);
         }
-        if read::<Request>(&latest_path(&core.cas_root, &task.id))?.is_none()
-            && (task.status == TaskStatus::AwaitingMerge
-                || task.deliverables.parked_branch.is_some()
-                || !task.deliverables.handoff_branches.is_empty())
-        {
-            return Ok(None);
-        }
-        park_receipt(core, task, source, reason).map(Some)
+        review_receipt(core, task, source, reason).map(Some)
     };
-    check().map_err(|e| cas_store::StoreError::Parse(crate::gates::tag("G-170", e)))
+    match check() {
+        Ok(receipt) => receipt,
+        Err(detail) => {
+            tracing::warn!(task_id = %task.id, %detail, "worker self-review advisory; park proceeds");
+            let recorded = crate::store::open_event_store(&core.cas_root)
+                .map_err(|error| error.to_string())
+                .and_then(|store| crate::gates::facts::record_allowed(
+                    store.as_ref(), &["G-170"], Some(&task.id),
+                    &core.get_registered_agent_id_read_only().unwrap_or_default(), "mcp", &detail,
+                ).map_err(|error| error.to_string()));
+            let mut note = format!("SELF_REVIEW_ADVISORY: {detail}");
+            if let Err(error) = recorded {
+                tracing::warn!(task_id = %task.id, %error, "worker self-review advisory count unavailable");
+                note.push_str(&format!("; count unavailable: {error}"));
+            }
+            Some(note)
+        }
+    }
 }
 
-pub(crate) fn park_receipt(
+pub(crate) fn review_receipt(
     core: &CasCore,
     task: &Task,
     source: &str,
     reason: &str,
 ) -> Result<String, String> {
     let request: Request = read(&latest_path(&core.cas_root, &task.id))?
-        .ok_or("worker_self_review_required: run verification action=self_review with task_id, head_sha and summary (the planned close reason)")?;
+        .ok_or("worker_self_review_missing")?;
     let dispatch = cas_store::get_verification_dispatch(&core.cas_root, &request.dispatch_id)
         .map_err(|e| e.to_string())?;
     let candidate = candidate_for_dispatch(&core.cas_root, &dispatch)?
@@ -169,14 +179,14 @@ pub(crate) fn park_receipt(
         || candidate.source_sha != source
         || context_digest(&core.cas_root, &reviewed)? != candidate.context_digest
     {
-        return Err("worker_self_review_stale: source or review context changed; rerun verification action=self_review".into());
+        return Err("worker_self_review_stale: source or review context changed".into());
     }
     candidate.validate(&core.cas_root, &reviewed)?;
     let verdict: Verification = read(&result_path(&core.cas_root, &dispatch.id))?
-        .ok_or("worker_self_review_pending: wait for the verdict, then read verification action=self_review")?;
+        .ok_or("worker_self_review_pending")?;
     if verdict.status != VerificationStatus::Approved {
         return Err(format!(
-            "worker_self_review_blocked: {}: {}. Findings: {}",
+            "worker_self_review_failed: {}: {}. Findings: {}",
             verdict.status,
             verdict.summary,
             serde_json::to_string(&verdict.issues).map_err(|e| e.to_string())?

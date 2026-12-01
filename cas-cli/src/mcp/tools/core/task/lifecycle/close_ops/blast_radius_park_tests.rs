@@ -503,11 +503,21 @@ async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
     }
     let receipt = f.worker_path.join("target/receipt.log");
     std::fs::write(&receipt, "local gear evidence\n").unwrap();
+    let since = chrono::Utc::now();
     let parked = call(&f.worker, serde_json::json!({
         "action": "close", "id": ID, "reason": format!("Reviewer reports tests passed {}. Worker receipt `target/receipt.log`", proof.id),
     })).await;
     assert!(parked.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{parked}");
     assert_eq!(f.task().status, TaskStatus::AwaitingMerge);
+    let events = crate::store::open_event_store(&f.cas_dir()).unwrap();
+    let counts = crate::gates::facts::summarize(events.as_ref(), since).unwrap();
+    assert_eq!(counts["G-170"].refused, 1);
+    let facts = events.list_by_type(cas_types::EventType::GateRefused, 100).unwrap();
+    let advisory = facts.iter().find(|event| event.entity_id == "G-170").unwrap();
+    let metadata = advisory.metadata.as_ref().unwrap();
+    assert_eq!(metadata["outcome"], "allowed");
+    assert_eq!(metadata["task_id"], ID);
+    assert!(f.task().notes.lines().any(|line| line.starts_with("SELF_REVIEW_ADVISORY:")));
     let local = artifacts.list_for_task(ID).unwrap().into_iter().find(|row| row.name == "receipt.log").unwrap();
     assert_eq!(local.status, "local");
     assert!(local.cloud_artifact_id.is_none());

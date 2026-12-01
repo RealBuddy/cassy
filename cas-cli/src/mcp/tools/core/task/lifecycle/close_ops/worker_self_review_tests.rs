@@ -7,7 +7,7 @@ use cas_types::{AgentRole, Verification, VerificationDispatch};
 use std::process::Command;
 
 #[test]
-fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
+fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
     for worker_host in [false, true] {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
@@ -96,14 +96,15 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
         });
         core.open_task_store().unwrap().add(&task).unwrap();
         let reason = "Targeted behaviour verified; full suite deferred to lane CI";
-        assert!(self_review::park_receipt(&core, &task, &first, reason).is_err());
-        assert!(self_review::park_admission(&core, &task, &first, reason).is_err());
+        let since = chrono::Utc::now();
+        assert!(self_review::review_receipt(&core, &task, &first, reason).is_err());
+        assert!(self_review::park_advisory(&core, &task, &first, reason).is_some());
         let mut no_code = task.clone();
         no_code.execution_note = Some("no-code".into());
-        assert!(self_review::park_admission(&core, &no_code, &first, reason).unwrap().is_none());
+        assert!(self_review::park_advisory(&core, &no_code, &first, reason).is_none());
         let mut recovery = task.clone();
         recovery.deliverables.parked_branch = Some("factory/previous-worker".into());
-        assert!(self_review::park_admission(&core, &recovery, &first, reason).unwrap().is_none());
+        assert!(self_review::park_advisory(&core, &recovery, &first, reason).is_some());
         assert!(
             core.worker_self_review_with(&task.id, Some(&first), Some(reason), |_, _, _| panic!(
                 "unpushed review launched"
@@ -165,12 +166,13 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
         let current = core.open_task_store().unwrap().get(&task.id).unwrap();
         let park = |task: &Task, tip: &str| {
             let mut parking = task.clone();
-            if let Some(receipt) = self_review::park_admission(&core, task, tip, reason)? {
+            if let Some(receipt) = self_review::park_advisory(&core, task, tip, reason) {
                 parking.notes.push_str(&format!("\n\n{receipt}"));
             }
             core.park_task_awaiting_merge(
                 core.open_task_store().unwrap().as_ref(),
                 &parking,
+                task,
                 task,
                 "MERGE REQUIRED",
                 "delivery",
@@ -181,15 +183,16 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
                 ParkSource::Delivery,
             )
         };
-        assert!(park(&current, &first).is_err());
+        park(&current, &first).unwrap();
         assert_eq!(
             core.open_task_store()
                 .unwrap()
                 .get(&task.id)
                 .unwrap()
                 .status,
-            TaskStatus::InProgress
+            TaskStatus::AwaitingMerge
         );
+        core.open_task_store().unwrap().update(&current).unwrap();
         core.worker_self_review_with(&task.id, Some(&first), Some(reason), launch("rejected"))
             .unwrap();
         let rejected = cas_store::get_latest_verification_dispatch(&root, &task.id)
@@ -202,9 +205,9 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
         assert_eq!(verdict.status, VerificationStatus::Rejected);
         assert_eq!(verdict.issues.len(), 1);
         let current = core.open_task_store().unwrap().get(&task.id).unwrap();
-        let refused = park(&current, &first).unwrap_err();
-        assert!(crate::gates::codes_in(&refused.to_string()).contains(&"G-170"));
-        assert_eq!(current.status, TaskStatus::InProgress);
+        park(&current, &first).unwrap();
+        assert_eq!(core.open_task_store().unwrap().get(&task.id).unwrap().status, TaskStatus::AwaitingMerge);
+        core.open_task_store().unwrap().update(&current).unwrap();
         assert!(!current.pending_verification);
         assert!(current.deliverables.premerge_approval.is_none());
         assert!(
@@ -226,15 +229,18 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
             .unwrap();
         assert_ne!(approved.id, rejected.id);
         let current = core.open_task_store().unwrap().get(&task.id).unwrap();
-        let receipt = self_review::park_receipt(&core, &current, &second, reason).unwrap();
-        assert!(self_review::park_receipt(&core, &current, &first, reason).is_err());
-        assert!(self_review::park_receipt(&core, &current, &second, "changed proof").is_err());
+        let receipt = self_review::review_receipt(&core, &current, &second, reason).unwrap();
+        assert!(self_review::review_receipt(&core, &current, &first, reason).is_err());
+        park(&current, &first).unwrap();
+        assert_eq!(core.open_task_store().unwrap().get(&task.id).unwrap().status, TaskStatus::AwaitingMerge);
+        core.open_task_store().unwrap().update(&current).unwrap();
+        assert!(self_review::review_receipt(&core, &current, &second, "changed proof").is_err());
         let mut changed_plan = current.clone();
         changed_plan.acceptance_criteria = "Another requirement".into();
-        assert!(self_review::park_receipt(&core, &changed_plan, &second, reason).is_err());
+        assert!(self_review::review_receipt(&core, &changed_plan, &second, reason).is_err());
         let mut changed_cycle = current.clone();
         changed_cycle.deliverables.delivery_cycle += 1;
-        assert!(self_review::park_receipt(&core, &changed_cycle, &second, reason).is_err());
+        assert!(self_review::review_receipt(&core, &changed_cycle, &second, reason).is_err());
         assert!(
             core.worker_self_review(&task.id, None, None)
                 .unwrap()
@@ -261,6 +267,13 @@ fn worker_self_review_blocks_park_and_never_approves_merge_cas_634f5() {
         let parked = core.open_task_store().unwrap().get(&task.id).unwrap();
         assert_eq!(parked.status, TaskStatus::AwaitingMerge);
         assert!(parked.notes.lines().any(|line| line == receipt));
+        let events = crate::store::open_event_store(&root).unwrap();
+        assert_eq!(crate::gates::facts::summarize(events.as_ref(), since).unwrap()["G-170"].refused, 5);
+        for event in events.list_by_type(cas_types::EventType::GateRefused, 100).unwrap()
+            .into_iter().filter(|event| event.entity_id == "G-170")
+        {
+            assert_eq!(event.metadata.unwrap()["outcome"], "allowed");
+        }
         let supervisor_core = CasCore::with_daemon(root.clone(), None, None);
         supervisor_core
             .bind_agent_identity(
