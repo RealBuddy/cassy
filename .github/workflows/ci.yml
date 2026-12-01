@@ -85,6 +85,7 @@ jobs:
   ci-diff:
     name: Classify CI diff
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # actions: write dispatches and cancels the Mac slot probe (mac-route).
     permissions:
       contents: read
@@ -201,6 +202,7 @@ jobs:
       || github.event_name == 'push')
     needs: ci-diff
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -755,11 +757,11 @@ jobs:
   # surfaced only in its fourth queue cycle. It is now independent jobs that
   # each report their own result in the same run:
   #   fast-validation-preflight     installer fixtures + Rust compile checks
-  #   fast-validation-ci-tiers      release/CI machinery tests (make test-ci-tiers)
-  #   fast-validation-slack-bridge  Slack bridge build and tests (bridge inputs)
-  #   fast-validation-web           Commander typecheck, unit tests, build,
-  #                                 visual QA and dist drift (web inputs)
-  #   fast-validation-journeys      Commander journeys, 6 hosted shards (web inputs)
+  #   fast-validation-light         release/CI machinery tests (make test-ci-tiers);
+  #                                 Commander typecheck, unit tests, build,
+  #                                 visual QA and dist drift (web inputs); Slack
+  #                                 bridge build and tests (bridge inputs)
+  #   fast-validation-journeys      Commander journeys, 2 hosted shards (web inputs)
   # Steps inside a job use `!cancelled()` where a later step does not depend on
   # an earlier one, so one red step does not hide the next.
   fast-validation-preflight:
@@ -774,6 +776,7 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -925,11 +928,17 @@ jobs:
 
   # The release, CI and factory machinery's own tests. They compile no Rust.
   # Visual-QA tool fixtures follow their registered inputs; full assembly
-  fast-validation-ci-tiers:
-    name: Fast Validation — CI tiers
+  # cas-9037: the CI tiers, Commander web and Slack bridge checks share one
+  # hosted job so a queue run fits GitHub Free's 20 concurrent hosted jobs.
+  # Each group keeps its own input gate and runs even when an earlier group
+  # failed; any red step fails the job, and the step name says which check.
+  fast-validation-light:
+    name: Fast Validation — CI tiers, Commander web and Slack bridge
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.rust-unaffected != 'true'
+      && (needs.ci-diff.outputs.rust-unaffected != 'true'
+      || needs.ci-diff.outputs.web-check-needed == 'true'
+      || needs.ci-diff.outputs.bridge-check-needed == 'true')
       && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
@@ -938,6 +947,11 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI_TIERS_NEEDED: ${{ needs.ci-diff.outputs.rust-unaffected != 'true' }}
+      WEB_NEEDED: ${{ needs.ci-diff.outputs.web-check-needed == 'true' }}
+      BRIDGE_NEEDED: ${{ needs.ci-diff.outputs.bridge-check-needed == 'true' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -951,22 +965,25 @@ jobs:
         uses: ./.github/actions/full-gate-job
         with:
           phase: restore
-          job: fast-validation-ci-tiers
-          job-name: Fast Validation — CI tiers
+          job: fast-validation-light
+          job-name: Fast Validation — CI tiers, Commander web and Slack bridge
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
             "runner_mode": "${{ runner.environment }}"}
 
-      - uses: ./.github/actions/run-script-suite-tests
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+      # ── CI tiers ────────────────────────────────────────────────────────
+      - name: CI tiers — script suites
+        id: ci-tiers-scripts
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.CI_TIERS_NEEDED == 'true' }}"
+        uses: ./.github/actions/run-script-suite-tests
         with:
           full-tier: 'true'
           base-sha: ${{ needs.ci-diff.outputs.comparison-base }}
           full-set: ${{ inputs.full-set }}
 
       - name: Test release publication guards
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.CI_TIERS_NEEDED == 'true' && !cancelled() && steps.ci-tiers-scripts.outcome == 'success' }}"
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base }}
           FULL_SET: ${{ inputs.full-set }}
@@ -983,118 +1000,21 @@ jobs:
           if [[ "${FULL_SET:-false}" != true && -n "$BASE_SHA" ]]; then comparison+=(--scope-base "$BASE_SHA"); fi
           python3 scripts/ci-script-tests-for-diff.py "${comparison[@]}"
 
-      - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: save
-          job: fast-validation-ci-tiers
-          job-name: Fast Validation — CI tiers
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-          status: ${{ job.status }}
-
-  fast-validation-slack-bridge:
-    name: Fast Validation — Slack bridge
-    if: >-
-      needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.bridge-check-needed == 'true'
-      && needs.ci-diff.outputs.run-fast-validation == 'true'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || github.event_name == 'merge_group'
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-    needs: [ci-diff]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Restore exact-tree job receipt
-        id: job-receipt
-        if: (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: restore
-          job: fast-validation-slack-bridge
-          job-name: Fast Validation — Slack bridge
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-
-      - name: Build and test the Slack bridge
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
-        working-directory: slack-bridge
-        run: |
-          npm ci
-          npm test
-          npm run build
-
-      - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: save
-          job: fast-validation-slack-bridge
-          job-name: Fast Validation — Slack bridge
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-          status: ${{ job.status }}
-
-
-  fast-validation-web:
-    name: Fast Validation — Commander web
-    if: >-
-      needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.web-check-needed == 'true'
-      && needs.ci-diff.outputs.run-fast-validation == 'true'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || github.event_name == 'merge_group'
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-    needs: [ci-diff]
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: hub-web
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 1
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Restore exact-tree job receipt
-        id: job-receipt
-        if: (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: restore
-          job: fast-validation-web
-          job-name: Fast Validation — Commander web
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-
+      # ── Commander web ───────────────────────────────────────────────────
       - name: Install Commander dependencies
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+        id: web-install
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && !cancelled() }}"
+        working-directory: hub-web
         run: npm ci
 
       - name: Typecheck Commander
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && !cancelled() && steps.web-install.outcome == 'success' }}"
+        working-directory: hub-web
         run: npm run typecheck
 
       - name: Test Commander units
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (!cancelled()) }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && (!cancelled()) }}"
+        working-directory: hub-web
         run: |
           npm test
           # cas-4ce5: the journeys' failure upload really matches files in the hidden .results dir.
@@ -1102,7 +1022,8 @@ jobs:
 
       - name: Build Commander and check the committed bundle
         id: build
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (!cancelled()) }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && (!cancelled()) }}"
+        working-directory: hub-web
         env:
           CHECK_COMMITTED_DIST: ${{ needs.ci-diff.outputs.web-dist-check-needed }}
         run: |
@@ -1115,7 +1036,8 @@ jobs:
           fi
 
       - name: Visual QA
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (!cancelled() && steps.build.outcome == 'success') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && (!cancelled() && steps.build.outcome == 'success') }}"
+        working-directory: hub-web
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/playwright-browsers
           # The default report dir is tracked docs; the queue step needs a clean tree.
@@ -1133,13 +1055,22 @@ jobs:
           # Chrome or Playwright's default headless shell.
           CHROME_PATH="$(node -p 'require("@playwright/test").chromium.executablePath()')" npm run visual-qa
 
+      # ── Slack bridge ────────────────────────────────────────────────────
+      - name: Build and test the Slack bridge
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.BRIDGE_NEEDED == 'true' && !cancelled() }}"
+        working-directory: slack-bridge
+        run: |
+          npm ci
+          npm test
+          npm run build
+
       - name: Publish exact-tree job receipt
         if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
         uses: ./.github/actions/full-gate-job
         with:
           phase: save
-          job: fast-validation-web
-          job-name: Fast Validation — Commander web
+          job: fast-validation-light
+          job-name: Fast Validation — CI tiers, Commander web and Slack bridge
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1148,12 +1079,14 @@ jobs:
 
 
   # User journeys (docs/qa/journeys.md) against the committed bundle, on the
-  # Chromium build pinned by @playwright/test, in six hosted shards of two
+  # Chromium build pinned by @playwright/test, in two hosted shards of two
   # workers each (one 141-journey job took 13.7-22 min, cas-a677; four workers
-  # on a 4-vCPU hosted runner timed out, run 38674369439). They run only
-  # when Commander inputs change (scripts/classify-web-inputs.py), and cas-9f70:
+  # on a 4-vCPU hosted runner timed out, run 38674369439). cas-9037: two, not
+  # six, so a queue run fits GitHub Free's 20 concurrent hosted jobs; each
+  # half stays shorter than the suite archive + shard critical path. They run
+  # only when Commander inputs change (scripts/classify-web-inputs.py).
   fast-validation-journeys:
-    name: Fast Validation — Commander journeys ${{ matrix.shard }}/6
+    name: Fast Validation — Commander journeys ${{ matrix.shard }}/2
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
       && needs.ci-diff.outputs.journeys-check-needed == 'true'
@@ -1169,10 +1102,13 @@ jobs:
       issues: read
       actions: read
     runs-on: ${{ needs.ci-diff.outputs.mac-runner == 'true' && fromJSON('["self-hosted","macOS","ARM64","cas-mac-runner"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
     strategy:
-      fail-fast: false
+      # cas-e722: in the queue a red shard cancels its sibling, so the
+      # fail-fast job below sees the result at once.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1186,13 +1122,13 @@ jobs:
         with:
           phase: restore
           job: fast-validation-journeys-${{ matrix.shard }}
-          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/6
+          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/2
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
             "runner_mode": "${{ runner.environment }}"}
 
-      - name: Run Commander journeys shard ${{ matrix.shard }}/6
+      - name: Run Commander journeys shard ${{ matrix.shard }}/2
         if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
         working-directory: hub-web
         env:
@@ -1209,7 +1145,7 @@ jobs:
           else
             echo "Chromium libraries present; skipping apt dependencies"
           fi
-          python3 ../scripts/ci-queue-flakes.py run playwright --shard "$SHARD/6" \
+          python3 ../scripts/ci-queue-flakes.py run playwright --shard "$SHARD/2" \
             --out "$GITHUB_WORKSPACE/target/queue-flakes/playwright-$SHARD"
 
       # One artifact serves the queue fan-in and diagnosis. Infrastructure
@@ -1233,7 +1169,7 @@ jobs:
         with:
           phase: save
           job: fast-validation-journeys-${{ matrix.shard }}
-          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/6
+          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/2
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1256,10 +1192,11 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
-    # cas-dab7: at most 10 min awaiting the heavy slot plus a cold hosted
-    # build (15 min max). A hung build fails here with GitHub's "exceeded
-    # the maximum execution time" annotation, which the daemon requeues.
-    timeout-minutes: 30
+    # cas-dab7/cas-e722: a hosted build is 15 min (p99 14.8). The heavy-slot
+    # route adds at most 10 min awaiting the slot before a takeover. A hung
+    # build stops with GitHub's "exceeded the maximum execution time"
+    # annotation, which the daemon requeues.
+    timeout-minutes: ${{ needs.ci-diff.outputs.archive-mode == 'self-hosted' && 25 || 15 }}
     # Profile inputs must be visible when rust-cache computes its key, not
     # only at compile time. The advisory main producer reuses this mapping.
     env: &suite-archive-profile
@@ -1457,7 +1394,7 @@ jobs:
           fi
 
   fast-validation-suite-shards:
-    name: Fast Validation — suite shard ${{ matrix.shard }}/6
+    name: Fast Validation — suite shard ${{ matrix.shard }}/3
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
       && needs.ci-diff.outputs.run-fast-validation == 'true'
@@ -1467,15 +1404,18 @@ jobs:
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff, fast-validation-suite-build]
+    # cas-9037: three shards, not six, so a queue run fits GitHub Free's 20
+    # concurrent hosted jobs; each pays one archive download for twice the tests.
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     permissions:
       contents: read
       issues: read
       actions: read
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1489,7 +1429,7 @@ jobs:
         with:
           phase: restore
           job: fast-validation-suite-shards-${{ matrix.shard }}
-          job-name: Fast Validation — suite shard ${{ matrix.shard }}/6
+          job-name: Fast Validation — suite shard ${{ matrix.shard }}/3
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1529,13 +1469,15 @@ jobs:
           tar -xzf fast-validation-suite-runner.tar.gz
           test -x target/debug/cas
 
-      # count:1/6 through count:6/6 are disjoint and exhaustive. Keep
+      # count:1/3 through count:3/3 are disjoint and exhaustive. Keep
       # --no-fail-fast so failures never mask later binaries; doctests stay in
       # their own required lane because nextest cannot run them. Remap the
       # self-hosted producer workspace to this hosted checkout (cas-c4a5).
       # Insta also resolves snapshots at runtime from its producer path, so
-      # pin its workspace root to this hosted checkout.
-      - name: Test full suite shard ${{ matrix.shard }}/6
+      # pin its workspace root to this hosted checkout. In merge_group runs a
+      # failing test retries once (cas-503b): a pass on retry passes the shard
+      # and writes the record the Cassy daemon files a deletion task from.
+      - name: Test full suite shard ${{ matrix.shard }}/3
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         env:
           INSTA_WORKSPACE_ROOT: ${{ github.workspace }}
@@ -1547,7 +1489,7 @@ jobs:
           start_seconds=$SECONDS
           export VERIFIED_TEST_LOG="target/ci-impact/full-shard-$SHARD.log"
           set +e
-          python3 scripts/ci-queue-flakes.py run rust --shard "$SHARD/6" \
+          python3 scripts/ci-queue-flakes.py run rust --shard "$SHARD/3" \
             --out "target/queue-flakes/rust-$SHARD"
           suite_status=$?
           set -e
@@ -1597,13 +1539,24 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # cas-503b: tests that passed only on their retry. The name stays outside
+      # the reconcile job's queue-flakes-* pattern.
+      - name: Publish queue rust retry-passed record
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && github.event_name == 'merge_group') }}"
+        uses: actions/upload-artifact@v6
+        with:
+          name: retry-passed-rust-${{ matrix.shard }}
+          path: target/queue-flakes/rust-${{ matrix.shard }}/retry-passed.json
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Publish exact-tree job receipt
         if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
         uses: ./.github/actions/full-gate-job
         with:
           phase: save
           job: fast-validation-suite-shards-${{ matrix.shard }}
-          job-name: Fast Validation — suite shard ${{ matrix.shard }}/6
+          job-name: Fast Validation — suite shard ${{ matrix.shard }}/3
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1624,6 +1577,7 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1717,9 +1671,7 @@ jobs:
       - ci-diff
       - scoped-validation-fast
       - fast-validation-preflight
-      - fast-validation-ci-tiers
-      - fast-validation-slack-bridge
-      - fast-validation-web
+      - fast-validation-light
       - fast-validation-journeys
       - fast-validation-suite-build
       - fast-validation-suite-shards
@@ -1744,6 +1696,7 @@ jobs:
       actions: read
       statuses: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Collection and repair publication share this hosted rollup. Writable
       # credentials never enter the shard/test jobs or checkout's Git config.
@@ -1824,9 +1777,7 @@ jobs:
           SUITE_BUILD: ${{ needs.fast-validation-suite-build.result }}
           SHARDS: ${{ needs.fast-validation-suite-shards.result }}
           DOCS: ${{ needs.fast-validation-docs.result }}
-          CI_TIERS: ${{ needs.fast-validation-ci-tiers.result }}
-          SLACK_BRIDGE: ${{ needs.fast-validation-slack-bridge.result }}
-          WEB: ${{ needs.fast-validation-web.result }}
+          LIGHT: ${{ needs.fast-validation-light.result }}
           JOURNEYS: ${{ needs.fast-validation-journeys.result }}
         run: |
           test "$PREFLIGHT" = success
@@ -1836,7 +1787,7 @@ jobs:
           # Input-gated lanes: skipped when their inputs did not change, never
           # failed or cancelled. Report every red lane, not just the first.
           failed=0
-          for lane in CI_TIERS SLACK_BRIDGE WEB JOURNEYS; do
+          for lane in LIGHT JOURNEYS; do
             case "${!lane}" in
               success|skipped) ;;
               *) echo "::error title=Fast Validation::$lane lane is ${!lane}"; failed=1 ;;
@@ -1903,6 +1854,88 @@ jobs:
           path: target/full-gate/
           if-no-files-found: error
           retention-days: 90
+
+  # cas-e722: merge-queue fail-fast. The rollups above wait for every lane, so a
+  # queue entry whose first lane failed at minute 10 held the head until its
+  # slowest sibling finished (#2680: 52 min). Each lane gets one companion that
+  # runs only when that lane failed or hit its timeout (GitHub reports a
+  # timeout as cancelled). It sets the required `Fast Validation` context to
+  # failure on the queue commit, which ejects the entry now, then cancels the
+  # rest of the run. A run already cancelled skips every companion. Companions
+  # check out nothing and run no tree code, so the write token never reaches a
+  # test process; the daemon requeues an infra or known-flake exit.
+  fail-fast-preflight:
+    name: Fail fast — preflight
+    needs: fast-validation-preflight
+    if: &fail-fast-when >-
+      !cancelled() && github.event_name == 'merge_group'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions: &fail-fast-permissions
+      actions: write
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: &fail-fast-steps
+      - name: Fail Fast Validation and cancel the queue run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          lane="$(jq -r 'to_entries[0] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "::error title=Fail fast::$lane; failing Fast Validation and cancelling the queue run"
+          status=0
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=failure -f context='Fast Validation' \
+            -f description="$lane (queue run cancelled)" -f target_url="$run_url" || status=1
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel" || status=1
+          exit "$status"
+
+  fail-fast-light:
+    name: Fail fast — light
+    needs: fast-validation-light
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-journeys:
+    name: Fail fast — journeys
+    needs: fast-validation-journeys
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-suite-build:
+    name: Fail fast — suite-build
+    needs: fast-validation-suite-build
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-suite-shards:
+    name: Fail fast — suite-shards
+    needs: fast-validation-suite-shards
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-docs:
+    name: Fail fast — docs
+    needs: fast-validation-docs
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
   # Advisory lint, split out of Fast Validation so a lint pass never sits on the
   # critical path of the job that answers "do the tests pass?" (GH #142).
   # It compiles its own --all-targets artifacts; it executes no tests.

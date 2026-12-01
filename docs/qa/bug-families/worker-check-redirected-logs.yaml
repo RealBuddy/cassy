@@ -1,4 +1,0 @@
-title: An ignored worker-check redirect must not dirty the checkout
-statement: Run a capped named test with producer output redirected to an ignored file at the checkout root. Generated selected-test logs must stay with the receipt, the checkout must remain clean, and the passing run must record its receipt. An actual untracked checkout edit must still refuse proof.
-tasks: [cas-d679]
-journeys: [FACTORY-CLOSE]
