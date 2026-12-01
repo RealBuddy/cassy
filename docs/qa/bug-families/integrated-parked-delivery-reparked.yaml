@@ -1,0 +1,6 @@
+title: Close of a parked delivery already on the target re-parks it instead of answering its gate
+statement: Park a delivery, integrate its tip into the target with the delivered content dropped or later edited, keep the source branch, then close again. Confirm the close returns the content gate's refusal (G-56), carries no parked_awaiting_merge outcome and leaves the task awaiting_merge only because the gate holds it. A reviewed-drop override still closes it.
+found: Two supervisor closes of a task whose tip was already an ancestor of main answered COMMITTED and re-confirmed the park; the content refusal never reached the supervisor.
+tasks: [cas-ddb5]
+fixed_by: [cas-ddb5]
+journeys: [FACTORY-CLOSE]

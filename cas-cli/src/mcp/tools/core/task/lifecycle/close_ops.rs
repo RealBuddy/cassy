@@ -8522,11 +8522,14 @@ impl CasCore {
                     // a new branch tip requires the delivery anchor to move.
                     let anchor = measured_branch.as_deref()
                         .and_then(|branch| delivery_branch_tip(&close_project_root, &task, branch));
-                    // A merged delivery may have had its source refs cleaned
-                    // up. Reject also carries content refusals: keep that
-                    // decision instead of trying to re-park the integrated
-                    // anchor and replacing it with a missing-source error.
-                    if anchor.is_none()
+                    // A parked delivery already integrated into the target has
+                    // nothing left to merge. Reject also carries content
+                    // refusals (G-56 dropped, unverifiable, review rejected):
+                    // keep that decision, whether the source refs were cleaned
+                    // up (re-parking would replace it with a missing-source
+                    // error) or still exist (re-parking would confirm the park
+                    // and answer COMMITTED while changing nothing).
+                    if (anchor.is_none() || !is_merge_handoff(&msg))
                         && task.status == TaskStatus::AwaitingMerge
                         && task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
                             commit_is_merged_into_parent(
