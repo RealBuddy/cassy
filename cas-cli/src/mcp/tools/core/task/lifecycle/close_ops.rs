@@ -8488,15 +8488,6 @@ impl CasCore {
                     });
                     let tip_is_pushed = unpushed_refusal.is_none();
                     gate_refusals.extend(unpushed_refusal);
-                    if tip_is_pushed
-                        && let Some(tip) = anchor.as_deref()
-                        && let Err(error) = gate_allocations::check(
-                            &close_project_root, task_store.as_ref(), &task,
-                            &resolved_parent_branch, tip,
-                        )
-                    {
-                        gate_refusals.push(crate::gates::tag("G-160", error));
-                    }
                     let mut parking = task.clone();
                     let park_anchor = anchor.clone();
 
@@ -8587,6 +8578,13 @@ impl CasCore {
                         ));
                     }
                     drop(_phase);
+                    let allocation_warning = measured_branch.as_deref().zip(park_anchor.as_deref())
+                        .and_then(|(branch, tip)| gate_allocations::check(
+                            &close_project_root, task_store.as_ref(), &task, &resolved_parent_branch, tip,
+                        ).err().map(|warning| format!("WARNING: {branch}: {warning}")));
+                    if let Some(warning) = &allocation_warning {
+                        parking.notes.push_str(&format!("\n\n{warning}"));
+                    }
                     // cas-289b: carry this machine's passing receipts at the
                     // parked tip, so a close on another machine can count them.
                     let portable = exported_test_receipts(
@@ -8686,6 +8684,10 @@ impl CasCore {
                         msg
                     };
                     let msg = format!("{msg}{impact_warning}{}", evidence_warning.unwrap_or_default());
+                    let msg = match allocation_warning {
+                        Some(warning) => format!("{msg}\n\n{warning}"),
+                        None => msg,
+                    };
                     let msg = match self.dispatch_independent_qa(
                         &task,
                         &close_project_root,

@@ -2531,7 +2531,7 @@ async fn rebound_merge_fixture(env: &mut TestEnvGuard) -> ReboundMergeFixture {
 }
 
 #[tokio::test]
-async fn park_refuses_a_gate_code_allocated_on_an_unmerged_remote_peer_cas_0c21() {
+async fn park_warns_on_a_gate_code_allocated_on_an_unmerged_remote_peer_cas_0c21() {
     let mut env = test_env();
     let fixture = rebound_merge_fixture(&mut env).await;
     let repo = &fixture.repo.root;
@@ -2581,21 +2581,17 @@ async fn park_refuses_a_gate_code_allocated_on_an_unmerged_remote_peer_cas_0c21(
 
     env.set_current_dir(worker);
     let service = delivery_service(&fixture.cas_root, "rebound-worker");
-    let close = || Parameters(task_req(serde_json::json!({
+    let parked = service.task(Parameters(task_req(serde_json::json!({
         "action": "close", "id": task.id, "reason": format!("PASS {tip}: fixture proof"),
-    })));
-    let refused = service.task(close()).await.unwrap();
-    let diagnostic = get_text(&refused);
-    assert!(cas::gates::codes_in(&diagnostic).contains(&"G-160"), "{diagnostic}");
-    assert!(diagnostic.contains("G-999"), "{diagnostic}");
-    assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
+    })))).await.unwrap();
+    let diagnostic = get_text(&parked);
+    assert!(diagnostic.lines().any(|line| {
+        line.contains("G-999") && line.contains(&fixture.branch) && line.contains("factory/bob")
+    }), "{diagnostic}");
+    let stored = tasks.get(&task.id).unwrap();
+    assert_eq!(stored.status, TaskStatus::AwaitingMerge, "{diagnostic}");
+    assert_eq!(stored.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
     assert_eq!(git_stdout(fixture.origin.path(), &["rev-parse", target]), target_tip);
-
-    std::fs::write(peer.join("scripts/bob.registry"), "# gate[G-998 repair]: Fixture gate\n").unwrap();
-    run_git(&["commit", "-am", "cas-f429: select another gate"], peer);
-    run_git(&["push", "origin", "factory/bob"], peer);
-    let parked = service.task(close()).await.unwrap();
-    assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::AwaitingMerge, "{}", get_text(&parked));
 }
 
 #[tokio::test]
