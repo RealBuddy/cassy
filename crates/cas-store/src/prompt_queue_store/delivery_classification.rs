@@ -202,6 +202,12 @@ mod tests {
         notices.init().unwrap();
         let reminders = SqliteReminderStore::open(dir.path()).unwrap();
         reminders.init().unwrap();
+        use crate::AgentStore;
+        let agents = crate::SqliteAgentStore::open(dir.path()).unwrap();
+        agents.init().unwrap();
+        agents.register(&cas_types::Agent::new_with_role(
+            "supervisor".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
+        )).unwrap();
         let time = reminders.create("supervisor", Some("supervisor"), "watchdog", crate::ReminderTriggerType::Time,
             Some(Utc::now()), None, None, 3600, None).unwrap();
         let event = reminders.create("supervisor", Some("supervisor"), "completion", crate::ReminderTriggerType::Event,
@@ -215,6 +221,8 @@ mod tests {
             ("director", format!("<task-lifecycle transition=\"task_blocked\" task_id=\"cas-x\" new=\"blocked\" occurrence=\"{at}\">blocked</task-lifecycle>"), None, DeliveryClass::Wake),
             ("director", "<ci-red-run branch=\"main\" head_sha=\"abc\" run_id=\"1\">red</ci-red-run>".into(), None, DeliveryClass::Wake),
             ("supervisor", crate::format_reminder_delivery(time, "watchdog", None), None, DeliveryClass::Wake),
+            // cas-3866, supervisor decision 9:15 AM ET Dec 1: a fired reminder
+            // wakes whoever it was set for, supervisor included.
             ("supervisor", crate::format_reminder_delivery(event, "completion", None), None, DeliveryClass::Wake),
             ("worker", "status: in_progress\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::State),
             ("worker", "status: blocked\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::Wake),

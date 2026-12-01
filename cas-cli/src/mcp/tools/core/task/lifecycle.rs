@@ -1938,8 +1938,18 @@ impl CasCore {
                 }
             })?
         };
+        let in_factory = std::env::var("CAS_FACTORY_MODE").is_ok()
+            || std::env::var("CAS_FACTORY_SESSION").is_ok();
+        // GH #2507: a factory task naming no mode, in a repository with no
+        // `origin`, takes the local route instead of an impossible push.
+        let remote_less_default = (in_factory
+            && requested_delivery_mode.is_none()
+            && inherited_delivery_mode.is_none())
+        .then(|| super::repo_context::remote_less_delivery_default(&self.cas_root, target_repo))
+        .flatten();
         let delivery_mode = requested_delivery_mode
             .or(inherited_delivery_mode)
+            .or(remote_less_default)
             .unwrap_or_default();
 
         let mut task_notes = req.notes.unwrap_or_default();
@@ -1952,6 +1962,14 @@ impl CasCore {
             }
             task_notes.push_str(&note);
         }
+        if remote_less_default.is_some() {
+            if !task_notes.is_empty() {
+                task_notes.push('\n');
+            }
+            task_notes.push_str(
+                "decision: delivery_mode defaulted to local_merge because the target repository has no origin remote; the worker commits locally and the supervisor merges. Pass delivery_mode=push_branch after adding an origin to publish instead.",
+            );
+        }
 
         let now = chrono::Utc::now();
         // cas-9fff: in factory mode, stamp the creating agent as
@@ -1960,8 +1978,6 @@ impl CasCore {
         // supervisor). Fail closed when identity cannot be resolved —
         // silent None would disable both routing and the close guard.
         // Outside factory mode leave unset (legacy solo flow).
-        let in_factory = std::env::var("CAS_FACTORY_MODE").is_ok()
-            || std::env::var("CAS_FACTORY_SESSION").is_ok();
         let epic_verification_owner = if task_type == TaskType::Epic && in_factory {
             match resolve_factory_epic_owner(
                 self.get_agent_id().ok(),
@@ -5114,6 +5130,47 @@ mod related_recall_response_tests {
             .find(|task| task.title == "Invalid target task")
             .expect("task persisted despite invalid target");
         assert!(invalid_target_task.deliverables.work_target.is_none());
+    }
+
+    /// GH #2507: only a factory task that names no mode, in a repository with
+    /// no `origin`, leaves the `push_branch` default.
+    #[tokio::test]
+    async fn remote_less_factory_task_defaults_to_local_merge_gh_2507() {
+        use cas_types::DeliveryMode::{LocalMerge, PushBranch};
+
+        let mut env = TestEnvGuard::temp_home();
+        for key in ["CAS_FACTORY_SESSION", "CAS_AGENT_ROLE", "CAS_AGENT_ID",
+            "CAS_AGENT_NAME", "CAS_ROOT", "CAS_CLONE_PATH", "CAS_SESSION_ID"] {
+            env.remove(key);
+        }
+        env.set("CAS_FACTORY_MODE", "1");
+        crate::store::known_repos::ensure_host_schema().unwrap();
+        let (_temp, repo) = epic_lane_repo();
+        let core = CasCore::with_daemon(epic_lane_cas_root(&repo), None, None);
+        let store = core.open_task_store().unwrap();
+        let mode_of = |title: &str| {
+            store.list(None).unwrap().into_iter()
+                .find(|task| task.title == title).expect(title).delivery_mode
+        };
+
+        core.cas_task_create(Parameters(plain_task_request("Rotate the signing keys")))
+            .await.unwrap();
+        assert_eq!(mode_of("Rotate the signing keys"), PushBranch, "origin present");
+
+        epic_lane_git(&repo, &["remote", "remove", "origin"]);
+        core.cas_task_create(Parameters(plain_task_request("Render invoices as PDF")))
+            .await.unwrap();
+        assert_eq!(mode_of("Render invoices as PDF"), LocalMerge, "origin absent");
+
+        core.cas_task_create_with_delivery_mode(
+            plain_task_request("Tune search ranking"), None, None, false, Some("push_branch"),
+        ).await.unwrap();
+        assert_eq!(mode_of("Tune search ranking"), PushBranch, "explicit choice kept");
+
+        env.remove("CAS_FACTORY_MODE");
+        core.cas_task_create(Parameters(plain_task_request("Archive stale workspaces")))
+            .await.unwrap();
+        assert_eq!(mode_of("Archive stale workspaces"), PushBranch, "non-factory unchanged");
     }
 
     #[tokio::test]
