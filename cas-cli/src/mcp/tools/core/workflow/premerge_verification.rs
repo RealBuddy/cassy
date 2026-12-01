@@ -1515,7 +1515,10 @@ impl CasCore {
         if let Some(dispatch) = cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id).map_err(fail)?
             && self_review::is_dispatch(&self.cas_root, &dispatch.id).map_err(fail)?
             && matches!(dispatch.state, cas_types::VerificationDispatchState::Pending | cas_types::VerificationDispatchState::Claimed)
-        { return Err(fail("worker_self_review_pending: wait for the worker preflight before the independent merge review")); }
+        {
+            cas_store::invalidate_verification_dispatch_for_repository_drift(&self.cas_root, &dispatch.id)
+                .map_err(fail)?;
+        }
         let config = self.load_config();
         let fast_lane =
             crate::fast_lane::owns_review(&self.cas_root, task, repo, Some((source, target)));

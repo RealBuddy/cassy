@@ -81,6 +81,13 @@ fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
             crate::mcp::AgentIdentitySource::ServerInternal,
         )
         .unwrap();
+        let supervisor_core = CasCore::with_daemon(root.clone(), None, None);
+        supervisor_core
+            .bind_agent_identity(
+                supervisor.id.clone(),
+                crate::mcp::AgentIdentitySource::ServerInternal,
+            )
+            .unwrap();
         let mut task = Task::new("cas-634f5-fixture".into(), "A complete delivery".into());
         task.status = TaskStatus::InProgress;
         task.assignee = Some(worker.name.clone());
@@ -192,6 +199,15 @@ fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
                 .status,
             TaskStatus::AwaitingMerge
         );
+        let pending = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+        let parked_pending = core.open_task_store().unwrap().get(&task.id).unwrap();
+        assert!(supervisor_core.prepare_premerge_verification(&parked_pending, repo, "factory/worker", "main").is_err());
+        let independent = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+        assert_ne!(independent.id, pending.id);
+        assert!(!self_review::is_dispatch(&root, &independent.id).unwrap());
+        assert_eq!(cas_store::get_verification_dispatch(&root, &pending.id).unwrap().state,
+            cas_types::VerificationDispatchState::Invalidated);
+        cas_store::invalidate_verification_dispatch_for_repository_drift(&root, &independent.id).unwrap();
         core.open_task_store().unwrap().update(&current).unwrap();
         core.worker_self_review_with(&task.id, Some(&first), Some(reason), launch("rejected"))
             .unwrap();
@@ -274,13 +290,6 @@ fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
         {
             assert_eq!(event.metadata.unwrap()["outcome"], "allowed");
         }
-        let supervisor_core = CasCore::with_daemon(root.clone(), None, None);
-        supervisor_core
-            .bind_agent_identity(
-                supervisor.id.clone(),
-                crate::mcp::AgentIdentitySource::ServerInternal,
-            )
-            .unwrap();
         assert!(
             supervisor_core
                 .prepare_premerge_verification(&parked, repo, "factory/worker", "main")
