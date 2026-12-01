@@ -435,15 +435,23 @@ offline Mac costs one minute, not a stranded check. Any other variable value
 keeps both lanes hosted without probing. The release runner's route
 (`release-prebuild.yml`, `cas-mac-release`) works the same way.
 
-Which lanes moved, from branch run 46528754519 (every candidate on the slots):
+Which lanes moved. Branch run 46528754519 put every candidate on the slots;
+runs 46549544220 and 46549547743 then took the probe route at the delivered
+tree. Hosted times are from queue run 46549468254.
 
 | Lane | On the slots | Hosted | Route |
 | --- | ---: | ---: | --- |
-| macOS Check | 1,124 s, pass | 24–31 min | slots |
-| Commander journeys (6 shards) | 172–577 s each, pass | 149 s each | slots |
+| macOS Check | 542 s, pass (warm), 1,124 s cold | 24–31 min | slots |
+| Commander journeys (2 shards) | 411–566 s each, pass | 321–359 s each | slots |
 | CI tiers | 2,232 s, fail | 345 s | hosted: suites assume Linux (`/proc`, `/var` realpaths, a mold stub) |
 | Commander web | 1,000 s, pass | 264 s | hosted: it would become the queue's critical path |
 | Slack bridge | 190 s, pass | — | hosted: it shares one job with CI tiers and web |
+
+A queue run's critical path is the CI tiers, web and bridge job (about 12
+minutes), so journeys on the slots finish inside it. Each probe proves only
+one idle slot. When a queue run, another queue run and a main-push macOS Check
+overlap, five jobs share four slots and the last one waits. In the proof runs,
+a journeys shard waited 507 s for a slot.
 
 Background priority costs speed. On prowl a single-thread loop takes 1.4 s at
 `nice 10` and 2.8–3.6 s under `taskpolicy -b`. The slots keep it, because
