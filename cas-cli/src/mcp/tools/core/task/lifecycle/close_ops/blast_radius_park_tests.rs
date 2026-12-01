@@ -357,6 +357,9 @@ async fn recovered_close_counts_supervisor_module_receipts_cas_231c() {
     for module in ["registry", "receipts", "workflow", "lifecycle", "teams"] {
         std::fs::write(recovered.join(format!("crates/widget/src/{module}.rs")), "pub fn changed() {}\n").unwrap();
     }
+    std::fs::create_dir_all(recovered.join("app/src")).unwrap();
+    std::fs::write(recovered.join("app/Cargo.toml"), "[workspace]\n[package]\nname='nested'\nversion='0.1.0'\n").unwrap();
+    std::fs::write(recovered.join("app/src/lib.rs"), "pub fn nested() {}\n").unwrap();
     git(&recovered, &["add", "."]);
     git(&recovered, &["commit", "-qm", "fix(cas-br01): recover six changed modules"]);
     git(&recovered, &["push", "-q", "origin", branch]);
@@ -372,19 +375,25 @@ async fn recovered_close_counts_supervisor_module_receipts_cas_231c() {
     let close = serde_json::json!({"action":"close", "id":ID, "reason":"recovered gear", "commit_receipt":tip});
     env.set("CAS_AGENT_ROLE", "supervisor");
     let logs = tempfile::tempdir().unwrap();
-    for module in ["gear", "registry", "receipts", "workflow", "lifecycle", "teams"] {
+    for module in ["gear", "registry", "receipts", "workflow", "lifecycle", "teams", "nested"] {
         let log = logs.path().join(format!("{module}.log"));
         std::fs::write(&log, "Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n").unwrap();
+        let package = if module == "nested" { "nested" } else { "widget" };
+        let mut cargo_args = vec!["nextest".into(), "run".into(), "-p".into(), package.into(), "--lib".into(), "-E".into(), format!("test({module})")];
+        if module == "nested" {
+            cargo_args.extend(["--manifest-path".into(), "app/Cargo.toml".into()]);
+        }
         let proof = serde_json::json!({
             "head":tip, "repo":recovered,
-            "cargo_args":["nextest", "run", "-p", "widget", "--lib", "-E", format!("test({module})")],
+            "cargo_args":cargo_args,
             "log_path":log, "exit_code":0,
         });
         f.supervisor.factory(Parameters(serde_json::from_value(serde_json::json!({
             "action":"record_test_receipt", "task_id":ID, "payload":proof.to_string(),
         })).unwrap())).await.unwrap();
     }
-    assert_eq!(crate::factory_worker_check::passing_test_receipts(&f.cas_dir(), &recovered, &tip).len(), 6);
+    assert_eq!(crate::factory_worker_check::passing_test_receipts(&f.cas_dir(), &recovered, &tip).len(), 7);
+    assert_eq!(crate::factory_worker_check::passing_test_packages(&f.cas_dir(), &recovered, &tip), ["nested", "widget"]);
     let closed = call(&f.supervisor, close).await;
     assert_eq!(f.task().status, TaskStatus::Closed, "{closed}");
     assert_eq!(f.task().proof_targets, ["unrelated"], "receipts must not rewrite the declaration");

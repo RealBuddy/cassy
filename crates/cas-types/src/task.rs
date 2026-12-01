@@ -827,10 +827,12 @@ pub struct PortableTestReceipt {
     pub tested_head: String,
     pub package: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     pub filter: String,
     pub count: u64,
-    /// SHA-256 of the minting `filter`, a newline and `passing_run`.
+    /// SHA-256 of the minting `filter`, a newline, `passing_run`, and a NUL-delimited workspace when present.
     pub log_sha256: String,
     /// The run's nextest PASS and Summary lines from its selected-test log,
     /// so the receiving machine can check the run passed this filter.

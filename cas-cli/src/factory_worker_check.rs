@@ -120,6 +120,8 @@ struct CheckReceipt {
     head: String,
     repo: PathBuf,
     packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<PathBuf>,
     #[serde(default)]
     no_default_features: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,8 +130,8 @@ struct CheckReceipt {
 
 impl CheckReceipt {
     fn check_note(&self) -> String {
-        format!("check: PASS {} packages={} no_default_features={}",
-            self.head, self.packages.join(","), self.no_default_features)
+        format!("check: PASS {} packages={} no_default_features={}{}",
+            self.head, self.packages.join(","), self.no_default_features, workspace_note(self.workspace.as_deref()))
     }
 }
 
@@ -138,6 +140,8 @@ struct TestReceipt {
     filter: String,
     harness: Option<String>,
     count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stability: Option<stability::Proof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,6 +190,7 @@ impl TestReceipt {
             .as_ref()
             .map(|reason| format!(" [host PATH opt-out: {reason}]"))
             .unwrap_or_default();
+        note.push_str(&workspace_note(self.workspace.as_deref()));
         if let Some(proof) = &self.supervisor_recorded {
             note.push_str(&format!(
                 " [supervisor-recorded by {} for {}; log sha256={}]",
@@ -217,6 +222,27 @@ struct TargetedTest {
     filter: String,
 }
 
+fn workspace_note(workspace: Option<&Path>) -> String {
+    workspace.map(|path| format!(" [workspace: {}]", path.display())).unwrap_or_default()
+}
+
+fn relative_cargo_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.components().all(|component| matches!(component,
+        std::path::Component::Normal(_) | std::path::Component::CurDir))
+}
+
+fn cargo_selection(args: &[String]) -> Option<(&[String], Option<&Path>)> {
+    if let [selection @ .., flag, manifest] = args
+        && flag == "--manifest-path"
+    {
+        let path = Path::new(manifest);
+        return (relative_cargo_path(path) && path.file_name().is_some_and(|name| name == "Cargo.toml")
+            && manifest.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/_.-".contains(&byte)))
+            .then_some((selection, Some(path)));
+    }
+    Some((args, None))
+}
+
 pub(crate) fn valid_package(package: &str) -> bool {
     package
         .bytes()
@@ -243,6 +269,7 @@ fn package_selector(package: &str) -> Option<(&str, Option<&str>)> {
 /// Deliberately excludes glob/package-ID expressions, aliases, flags that
 /// broaden the scope, and arbitrary Cargo configuration or toolchains.
 pub(crate) fn check_packages(args: &[String]) -> Option<Vec<String>> {
+    let (args, _) = cargo_selection(args)?;
     let mut packages = Vec::new();
     let mut target_selected = None;
     let mut no_default_features = false;
@@ -310,8 +337,14 @@ fn passing_run_lines(log: &str) -> String {
 /// cas-289b: whether carried run lines prove `count` passing tests, each of
 /// `package` (and `harness`) and selected by `filter`.
 /// cas-289b: digest of a carried run bound to the filter that minted it.
-fn passing_run_digest(filter: &str, passing_run: &str) -> String {
-    hex::encode(Sha256::digest(format!("{filter}\n{passing_run}").as_bytes()))
+fn passing_run_digest(filter: &str, passing_run: &str, workspace: Option<&Path>) -> String {
+    let mut digest = Sha256::new();
+    digest.update(format!("{filter}\n{passing_run}"));
+    if let Some(workspace) = workspace {
+        digest.update(b"\0");
+        digest.update(workspace.as_os_str().as_encoded_bytes());
+    }
+    hex::encode(digest.finalize())
 }
 
 fn passing_run_proves(run: &str, package: &str, harness: Option<&str>, filter: &str, count: u64) -> bool {
@@ -333,6 +366,7 @@ pub(crate) fn named_filter(filter: &str) -> bool {
 }
 
 fn targeted_test(args: &[String]) -> Option<TargetedTest> {
+    let (args, _) = cargo_selection(args)?;
     if args.get(..3)? != ["nextest", "run", "-p"] {
         return None;
     }
@@ -379,6 +413,56 @@ fn admission_refusal(args: &[String]) -> &'static str {
 
 pub(crate) fn allowed_args(args: &[String]) -> bool {
     check_packages(args).is_some() || targeted_test(args).is_some() || javascript::allowed_args(args)
+}
+
+fn cargo_workspace(repo: &Path, cwd: &Path, manifest: Option<&Path>, cargo: &Path) -> Result<PathBuf> {
+    let cwd = cwd.canonicalize()?;
+    let relative = cwd.strip_prefix(repo).context("Cargo directory is outside the worktree")?;
+    let explicit = manifest.is_some();
+    let manifest = match manifest {
+        Some(path) => cwd.join(path),
+        None => relative.ancestors().map(|directory| repo.join(directory).join("Cargo.toml"))
+            .find(|path| path.is_file()).unwrap_or_else(|| repo.join("Cargo.toml")),
+    };
+    let root_manifest = repo.join("Cargo.toml");
+    if !explicit && manifest == root_manifest && !manifest.exists() && cwd == repo {
+        return Ok(repo.to_path_buf());
+    }
+    let bounded_manifest = |path: &Path| -> Result<PathBuf> {
+        let path = path.canonicalize().context("Cargo manifest is unavailable")?;
+        let relative = path.strip_prefix(repo).context("Cargo manifest is outside the worktree")?;
+        if path.file_name().is_none_or(|name| name != "Cargo.toml") || !path.is_file() {
+            bail!("Cargo manifest must select a Cargo.toml inside the worktree");
+        }
+        git(repo, &["cat-file", "-e", &format!("HEAD:{}", relative.display())])
+            .context("Cargo manifest must be tracked at the delivery commit")?;
+        Ok(path)
+    };
+    let manifest = bounded_manifest(&manifest)?;
+    if !explicit && manifest == root_manifest {
+        return Ok(repo.to_path_buf());
+    }
+    let output = Command::new(cargo).current_dir(manifest.parent().context("Cargo manifest directory")?)
+        .args(["locate-project", "--workspace", "--message-format", "plain", "--manifest-path"])
+        .arg(&manifest).output().context("locating the selected Cargo workspace")?;
+    if !output.status.success() {
+        bail!("Could not locate the selected Cargo workspace: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    let workspace_manifest = bounded_manifest(Path::new(std::str::from_utf8(&output.stdout)?.trim()))?;
+    Ok(workspace_manifest.parent().context("Cargo workspace directory")?.to_path_buf())
+}
+
+fn nested_workspace<'a>(repo: &Path, workspace: &'a Path) -> Option<&'a Path> {
+    workspace.strip_prefix(repo).ok().filter(|path| !path.as_os_str().is_empty())
+}
+
+fn nested_package(repo: &Path, workspace: &Path, package: &str) -> Result<Option<PathBuf>> {
+    nested_workspace(repo, workspace).map(|_| {
+        let (manifest, _) = package_manifest(workspace, package)?;
+        let manifest = manifest.canonicalize()?;
+        let directory = manifest.parent().context("Cargo package directory")?;
+        directory.strip_prefix(repo).map(Path::to_path_buf).context("Cargo package is outside the worktree")
+    }).transpose()
 }
 
 /// Use the same explicit [[test]] name/path inventory as cas-test-targets.py;
@@ -569,11 +653,19 @@ pub(crate) fn record_supervisor_test(
             );
         }
     }
-    package_manifest(&repo, &test.package)?;
-    validate_harness(&repo, &test)?;
+    let (_, manifest) = cargo_selection(&evidence.cargo_args).context("invalid Cargo manifest path")?;
+    let workspace = cargo_workspace(&repo, &repo, manifest, Path::new("cargo"))?;
+    let tested_workspace = cargo_workspace(&tested_repo, &tested_repo, manifest, Path::new("cargo"))?;
+    let workspace_id = nested_workspace(&repo, &workspace);
+    if workspace_id != nested_workspace(&tested_repo, &tested_workspace) {
+        bail!("task checkout and tested checkout selected different Cargo workspaces");
+    }
+    package_manifest(&workspace, &test.package)?;
+    validate_harness(&workspace, &test)?;
+    let package_dir = nested_package(&repo, &workspace, &test.package)?;
     let _lane = try_lock_lane(&root, &repo)?
         .context("worker has an active capped run; retry recording later")?;
-    let path = test_receipt_path(&root, &repo, &evidence.head, &test);
+    let path = scoped_test_receipt_path(&root, &repo, &evidence.head, &test, workspace_id);
     // Just like an executed retry, failed evidence invalidates only this
     // exact command's earlier receipt, never another selection's proof.
     match std::fs::remove_file(&path) {
@@ -586,7 +678,7 @@ pub(crate) fn record_supervisor_test(
     let config = crate::config::Config::load(&root)?.factory();
     let target = task.deliverables.work_target.as_ref()
         .map(|work| work.target_branch.clone()).or(config.epic_base_branch);
-    let owned = stability::rust::selected(&repo, &diff_base(&repo, target.as_deref())?, &evidence.head, &test)?;
+    let (owned, _) = stability::rust::selected_inputs(&repo, &diff_base(&repo, target.as_deref())?, &evidence.head, &test, package_dir.as_deref())?;
     stability::invalidate(&root, &repo, &evidence.head,
         &owned.iter().map(|test| test.identity.clone()).collect::<Vec<_>>())?;
     if evidence.exit_code != 0 {
@@ -656,6 +748,7 @@ pub(crate) fn record_supervisor_test(
     };
     let record = CheckReceipt {
         no_default_features: false,
+        workspace: None,
         head: evidence.head,
         repo,
         packages: vec![test.package],
@@ -663,6 +756,7 @@ pub(crate) fn record_supervisor_test(
             filter: test.filter,
             harness: test.harness,
             count,
+            workspace: workspace_id.map(Path::to_path_buf),
             stability,
             widened: None,
             selected_log: Some(provenance.log_path.clone()),
@@ -1185,23 +1279,33 @@ fn receipt_path(cas_root: &Path, repo: &Path, head: &str) -> PathBuf {
         .join(format!("{head}.json"))
 }
 
-fn check_receipt_path(cas_root: &Path, repo: &Path, head: &str, no_default_features: bool) -> PathBuf {
+fn check_receipt_path(cas_root: &Path, repo: &Path, head: &str, no_default_features: bool, workspace: Option<&Path>) -> PathBuf {
     let path = receipt_path(cas_root, repo, head);
-    if no_default_features { path.with_file_name(format!("{head}-no-default-features.json")) } else { path }
+    let features = if no_default_features { "-no-default-features" } else { "" };
+    let target = workspace.map(|path| format!("-workspace-{}", hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))))
+        .unwrap_or_default();
+    path.with_file_name(format!("{head}{features}{target}.json"))
 }
 
 /// Close imports every valid compile configuration, without substituting it
 /// for test proof. Missing legacy configuration means Cargo's default features.
 pub(crate) fn passing_receipt(cas_root: &Path, repo: &Path, head: &str) -> Option<String> {
     let repo = repo.canonicalize().ok()?;
-    let receipts: Vec<_> = [false, true].into_iter().filter_map(|no_default_features| {
-        let path = check_receipt_path(cas_root, &repo, head, no_default_features);
-        let receipt: CheckReceipt = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let base = receipt_path(cas_root, &repo, head);
+    let mut receipts: Vec<_> = std::fs::read_dir(base.parent()?).ok()?.flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let suffix = name.to_str()?.strip_prefix(head)?;
+        if !suffix.ends_with(".json") || suffix.starts_with("-test-") || !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let receipt: CheckReceipt = serde_json::from_slice(&std::fs::read(entry.path()).ok()?).ok()?;
         (receipt.test.is_none() && receipt.repo == repo && receipt.head == head
-            && receipt.no_default_features == no_default_features
+            && receipt.workspace.as_deref().is_none_or(relative_cargo_path)
+            && entry.path() == check_receipt_path(cas_root, &repo, head, receipt.no_default_features, receipt.workspace.as_deref())
             && !receipt.packages.is_empty() && receipt.packages.iter().all(|package| valid_package(package)))
             .then(|| receipt.check_note())
     }).collect();
+    receipts.sort();
     (!receipts.is_empty()).then(|| receipts.join("\n"))
 }
 
@@ -1209,6 +1313,15 @@ fn test_receipt_path(cas_root: &Path, repo: &Path, head: &str, test: &TargetedTe
     let key = hex::encode(Sha256::digest(
         serde_json::to_vec(&(&test.package, &test.harness, &test.filter))
             .expect("serialize test identity"),
+    ));
+    receipt_path(cas_root, repo, head).with_file_name(format!("{head}-test-{key}.json"))
+}
+
+fn scoped_test_receipt_path(cas_root: &Path, repo: &Path, head: &str, test: &TargetedTest, workspace: Option<&Path>) -> PathBuf {
+    let Some(workspace) = workspace else { return test_receipt_path(cas_root, repo, head, test) };
+    let key = hex::encode(Sha256::digest(
+        serde_json::to_vec(&(&test.package, &test.harness, &test.filter, workspace))
+            .expect("serialize workspace test identity"),
     ));
     receipt_path(cas_root, repo, head).with_file_name(format!("{head}-test-{key}.json"))
 }
@@ -1263,8 +1376,9 @@ impl<'a> PassingTests<'a> {
             valid.then(|| cas_types::PortableTestReceipt {
                 head: self.head.to_string(), tested_head: tested_head.clone(),
                 package: package.clone().unwrap_or_default(), harness: test.harness.clone(),
+                workspace: test.workspace.clone(),
                 filter: test.filter.clone(), count: test.count,
-                log_sha256: passing_run_digest(&test.filter, &passing_run), passing_run,
+                log_sha256: passing_run_digest(&test.filter, &passing_run, test.workspace.as_deref()), passing_run,
                 stability: test.stability.as_ref().and_then(|proof| serde_json::to_value(proof).ok()),
                 widened: test.widened.as_ref().and_then(|proof| serde_json::to_value(proof).ok()),
             })
@@ -1302,16 +1416,18 @@ impl<'a> PassingTests<'a> {
                     && named_filter(&synced.filter)
                     && synced.count > 0
                     && (adapter || package_selector(&synced.package).is_some())
+                    && synced.workspace.as_deref().is_none_or(|path| !adapter && relative_cargo_path(path))
                     && stability.as_ref().is_none_or(stability::valid)
                     && widened.as_ref().is_none_or(widened::valid)
                     && synced.harness.as_deref().is_none_or(valid_package)
-                    && passing_run_digest(&synced.filter, &synced.passing_run) == synced.log_sha256
+                    && passing_run_digest(&synced.filter, &synced.passing_run, synced.workspace.as_deref()) == synced.log_sha256
                     && if adapter { stability.is_some() || widened.is_some() } else {
                         passing_run_proves(&synced.passing_run, &synced.package,
                             synced.harness.as_deref(), &synced.filter, synced.count)
                     };
                 let local = records.iter().any(|(_, package, test)| {
                     package.as_deref() == (!adapter).then_some(synced.package.as_str())
+                        && test.workspace == synced.workspace
                         && test.harness == synced.harness
                         && test.filter == synced.filter
                 });
@@ -1320,6 +1436,7 @@ impl<'a> PassingTests<'a> {
                         filter: synced.filter.clone(),
                         harness: synced.harness.clone(),
                         count: synced.count,
+                        workspace: synced.workspace.clone(),
                         stability,
                         widened,
                         selected_log: None,
@@ -1357,12 +1474,12 @@ impl<'a> PassingTests<'a> {
 
     pub(crate) fn packages(&self) -> Vec<String> {
         let mut packages = self.records().iter()
-            .filter_map(|(_, package, _)| {
+            .filter_map(|(_, package, test)| {
                 let package = package.as_deref()?;
                 let (name, version) = package_selector(package)?;
                 // A dependency's other version must never cover this workspace
                 // crate. The receipt/audit identity keeps the full selector.
-                if version.is_some() && package_manifest(self.repo, package).is_err() {
+                if version.is_some() && package_manifest(&self.repo.join(test.workspace.as_deref().unwrap_or(Path::new(""))), package).is_err() {
                     return None;
                 }
                 Some(name.to_string())
@@ -1425,7 +1542,7 @@ fn passing_test_records(
         }
         if receipt_head == head {
             exact.insert(
-                (package, test.harness.clone(), test.filter.clone()),
+                (package, test.harness.clone(), test.filter.clone(), test.workspace.clone()),
                 (receipt_head, test),
             );
         } else {
@@ -1435,7 +1552,7 @@ fn passing_test_records(
 
     let mut ranges = BTreeMap::new();
     for (receipt_head, package, test) in &ancestors {
-        let key = (package.clone(), test.harness.clone(), test.filter.clone());
+        let key = (package.clone(), test.harness.clone(), test.filter.clone(), test.workspace.clone());
         if exact.contains_key(&key) {
             continue;
         }
@@ -1455,7 +1572,7 @@ fn passing_test_records(
 
     let mut voided = Vec::new();
     for (receipt_head, package, test) in ancestors {
-        let key = (package.clone(), test.harness.clone(), test.filter.clone());
+        let key = (package.clone(), test.harness.clone(), test.filter.clone(), test.workspace.clone());
         if exact.contains_key(&key) {
             continue;
         }
@@ -1486,7 +1603,7 @@ fn passing_test_records(
 
     let records = exact
         .into_iter()
-        .map(|((package, _, _), (receipt_head, test))| (receipt_head, package, test))
+        .map(|((package, _, _, _), (receipt_head, test))| (receipt_head, package, test))
         .collect();
     (records, voided)
 }
@@ -1536,6 +1653,8 @@ fn read_passing_test_record(
     let test = record.test?;
     if record.repo != repo
         || record.no_default_features
+        || record.workspace.is_some()
+        || !test.workspace.as_deref().is_none_or(relative_cargo_path)
         || !named_filter(&test.filter)
         || test.count == 0
         || test
@@ -1548,7 +1667,7 @@ fn read_passing_test_record(
     // Adapter-only stability receipts share ancestry/input validation, but
     // cannot count as a passing Rust crate test.
     let package = match record.packages.as_slice() {
-        [] if test.stability.as_ref().is_some_and(stability::valid) || test.widened.is_some() => None,
+        [] if test.workspace.is_none() && (test.stability.as_ref().is_some_and(stability::valid) || test.widened.is_some()) => None,
         [package] if package_selector(package).is_some() => Some(package.clone()),
         _ => return None,
     };
@@ -1558,7 +1677,7 @@ fn read_passing_test_record(
         harness: test.harness.clone(),
         filter: test.filter.clone(),
     };
-    (entry.path() == test_receipt_path(cas_root, repo, &record.head, &targeted_test))
+    (entry.path() == scoped_test_receipt_path(cas_root, repo, &record.head, &targeted_test, test.workspace.as_deref()))
         .then_some((record.head, package, test))
 }
 
@@ -2053,10 +2172,12 @@ pub(crate) fn record_rust_pass_for_tests(
         head: head.to_string(),
         repo,
         packages: vec![package.to_string()],
+        workspace: None,
         test: Some(TestReceipt {
             filter: filter.to_string(),
             harness: None,
             count: 1,
+            workspace: None,
             stability,
             widened: None,
             selected_log: None,
@@ -2697,7 +2818,9 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         return javascript::execute(cas_root, args, cwd, test_env);
     }
     validate_test_environment(args, test_env)?;
-    let test = targeted_test(args);
+    let original_args = args;
+    let (args, manifest) = cargo_selection(args).with_context(|| admission_refusal(args))?;
+    let test = targeted_test(original_args);
     if let Some(directory) = isolated_test_env {
         if test.is_none() || !directory.is_absolute() || !directory.is_dir() {
             bail!("Isolated worker test environment needs a named targeted test and an existing absolute private XDG_CONFIG_HOME directory");
@@ -2705,7 +2828,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     }
     let packages = match &test {
         Some(test) => vec![test.package.clone()],
-        None => check_packages(args).with_context(|| admission_refusal(args))?,
+        None => check_packages(original_args).with_context(|| admission_refusal(original_args))?,
     };
     let repo = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?).canonicalize()?;
     let cas_root = cas_root.canonicalize()?;
@@ -2718,19 +2841,22 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         );
     }
     let head = clean_head(&repo)?;
-    if let Some(test) = &test {
-        validate_harness(&repo, test)?;
-    }
+    let workspace = cargo_workspace(&repo, cwd, manifest, cargo)?;
+    let workspace_id = nested_workspace(&repo, &workspace);
+    let package_dir = if let Some(test) = &test {
+        validate_harness(&workspace, test)?;
+        nested_package(&repo, &workspace, &test.package)?
+    } else { None };
     let config = crate::config::Config::load(&cas_root)?.factory();
     let mut widened_proof = None;
     let mut owned_tests = if let Some(test) = &test {
-        admit(&queue_command(&cas_root, args), || capacity_preflight(&cas_root, &repo, &config, &cas_root.join("worker-check-slots")))?;
+        admit(&queue_command(&cas_root, original_args), || capacity_preflight(&cas_root, &repo, &config, &cas_root.join("worker-check-slots")))?;
         let base = proof_diff_base(&cas_root, &repo, config.epic_base_branch.as_deref())?;
         let classified = with_classification_progress(
             std::time::Duration::from_secs(30),
             &test.package,
             |line| eprintln!("{line}"),
-            || stability::rust::selected_inputs(&repo, &base, &head, test));
+            || stability::rust::selected_inputs(&repo, &base, &head, test, package_dir.as_deref()));
         match classified {
             Ok((tests, uncertain)) => {
                 if uncertain {
@@ -2764,7 +2890,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     // same commit from overwriting one another.
     let lane_key = hex::encode(Sha256::digest(repo.as_os_str().as_encoded_bytes()));
     let lane_path = lane_lock_path(&cas_root, &repo)?;
-    let _lane = try_lock_lane_with_command(&cas_root, &repo, &worker_check_command(args))?
+    let _lane = try_lock_lane_with_command(&cas_root, &repo, &worker_check_command(original_args))?
         .ok_or_else(|| lane_lock_refusal(&lane_path))?;
     let owned_identities = owned_tests.iter().map(|test| test.identity.clone()).collect::<Vec<_>>();
     let prior_stability = stability::prior(&PassingTests::new(&cas_root, &repo, &head), &owned_identities);
@@ -2774,8 +2900,8 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     }
     crate::factory_target_cache::parked::resume(&cas_root, &repo)?;
     let receipt = match &test {
-        Some(test) => test_receipt_path(&cas_root, &repo, &head, test),
-        None => check_receipt_path(&cas_root, &repo, &head, args.iter().any(|arg| arg == "--no-default-features")),
+        Some(test) => scoped_test_receipt_path(&cas_root, &repo, &head, test, workspace_id),
+        None => check_receipt_path(&cas_root, &repo, &head, args.iter().any(|arg| arg == "--no-default-features"), workspace_id),
     };
     // A failed retry must not leave an earlier PASS at this SHA.
     match std::fs::remove_file(&receipt) {
@@ -2792,7 +2918,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         && test.filter.contains("factory_tui_headful")) {
         println!("Live headful: NOT EXERCISED (CAS_HEADFUL_E2E=1 not set)");
     }
-    let (admission, slot, snapshot) = admit(&queue_command(&cas_root, args), || {
+    let (admission, slot, snapshot) = admit(&queue_command(&cas_root, original_args), || {
         let admission = lock_file(&slots.join("admission.lock"))?;
         admission.lock_exclusive()?;
         let snapshot = crate::factory_build_guard::inspect(&cas_root, &config, 1);
@@ -2877,7 +3003,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     let mut command = if test.is_some() {
         // Embed the shared zero-test guard so projects need no cas-src scripts.
         let verified = include_str!("../../scripts/run-verified-tests.sh");
-        let mut command = if repo.join("cas-cli/Cargo.toml").is_file()
+        let mut command = if workspace == repo && repo.join("cas-cli/Cargo.toml").is_file()
             && repo.join("scripts/check-test-shape.py").is_file()
         {
             let mut guarded = Command::new("python3");
@@ -2895,7 +3021,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
             plain
         };
         command
-            .env("VERIFIED_TEST_REPO_ROOT", &repo)
+            .env("VERIFIED_TEST_REPO_ROOT", &workspace)
             .env("VERIFIED_TEST_COUNT_FILE", &count_file)
             .env("VERIFIED_TEST_LOG", selected_log.as_ref().expect("targeted test log").path())
             .env("CARGO", cargo);
@@ -2948,7 +3074,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     }
     command
         .args(&cargo_args)
-        .current_dir(&repo)
+        .current_dir(&workspace)
         .env("CARGO_TARGET_DIR", &target_dir)
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "");
@@ -3073,6 +3199,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
                 filter: test.filter,
                 harness: test.harness,
                 count,
+                workspace: workspace_id.map(Path::to_path_buf),
                 stability: (!owned_identities.is_empty()).then(|| stability::Proof {
                     runner: "nextest".into(), tests: owned_identities,
                     consecutive_passes: stability::REQUIRED_PASSES,
@@ -3092,6 +3219,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         head: head.clone(),
         repo,
         packages,
+        workspace: if test_record.is_none() { workspace_id.map(Path::to_path_buf) } else { None },
         test: test_record,
     };
     std::fs::create_dir_all(receipt.parent().context("receipt directory")?)?;
@@ -3130,6 +3258,78 @@ mod tests {
         let error = read_supervisor_test_request(&path).unwrap_err().to_string();
 
         assert!(error.contains(path.to_str().unwrap()), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_cargo_workspace_keeps_worktree_receipts_cas_1702() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_BUILD_GUARD", "off");
+        env.set("CAS_FACTORY_DISABLE_TARGET_SEED", "1");
+        let root = env.home().join("project/.cas");
+        let repo = root.join("worktrees/worker");
+        fixture_commit(&repo);
+        let repo = repo.canonicalize().unwrap();
+        let app = repo.join("app");
+        let package = app.join("widget");
+        std::fs::create_dir_all(package.join("tests")).unwrap();
+        std::fs::write(app.join("Cargo.toml"), "[workspace]\nmembers = ['widget']\n").unwrap();
+        std::fs::write(package.join("Cargo.toml"), "[package]\nname = 'widget'\nversion = '0.1.0'\n").unwrap();
+        std::fs::write(package.join("tests/smoke.rs"), "#[test]\nfn smoke() {}\n").unwrap();
+        let outside = env.home().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("escape")).unwrap();
+        fixture_commit_as(&repo, "nested workspace fixture");
+        let head = fixture_head(&repo);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &head]).unwrap();
+        env.set_current_dir(&repo);
+        let cargo = env.home().join("cargo-fixture");
+        fake_cargo(&cargo, &format!(r#"
+if [ "$1" = locate-project ]; then
+    test "${{6}}" = '{app}/Cargo.toml' || test "${{6}}" = '{app}/widget/Cargo.toml' || exit 1
+    printf '%s\n' '{app}/Cargo.toml'
+    exit 0
+fi
+test "$PWD" = '{app}' && test -f widget/Cargo.toml || exit 1
+case "$*" in
+    'check -p widget --tests') ;;
+    'nextest run -p widget --test smoke -E test(=smoke)'|'nextest run -p widget --test smoke -E test(=smoke) --retries 0')
+        printf '%s\n' 'PASS [ 0.01s] (1/1) widget::smoke smoke' 'Summary [ 0.01s] 1 test run: 1 passed, 0 skipped' ;;
+    *) exit 1 ;;
+esac"#, app = app.display()));
+        let check = ["-p", "widget", "--tests"].map(str::to_owned);
+        let test = ["nextest", "run", "-p", "widget", "--test", "smoke", "-E", "test(=smoke)"].map(str::to_owned);
+        let workspace = Path::new("app");
+        let check_path = check_receipt_path(&root, &repo, &head, false, Some(workspace));
+        let test_path = scoped_test_receipt_path(&root, &repo, &head, &targeted_test(&test).unwrap(), Some(workspace));
+        for (cwd, manifest) in [(&package, None), (&repo, Some("app/Cargo.toml"))] {
+            for (selection, receipt_path) in [(&check[..], &check_path), (&test[..], &test_path)] {
+                let mut args = selection.to_vec();
+                if let Some(manifest) = manifest {
+                    args.extend(["--manifest-path".into(), manifest.into()]);
+                }
+                execute_at(&root, &args, cwd, &cargo).unwrap();
+                let receipt: CheckReceipt = serde_json::from_slice(&std::fs::read(receipt_path).unwrap()).unwrap();
+                assert_eq!(receipt.repo, repo);
+                assert_eq!(receipt.head, head);
+                assert_eq!(receipt.packages, ["widget"]);
+                assert_eq!(receipt.test.as_ref().and_then(|test| test.workspace.as_deref()).or(receipt.workspace.as_deref()), Some(workspace));
+            }
+        }
+        let again = PassingTests::new(&root, &repo, &head);
+        assert_eq!(again.packages(), ["widget"]);
+        assert_eq!(again.records().len(), 1);
+        assert_eq!(passing_receipt(&root, &repo, &head).unwrap().lines().count(), 1);
+        let mut portable = again.portable();
+        assert_eq!(portable[0].workspace.as_deref(), Some(workspace));
+        let receiving_root = env.home().join("recipient");
+        assert_eq!(PassingTests::new(&receiving_root, &repo, &head).with_synced(&portable).packages(), ["widget"]);
+        portable[0].workspace = None;
+        assert!(PassingTests::new(&receiving_root, &repo, &head).with_synced(&portable).packages().is_empty());
+        let escaped = ["-p", "widget", "--tests", "--manifest-path", "escape/Cargo.toml"].map(str::to_owned);
+        assert!(execute_at(&root, &escaped, &repo, &cargo).is_err());
+        assert!(check_path.is_file() && test_path.is_file());
     }
 
     #[cfg(unix)]
@@ -7202,6 +7402,7 @@ printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n'"#);
             head: head.clone(),
             repo: repo.clone(),
             packages: vec!["cas".into()],
+            workspace: None,
             test: None,
         };
         std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();

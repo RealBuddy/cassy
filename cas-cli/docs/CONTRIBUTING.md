@@ -3110,6 +3110,11 @@ This is an explicit supervisor attestation of the recorded process exit code.
 The task must be assigned to a registered worker; its checkout and the tested
 checkout must both still be clean at `head`. The command must satisfy the same
 single-package, named-test and explicit-harness rules as a worker run. The
+same workspace selector applies: run capped Cargo commands from the nested
+workspace, or append `--manifest-path app/Cargo.toml` to the scoped command
+and to `cargo_args` when recording from the checkout root. The manifest must
+resolve to a tracked Cargo workspace inside the checkout. Receipts retain the
+workspace as well as the checkout and commit. The
 non-empty UTF-8 log (at most 25 MiB) must contain exactly one nextest summary,
 with a nonzero selection and every executed test passed. Supply the selected
 run's log, without separate guard-run summaries. Ordinary capped runs print
