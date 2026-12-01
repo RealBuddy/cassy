@@ -31,6 +31,12 @@ VERSION = 1
 SAFE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
 # The capped worker's positive named-filter grammar (factory_worker_check::named_filter).
 WORKER_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:.-]*")
+# Commander files that compile or load into the cas package: build.rs and
+# include_bytes! embed dist/ and public/ (cas-cli/build.rs, hub/server.rs,
+# tests/release_report_test.rs); the two fixture directories are include_str!ed
+# (cli/hub_reverse_pairing.rs, hub/server/hub_double_schema.rs). Every other
+# file under hub-web/ is web-only (cas-11e9).
+CAS_WEB_INPUTS = ("hub-web/dist/", "hub-web/public/", "hub-web/src/fixtures/", "hub-web/test/fixtures/")
 
 
 def git(root, *args):
@@ -260,12 +266,13 @@ def plan(root, base, zero, history, delivery=False):
                 continue
             if path in {"Cargo.toml", "Cargo.lock", ".config/nextest.toml"} or path.startswith((".cargo/", "vendor/")):
                 return full(result, "shared build/test policy changed")
-            owners = [name for name, (member, _) in crates.items() if path.startswith(member + "/")]
+            owners = ["cas"] if path.startswith(CAS_WEB_INPUTS) else [name for name, (member, _) in crates.items() if path.startswith(member + "/")]
             if not owners:
-                # Markdown outside embedded source is not compiled input, nor
-                # are Commander package scripts (cas-eac2: the script tier
-                # owns them through one named worker-memory assertion).
-                if path.endswith(".md") or path.startswith("docs/") or path == "hub-web/package.json":
+                # Only root Markdown is documentation: tests read other Markdown
+                # as fixtures (cas-cli/tests/fixtures/*.md), so it stays an
+                # input. Commander package scripts belong to the script tier
+                # (cas-eac2: one named worker-memory assertion).
+                if ("/" not in path and path.endswith(".md")) or (path.startswith("hub-web/") and not path.endswith(".md")):
                     continue
                 return full(result, "unmapped changed path: " + path)
             changes[owners[0]].append(path)

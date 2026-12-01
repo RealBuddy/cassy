@@ -8,6 +8,7 @@ bump (a release) or a run with no queue base runs the true full set.
 
   base <queue-base>     print the comparison base, or nothing for the full set
   rust <base>           print `cargo nextest archive` package arguments
+  rust-inputs <base>    print true when a Rust test reads the diff, else false
   base-receipt <base>   find the successful queue receipt a docs-only entry reuses
 
 Failures exit nonzero; callers fall back to the full set.
@@ -49,14 +50,25 @@ def base(queue):
     return merge_base
 
 
-def rust(merge_base):
-    # Lane CI's impact plan, widened to whole packages: the touched crates
-    # plus their reverse dependencies, never a module subset.
+def impact_plan(merge_base):
     sys.path.insert(0, str(SCRIPTS))
     spec = importlib.util.spec_from_file_location('ci_test_impact', SCRIPTS / 'ci-test-impact.py')
     impact = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(impact)
-    plan = impact.plan(Path(git('rev-parse', '--show-toplevel')), merge_base, '', None, delivery=True)
+    return impact.plan(Path(git('rev-parse', '--show-toplevel')), merge_base, '', None, delivery=True)
+
+
+def rust_inputs(merge_base):
+    # The classifier's docs-only and hub-web-only shortcuts read paths; the
+    # impact plan reads which files Rust tests compile or load.
+    plan = impact_plan(merge_base)
+    return 'true' if plan['mode'] != 'scoped' or plan['commands'] else 'false'
+
+
+def rust(merge_base):
+    # Lane CI's impact plan, widened to whole packages: the touched crates
+    # plus their reverse dependencies, never a module subset.
+    plan = impact_plan(merge_base)
     if plan['mode'] != 'scoped':
         notice('Rust: whole workspace (' + '; '.join(plan['reasons']) + ')')
         return '--workspace'
@@ -97,7 +109,7 @@ def base_receipt(queue):
 
 def main():
     mode, value = sys.argv[1:3] if len(sys.argv) == 3 else (None, None)
-    actions = {'base': base, 'rust': rust, 'base-receipt': base_receipt}
+    actions = {'base': base, 'rust': rust, 'rust-inputs': rust_inputs, 'base-receipt': base_receipt}
     if mode not in actions:
         print(__doc__, file=sys.stderr)
         return 2

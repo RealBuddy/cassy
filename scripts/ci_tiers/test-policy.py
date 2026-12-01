@@ -151,12 +151,13 @@ class PolicyTests(unittest.TestCase):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_text(text)
         for script in ('classify-ci-diff.sh', 'classify-web-inputs.py', 'classify-fast-admission.sh',
-                       'ci-test-impact.py', 'rust_test_source.py', 'ci_tiers/queue-selection.py'):
+                       'ci-test-impact.py', 'ci_download.py', 'rust_test_source.py', 'ci_tiers/queue-selection.py'):
             put(f'scripts/{script}', (policy.ROOT / 'scripts' / script).read_text())
             (self.root / 'scripts' / script).chmod(0o755)
         put('Cargo.toml', '[workspace]\nmembers = [\n    "cas-cli",\n    "crates/leaf",\n    "crates/other",\n]\n')
         manifest = '[package]\nname = "cas"\nversion = "{}"\n\n[dependencies]\nleaf = {{ path = "../crates/leaf" }}\n'
         put('cas-cli/Cargo.toml', manifest.format('0.1.0'))
+        put('cas-cli/src/lib.rs', '')
         put('cas-cli/tests/smoke.rs', '#[test]\nfn smoke() {}\n')
         for name in ('leaf', 'other'):
             put(f'crates/{name}/Cargo.toml', f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
@@ -186,6 +187,19 @@ class PolicyTests(unittest.TestCase):
             'docs-only': ('docs/guide.md', '# Guide\n\nMore.\n',
                 {'class': 'docs-only', 'rust-unaffected': 'true', 'web-check-needed': 'false',
                  'journeys-check-needed': 'false', 'full-set': 'false'}),
+            # The classifier calls each of these docs-only or hub-web-only; Rust tests compile them.
+            'markdown-fixture': ('cas-cli/tests/fixtures/notes.md', '# Fixture\n',
+                {'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'false',
+                 'rust-archive': '-p cas'}),
+            'web-dist': ('hub-web/dist/app.js', 'export const built = 1\n',
+                {'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
+                 'journeys-check-needed': 'true', 'rust-archive': '-p cas'}),
+            'web-public': ('hub-web/public/favicon-16.png', 'png\n',
+                {'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
+                 'rust-archive': '-p cas'}),
+            'web-fixture': ('hub-web/src/fixtures/pairing.json', '{}\n',
+                {'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
+                 'rust-archive': '-p cas'}),
             'version-bump': ('cas-cli/Cargo.toml', manifest.format('0.2.0'),
                 {'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
                  'journeys-check-needed': 'true', 'full-set': 'true', 'comparison-base': '',
@@ -195,7 +209,8 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(case=case):
                 git('checkout', '-q', '-B', case, queue_base)
                 put(path, text)
-                git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', case)
+                git('add', path)
+                git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', case)
                 output = self.root / f'{case}.output'
                 result = self.run_body(body, {'FULL_SET': 'true', 'RUST_ARCHIVE_SELECTION': 'true',
                                               'QUEUE_BASE': queue_base, 'FULL_VALIDATION': 'false',

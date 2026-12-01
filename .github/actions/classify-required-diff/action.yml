@@ -109,6 +109,21 @@ runs:
             ;;
         esac
 
+        # The docs-only and hub-web-only shortcuts judge paths, but Rust tests
+        # compile Markdown fixtures, hub-web/dist and hub-web/public. In the
+        # queue the impact plan decides whether any Rust test reads the diff.
+        if [[ "${FULL_SET:-false}" == true && -n "$merge_base" ]]; then
+          case "$class" in
+            docs-only|hub-web-only)
+              if ! rust_inputs="$(python3 scripts/ci_tiers/queue-selection.py rust-inputs "$merge_base")"; then
+                echo "::warning title=CI Rust selection::Impact plan failed; running the Rust tier"
+                rust_inputs=true
+              fi
+              if [[ "$rust_inputs" != false ]]; then class=rust-touched; fi
+              ;;
+          esac
+        fi
+
         rust_unaffected=false
         web_check_needed=true
         case "$class" in

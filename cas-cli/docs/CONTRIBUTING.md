@@ -3552,9 +3552,12 @@ Each queue entry selects against its `merge_group` base (cas-11e9,
 queue, so the base is already proven. A Rust diff archives the impacted crates
 and their reverse dependencies (lane CI's impact plan, whole packages); web
 journeys and the Slack bridge run when their inputs changed since the base. A
-docs-only entry runs no Rust and passes on its base's successful queue receipt,
-or on the entry ahead of it. A cas-cli version bump, a run with no queue base,
-and the weekly schedule run the true full set.
+docs-only or hub-web-only entry runs no Rust unless the impact plan finds a
+file Rust compiles (Markdown fixtures outside `docs/`, `hub-web/dist`,
+`hub-web/public`, the two `hub-web` fixture directories); a docs-only entry
+passes on its base's successful queue receipt, or on the entry ahead of it. A
+cas-cli version bump, a run with no queue base, and the weekly schedule run the
+true full set.
 
 Each job publishes an exact-tree receipt through `.github/actions/full-gate-job`
 and `scripts/full-gate-receipts.py`. Requeues may reuse only a completed producer
