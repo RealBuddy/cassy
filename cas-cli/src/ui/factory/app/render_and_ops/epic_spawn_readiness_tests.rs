@@ -658,7 +658,7 @@ fn spawn_onto_published_epic_behind_parent_cas_7b3d1() {
             assert_eq!(git(&f.origin, &["rev-parse", "epic/round2"]), tip);
             if !conflict {
                 let prep = result.expect("an epic merely behind its parent spawns");
-                without_spawn_disk_floor(&f.repo);
+                super::spawn_base_tests::without_spawn_disk_floor(&f.repo);
                 let spawned = prep.run().expect("the clean divergence provisions");
                 // The task branch starts with the parent and the epic's work.
                 git(&spawned.cwd, &["merge-base", "--is-ancestor", &f.base, "HEAD"]);
