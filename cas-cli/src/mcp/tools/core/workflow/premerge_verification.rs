@@ -2867,10 +2867,10 @@ mod tests {
                     // cas-e54c: a live supervisor's decision recorded after the rejection
                     // amends the criteria, so the unchanged tip is reviewed once more.
                     decide("AC2 amended after the rejection").await.unwrap();
-                    let held = restarted.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
+                    let held = core.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
                     assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")));
                     let amended = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
-                    assert_ne!(amended.id, dispatch.id, "{held:?}");
+                    assert_ne!(amended.id, dispatch.id);
                 }
                 if name != "cas-2f46" { continue; }
                 // A corrected delivery in this repair cycle gets review, but
