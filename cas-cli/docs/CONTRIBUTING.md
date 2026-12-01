@@ -3136,8 +3136,10 @@ note, including the issuer, tested checkout, command and log SHA-256. Park reads
 it through the existing receipt contract; the recording action runs no Cargo
 command and changes no worker admission guard.
 
-Build admission reads Linux `/proc/pressure/cpu` and `/proc/pressure/memory`
-`some avg10` stall percentages, plus `MemAvailable` from `/proc/meminfo`.
+Build admission reads Linux CPU PSI `some avg10`, memory PSI `some avg10`
+and `some avg60`, and `MemAvailable` from `/proc/meminfo`. When only the
+short memory average exceeds the limit, the guard reads PSI once more after
+2.1 seconds. If the follow-up reading is unavailable, it keeps the first.
 Valid CPU PSI replaces the raw load check, so unrelated I/O-heavy work does not
 block an otherwise healthy host. When neither CPU PSI nor a native CPU utilisation sample is available, admission
 falls back to one-minute load divided by CPU count. Missing memory probes remain
