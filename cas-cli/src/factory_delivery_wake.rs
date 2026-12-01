@@ -122,6 +122,38 @@ fn contained(project: &Path, sha: &str, target: &str) -> bool {
     contained_tip(project, sha, target).is_some()
 }
 
+pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn cas_store::TaskStore, task: &Task) -> bool {
+    use crate::mcp::tools::core::task::repo_context;
+
+    let delivery = &task.deliverables;
+    // A park at the branch's own start base holds no work: that commit belongs
+    // to earlier landings, so its containment says nothing about this task.
+    let start_base = delivery.factory_branch_start.as_ref().map(|start| start.base_sha.as_str());
+    let commits: Vec<_> = [
+        delivery.delivery_pr_merge_commit.as_deref(),
+        delivery.merge_commit.as_deref(),
+        delivery.factory_branch_anchor.as_deref().filter(|sha| Some(*sha) != start_base),
+        delivery.commit_hash.as_deref(),
+    ].into_iter().flatten().filter(|sha| full_sha(sha)).collect();
+    if commits.is_empty() { return false }
+
+    let Ok(epic) = tasks.get_parent_epic(&task.id) else { return false };
+    let target = close_ops::effective_close_work_target(task, epic.as_ref());
+    let (repo, target) = if let Some(target) = target {
+        let Ok(context) = repo_context::resolve_repo_context(root, &target) else { return false };
+        (context.repo_root, Some(context.target_branch))
+    } else {
+        (root.parent().unwrap_or(root).to_path_buf(), delivery_target(root, task).ok())
+    };
+    let integration = crate::config::Config::configured_epic_base_branch(&repo);
+    let trunk = repo_context::resolve_default_branch(&repo).ok();
+    let mut seen = std::collections::HashSet::new();
+    [target.as_deref(), integration.as_deref(), trunk.as_deref()]
+        .into_iter().flatten().map(ci_watch::normalize_external_target_branch)
+        .filter(|branch| seen.insert(*branch))
+        .any(|branch| commits.iter().any(|sha| contained(&repo, sha, branch)))
+}
+
 /// The target tip (fetched remote first, then local) that contains `sha`.
 fn contained_tip(project: &Path, sha: &str, target: &str) -> Option<String> {
     [format!("refs/remotes/origin/{target}"), format!("refs/heads/{target}")].into_iter().find_map(|reference| {

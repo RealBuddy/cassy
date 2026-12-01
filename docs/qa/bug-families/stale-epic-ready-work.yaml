@@ -1,0 +1,4 @@
+title: Factory staffing does not act on stale or already delivered work
+statement: A retired, deleted, or stale epic target refuses provisioning with a retarget remedy; ready totals omit contained delivery and open Commander asks suppress actionable-idle notices.
+tasks: [cas-cc6b]
+journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]

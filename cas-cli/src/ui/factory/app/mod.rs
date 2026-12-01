@@ -2118,13 +2118,17 @@ impl FactoryApp {
         // cas-223f: the git, CI and task-store evidence arrived with the
         // snapshot; this only looks it up.
         let evidence = delivery_evidence::combine(&self.parked_facts, &self.git_evidence);
-        let actionable = self.supervisor_actionable_from_ownership(
-            &self.unfiltered_director_data,
-            &evidence,
-            self.session_progress.held_workers.as_ref(),
-            now,
-            &self.assignment_evidence,
-        );
+        let actionable = if self.session_progress.open_operator_ask {
+            None
+        } else {
+            self.supervisor_actionable_from_ownership(
+                &self.unfiltered_director_data,
+                &evidence,
+                self.session_progress.held_workers.as_ref(),
+                now,
+                &self.assignment_evidence,
+            )
+        };
         let supervisor_ids = self
             .unfiltered_director_data
             .agents
@@ -2186,7 +2190,8 @@ impl FactoryApp {
         else {
             return false;
         };
-        if self.factory_session.is_none() || *actionable_idle_secs < self.supervisor_stall_after_secs.max(60) {
+        if self.factory_session.is_none() || session_progress.open_operator_ask
+            || *actionable_idle_secs < self.supervisor_stall_after_secs.max(60) {
             return false;
         }
         // cas-3b16: read with the fresh delivery read, off the loop.
@@ -2251,6 +2256,7 @@ impl FactoryApp {
             super::director::SupervisorActionableState::AssignReadyWork {
                 task_ids,
                 idle_workers,
+                ..
             } => {
                 let idle_workers = idle_workers
                     .into_iter()
@@ -2259,6 +2265,7 @@ impl FactoryApp {
                 Some(super::director::SupervisorActionableState::AssignReadyWork {
                     task_ids,
                     idle_workers,
+                    ready_total: assignment.ready_total,
                 })
             }
             other => Some(other),
@@ -4001,6 +4008,7 @@ pub(crate) struct SessionProgressRead {
     )>,
     /// The worker hold set; `None` when the metadata is unavailable.
     pub(crate) held_workers: Option<HashSet<String>>,
+    pub(crate) open_operator_ask: bool,
 }
 
 /// Read [`SessionProgressRead`] for one factory session. Blocks on the file.
@@ -4014,7 +4022,22 @@ pub(crate) fn session_progress_named(session: &str) -> SessionProgressRead {
     SessionProgressRead {
         progress: Some((metadata.last_supervisor_mcp_call_at, metadata.supervisor_stall)),
         held_workers: Some(metadata.held_workers.into_iter().collect()),
+        open_operator_ask: false,
     }
+}
+
+fn stall_session_progress_named(cas_dir: &std::path::Path, session: &str) -> SessionProgressRead {
+    let mut progress = session_progress_named(session);
+    if progress.progress.is_none() { return progress }
+    progress.open_operator_ask = crate::store::open_prompt_queue_store(cas_dir)
+        .ok()
+        .and_then(|queue| queue.conversation_open_attention(session, "*").ok())
+        .map(|rows| rows.into_iter().any(|row| {
+            row.kind.as_deref() == Some("ask") || (row.kind.is_none()
+                && serde_json::from_str::<serde_json::Value>(&row.prompt).is_ok_and(|body| body["kind"] == "ask"))
+        }))
+        .unwrap_or(true);
+    progress
 }
 
 pub(crate) fn persist_session_metadata_supervisor_stall_at(
@@ -5951,7 +5974,7 @@ mod tests {
             }).collect::<Vec<_>>()
         };
         assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssignReadyWork {
-            task_ids: vec![child.id.clone()], idle_workers: vec![worker.name.clone()],
+            task_ids: vec![child.id.clone()], idle_workers: vec![worker.name.clone()], ready_total: Some(2),
         }]);
 
         stores.task_store.add_dependency(&Dependency::new(
@@ -5974,6 +5997,27 @@ mod tests {
         assert!(refresh(&mut app).is_empty());
 
         reminders.cancel(reminder, "supervisor").unwrap();
+        let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+        let ask = queue.record_operator_turn(&cas_store::OperatorTurn {
+            source: "supervisor", target: "operator", prompt: r#"{"kind":"ask","message":"Proceed?"}"#,
+            factory_session: Some(session),
+            metadata: cas_store::OperatorTurnMetadata {
+                kind: Some("ask"), origin: Some(&cas_store::QueueOrigin::Daemon), ..Default::default()
+            },
+        }).unwrap().id();
+        assert!(refresh(&mut app).is_empty());
+        let already_detected = DirectorEvent::SupervisorStalled {
+            next_step: SupervisorActionableState::AssembleGatePipeline { epic_id: epic.id.clone() },
+            occurrence: now.to_rfc3339(), actionable_idle_secs: 600,
+            operator_page_episode: None, daemon_staff: false,
+        };
+        assert!(!app.supervisor_stall_event_is_current(
+            &already_detected, &app.unfiltered_director_data, &Default::default(),
+            &super::stall_session_progress_named(&cas, session), Some(&app.assignment_evidence),
+        ));
+        queue.record_terminal_operator_turn(session, &format!(
+            "[CAS reply: explicitly acknowledges notification_id={ask}]\nProceed",
+        )).unwrap();
         assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssembleGatePipeline {
             epic_id: epic.id,
         }]);

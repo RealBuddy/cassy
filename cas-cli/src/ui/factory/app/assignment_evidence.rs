@@ -20,6 +20,7 @@ pub(super) struct AssignmentRequest {
 #[derive(Debug, Clone, Default)]
 pub(super) struct AssignmentEvidence {
     checked: HashSet<String>,
+    pub(super) ready_total: Option<usize>,
     peer_owned: HashSet<String>,
     blocked_workers: HashSet<String>,
 }
@@ -107,6 +108,19 @@ impl AssignmentRequest {
         let Ok(local) = agents.list(None) else {
             return AssignmentEvidence::default();
         };
+        let Ok(mut ready) = crate::mcp::tools::core::task::list_ready_tasks(&self.cas_dir, tasks.as_ref()) else {
+            return AssignmentEvidence::default();
+        };
+        let scope = crate::mcp::tools::core::task::ProjectScope::current(&self.cas_dir);
+        ready.retain(|task| scope.shows(task));
+        let ready_total = Some(ready.len());
+        let checked: HashSet<_> = ready.into_iter()
+            .filter(|task| self.task_ids.contains(&task.id)
+                && task.status == cas_types::TaskStatus::Open
+                && task.assignee.is_none()
+                && task.task_type != cas_types::TaskType::Gate)
+            .map(|task| task.id)
+            .collect();
         let local_ids: HashSet<String> = local.iter().map(|agent| agent.id.clone()).collect();
         let now = Utc::now();
         let mut peer_owned: HashSet<_> = splits
@@ -117,8 +131,7 @@ impl AssignmentRequest {
         if let Some(claims) = PeerClaims::for_project(&self.cas_dir) {
             let claims = claims.with_budget(PeerBudget::new(Duration::from_secs(2)));
             // Stable order avoids HashSet iteration deciding which reads fit in the budget.
-            let mut tasks: Vec<_> = self
-                .task_ids
+            let mut tasks: Vec<_> = checked
                 .iter()
                 .filter(|id| !peer_owned.contains(*id))
                 .collect();
@@ -132,19 +145,6 @@ impl AssignmentRequest {
                 }
             }
         }
-        let checked = self
-            .task_ids
-            .iter()
-            .filter(|id| {
-                tasks.get(id).is_ok_and(|task| {
-                    task.status == cas_types::TaskStatus::Open
-                        && task.assignee.is_none()
-                        && task.task_type != cas_types::TaskType::Gate
-                        && crate::pending_delivery::pending_branch(&self.cas_dir, tasks.as_ref(), &task).is_none()
-                })
-            })
-            .cloned()
-            .collect();
         // A failed first turn can leave a live registration heartbeating.
         // Releasing its task does not make that harness usable staffing.
         let mut blocked_workers = HashSet::new();
@@ -187,6 +187,7 @@ impl AssignmentRequest {
         }
         AssignmentEvidence {
             checked,
+            ready_total,
             peer_owned,
             blocked_workers,
         }

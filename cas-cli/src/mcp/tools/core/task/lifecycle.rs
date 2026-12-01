@@ -2488,8 +2488,13 @@ impl CasCore {
         }
         let task_store = self.open_task_store()?;
 
-        // If epic filter specified, get subtasks and filter to ready ones
-        let mut tasks = if let Some(ref epic_id) = req.epic {
+        let mut tasks = super::list_ready_tasks(&self.cas_root, task_store.as_ref())
+            .map_err(|e| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!("Failed to list ready tasks: {e}")),
+                data: None,
+            })?;
+        if let Some(ref epic_id) = req.epic {
             let subtask_ids = task_store
                 .get_subtasks(epic_id)
                 .map_err(|e| McpError {
@@ -2500,26 +2505,8 @@ impl CasCore {
                 .into_iter()
                 .map(|task| task.id)
                 .collect::<std::collections::HashSet<_>>();
-            // list_ready is the canonical readiness policy: it combines local
-            // and projected external blockers. Filter that result by the
-            // epic, rather than reimplementing its local-only SQL predicate.
-            task_store
-                .list_ready()
-                .map_err(|e| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!("Failed to list ready tasks: {e}")),
-                    data: None,
-                })?
-                .into_iter()
-                .filter(|task| subtask_ids.contains(&task.id))
-                .collect()
-        } else {
-            task_store.list_ready().map_err(|e| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!("Failed to list: {e}")),
-                data: None,
-            })?
-        };
+            tasks.retain(|task| subtask_ids.contains(&task.id));
+        }
 
         for task in &mut tasks { crate::finding_triage::apply(&self.cas_root, task); }
 
@@ -2535,9 +2522,6 @@ impl CasCore {
         if !req.include_foreign {
             tasks.retain(|task| project_scope.shows(task));
         }
-        tasks.retain(|task| {
-            crate::pending_delivery::pending_branch(&self.cas_root, task_store.as_ref(), task).is_none()
-        });
 
         // Apply sorting. cas-06f9 (GH #104): unspecified means priority order
         // here, not creation order — this is the "what should I pick up next"

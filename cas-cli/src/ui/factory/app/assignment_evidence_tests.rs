@@ -15,6 +15,74 @@ fn active_ready_epic(stores: &DirectorStores, task_id: &str) {
     )).unwrap();
 }
 
+#[test]
+fn stall_and_task_ready_share_total_without_contained_delivery_cas_cc6b() {
+    let _env = crate::test_support::TestEnvGuard::temp_home();
+    let project = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(project.path()).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.test"]);
+    git(&["commit", "--allow-empty", "-m", "Base"]);
+    git(&["branch", "epic/retired"]);
+    git(&["switch", "-c", "staging"]);
+    git(&["commit", "--allow-empty", "-m", "Squash merged delivery"]);
+    let merged = git(&["rev-parse", "HEAD"]);
+    git(&["switch", "-c", "factory/unlanded", "main"]);
+    git(&["commit", "--allow-empty", "-m", "Unlanded delivery"]);
+    let unlanded = git(&["rev-parse", "HEAD"]);
+
+    let cas = crate::store::init_cas_dir(project.path()).unwrap();
+    std::fs::write(cas.join("config.toml"), "[project]\ncanonical_id = \"ready-fixture\"\n[factory]\nepic_base_branch = \"staging\"\n").unwrap();
+    let stores = DirectorStores::open(&cas).unwrap();
+    let mut ready = Task::new("cas-unlanded".into(), "Unlanded".into());
+    let mut delivered = Task::new("cas-landed".into(), "Already delivered".into());
+    delivered.deliverables.work_target = Some(cas_types::WorkTarget {
+        repo_selector: "project:ready-fixture".into(), target_branch: "epic/retired".into(),
+    });
+    delivered.deliverables.delivery_pr_merge_commit = Some(merged);
+    ready.deliverables.factory_branch_anchor = Some(unlanded);
+    let outside_focus = Task::new("cas-backlog".into(), "Outside the staffing scope".into());
+    // Parked at its own start base: that commit is on trunk, but no work landed.
+    let mut empty_park = Task::new("cas-empty-park".into(), "Parked without commits".into());
+    let base = git(&["rev-parse", "main"]);
+    empty_park.deliverables.factory_branch_anchor = Some(base.clone());
+    empty_park.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+        work_target: cas_types::WorkTarget { repo_selector: "project:ready-fixture".into(), target_branch: "staging".into() },
+        assignee: "worker".into(), branch: "factory/empty".into(), base_sha: base,
+    });
+    for task in [&ready, &delivered, &outside_focus, &empty_park] {
+        stores.task_store.add(task).unwrap();
+    }
+    active_ready_epic(&stores, &ready.id);
+    stores.task_store.add_dependency(&Dependency::new(delivered.id.clone(), "cas-active".into(), DependencyType::ParentChild)).unwrap();
+
+    let core = crate::mcp::CasCore::with_daemon(cas.clone(), None, None);
+    let result = tokio::runtime::Runtime::new().unwrap().block_on(core.cas_task_ready(
+        rmcp::handler::server::wrapper::Parameters(serde_json::from_value(json!({ "limit": 100 })).unwrap()),
+    )).unwrap();
+    let text = &result.content[0].as_text().unwrap().text;
+    let listed = [&ready, &delivered, &outside_focus, &empty_park].into_iter().filter(|task| text.contains(task.id.as_str())).count();
+    assert!(!text.contains(delivered.id.as_str()));
+    assert_eq!(listed, 3);
+
+    let mut app = FactoryApp::for_test();
+    app.cas_dir = cas.clone();
+    app.factory_session = Some("ready-test".into());
+    app.current_epic_id = Some("cas-active".into());
+    let data = DirectorData::load_fast(&cas).unwrap();
+    let assignment = assignment_evidence::AssignmentRequest::new(cas, &data, "ready-test", "supervisor").unwrap().read();
+    assert_eq!(app.supervisor_actionable_from_ownership(
+        &data, &Default::default(), Some(&HashSet::new()), Utc::now(), &assignment,
+    ), Some(super::super::director::SupervisorActionableState::AssignReadyWork {
+        task_ids: vec![ready.id], idle_workers: Vec::new(), ready_total: Some(listed),
+    }));
+}
+
 #[cfg(unix)]
 fn pending_delivery_fixture(env: &mut crate::test_support::TestEnvGuard) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
@@ -57,6 +125,13 @@ fn pending_delivery_fixture(env: &mut crate::test_support::TestEnvGuard) -> temp
     ] {
         let mut task = Task::new(id.into(), id.into());
         task.deliverables.record_park(Some(branch), Some(tip), None);
+        if id == "cas-reused" {
+            // A reused lane parked at its own start base holds no delivery.
+            task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                work_target: cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() },
+                assignee: "worker".into(), branch: branch.into(), base_sha: base.clone(),
+            });
+        }
         store.add(&task).unwrap();
         if id == "cas-delivered" {
             active_ready_epic(&stores, id);
@@ -104,7 +179,10 @@ async fn pending_delivery_is_listed_for_merge_not_staffing() {
         assert_eq!(store.get(id).unwrap().status, TaskStatus::Open);
     }
     for id in ["cas-local-only", "cas-reused"] {
-        assert!(ready.contains(id) && available.contains(id) && !pending.contains(id), "{id}");
+        assert!(
+            ready.contains(id) && available.contains(id) && !pending.contains(id),
+            "{id}: ready={} available={} pending={}", ready.contains(id), available.contains(id), pending.contains(id),
+        );
     }
     let mut app = FactoryApp::for_test();
     app.cas_dir = cas.clone();
@@ -117,6 +195,7 @@ async fn pending_delivery_is_listed_for_merge_not_staffing() {
         &Default::default(), Some(&HashSet::new()), Utc::now(), &evidence),
         Some(crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-local-only".into(), "cas-reused".into()], idle_workers: Vec::new(),
+            ready_total: Some(2),
         }));
 }
 
@@ -243,7 +322,7 @@ async fn cas_7806_stall_assignment_respects_peer_splits_and_live_claims() {
             app.supervisor_actionable_from_evidence(&app.unfiltered_director_data, &Default::default(), &HashSet::new(), now)
         };
         let expected = |ids: &[&str]| Some(super::super::director::SupervisorActionableState::AssignReadyWork {
-            task_ids: ids.iter().map(|id| (*id).to_string()).collect(), idle_workers: vec!["local".into()],
+            task_ids: ids.iter().map(|id| (*id).to_string()).collect(), idle_workers: vec!["local".into()], ready_total: Some(7),
         });
         assert_eq!(classify(&mut app), expected(&["cas-expired", "cas-free", "cas-own"]),
             "binding peer split and live peer claim cannot be assigned here; expired/local claims stay available");
@@ -251,7 +330,7 @@ async fn cas_7806_stall_assignment_respects_peer_splits_and_live_claims() {
             assert_eq!(app.supervisor_actionable_from_evidence(&app.unfiltered_director_data,
                 &Default::default(), &HashSet::from([held.to_string()]), now),
                 Some(super::super::director::SupervisorActionableState::AssignReadyWork {
-                    task_ids: ["cas-expired", "cas-free", "cas-own"].map(String::from).to_vec(), idle_workers: Vec::new(),
+                    task_ids: ["cas-expired", "cas-free", "cas-own"].map(String::from).to_vec(), idle_workers: Vec::new(), ready_total: Some(7),
                 }),
                 "a held worker cannot receive an assignment by either identity");
         }
@@ -293,6 +372,7 @@ async fn cas_7806_stall_assignment_respects_peer_splits_and_live_claims() {
         let inputs = request.read(Some(&stores));
         let progress = SessionProgressRead {
             progress: Some((None, Default::default())), held_workers: Some(HashSet::new()),
+            open_operator_ask: false,
         };
         assert!(!app.supervisor_stall_event_is_current(&event, inputs.data.as_ref().unwrap(),
             &Default::default(), &progress, inputs.assignment.as_ref()),
@@ -405,6 +485,7 @@ fn operator_ask_does_not_count_workers_holding_blocked_tasks_as_idle() {
     app.session_progress = SessionProgressRead {
         progress: Some((Some(now - chrono::Duration::minutes(30)), Default::default())),
         held_workers: Some(HashSet::new()),
+        open_operator_ask: false,
     };
     assert!(
         app.detect_supervisor_stall().is_none(),
@@ -421,6 +502,7 @@ fn operator_ask_does_not_count_workers_holding_blocked_tasks_as_idle() {
         Some(super::super::director::SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-ready".into()],
             idle_workers: Vec::new(),
+            ready_total: Some(1),
         }),
         "the live operator ask leaves neither supervisor- nor operator-blocked workers as assignment capacity"
     );
@@ -450,6 +532,7 @@ fn operator_ask_does_not_count_workers_holding_blocked_tasks_as_idle() {
         Some(super::super::director::SupervisorActionableState::AssignReadyWork {
             task_ids: vec!["cas-ready".into()],
             idle_workers: vec!["free-worker".into()],
+            ready_total: Some(1),
         }),
         "a worker with no task remains idle capacity"
     );
