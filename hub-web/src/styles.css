@@ -3612,6 +3612,11 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-reload button { min-height: var(--rail-item-min); padding: var(--space-2); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); background: var(--bg-panel); color: var(--color-action); font: inherit; cursor: pointer; }
 .conversation-reload p { margin: 0; overflow-wrap: anywhere; }
 .conversation-reload-receipt { flex-basis: 100%; }
+/* The confirmation reads question first, then Cancel (secondary) and the command (primary, last). */
+.conversation-reload.confirming .conversation-reload-receipt { order: -1; color: var(--ink); }
+.conversation-reload.confirming button { padding-inline: var(--space-4); border-radius: var(--radius-pill); }
+.conversation-reload.confirming button:not(.primary) { border-color: var(--line-strong); color: var(--ink); }
+.conversation-reload button.primary { width: auto; border-color: transparent; color: var(--you-fg); background: var(--you-bg); font-weight: var(--weight-semibold); }
 .conversation-reload button:disabled { color: var(--ink-mid); cursor: default; }
 .supervisor-command-palette > strong { display: block; margin-block-end: var(--space-2); font-size: var(--fs-meta); }
 .supervisor-command-palette > button {
