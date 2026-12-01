@@ -655,6 +655,61 @@ async fn repark_replaces_older_evidence_summary_cas_7c35() {
     assert!(task.notes.contains("keep this decision"), "{}", task.notes);
 }
 
+/// cas-6897 (GH #2442): a no-code close that supplies its portable proof inline
+/// parks although its own evidence publication advanced the task clock, while a
+/// scope or ownership change that lands before the park write still refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_no_code_park_survives_its_own_evidence_sync_gh2442() {
+    let mut env = TestEnvGuard::temp_home();
+    for concurrent in [None, Some("scope"), Some("owner")] {
+        let f = fixture(&mut env, "main");
+        let id = "cas-2442";
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        let mut declared = f.task(id);
+        declared.execution_note = Some("no-code".into());
+        f.put(&declared);
+        std::fs::write(checkout.join("runbook.md"), "deploy runbook\n").unwrap();
+        git(&checkout, &["add", "runbook.md"]);
+        git(&checkout, &["commit", "-qm", "docs(cas-2442): deploy runbook"]);
+        git(&checkout, &["push", "-q", "origin", &lane]);
+        let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(
+            &f.cas_dir(), &f.task(id),
+        ).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("capture.txt"), b"").unwrap();
+        if let Some(change) = concurrent {
+            let root = f.cas_dir();
+            lifecycle_race_hook::before_park(id, move || {
+                let store = open_task_store(&root).unwrap();
+                let mut task = store.get(id).unwrap();
+                match change {
+                    "scope" => task.proof_targets = vec!["corrected::scope".into()],
+                    _ => task.assignee = Some("another-worker".into()),
+                }
+                store.update(&task).unwrap();
+            });
+        }
+        let reply = call(&f.worker, serde_json::json!({
+            "action": "close", "id": id, "external_ref": PROOF,
+            "reason": "PASS runbook delivered; no code changed.",
+        })).await;
+        let task = f.task(id);
+        match concurrent {
+            None => {
+                assert_eq!(task.status, TaskStatus::AwaitingMerge, "{reply}");
+                assert_eq!(task.external_ref.as_deref(), Some(PROOF), "the close's own proof is kept");
+                assert_eq!(task.notes.lines().filter(|line| line.starts_with("EVIDENCE_SYNC: ")).count(), 1);
+            }
+            Some(change) => {
+                assert!(reply.contains("PARK REFUSED"), "{change}: {reply}");
+                assert_eq!(task.status, TaskStatus::InProgress, "{change}: {reply}");
+                assert_eq!(task.proof_targets == ["corrected::scope"], change == "scope", "{change}");
+                assert_eq!(task.assignee.as_deref() == Some("another-worker"), change == "owner", "{change}");
+            }
+        }
+    }
+}
+
 /// cas-fd1c (GH #2212): a no-code delivery with a portable external_ref, whose
 /// bundle files an earlier publication already receipted, parks through the
 /// real close handler without uploading those files again, and the nested raw
