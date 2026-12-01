@@ -18,7 +18,15 @@ pub(crate) fn pending_branch<'task>(
     if task.is_terminal() {
         return None;
     }
-    let anchor = task.deliverables.factory_branch_anchor.as_deref()?;
+    let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
+        // Start-only row: its own branch counts only while an open or queued PR
+        // from the CI watcher's last poll carries exactly that tip.
+        let (branch, tip) = crate::factory_delivery_wake::start_only_tip(cas_root, task)?;
+        return crate::cloud::peers_detail::local_open_prs(cas_root)
+            .iter()
+            .any(|pr| pr.state == "OPEN" && pr.branch == branch && pr.head_sha == tip)
+            .then_some(branch);
+    };
     if anchor.len() != 40 || !anchor.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }

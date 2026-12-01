@@ -113,6 +113,7 @@ fn pending_delivery_fixture(env: &mut crate::test_support::TestEnvGuard) -> temp
     git(&["update-ref", "refs/remotes/origin/factory/local-only", &anchor]);
 
     let cas = crate::store::init_cas_dir(repo).unwrap();
+    std::fs::write(cas.join("config.toml"), "[project]\ncanonical_id = \"pending-fixture\"\n").unwrap();
     let store = crate::store::open_task_store(&cas).unwrap();
     store.init().unwrap();
     let stores = DirectorStores::open(&cas).unwrap();
@@ -139,6 +140,38 @@ fn pending_delivery_fixture(env: &mut crate::test_support::TestEnvGuard) -> temp
             store.add_dependency(&Dependency::new(id.into(), "cas-active".into(), DependencyType::ParentChild)).unwrap();
         }
     }
+
+    // Rows that recorded only their start. A tip is submitted once an open PR
+    // carries it or main contains it; a pushed branch alone is resumable work.
+    let selector = "project:pending-fixture".to_string();
+    let tip = |name: &str| {
+        git(&["switch", "-c", &format!("tmp/{name}"), &base]);
+        git(&["commit", "--allow-empty", "-m", name]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let mut queued_tip = String::new();
+    for id in ["cas-start-queued", "cas-start-merged", "cas-start-unsubmitted"] {
+        let branch = format!("factory/worker-{id}");
+        let sha = tip(id);
+        git(&["update-ref", &format!("refs/remotes/origin/{branch}"), &sha]);
+        match id {
+            "cas-start-queued" => queued_tip = sha,
+            "cas-start-merged" => { git(&["update-ref", "refs/heads/main", &sha]); }
+            _ => {}
+        }
+        let target = cas_types::WorkTarget { repo_selector: selector.clone(), target_branch: "main".into() };
+        let mut task = Task::new(id.into(), id.into());
+        task.deliverables.work_target = Some(target.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: target, assignee: "worker".into(), branch, base_sha: base.clone(),
+        });
+        store.add(&task).unwrap();
+        store.add_dependency(&Dependency::new(id.into(), "cas-active".into(), DependencyType::ParentChild)).unwrap();
+    }
+    crate::cloud::peers_detail::save_pr_snapshot(&cas, vec![crate::cloud::peers_detail::PeerPr {
+        url: None, head_sha: queued_tip, branch: "factory/worker-cas-start-queued".into(),
+        number: 3, state: "OPEN".into(), in_merge_queue: true,
+    }], Utc::now());
 
     let pulls: Vec<_> = [(1, "factory/open-pr", false), (2, "factory/queued-pr", true)]
         .into_iter().map(|(number, branch, queued)| json!({
@@ -174,11 +207,15 @@ async fn pending_delivery_is_listed_for_merge_not_staffing() {
     let available = text(core.cas_tasks_available(Parameters(available)).await.unwrap());
     let pending = text(core.cas_task_list(Parameters(pending)).await.unwrap());
     let store = crate::store::open_task_store(&cas).unwrap();
-    for id in ["cas-delivered", "cas-open-pr", "cas-queued-pr"] {
-        assert!(!ready.contains(id) && !available.contains(id) && pending.contains(id), "{id}");
+    for id in ["cas-delivered", "cas-open-pr", "cas-queued-pr", "cas-start-queued"] {
+        assert!(
+            !ready.contains(id) && !available.contains(id) && pending.contains(id),
+            "{id}: ready={} available={} pending={}", ready.contains(id), available.contains(id), pending.contains(id),
+        );
         assert_eq!(store.get(id).unwrap().status, TaskStatus::Open);
     }
-    for id in ["cas-local-only", "cas-reused"] {
+    assert!(!ready.contains("cas-start-merged") && !available.contains("cas-start-merged"));
+    for id in ["cas-local-only", "cas-reused", "cas-start-unsubmitted"] {
         assert!(
             ready.contains(id) && available.contains(id) && !pending.contains(id),
             "{id}: ready={} available={} pending={}", ready.contains(id), available.contains(id), pending.contains(id),
@@ -194,8 +231,8 @@ async fn pending_delivery_is_listed_for_merge_not_staffing() {
     assert_eq!(app.supervisor_actionable_from_ownership(&app.unfiltered_director_data,
         &Default::default(), Some(&HashSet::new()), Utc::now(), &evidence),
         Some(crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-            task_ids: vec!["cas-local-only".into(), "cas-reused".into()], idle_workers: Vec::new(),
-            ready_total: Some(2),
+            task_ids: vec!["cas-local-only".into(), "cas-reused".into(), "cas-start-unsubmitted".into()],
+            idle_workers: Vec::new(), ready_total: Some(3),
         }));
 }
 
@@ -213,12 +250,19 @@ async fn pending_delivery_refuses_spawn_before_provisioning() {
     #[cfg(not(feature = "mcp-proxy"))]
     let service = CasService::new(core);
     let context = crate::ops::fleet::FleetContext::operator("fixture");
-    for (id, branch) in [("cas-delivered", "factory/delivered"), ("cas-queued-pr", "factory/queued-pr")] {
+    for (id, branch) in [
+        ("cas-delivered", "factory/delivered"),
+        ("cas-queued-pr", "factory/queued-pr"),
+        ("cas-start-queued", "factory/worker-cas-start-queued"),
+    ] {
         let req = serde_json::from_value(json!({"action": "spawn_workers", "task_id": id})).unwrap();
         let error = service.factory_spawn_workers_in(&context, req).await.unwrap_err();
         assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_REQUEST);
         assert_eq!(error.data, Some(json!({"code": "delivery_awaiting_merge", "task_id": id, "branch": branch})));
     }
+    let req = serde_json::from_value(json!({"action": "spawn_workers", "task_id": "cas-start-merged"})).unwrap();
+    let error = service.factory_spawn_workers_in(&context, req).await.unwrap_err();
+    assert_eq!(error.data, Some(json!({"code": "delivery_already_merged", "task_id": "cas-start-merged"})));
     assert!(crate::store::open_spawn_queue_store(&cas).unwrap().peek(10).unwrap().is_empty());
     assert!(crate::store::open_agent_store(&cas).unwrap().list(None).unwrap().is_empty());
 }

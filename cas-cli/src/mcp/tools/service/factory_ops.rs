@@ -2795,6 +2795,14 @@ impl CasService {
                 error.data = Some(serde_json::json!({"code": "delivery_awaiting_merge", "task_id": id, "branch": branch}));
                 return Err(error);
             }
+            if task.status == cas_types::TaskStatus::Open
+                && crate::factory_delivery_wake::ready_delivery_contained(&self.inner.cas_root, tasks.as_ref(), &task)
+            {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has its delivery on the target branch; reconcile it instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_already_merged", "task_id": id}));
+                return Err(error);
+            }
         }
         if let Some(ids) = req.task_ids.as_ref() {
             let distinct = ids.iter().collect::<std::collections::HashSet<_>>();

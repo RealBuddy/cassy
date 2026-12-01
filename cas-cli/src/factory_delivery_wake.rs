@@ -122,6 +122,41 @@ fn contained(project: &Path, sha: &str, target: &str) -> bool {
     contained_tip(project, sha, target).is_some()
 }
 
+/// Branch and tip of an Open task's own delivery when only its start was
+/// recorded (no anchor or merge commit), read from the local origin ref so no
+/// network call joins a hot path. `None` unless the branch is the task's,
+/// strictly ahead of its start base, and not another task's work.
+pub(crate) fn start_only_tip<'a>(root: &Path, task: &'a Task) -> Option<(&'a str, String)> {
+    use crate::git_evidence::{git_commit_is_ancestor, resolve_branch_sha};
+
+    let delivery = &task.deliverables;
+    if task.is_terminal() || task.task_type == cas_types::TaskType::Epic
+        || delivery.factory_branch_anchor.is_some()
+    {
+        return None;
+    }
+    let start = delivery.factory_branch_start.as_ref().filter(|start| {
+        delivery.work_target.as_ref() == Some(&start.work_target)
+            && task.assignee.as_deref().is_none_or(|assignee| assignee == start.assignee)
+    })?;
+    let project = root.parent().unwrap_or(root);
+    let branch = start.branch.as_str();
+    if !full_sha(&start.base_sha)
+        || !crate::mcp::tools::core::workflow::task_delivery_branch_matches(branch, &start.assignee, &task.id)
+        || !crate::mcp::tools::core::task::repo_context::repo_answers_to(project, &start.work_target.repo_selector)
+    {
+        return None;
+    }
+    let sha = resolve_branch_sha(project, &format!("refs/remotes/origin/{branch}^{{commit}}"))?;
+    (full_sha(&sha) && sha != start.base_sha && git_commit_is_ancestor(project, &start.base_sha, &sha)
+        && !delivery.historical_factory_branch_anchors.iter().any(|old| {
+            full_sha(old) && git_commit_is_ancestor(project, &sha, old)
+        })
+        && !close_ops::task_attribution::commit_claims_another_task(
+            project, &sha, &close_ops::task_commit_identity(task, None),
+        )).then_some((branch, sha))
+}
+
 pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn cas_store::TaskStore, task: &Task) -> bool {
     use crate::mcp::tools::core::task::repo_context;
 
@@ -129,11 +164,13 @@ pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn cas_store::TaskS
     // A park at the branch's own start base holds no work: that commit belongs
     // to earlier landings, so its containment says nothing about this task.
     let start_base = delivery.factory_branch_start.as_ref().map(|start| start.base_sha.as_str());
+    let start_only = start_only_tip(root, task).map(|(_, sha)| sha);
     let commits: Vec<_> = [
         delivery.delivery_pr_merge_commit.as_deref(),
         delivery.merge_commit.as_deref(),
         delivery.factory_branch_anchor.as_deref().filter(|sha| Some(*sha) != start_base),
         delivery.commit_hash.as_deref(),
+        start_only.as_deref(),
     ].into_iter().flatten().filter(|sha| full_sha(sha)).collect();
     if commits.is_empty() { return false }
 
