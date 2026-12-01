@@ -4114,10 +4114,11 @@ esac"#);
         fake_cargo(&fake, r#"[ -z "${CAS_GATE_AUDIT_SELECT_OUT:-}" ] || printf 0 > "$CAS_GATE_AUDIT_SELECT_OUT"
 printf '        PASS [ 0.01s] (1/1) cas::integration_factory codex_trust::tests::spawn\n'
 printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n'"#);
+        let empty_term = "test(gates::registry_tests)";
         let mut union = args.clone();
-        union[7] = "test(codex_trust::tests::) | test(gates::registry_tests)".into();
+        union[7] = ["test(codex_trust::tests::)", empty_term].join(" | ");
         let error = format!("{:#}", execute_at(&root, &union, &repo, &fake).unwrap_err());
-        assert!(error.contains("EMPTY_FILTER_TERM") && error.contains("test(gates::registry_tests)"), "{error}");
+        assert!(error.contains("EMPTY_FILTER_TERM") && error.contains(empty_term), "{error}");
         assert!(passing_test_receipts(&root, &repo, &fixture_head(&repo)).is_empty());
         let captures = || std::fs::read_dir(selected.parent().unwrap()).unwrap()
             .map(|entry| entry.unwrap().path()).collect::<BTreeSet<_>>();
