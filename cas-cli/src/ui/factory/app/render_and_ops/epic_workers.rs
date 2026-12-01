@@ -1018,6 +1018,16 @@ fn prefer_fresher_base_ref(
     prefer_fresher_base_ref_observed(repo_root, base, true).expect("verified spawn base")
 }
 
+/// What the operator should do after a refused spawn-base fetch. A timeout is
+/// a slow answer, not proof origin is down (GH #1724).
+fn fetch_failure_recovery(error: &crate::worktree::GitError) -> &'static str {
+    if matches!(error, crate::worktree::GitError::FetchTimedOut { .. }) {
+        "origin answered too slowly (idle disks or a sleeping host?); retry the spawn, or raise CAS_SPAWN_FETCH_TIMEOUT_SECS"
+    } else {
+        "restore origin access before retrying"
+    }
+}
+
 fn prefer_fresher_base_ref_observed(
     repo_root: &std::path::Path, base: &str, fetch: bool,
 ) -> Result<(Option<String>, Option<String>), String> {
@@ -1038,7 +1048,7 @@ fn prefer_fresher_base_ref_observed(
     // prove freshness after a failed fetch. Managed epics own their observation
     // and publication policy, so they deliberately arrive with fetch=false.
     if verify_origin {
-        git.fetch_branch(branch).map_err(|error| {
+        git.fetch_branch_retrying_slow(branch).map_err(|error| {
             // A failed fetch alone cannot distinguish missing publication from
             // transport failure. Git's exit 2 means a reachable origin has no
             // matching head; stderr and cached refs are not absence evidence.
@@ -1062,8 +1072,9 @@ fn prefer_fresher_base_ref_observed(
                 )
             } else {
                 format!(
-                    "SPAWN BASE UNVERIFIED: fetch from origin for '{branch}' failed: {error}; {}. No worker was created; restore origin access before retrying.",
+                    "SPAWN BASE UNVERIFIED: fetch from origin for '{branch}' failed: {error}; {}. No worker was created; {}.",
                     observed_state(),
+                    fetch_failure_recovery(&error),
                 )
             }
         })?;
@@ -1145,10 +1156,10 @@ fn ensure_local_spawn_parent(
     }
     let git = crate::worktree::GitOperations::new(repo_root.to_path_buf());
     let local_label = crate::worktree::GitOperations::visible_git_label(local);
-    let fetch_error = git.fetch_branch(local).err();
+    let fetch_error = git.fetch_branch_retrying_slow(local).err();
     if git.has_origin_remote() && let Some(error) = &fetch_error {
         let cause = crate::worktree::GitOperations::visible_git_label(&error.to_string());
-        return Err(format!("SPAWN BASE UNVERIFIED: fetch from origin for '{local_label}' failed: {cause}; no local spawn parent was created. Restore origin access before retrying."));
+        return Err(format!("SPAWN BASE UNVERIFIED: fetch from origin for '{local_label}' failed: {cause}; no local spawn parent was created; {}.", fetch_failure_recovery(error)));
     }
     let remote = format!("origin/{local}");
     let remote_label = crate::worktree::GitOperations::visible_git_label(&remote);

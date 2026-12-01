@@ -69,9 +69,13 @@ impl Fixture {
 }
 
 pub(super) fn with_fixture(check: impl FnOnce(&mut Fixture)) {
+    with_fixture_env(&[], check)
+}
+
+pub(super) fn with_fixture_env(extra_env: &[(&str, &str)], check: impl FnOnce(&mut Fixture)) {
     let temp = tempfile::TempDir::new().unwrap();
     let home = tempfile::TempDir::new().unwrap();
-    let _env = crate::test_support::TestEnvGuard::with_vars(&[
+    let mut _env = crate::test_support::TestEnvGuard::with_vars(&[
         ("HOME", home.path().to_str().unwrap()),
         ("XDG_CONFIG_HOME", home.path().join(".config").to_str().unwrap()),
         ("CAS_FACTORY_SESSION", "bfa1-round2"),
@@ -81,6 +85,9 @@ pub(super) fn with_fixture(check: impl FnOnce(&mut Fixture)) {
             temp.path().join("git-trace.json").to_str().unwrap(),
         ),
     ]);
+    for (key, value) in extra_env {
+        _env.set(key, value);
+    }
     let repo = temp.path().join("repo");
     let origin = temp.path().join("origin.git");
     std::fs::create_dir(&repo).unwrap();
@@ -1168,6 +1175,46 @@ fn cas_bfa1_round3_seen_remote_with_failed_fetch_is_unverified_not_deleted() {
             )
             .is_empty()
         );
+    });
+}
+
+/// GH #1724: an origin whose first answer outlasts the fetch bound (idle NAS
+/// disks) is reachable. The spawn retries once and cuts the worker from the
+/// fetched tip instead of refusing at the first timeout.
+#[cfg(unix)]
+#[test]
+fn gh_1724_slow_reachable_origin_is_retried_not_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    with_fixture_env(&[("CAS_SPAWN_FETCH_TIMEOUT_SECS", "1")], |f| {
+        let mut task = cas_types::Task::new("cas-slow-origin".into(), "Slow origin".into());
+        task.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:bfa1-round2".into(),
+            target_branch: "main".into(),
+        });
+        open_task_store_cached(&f.root).unwrap().add(&task).unwrap();
+        // Origin moved on; local main and its tracking ref are stale, so only
+        // a successful fetch can bring the spawn to the published tip.
+        commit(&f.repo, "published-later");
+        git(&f.repo, &["push", "origin", "main"]);
+        let tip = git(&f.repo, &["rev-parse", "main"]);
+        git(&f.repo, &["reset", "--hard", &f.old]);
+        git(&f.repo, &["update-ref", "refs/remotes/origin/main", &f.old]);
+        // Real local Git transport: the first upload-pack stalls past the 1 s
+        // bound; every later one answers at once, like a NAS with spun-up disks.
+        let script = f.repo.parent().unwrap().join("slow-first-upload-pack.sh");
+        let marker = f.repo.parent().unwrap().join("slow-first-seen");
+        std::fs::write(&script, format!(
+            "#!/bin/sh\nif [ ! -f '{0}' ]; then touch '{0}'; sleep 3; fi\nexec git-upload-pack \"$@\"\n",
+            marker.display()
+        )).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&f.repo, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
+
+        prepare_existing_task(&f.repo, &f.root, &task.id)
+            .expect("a slow but reachable origin is retried, not refused");
+
+        assert!(marker.exists(), "the stalled first fetch must have run");
+        assert_eq!(git(&f.repo, &["rev-parse", "origin/main"]), tip);
     });
 }
 

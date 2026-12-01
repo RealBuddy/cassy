@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use thiserror::Error;
 
 use crate::hooks::handlers::session_hygiene::{PorcelainEntry, porcelain_status};
@@ -36,6 +37,13 @@ pub enum GitError {
 
     #[error("Failed to execute git command: {0}")]
     CommandFailed(String),
+
+    /// GH #1724: a fetch hit its wall-clock bound. Distinct from a refused or
+    /// failed connection: a remote that merely answers slowly (idle NAS disks,
+    /// a sleeping host) times out the same way a dead one does, so callers must
+    /// not report this as "unreachable".
+    #[error("git fetch origin {branch} timed out after {waited:?}")]
+    FetchTimedOut { branch: String, waited: Duration },
 
     #[error("Worktree already exists at {0}")]
     WorktreeExists(PathBuf),

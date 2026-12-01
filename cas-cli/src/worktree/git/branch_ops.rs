@@ -12,6 +12,20 @@ use crate::worktree::git::{GitError, GitOperations, ResolvedBase, Result};
 /// http(s) and ssh transports, so this is enforced at the process level.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The spawn-base retry waits this many times the first attempt (GH #1724).
+const SLOW_FETCH_RETRY_FACTOR: u32 = 3;
+
+/// First-attempt bound for the spawn-base fetch: [`FETCH_TIMEOUT`], unless
+/// `CAS_SPAWN_FETCH_TIMEOUT_SECS` names a positive whole number of seconds
+/// (operators whose remote wakes slowly, and tests).
+fn spawn_fetch_timeout() -> Duration {
+    std::env::var("CAS_SPAWN_FETCH_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map_or(FETCH_TIMEOUT, Duration::from_secs)
+}
+
 /// Wall-clock bound for [`GitOperations::publish_branch_to_origin`] (cas-5ee0).
 /// Same reasoning as [`FETCH_TIMEOUT`]: a synchronous MCP handler must never
 /// hang on a configured-but-unreachable remote. Slightly larger than the fetch
@@ -382,9 +396,7 @@ impl GitOperations {
 
         let output = Self::run_command_bounded(cmd, timeout).map_err(|e| {
             if e.kind() == std::io::ErrorKind::TimedOut {
-                GitError::CommandFailed(format!(
-                    "git fetch origin {branch} timed out after {timeout:?} — remote unreachable?"
-                ))
+                GitError::FetchTimedOut { branch: branch.to_string(), waited: timeout }
             } else {
                 GitError::Io(e)
             }
@@ -397,6 +409,28 @@ impl GitOperations {
         }
 
         Ok(())
+    }
+
+    /// Spawn-base fetch (GH #1724): a worker may only be cut from a base whose
+    /// freshness was verified, so a timeout here refuses the spawn. A reachable
+    /// remote that is merely slow to wake (idle NAS disks) misses the 10 s
+    /// bound once and answers in well under a second afterwards, so a timeout
+    /// alone gets one longer retry before it fails. Any other failure (refused,
+    /// auth, missing ref) is not a slow answer and is returned immediately.
+    pub fn fetch_branch_retrying_slow(&self, branch: &str) -> Result<()> {
+        let first = spawn_fetch_timeout();
+        let retry = first * SLOW_FETCH_RETRY_FACTOR;
+        match self.fetch_branch_bounded(branch, first) {
+            Err(GitError::FetchTimedOut { .. }) => {
+                self.fetch_branch_bounded(branch, retry).map_err(|error| match error {
+                    GitError::FetchTimedOut { branch, .. } => {
+                        GitError::FetchTimedOut { branch, waited: first + retry }
+                    }
+                    other => other,
+                })
+            }
+            other => other,
+        }
     }
 
     /// Count commits reachable from `to` but not from `from`
