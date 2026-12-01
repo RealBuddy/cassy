@@ -44,7 +44,7 @@ jobs:
       github.event_name == 'merge_group'
       && github.repository == 'Richards-LLC/cassy'
       && github.event.repository.fork == false
-      && vars.CASSY_MERGE_QUEUE_SELF_HOSTED == 'enabled'
+      && vars.CI_RUNNER_ROUTE == 'local'
     runs-on: [self-hosted, Linux, X64, cas-ci-32core]
     timeout-minutes: 10
     continue-on-error: true
@@ -66,12 +66,12 @@ jobs:
 
       - name: Verify self-hosted archive trust boundary
         env:
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
+          SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
-            merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = enabled ;;
+            merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = local ;;
             *) echo "self-hosted route received an untrusted run: $GITHUB_EVENT_NAME $GITHUB_REF" >&2; exit 1 ;;
           esac
           ./scripts/check-cassy-actions-runner-isolation.sh
