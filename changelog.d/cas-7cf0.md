@@ -1,5 +1,0 @@
-### Fixed — Authorized branch takeover
-
-- **A stale local branch no longer hides the delivery** — Was: when the retired worker's local branch lagged origin, adoption stopped at the local ref and refused with "anchor is not on the source branch" although origin held the exact delivery. Now: adoption checks the local and the origin ref and takes the one that holds it.
-- **A fresh worker takes the delivery with main merged in** — Was: a worker spawned onto a parked delivery cut before main moved on had to merge main by hand and then rebind the task. Now: the spawn merges the target into the adopted branch (the delivery stays its first parent, its anchor moves to history) and rebinds the start. A merge that conflicts is abandoned and leaves the plain delivery.
-- **A delivery already in main is reported as landed** — Was: spawn or `transfer adopt_branch` re-adopted commits main already had, or refused when their branch was gone. Now: nothing is adopted, the receiver keeps its own branch, and the supervisor notice, worker brief and task note say the delivery landed.

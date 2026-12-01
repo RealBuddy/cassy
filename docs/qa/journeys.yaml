@@ -3098,6 +3098,165 @@ bug_families:
     statement: Run a capped named test with producer output redirected to an ignored file at the checkout root. Generated selected-test logs must stay with the receipt, the checkout must remain clean, and the passing run must record its receipt. An actual untracked checkout edit must still refuse proof.
     tasks: [cas-d679]
     journeys: [FACTORY-CLOSE]
+  capped-playwright-receipt-ownership:
+    title: Capped Playwright attribution ignores stale journey receipt owners
+    statement: Leave a desktop-light receipt owner from a capped responsive journey, then run the default Playwright scope and compare failures against the exact base. The default run and both replays must use their own receipt outputs, without deleting or reusing the earlier owner's files. Genuine matching failures remain comparable across output paths.
+    tasks: [cas-8a51]
+    journeys: [FACTORY-CLOSE]
+  declined-delivery-branch-rebind:
+    title: Declined delivery keeps stale park authority on a blocked task
+    statement: A supervisor can rebind a blocked task after declining its park, without changing its status. A still-parked or actively reviewed delivery refuses rebind.
+    found: The old close reason survived request_changes and prevented rebind until the task was manually moved to in_progress.
+    tasks: [cas-d1f1]
+    fixed_by: [cas-d1f1]
+    journeys: [FACTORY-CLOSE]
+  deleted-epic-target-published-child:
+    title: Published child delivery refused when its epic target branch is deleted
+    statement: A child delivery whose receipt is already on the released trunk resolves for close and recover_delivery after its epic target ref is deleted locally and on origin. A deleted target that does not carry the delivery names the missing branch and the retarget command, never an unreadable lane.
+    found: Close blamed an unreadable lane and recover_delivery reported the commit was not an ancestor of the deleted epic branch, though the lane and receipt were intact (GH #2307).
+    tasks: [cas-e28c]
+    fixed_by: [cas-e28c]
+    journeys: [FACTORY-CLOSE]
+  duplicate-delivery-dispatch:
+    title: Already submitted deliveries must not be dispatched again
+    statement: Leave a task Open with only its recorded start, then push its branch. Confirm it is omitted from ready and available lists and the idle-supervisor nudge while an open or queued PR carries the tip, or once the target contains it, and that an explicit spawn refuses without replacing the assignee. A pushed branch with no PR and no landing must stay dispatchable.
+    tasks: [cas-5b43]
+    fixed_by: [cas-5b43]
+    journeys: [FACTORY-SUPERVISE, FACTORY-SPAWN]
+  expired-question-review-recovery:
+    title: An expired review whose verifier asked a question must be recoverable by retry
+    statement: A review claim that expires after its verifier asked a supervisor question and exited is reclaimed by the retry, from any live supervisor identity of the owner's factory session, and restarts the daemon-owned verifier on the same dispatch without changing its owner or candidate.
+    found: The retry was refused with "finish this exact verdict" while no verifier existed, and the expiry notice said "no verdict" (GH #2405).
+    tasks: [cas-a7a7]
+    fixed_by: [cas-a7a7]
+    journeys: [FACTORY-MERGE]
+  external-capped-playwright-runner:
+    title: Capped Playwright runs accept an external runner on PATH
+    statement: Run a capped Playwright spec with both a local runner and an external executable on PATH. The local runner wins. Remove the local executable and run the same spec with the external installation. The selected tests still earn proof.
+    tasks: [cas-97af]
+    journeys: [FACTORY-CLOSE]
+    invariants: [FACTORY-JS-STABILITY-RUNNER-ROOT]
+  factory-approval-target-drift:
+    title: Factory approvals on a moving target
+    statement: A clean rebuild with an unchanged delivery diff and no overlapping target commits keeps the existing dispatch and records both candidate SHAs.
+    found: Rebuilding an unchanged delivery after main advanced could trigger another full review.
+    tasks: [cas-4045]
+    fixed_by: [cas-4045]
+    journeys: [FACTORY-MERGE]
+  fulfilled-scope-delivery-alarm:
+    title: Fulfilled scope request still raises a delivery alarm
+    statement: An authenticated supervisor answer to the original requester after transport delivery retires the alarm without confirming message consumption. Unrelated or unauthenticated activity retains escalation; notices describe missing confirmation.
+    found: A Codex supervisor granted the requested producer scope without an explicit reply link. The worker-only action fallback still reported the request unread and recommended another channel ten minutes later.
+    tasks: [cas-00c6]
+    fixed_by: [cas-00c6]
+    journeys: [FACTORY-SUPERVISE]
+  github-source-override-spawn:
+    title: An approved second task can spawn without moving the peer's source claim
+    statement: With a peer holding a GitHub source claim, spawning a different task linked to that source must refuse until a live supervisor records a nonblank reason. The update must work without changing any other fields. The approved task queues, and the peer stays the claim holder.
+    tasks: [cas-9089]
+    journeys: [FACTORY-SPAWN]
+  integrated-parked-delivery-reparked:
+    title: Close of a parked delivery already on the target re-parks it instead of answering its gate
+    statement: Park a delivery, integrate its tip into the target with the delivered content dropped or later edited, keep the source branch, then close again. Confirm the close returns the content gate's refusal (G-56), carries no parked_awaiting_merge outcome and leaves the task awaiting_merge only because the gate holds it. A reviewed-drop override still closes it.
+    found: Two supervisor closes of a task whose tip was already an ancestor of main answered COMMITTED and re-confirmed the park; the content refusal never reached the supervisor.
+    tasks: [cas-ddb5]
+    fixed_by: [cas-ddb5]
+    journeys: [FACTORY-CLOSE]
+  landed-takeover-verification:
+    title: A landed takeover must be reviewed at its own commit
+    statement: Close retires an approved candidate only when its source is retained in anchor history and the replacement anchor has landed. A fresh dispatch binds the replacement commit, retries retain that dispatch, and close requires its approval. An unrecorded replacement keeps the existing merge requirement.
+    tasks: [cas-15c2]
+    fixed_by: [cas-15c2]
+    journeys: [FACTORY-CLOSE]
+  merge-queue-download-transport:
+    title: A failed CI download ejected a healthy merge-queue entry
+    statement: CI retries transient download failures a bounded number of times. A download exit with no failing test requeues the same commit once; a repeated ejection or a test failure not recognized as a flake still reaches the supervisor.
+    found: Both the preflight and doctest jobs exited on HTTP 618 while installing mold; curl's default retry policy skipped that status.
+    tasks: [cas-2f47]
+    fixed_by: [cas-2f47]
+    journeys: [FACTORY-SUPERVISE]
+  merge-target-fast-forward:
+    title: Merge target lag must not be mistaken for diverged history
+    statement: A local target that only lags origin fast-forwards if its checkout is clean or has only noncolliding untracked files. Real divergence or a checkout conflict refuses before publication, leaving local work intact.
+    tasks: [cas-fed8f]
+    journeys: [FACTORY-MERGE]
+  nested-cargo-workspace:
+    title: Capped Rust proof uses the selected Cargo workspace
+    statement: A nested-workspace invocation and an equivalent root manifest selection prove the same workspace at the assigned checkout tip. An escaping manifest cannot produce a receipt.
+    tasks: [cas-1702]
+    journeys: [FACTORY-CLOSE]
+  park-skewed-target-history:
+    title: Task parking misattributed merged target commits with skewed timestamps
+    tasks: [cas-4a10]
+    journeys: [FACTORY-CLOSE]
+  pending-delivery-staffing:
+    title: Factory staffs duplicate workers for tasks with pending deliveries
+    statement: Ready and available work and the supervisor staffing notice exclude tasks whose recorded delivery is already awaiting merge. Explicit spawn refuses before worker provisioning and identifies the existing delivery branch.
+    found: A task appeared ready after its delivery PR entered the merge queue, so a duplicate worker booted before branch adoption refused it.
+    tasks: [cas-7a3e]
+    fixed_by: [cas-7a3e]
+    journeys: [FACTORY-SUPERVISE]
+  pre-park-producer-contract:
+    title: Producer-contract feedback before park
+    statement: The worker check locates changed TypeScript test code that bypasses producer type checking without changing the selected tests or starting another review.
+    found: Impossible reaction output passed TypeScript when asserted as never and was found only in independent review after park.
+    tasks: [cas-10f0]
+    fixed_by: [cas-10f0]
+    journeys: [FACTORY-CLOSE]
+  reexec-untracked-crash-reservation:
+    title: A worker-name reservation with no job behind it must not block daemon reexec
+    statement: Mark a crashed worker without registering its cleanup job, then request reexec. The reservation is released and the handoff proceeds; a live cleanup for another worker still blocks and is named.
+    found: After an in-session update, four crash cleanups showed as occurrence=untracked elapsed=unknown and reexec refused until a full factory restart (GH #2356).
+    tasks: [cas-d9d31]
+    fixed_by: [cas-d9d31]
+    journeys: [FACTORY-SUPERVISE]
+  release-parent-artifact-only-children:
+    title: A published release epic must account for its closed artifact-only children
+    found: GH #2456 — a closed no-code report under a published release epic held it with RELEASE_PARENT_MEMBER_HELD and no route could bind it.
+    statement: Publish a release whose epic holds shipped code children plus a closed no-code report that no cut bound. Reconcile the release and confirm the epic queues its independent review once the report holds an approved verdict for its current artifacts, and stays held with RELEASE_PARENT_MEMBER_HELD while the report is unreviewed or its artifacts changed. The sealed release inventory must not gain the report.
+    tasks: [cas-cf73]
+    fixed_by: [cas-cf73]
+    journeys: [CLI-RELEASE]
+    invariants: []
+  release-tagged-issue-closures:
+    title: Release reports attribute post-publication issue closures
+    statement: An issue closed at or after publication with a comment linking the exact release counts once at its observed closure time, even outside the PR window.
+    found: The refreshed report for v4.53.0 counted no issues because the post-publication closures were not referenced in the release PR or changelog.
+    tasks: [cas-0b51]
+    fixed_by: [cas-0b51]
+    journeys: [CLI-RELEASE]
+    invariants: []
+  retargeted-worker-delivery:
+    title: Retargeted worker deliveries
+    statement: A successor worker starts from the current delivery target and carries the parked task changes without importing the retired target's changes.
+    found: Automatic adoption moved the worker from current main to the parked tip on a deleted epic branch before Codex validated the project hooks.
+    tasks: [cas-b038]
+    fixed_by: [cas-b038]
+    journeys: [FACTORY-SPAWN]
+  retired-worker-delivery-takeover:
+    title: Takeover of a retired worker's delivery refused, merged by hand or re-adopted after landing
+    statement: Spawn and transfer adoption find the delivery on the local or the origin ref, a replacement spawn takes the moved target into the adopted branch, and a delivery already in the target is reported as landed.
+    found: Three Nov 30 takeovers (adoption refused with an exact origin anchor, a hand merge plus rebind, and a worker idle on a delivery that had already landed) each needed supervisor repair.
+    tasks: [cas-7cf0]
+    fixed_by: [cas-7cf0]
+    journeys: [FACTORY-SPAWN]
+  rule-provenance-source-comments:
+    title: Rule provenance at close without source comments
+    statement: A rule-driven delivery parks with exact source anchors and stakeholder scope declared in the brief or close receipt, without marker comments in the delivered files. Missing scope, broader scope and stale anchors still refuse.
+    found: G-48 demanded source-marker comments for a delivery applying the no-comments rule, so adding the markers failed review and removing them failed close.
+    tasks: [cas-ec75]
+    fixed_by: [cas-ec75]
+    journeys: [FACTORY-CLOSE]
+  stale-epic-ready-work:
+    title: Factory staffing does not act on stale or already delivered work
+    statement: A retired, deleted, or stale epic target refuses provisioning with a retarget remedy; ready totals omit contained delivery and open Commander asks suppress actionable-idle notices.
+    tasks: [cas-cc6b]
+    journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]
+  transient-build-memory-pressure:
+    title: Build admission distinguishes transient and sustained memory pressure
+    statement: An isolated Linux memory PSI spike can clear on a bounded recheck. Sustained stalls and low available memory still block admission.
+    tasks: [cas-a22a]
+    journeys: [FACTORY-SPAWN]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

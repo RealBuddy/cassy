@@ -1,3 +1,0 @@
-### Changed — CI
-
-- **CI runs on GitHub-hosted runners by default; soundwave is the manual last resort** — Was: with `CASSY_LANE_SELF_HOSTED` and `CASSY_MERGE_QUEUE_SELF_HOSTED` enabled, every factory lane job and the merge queue's suite archive build ran on soundwave's runners, and lanes backed up on both GitHub and the box (11 queued, the oldest about 75 minutes). Now: the lane's classify, validation, impact build and impact test shards run on `ubuntu-latest`, and the queue's archive builds on a hosted runner. Setting the repository variable `CI_RUNNER_ROUTE` to `local` routes those same jobs back to the soundwave `cas-lane-light` and `cas-ci-32core` slots; deleting it returns to hosted. The two old variables no longer route anything.
