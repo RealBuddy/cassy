@@ -215,7 +215,7 @@ mod tests {
             ("director", format!("<task-lifecycle transition=\"task_blocked\" task_id=\"cas-x\" new=\"blocked\" occurrence=\"{at}\">blocked</task-lifecycle>"), None, DeliveryClass::Wake),
             ("director", "<ci-red-run branch=\"main\" head_sha=\"abc\" run_id=\"1\">red</ci-red-run>".into(), None, DeliveryClass::Wake),
             ("supervisor", crate::format_reminder_delivery(time, "watchdog", None), None, DeliveryClass::Wake),
-            ("supervisor", crate::format_reminder_delivery(event, "completion", None), None, DeliveryClass::State),
+            ("supervisor", crate::format_reminder_delivery(event, "completion", None), None, DeliveryClass::Wake),
             ("worker", "status: in_progress\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::State),
             ("worker", "status: blocked\n<cas-worker-action kind=\"status\" worker=\"w\"></cas-worker-action>".into(), None, DeliveryClass::Wake),
             ("context_reset_notice", "reset".into(), None, DeliveryClass::Delete),
