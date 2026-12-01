@@ -162,8 +162,19 @@ pub(super) fn validated_started_delivery(
         }
     });
     let Some(branch) = branch else { return Ok(None); };
-    let tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
+    let mut tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
         .ok_or_else(|| refuse("the delivery tip cannot be read"))?;
+    // GH #1442: once parked, the worker's next task may reuse the lane. The
+    // immutable park anchor ends this delivery; in-progress anchors never
+    // truncate WIP, and an anchor off this start or tip keeps the live tip.
+    if matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Closed)
+        && let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref()
+        && git_commit_is_ancestor(repo, &start.base_sha, anchor)
+        && git_commit_is_ancestor(repo, anchor, &tip)
+    {
+        tip = resolve_branch_sha(repo, &format!("{anchor}^{{commit}}"))
+            .ok_or_else(|| refuse("the parked delivery cannot be read"))?;
+    }
     let target = preferred_diff_target_ref_for_delivery(
         repo,
         &current_target.target_branch,
