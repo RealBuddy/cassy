@@ -833,6 +833,44 @@ impl BuildGuardConfig {
     }
 }
 
+/// Operator-approved staffing policy the factory daemon carries out itself
+/// while the operator is away (cas-0098b). Disabled by default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AutostaffConfig {
+    pub enabled: bool,
+    /// Live plus booting workers this session keeps busy.
+    pub max_workers: usize,
+    /// Highest priority number staffed (0 = P0 only, 1 = P0 and P1).
+    pub max_priority: u8,
+    /// Only tasks whose brief cites a GitHub issue.
+    pub require_github_issue: bool,
+    /// Only Bug tasks; features, epics and spikes wait for the operator.
+    pub bugs_only: bool,
+    /// The work-target branch a task must name.
+    pub target: String,
+    /// Worker recipe; empty uses the session default.
+    pub cli: String,
+    pub model: String,
+    pub effort: String,
+}
+
+impl Default for AutostaffConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_workers: 6,
+            max_priority: 1,
+            require_github_issue: true,
+            bugs_only: true,
+            target: "main".into(),
+            cli: String::new(),
+            model: String::new(),
+            effort: String::new(),
+        }
+    }
+}
+
 /// Release policy for automatic task-boundary restarts. Serde, defaults and
 /// registry metadata derive from this one value.
 pub(crate) const DEFAULT_RESTART_WORKER_BETWEEN_TASKS: bool = false;
@@ -1017,6 +1055,10 @@ pub struct FactoryConfig {
     /// Host pressure and load fallback thresholds for build admission.
     #[serde(default)]
     pub build_guard: BuildGuardConfig,
+
+    /// Daemon-run staffing policy (cas-0098b).
+    #[serde(default)]
+    pub autostaff: AutostaffConfig,
 
     /// Per-build systemd MemoryHigh in GiB. 0 reserves half of host RAM
     /// across max_concurrent_builders (bounded to 256 MiB..16 GiB per build).
@@ -1400,6 +1442,7 @@ impl Default for FactoryConfig {
             max_workers: None,
             auto_route_builds: true,
             build_guard: BuildGuardConfig::default(),
+            autostaff: AutostaffConfig::default(),
             worker_memory_high_gib: 0,
             render_max_fps: default_render_max_fps(),
             render_unfocused_fps: default_render_unfocused_fps(),

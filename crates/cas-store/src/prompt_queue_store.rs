@@ -3728,6 +3728,10 @@ pub trait PromptQueueStore: Send + Sync {
     /// paired-device Commander send or a terminal operator turn.
     fn first_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>>;
 
+    /// cas-0098b: the latest such operator activity, where "while the
+    /// operator was away" starts.
+    fn last_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>>;
+
     /// cas-5c89: the terminal operator turn in this session whose text is
     /// `prompt` (trimmed), recorded within `window_secs` of `at`; the nearest
     /// one when several match.
@@ -9831,20 +9835,11 @@ impl PromptQueueStore for SqlitePromptQueueStore {
     }
 
     fn first_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>> {
-        let conn = crate::shared_db::lock_connection(&self.conn)?;
-        let at: Option<String> = conn.query_row(
-            "SELECT MIN(created_at) FROM prompt_queue
-              WHERE factory_session = ?
-                AND ((source LIKE 'commander:%' AND origin_kind = 'paired_device'
-                      AND operator_verified = 1)
-                     OR (source = 'terminal' AND target = 'terminal-history'))",
-            params![factory_session],
-            |row| row.get(0),
-        )?;
-        at.map(|at| DateTime::parse_from_rfc3339(&at)
-            .map(|at| at.with_timezone(&Utc))
-            .map_err(|error| StoreError::Parse(error.to_string())))
-            .transpose()
+        self.operator_activity_at("MIN", factory_session)
+    }
+
+    fn last_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>> {
+        self.operator_activity_at("MAX", factory_session)
     }
 
     fn terminal_operator_turn_near(
@@ -10895,6 +10890,31 @@ impl PromptQueueStore for SqlitePromptQueueStore {
 }
 
 impl SqlitePromptQueueStore {
+    /// cas-5c89 operator activity: a verified paired-device Commander send or
+    /// a terminal operator turn. `aggregate` is `MIN` or `MAX`.
+    fn operator_activity_at(
+        &self,
+        aggregate: &'static str,
+        factory_session: &str,
+    ) -> Result<Option<DateTime<Utc>>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        let at: Option<String> = conn.query_row(
+            &format!(
+                "SELECT {aggregate}(created_at) FROM prompt_queue
+                  WHERE factory_session = ?
+                    AND ((source LIKE 'commander:%' AND origin_kind = 'paired_device'
+                          AND operator_verified = 1)
+                         OR (source = 'terminal' AND target = 'terminal-history'))"
+            ),
+            params![factory_session],
+            |row| row.get(0),
+        )?;
+        at.map(|at| DateTime::parse_from_rfc3339(&at)
+            .map(|at| at.with_timezone(&Utc))
+            .map_err(|error| StoreError::Parse(error.to_string())))
+            .transpose()
+    }
+
     /// Shared body of [`PromptQueueStore::poll_unseen_for_recipient`] and
     /// [`PromptQueueStore::surface_unseen_for_recipient`] (cas-7a01), plus
     /// the stricter fallback variant used after a tool result (cas-9568).

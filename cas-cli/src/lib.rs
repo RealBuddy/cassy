@@ -70,6 +70,7 @@ pub mod factory_isolation;
 pub mod factory_permission_relay;
 pub mod factory_preflight;
 pub mod factory_daemon_health;
+pub(crate) mod factory_autostaff;
 pub mod factory_standby;
 pub(crate) mod factory_binary_skew;
 pub(crate) mod factory_tools_ready;
