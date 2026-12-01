@@ -384,12 +384,13 @@ pub(crate) fn backoff_cause() -> Option<Cause> {
     let (cause_until, armed_at, limit, class, caller) =
         (fields.next()?, fields.next()?, fields.next()?, fields.next()?, fields.next()?);
     let limit = [Limit::Core, Limit::GraphQl, Limit::Secondary].into_iter().find(|l| l.name() == limit)?;
+    let armed_at = armed_at.parse().ok()?;
     // A cause names its own stamp: a later stamp without one is not blamed on it.
     (cause_until.parse::<u64>().ok()? == until).then(|| Cause {
         limit,
         class: class.to_string(),
         caller: caller.to_string(),
-        armed_at: armed_at.parse().ok()?,
+        armed_at,
     })
 }
 
