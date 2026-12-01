@@ -918,9 +918,16 @@ mod tests {
         let waiting = refuse();
         assert!(!waiting.contains(&dispatch.id), "no question, no answer route: {waiting}");
 
+        // The guard reads only the verdict's status; a registered supervisor
+        // is the cheapest durable authority the store accepts for the row.
+        let mut asker = cas_types::Agent::new(FIXTURE_SUPERVISOR_ID.to_string(), "asker".to_string());
+        asker.role = cas_types::AgentRole::Supervisor;
+        crate::store::open_agent_store(root.path()).unwrap().register(&asker).unwrap();
         let mut question = cas_types::Verification::new("ver-question".into(), task.id.clone());
         question.status = VerificationStatus::SupervisorCall;
-        question.provenance = VerificationProvenance::TaskVerifier;
+        question.provenance = VerificationProvenance::SupervisorDirect;
+        question.agent_id = Some(FIXTURE_SUPERVISOR_ID.to_string());
+        question.issuer_agent_id = Some(FIXTURE_SUPERVISOR_ID.to_string());
         question.dispatch_id = Some(dispatch.id.clone());
         question.summary = "SUPERVISOR CALL: needs a ruling".into();
         cas_store::SqliteVerificationStore::open(root.path())
