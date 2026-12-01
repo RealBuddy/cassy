@@ -3339,7 +3339,7 @@ async fn published_child_delivery_resolves_when_epic_target_is_gone_gh2307() {
     git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
     git(repo, &["branch", "-D", target]);
     git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{target}")]);
-    let before = tasks.get(TASK).unwrap();
+    open_agent_store(&repo.join(".cas")).unwrap().release_lease(TASK, "recovery-session").unwrap();
 
     let recovered = supervisor.recover_task_delivery(TASK, &f.final_tip, "Reviewed the published delivery");
     assert!(recovered.is_ok(), "{recovered:?}");
@@ -3352,5 +3352,4 @@ async fn published_child_delivery_resolves_when_epic_target_is_gone_gh2307() {
     let message = closed.unwrap_or_else(|error| error.message.to_string());
     assert!(!message.contains("lane history"), "{message}");
     assert!(!message.contains("is not an ancestor of epic/"), "{message}");
-    let _ = before;
 }
