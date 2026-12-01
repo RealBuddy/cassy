@@ -60,6 +60,8 @@ pub(crate) fn should_run_code_index(is_idle: bool, stale_for: Duration) -> bool 
     is_idle || stale_for >= Duration::from_secs(CODE_INDEX_MAX_STALENESS_SECS)
 }
 
+pub(crate) const WORKER_LAUNCH_SPEC: &str = "worker_launch_spec";
+
 pub(crate) fn apply_factory_worker_metadata(agent: &mut Agent, clone_path: Option<&str>) {
     if let Some(path) = clone_path {
         agent
@@ -155,6 +157,23 @@ pub(crate) fn apply_factory_worker_metadata(agent: &mut Agent, clone_path: Optio
         agent
             .metadata
             .insert("worker_account_dir".to_string(), account_dir);
+    }
+    let launch_value = |key| std::env::var(key).ok().filter(|value| !value.trim().is_empty());
+    let model = launch_value("CAS_FACTORY_WORKER_MODEL");
+    let effort = launch_value("CAS_FACTORY_WORKER_EFFORT").and_then(|value| value.parse().ok());
+    if let Some(cli) = launch_value("CAS_FACTORY_WORKER_CLI").and_then(|value| value.parse().ok())
+        && (model.is_some() || effort.is_some())
+        && let Ok(recipe) = serde_json::to_string(&cas_mux::WorkerSpec {
+            name: Some(agent.name.clone()),
+            cli,
+            model,
+            effort,
+            config_dir: launch_value("CAS_FACTORY_WORKER_ACCOUNT_DIR"),
+            requester_config_dir: None,
+            requester_secure_storage_dir: None,
+        })
+    {
+        agent.metadata.insert(WORKER_LAUNCH_SPEC.into(), recipe);
     }
     if let Ok(transport) = std::env::var(cas_mux::gateway::TRANSPORT_ENV) {
         agent.metadata.insert("worker_transport".to_string(), transport);
@@ -266,6 +285,7 @@ pub(crate) fn register_with_role_reconciliation(
                 "worker_effort",
                 "worker_account_dir",
                 "worker_transport",
+                WORKER_LAUNCH_SPEC,
             ] {
                 if !agent.metadata.contains_key(key)
                     && let Some(value) = prior.metadata.get(key)

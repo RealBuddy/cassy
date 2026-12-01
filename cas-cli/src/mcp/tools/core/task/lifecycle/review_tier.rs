@@ -32,14 +32,25 @@ impl TierDecision {
     /// One note per delivered tip, so a retried close does not repeat it.
     // gate[N-19 notice]: VERIFICATION TIER task note
     pub(crate) fn note(&self) -> String {
-        let (number, review) = match self.tier {
-            VerificationTier::Mechanical => (0, "no independent verifier; CI and mechanical gates only"),
-            VerificationTier::Standard => (1, "one independent verifier"),
+        let review = match self.tier {
+            VerificationTier::Mechanical => "no independent verifier; CI and mechanical gates only",
+            VerificationTier::Standard => "one independent verifier",
             VerificationTier::Adversarial => {
-                (2, "independent verifier plus an adversarial probe of the changed enforcement")
+                "independent verifier plus an adversarial probe of the changed enforcement"
             }
         };
-        format!("🧭 VERIFICATION TIER {number} at {}: {review}. {}", self.tip, self.reason)
+        format!("🧭 VERIFICATION TIER {} at {}: {review}. {}", self.tier.number(), self.tip, self.reason)
+    }
+}
+
+impl VerificationTier {
+    /// The tier as the notes, docs and the verifier's review inputs name it.
+    pub(crate) const fn number(self) -> u8 {
+        match self {
+            VerificationTier::Mechanical => 0,
+            VerificationTier::Standard => 1,
+            VerificationTier::Adversarial => 2,
+        }
     }
 }
 

@@ -1340,6 +1340,7 @@ mod tests {
                     "model": if claude { "claude-opus-5-5" } else { "gpt-6.1-sol" },
                     "effort": if claude { "high" } else { "xhigh" },
                     "cached_input_tokens": 10,
+                    "tool_windows_ms": [[1000, 2000]],
                 }));
                 assert_eq!(turns[0].task_id.as_deref(), (role == AgentRole::Worker).then_some("cas-held"));
                 // An incremental incomplete turn cannot create a row; failed
@@ -1393,6 +1394,7 @@ mod tests {
                 let noop = serde_json::to_value(&rows[1].payload).unwrap();
                 assert_eq!(noop["no_op"], true);
                 assert_eq!(noop["actions"], serde_json::json!([]));
+                assert_eq!(noop["spend"]["tool_windows_ms"], serde_json::json!([[1000, 2000]]));
                 assert_eq!(noop["woken_by"], "terminal", "a wrong-recipient envelope is untrusted pane input");
                 assert!(noop["input_tokens"].is_null(), "missing usage must stay unknown");
                 // Truncation replays with the same natural keys, never duplicates.
@@ -3074,8 +3076,9 @@ mod tests {
         ] {
             let now = Utc::now();
             // cas-7cd1: a real typed message that pastes harness-shaped text
-            // after its own words is still the operator's.
-            let question = "Message from lifecycle team: please check this capture\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
+            // after its own words is still the operator's (cas-7aca: so is
+            // one quoting a wake line mid-sentence).
+            let question = "Message from lifecycle team: please check this capture, it said wake: status from w (msg 9) · state below\n<environment_context>\n  <shell>bash</shell>\n</environment_context>";
             let input = |id: &str, text: &str, at: DateTime<Utc>| match cli {
                 cas_mux::SupervisorCli::Claude if queued => vec![serde_json::json!({
                     "timestamp":at.to_rfc3339(),"type":"attachment","uuid":id,"userType":"external",
@@ -3128,6 +3131,8 @@ mod tests {
                 "<environment_context>\n  <current_date>2026-10-30</current_date>\n</environment_context>",
                 "Message from director: [cas #2 agent-authored 5s first]\n\nCodex supervisor startup: 0 current workers.",
                 "Message from lifecycle-wake:delivery-watchdog: Cassy delivery watchdog: a normal supervisor message may be waiting",
+                // cas-7aca: a typed supervisor wake line plus its snapshot.
+                "wake: status from w (msg 78) · state below\n<cas-state>\nworkers: 1\n</cas-state>",
             ].into_iter().enumerate() {
                 values.extend(input(&format!("envelope-{index}"), text, now));
             }

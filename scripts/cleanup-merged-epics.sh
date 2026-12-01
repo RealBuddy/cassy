@@ -10,7 +10,7 @@ git check-ref-format "refs/remotes/$default_ref" >/dev/null
 default_branch="${default_ref#origin/}"
 # The release checkout has full history. Refresh snapshots and prune refs from
 # previous invocations so repeated cleanup is a no-op, including deleted epics.
-git fetch --no-tags --prune origin \
+bash "$(dirname "$0")/ci-retry.sh" git fetch --no-tags --prune origin \
     "+refs/heads/$default_branch:refs/remotes/$default_ref" \
     '+refs/heads/epic/*:refs/remotes/origin/epic/*'
 git merge-base --is-ancestor "$released" "$default_ref"

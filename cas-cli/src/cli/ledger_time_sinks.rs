@@ -12,6 +12,11 @@ use serde_json::Value;
 
 use super::{Measure, median, parse_time, sensors, unknown};
 
+#[path = "ledger_time_sinks_detail.rs"]
+mod detail;
+#[path = "ledger_delivery_waterfall.rs"]
+mod delivery;
+
 type Time = DateTime<Utc>;
 type Span = (Time, Time);
 
@@ -167,6 +172,8 @@ pub(super) struct TimeSinks {
     tokens_per_shipped_fix: Measure<Shipped>,
     top_five: Vec<Sink>,
     ranking_scope: &'static str,
+    #[serde(flatten)]
+    detail: detail::Detail,
 }
 
 fn measured<T>(result: Result<T>) -> Measure<T> {
@@ -296,8 +303,10 @@ pub(super) fn build(root: &Path, db: &Connection, since: Time, until: Time) -> R
         minutes: Distribution::from(review_times),
         missing_duration,
     };
+    let phase_waterfall = measured(waterfall(db, &events, (since, until)));
+    let detail = detail::build(root, db, &events, (since, until), &agents, &phase_waterfall);
     let mut out = TimeSinks {
-        phase_waterfall: measured(waterfall(db, &events, (since, until))),
+        phase_waterfall,
         worker_minutes: measured(workers(root, db, &events, (since, until))),
         refusal_recovery_by_code: measured(recoveries(db, &events, (since, until))),
         supervisor: Measure::Known(supervisor),
@@ -307,6 +316,7 @@ pub(super) fn build(root: &Path, db: &Connection, since: Time, until: Time) -> R
         tokens_per_shipped_fix: measured(shipped(db, &events, (since, until))),
         top_five: vec![],
         ranking_scope: "Recorded wall/agent/job minutes; categories overlap and are not additive. Missing sensors are excluded.",
+        detail,
     };
     let mut add = |category: String, minutes: f64, basis| {
         if minutes > 0.0 {
@@ -584,10 +594,16 @@ fn recoveries(
         .collect())
 }
 
-fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) -> Result<Workers> {
-    let agents = cas_store::SqliteAgentStore::open(root)?.list(None)?;
+struct Lease {
+    task: String,
+    agent: String,
+    span: Span,
+}
+
+/// Lease intervals through `until`; a lease still open there is censored at `until`.
+fn leases(db: &Connection, until: Time) -> Result<(Vec<Lease>, usize)> {
     let mut stmt = db.prepare("SELECT task_id,agent_id,event_type,timestamp FROM task_lease_history ORDER BY timestamp,id")?;
-    let mut leases = BTreeMap::<String, Vec<(String, Span)>>::new();
+    let mut held = vec![];
     let mut active = BTreeMap::<String, (String, Time)>::new();
     for row in stmt.query_map([], |r| {
         Ok((
@@ -599,29 +615,31 @@ fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) 
     })? {
         let (task, agent, kind, at) = row?;
         let at = parse_time(&at).context("invalid lease timestamp")?;
-        if at >= window.1 {
-            continue;
-        }
-        if kind == "renewed" {
+        if at >= until || kind == "renewed" {
             continue;
         }
         if let Some((owner, start)) = active.remove(&task) {
-            leases
-                .entry(owner)
-                .or_default()
-                .push((task.clone(), (start, at)));
+            held.push(Lease {
+                task: task.clone(),
+                agent: owner,
+                span: (start, at),
+            });
         }
         if kind == "claimed" || kind == "transferred" {
             active.insert(task, (agent, at));
         }
     }
     let open = active.len();
-    for (task, (agent, start)) in active {
-        leases
-            .entry(agent)
-            .or_default()
-            .push((task, (start, window.1)));
-    }
+    held.extend(active.into_iter().map(|(task, (agent, start))| Lease {
+        task,
+        agent,
+        span: (start, until),
+    }));
+    Ok((held, open))
+}
+
+/// Per task, retained start/block events in order; `true` marks a block.
+fn task_states(db: &Connection) -> Result<BTreeMap<String, Vec<(Time, bool)>>> {
     let mut stmt = db.prepare("SELECT entity_id,event_type,created_at FROM events WHERE event_type IN ('task_started','task_blocked','task_completed','task_created') ORDER BY created_at,id")?;
     let mut states = BTreeMap::<String, Vec<(Time, bool)>>::new();
     for row in stmt.query_map([], |r| {
@@ -637,6 +655,20 @@ fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) 
             kind == "task_blocked",
         ));
     }
+    Ok(states)
+}
+
+fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) -> Result<Workers> {
+    let agents = cas_store::SqliteAgentStore::open(root)?.list(None)?;
+    let (held_all, open) = leases(db, window.1)?;
+    let mut leases = BTreeMap::<String, Vec<(String, Span)>>::new();
+    for lease in held_all {
+        leases
+            .entry(lease.agent)
+            .or_default()
+            .push((lease.task, lease.span));
+    }
+    let states = task_states(db)?;
     let mut out = Workers {
         by_worker: BTreeMap::new(),
         fleet: WorkerMinutes::default(),
@@ -716,9 +748,11 @@ fn workers(root: &Path, db: &Connection, events: &[QualityEvent], window: Span) 
     Ok(out)
 }
 
+#[derive(Clone)]
 struct Published {
     main: Option<Time>,
     published: Time,
+    issues: BTreeSet<String>,
 }
 
 fn release_members(
@@ -759,19 +793,29 @@ fn release_members(
             .iter()
             .filter(|id| !receipt.scope.no_code_members.contains_key(*id))
         {
+            let issues: BTreeSet<String> = receipt
+                .issue_outcomes
+                .iter()
+                .filter(|o| {
+                    o.action == crate::issue_reconcile::IssueAction::Closed
+                        && o.task_ids.contains(task)
+                })
+                .map(|o| o.issue.to_lowercase())
+                .collect();
             let p = Published {
                 main,
                 published: event.occurred_at,
+                issues,
             };
             members
                 .entry(task.clone())
                 .and_modify(|old: &mut Published| {
+                    let issues: BTreeSet<_> = old.issues.union(&p.issues).cloned().collect();
                     if p.published < old.published {
-                        *old = Published {
-                            main: p.main,
-                            published: p.published,
-                        };
+                        old.main = p.main;
+                        old.published = p.published;
                     }
+                    old.issues = issues;
                 })
                 .or_insert(p);
         }
@@ -927,7 +971,13 @@ fn waterfall(db: &Connection, events: &[QualityEvent], window: Span) -> Result<W
     Ok(out)
 }
 
-fn shipped(db: &Connection, events: &[QualityEvent], window: Span) -> Result<Shipped> {
+/// Bugs with an observed main/master merge or published release membership in the window,
+/// and whether release membership was retained at all.
+fn fixed_tasks(
+    db: &Connection,
+    events: &[QualityEvent],
+    window: Span,
+) -> Result<(BTreeSet<String>, bool)> {
     let mut fixed = BTreeSet::new();
     let mut stmt = db.prepare("SELECT DISTINCT t.id FROM tasks t JOIN observed_delivery_merges m ON m.task_id=t.id
         WHERE t.task_type='bug' AND m.target_branch IN ('main','master') AND julianday(m.created_at)>=julianday(?1) AND julianday(m.created_at)<julianday(?2)")?;
@@ -949,6 +999,11 @@ fn shipped(db: &Connection, events: &[QualityEvent], window: Span) -> Result<Shi
             }
         }
     }
+    Ok((fixed, release_membership_known))
+}
+
+fn shipped(db: &Connection, events: &[QualityEvent], window: Span) -> Result<Shipped> {
+    let (fixed, release_membership_known) = fixed_tasks(db, events, window)?;
     let mut tokens = Tokens::default();
     let mut with_turns = BTreeSet::new();
     for event in events
@@ -1090,6 +1145,7 @@ pub(super) fn render(out: &mut String, value: &Measure<TimeSinks>) {
             t.coverage
         ))
     );
+    detail::render(out, &s.detail);
     let _ = writeln!(
         out,
         "  Top five recorded time sinks (minutes): {}. {}",
@@ -1156,7 +1212,14 @@ mod tests {
                 key,
                 QualityPayload::Turn {
                     woken_by: WakeChannel::Unknown,
-                    notice_kind: Some("task_lifecycle".into()),
+                    notice_kind: Some(
+                        match key {
+                            "reminder-wake" => "reminder_fired",
+                            "lead-action" => "peer_message",
+                            _ => "task_lifecycle",
+                        }
+                        .into(),
+                    ),
                     supersedes,
                     actions: if no_op {
                         vec![]
@@ -1167,7 +1230,18 @@ mod tests {
                     input_tokens: Some(6000),
                     output_tokens: Some(60),
                     minutes: Some(duration),
-                    spend: Some(TurnSpend::default()),
+                    spend: Some(if key == "shipped-turn" {
+                        TurnSpend {
+                            harness: Some("claude".into()),
+                            model: Some("opus".into()),
+                            cached_input_tokens: Some(100),
+                            ..Default::default()
+                        }
+                    } else if key == "worker-detail" {
+                        TurnSpend { tool_windows_ms: Some(vec![(60_000, 120_000)]), ..Default::default() }
+                    } else {
+                        TurnSpend::default()
+                    }),
                 },
             );
             event.actor = Some(actor.into());
@@ -1357,7 +1431,12 @@ mod tests {
             triggers: vec![],
             members: BTreeMap::new(),
             close_intents: BTreeMap::new(),
-            issue_outcomes: vec![],
+            issue_outcomes: vec![crate::issue_reconcile::IssueOutcome {
+                issue: "org/repo#44".into(),
+                action: crate::issue_reconcile::IssueAction::Closed,
+                comment_or_error: String::new(),
+                task_ids: vec![member.id.clone()],
+            }],
             parents: BTreeMap::new(),
             exceptions: vec![],
             started_at: at.to_rfc3339(),
@@ -1371,6 +1450,102 @@ mod tests {
             .unwrap()
             .save(&serde_json::to_value(receipt).unwrap())
             .unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        for target in [&worker.id, &lead.id] {
+            let id = reminders
+                .create(
+                    &lead.id,
+                    Some(target),
+                    "fixture",
+                    cas_store::ReminderTriggerType::Time,
+                    Some(at),
+                    None,
+                    None,
+                    3600,
+                    None,
+                )
+                .unwrap();
+            reminders.mark_fired(id, None).unwrap();
+        }
+        emit_turn(
+            "reminder-wake",
+            &worker.id,
+            None,
+            at + Duration::minutes(14),
+            1.0,
+            false,
+            None,
+        );
+        crate::store::open_prompt_queue_store(&root)
+            .unwrap()
+            .enqueue_with_summary(
+                "task-assignment",
+                "worker",
+                "fixture",
+                None,
+                Some(&format!("Assigned task: {}", task.id)),
+            )
+            .unwrap();
+        let mut link = cas_types::CommitLink::new(
+            "c".repeat(40),
+            "session".into(),
+            worker.id.clone(),
+            "factory/worker".into(),
+            "fixture".into(),
+            vec![],
+            vec![],
+            "worker".into(),
+        );
+        link.committed_at = at + Duration::minutes(8);
+        crate::store::open_commit_link_store(&root).unwrap().add(&link).unwrap();
+        crate::efficiency_facts::capped_capacity(
+            &root,
+            &task.id,
+            at + Duration::minutes(5),
+            json!({"local":"soundwave","peers":[
+                {"machine":"prowl","free_slots":1,"live_workers":1,"max_workers":3},
+                {"machine":"idle-mac","free_slots":null,"live_workers":null,"max_workers":null}]}),
+        );
+        crate::efficiency_facts::issue_closed(&root, "org/repo#44", at + Duration::minutes(55));
+        let finding = {
+            let mut t = Task::new("cas-finding".into(), "Theoretical finding".into());
+            t.labels = vec!["from-finding".into(), "reach:secondary".into()];
+            t.notes = format!("Finding origin: qa:{}\nRepro: none", task.id);
+            t
+        };
+        tasks.add(&finding).unwrap();
+        let theoretical = ["from-finding".into(), "reach:theoretical".into()];
+        crate::efficiency_facts::finding_reclassified(
+            &root, &finding.id, &finding.labels, &theoretical, at + Duration::minutes(54),
+        );
+        crate::efficiency_facts::finding_reclassified(
+            &root, &finding.id, &theoretical, &finding.labels, at + Duration::minutes(55),
+        );
+        let mut lane = NewQualityEvent::new(
+            "lane-fixture",
+            QualityPayload::CheckRun {
+                check_id: "lane".into(),
+                review: None,
+                stage: CheckStage::Lane,
+                outcome: cas_store::CheckOutcome::Pass,
+                sha: None,
+                minutes: Some(5.0),
+            },
+        );
+        lane.task_id = Some(task.id.clone());
+        lane.occurred_at = at + Duration::minutes(47);
+        assert!(crate::quality_ledger::emit(&root, &lane));
+        let run = format!("{:032x}", 7);
+        std::fs::create_dir_all(root.join("worker-runs")).unwrap();
+        std::fs::write(
+            root.join("worker-runs").join(format!("{run}.json")),
+            json!({"id":run,"worker_id":worker.id,"worker":"worker","session":null,"task":task.id,
+                "repo":"/repo","log":"/log","log_offset":0,
+                "started_at":(at + Duration::minutes(30)).to_rfc3339(),"pid":null,"fingerprint":null,
+                "finished_at":(at + Duration::minutes(36)).to_rfc3339(),"exit_code":0,"notified":true})
+            .to_string(),
+        )
+        .unwrap();
         let mut release = NewQualityEvent::new(
             "release-fixture",
             QualityPayload::Release {
@@ -1383,7 +1558,7 @@ mod tests {
         release.release_version = Some("v1.0.0".into());
         release.occurred_at = at + Duration::minutes(50);
         assert!(crate::quality_ledger::emit(&root, &release));
-        let db = Connection::open(root.join("cas.db")).unwrap();
+        let mut db = Connection::open(root.join("cas.db")).unwrap();
         let report = super::super::window::build(&root, window.0, window.1, 10).unwrap();
         let report = serde_json::to_value(report).unwrap();
         let s = &report["efficiency"]["time_sinks"];
@@ -1420,7 +1595,8 @@ mod tests {
         );
         assert_eq!(s["supervisor"]["turns"], 2);
         assert_eq!(s["supervisor"]["no_op_rate"], 0.5);
-        assert_eq!(s["supervisor"]["by_wake_reason"]["task_lifecycle"], 2);
+        assert_eq!(s["supervisor"]["by_wake_reason"]["task_lifecycle"], 1);
+        assert_eq!(s["supervisor"]["by_wake_reason"]["peer_message"], 1);
         assert_eq!(s["reviews"]["rounds_by_task"][&task.id], 1);
         assert_eq!(s["reviews"]["minutes"]["total"], 5.0);
         assert_eq!(
@@ -1442,7 +1618,7 @@ mod tests {
         );
         assert_eq!(s["tokens_per_shipped_fix"]["shipped_fixes"], 2);
         assert_eq!(s["tokens_per_shipped_fix"]["input_per_fix"], 6000.0);
-        assert_eq!(report["efficiency"]["issues"]["closed_in_window"], 1);
+        assert_eq!(report["efficiency"]["issues"]["closed_in_window"], 2);
         let implementation = s["phase_waterfall"]["tasks"]
             .as_array()
             .unwrap()
@@ -1463,11 +1639,139 @@ mod tests {
                 .windows(2)
                 .all(|p| p[0]["minutes"].as_f64() >= p[1]["minutes"].as_f64())
         );
+        // Slice 3: each item from rows the real producers wrote.
+        let mut delivery = Task::new("cas-queued".into(), "Queued delivery".into());
+        delivery.deliverables.delivery_pr_number = Some(41);
+        delivery.task_type = TaskType::Gate;
+        delivery.created_at = at - Duration::hours(1);
+        tasks.add(&delivery).unwrap();
+        let timestamp = |offset| at + Duration::minutes(offset);
+        for offset in [-3, 0] {
+            let mut event = Event::new(EventType::TaskBlocked, EventEntityType::Task, &delivery.id, "Task awaiting merge");
+            event.created_at = timestamp(offset);
+            events.record(&event).unwrap();
+        }
+        let dispatch = cas_store::create_verification_dispatch(&root, &delivery.id, &worker.id, &lead.id, window.1).unwrap();
+        let mut approval = cas_types::Verification::new("ver-delivery".into(), delivery.id.clone());
+        approval.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        approval.agent_id = Some(lead.id.clone());
+        approval.issuer_agent_id = Some(lead.id.clone());
+        approval.dispatch_id = Some(dispatch.id.clone());
+        approval.status = cas_types::VerificationStatus::Approved;
+        let transaction = db.transaction().unwrap();
+        cas_store::add_verification_with_conn(&transaction, &approval).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(&transaction, &dispatch.id, &lead.id, None, true).unwrap().unwrap();
+        transaction.commit().unwrap();
+        db.execute("UPDATE verification_dispatches SET requested_at=?1,resolved_at=?2 WHERE id=?3",
+            rusqlite::params![timestamp(4).to_rfc3339(), timestamp(6).to_rfc3339(), dispatch.id]).unwrap();
+        std::fs::create_dir_all(root.join("ledger-sensors")).unwrap();
+        let job = |id: u64, run: u64, name: &str, attempt: u64, c: i64, q: i64, s: i64, e: i64| {
+            let t = |m: i64| (at + Duration::minutes(m)).to_rfc3339();
+            json!({"job_id":id,"run_id":run,"head_sha":"abc","name":name,"run_attempt":attempt,
+                "run_created_at":t(c),"created_at":t(q),"started_at":t(s),"completed_at":t(e),
+                "runner_pool":if name == "web" { "github-hosted" } else { "self-hosted:lane" }})
+        };
+        let workflow = |id: u64, t: (i64, i64), path: &str, event: &str, branch: &str, head: &str| {
+            json!({"id":id,"path":path,"event":event,"branch":branch,"head":head,"created":timestamp(t.0),
+                "finished":timestamp(t.1),"success":true})
+        };
+        std::fs::write(
+            root.join("ledger-sensors").join("fixture.json"),
+            json!({"from":window.0,"to":window.1,"captured_at":window.1,"actions_repo":null,"issues_repo":null,
+                "pulls":[
+                    {"number":41,"branch":"factory/worker","head":"abc","opened":timestamp(8),"merged":timestamp(44),
+                    "enqueued":[timestamp(10),timestamp(23)]},
+                    {"number":42,"branch":"factory/worker","head":"def","opened":timestamp(12),"merged":timestamp(45),
+                    "enqueued":{"unknown":"missing timeline"}}],
+                "runners":{"jobs_examined":4,"losses":[],"by_job_and_runner_labels":{},"missing":[],"timings":[
+                    job(1, 10, "lane", 1, 0, 1, 3, 13),
+                    job(2, 10, "lane", 2, 0, 20, 21, 25),
+                    job(3, 10, "web", 1, 0, 2, 3, 8),
+                    job(4, 11, "lane", 1, 20, 26, 27, 29)]},
+                "workflows":{"from":window.0,"rows":[
+                    workflow(10, (-1, 5), ".github/workflows/lane.yml", "push", "factory/worker", "abc"),
+                    workflow(11, (0, 7), ".github/workflows/lane.yml", "push", "factory/worker", "old"),
+                    workflow(12, (11, 22), ".github/workflows/full-validation.yml", "merge_group", "gh-readonly-queue/main/pr-41-first", "queue1"),
+                    workflow(13, (24, 42), ".github/workflows/full-validation.yml", "merge_group", "gh-readonly-queue/main/pr-41-final", "queue2")]},
+                "issues":{"unknown":"fixture"}})
+            .to_string(),
+        )
+        .unwrap();
+        let s = serde_json::to_value(build(&root, &db, window.0, window.1).unwrap()).unwrap();
+        let waterfall = &s["delivery_waterfall"];
+        let delivery_row = &waterfall["deliveries"][0];
+        assert_eq!(delivery_row["task"], delivery.id);
+        assert_eq!(delivery_row["lane_run"], 10);
+        assert_eq!(delivery_row["queue_run"], 13);
+        assert_eq!(delivery_row["park_count"], 2);
+        assert_eq!(delivery_row["enqueue_count"], 2);
+        assert_eq!(delivery_row["verifier_dispatch"], dispatch.id);
+        assert_eq!(delivery_row["phase_minutes"], json!({"lane_ci":5.0,"verifier_dispatch":0.0,
+            "verifier_review":1.0,"pr_open":2.0,"enqueue":2.0,"queue_wait":14.0,"queue_run":18.0,"land":2.0}));
+        near(&delivery_row["park_to_main_minutes"], 44.0);
+        assert_eq!(waterfall["stages"]["lane_ci"]["missing"], 1);
+        near(&waterfall["stages"]["queue_wait"]["minutes"]["median"], 14.0);
+        assert!(waterfall["deliveries"][1]["enqueue_count"].is_null());
+        let phases = &s["phase_boundaries"]["phases"];
+        near(&phases["review_start_to_review_verdict"]["completed_minutes"]["total"], 5.0);
+        assert_eq!(s["phase_boundaries"]["tasks_with_boundary"]["queue_enter"], 1);
+        near(&phases["first_turn_to_first_commit"]["completed_minutes"]["total"], 3.0);
+        near(&phases["main_to_tag"]["completed_minutes"]["total"], 5.0);
+        near(&phases["tag_to_issue_closed"]["completed_minutes"]["total"], 5.0);
+        assert_eq!(phases["first_commit_to_park"]["missing_boundary"], 1);
+        assert!(phases["assigned_to_first_turn"]["completed_minutes"]["samples"].as_u64() >= Some(1));
+        let states = &s["worker_states"]["by_worker"][&worker.id];
+        near(&states["compiling"], 6.0);
+        near(&states["thinking"], 6.0);
+        near(&states["tool_running"], 1.0);
+        near(&states["thinking_or_tool_unsplit"], 9.0);
+        near(&states["waiting_on_supervisor"], 14.0);
+        near(&states["waiting_on_review"], 3.0);
+        near(&states["waiting_on_ci"], 5.0);
+        near(&states["leased_unattributed"], 20.0 + pre_start_lease);
+        near(&states["idle_with_ready_work"], 6.0 - pre_start_lease);
+        near(&states["idle_nothing_ready"], 0.0);
+        let sum: f64 = states.as_object().unwrap().iter().filter(|(k, _)| *k != "observed_alive").map(|(_, v)| v.as_f64().unwrap()).sum();
+        near(&states["observed_alive"], sum);
+        assert_eq!(s["reminders"]["by_recipient_role"]["worker"]["acted"], 1);
+        assert_eq!(s["reminders"]["by_recipient_role"]["supervisor"]["no_turn"], 1);
+        assert_eq!(s["ci_load"]["jobs"], 4);
+        assert_eq!(s["ci_load"]["rerun_attempts"], 1);
+        assert_eq!(s["ci_load"]["rerun_jobs"], 1);
+        near(&s["ci_load"]["rerun_run_minutes"], 4.0);
+        assert_eq!(s["ci_load"]["peak_running"], 2);
+        assert_eq!(s["ci_load"]["peak_queued"], 2);
+        assert_eq!(s["ci_load"]["by_runner_pool"]["self-hosted:lane"]["peak_queued"], 1);
+        assert_eq!(s["ci_load"]["by_runner_pool"]["github-hosted"]["peak_running"], 1);
+        assert!(s["ci_load"]["exact_saturation"]["unknown"].is_string());
+        near(&s["ci_load"]["minutes_with_queue"], 4.0);
+        assert_eq!(s["review_deliveries"]["deliveries"], 1);
+        assert_eq!(s["review_deliveries"]["rounds_by_delivery"][0]["round_minutes"], json!([5.0]));
+        near(&s["review_deliveries"]["minutes_per_round"]["total"], 5.0);
+        assert_eq!(s["review_deliveries"]["findings"]["judged_theoretical"], 1);
+        assert_eq!(s["review_deliveries"]["findings"]["by_reach"]["secondary"], 1);
+        assert_eq!(s["review_deliveries"]["findings"]["by_delivery_task"][&task.id], 1);
+        assert_eq!(s["peer_action"]["acted"], 1);
+        near(&s["peer_action"]["admitted_to_action_minutes"]["total"], 16.0);
+        near(&s["peer_action"]["created_to_action_minutes"]["total"], 20.0);
+        assert_eq!(s["peer_action"]["capped_capacity"]["samples_with_free_peer_slots"], 1);
+        assert_eq!(s["peer_action"]["capped_capacity"]["peer_observations_without_sample"], 1);
+        near(&s["peer_action"]["capped_capacity"]["idle_worker_slots_by_machine"]["prowl"]["median"], 2.0);
+        assert_eq!(s["peer_action"]["capped_capacity"]["peer_observations_without_worker_census"], 1);
+        assert_eq!(s["model_cost"]["by_model"]["claude/opus"]["turns"], 1);
+        near(&s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["minutes"], 4.0);
+        near(&s["model_cost"]["by_shipped_fix"][&fixed.id]["claude/opus"]["minutes"], 4.0);
+        assert_eq!(s["model_cost"]["shipped_fixes_by_model"]["claude/opus"]["cached_input"], 100);
+        std::fs::remove_file(root.join("ledger-sensors").join("fixture.json")).unwrap();
         db.execute_batch("DROP TABLE efficiency_observations; DROP TABLE task_lease_history")
             .unwrap();
         let missing = serde_json::to_value(build(&root, &db, window.0, window.1).unwrap()).unwrap();
         assert!(missing["peer_latency"]["unknown"].is_string());
         assert!(missing["worker_minutes"]["unknown"].is_string());
+        assert!(missing["peer_action"]["unknown"].is_string());
+        assert!(missing["worker_states"]["unknown"].is_string());
+        assert!(missing["phase_boundaries"]["unavailable_sources"]["queue_enter"].is_string());
+        assert!(missing["phase_boundaries"]["unavailable_sources"]["first_commit"].is_string());
         assert_eq!(missing["supervisor"]["turns"], 2);
     }
 }

@@ -615,11 +615,29 @@ pub(crate) fn claude_is_turn_end(value: &Value) -> bool {
     (value.get("type").and_then(Value::as_str) == Some("system")
         && value.get("subtype").and_then(Value::as_str) == Some("turn_duration"))
         || claude_text(value).is_some_and(|text| text.trim_start().starts_with(CLAUDE_INTERRUPT))
+        || context_limit_exceeded(value, cas_mux::SupervisorCli::Claude)
         || (claude_is_assistant(value)
             && value
                 .pointer("/message/stop_reason")
                 .and_then(Value::as_str)
                 == Some("end_turn"))
+}
+
+pub(crate) fn context_limit_exceeded(value: &Value, cli: cas_mux::SupervisorCli) -> bool {
+    match cli {
+        cas_mux::SupervisorCli::Claude => value["type"] == "assistant"
+            && value["isApiErrorMessage"] == true
+            && value["isSidechain"] != true
+            && value.pointer("/message/content").and_then(Value::as_array).is_some_and(|parts| {
+                parts.iter().any(|part| part["type"] == "text"
+                    && part["text"].as_str().is_some_and(|text| text.starts_with("Prompt is too long")))
+            }),
+        cas_mux::SupervisorCli::Codex => value["type"] == "event_msg"
+            && matches!(value["payload"]["type"].as_str(),
+                Some("task_complete" | "turn_complete" | "turn_completed" | "turn_aborted"))
+            && value["payload"]["error"]["codex_error_info"] == "context_window_exceeded",
+        _ => false,
+    }
 }
 
 fn codex_turn_start_id(value: &Value) -> Option<&str> {

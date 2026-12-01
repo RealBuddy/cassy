@@ -140,6 +140,23 @@ pub(crate) fn close_authoritative_task_proof_dispatch(
         .map(|authoritative| authoritative.then_some(dispatch))
 }
 
+/// The task's latest open dispatch when its verifier asked a question
+/// (`supervisor_call`) that nobody has answered yet.
+fn unanswered_supervisor_call_dispatch(cas_root: &Path, task_id: &str) -> Option<VerificationDispatch> {
+    let dispatch = cas_store::get_latest_verification_dispatch(cas_root, task_id).ok().flatten()?;
+    if matches!(
+        dispatch.state,
+        VerificationDispatchState::Resolved | VerificationDispatchState::Invalidated
+    ) {
+        return None;
+    }
+    let asked = cas_store::get_verification_for_dispatch(cas_root, &dispatch.id)
+        .ok()
+        .flatten()
+        .is_some_and(|verdict| verdict.status == VerificationStatus::SupervisorCall);
+    asked.then_some(dispatch)
+}
+
 fn exact_proof_locks_scope(cas_root: &Path, task: &Task) -> Result<bool, String> {
     // The task projection is itself authoritative enough to freeze semantic
     // mutation. Missing/corrupt backing proof must not turn PSR into a writable
@@ -338,7 +355,18 @@ pub(crate) fn guard_task_proof_scope(
                     crate::mcp::tools::core::guidance::supervisor_prefix(),
                     task.id
                 ),
-                _ => "Complete or explicitly recover the active exact proof cycle before changing task scope.".to_string(),
+                _ => {
+                    let base = "Complete or explicitly recover the active exact proof cycle before changing task scope.";
+                    // GH #2405: a verifier's unanswered question holds this lock
+                    // until the supervisor answers on that dispatch.
+                    match unanswered_supervisor_call_dispatch(cas_root, &task.id) {
+                        Some(dispatch) => format!(
+                            "{base} {}",
+                            crate::mcp::tools::core::workflow::premerge_verification::direct_verdict(&dispatch),
+                        ),
+                        None => base.to_string(),
+                    }
+                }
                 }
             };
             Err(reject(format!(
@@ -851,6 +879,66 @@ mod tests {
                 },
             )
             .unwrap_err();
+    }
+
+    #[test]
+    fn scope_lock_offers_the_answer_command_only_for_an_unanswered_supervisor_call_gh2405() {
+        let root = TempDir::new().unwrap();
+        let mut task = Task::new("cas-asked".into(), "verifier asked".into());
+        task.external_ref = Some("artifact:reports/original.html".into());
+        cas_store::create_verification_dispatch_bound(
+            root.path(),
+            &task.id,
+            "requester",
+            FIXTURE_SUPERVISOR_ID,
+            &VerificationProofBoundary::task(),
+            chrono::Utc::now() + chrono::Duration::minutes(10),
+            false,
+        )
+        .unwrap();
+        let dispatch = cas_store::get_latest_verification_dispatch(root.path(), &task.id)
+            .unwrap()
+            .unwrap();
+        let mut update = empty_update();
+        update.external_ref = Some("artifact:reports/replacement.html".into());
+        let refuse = || {
+            guard_task_proof_scope(
+                root.path(),
+                &task,
+                ProofScopeOperation::TaskUpdate {
+                    request: &update,
+                    target_repo_supplied: false,
+                    target_branch_supplied: false,
+                },
+            )
+            .expect_err("an open exact dispatch locks scope")
+            .to_string()
+        };
+
+        let waiting = refuse();
+        assert!(!waiting.contains(&dispatch.id), "no question, no answer route: {waiting}");
+
+        // The guard reads only the verdict's status; a registered supervisor
+        // is the cheapest durable authority the store accepts for the row.
+        let mut asker = cas_types::Agent::new(FIXTURE_SUPERVISOR_ID.to_string(), "asker".to_string());
+        asker.role = cas_types::AgentRole::Supervisor;
+        crate::store::open_agent_store(root.path()).unwrap().register(&asker).unwrap();
+        let mut question = cas_types::Verification::new("ver-question".into(), task.id.clone());
+        question.status = VerificationStatus::SupervisorCall;
+        question.provenance = VerificationProvenance::SupervisorDirect;
+        question.agent_id = Some(FIXTURE_SUPERVISOR_ID.to_string());
+        question.issuer_agent_id = Some(FIXTURE_SUPERVISOR_ID.to_string());
+        question.dispatch_id = Some(dispatch.id.clone());
+        question.summary = "SUPERVISOR CALL: needs a ruling".into();
+        cas_store::SqliteVerificationStore::open(root.path())
+            .unwrap()
+            .add(&question)
+            .unwrap();
+
+        let asked = refuse();
+        assert!(asked.contains("verification action=add"), "{asked}");
+        assert!(asked.contains(&format!("task_id={}", task.id)), "{asked}");
+        assert!(asked.contains(&format!("dispatch_id={}", dispatch.id)), "{asked}");
     }
 
     #[test]

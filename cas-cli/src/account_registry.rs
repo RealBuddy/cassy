@@ -4,6 +4,7 @@
 //! display names are presentation only. Consumers should require `LoggedIn`,
 //! known usage, and their own flag policy before automatically choosing an account.
 
+mod login;
 mod resolve;
 pub(crate) use resolve::resolve_worker_accounts;
 pub use resolve::{resolve_config_dir, resolve_existing};
@@ -44,6 +45,8 @@ pub struct AccountFlags {
     pub never_logged_in: bool,
     /// Stored credentials were explicitly rejected (timeouts do not count).
     pub stale_login: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exhausted_until: Option<DateTime<Utc>>,
 }
 
 /// Capacity data, without localized display strings. Missing values are unknown.
@@ -88,6 +91,9 @@ pub struct Account {
     pub plan: Option<String>,
     /// Current probe result, with explicit rejection and missing-login states.
     pub login_state: LoginState,
+    /// When the provider answered the login probe; a recent answer may be shared
+    /// by requests seconds apart. Absent means no probe was accepted.
+    pub login_observed_at: Option<DateTime<Utc>>,
     /// Empty means usage unknown, not zero usage.
     pub windows: Vec<UsageWindow>,
     /// When native capacity was observed; absent means no accepted observation.
@@ -179,6 +185,7 @@ pub(crate) fn account(provider: Provider, home: &Path, folder: PathBuf) -> Accou
     let never =
         !folder.join(provider.credentials()).exists() && email.is_none() && identity.is_none();
     let disabled = crate::account_lifecycle::disabled(home, &folder);
+    let exhausted_until = crate::account_selection::exhausted_until(&folder);
     Account {
         provider,
         display_name: email.clone().unwrap_or_else(|| name.clone()),
@@ -189,6 +196,7 @@ pub(crate) fn account(provider: Provider, home: &Path, folder: PathBuf) -> Accou
         plan,
         windows: Vec::new(),
         usage_observed_at: None,
+        login_observed_at: None,
         login_state: if never {
             LoginState::NeverLoggedIn
         } else {
@@ -197,6 +205,7 @@ pub(crate) fn account(provider: Provider, home: &Path, folder: PathBuf) -> Accou
         flags: AccountFlags {
             never_logged_in: never,
             disabled,
+            exhausted_until,
             ..Default::default()
         },
     }
@@ -318,11 +327,11 @@ fn refresh(accounts: &mut [Account]) {
             let _ = usage_sender.send((i, None, Some(usage)));
         });
         std::thread::spawn(move || {
-            let state = match a.provider {
+            let observation = login::observe(a.provider, &a.folder, || match a.provider {
                 Provider::Claude => crate::cli::claude::probe_login_state(&a.name, &a.folder),
                 Provider::Codex => crate::cli::codex::probe_login_state(&a.name, &a.folder),
-            };
-            let _ = sender.send((i, Some(state), None));
+            });
+            let _ = sender.send((i, Some(observation), None));
         });
     }
     drop(sender);
@@ -332,7 +341,7 @@ fn refresh(accounts: &mut [Account]) {
 
 type ProbeUpdate = (
     usize,
-    Option<LoginState>,
+    Option<login::LoginObservation>,
     Option<crate::cli::limits::AccountUsage>,
 );
 
@@ -393,8 +402,9 @@ fn receive_updates(
                 usage[i] = Some(snapshot.clone());
             }
         }
-        if let Some(state) = states[i] {
-            set_login(a, state);
+        if let Some(seen) = states[i] {
+            set_login(a, seen.state);
+            a.login_observed_at = Some(seen.at);
         }
         if let Some(snapshot) = usage[i].take() {
             a.plan = snapshot.plan.or_else(|| a.plan.take());
@@ -402,6 +412,7 @@ fn receive_updates(
             // login probe, independent of thread completion order.
             if snapshot.rejected {
                 set_login(a, LoginState::StaleLogin);
+                a.login_observed_at = snapshot.observed_at.or(a.login_observed_at);
             } else if snapshot.authenticated {
                 set_login(a, LoginState::LoggedIn);
             }
@@ -438,7 +449,7 @@ mod tests {
         sender
             .send((
                 0,
-                Some(LoginState::Unknown),
+                Some(login::LoginObservation { state: LoginState::Unknown, at: Utc::now() }),
                 Some(crate::cli::limits::AccountUsage {
                     plan: Some("pro".into()),
                     observed_at: None,

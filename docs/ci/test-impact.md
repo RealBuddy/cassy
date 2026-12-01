@@ -6,7 +6,7 @@ Fast Validation admission lane and an advisory macOS notice. macOS Check does
 not run on merge-group events; Release Prebuild proves macOS before publication. The fast-admission gate decides
 which factory lane executes; it does not change the test selector. The queue and
 frozen-train full set still build one complete workspace archive and run it unfiltered
-across six `count:N/6` shards. Doctests, non-queue Darwin checks, snapshot-input routing
+across three `count:N/3` shards. Doctests, non-queue Darwin checks, snapshot-input routing
 and protected main-push receipt reuse retain their existing gates. Scheduled/manual and
 unvalidated direct-main safety runs also keep exhaustive validation.
 
@@ -26,7 +26,7 @@ follows literal `#[path]`, module and `include!` helpers and conservatively reta
 include tests that spawn other tools; uncertainty must not omit a binary contract.
 The sorted `subprocess_stems` list is printed by lane planning and stored in the
 existing plan/run receipt, including when other changes widen to the workspace.
-This adds no job or stage; own-module tests still run before the selected ring.
+This adds no job or stage; lane shards run own-module tests and the selected ring together.
 
 Ambiguous module roots retain all affected library tests. Crate consumers run
 unfiltered. Missing/deleted roots, unsupported manifests, unknown changed paths,

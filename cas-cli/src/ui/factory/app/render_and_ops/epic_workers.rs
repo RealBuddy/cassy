@@ -1,3 +1,4 @@
+use crate::mcp::tools::core::{Adoption, adopt_delivery_at_spawn};
 use crate::store::{open_agent_store, open_task_store_cached};
 use crate::ui::factory::app::imports::*;
 use crate::worktree::{RemoveOutcome, RescuedWork};
@@ -456,6 +457,10 @@ pub(crate) fn resolve_spawn_worktree_repo(
         );
     }
     if !ref_exists(&target_root, &target.target_branch) {
+        let trunk = Config::configured_epic_base_branch(&target_root)
+            .unwrap_or_else(|| target_git.detect_default_branch());
+        refuse_stale_epic_target(cas_dir, &target_root, Some(&target.task_id), &target.target_branch, &trunk)
+            .map_err(anyhow::Error::msg)?;
         anyhow::bail!(
             "cross-repo spawn: target_repo {} — target branch '{}' does not resolve to a commit",
             target_root.display(),
@@ -880,6 +885,7 @@ pub(crate) fn preflight_spawn_base(
         .unwrap_or_else(|| git.detect_default_branch());
     let trunk = task_base.target_branch().unwrap_or(&configured_trunk);
     let (base, _) = resolve_spawn_base(&task_base, focused_epic_branch, trunk);
+    refuse_stale_epic_target(cas_dir, &repo, task_id, &base, &configured_trunk)?;
     let recorded_epic = open_task_store_cached(cas_dir)
         .map_err(|error| error.to_string())?
         .epic_for_branch(&base)
@@ -912,6 +918,48 @@ pub(crate) fn preflight_spawn_base(
         ));
     }
     Ok(())
+}
+
+fn refuse_stale_epic_target(
+    cas_dir: &std::path::Path,
+    repo: &std::path::Path,
+    task_id: Option<&str>,
+    base: &str,
+    trunk: &str,
+) -> Result<(), String> {
+    use crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch;
+
+    let Some(id) = task_id else { return Ok(()) };
+    let store = open_task_store_cached(cas_dir).map_err(|error| error.to_string())?;
+    let Ok(task) = store.get(id) else { return Ok(()) };
+    let Some(declared) = task.deliverables.work_target.as_ref() else { return Ok(()) };
+    let target = normalize_external_target_branch(&declared.target_branch);
+    if target == trunk { return Ok(()) }
+    let owner = store.epic_for_branch(target).map_err(|error| error.to_string())?;
+    if !target.starts_with("epic/") && owner.is_none() { return Ok(()) }
+
+    let origin_ref = |branch: &str| format!("refs/remotes/origin/{branch}");
+    let local_ref = |branch: &str| format!("refs/heads/{branch}");
+    let refs = |branch: &str| [origin_ref(branch), local_ref(branch)];
+    let reason = if owner.as_ref().is_some_and(cas_types::Task::is_terminal) {
+        "is retired".to_string()
+    } else if !refs(target).iter().any(|reference| ref_exists(repo, reference)) {
+        "no longer exists".to_string()
+    } else if target != normalize_external_target_branch(base) {
+        return Ok(());
+    } else {
+        let Some(trunk_ref) = refs(trunk).into_iter().find(|reference| ref_exists(repo, reference)) else {
+            return Ok(());
+        };
+        let threshold = Config::load(cas_dir).unwrap_or_default().factory().stale_threshold_commits as usize;
+        let Some(behind) = refs(target).iter().filter_map(|reference| commits_behind(repo, reference, &trunk_ref)).min() else {
+            return Ok(());
+        };
+        if behind <= threshold { return Ok(()) }
+        format!("is {behind} commits behind {trunk} (limit {threshold})")
+    };
+    let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
+    Err(format!("SPAWN_TARGET_STALE: task {id} targets '{target}', which {reason}; retarget before retrying: {prefix}task action=update id={id} target_branch={trunk}"))
 }
 
 fn spawn_base_divergence_refusal(
@@ -971,6 +1019,16 @@ fn prefer_fresher_base_ref(
     prefer_fresher_base_ref_observed(repo_root, base, true).expect("verified spawn base")
 }
 
+/// What the operator should do after a refused spawn-base fetch. A timeout is
+/// a slow answer, not proof origin is down (GH #1724).
+fn fetch_failure_recovery(error: &crate::worktree::GitError) -> &'static str {
+    if matches!(error, crate::worktree::GitError::FetchTimedOut { .. }) {
+        "origin answered too slowly (idle disks or a sleeping host?); retry the spawn, or raise CAS_SPAWN_FETCH_TIMEOUT_SECS"
+    } else {
+        "restore origin access before retrying"
+    }
+}
+
 fn prefer_fresher_base_ref_observed(
     repo_root: &std::path::Path, base: &str, fetch: bool,
 ) -> Result<(Option<String>, Option<String>), String> {
@@ -991,7 +1049,7 @@ fn prefer_fresher_base_ref_observed(
     // prove freshness after a failed fetch. Managed epics own their observation
     // and publication policy, so they deliberately arrive with fetch=false.
     if verify_origin {
-        git.fetch_branch(branch).map_err(|error| {
+        git.fetch_branch_retrying_slow(branch).map_err(|error| {
             // A failed fetch alone cannot distinguish missing publication from
             // transport failure. Git's exit 2 means a reachable origin has no
             // matching head; stderr and cached refs are not absence evidence.
@@ -1015,8 +1073,9 @@ fn prefer_fresher_base_ref_observed(
                 )
             } else {
                 format!(
-                    "SPAWN BASE UNVERIFIED: fetch from origin for '{branch}' failed: {error}; {}. No worker was created; restore origin access before retrying.",
+                    "SPAWN BASE UNVERIFIED: fetch from origin for '{branch}' failed: {error}; {}. No worker was created; {}.",
                     observed_state(),
+                    fetch_failure_recovery(&error),
                 )
             }
         })?;
@@ -1098,10 +1157,10 @@ fn ensure_local_spawn_parent(
     }
     let git = crate::worktree::GitOperations::new(repo_root.to_path_buf());
     let local_label = crate::worktree::GitOperations::visible_git_label(local);
-    let fetch_error = git.fetch_branch(local).err();
+    let fetch_error = git.fetch_branch_retrying_slow(local).err();
     if git.has_origin_remote() && let Some(error) = &fetch_error {
         let cause = crate::worktree::GitOperations::visible_git_label(&error.to_string());
-        return Err(format!("SPAWN BASE UNVERIFIED: fetch from origin for '{local_label}' failed: {cause}; no local spawn parent was created. Restore origin access before retrying."));
+        return Err(format!("SPAWN BASE UNVERIFIED: fetch from origin for '{local_label}' failed: {cause}; no local spawn parent was created; {}.", fetch_failure_recovery(error)));
     }
     let remote = format!("origin/{local}");
     let remote_label = crate::worktree::GitOperations::visible_git_label(&remote);
@@ -1303,6 +1362,65 @@ fn epic_reconcile_command(repo: &std::path::Path, epic: &str, parent: &str) -> R
     Ok(format!("{switch} && {merge}"))
 }
 
+/// A diverged epic and parent that conflict cannot seed a worker: refuse,
+/// naming a route a worker can finish on a task branch (H-39 forbids epic
+/// commits) beside the manual reconcile command. A clean divergence passes;
+/// [`merge_parent_into_spawn_base`] cuts it current.
+fn refuse_conflicting_divergence(
+    repo: &std::path::Path,
+    epic: &str,
+    parent_ref: &str,
+) -> Result<(), String> {
+    let git = crate::worktree::GitOperations::new(repo.to_path_buf());
+    let conflicts = git
+        .preflight_merge_conflicts(epic, parent_ref)
+        .map_err(|error| format!("could not test merging '{parent_ref}' into epic base '{epic}': {error}"))?;
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    let (epic_sha, parent_sha) = (short_sha(repo, epic), short_sha(repo, parent_ref));
+    Err(format!(
+        "epic base '{epic}' ({epic_sha}) and recorded parent '{parent_ref}' ({parent_sha}) have diverged and conflict in {}; refusing to cut a worker from an unreconciled base. Worker route: on a task branch cut from '{epic}', run `git merge {parent_ref}`, resolve those paths and deliver the task to '{epic}'. Reconcile: `{}`{}",
+        conflicts.join(", "),
+        epic_reconcile_command(repo, epic, parent_ref)?,
+        git.reconcile_commit_cause(parent_ref, epic),
+    ))
+}
+
+/// A spawn base that is diverged from its parent but merges with it cleanly is
+/// replaced by the merge commit of the two, so the task branch starts with the
+/// parent's commits. Only a commit object is written: no ref, including the
+/// epic's, moves. Returns the notice and the new base, `None` when the base
+/// already contains or is contained in the parent.
+fn merge_parent_into_spawn_base(
+    repo: &std::path::Path,
+    base: &str,
+    parent_ref: &str,
+) -> Option<(String, Option<String>)> {
+    let behind = commits_behind(repo, base, parent_ref).filter(|n| *n > 0)?;
+    commits_behind(repo, parent_ref, base).filter(|n| *n > 0)?;
+    let (base_sha, parent_sha) = (short_sha(repo, base), short_sha(repo, parent_ref));
+    let merged = crate::worktree::GitOperations::new(repo.to_path_buf()).commit_merge_without_ref(
+        base,
+        parent_ref,
+        &format!("Merge '{parent_ref}' into the spawn base '{base}'"),
+    );
+    Some(match merged {
+        Ok(commit) => (
+            format!(
+                "EPIC BEHIND PARENT (MERGED): spawn base '{base}' ({base_sha}) lacked {behind} commit(s) from '{parent_ref}' ({parent_sha}); the worker is cut from their merge. No ref moved."
+            ),
+            Some(commit),
+        ),
+        Err(error) => (
+            format!(
+                "EPIC BEHIND PARENT (NOT MERGED): spawn base '{base}' ({base_sha}) lacks {behind} commit(s) from '{parent_ref}' ({parent_sha}) and the merge could not be made ({error}); the worker is cut from the base unchanged."
+            ),
+            None,
+        ),
+    })
+}
+
 /// Fast-forward an epic's local base ref from the parent branch it recorded
 /// when the two histories are cleanly aligned. A spawned worker merges back
 /// into the epic ref, so updating *and publishing* that ref (rather than
@@ -1382,13 +1500,8 @@ fn refresh_epic_base_from_parent(
             }
         }
         if reset_reason.is_none() {
-            return Err(format!(
-                "epic base '{epic_branch}' ({}) and recorded parent '{parent_ref}' ({}) have diverged; refusing to cut a worker from an unreconciled base. Reconcile: `{}`{}",
-                &epic_sha[..epic_sha.len().min(8)],
-                &parent_sha[..parent_sha.len().min(8)],
-                epic_reconcile_command(repo_root, epic_branch, parent_ref)?,
-                git.reconcile_commit_cause(parent_ref, epic_branch),
-            ));
+            refuse_conflicting_divergence(repo_root, epic_branch, parent_ref)?;
+            return Ok(None);
         }
     }
 
@@ -1682,9 +1795,14 @@ impl DeferredWorkerCleanup {
         let Some((worktree, repo_root)) = &self.worktree else {
             return Ok(CrashCleanupOutcome { worktree: None });
         };
-        let outcome = crate::worktree::remove_worker_worktree_io(&crate::worktree::WorkerRemovalPlan {
-            worker_name: self.agent.name.clone(), worktree: worktree.clone(), repo_root: repo_root.clone(),
-        });
+        let outcome = crate::worktree::remove_worker_worktree_io(
+            root,
+            &crate::worktree::WorkerRemovalPlan {
+                worker_name: self.agent.name.clone(),
+                worktree: worktree.clone(),
+                repo_root: repo_root.clone(),
+            },
+        );
         if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome {
             if let Err(error) = (|| -> anyhow::Result<()> {
                 let agents = open_agent_store(root)?;
@@ -1750,7 +1868,7 @@ pub fn crash_cleanup_io(cleanup: &CrashCleanup) -> CrashCleanupOutcome {
     {
         return CrashCleanupOutcome { worktree: None };
     }
-    let outcome = crate::worktree::remove_worker_worktree_io(plan);
+    let outcome = crate::worktree::remove_worker_worktree_io(&cleanup.cas_dir, plan);
     if let Ok(RemoveOutcome::DirtyDeferred(warning)) = &outcome
         && let Err(e) = flag_agent_dirty_on_shutdown(
             agent_store.as_ref(),
@@ -2596,44 +2714,65 @@ fn retire_worker_identities(
     cas_dir: &std::path::Path,
     agent_store: &dyn cas_store::AgentStore,
     name: &str,
-    agents: &[&cas_types::Agent],
-) -> Option<String> {
+    agents: &[(&cas_types::Agent, Vec<String>)],
+    release_claims: bool,
+) -> (Option<String>, Vec<(String, Vec<String>)>) {
     let mut failures = Vec::new();
-    for agent in agents {
-        if let Err(error) = agent_store.graceful_shutdown(&agent.id) {
-            let fallback = agent_store.mark_stale(&agent.id);
-            failures.push(format!(
-                "{}: {error} (fallback: {})",
-                agent.id,
-                match fallback {
-                    Ok(()) => "marked stale".to_string(),
-                    Err(mark_error) => format!("failed: {mark_error}"),
-                }
-            ));
-            defer_worker_retirement(cas_dir, &agent.id, &error.to_string());
+    let mut retired = Vec::new();
+    for (agent, known_leases) in agents {
+        match agent_store.graceful_shutdown(&agent.id) {
+            Ok(mut held) if release_claims && !(held.is_empty() && known_leases.is_empty()) => {
+                held.extend(known_leases.iter().cloned());
+                retired.push((agent.id.clone(), held));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let fallback = agent_store.mark_stale(&agent.id);
+                failures.push(format!(
+                    "{}: {error} (fallback: {})",
+                    agent.id,
+                    match fallback {
+                        Ok(()) => "marked stale".to_string(),
+                        Err(mark_error) => format!("failed: {mark_error}"),
+                    }
+                ));
+                defer_worker_retirement(
+                    cas_dir, &agent.id, &error.to_string(),
+                    release_claims.then(|| known_leases.clone()),
+                );
+            }
         }
     }
-    (!failures.is_empty()).then(|| format!(
+    let detail = (!failures.is_empty()).then(|| format!(
         "Worker '{name}' is being stopped, but retiring its Cassy identity is deferred until the store frees up: {}",
         failures.join("; ")
-    ))
+    ));
+    (detail, retired)
 }
 
 /// Retire a stopped worker's identity on the daemon's store worker, which
 /// retries without the loop's wait budget (cas-00d5). `graceful_shutdown` is
 /// idempotent, so a retry after a partial failure is safe.
-fn defer_worker_retirement(cas_dir: &std::path::Path, agent_id: &str, first_error: &str) {
+fn defer_worker_retirement(
+    cas_dir: &std::path::Path, agent_id: &str, first_error: &str, known_leases: Option<Vec<String>>,
+) {
     let cas_dir = cas_dir.to_path_buf();
     let agent_id = agent_id.to_string();
     crate::ui::factory::daemon::runtime::store_worker::defer(
         "retire shut-down worker",
         first_error,
         move || {
-            open_agent_store(&cas_dir)
+            let mut held = open_agent_store(&cas_dir)
                 .map_err(|error| error.to_string())?
                 .graceful_shutdown(&agent_id)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            if let Some(known_leases) = &known_leases
+                && !(held.is_empty() && known_leases.is_empty())
+            {
+                held.extend(known_leases.iter().cloned());
+                crate::cloud::peer_claims::release_retired_worker_claims(&cas_dir, &[(agent_id.clone(), held)]);
+            }
+            Ok::<(), String>(())
         },
     );
 }
@@ -2779,7 +2918,10 @@ impl WorkerSpawnContext {
                 let task_epic = task_base.epic().cloned();
                 let (parent_branch, base_source) =
                     resolve_spawn_base(&task_base, self.epic_branch.as_deref(), &trunk);
+                refuse_stale_epic_target(&self.cas_dir, &repo_root, task_id, &parent_branch, &configured_trunk)
+                    .map_err(anyhow::Error::msg)?;
                 let mut notices: Vec<String> = Vec::new();
+                let mut merge_parent_ref: Option<String> = None;
                 let recorded_epic = open_task_store_cached(&self.cas_dir)?.epic_for_branch(&parent_branch)?;
                 let managed_epic = parent_branch.starts_with("epic/") && recorded_epic.is_some();
                 if let Some(epic) = &recorded_epic
@@ -2834,20 +2976,15 @@ impl WorkerSpawnContext {
                             .shared_parent_ref(parent)
                             .map_err(|error| anyhow::anyhow!("{}", epic_base_refresh_refusal(&error)))?
                         {
+                            merge_parent_ref = Some(parent_ref.clone());
                             if preserve {
                                 // Remote divergence forbids moving either side, but local
                                 // ancestry validation still uses the fetched/cached parent.
                                 let ahead = spawn_git.commits_behind(&parent_ref, &parent_branch)?;
                                 let behind = spawn_git.commits_behind(&parent_branch, &parent_ref)?;
                                 if ahead > 0 && behind > 0 {
-                                    anyhow::bail!(
-                                        "{}",
-                                        epic_base_refresh_refusal(&format!(
-                                            "epic base '{parent_branch}' and recorded parent '{parent_ref}' have diverged; no refs changed. Reconcile: `{}`{}",
-                                            epic_reconcile_command(&repo_root, &parent_branch, &parent_ref).map_err(anyhow::Error::msg)?,
-                                            spawn_git.reconcile_commit_cause(&parent_ref, &parent_branch),
-                                        ))
-                                    );
+                                    refuse_conflicting_divergence(&repo_root, &parent_branch, &parent_ref)
+                                        .map_err(|error| anyhow::anyhow!("{}", epic_base_refresh_refusal(&error)))?;
                                 }
                             } else {
                                 let publication = if existing_remote {
@@ -2898,11 +3035,26 @@ impl WorkerSpawnContext {
                 {
                     notices.push(notice);
                 }
-                let (base_ref, freshness_notice, checkout_ref) =
+                let (mut base_ref, freshness_notice, mut checkout_ref) =
                     checkout_ref_for_spawn_base_observed(&repo_root, &parent_branch, &base_source, !managed_epic)
                         .map_err(anyhow::Error::msg)?;
                 if let Some(notice) = freshness_notice {
                     notices.push(notice);
+                }
+                // A base behind its recorded parent that merges cleanly is cut
+                // from the merge, so the worker starts current.
+                if let Some(parent_ref) = &merge_parent_ref
+                    && let Some((notice, merged)) = merge_parent_into_spawn_base(
+                        &repo_root,
+                        base_ref.as_deref().unwrap_or(&parent_branch),
+                        parent_ref,
+                    )
+                {
+                    notices.push(notice);
+                    if let Some(commit) = merged {
+                        base_ref = Some(commit);
+                        checkout_ref = format!("{checkout_ref} + {parent_ref}");
+                    }
                 }
                 // `parent_branch` remains the local merge-back target, but a
                 // refreshed spawn is actually cut from `base_ref`. Warnings
@@ -3381,6 +3533,30 @@ impl FactoryApp {
         spec: Option<cas_mux::WorkerSpec>,
         task_id: Option<String>,
     ) -> anyhow::Result<String> {
+        #[cfg(unix)]
+        let slot = result
+            .worktree
+            .as_ref()
+            .map(|worktree| (worktree.path.clone(), result.worker_name.clone()));
+        let launch = self.launch_provisioned_worker(result, teams, spec, task_id);
+        #[cfg(unix)]
+        if launch.is_err()
+            && let Some((path, name)) = slot
+            && !self.mux.get(&name).is_some_and(|pane| !pane.has_exited())
+            && let Err(error) = crate::factory_target_cache::owner::release_unlaunched_slot(&path)
+        {
+            tracing::warn!(path = %path.display(), %error, "could not release unlaunched build slot");
+        }
+        launch
+    }
+
+    fn launch_provisioned_worker(
+        &mut self,
+        result: WorkerSpawnResult,
+        teams: Option<cas_mux::TeamsSpawnConfig>,
+        spec: Option<cas_mux::WorkerSpec>,
+        task_id: Option<String>,
+    ) -> anyhow::Result<String> {
         // cas-9bc6: re-read live LlmConfig so harness/model/effort changes made
         // via `cas config set` after daemon boot are reflected in this spawn.
         self.sync_worker_config_from_live_settings();
@@ -3403,7 +3579,7 @@ impl FactoryApp {
         .map_err(|error| anyhow::anyhow!("Failed to validate worker routing spec: {error}"))?;
 
         // STEP 3 (cas-5232): Capture expected branch before worktree is consumed.
-        let expected_branch: Option<String> = result.worktree.as_ref().map(|wt| wt.branch.clone());
+        let mut expected_branch: Option<String> = result.worktree.as_ref().map(|wt| wt.branch.clone());
 
         // cas-30c6: PRE-harness binding gate — fail closed.
         //
@@ -3474,6 +3650,46 @@ impl FactoryApp {
                 Err(error) => Err(error),
             }
         } else { Ok(None) };
+        // cas-0299: an isolated worker spawned onto a task with a parked or
+        // declined delivery starts on that delivery, as transfer adopt_branch
+        // would. A refusal keeps the fresh branch, notes why on the task and has
+        // the worker block with that reason.
+        let adoption = match (&review, task_id.as_deref(), &expected_branch) {
+            (Ok(_), Some(id), Some(_)) if !queued_spawn => adopt_delivery_at_spawn(
+                self.cas_dir(), id, &worker_name, &cwd, &self.supervisor_name,
+            ),
+            _ => None,
+        };
+        let adoption_brief = adoption.as_ref().map(|adoption| match adoption {
+            Ok(Adoption::Adopted(adopted)) => {
+                expected_branch = Some(adopted.branch.clone());
+                format!(
+                    "\n\nDelivery adopted: your worktree is on {} at {}, this task's latest delivery. Build on it.",
+                    adopted.branch, adopted.tip,
+                )
+            }
+            Ok(Adoption::Landed { target, delivery }) => format!(
+                "\n\nDelivery already landed: {delivery} is in {target}, so there is nothing to adopt. \
+                 Check the task against {target} instead of redoing the delivery."
+            ),
+            Err(reason) => format!(
+                "\n\nDelivery adoption REFUSED: {reason}. Your worktree does not hold this task's delivery. \
+                 Do not edit: block the task and send the supervisor this reason as a blocker so it can adopt the delivery."
+            ),
+        });
+        // The spawn's outcome, as the supervisor sees it.
+        if let (Some(adoption), Some(session)) = (&adoption, self.factory_session()) {
+            let notice = match adoption {
+                Ok(Adoption::Adopted(adopted)) => format!("DELIVERY ADOPTED: {} at {}", adopted.branch, adopted.tip),
+                Ok(Adoption::Landed { target, delivery }) => format!("DELIVERY ALREADY LANDED on {target} at {delivery}: nothing adopted"),
+                Err(reason) => format!("DELIVERY ADOPTION REFUSED: {reason}; the worker was told to block"),
+            };
+            if let Err(error) = crate::ui::factory::daemon::runtime::queue_and_events::enqueue_spawn_warning_notice(
+                self.cas_dir(), &self.supervisor_name, session, None, &worker_name, &notice,
+            ) {
+                tracing::warn!(%error, %worker_name, "{notice}");
+            }
+        }
         let startup = task_id.as_deref().and_then(|id| {
             // Ordered spawns retain their queue selector's ownership. The
             // startup instruction authorizes a normal gated start of its head;
@@ -3492,6 +3708,9 @@ impl FactoryApp {
             let mut prompt = crate::ui::factory::daemon::runtime::queue_and_events::worker_spawn_prompt(
                 self.cas_dir(), &worker_name, id, &task.title, effective_cli, review.as_deref(),
             );
+            if let Some(brief) = &adoption_brief {
+                prompt.push_str(brief);
+            }
             if let Some(instruction) = crate::worktree::node_modules_setup_instruction(&cwd) {
                 prompt.push_str(&format!("\n\n{instruction}"));
             }
@@ -3672,7 +3891,7 @@ impl FactoryApp {
             {
                 if preserve_worktree {
                     crate::factory_worker_runs::stop_before_recycle(
-                        self.cas_dir(), matching.iter().map(|agent| agent.id.clone()).collect(),
+                        self.cas_dir(), &matching,
                     ).await?;
                     // Recycle must finish retiring the old identities before
                     // launching the same-name replacement. Deferred shutdown
@@ -3681,7 +3900,8 @@ impl FactoryApp {
                     // task bindings and unread mail belong to the replacement.
                     let group: Vec<_> = matching.iter().map(|agent| (**agent).clone()).collect();
                     let tasks = crate::factory_target_cache::retirement::snapshot_workers_tasks(self.cas_dir(), &group);
-                    if let Some(detail) = retire_worker_identities(self.cas_dir(), agent_store.as_ref(), name, &matching) {
+                    let identities: Vec<_> = matching.iter().map(|agent| (*agent, Vec::new())).collect();
+                    if let (Some(detail), _) = retire_worker_identities(self.cas_dir(), agent_store.as_ref(), name, &identities, false) {
                         tracing::warn!(worker = name, "{detail}");
                         self.set_error(detail);
                     }
@@ -3746,22 +3966,28 @@ impl FactoryApp {
 
         if preserve_worktree {
             crate::factory_worker_runs::stop_before_recycle(
-                &cas_dir, matching_agents.iter().map(|agent| agent.id.clone()).collect(),
+                &cas_dir, &matching_agents,
             ).await?;
         }
 
         // `graceful_shutdown` revokes leases. Preserve this snapshot so the
         // death relay can enumerate and park leased tasks even if no assignee
         // column was populated for them.
-        let held_task_ids = matching_agents
+        let identities: Vec<_> = matching_agents
             .iter()
-            .flat_map(|matching| {
-                agent_store
+            .map(|matching| {
+                let held = agent_store
                     .list_agent_leases(&matching.id)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|lease| lease.task_id)
+                    .collect::<Vec<_>>();
+                (*matching, held)
             })
+            .collect();
+        let held_task_ids = identities
+            .iter()
+            .flat_map(|(_, held)| held.iter().cloned())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -3789,14 +4015,11 @@ impl FactoryApp {
         // GH #1363: this runs on the daemon loop. A teardown that never
         // returned here silenced the whole factory, so it runs off the loop
         // and a stall is named instead.
-        if let cas_mux::WorkerTeardown::Stalled {
-            stage,
-            process_group,
-        } = self
+        let teardown = self
             .mux
             .kill_worker_within(name, force, WORKER_TEARDOWN_DEADLINE)
-            .await?
-        {
+            .await?;
+        if let cas_mux::WorkerTeardown::Stalled { stage, process_group } = teardown {
             let detail = format!(
                 "Worker '{name}' teardown stalled in {stage} (process group {}) for {}s; \
                  the daemon continues and the teardown thread finishes when the call returns",
@@ -3817,7 +4040,10 @@ impl FactoryApp {
         // can still claim while the old process is handling SIGTERM. Retiring
         // before the kill leaves that later lease blocking its replacement.
         // Retire every captured same-name row, including nested sessions.
-        if let Some(detail) = retire_worker_identities(&cas_dir, agent_store.as_ref(), name, &matching_agents) {
+        let release_claims = !preserve_worktree && teardown == cas_mux::WorkerTeardown::Completed;
+        let (retirement_detail, retired_claims) =
+            retire_worker_identities(&cas_dir, agent_store.as_ref(), name, &identities, release_claims);
+        if let Some(detail) = retirement_detail {
             tracing::warn!(worker = name, "{detail}");
             self.set_error(detail);
         }
@@ -3872,6 +4098,7 @@ impl FactoryApp {
         // Sync pane sizes to adjust layout
         let _ = self.sync_pane_sizes();
 
+        crate::cloud::peer_claims::release_retired_worker_claims_off_runtime(&cas_dir, retired_claims).await;
         Ok(released_task_ids)
     }
 
@@ -4050,16 +4277,13 @@ impl FactoryApp {
         self.worktree_cleanup_jobs.iter().any(|job| !job.handle.is_finished())
     }
 
-    /// A warning is spent only after its durable write is admitted.
-    pub(crate) fn warn_worker_cleanups_at(
-        &mut self,
-        now: Instant,
-        mut warn: impl FnMut(&str, &str, std::time::Duration) -> bool,
-    ) {
+    /// cas-3e412: a slow cleanup is logged once, not sent to the supervisor.
+    pub(crate) fn warn_worker_cleanups_at(&mut self, now: Instant) {
         for job in &mut self.worktree_cleanup_jobs {
             let elapsed = now.saturating_duration_since(job.started);
             if !job.warned && !job.handle.is_finished() && elapsed >= WORKER_CLEANUP_WARN_AFTER {
-                job.warned = warn(&job.worker, &job.occurrence, elapsed);
+                tracing::warn!(worker = %job.worker, elapsed_secs = elapsed.as_secs(), "worker cleanup still running");
+                job.warned = true;
             }
         }
     }
@@ -4071,15 +4295,19 @@ impl FactoryApp {
 
     /// Apply finished removals without waiting for Git or filesystem work.
     pub(crate) fn poll_worker_worktree_cleanups(&mut self) {
+        self.apply_finished_worker_cleanups();
+        // Apply completion before adopting the next same-name queue entry, so
+        // the fence transfers in this pass before any pending spawn runs.
+        self.adopt_worker_cleanup_intents(true);
+    }
+
+    pub(in crate::ui::factory::app) fn apply_finished_worker_cleanups(&mut self) {
         let mut pending = Vec::new();
         for job in std::mem::take(&mut self.worktree_cleanup_jobs) {
             if job.handle.is_finished() { self.apply_worker_cleanup(job); }
             else { pending.push(job); }
         }
         self.worktree_cleanup_jobs = pending;
-        // Apply completion before adopting the next same-name queue entry, so
-        // the fence transfers in this pass before any pending spawn runs.
-        self.adopt_worker_cleanup_intents(true);
     }
 
     fn apply_worker_cleanup(&mut self, job: WorkerCleanupJob) {
@@ -4271,7 +4499,7 @@ impl FactoryApp {
         name: &str,
         teams: Option<&cas_mux::TeamsSpawnConfig>,
         spec: &cas_mux::WorkerSpec,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<PathBuf> {
         let cwd = self.worker_respawn_cwd(name)?;
         let config_dir = spec
             .config_dir
@@ -4299,7 +4527,7 @@ impl FactoryApp {
             .map(|effort| spec.cli.backend().effort_arg(effort).to_string());
         let config = cas_mux::Pane::build_worker_config(
             name,
-            cwd,
+            cwd.clone(),
             Some(&self.cas_dir),
             &self.supervisor_name,
             self.supervisor_cli,
@@ -4319,7 +4547,7 @@ impl FactoryApp {
         {
             anyhow::bail!("{reason}");
         }
-        Ok(())
+        Ok(cwd)
     }
 
     /// Respawn a crashed worker
@@ -4342,8 +4570,8 @@ impl FactoryApp {
         let factory_session = self.factory_session().map(str::to_owned);
         move |launch_id| {
             let Some(session) = factory_session.as_deref() else { return Ok(()) };
-            if cli == cas_mux::SupervisorCli::Codex {
-                let launch_id = launch_id.ok_or_else(|| std::io::Error::other("Codex worker has no launch session ID"))?;
+            if matches!(cli, cas_mux::SupervisorCli::Codex | cas_mux::SupervisorCli::Claude) {
+                let launch_id = launch_id.ok_or_else(|| std::io::Error::other("worker has no launch session ID"))?;
                 crate::factory_tools_ready::await_launch_listing(&root, session, worker, launch_id)
             } else {
                 crate::factory_tools_ready::await_listing(&root, session, worker);
@@ -4679,7 +4907,7 @@ mod spawn_base_tests {
 
     /// Base-selection fixtures exercise real provisioning without depending on
     /// the host's free disk. Disk-floor refusal has its own spawn-isolation test.
-    fn without_spawn_disk_floor(repo: &std::path::Path) {
+    pub(super) fn without_spawn_disk_floor(repo: &std::path::Path) {
         let cas_dir = repo.join(".cas");
         let mut config = crate::config::Config::load(&cas_dir).unwrap();
         config.factory.get_or_insert_with(Default::default).spawn_min_free_gib = 0;
@@ -4718,7 +4946,7 @@ mod spawn_base_tests {
 
     /// cas-7587 (GH #122) fixtures: two epics with real branches, plus a task
     /// store where a child task hangs off the *second* epic.
-    fn commit_file(repo: &std::path::Path, name: &str, body: &str) {
+    pub(super) fn commit_file(repo: &std::path::Path, name: &str, body: &str) {
         std::fs::write(repo.join(name), body).unwrap();
         Command::new("git")
             .args(["add", name])
@@ -6992,17 +7220,18 @@ mod spawn_base_tests {
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "epic-only.txt", "epic-only work");
+        // cas-7b3d1: a clean divergence is cut as-is; only a conflict refuses.
+        commit(&repo, "shared.txt", "epic-only work");
         let epic_tip = head_sha(&repo, "epic/diverged");
         Command::new("git")
             .args(["checkout", "-q", "main"])
             .current_dir(&repo)
             .output()
             .unwrap();
-        commit(&repo, "parent-only.txt", "parent-only work");
+        commit(&repo, "shared.txt", "parent-only work");
 
         let error = super::spawn_readiness_tests::prepare_recorded_lane(&repo, "epic/diverged", "main")
-            .expect_err("divergent epic/parent history cannot be fast-forwarded");
+            .expect_err("conflicting epic/parent history cannot be fast-forwarded");
 
         let refusal = epic_base_refresh_refusal(&error);
 
@@ -7069,6 +7298,9 @@ mod spawn_base_tests {
                     &["checkout", "epic/diverged-support"],
                 );
                 super::spawn_readiness_tests::commit(&fixture.repo, "epic-only");
+                // cas-7b3d1: only a conflicting divergence still refuses.
+                std::fs::write(fixture.repo.join("initial"), "epic side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "epic edit"]);
                 let tip = super::spawn_readiness_tests::git(
                     &fixture.repo,
                     &["rev-parse", "epic/diverged-support"],
@@ -7077,6 +7309,8 @@ mod spawn_base_tests {
                 // delivery: another clone can already depend on its graph.
                 super::spawn_readiness_tests::git(&fixture.repo, &["push", "origin", "epic/diverged-support"]);
                 super::spawn_readiness_tests::git(&fixture.repo, &["checkout", "main"]);
+                std::fs::write(fixture.repo.join("initial"), "parent side").unwrap();
+                super::spawn_readiness_tests::git(&fixture.repo, &["commit", "-am", "parent edit"]);
                 fixture.advance_parent();
                 if offline {
                     fixture.offline();
@@ -8113,6 +8347,337 @@ mod tests {
         assert_eq!((task.assignee, task.status), (None, TaskStatus::Open));
         let next = app.mux.build_add_worker_config("ghost", temp.path().into(), None, "supervisor", None, None);
         assert!(!next.args.iter().any(|arg| arg.contains("cas-fail")), "stale prompt: {:?}", next.args);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provisioning_reuses_deleted_predecessor_slot_and_failed_launch_releases_it() {
+        use crate::factory_scratch::worker_target_dir;
+        use crate::ui::factory::app::{WorkerSpawnPrep, WorktreePrep};
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_DISABLE_TARGET_SEED", "1");
+        let (temp, cas_dir) = seeded_cas_dir();
+        let repo = temp.path().canonicalize().unwrap();
+        let cas_dir = cas_dir.canonicalize().unwrap();
+        let artifacts = env.home().join("artifacts");
+        std::fs::write(
+            cas_dir.join("config.toml"),
+            format!("[factory]\nartifacts_root = {:?}\n", artifacts),
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        git(&["add", "Cargo.toml"]);
+        git(&[
+            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture",
+        ]);
+
+        let task_id = "cas-repair";
+        let provision = |name: &str| {
+            WorkerSpawnPrep {
+                worker_name: name.into(),
+                worktree_info: Some(WorktreePrep {
+                    worktree_path: cas_dir.join("worktrees").join(name),
+                    branch_name: format!("factory/{name}"),
+                    parent_branch: "main".into(),
+                    base_ref: None,
+                    repo_root: repo.clone(),
+                    cas_dir: cas_dir.clone(),
+                }),
+                warnings: Vec::new(),
+                base_provenance: None,
+            }
+            .run_for_task(Some(task_id))
+            .unwrap()
+        };
+        let predecessor = provision("predecessor").cwd;
+        let slot = worker_target_dir(&predecessor);
+        std::fs::write(slot.join("build.log"), b"predecessor evidence").unwrap();
+        git(&["worktree", "remove", predecessor.to_str().unwrap()]);
+        assert!(!predecessor.exists());
+        assert_eq!(worker_target_dir(&predecessor), slot);
+
+        let mut replacement = provision("replacement");
+        let checkout = replacement.cwd.clone();
+        assert_eq!(worker_target_dir(&checkout), slot);
+        assert!(!slot.join("build.log").exists());
+        let evidence = crate::config::project_factory_artifacts_root(&cas_dir, &artifacts).join(task_id);
+        assert!(walkdir::WalkDir::new(evidence).into_iter().flatten().any(|entry| {
+            entry.file_name() == "build.log" && std::fs::read(entry.path()).unwrap() == b"predecessor evidence"
+        }));
+
+        replacement.worktree.as_mut().unwrap().branch = "factory/misbound".into();
+        let mut app = FactoryApp::for_test_at(cas_dir);
+        assert!(app.finish_worker_spawn(replacement, None, None, Some(task_id.into())).is_err());
+        assert!(checkout.join("Cargo.toml").is_file());
+        assert_ne!(worker_target_dir(&checkout), slot);
+    }
+
+    /// cas-0299 (Nov 29: five spawns onto rejected deliveries each needed a
+    /// manual transfer adopt_branch): spawn pre-assignment starts the worker
+    /// on the declined, pushed delivery and rebinds the task's start to it. No
+    /// delivery, or one whose branch is gone, keeps the fresh lane.
+    #[test]
+    fn spawn_onto_declined_delivery_starts_on_its_tip_cas_0299() {
+        use super::spawn_base_tests::{commit_file, without_spawn_disk_floor};
+
+        // Launch preflight reads ambient PATH: re-exec with a private harness.
+        const CHILD: &str = "CAS_0299_SPAWN_ADOPT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let cas = crate::test_support::fake_cas_on_path();
+            let codex = cas.bin().join("codex");
+            std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let test = format!("{}::spawn_onto_declined_delivery_starts_on_its_tip_cas_0299", module_path!().split_once("::").unwrap().1);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env("PATH", cas.path())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        let project = env.home().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let git = |root: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        git(&project, &["init", "-qb", "main"]);
+        git(&project, &["config", "user.name", "Adopt fixture"]);
+        git(&project, &["config", "user.email", "adopt@example.test"]);
+        std::fs::write(project.join(".gitignore"), ".cas/\n.mcp.json\n").unwrap();
+        git(&project, &["add", ".gitignore"]);
+        git(&project, &["commit", "-qm", "base"]);
+        let base = git(&project, &["rev-parse", "HEAD"]);
+        let cas_dir = crate::store::init_cas_dir(&project).unwrap();
+        std::fs::write(cas_dir.join("config.toml"), "[project]\ncanonical_id = 'adopt-fixture'\n").unwrap();
+        let origin = env.home().join("origin.git");
+        git(&project, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&project, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&project, &["push", "-q", "origin", "main"]);
+        // The exited worker pushed its delivery; its local branch went with its worktree.
+        let delivered = "factory/exited-worker-cas-ad01";
+        git(&project, &["switch", "-qc", delivered]);
+        std::fs::write(project.join("delivery.txt"), "declined delivery\n").unwrap();
+        git(&project, &["add", "delivery.txt"]);
+        git(&project, &["commit", "-qm", "cas-ad01: delivery"]);
+        let anchor = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", delivered]);
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["branch", "-qD", delivered]);
+
+        let target = cas_types::WorkTarget {
+            repo_selector: "project:adopt-fixture".into(), target_branch: "main".into(),
+        };
+        let mut manager = WorktreeManager::new(&project, WorktreeConfig {
+            enabled: true, base_path: env.home().join("worktrees").to_string_lossy().into_owned(),
+            branch_prefix: "factory/".into(), auto_merge: false,
+            cleanup_on_close: false, promote_entries_on_merge: false,
+        }).unwrap();
+        let mut app = FactoryApp::for_test_at(cas_dir.clone());
+        // (task, worker, its delivery branch, worker branch after spawn)
+        for (id, worker, delivery, expected) in [
+            ("cas-ad01", "adopting-worker", Some(delivered), "factory/adopting-worker-cas-ad01"),
+            ("cas-ad02", "fresh-worker", None, "factory/fresh-worker"),
+            ("cas-ad03", "refused-worker", Some("factory/gone-worker-cas-ad03"), "factory/refused-worker"),
+        ] {
+            let mut task = task_with(id, None, TaskStatus::Open);
+            task.deliverables.work_target = Some(target.clone());
+            if let Some(branch) = delivery {
+                task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                    work_target: target.clone(), assignee: "exited-worker".into(),
+                    branch: branch.into(), base_sha: base.clone(),
+                });
+                task.deliverables.parked_branch = Some(branch.into());
+                task.deliverables.mint_or_append(&anchor);
+                task.deliverables.decline_factory_branch_anchor();
+            }
+            crate::store::open_task_store(&cas_dir).unwrap().add(&task).unwrap();
+            let worktree = manager.create_for_worker(worker).unwrap();
+            let checkout = worktree.path.clone();
+            let result = crate::ui::factory::app::WorkerSpawnResult {
+                worker_name: worker.into(), cwd: checkout.clone(), cas_root: None,
+                worktree: Some(worktree), worktree_created: true,
+                target_seed: None, target_seed_warning: None,
+            };
+            app.finish_worker_spawn(result, None, Some(cas_mux::WorkerSpec::codex_default(worker)), Some(id.into()))
+                .unwrap();
+
+            let task = crate::store::open_task_store(&cas_dir).unwrap().get(id).unwrap();
+            assert_eq!(task.assignee.as_deref(), Some(worker), "{id}");
+            assert_eq!(git(&checkout, &["branch", "--show-current"]), expected, "{id}");
+            let start = task.deliverables.factory_branch_start.as_ref();
+            if id == "cas-ad01" {
+                assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), anchor);
+                let start = start.unwrap();
+                assert_eq!((start.assignee.as_str(), start.branch.as_str()), (worker, expected));
+            } else {
+                assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), base, "{id}");
+                assert!(start.is_none_or(|start| start.assignee == "exited-worker"), "{id}: {start:?}");
+            }
+        }
+
+        // cas-7cf0 (Nov 30: cas-cc6b, cas-624d6, cas-11dd): a retired worker's
+        // delivery meets a fresh spawn right after the stale-assignee reset.
+        let mut takeover = |id: &str, worker: &str, branch: &str, delivery: &str| {
+            let mut task = task_with(id, Some("retired-worker"), TaskStatus::Open);
+            task.deliverables.work_target = Some(target.clone());
+            task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                work_target: target.clone(), assignee: "retired-worker".into(),
+                branch: branch.into(), base_sha: base.clone(),
+            });
+            task.deliverables.parked_branch = Some(branch.into());
+            task.deliverables.mint_or_append(delivery);
+            let store = crate::store::open_task_store(&cas_dir).unwrap();
+            store.add(&task).unwrap();
+            let worktree = manager.create_for_worker(worker).unwrap();
+            let checkout = worktree.path.clone();
+            let result = crate::ui::factory::app::WorkerSpawnResult {
+                worker_name: worker.into(), cwd: checkout.clone(), cas_root: None,
+                worktree: Some(worktree), worktree_created: true,
+                target_seed: None, target_seed_warning: None,
+            };
+            app.finish_worker_spawn(result, None, Some(cas_mux::WorkerSpec::codex_default(worker)), Some(id.into()))
+                .unwrap();
+            (store.get(id).unwrap().deliverables, checkout)
+        };
+        // A stale local ref (origin holds the delivery) does not mask origin's.
+        let stale = "factory/retired-worker-cas-ad04";
+        git(&project, &["push", "-q", "origin", &format!("{anchor}:refs/heads/{stale}")]);
+        git(&project, &["branch", "-q", stale, &base]);
+        let (_, checkout) = takeover("cas-ad04", "stale-taker", stale, &anchor);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), "factory/stale-taker-cas-ad04");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), anchor);
+
+        // A delivery already in main is not adopted: the fresh lane and the
+        // task's recorded delivery stay as they were.
+        let landed = "factory/retired-worker-cas-ad05";
+        git(&project, &["switch", "-qc", landed]);
+        commit_file(&project, "landed.txt", "landed delivery");
+        let landed_tip = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", landed]);
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["merge", "-q", "--no-ff", "-m", "merge landed delivery", landed]);
+        git(&project, &["push", "-q", "origin", "main"]);
+        git(&project, &["branch", "-qD", landed]);
+        let (deliverables, checkout) = takeover("cas-ad05", "landed-taker", landed, &landed_tip);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), "factory/landed-taker");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), git(&project, &["rev-parse", "origin/main"]));
+        assert_eq!(deliverables.factory_branch_anchor.as_deref(), Some(landed_tip.as_str()));
+        assert_eq!(deliverables.factory_branch_start.unwrap().assignee, "retired-worker");
+
+        // A delivery cut before main moved on takes main in: the delivery stays
+        // the first parent, its anchor moves to history and the start rebinds.
+        let diverged = "factory/retired-worker-cas-ad06";
+        git(&project, &["switch", "-qc", diverged, &base]);
+        commit_file(&project, "diverged.txt", "diverged delivery");
+        let diverged_tip = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", diverged]);
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["branch", "-qD", diverged]);
+        let main_tip = git(&project, &["rev-parse", "origin/main"]);
+        let (deliverables, checkout) = takeover("cas-ad06", "diverged-taker", diverged, &diverged_tip);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), "factory/diverged-taker-cas-ad06");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD^1"]), diverged_tip);
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD^2"]), main_tip);
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        assert_eq!(deliverables.factory_branch_anchor.as_deref(), Some(head.as_str()));
+        assert!(deliverables.historical_factory_branch_anchors.contains(&diverged_tip));
+        let start = deliverables.factory_branch_start.unwrap();
+        assert_eq!(
+            (start.assignee.as_str(), start.branch.as_str(), start.base_sha.as_str()),
+            ("diverged-taker", "factory/diverged-taker-cas-ad06", main_tip.as_str()),
+        );
+
+        let id = "cas-b038";
+        let worker = "retargeted-worker";
+        let retired = "epic/retired";
+        let source = "factory/exited-worker-cas-b038";
+        let current_hooks = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.codex/hooks.json"));
+        let mut stale_hooks: serde_json::Value = serde_json::from_str(current_hooks).unwrap();
+        stale_hooks["hooks"]["PostToolUse"][0]["matcher"] = serde_json::json!("^Bash$");
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        git(&project, &["switch", "-qc", retired]);
+        commit_file(&project, ".codex/hooks.json", &stale_hooks.to_string());
+        commit_file(&project, "epic-only.txt", "retired epic work");
+        let retired_base = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["switch", "-qc", source]);
+        commit_file(&project, "delivery.txt", "retargeted delivery");
+        let old_tip = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", source]);
+
+        let mut task = task_with(id, None, TaskStatus::AwaitingMerge);
+        let old_target = cas_types::WorkTarget { target_branch: retired.into(), ..target.clone() };
+        task.deliverables.work_target = Some(old_target.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: old_target, assignee: "exited-worker".into(),
+            branch: source.into(), base_sha: retired_base,
+        });
+        task.deliverables.parked_branch = Some(source.into());
+        task.deliverables.mint_or_append(&old_tip);
+        let store = crate::store::open_task_store(&cas_dir).unwrap();
+        store.add(&task).unwrap();
+
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["branch", "-qD", retired, source]);
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        commit_file(&project, ".codex/hooks.json", current_hooks);
+        git(&project, &["push", "-q", "origin", "main"]);
+        let main = git(&project, &["rev-parse", "origin/main"]);
+        assert_eq!(git(&project, &["rev-parse", "main"]), main);
+        let stale_checkout = env.home().join("stale-hooks-control");
+        let stale_checkout = stale_checkout.to_str().unwrap();
+        git(&project, &["worktree", "add", "--detach", stale_checkout, &old_tip]);
+        let refused = cas_pty::prepare_codex_project_hooks_in(
+            &env.home().join("probe.toml"), std::path::Path::new(stale_checkout),
+        ).unwrap_err().to_string();
+        assert_eq!(refused.split_once(':').map(|(code, _)| code), Some("codex_main_checkout_hooks_stale"));
+        git(&project, &["worktree", "remove", stale_checkout]);
+
+        let previous_update = task.updated_at;
+        task.updated_at = chrono::Utc::now();
+        task.deliverables.work_target = Some(target.clone());
+        task.deliverables.work_target_pinned = true;
+        cas_store::correct_parked_delivery_proof_scope(
+            &cas_dir, &task, previous_update, "supervisor", "Retired epic lane",
+        ).unwrap();
+
+        without_spawn_disk_floor(&project);
+        app.set_worktree_manager_for_test(manager);
+        let result = app.prepare_worker_spawn(Some(worker), true, Some(id)).unwrap()
+            .run_for_task(Some(id)).unwrap();
+        let checkout = result.cwd.clone();
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), main);
+        app.finish_worker_spawn(result, None, Some(cas_mux::WorkerSpec::codex_default(worker)), Some(id.into()))
+            .unwrap();
+
+        let adopted = store.get(id).unwrap();
+        let start = adopted.deliverables.factory_branch_start.unwrap();
+        assert_eq!(start.work_target, target);
+        assert_eq!(start.base_sha, main);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), start.branch);
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD^1"]), main);
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        assert_eq!(adopted.deliverables.factory_branch_anchor.as_deref(), Some(head.as_str()));
+        assert!(adopted.deliverables.historical_factory_branch_anchors.contains(&old_tip));
+        assert_eq!(git(&checkout, &["diff", "--name-only", &main, "HEAD"]), "delivery.txt");
+        assert_eq!(git(&checkout, &["show", "HEAD:delivery.txt"]), git(&project, &["show", &format!("{old_tip}:delivery.txt")]));
+        assert_eq!(git(&checkout, &["rev-parse", &format!("origin/{source}")]), old_tip);
     }
 
     /// The row a same-name predecessor received must not swallow the

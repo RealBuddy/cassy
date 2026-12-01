@@ -24,6 +24,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = "Cassy: tasks, memory, search and f
 pub(crate) const MCP_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V_2025_03_26;
 
 const WORKER_MCP_ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const MCP_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Reserve before any identity/store lookup, without holding a mutex across
 /// SQLite. Concurrent clones skip an in-progress attempt; a failed attempt
@@ -55,27 +56,55 @@ impl Drop for WorkerMcpActivityPermit<'_> {
     }
 }
 
-/// Activity belongs to this server's authenticated caller, never a subject
-/// named by a tool payload. Heartbeat/registration telemetry is not progress.
-fn record_worker_mcp_activity(core: &CasCore, tool: &str, action: &str) {
-    use crate::mcp::server::AgentIdentitySource;
-    use cas_types::{AgentRole, AgentStatus, Event, EventEntityType, EventType};
-    if matches!(tool, "coordination" | "agent")
+/// Heartbeat/registration telemetry is neither progress nor proof of life.
+fn is_lifecycle_call(tool: &str, action: &str) -> bool {
+    matches!(tool, "coordination" | "agent")
         && matches!(action, "heartbeat" | "register" | "unregister" | "session_start" | "session_end")
-    {
-        return;
-    }
-    let Some(mut permit) = WorkerMcpActivityPermit::acquire(core) else { return };
+}
+
+/// The registered agent this server authenticated, never a subject named by a
+/// tool payload.
+fn authenticated_caller(core: &CasCore) -> Option<(std::sync::Arc<dyn crate::store::AgentStore>, cas_types::Agent)> {
+    use crate::mcp::server::AgentIdentitySource;
     let already_bound = core.agent_id.get().is_some();
-    let Ok(id) = core.get_registered_agent_id_read_only() else { return };
+    let id = core.get_registered_agent_id_read_only().ok()?;
     // A first request can resolve the registered server session from its
     // environment/PID mapping. Public registration must never rebind it.
     if !already_bound {
         let _ = core.bind_agent_identity(id.clone(), AgentIdentitySource::ServerInternal);
     }
-    if !core.has_server_internal_identity(&id) { return; }
-    let Ok(agents) = core.open_agent_store() else { return };
-    let Ok(agent) = agents.get(&id) else { return };
+    if !core.has_server_internal_identity(&id) { return None; }
+    let agents = core.open_agent_store().ok()?;
+    let agent = agents.get(&id).ok()?;
+    Some((agents, agent))
+}
+
+/// G-113 / cas-d800: train and CI-retry authority read the caller's heartbeat,
+/// but a supervisor that only makes MCP calls never ran the daemon tick that
+/// refreshes it. Any call from the authenticated caller is proof of life.
+fn refresh_caller_heartbeat(core: &CasCore, tool: &str, action: &str) {
+    if is_lifecycle_call(tool, action) { return; }
+    {
+        let Ok(mut state) = core.worker_mcp_activity.lock() else { return };
+        if state.last_heartbeat_at.is_some_and(|at| at.elapsed() < MCP_HEARTBEAT_INTERVAL) { return; }
+        state.last_heartbeat_at = Some(std::time::Instant::now());
+    }
+    let refreshed = authenticated_caller(core)
+        .is_some_and(|(agents, agent)| agents.heartbeat(&agent.id).is_ok());
+    if !refreshed
+        && let Ok(mut state) = core.worker_mcp_activity.lock() {
+        state.last_heartbeat_at = None;
+    }
+}
+
+/// Activity belongs to this server's authenticated caller, never a subject
+/// named by a tool payload. Heartbeat/registration telemetry is not progress.
+fn record_worker_mcp_activity(core: &CasCore, tool: &str, action: &str) {
+    use cas_types::{AgentRole, AgentStatus, Event, EventEntityType, EventType};
+    if is_lifecycle_call(tool, action) { return; }
+    let Some(mut permit) = WorkerMcpActivityPermit::acquire(core) else { return };
+    let Some((_, agent)) = authenticated_caller(core) else { return };
+    let id = agent.id.clone();
     if agent.role != AgentRole::Worker {
         // Standard is a bootstrap role: registration can reconcile the same
         // caller to Worker after this request. Only stable factory roles cache.
@@ -570,16 +599,26 @@ impl CasService {
         let send = tool_name == "coordination" && matches!(action, "message" | "interrupt");
         let merge = tool_name == "factory" && action == "worktree_merge";
         let spawn = tool_name == "factory" && action == "spawn_workers";
+        // cas-c475 (GH #2323): a record slower than the budget answered a bare UNKNOWN.
+        let record = tool_name == "factory" && action == "record_test_receipt";
         // Candidate/Git/CI waits have separate local bounds, not a bound on
         // their combined duration. Persist before starting non-cancellable work.
-        let durable_receipt = if merge || spawn {
-            let (operation, name) = if spawn { ("Spawn", "spawn") } else { ("Merge", "merge") };
-            Some(super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, spawn)
+        let durable_receipt = if merge || spawn || record {
+            use super::merge_response::Kind;
+            let (kind, operation, name) = if spawn { (Kind::Spawn, "Spawn", "spawn") }
+                else if record { (Kind::Record, "Test receipt", "record") }
+                else { (Kind::Merge, "Merge", "merge") };
+            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, kind)
                 .map_err(|error| rmcp::ErrorData {
-                    code: rmcp::model::ErrorCode::INTERNAL_ERROR,
+                    code: if error.kind() == std::io::ErrorKind::InvalidInput {
+                        rmcp::model::ErrorCode::INVALID_PARAMS
+                    } else { rmcp::model::ErrorCode::INTERNAL_ERROR },
                     message: format!("{operation} receipt could not be persisted; no {name} started: {error}").into(),
                     data: None,
-                })?)
+                })? {
+                super::merge_response::Admission::Start(receipt) => Some(receipt),
+                super::merge_response::Admission::Replay(answer) => return Ok(answer),
+            }
         } else { None };
         let budget = if merge { budget.min(std::time::Duration::from_secs(5)) } else { budget };
         let grace = if tool_name == "verification" && action == "batch_receipt" {
@@ -589,6 +628,7 @@ impl CasService {
         };
         // Before spawning the handler: a call in flight is already activity.
         // This universal boundary also covers factory and proxy tool calls.
+        refresh_caller_heartbeat(&self.inner, tool_name, action);
         record_worker_mcp_activity(&self.inner, tool_name, action);
         let task_id_key = if tool_name == "verification" || spawn { "task_id" } else { "id" };
         let task_id = arguments
@@ -667,9 +707,9 @@ impl CasService {
                 }
                 if let Some(durable) = &durable_receipt {
                     let saved = durable.finish(&joined, &receipt, None);
-                    if spawn {
+                    if spawn || record {
                         if let Err(error) = saved {
-                            warn!(%error, "Spawn outcome receipt could not be updated");
+                            warn!(%error, "Outcome receipt could not be updated");
                         }
                         if receipt.spawn_request_id.get().is_some()
                             && !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true))
@@ -1759,6 +1799,33 @@ mod tests {
         }).await.unwrap();
     }
 
+    /// cas-d800 (G-113): a supervisor whose only activity is MCP calls reads as
+    /// live to train authority once any non-lifecycle call goes through dispatch.
+    #[tokio::test]
+    async fn cas_d800_any_mcp_call_keeps_a_registered_supervisor_live_for_train_authority() {
+        use crate::mcp::tools::service::CasService;
+        use cas_types::{Agent, AgentRole};
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let core = crate::mcp::server::CasCore::with_daemon(root.clone(), None, None);
+        let mut supervisor = Agent::new_with_role("supervisor-session".into(), "supervisor".into(), AgentRole::Supervisor);
+        supervisor.last_heartbeat = chrono::Utc::now()
+            - chrono::Duration::seconds(crate::factory_supervisor_overlap::SUPERVISOR_LIVE_SECS + 120);
+        let agents = core.open_agent_store().unwrap();
+        agents.register(&supervisor).unwrap();
+        agents.update(&supervisor).unwrap();
+        core.bind_agent_identity(supervisor.id.clone(), crate::mcp::server::AgentIdentitySource::ServerInternal).unwrap();
+        assert!(!crate::supervisor_notices::is_live(&agents.get(&supervisor.id).unwrap()), "fixture heartbeat must be stale");
+
+        let service = CasService::new(core, #[cfg(feature = "mcp-proxy")] None);
+        service.call_with_deadline_and_grace("task", None, std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5), async { Ok(rmcp::model::CallToolResult::success(vec![])) }).await.unwrap();
+
+        assert!(crate::supervisor_notices::is_live(&agents.get(&supervisor.id).unwrap()),
+            "an MCP call from the registered supervisor must refresh the heartbeat train authority reads");
+    }
+
     fn result_text(result: &rmcp::model::CallToolResult) -> String {
         serde_json::to_string(result).unwrap()
     }
@@ -1886,17 +1953,17 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn isolated_spawn_deadline_reconciles_one_queue_admission_cas_b5f3() {
-        use crate::mcp::{CasCore, CasService};
-        use rmcp::model::ErrorCode;
-        use serde_json::{Value, json};
-        use std::time::Duration;
+    const SPAWN_FIXTURE_SESSION: &str = "spawn-receipt-fixture";
 
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
+    fn task_scoped_spawn_fixture(
+        env: &mut crate::test_support::TestEnvGuard,
+        task_id: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf, crate::mcp::CasService) {
+        use crate::mcp::{CasCore, CasService};
+
         env.set("CAS_AGENT_ROLE", "supervisor");
-        env.set("CAS_AGENT_NAME", "spawn-receipt-fixture");
-        env.set("CAS_FACTORY_SESSION", "spawn-receipt-fixture");
+        env.set("CAS_AGENT_NAME", SPAWN_FIXTURE_SESSION);
+        env.set("CAS_FACTORY_SESSION", SPAWN_FIXTURE_SESSION);
         env.set("CAS_FACTORY_BUILD_GUARD", "off");
         let temp = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
@@ -1909,11 +1976,23 @@ mod tests {
             "commit", "--allow-empty", "-m", "fixture"]);
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
         let tasks = crate::store::open_task_store(&root).unwrap();
-        let task_id = "cas-spawn-receipt";
         tasks.add(&cas_types::Task::new(task_id.into(), "Spawn receipt fixture".into())).unwrap();
-        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
         let service = CasService::new(CasCore::with_daemon(root.clone(), None, None),
             #[cfg(feature = "mcp-proxy")] None);
+        (temp, root, service)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn isolated_spawn_deadline_reconciles_one_queue_admission_cas_b5f3() {
+        use rmcp::model::ErrorCode;
+        use serde_json::{Value, json};
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let task_id = "cas-spawn-receipt";
+        let (_temp, root, service) = task_scoped_spawn_fixture(&mut env, task_id);
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
         let request = |count| serde_json::from_value(json!({
             "action": "spawn_workers", "count": count, "isolate": true,
             "task_id": task_id, "cli": "grok"
@@ -1954,12 +2033,16 @@ mod tests {
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
         let result = service.factory_with_budget_for_testing(
             request(1), Duration::from_millis(120), Duration::ZERO).await;
+        let retry = service.factory_with_budget_for_testing(
+            request(1), Duration::from_millis(120), Duration::ZERO).await;
         let pending_rows: i64 = writer.query_row("SELECT count(*) FROM spawn_queue", [], |row| row.get(0)).unwrap();
         writer.execute_batch("ROLLBACK").unwrap();
         assert_eq!(pending_rows, 0);
         let answer = result.expect("deadline must return a durable spawn continuation");
         let answer = answer.structured_content.expect("structured continuation");
         assert_eq!(answer["mutation_outcome"], "IN_PROGRESS");
+        let retry = retry.unwrap().structured_content.unwrap();
+        assert_eq!(retry["receipt_id"], answer["receipt_id"]);
         let outcome = completed(&answer).await;
         assert_eq!(outcome["mutation_outcome"], "COMMITTED", "{outcome}");
         let admitted = queue.peek(10).unwrap();
@@ -1969,10 +2052,15 @@ mod tests {
         assert!(admitted[0].isolate);
         assert_eq!(admitted[0].task_id.as_deref(), Some(task_id));
         assert_eq!(read(answer["receipt_path"].as_str().unwrap().as_ref()), outcome);
+        let settled = service.factory_with_budget_for_testing(
+            request(1), Duration::from_secs(5), Duration::ZERO).await.unwrap().structured_content.unwrap();
+        assert_eq!(settled["request_id"], outcome["request_id"]);
         assert_eq!(queue.peek(10).unwrap().len(), 1);
         assert_eq!(tasks.get(task_id).unwrap().status, cas_types::TaskStatus::Open);
 
-        let arguments = serde_json::to_value(request(1)).unwrap();
+        let mut abnormal_request: cas_mcp::types::CoordinationRequest = request(1);
+        abnormal_request.request_id = Some(uuid::Uuid::new_v4().to_string());
+        let arguments = serde_json::to_value(abnormal_request).unwrap();
         let (release, wait) = tokio::sync::oneshot::channel();
         let (capture, original) = tokio::sync::oneshot::channel();
         let answer = service.call_with_deadline(
@@ -1993,6 +2081,62 @@ mod tests {
         assert_eq!(abnormal["result"]["error"], original.await.unwrap());
         assert_eq!(abnormal["mutation_outcome"], "UNKNOWN", "{abnormal}");
         assert_eq!(queue.peek(10).unwrap().len(), 1);
+
+        let mut deliberate: cas_mcp::types::CoordinationRequest = request(1);
+        deliberate.request_id = Some(uuid::Uuid::new_v4().to_string());
+        let refused = service.factory_with_budget_for_testing(
+            deliberate, Duration::from_secs(5), Duration::ZERO).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::INVALID_REQUEST);
+        assert_eq!(queue.peek(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn task_scoped_spawn_can_restaff_after_shutdown_cas_3a51() {
+        use crate::ui::factory::{
+            WorkerRetirement, assign_task_to_new_worker_with_review, settle_retired_worker_bindings,
+        };
+        use cas_store::{SpawnLifecycleState, SpawnRequest};
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let task_id = "cas-restaff";
+        let (_temp, root, service) = task_scoped_spawn_fixture(&mut env, task_id);
+        let queue = crate::store::open_spawn_queue_store(&root).unwrap();
+        let spawn = async || {
+            let request = serde_json::from_value(serde_json::json!({
+                "action":"spawn_workers", "isolate":true, "task_id":task_id, "cli":"grok"
+            })).unwrap();
+            let answer = service
+                .factory_with_budget_for_testing(request, Duration::from_secs(5), Duration::ZERO)
+                .await.unwrap();
+            assert_ne!(answer.is_error, Some(true), "{answer:?}");
+            tokio::time::timeout(Duration::from_secs(10), service.tool_work.wait_idle())
+                .await.unwrap();
+            answer
+        };
+
+        spawn().await;
+        let [admitted]: [SpawnRequest; 1] = queue.poll(SPAWN_FIXTURE_SESSION, 10).unwrap().try_into().unwrap();
+        let worker = &admitted.worker_names[0];
+        queue.record_spawn_state(admitted.id, SpawnLifecycleState::Launched, Some(worker), None).unwrap();
+        assert_eq!(spawn().await.structured_content.unwrap()["request_id"], admitted.id);
+        assert!(queue.peek(10).unwrap().is_empty());
+
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        let mut agent = cas_types::Agent::new_with_role("registered-worker".into(), worker.clone(), cas_types::AgentRole::Worker);
+        agent.agent_type = cas_types::AgentType::Worker;
+        agent.factory_session = Some(SPAWN_FIXTURE_SESSION.into());
+        agents.register(&agent).unwrap();
+        assign_task_to_new_worker_with_review(&root, task_id, worker).unwrap();
+        queue.record_spawn_state(admitted.id, SpawnLifecycleState::Registered, Some(worker), None).unwrap();
+
+        agents.unregister(&agent.id).unwrap();
+        assert_eq!(settle_retired_worker_bindings(&root, agents.as_ref(), &agent, &[], WorkerRetirement::Shutdown), 1);
+
+        spawn().await;
+        let [queued]: [SpawnRequest; 1] = queue.peek(10).unwrap().try_into().unwrap();
+        assert_ne!(queued.id, admitted.id);
+        assert_eq!(queued.task_id.as_deref(), Some(task_id));
     }
 
     #[tokio::test]

@@ -162,7 +162,6 @@ impl Config {
             "factory.release_command" => Some(factory.release_command.clone().unwrap_or_default()),
             "factory.design_review_bug_threshold" => Some(factory.design_review_bug_threshold.to_string()),
             "factory.design_review_window_hours" => Some(factory.design_review_window_hours.to_string()),
-            "factory.release_train_max_age_hours" => Some(factory.release_train_max_age_hours.to_string()),
             "factory.supervisor_message_debounce_secs" => Some(factory.supervisor_message_debounce_secs.to_string()),
             "factory.supervisor_message_wakes_per_hour" => Some(factory.supervisor_message_wakes_per_hour.to_string()),
             "factory.supervisor_wake_input_budget" => Some(factory.supervisor_wake_input_budget.to_string()),
@@ -183,6 +182,15 @@ impl Config {
             "factory.max_concurrent_builders" => Some(factory.max_concurrent_builders.to_string()),
             "factory.max_workers" => Some(factory.max_workers().to_string()),
             "factory.auto_route_builds" => Some(factory.auto_route_builds.to_string()),
+            "factory.autostaff.enabled" => Some(factory.autostaff.enabled.to_string()),
+            "factory.autostaff.max_workers" => Some(factory.autostaff.max_workers.to_string()),
+            "factory.autostaff.max_priority" => Some(factory.autostaff.max_priority.to_string()),
+            "factory.autostaff.require_github_issue" => Some(factory.autostaff.require_github_issue.to_string()),
+            "factory.autostaff.bugs_only" => Some(factory.autostaff.bugs_only.to_string()),
+            "factory.autostaff.target" => Some(factory.autostaff.target.clone()),
+            "factory.autostaff.cli" => Some(factory.autostaff.cli.clone()),
+            "factory.autostaff.model" => Some(factory.autostaff.model.clone()),
+            "factory.autostaff.effort" => Some(factory.autostaff.effort.clone()),
             "factory.build_guard.max_load_ratio" => Some(format!("{:?}", factory.build_guard.max_load_ratio)),
             "factory.build_guard.max_cpu_pressure_percent" => Some(format!("{:?}", factory.build_guard.max_cpu_pressure_percent)),
             "factory.build_guard.max_memory_pressure_percent" => Some(format!("{:?}", factory.build_guard.max_memory_pressure_percent)),
@@ -355,9 +363,6 @@ impl Config {
             "history.github_repo" => Some(history.github_repo.unwrap_or_default()),
             // Release section
             "release.claude_account_allowlist" => Some(release.claude_account_allowlist.join(",")),
-            "release.auto_cut_max_per_day" => Some(release.auto_cut_max_per_day.to_string()),
-            "release.auto_cut_min_interval_hours" => Some(release.auto_cut_min_interval_hours.to_string()),
-            "release.supervisor_lifts_operator_freeze" => Some(release.supervisor_lifts_operator_freeze.to_string()),
             // Notifications section
             "notifications.enabled" => Some(notifications.enabled.to_string()),
             "notifications.on_permission_prompt" => {

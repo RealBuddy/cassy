@@ -460,7 +460,7 @@ export class ConversationList {
           const node = document.createElement("div"); node.className = "conversation-reload";
           // Secondary actions stay in the existing conversation-header menu.
           // Ordinary rows must keep their height and one navigation Tab stop.
-          node.innerHTML = '<button type="button" tabindex="-1" data-reload-cassy="direct">Reload Cassy</button><button type="button" tabindex="-1" data-reload-cassy="confirm" hidden>Restart and reload</button><p class="conversation-reload-receipt" role="status"></p>';
+          node.innerHTML = '<button type="button" tabindex="-1" data-reload-cassy="direct">Reload Cassy</button><button type="button" tabindex="-1" data-reload-cassy="confirm" class="primary" hidden>Restart and reload</button><p class="conversation-reload-receipt" role="status"></p>';
           return node;
         });
         const receipt = row.reloadReceipt;
@@ -474,6 +474,7 @@ export class ConversationList {
         const confirm = control.querySelector<HTMLButtonElement>('[data-reload-cassy="confirm"]')!;
         direct.hidden = !canShowBuild(row) || !(row.mcp_reload_needed ?? rowVersion(row)?.update);
         confirm.hidden = !confirming;
+        control.classList.toggle("confirming", confirming);
         direct.textContent = confirming ? "Cancel" : "Reload Cassy";
         for (const action of [direct, confirm]) action.disabled = Boolean(unavailable || pending);
         direct.onclick = () => {

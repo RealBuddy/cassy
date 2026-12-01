@@ -290,6 +290,10 @@ fn classify_and_act(
         });
     }
 
+    crate::ui::factory::server_registry::ensure_worktree_unused_by_shared_servers(
+        &repo_root.join(".cas"),
+        worktree_path,
+    )?;
     let links = scan_project_node_modules_symlinks_into(worktree_path, repo_root);
     if !links.is_empty() {
         return Ok(OpportunisticOutcome::InboundSymlinksBlocked { links });

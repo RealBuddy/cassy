@@ -217,61 +217,44 @@ fn superseded_session_end_preserves_epic_ownership() {
     );
 }
 
+/// GH #2485: a landed delivery's held close is told to the supervisor that
+/// owns its train, never to whichever supervisor's pass adopted it. A train or
+/// worker this machine never registered belongs to a peer, who tells its own.
 #[test]
-fn release_and_binary_skew_notices_wake_once() {
+fn held_delivery_recovery_reaches_only_its_owner_gh_2485() {
     let temp = tempfile::TempDir::new().unwrap();
     let root = crate::store::init_cas_dir(temp.path()).unwrap();
-    let mut owner = Agent::new_with_role("release-owner".into(), "owner".into(), AgentRole::Supervisor);
-    owner.factory_session = Some("release-session".into());
-    open_agent_store(&root).unwrap().register(&owner).unwrap();
-    for kind in ["release_cut_ready", "release_post_publish", "factory_binary_skew", "premerge_candidate_ready", "premerge_candidate_failed", "train_ready"] {
-        for _ in 0..2 {
-            enqueue(&root, &Recipient::agent(&owner), kind, "release action due", "v9.99.2").unwrap();
-        }
+    let agents = open_agent_store(&root).unwrap();
+    for (id, name, role, session) in [
+        ("local-sup", "soundwave", AgentRole::Supervisor, "local-session"),
+        ("owner-sup", "owner", AgentRole::Supervisor, "owner-session"),
+        ("owner-worker", "worker", AgentRole::Worker, "owner-session"),
+    ] {
+        let mut agent = Agent::new_with_role(id.into(), name.into(), role);
+        agent.factory_session = Some(session.into());
+        agents.register(&agent).unwrap();
     }
-    let mut epic = cas_types::Task::new("cas-train".into(), "Train".into());
-    epic.epic_verification_owner = Some(owner.id.clone());
-    let state = serde_json::json!({"outcome":"FAIL", "head":"tested-merge", "run_id":"17", "run_attempt":1,
-        "introducing_merge":"tested-merge", "merge_range":[{"sha":"tested-merge", "tasks":["cas-fix"]}],
-        "failures":["fixture::regression"], "complete_log":"complete.zip", "artifact":"train-rust-suite", "run_url":"https://example.test/runs/17"});
-    for _ in 0..2 { crate::train_ci::notify(&root, &epic, None, &state).unwrap(); }
-    let rows = open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
-    assert_eq!(rows.len(), 7, "retrying an occurrence must not repeat its wake");
-    // pin: train_ci_red is the action-envelope kind consumed by the supervisor.
-    let red = rows.iter().find(|row| row.prompt.contains("train_ci_red")).unwrap();
-    for value in [&state["failures"][0], &state["head"], &state["merge_range"][0]["tasks"][0]] {
-        assert!(red.prompt.contains(value.as_str().unwrap()));
-    }
-    for row in rows {
-        assert_eq!(row.target, owner.name);
-        assert_eq!(row.factory_session, owner.factory_session);
-        assert!(is_action_envelope(&row.prompt));
-    }
-    assert!(!is_action_envelope("<cas-supervisor-notice kind=\"status\" notification_id=\"1\">\nFYI\n</cas-supervisor-notice>"));
-}
-
-/// GH #2310: a train's notices go to its owner only. An owner who is not a
-/// supervisor of this machine is a live peer elsewhere; the local supervisor,
-/// focused or not, is not the owner and must not be woken for it.
-#[test]
-fn train_release_notice_reaches_only_its_owner_gh_2310() {
-    let temp = tempfile::TempDir::new().unwrap();
-    let root = crate::store::init_cas_dir(temp.path()).unwrap();
-    let mut local = Agent::new_with_role("local-sup".into(), "soundwave".into(), AgentRole::Supervisor);
-    local.factory_session = Some("local-session".into());
-    open_agent_store(&root).unwrap().register(&local).unwrap();
+    let tasks = open_task_store(&root).unwrap();
     let mut train = cas_types::Task::new("cas-train".into(), "Train".into());
     train.task_type = TaskType::Epic;
-    let queued = || open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
+    tasks.add(&train).unwrap();
+    let mut task = cas_types::Task::new("cas-delivery".into(), "Delivery".into());
+    task.assignee = Some("worker".into());
+    tasks.add(&task).unwrap();
+    tasks.add_dependency(&cas_types::Dependency::new(
+        task.id.clone(), train.id.clone(), cas_types::DependencyType::ParentChild,
+    )).unwrap();
+    let recipient = |task: &cas_types::Task| delivery_recovery_recipient(&root, task, Some("local-session")).unwrap().map(|to| to.id);
 
+    train.epic_verification_owner = Some("owner-sup".into());
+    tasks.update(&train).unwrap();
+    assert_eq!(recipient(&task).as_deref(), Some("owner-sup"), "a distinct live owner still gets it");
     train.epic_verification_owner = Some("remote-sup".into());
-    release_action(&root, &train, ReleaseNoticePhase::CutReady, "tip-1", "cut it").unwrap();
-    assert!(queued().is_empty(), "a non-owner supervisor gets no train notice");
-    assert!(open_supervisor_queue_store(&root).unwrap().peek(&local.id, 10).unwrap().is_empty());
-
-    train.epic_verification_owner = Some(local.id.clone());
-    release_action(&root, &train, ReleaseNoticePhase::CutReady, "tip-1", "cut it").unwrap();
-    let rows = queued();
-    assert_eq!(rows.len(), 1, "the owner still gets it");
-    assert_eq!(rows[0].target, local.name);
+    tasks.update(&train).unwrap();
+    assert_eq!(recipient(&task), None, "a peer's train is the peer's to tell");
+    train.epic_verification_owner = None;
+    tasks.update(&train).unwrap();
+    assert_eq!(recipient(&task).as_deref(), Some("owner-sup"), "an ownerless train follows its worker's session");
+    task.assignee = Some("remote-worker".into());
+    assert_eq!(recipient(&task), None, "a peer's worker is the peer's to tell");
 }

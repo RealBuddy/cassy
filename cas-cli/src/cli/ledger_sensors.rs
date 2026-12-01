@@ -58,10 +58,38 @@ pub(super) struct JobTiming {
     pub run_id: u64,
     pub head_sha: Option<String>,
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub run_attempt: Option<u64>,
+    #[serde(default)]
+    pub runner_pool: Option<String>,
+    #[serde(default)]
     pub run_created_at: Option<DateTime<Utc>>,
     pub created_at: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct WorkflowTiming {
+    pub id: u64,
+    pub path: String,
+    pub event: String,
+    pub branch: String,
+    pub head: String,
+    pub created: DateTime<Utc>,
+    pub finished: Option<DateTime<Utc>>,
+    pub success: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct PullTiming {
+    pub number: u64,
+    pub branch: String,
+    pub head: String,
+    pub opened: DateTime<Utc>,
+    pub merged: DateTime<Utc>,
+    pub enqueued: Measure<Vec<DateTime<Utc>>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(super) struct IssueDay {
@@ -435,12 +463,12 @@ fn loss_evidence(text: &str) -> Vec<String> {
     }
     evidence
 }
-fn runners(
+fn actions_runs(
     root: &Path,
     repo: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
-) -> Result<RunnerLosses> {
+) -> Result<Vec<Value>> {
     // Subdivide busy release intervals instead of silently dropping runs at
     // GitHub's 1000-result Actions search limit.
     let mut windows = vec![(from, to)];
@@ -464,8 +492,66 @@ fn runners(
             runs.extend(pages(root, &path, Some("workflow_runs"))?);
         }
     }
+    Ok(runs)
+}
+
+fn workflow_timings(runs: &[Value], from: DateTime<Utc>, to: DateTime<Utc>) -> WorkflowCapture {
+    let rows = runs.iter().filter_map(|run| {
+        let created = time(run["created_at"].as_str()?)?;
+        if !in_window(created, from, to) {
+            return None;
+        }
+        let path = run["path"].as_str()?;
+        let event = run["event"].as_str()?;
+        if !matches!((path, event),
+            (".github/workflows/lane.yml", "push") |
+            (".github/workflows/full-validation.yml" | ".github/workflows/ci.yml", "merge_group")) {
+            return None;
+        }
+        Some(WorkflowTiming {
+            id: run["id"].as_u64()?, path: path.into(), event: event.into(),
+            branch: run["head_branch"].as_str()?.into(), head: run["head_sha"].as_str()?.into(),
+            created,
+            finished: (run["status"] == "completed")
+                .then(|| run["updated_at"].as_str().and_then(time)).flatten(),
+            success: run["conclusion"] == "success",
+        })
+    }).collect();
+    WorkflowCapture { from, rows }
+}
+
+fn runner_pool(job: &Value) -> Option<String> {
+    let labels: BTreeSet<_> = job["labels"].as_array()?.iter().filter_map(Value::as_str).collect();
+    let group = job["runner_group_name"].as_str().filter(|group| !group.is_empty());
+    if labels.contains("self-hosted") {
+        let selectors: Vec<_> = labels.iter().copied().filter(|label| !matches!(
+            label.to_ascii_lowercase().as_str(), "self-hosted" | "linux" | "windows" | "macos" | "x64" | "arm" | "arm64"
+        )).collect();
+        return if selectors.is_empty() {
+            group.map(|group| format!("self-hosted:{group}"))
+        } else {
+            Some(format!("self-hosted:{}", selectors.join("+")))
+        };
+    }
+    if labels.iter().any(|label| label.starts_with("macos-")) {
+        Some("github-hosted:macos".into())
+    } else if group == Some("GitHub Actions")
+        || labels.iter().any(|label| label.starts_with("ubuntu-") || label.starts_with("windows-")) {
+        Some("github-hosted".into())
+    } else {
+        group.map(str::to_owned)
+    }
+}
+
+fn runners(
+    root: &Path,
+    repo: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    runs: &[Value],
+) -> Result<RunnerLosses> {
     let mut out = RunnerLosses { timings: Some(vec![]), ..Default::default() };
-    let mut seen = BTreeSet::new();
+    let (mut seen_runs, mut seen) = (BTreeSet::new(), BTreeSet::new());
     for run in runs {
         let created = run["created_at"]
             .as_str()
@@ -475,6 +561,9 @@ fn runners(
             continue;
         }
         let id = run["id"].as_u64().context("run ID missing")?;
+        if !seen_runs.insert(id) {
+            continue;
+        }
         let jobs = pages(
             root,
             &format!("repos/{repo}/actions/runs/{id}/jobs?filter=all"),
@@ -488,6 +577,9 @@ fn runners(
             out.jobs_examined += 1;
             out.timings.as_mut().unwrap().push(JobTiming {
                 job_id, run_id: id, run_created_at: Some(created), head_sha: job["head_sha"].as_str().or_else(|| run["head_sha"].as_str()).map(str::to_owned),
+                name: job["name"].as_str().map(str::to_owned),
+                run_attempt: job["run_attempt"].as_u64().or_else(|| (run["run_attempt"] == 1).then_some(1)),
+                runner_pool: runner_pool(&job),
                 created_at: job["created_at"].as_str().and_then(time),
                 started_at: job["started_at"].as_str().and_then(time),
                 completed_at: job["completed_at"].as_str().and_then(time),
@@ -575,6 +667,37 @@ fn runners(
     }
     Ok(out)
 }
+
+fn pulls(root: &Path, repo: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<PullTiming>> {
+    let mut found = BTreeMap::new();
+    for page in 1..=100 {
+        let rows = json(root, &format!(
+            "repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}"
+        ))?;
+        let rows = rows.as_array().context("GitHub pull request collection missing")?;
+        for row in rows {
+            let Some(merged) = row["merged_at"].as_str().and_then(time).filter(|at| in_window(*at, from, to)) else { continue };
+            let branch = row["head"]["ref"].as_str().context("pull request branch missing")?;
+            if !branch.starts_with("factory/") || row["head"]["repo"]["full_name"].as_str() != Some(repo) {
+                continue;
+            }
+            let number = row["number"].as_u64().context("pull request number missing")?;
+            let opened = row["created_at"].as_str().and_then(time).context("pull request creation missing")?;
+            let head = row["head"]["sha"].as_str().context("pull request head missing")?;
+            let enqueued = pages(root, &format!("repos/{repo}/issues/{number}/timeline"), None)
+                .and_then(|events| events.iter()
+                    .filter(|event| event["event"] == "added_to_merge_queue")
+                    .map(|event| event["created_at"].as_str().and_then(time).context("queue entry timestamp missing"))
+                    .collect())
+                .map_or_else(|error| unknown(error.to_string()), Measure::Known);
+            found.insert(number, PullTiming { number, branch: branch.into(), head: head.into(), opened, merged, enqueued });
+        }
+        if rows.len() < 100 || rows.last().and_then(|row| row["updated_at"].as_str()).and_then(time).is_some_and(|at| at < from) {
+            return Ok(found.into_values().collect());
+        }
+    }
+    bail!("GitHub pull request pagination did not reach the window")
+}
 fn issues(root: &Path, repo: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<IssueDays> {
     // Updated >= start covers older issues closed during the window too. The
     // REST endpoint includes PRs, which must never enter the issue denominator.
@@ -643,6 +766,16 @@ struct Capture {
     issues_repo: Option<String>,
     runners: Measure<RunnerLosses>,
     issues: Measure<IssueDays>,
+    #[serde(default)]
+    pulls: Option<Measure<Vec<PullTiming>>>,
+    #[serde(default)]
+    workflows: Option<Measure<WorkflowCapture>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WorkflowCapture {
+    from: DateTime<Utc>,
+    rows: Vec<WorkflowTiming>,
 }
 pub(super) struct RecordedCi {
     pub jobs: Vec<JobTiming>,
@@ -650,7 +783,7 @@ pub(super) struct RecordedCi {
     pub captured_at: DateTime<Utc>,
 }
 
-pub(super) fn recorded_ci(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<RecordedCi> {
+fn captures(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Capture>> {
     let repo = crate::github_issue_attach::default_repo_for(root);
     let mut captures = vec![];
     for path in std::fs::read_dir(root.join("ledger-sensors"))? {
@@ -663,10 +796,14 @@ pub(super) fn recorded_ci(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -
         }
     }
     captures.sort_by_key(|capture| capture.captured_at);
+    Ok(captures)
+}
+
+pub(super) fn recorded_ci(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<RecordedCi> {
     let mut jobs = BTreeMap::new();
     let mut covered = vec![];
     let mut captured_at = None;
-    for capture in captures {
+    for capture in captures(root, from, to)? {
         if let Measure::Known(runners) = capture.runners && let Some(timings) = runners.timings {
             covered.push((capture.from.max(from),capture.to.min(to)));
             captured_at = Some(capture.captured_at);
@@ -675,6 +812,44 @@ pub(super) fn recorded_ci(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -
     }
     Ok(RecordedCi {jobs:jobs.into_values().collect(),covered,
         captured_at:captured_at.context("no retained Actions job timestamps overlap this window")?})
+}
+
+pub(super) struct RecordedDeliveries {
+    pub pulls: Vec<PullTiming>,
+    pub workflows: Vec<WorkflowTiming>,
+    pub pull_coverage: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+    pub workflow_coverage: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+pub(super) fn recorded_deliveries(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<RecordedDeliveries> {
+    let (mut pulls, mut workflows) = (BTreeMap::new(), BTreeMap::new());
+    let (mut pull_coverage, mut workflow_coverage) = (Vec::new(), Vec::new());
+    let mut pull_error = None;
+    for capture in captures(root, from - Duration::days(2), to)? {
+        if capture.to > from {
+            match capture.pulls {
+                Some(Measure::Known(rows)) => {
+                    pull_coverage.push((capture.from.max(from), capture.to.min(to).min(capture.captured_at)));
+                    for pull in rows.into_iter().filter(|pull| in_window(pull.merged, from, to)) {
+                        pulls.insert(pull.number, pull);
+                    }
+                }
+                Some(Measure::Unknown { unknown }) => pull_error = Some(unknown),
+                None => {}
+            }
+        }
+        if let Some(Measure::Known(workflow)) = capture.workflows {
+            workflow_coverage.push((workflow.from, capture.to.min(capture.captured_at)));
+            for run in workflow.rows {
+                workflows.insert(run.id, run);
+            }
+        }
+    }
+    anyhow::ensure!(!pull_coverage.is_empty(), "{}", pull_error.as_deref().unwrap_or("no retained merged-PR capture overlaps this window"));
+    Ok(RecordedDeliveries {
+        pulls: pulls.into_values().collect(), workflows: workflows.into_values().collect(),
+        pull_coverage, workflow_coverage,
+    })
 }
 
 pub(super) fn external(
@@ -727,12 +902,20 @@ pub(super) fn external(
         }
         return;
     }
-    let measured =
-        |result: Result<_>| result.map_or_else(|e| unknown(e.to_string()), Measure::Known);
-    let runners = actions_repo.as_deref().map_or_else(
-        || unknown("Actions repository not configured"),
-        |repo| measured(runners(root, repo, from, end)),
-    );
+    let workflow_from = from - Duration::days(2);
+    let (runners, workflows) = match actions_repo.as_deref() {
+        Some(repo) => match actions_runs(root, repo, workflow_from, end) {
+            Ok(runs) => (
+                runners(root, repo, from, end, &runs).map_or_else(|e| unknown(e.to_string()), Measure::Known),
+                Some(Measure::Known(workflow_timings(&runs, workflow_from, end))),
+            ),
+            Err(e) => (unknown(e.to_string()), Some(unknown(e.to_string()))),
+        },
+        None => (unknown("Actions repository not configured"), None),
+    };
+    let pulls = actions_repo.as_deref().map(|repo| {
+        pulls(root, repo, from, end).map_or_else(|error| unknown(error.to_string()), Measure::Known)
+    });
     let issues = issues_repo.as_deref().map_or_else(
         || unknown("project issues.repo not configured"),
         |repo| {
@@ -747,6 +930,8 @@ pub(super) fn external(
         issues_repo,
         runners,
         issues,
+        pulls,
+        workflows,
     };
     if let Ok(bytes) = serde_json::to_vec_pretty(&capture) {
         let write = || -> std::io::Result<()> {
@@ -952,12 +1137,21 @@ mod tests {
             "status":"completed","conclusion":conclusion,"created_at":"2026-11-18T10:00:00Z","started_at":"2026-11-18T10:02:00Z","completed_at":"2026-11-18T10:07:00Z","head_sha":"aabbccdd","check_run_url":format!("https://api.github.com/repos/owner/code/check-runs/{id}")})
         };
         let fixtures = json!({
-            "repos/owner/code/actions/runs": {"total_count":1,"workflow_runs":[{"id":10,"created_at":"2026-11-18T10:00:00Z"}]},
+            "repos/owner/code/actions/runs": {"total_count":1,"workflow_runs":[{
+                "id":10,"created_at":"2026-11-18T10:00:00Z","updated_at":"2026-11-18T10:08:00Z",
+                "head_sha":"aabbccdd","head_branch":"factory/fixture","path":".github/workflows/lane.yml",
+                "event":"push","status":"completed","conclusion":"success","run_attempt":1}]},
             "repos/owner/code/actions/runs/10/jobs": {"total_count":5,"jobs":[job(11,json!(["ubuntu-latest"]),"failure"),job(12,json!(["ubuntu-latest"]),"cancelled"),
                 job(13,json!(["self-hosted"]),"failure"),job(14,json!(["ubuntu-latest"]),"failure"),job(15,json!(["ubuntu-latest"]),"success")]},
             "repos/owner/code/check-runs/11/annotations":[{"message":"The runner has lost communication with the server."}],
             "repos/owner/code/check-runs/12/annotations":[], "repos/owner/code/actions/jobs/12/logs":"Runner shutdown; process completed with exit code 143",
             "repos/owner/code/check-runs/14/annotations":[], "repos/owner/code/actions/jobs/14/logs":"test assertion 143 failed with exit code 1",
+            "repos/owner/code/pulls":[{
+                "number":17,"head":{"ref":"factory/fixture","sha":"aabbccdd","repo":{"full_name":"owner/code"}},
+                "created_at":"2026-11-18T10:09:00Z","merged_at":"2026-11-18T10:30:00Z"}],
+            "repos/owner/code/issues/17/timeline":[
+                {"event":"added_to_merge_queue","created_at":"2026-11-18T10:10:00Z"},
+                {"event":"removed_from_merge_queue","created_at":"2026-11-18T10:30:00Z"}],
             "repos/owner/issues/issues":[
                 {"created_at":"2026-11-18T10:00:00Z","labels":[{"name":"agent-reported"}],"closed_at":null},
                 {"created_at":"2026-11-17T10:00:00Z","labels":[],"closed_at":"2026-11-18T10:00:00Z"},
@@ -1000,6 +1194,10 @@ print(value if isinstance(value,str) else json.dumps(value))
         assert_eq!(timing["run_minutes"]["total"], 25.0);
         assert_eq!(timing["missing_queue"], 0);
         assert_eq!(timing["missing_run"], 0);
+        let observed = recorded_deliveries(&root, from.unwrap(), to.unwrap()).unwrap();
+        assert_eq!(observed.workflows[0].id, 10);
+        assert_eq!(observed.pulls[0].number, 17);
+        assert_eq!(observed.pulls[0].enqueued, Measure::Known(vec![time("2026-11-18T10:10:00Z").unwrap()]));
 
         assert_eq!(json["hosted_runner_losses"]["missing"], json!([]));
         assert_eq!(json["daily_issues"]["days"]["2026-11-18"]["opened"], 2);

@@ -43,9 +43,11 @@ pub(crate) fn arm_event(
         .read(true).write(true).open(root.join("delivery-wakes.lock"))?;
     lock.lock_exclusive()?;
     let reminders = crate::store::open_reminder_store(root)?;
+    // cas-3e412: keyed on (task, event, sha) only. A restarted supervisor has
+    // a new id; reminder delivery already hands a dead target's row to the
+    // live supervisor, so an owner-keyed check re-armed a duplicate.
     if reminders.list_for_task(task)?.iter().any(|row| {
-        row.owner_id == supervisor.id && row.target_id == supervisor.id
-            && row.trigger_event.as_deref() == Some(event)
+        row.trigger_event.as_deref() == Some(event)
             && row.trigger_filter.as_ref() == Some(&filter)
             && (row.status == ReminderStatus::Pending || (!rearm && row.status == ReminderStatus::Fired))
     }) { return Ok(()); }
@@ -122,6 +124,75 @@ fn contained(project: &Path, sha: &str, target: &str) -> bool {
     contained_tip(project, sha, target).is_some()
 }
 
+/// Branch and tip of an Open task's own delivery when only its start was
+/// recorded (no anchor or merge commit), read from the local origin ref so no
+/// network call joins a hot path. `None` unless the branch is the task's,
+/// strictly ahead of its start base, and not another task's work.
+pub(crate) fn start_only_tip<'a>(root: &Path, task: &'a Task) -> Option<(&'a str, String)> {
+    use crate::git_evidence::{git_commit_is_ancestor, resolve_branch_sha};
+
+    let delivery = &task.deliverables;
+    if task.is_terminal() || task.task_type == cas_types::TaskType::Epic
+        || delivery.factory_branch_anchor.is_some()
+    {
+        return None;
+    }
+    let start = delivery.factory_branch_start.as_ref().filter(|start| {
+        delivery.work_target.as_ref() == Some(&start.work_target)
+            && task.assignee.as_deref().is_none_or(|assignee| assignee == start.assignee)
+    })?;
+    let project = root.parent().unwrap_or(root);
+    let branch = start.branch.as_str();
+    if !full_sha(&start.base_sha)
+        || !crate::mcp::tools::core::workflow::task_delivery_branch_matches(branch, &start.assignee, &task.id)
+        || !crate::mcp::tools::core::task::repo_context::repo_answers_to(project, &start.work_target.repo_selector)
+    {
+        return None;
+    }
+    let sha = resolve_branch_sha(project, &format!("refs/remotes/origin/{branch}^{{commit}}"))?;
+    (full_sha(&sha) && sha != start.base_sha && git_commit_is_ancestor(project, &start.base_sha, &sha)
+        && !delivery.historical_factory_branch_anchors.iter().any(|old| {
+            full_sha(old) && git_commit_is_ancestor(project, &sha, old)
+        })
+        && !close_ops::task_attribution::commit_claims_another_task(
+            project, &sha, &close_ops::task_commit_identity(task, None),
+        )).then_some((branch, sha))
+}
+
+pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn cas_store::TaskStore, task: &Task) -> bool {
+    use crate::mcp::tools::core::task::repo_context;
+
+    let delivery = &task.deliverables;
+    // A park at the branch's own start base holds no work: that commit belongs
+    // to earlier landings, so its containment says nothing about this task.
+    let start_base = delivery.factory_branch_start.as_ref().map(|start| start.base_sha.as_str());
+    let start_only = start_only_tip(root, task).map(|(_, sha)| sha);
+    let commits: Vec<_> = [
+        delivery.delivery_pr_merge_commit.as_deref(),
+        delivery.merge_commit.as_deref(),
+        delivery.factory_branch_anchor.as_deref().filter(|sha| Some(*sha) != start_base),
+        delivery.commit_hash.as_deref(),
+        start_only.as_deref(),
+    ].into_iter().flatten().filter(|sha| full_sha(sha)).collect();
+    if commits.is_empty() { return false }
+
+    let Ok(epic) = tasks.get_parent_epic(&task.id) else { return false };
+    let target = close_ops::effective_close_work_target(task, epic.as_ref());
+    let (repo, target) = if let Some(target) = target {
+        let Ok(context) = repo_context::resolve_repo_context(root, &target) else { return false };
+        (context.repo_root, Some(context.target_branch))
+    } else {
+        (root.parent().unwrap_or(root).to_path_buf(), delivery_target(root, task).ok())
+    };
+    let integration = crate::config::Config::configured_epic_base_branch(&repo);
+    let trunk = repo_context::resolve_default_branch(&repo).ok();
+    let mut seen = std::collections::HashSet::new();
+    [target.as_deref(), integration.as_deref(), trunk.as_deref()]
+        .into_iter().flatten().map(ci_watch::normalize_external_target_branch)
+        .filter(|branch| seen.insert(*branch))
+        .any(|branch| commits.iter().any(|sha| contained(&repo, sha, branch)))
+}
+
 /// The target tip (fetched remote first, then local) that contains `sha`.
 fn contained_tip(project: &Path, sha: &str, target: &str) -> Option<String> {
     [format!("refs/remotes/origin/{target}"), format!("refs/heads/{target}")].into_iter().find_map(|reference| {
@@ -160,6 +231,7 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
     let mut in_flight = parked.iter().filter(|task| active(&task.id)).count();
     let verifications = crate::store::open_verification_store(root)?;
     let mut core = None;
+    let mut stranded = Vec::new();
     for task in parked {
         let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref().filter(|sha| full_sha(sha)) else { continue };
         if task.task_type == cas_types::TaskType::Epic || task.deliverables.merge_conflicted
@@ -169,7 +241,12 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
             continue;
         }
         let Ok(target) = delivery_target(root, &task) else { continue };
-        let Some(landed) = contained_tip(project, anchor, &target) else { continue };
+        let Some(landed) = contained_tip(project, anchor, &target) else {
+            if let Some((trunk, why)) = retired_target(root, project, &task, &target) {
+                stranded.push((task.id.clone(), anchor.to_string(), target, trunk, why));
+            }
+            continue
+        };
         let approved = close_ops::close_cycle_verdict(
             root,
             cas_store::get_latest_verification_dispatch(root, &task.id)?.as_ref(),
@@ -189,14 +266,45 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
         tracing::info!(task_id = %task.id, %target, %landed, outcome = %outcome.followup(&task.id), "reconciled contained delivery");
         let crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose::Held(gate) = outcome else { continue };
         if active(&task.id) { continue }
+        // GH #2485: this pass adopts any project delivery, but only the
+        // delivery's own supervisor is told; a peer's machine tells its owner.
+        let Some(recipient) = crate::supervisor_notices::delivery_recovery_recipient(root, &task, supervisor.factory_session.as_deref())? else { continue };
         let detail = format!("Delivery {anchor} for {} is on {target} at {landed}, but Cassy's close is held. The supervisor owns this gate; the delivery remains parked.\n{gate}", task.id);
         crate::supervisor_notices::enqueue_with_context(
-            root, &crate::supervisor_notices::Recipient::agent(&supervisor), "post_merge_close_recovery", &detail,
+            root, &recipient, "post_merge_close_recovery", &detail,
             &format!("{}:{anchor}:{landed}", task.id),
             Some(json!({"task_id": task.id, "delivery": anchor, "merge": landed, "target": target, "owner": "supervisor"})),
         )?;
     }
+    if stranded.is_empty() { return Ok(()) }
+    stranded.sort();
+    let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
+    let detail = stranded.iter().map(|(id, _, target, trunk, why)| format!(
+        "- {id}: {target} {why}. Retarget: {prefix}task action=update id={id} proof_scope_fix=true target_branch={trunk} reason=\"{target} {why}\""
+    )).collect::<Vec<_>>().join("\n");
+    crate::supervisor_notices::enqueue_with_context(
+        root, &crate::supervisor_notices::Recipient::agent(&supervisor), "retired_epic_target",
+        &format!("{} parked deliveries target a branch that can no longer take them:\n{detail}", stranded.len()),
+        &stranded.iter().map(|(id, anchor, ..)| format!("{id}@{anchor}")).collect::<Vec<_>>().join(","),
+        Some(json!({"task_ids": stranded.iter().map(|(id, ..)| id).collect::<Vec<_>>()})),
+    )?;
     Ok(())
+}
+
+/// cas-2ec7: a parked target that is gone from origin, or a release train
+/// already landed on the trunk, never merges; returns the trunk and why.
+fn retired_target(root: &Path, project: &Path, task: &Task, target: &str) -> Option<(String, &'static str)> {
+    if task.delivery_mode == cas_types::DeliveryMode::LocalMerge { return None }
+    let git = |args: &[&str]| ci_watch::run_external_git_command(project, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        .ok().map(|output| output.success);
+    let trunk = crate::mcp::tools::core::task::repo_context::resolve_default_branch(project).ok()?;
+    let origin = |branch: &str| format!("refs/remotes/origin/{branch}");
+    if !git(&["rev-parse", "--verify", "--quiet", &origin(&trunk)])? { return None }
+    if !git(&["rev-parse", "--verify", "--quiet", &origin(target)])? { return Some((trunk, "is gone from origin")) }
+    let epic = crate::store::open_task_store_local(root).ok()?.get_parent_epic(&task.id).ok()??;
+    (crate::mcp::tools::core::task::retired_trains::is_release_train(&epic) && epic.effective_epic_branch() == Some(target)
+        && git(&["merge-base", "--is-ancestor", &origin(target), &origin(&trunk)])?)
+        .then_some((trunk, "is a release train already landed on the trunk"))
 }
 
 /// The session supervisor's server-internal identity, with a daemon so a

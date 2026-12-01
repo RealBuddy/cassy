@@ -32,7 +32,15 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
     let mut anchors = BTreeMap::new();
     let mut foreign = None;
     let mut removals = BTreeMap::new();
-    for id in ["cas-reverted", "cas-partial", "cas-ledger", "cas-compact", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only", "cas-superseded", "cas-wrong-review"] {
+    // GH #2410 (v4.53.0): members unlinked from their train and linked again
+    // around the merge, with a sync-queue marker written while unlinked.
+    let mut train = Task::new("cas-train".into(), "train".into());
+    train.task_type = cas_types::TaskType::Epic;
+    train.origin_project = Some("reverted".into());
+    tasks.add(&train).unwrap();
+    let queue = crate::cloud::SyncQueue::open(&root).unwrap();
+    queue.init().unwrap();
+    for id in ["cas-reverted", "cas-partial", "cas-ledger", "cas-compact", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only", "cas-superseded", "cas-wrong-review", "cas-merged-revert", "cas-relinked", "cas-held"] {
         if id == "cas-undone" {
             std::fs::write(repo.join("shared.rs"), "fn shared() { baseline() }\n").unwrap();
             git(&["add", "shared.rs"]);
@@ -83,6 +91,20 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             // so the loss still reads as a revert.
             git(&["rm", "-q", &source]);
             git(&["commit", "-qm", "fix(cas-9f1e): drop the helper"]);
+        }
+        if id == "cas-merged-revert" {
+            // GH #2410 (v4.53.0 cas-faa9): a train sibling's red control and
+            // its revert reach the lane through a merge, off its own
+            // first-parent work. They sit inside the delivered range, so the
+            // anchor already carries their net effect; they revert nothing
+            // the release shipped.
+            let experiment = format!("{id}-experiment");
+            git(&["checkout", "-qb", &experiment]);
+            std::fs::write(repo.join(&source), "fn delivered() {}\nfn red_control() {}\n").unwrap();
+            git(&["commit", "-qam", "test: red control"]);
+            git(&["revert", "--no-edit", "HEAD"]);
+            git(&["checkout", "-q", id]);
+            git(&["merge", "--no-ff", "-qm", "merge train sibling work", &experiment]);
         }
         if id == "cas-resynced" {
             // cas-2430 (the cas-aeb3 shape): the delivery lands, main reverts
@@ -159,10 +181,10 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             git(&["revert", "-m", "1", "--no-edit", &merge]);
         } else if id == "cas-partial" {
             git(&["revert", "--no-edit", &first]);
-        } else if id == "cas-evolved" {
+        } else if id == "cas-evolved" || id == "cas-merged-revert" {
             // GH #2026: a train sibling's merge resolution rewrites the
             // delivered line after it landed. That is evolution, not a revert.
-            git(&["checkout", "-qb", "sibling", &base]);
+            git(&["checkout", "-qb", &format!("{id}-sibling"), &base]);
             std::fs::write(repo.join(&source), "fn delivered() { sibling() }\n").unwrap();
             git(&["add", &source]);
             git(&["commit", "-qm", "sibling delivery"]);
@@ -171,7 +193,7 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             git(&["add", &source]);
             git(&["commit", "-qm", "sync train into sibling"]);
             git(&["checkout", "-q", "main"]);
-            git(&["merge", "--no-ff", "-qm", "merge sibling", "sibling"]);
+            git(&["merge", "--no-ff", "-qm", "merge sibling", &format!("{id}-sibling")]);
         } else if id == "cas-undone" {
             // An unlabeled edit restoring the pre-delivery line is a revert.
             std::fs::write(repo.join("shared.rs"), "fn shared() { baseline() }\n").unwrap();
@@ -186,7 +208,7 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
         }
         let mut task = Task::new(id.into(), id.into());
         task.origin_project = Some("reverted".into());
-        task.status = TaskStatus::AwaitingMerge;
+        task.status = if id == "cas-relinked" { TaskStatus::Closed } else { TaskStatus::AwaitingMerge };
         task.depth = cas_types::TaskDepth::Light;
         task.deliverables.factory_branch_anchor = Some(anchor.clone());
         task.deliverables.factory_branch_start = Some(FactoryBranchStart {
@@ -194,6 +216,13 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             branch: id.into(), assignee: "worker".into(), base_sha: base,
         });
         tasks.add(&task).unwrap();
+        if id == "cas-relinked" || id == "cas-held" {
+            let link = cas_types::Dependency::new(id.into(), train.id.clone(), cas_types::DependencyType::ParentChild);
+            tasks.add_dependency(&link).unwrap();
+            tasks.remove_dependency(id, &train.id).unwrap();
+            queue.quarantine_row(crate::cloud::QUARANTINE_TASK, id, "unlinked from its train").unwrap();
+            tasks.add_dependency(&link).unwrap();
+        }
         tasks.record_merge_admission(id, &merge, cas_types::MergeCiAdmission::Green).unwrap();
         anchors.insert(id.to_string(), anchor);
     }
@@ -274,15 +303,20 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
     assert_eq!(tasks.get("cas-doc-only").unwrap().status, TaskStatus::AwaitingMerge);
     assert!(matches!(result.members.get("cas-doc-only"), Some(CassyMergeClose::Held(reason))
         if reason == "RELEASE_CONTENT_UNPROVEN"), "{:?}", result.members.get("cas-doc-only"));
-    for id in ["cas-retained", "cas-redrafted", "cas-evolved", "cas-doc-evolved", "cas-superseded"] {
+    for id in ["cas-retained", "cas-redrafted", "cas-evolved", "cas-merged-revert", "cas-doc-evolved", "cas-superseded"] {
         assert_eq!(tasks.get(id).unwrap().status, TaskStatus::Closed, "{id}: {:?}", result.members.get(id));
     }
-    for id in ["cas-reverted", "cas-partial", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only"] {
+    // GH #2410: a sync marker holds a member the release would still close,
+    // never one that already shipped closed. Unlinking and relinking is no loss.
+    let quarantined = |id: &str| inventory.exceptions.iter()
+        .any(|e| e.task_id == id && serde_json::to_value(&e.code).unwrap() == "quarantined");
+    assert!(!quarantined("cas-relinked") && inventory.deliveries.iter().any(|d| d.task_id == "cas-relinked"), "{:?}", inventory.exceptions);
+    assert!(quarantined("cas-held") && tasks.get("cas-held").unwrap().status == TaskStatus::AwaitingMerge);
+    for id in ["cas-reverted", "cas-partial", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-merged-revert", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only"] {
         let task = tasks.get(id).unwrap();
-        assert_eq!(release_tag_ships_delivery(&repo,
-            task.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str()),
-            task.deliverables.factory_branch_anchor.as_deref().unwrap(), &scope.final_release_sha, id),
-            ["cas-retained", "cas-redrafted", "cas-evolved", "cas-doc-evolved"].contains(&id), "{id}");
+        assert_eq!(release_tag_ships_delivery(&root, &repo, &task,
+            task.deliverables.factory_branch_anchor.as_deref().unwrap(), &scope.final_release_sha),
+            ["cas-retained", "cas-redrafted", "cas-evolved", "cas-merged-revert", "cas-doc-evolved"].contains(&id), "{id}");
     }
     // cas-8f6f: the published tag consumes the same reviewed drop as closeout.
     for id in ["cas-retained", "cas-superseded"] {
@@ -519,11 +553,54 @@ fn unregistered_reconcile_queues_parent_review_cas_d47d() {
         promotion_pr: None, release_tag: None, constituent_epic_ids: vec![parent.id.clone()],
         included_task_ids: vec![child.id.clone()], no_code_members: BTreeMap::new(), proof_refs: vec![],
     };
+    // GH #2456: a closed no-code report under the parent, bound by no cut, has
+    // no inventory delivery. It holds the parent until its own report holds an
+    // approved independent verdict.
+    let mut report = Task::new("cas-report".into(), "Closed report".into());
+    report.origin_project = parent.origin_project.clone();
+    report.task_type = cas_types::TaskType::Spike;
+    report.execution_note = Some("no-code".into());
+    report.external_ref = Some("https://example.test/reports/1".into());
+    report.status = TaskStatus::Closed;
+    tasks.add(&report).unwrap();
+    tasks.add_dependency(&cas_types::Dependency::new(
+        report.id.clone(), parent.id.clone(), cas_types::DependencyType::ParentChild,
+    )).unwrap();
+    let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
+    artifacts.record_local(&cas_store::NewArtifact {
+        id: "art-report".into(), task_id: report.id.clone(), name: "report.md".into(),
+        mime: "text/markdown".into(), size_bytes: 10, sha256: "c".repeat(64),
+    }).unwrap();
+    artifacts.mark_uploaded("art-report", "cloud-report").unwrap();
+    artifacts.mark_committed("art-report", None).unwrap();
     let core = crate::mcp::CasCore::for_cli(root.clone());
     assert!(core.get_agent_id().is_err());
     let inventory = resolve_release_inventory(&root, &repo, &scope).unwrap();
     assert!(inventory.exceptions.is_empty(), "{:?}", inventory.exceptions);
+    assert!(!inventory.deliveries.iter().any(|d| d.task_id == report.id));
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    let unreviewed = runtime.block_on(crate::release_reconcile::reconcile_release(
+        &root, &scope, &inventory, crate::release_reconcile::ReconcileTrigger::Backfill,
+    )).unwrap();
+    assert!(matches!(unreviewed.parents.get(&parent.id),
+        Some(crate::release_reconcile::ParentOutcome::Held { gate, .. }) if gate.contains("RELEASE_PARENT_MEMBER_HELD: cas-report")),
+        "{:?}", unreviewed.parents);
+    let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+    let reviewed = crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict(&root, true, &report, &report)
+        .unwrap().proof_to_record().unwrap();
+    let report_dispatch = cas_store::create_verification_dispatch_reviewing_with_conn(
+        &conn, &report.id, &reviewer.id, &reviewer.id, &cas_types::VerificationProofBoundary::task(),
+        Some(&reviewed), chrono::Utc::now() + chrono::Duration::hours(1), false,
+    ).unwrap();
+    let mut verdict = cas_types::Verification::new("ver-report".into(), report.id.clone());
+    verdict.status = cas_types::VerificationStatus::Approved;
+    verdict.summary = "Report reviewed".into();
+    verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+    verdict.agent_id = Some(reviewer.id.clone());
+    verdict.issuer_agent_id = verdict.agent_id.clone();
+    verdict.dispatch_id = Some(report_dispatch.id.clone());
+    cas_store::VerificationStore::add(&cas_store::SqliteVerificationStore::open(&root).unwrap(), &verdict).unwrap();
+    cas_store::resolve_verification_dispatch_with_conn(&conn, &report_dispatch.id, &reviewer.id, None, true).unwrap();
     let result = runtime.block_on(crate::release_reconcile::reconcile_release(
         &root, &scope, &inventory, crate::release_reconcile::ReconcileTrigger::Backfill,
     )).unwrap();
@@ -820,7 +897,6 @@ fn published_train_closes_members_independently_cas_734b() {
     let shown = serde_json::to_value(&cut_preview).unwrap();
     assert_eq!(shown["would_close"], 0);
     assert!(cut.included_task_ids.iter().all(|id| shown["members_by_id"][id] == "already_closed"), "{shown}");
-    cut_preview.allow_cut().unwrap();
     // A batch ledger cannot replace the missing code delivery approvals.
     let mut later = receipt;
     later.id = "qab-later".into();
@@ -846,6 +922,7 @@ fn published_train_closes_members_independently_cas_734b() {
                 .with_metadata(serde_json::to_value(cycle::Stamp {
                     cycle_id, approved_anchor: anchor.clone(), dispatch_id: dispatch.id,
                     verdict_id: verdict, registry_version: Some(crate::gates::registry_version_in_force()),
+                    reviewed_scope: None,
                 }).unwrap());
             cas_store::record_event_with_conn(&conn, &event).unwrap();
         }
@@ -1107,4 +1184,125 @@ fn approval_carried_on_task_admits_cut_on_another_machine_cas_c8ae() {
             assert!(matches!(outcome, Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"), "{id}: {outcome:?}");
         }
     }
+}
+
+/// cas-ed55: a release cut held cas-3aeb as REVIEW_MISSING. A risk-only
+/// proof_scope_fix on its merged delivery invalidated the cycle-bound
+/// approval, then a recovery reopen moved the same anchor into cycle 2.
+#[test]
+fn administrative_corrections_keep_merged_delivery_approval_cas_ed55() {
+    use crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose;
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let repo = env.home().join("release");
+    std::fs::create_dir_all(&repo).unwrap();
+    let root = crate::store::init_cas_dir(&repo).unwrap();
+    env.set("CAS_ROOT", &root);
+    env.set("CAS_CLONE_PATH", &repo);
+    std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='riskfix'\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.test"]);
+    git(&["remote", "add", "origin", "https://github.com/example/riskfix.git"]);
+    std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
+    git(&["add", ".gitignore"]);
+    git(&["commit", "-qm", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("app.rs"), "fn reviewed() {}\n").unwrap();
+    git(&["add", "app.rs"]);
+    git(&["commit", "-qm", "reviewed delivery"]);
+    let anchor = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "landed merge"]);
+    let published = git(&["rev-parse", "HEAD"]);
+    let tasks = crate::store::open_task_store(&root).unwrap();
+    let target = WorkTarget { repo_selector: "project:riskfix".into(), target_branch: "main".into() };
+    let mut task = Task::new("cas-risk-fixed".into(), "Risk corrected after merge".into());
+    task.origin_project = Some("riskfix".into());
+    task.status = TaskStatus::AwaitingMerge;
+    task.risk = vec![cas_types::TaskRisk::Platform];
+    task.deliverables.work_target = Some(target.clone());
+    task.deliverables.factory_branch_anchor = Some(anchor.clone());
+    task.deliverables.factory_branch_start = Some(FactoryBranchStart {
+        work_target: target, branch: "factory/worker".into(), assignee: "worker".into(), base_sha: base.clone(),
+    });
+    tasks.add(&task).unwrap();
+    let first = cas_store::delivery_cycles(&root, &task.id).unwrap().pop().unwrap();
+    let proof = cas_types::RepositoryProofBoundary {
+        peer_premerge: None, repository_root: repo.display().to_string(), worktree_root: repo.display().to_string(),
+        head_commit: anchor.clone(), state_digest: String::new(), target_branch: None, anchor_commits: vec![],
+    };
+    let mut boundary = cas_types::VerificationProofBoundary::task_at(proof);
+    boundary.receipt_id = Some(first.cycle_id.clone());
+    let dispatch = cas_store::create_verification_dispatch_bound(&root, &task.id, "worker", "supervisor", &boundary,
+        chrono::Utc::now() + chrono::Duration::hours(1), false).unwrap();
+    let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+    conn.execute("UPDATE verification_dispatches SET state='resolved' WHERE id=?1", [&dispatch.id]).unwrap();
+    let verdict = |id: &str, status: &str| {
+        conn.execute("INSERT INTO verifications (id,task_id,agent_id,verification_type,status,summary,files_reviewed,created_at,dispatch_id) VALUES (?1,?2,'reviewer','task',?3,'review','[]',?4,?5)",
+            rusqlite::params![id, task.id, status, chrono::Utc::now().to_rfc3339(), dispatch.id]).unwrap();
+    };
+    verdict("ver-approved", "approved");
+    let stamp = serde_json::json!({"cycle_id": first.cycle_id, "approved_anchor": anchor,
+        "dispatch_id": dispatch.id, "verdict_id": "ver-approved"});
+    conn.execute("INSERT INTO events(event_type,entity_type,entity_id,summary,metadata) VALUES ('verification_added','verification','ver-approved','approval',?1)",
+        [stamp.to_string()]).unwrap();
+    cas_store::record_observed_delivery_merge(&root, &task.id, &format!("commit:{anchor}"), "main", &anchor, &published, "supervisor").unwrap();
+    // The risk-only proof_scope_fix keeps the approval and persists the risk.
+    let original = tasks.get(&task.id).unwrap();
+    let mut corrected = original.clone();
+    corrected.risk = vec![cas_types::TaskRisk::None];
+    corrected.updated_at = chrono::Utc::now();
+    cas_store::correct_parked_delivery_proof_targets(&root, &corrected, original.updated_at, "supervisor", "risk was wrong").unwrap();
+    assert_eq!(tasks.get(&task.id).unwrap().risk, vec![cas_types::TaskRisk::None]);
+    assert_eq!(cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap().state,
+        cas_types::VerificationDispatchState::Resolved);
+    let scope = ReleaseScope {
+        project_id: "riskfix".into(), repository: "example/riskfix".into(), release_id: "v9.99.0".into(),
+        reviewed_sha: anchor.clone(), final_release_sha: published, promotion_pr: None, release_tag: None,
+        constituent_epic_ids: vec![], included_task_ids: vec![task.id.clone()],
+        no_code_members: BTreeMap::new(), proof_refs: vec![],
+    };
+    let outcome = || {
+        let inventory = resolve_release_inventory(&root, &repo, &scope).unwrap();
+        crate::release_reconcile::preview_release(&root, &repo, &inventory).unwrap().remove(&task.id)
+    };
+    assert!(matches!(outcome(), Some(CassyMergeClose::Closed { .. })), "{:?}", outcome());
+    // cas-3aeb's rows: the dispatch invalidated, then the recovery reopen
+    // ended cycle 1 and closed the same anchor in cycle 2.
+    conn.execute("UPDATE verification_dispatches SET state='invalidated' WHERE id=?1", [&dispatch.id]).unwrap();
+    conn.execute("UPDATE delivery_cycles SET ended_at=?2 WHERE cycle_id=?1",
+        rusqlite::params![first.cycle_id, chrono::Utc::now().to_rfc3339()]).unwrap();
+    let mut recovered = tasks.get(&task.id).unwrap();
+    recovered.status = TaskStatus::Closed;
+    recovered.deliverables.delivery_cycle = 2;
+    tasks.update(&recovered).unwrap();
+    conn.execute("INSERT INTO delivery_cycles VALUES (?1,'riskfix',?2,2,?3,NULL,NULL,?4,?4)", rusqlite::params![
+        cas_store::delivery_cycle_id("riskfix", &task.id, 2), task.id,
+        serde_json::to_string(&[&anchor]).unwrap(), chrono::Utc::now().to_rfc3339()]).unwrap();
+    let held = || matches!(outcome(), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING");
+    assert!(held(), "{:?}", outcome());
+    conn.execute("UPDATE events SET metadata=json_set(metadata,'$.reviewed_scope',json(?1)) WHERE entity_id='ver-approved'",
+        [serde_json::json!({"proof_targets": recovered.proof_targets, "work_target": recovered.deliverables.work_target}).to_string()]).unwrap();
+    assert!(matches!(outcome(), Some(CassyMergeClose::AlreadyClosed)), "{:?}", outcome());
+    // A review rejection declines the anchor, unlike the recovery reopen.
+    recovered.deliverables.declined_factory_branch_anchors = Some(vec![anchor.clone()]);
+    tasks.update(&recovered).unwrap();
+    assert!(held(), "{:?}", outcome());
+    recovered.deliverables.declined_factory_branch_anchors = Some(vec![]);
+    let reviewed = recovered.clone();
+    recovered.deliverables.work_target = Some(WorkTarget { repo_selector: "project:riskfix".into(), target_branch: "epic/other".into() });
+    tasks.update(&recovered).unwrap();
+    assert!(held(), "{:?}", outcome());
+    recovered = reviewed.clone();
+    recovered.proof_targets = vec!["cas --lib unreviewed".into()];
+    tasks.update(&recovered).unwrap();
+    assert!(held(), "{:?}", outcome());
+    tasks.update(&reviewed).unwrap();
+    assert!(matches!(outcome(), Some(CassyMergeClose::AlreadyClosed)), "{:?}", outcome());
+    verdict("ver-rejected", "rejected");
+    assert!(held(), "{:?}", outcome());
 }

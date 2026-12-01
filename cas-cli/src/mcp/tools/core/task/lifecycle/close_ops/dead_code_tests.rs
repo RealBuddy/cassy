@@ -48,6 +48,14 @@ async fn park(base: Files, delivery: &[Files]) -> (String, Vec<String>) {
     git(&f.worker_path, &["add", "."]);
     git(&f.worker_path, &["commit", "-q", "-m", &format!("refactor({ID}): redesign")]);
     git(&f.worker_path, &["push", "-q", "origin", LANE]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let git_with_archive_padding = env.home().join("padded-git-archive");
+        std::fs::write(&git_with_archive_padding, "#!/bin/sh\ngit \"$@\" && dd if=/dev/zero bs=65536 count=32 2>/dev/null\n").unwrap();
+        std::fs::set_permissions(&git_with_archive_padding, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set("CAS_TEST_PADDED_GIT_ARCHIVE", &git_with_archive_padding);
+    }
     let reply = call(&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "redesign"})).await;
     let listed = reply
         .lines()

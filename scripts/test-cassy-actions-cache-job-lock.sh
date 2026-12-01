@@ -60,8 +60,8 @@ cat >"$fixture_root/systemctl" <<'EOF'
 case "$*" in
     *cassy-actions-runner-[2-8].service*)
         unit="${!#}"; slot="${unit#cassy-actions-runner-}"
-        printf '/slot%s\n' "${slot%.service}" ;;
-    *cassy-actions-runner.service*) printf '/slot1\n' ;;
+        printf 'ControlGroup=/slot%s\n' "${slot%.service}" ;;
+    *cassy-actions-runner.service*) printf 'ControlGroup=/slot1\n' ;;
     *) exit 2 ;;
 esac
 EOF
@@ -105,7 +105,9 @@ while True:
         request.unlink()
         with (root / "hook-output").open("w") as output:
             result = subprocess.run([hook], stdout=output, stderr=subprocess.STDOUT)
-        (root / "response").write_text(str(result.returncode))
+        response_tmp = root / "response.tmp"
+        response_tmp.write_text(str(result.returncode))
+        response_tmp.replace(root / "response")
     time.sleep(0.01)
 PYWORKER
 

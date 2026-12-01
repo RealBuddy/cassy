@@ -32,7 +32,7 @@ pub struct ConfigGrantWriteArgs {
     /// Task the grant is bound to; it ends when the task closes
     #[arg(long)]
     pub task: String,
-    /// Directory (or file) outside the worktree the task may write
+    /// Directory or file the task may write; an exact .env.example/.env.sample/.env.template file also permits its assigned worker to edit it
     #[arg(long)]
     pub path: String,
     /// Modes, e.g. create+edit (default) or create+edit+delete
@@ -843,6 +843,11 @@ large_artifact_dir = \"before\"\n",
 
         for key in keys {
             let mut config = Config::load(&cas_root).unwrap();
+            if key == "factory.release_train" {
+                assert!(set_config_value(&mut config, key, "true", &cas_root, operator).is_err());
+                assert!(!Config::load(&cas_root).unwrap().factory().release_train);
+                continue;
+            }
             let meta = registry
                 .get(key)
                 .or_else(|| match key {

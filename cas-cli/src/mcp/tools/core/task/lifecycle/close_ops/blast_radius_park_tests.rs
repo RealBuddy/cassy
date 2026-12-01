@@ -212,6 +212,7 @@ fn declared_parent_covers_only_real_sibling_test_mounts_cas_ba56() {
         None,
         None,
         BuildProofs::DeferredToAssembly,
+        "macOS",
         &mut ScopedProofTargetCache::default(),
     )
     .expect("mounted tests remain covered without a changed parent");
@@ -241,7 +242,7 @@ fn declared_parent_covers_only_real_sibling_test_mounts_cas_ba56() {
     }
     validate_risk_close_proofs_with_base_and_target_and_cache(
         &task, &changed, repo.path(), repo.path(), None, None,
-        BuildProofs::DeferredToAssembly, &mut ScopedProofTargetCache::default(),
+        BuildProofs::DeferredToAssembly, "macOS", &mut ScopedProofTargetCache::default(),
     ).expect("actual path mounts cover differently named sibling test files");
 
     std::fs::write(
@@ -265,7 +266,7 @@ fn declared_parent_covers_only_real_sibling_test_mounts_cas_ba56() {
     task.proof_targets.push("cas-cli named::close_ops::blast_radius_park_tests".into());
     validate_risk_close_proofs_with_base_and_target_and_cache(
         &task, &changed[2..], repo.path(), repo.path(), None, None,
-        BuildProofs::DeferredToAssembly, &mut ScopedProofTargetCache::default(),
+        BuildProofs::DeferredToAssembly, "macOS", &mut ScopedProofTargetCache::default(),
     ).expect("an explicit physical module target resolves ambiguous parent aliases");
 }
 
@@ -356,6 +357,9 @@ async fn recovered_close_counts_supervisor_module_receipts_cas_231c() {
     for module in ["registry", "receipts", "workflow", "lifecycle", "teams"] {
         std::fs::write(recovered.join(format!("crates/widget/src/{module}.rs")), "pub fn changed() {}\n").unwrap();
     }
+    std::fs::create_dir_all(recovered.join("app/src")).unwrap();
+    std::fs::write(recovered.join("app/Cargo.toml"), "[workspace]\n[package]\nname='nested'\nversion='0.1.0'\n").unwrap();
+    std::fs::write(recovered.join("app/src/lib.rs"), "pub fn nested() {}\n").unwrap();
     git(&recovered, &["add", "."]);
     git(&recovered, &["commit", "-qm", "fix(cas-br01): recover six changed modules"]);
     git(&recovered, &["push", "-q", "origin", branch]);
@@ -371,28 +375,100 @@ async fn recovered_close_counts_supervisor_module_receipts_cas_231c() {
     let close = serde_json::json!({"action":"close", "id":ID, "reason":"recovered gear", "commit_receipt":tip});
     env.set("CAS_AGENT_ROLE", "supervisor");
     let logs = tempfile::tempdir().unwrap();
-    for module in ["gear", "registry", "receipts", "workflow", "lifecycle", "teams"] {
+    for module in ["gear", "registry", "receipts", "workflow", "lifecycle", "teams", "nested"] {
         let log = logs.path().join(format!("{module}.log"));
         std::fs::write(&log, "Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n").unwrap();
+        let package = if module == "nested" { "nested" } else { "widget" };
+        let mut cargo_args = vec!["nextest".into(), "run".into(), "-p".into(), package.into(), "--lib".into(), "-E".into(), format!("test({module})")];
+        if module == "nested" {
+            cargo_args.extend(["--manifest-path".into(), "app/Cargo.toml".into()]);
+        }
         let proof = serde_json::json!({
             "head":tip, "repo":recovered,
-            "cargo_args":["nextest", "run", "-p", "widget", "--lib", "-E", format!("test({module})")],
+            "cargo_args":cargo_args,
             "log_path":log, "exit_code":0,
         });
         f.supervisor.factory(Parameters(serde_json::from_value(serde_json::json!({
             "action":"record_test_receipt", "task_id":ID, "payload":proof.to_string(),
         })).unwrap())).await.unwrap();
     }
-    assert_eq!(crate::factory_worker_check::passing_test_receipts(&f.cas_dir(), &recovered, &tip).len(), 6);
+    assert_eq!(crate::factory_worker_check::passing_test_receipts(&f.cas_dir(), &recovered, &tip).len(), 7);
+    assert_eq!(crate::factory_worker_check::passing_test_packages(&f.cas_dir(), &recovered, &tip), ["nested", "widget"]);
     let closed = call(&f.supervisor, close).await;
     assert_eq!(f.task().status, TaskStatus::Closed, "{closed}");
     assert_eq!(f.task().proof_targets, ["unrelated"], "receipts must not rewrite the declaration");
 }
 
-#[tokio::test]
-async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
+/// GH #2323: a record that outlives its response budget answered a bare
+/// "mutation UNKNOWN", and its retry could write the receipt again. It now
+/// answers a durable receipt, and an identical retry gets that receipt.
+#[tokio::test(flavor = "multi_thread")]
+async fn delayed_test_receipt_record_answers_a_durable_receipt_cas_c475() {
+    use std::time::Duration;
+
     let mut env = TestEnvGuard::temp_home();
     let f = fixture(&mut env);
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let tip = git(&f.worker_path, &["rev-parse", "HEAD"]);
+    let log = f.dir.path().join("gear.log");
+    std::fs::write(&log, "Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n").unwrap();
+    let proof = serde_json::json!({
+        "head": tip, "repo": f.worker_path, "log_path": log, "exit_code": 0,
+        "cargo_args": ["nextest", "run", "-p", "widget", "--lib", "-E", "test(gear)"],
+    });
+    let request = || serde_json::from_value::<cas_mcp::types::CoordinationRequest>(serde_json::json!({
+        "action": "record_test_receipt", "task_id": ID, "payload": proof.to_string(),
+    })).unwrap();
+    let record = async |budget| f.supervisor
+        .factory_with_budget_for_testing(request(), budget, Duration::ZERO).await
+        .expect("a record past its budget answers a receipt, not an error").structured_content.unwrap();
+
+    // A zero budget always loses to the record's Git work.
+    let answer = record(Duration::ZERO).await;
+    assert_eq!(answer["mutation_outcome"], "IN_PROGRESS");
+    let retry = record(Duration::from_secs(30)).await;
+    assert_eq!(retry["receipt_id"], answer["receipt_id"], "a retry finds the record, it does not repeat it");
+
+    let path = PathBuf::from(answer["receipt_path"].as_str().unwrap());
+    let settled = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let outcome: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if outcome["state"] == "completed" { break outcome; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the receipt reaches its final state");
+    assert_eq!(settled["mutation_outcome"], "COMMITTED", "{settled}");
+    assert_eq!(crate::factory_worker_check::passing_test_receipts(&f.cas_dir(), &f.worker_path, &tip).len(), 1);
+    let late = record(Duration::from_secs(30)).await;
+    assert_eq!((late["mutation_outcome"].as_str(), &late["receipt_id"]), (Some("COMMITTED"), &answer["receipt_id"]));
+    let notes = f.task().notes;
+    assert_eq!(notes.matches("SUPERVISOR-RECORDED TEST").count(), 1, "{notes}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::{body_partial_json, method, path}};
+
+    for claimed in [None, Some(false), Some(true)] {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env);
+    let cloud = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/api/artifacts/begin"))
+        .and(body_partial_json(serde_json::json!({"task_id": ID, "name": "review.log"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "artifact_id": "cloud-review", "upload_url": format!("{}/review", cloud.uri()),
+        }))).expect(1).mount(&cloud).await;
+    Mock::given(method("PUT")).and(path("/review"))
+        .respond_with(ResponseTemplate::new(200)).expect(1).mount(&cloud).await;
+    Mock::given(method("POST")).and(path("/api/artifacts/cloud-review/complete"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1).mount(&cloud).await;
+    Mock::given(method("POST")).and(path("/api/artifacts/begin"))
+        .and(body_partial_json(serde_json::json!({"task_id": ID, "name": "receipt.log"})))
+        .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({"error": "task_not_found"})))
+        .expect(1).mount(&cloud).await;
+    let cloud_config = f.cas_dir().join("cloud.json");
+    std::fs::write(&cloud_config, serde_json::json!({"endpoint": cloud.uri(), "token": "test-token"}).to_string()).unwrap();
     std::fs::write(
         f.cas_dir().join("config.toml"),
         format!("[project]\ncanonical_id=\"{PROJECT}\"\n[qa]\nmode=\"batch\"\nevidence_gate=true\n"),
@@ -403,8 +479,100 @@ async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
         &f.cas_dir(), &f.worker_path, &tip, "widget", "test(gear)",
     );
     record();
-    let parked = call(&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "gear turns"})).await;
+    std::fs::write(f.dir.path().join(".git/info/exclude"), "/target/\n").unwrap();
+    let review = f.worker_path.join("target/review.log");
+    std::fs::create_dir_all(review.parent().unwrap()).unwrap();
+    std::fs::write(&review, "reviewed gear delivery\n").unwrap();
+    let request = serde_json::from_value(serde_json::json!({
+        "action": "publish", "task_id": ID, "path": review,
+    })).unwrap();
+    f.worker.artifact(Parameters(request)).await.unwrap();
+    let artifacts = cas_store::SqliteArtifactStore::open(&f.cas_dir()).unwrap();
+    let publications = artifacts.list_for_task(ID).unwrap();
+    let [proof] = publications.as_slice() else { panic!("expected one publication: {publications:?}") };
+    assert_eq!(proof.status, "committed");
+    artifacts.record_local(&cas_store::NewArtifact {
+        id: "art-00000001".into(), task_id: "cas-other".into(), name: "foreign.log".into(),
+        mime: "text/plain".into(), size_bytes: 1, sha256: "a".repeat(64),
+    }).unwrap();
+    for id in ["art-00000001", "art-00000002"] {
+        let refused = call(&f.worker, serde_json::json!({
+            "action": "close", "id": ID, "reason": format!("Reviewer reports tests passed {id}"),
+        })).await;
+        assert!(crate::gates::codes_in(&refused).contains(&"G-31"), "{refused}");
+        assert_eq!(f.task().status, TaskStatus::InProgress);
+    }
+    let receipt = f.worker_path.join("target/receipt.log");
+    std::fs::write(&receipt, "local gear evidence\n").unwrap();
+    let reason = format!("Reviewer reports tests passed {}. Worker receipt `target/receipt.log`", proof.id);
+    let advisory_dispatch = claimed.map(|claimed| {
+        git(f.dir.path(), &["config", "user.name", "CAS Test"]);
+        git(f.dir.path(), &["config", "user.email", "cas@example.test"]);
+        let agents = open_agent_store(&f.cas_dir()).unwrap();
+        let mut worker = agents.get("br-worker-session").unwrap();
+        worker.metadata.insert("clone_path".into(), f.worker_path.display().to_string());
+        agents.update(&worker).unwrap();
+        let mut task = f.task();
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: task.deliverables.work_target.clone().unwrap(),
+            branch: LANE.into(), assignee: WORKER.into(),
+            base_sha: git(f.dir.path(), &["rev-parse", "main"]),
+        });
+        open_task_store(&f.cas_dir()).unwrap().update(&task).unwrap();
+        let boundary = super::super::repository_proof::capture_repository_proof_with_anchors(
+            f.dir.path(), &f.worker_path, vec![tip.clone()],
+        ).unwrap();
+        let independent = cas_store::create_verification_dispatch_bound(
+            &f.cas_dir(), ID, "br-worker-session", "br-supervisor-session",
+            &cas_types::VerificationProofBoundary::task_at(boundary),
+            chrono::Utc::now() + chrono::Duration::minutes(10), false,
+        ).unwrap();
+        (claimed, independent)
+    });
+    if let Some((_, independent)) = &advisory_dispatch {
+        let refused = call(&f.worker, serde_json::json!({
+            "action": "close", "id": ID, "reason": reason,
+        })).await;
+        assert!(crate::gates::codes_in(&refused).contains(&"G-34"), "{refused}");
+        assert_eq!(f.task().status, TaskStatus::InProgress);
+        cas_store::invalidate_verification_dispatch_for_repository_drift(&f.cas_dir(), &independent.id).unwrap();
+    }
+    let advisory_dispatch = advisory_dispatch.map(|(claimed, _)| {
+        f.worker.inner.worker_self_review_with(ID, Some(&tip), Some(&reason), |_, _, _| Ok(())).unwrap();
+        let dispatch = cas_store::get_latest_verification_dispatch_including_self_review(&f.cas_dir(), ID).unwrap().unwrap();
+        assert!(cas_store::verification_dispatch_is_self_review(&f.cas_dir(), &dispatch.id));
+        if claimed {
+            cas_store::claim_verification_dispatch_bound(
+                &f.cas_dir(), &dispatch.id, &dispatch.owner_agent_id, "self-review-child", "self-review-capability",
+            ).unwrap();
+        }
+        dispatch
+    });
+    let since = chrono::Utc::now();
+    let parked = call(&f.worker, serde_json::json!({
+        "action": "close", "id": ID, "reason": reason,
+    })).await;
     assert!(parked.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{parked}");
+    assert_eq!(f.task().status, TaskStatus::AwaitingMerge);
+    let events = crate::store::open_event_store(&f.cas_dir()).unwrap();
+    let counts = crate::gates::facts::summarize(events.as_ref(), since).unwrap();
+    assert_eq!(counts["G-170"].refused, 1);
+    let facts = events.list_by_type(cas_types::EventType::GateRefused, 100).unwrap();
+    let advisory = facts.iter().find(|event| event.entity_id == "G-170").unwrap();
+    let metadata = advisory.metadata.as_ref().unwrap();
+    assert_eq!(metadata["outcome"], "allowed");
+    assert_eq!(metadata["task_id"], ID);
+    assert!(f.task().notes.lines().any(|line| line.contains("SELF_REVIEW_ADVISORY:")));
+    let local = artifacts.list_for_task(ID).unwrap().into_iter().find(|row| row.name == "receipt.log").unwrap();
+    assert_eq!(local.status, "local");
+    assert!(local.cloud_artifact_id.is_none());
+    assert_eq!(std::fs::read_to_string(&receipt).unwrap(), "local gear evidence\n");
+    assert!(crate::artifacts::proof::from_notes(&f.task().notes, &local.id, ID).unwrap().is_none());
+    let mut peer_task = f.task();
+    let machine = serde_json::json!(Agent::get_or_generate_machine_id());
+    peer_task.notes = peer_task.notes.replace(&format!("\"machine_id\":{machine}"), "\"machine_id\":\"different-fixture-host\"");
+    assert!(crate::artifacts::proof::materialize_peer_evidence(&f.cas_dir(), &peer_task).is_err());
+    std::fs::remove_file(cloud_config).unwrap();
 
     let repo = f.dir.path();
     git(repo, &["config", "user.name", "CAS Test"]);
@@ -417,6 +585,14 @@ async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
         .expect_err("the required review is prepared before publication");
     let dispatch = cas_store::get_latest_verification_dispatch(&f.cas_dir(), ID).unwrap()
         .unwrap_or_else(|| panic!("candidate dispatch missing: {preflight:?}"));
+
+    if let Some(advisory) = advisory_dispatch {
+        assert_ne!(dispatch.id, advisory.id);
+        assert!(!cas_store::verification_dispatch_is_self_review(&f.cas_dir(), &dispatch.id));
+        assert_eq!(cas_store::get_verification_dispatch(&f.cas_dir(), &advisory.id).unwrap().state,
+            cas_types::VerificationDispatchState::Invalidated);
+        assert!(cas_store::get_verification_for_dispatch(&f.cas_dir(), &advisory.id).unwrap().is_none());
+    }
 
     f.supervisor.verification(Parameters(serde_json::from_value(serde_json::json!({
         "action": "add", "task_id": ID, "dispatch_id": dispatch.id,
@@ -437,6 +613,10 @@ async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
     let mut unproven = f.task();
     unproven.deliverables.test_receipts.clear();
     tasks.update(&unproven).unwrap();
+    rusqlite::Connection::open(f.cas_dir().join("cas.db")).unwrap()
+        .execute("DELETE FROM artifacts WHERE id = ?1", [&proof.id]).unwrap();
+    assert!(artifacts.get(&proof.id).unwrap().is_none());
+    assert_eq!(crate::artifacts::lookup_metadata(&f.cas_dir(), None, &proof.id).unwrap().cloud_artifact_id, proof.cloud_artifact_id);
     let closed = cassy.close_green_merged_delivery_after_verdict(ID, Some(&verification.id)).await;
     assert!(matches!(closed, super::super::merge_close::CassyMergeClose::Closed { .. }), "{}", closed.receipt(ID));
     let closed = f.task();
@@ -444,6 +624,7 @@ async fn cassy_merge_close_warns_for_missing_delivery_evidence_cas_e9d6() {
     assert!(closed.notes.contains("Cassy close authority"), "{}", closed.notes);
     for code in ["G-61", "G-53"] {
         assert!(crate::gates::codes_in(&closed.notes).contains(&code), "{}", closed.notes);
+    }
     }
 }
 

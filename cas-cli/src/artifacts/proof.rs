@@ -592,13 +592,18 @@ struct EvidenceReport {
     skipped: Vec<String>,
     unpublished: Vec<String>,
     excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    local_only: Vec<String>,
 }
 
 fn evidence_summary(report: &EvidenceReport) -> String {
     let mut summary = format!("Files: {}; optional not published: {}; required not published: {}; excluded trees: {}. Full report: {EVIDENCE_REPORT}",
         report.manifest.files.len(), report.skipped.len(), report.unpublished.len(), report.excluded.len());
+    if !report.local_only.is_empty() {
+        summary.push_str(&format!(" Local-only files: {} (Cloud could not find the task).", report.local_only.len()));
+    }
     // One shared sample budget, including errors and excluded directories.
-    for item in report.unpublished.iter().chain(&report.skipped).chain(&report.excluded)
+    for item in report.unpublished.iter().chain(&report.local_only).chain(&report.skipped).chain(&report.excluded)
         .chain(report.manifest.files.iter().filter(|_| report.unpublished.is_empty()).map(|file| &file.name)).take(EVIDENCE_SAMPLE)
     {
         summary.push_str("\n- ");
@@ -653,6 +658,8 @@ struct EvidenceSync {
     /// field existed were all routed.
     #[serde(default = "strict_by_default")]
     strict: bool,
+    #[serde(default)]
+    local_only: bool,
     /// Large manifests live in a verified artifact, rather than a synced row.
     /// Absent on legacy and small inline manifests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -741,6 +748,31 @@ fn cited_token(token: &str, quoted: bool, exists: impl Fn(&str) -> bool) -> &str
     value(cited)
 }
 
+/// The file a `path:LINE` or `path:LINE:COL` citation (grep, compiler and log
+/// viewers) points into, and its line. A file literally named `x.log:12` wins
+/// over its prefix, as for prose punctuation above (cas-dfc3).
+fn split_line_citation(token: &str, exists: impl Fn(&str) -> bool) -> (&str, Option<usize>) {
+    if exists(token) {
+        return (token, None);
+    }
+    let (mut path, mut line) = (token, None);
+    for _ in 0..2 {
+        let Some((head, digits)) = path.rsplit_once(':') else { break };
+        if head.is_empty() || digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            break;
+        }
+        (path, line) = (head, Some(digits.parse().unwrap_or(usize::MAX)));
+    }
+    (path, line)
+}
+
+/// Whether the 1-based `line` exists in `path`.
+fn has_line(path: &Path, line: usize) -> bool {
+    use std::io::BufRead;
+    line >= 1 && std::fs::File::open(path).is_ok_and(|file|
+        std::io::BufReader::new(file).split(b'\n').nth(line - 1).is_some_and(|segment| segment.is_ok()))
+}
+
 /// Directory words prose uses after `target/`, `qa/` or an artifacts path.
 const DIRECTORY_WORDS: [&str; 12] =
     ["target", "owner", "dist", "build", "out", "logs", "debug", "release", "qa", "terminal-qa", "cited", "artifacts"];
@@ -767,11 +799,12 @@ fn cites_file(token: &str, path: &Path, build_tree: &Path, evidence_dir: &Path) 
 /// Publish close-reason citations for a reviewer on either machine. Routed
 /// builds additionally require their ledger evidence and strict restoration;
 /// uncited ordinary QA captures remain best effort (cas-dae1, cas-2de9).
+// gate-audit[allow_local]: selector Cloud task_not_found can select evidence bound to the publishing machine. Routed review still requires publication.
 pub(crate) fn publish_routed_evidence(
     cas_root: &Path,
     task: &cas_types::Task,
     proof_repo: &Path,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let source = crate::factory_build_routing::routed_from(task);
     let machine_id = cas_types::Agent::get_or_generate_machine_id();
     let routed = source.as_deref().is_some_and(|source| source != machine_id)
@@ -802,8 +835,13 @@ pub(crate) fn publish_routed_evidence(
                 let path = resolve(text);
                 in_evidence(text, &path) && path.exists()
             });
+            let (token, line) = split_line_citation(token, |text| resolve(text).exists());
             let path = resolve(token);
             if !in_evidence(token, &path) { continue; }
+            if let Some(line) = line.filter(|line| path.is_file() && !has_line(&path, *line)) {
+                let beyond = format!("{}:{line}: the file has no such line", path.display());
+                if !unpublished.contains(&beyond) { unpublished.push(beyond); }
+            }
             // Directory mentions are context, but a missing cited file must
             // not silently disappear from the peer's proof (cas-dae1).
             if path.is_dir() { continue; }
@@ -825,7 +863,7 @@ pub(crate) fn publish_routed_evidence(
         }
     }
     if paths.is_empty() && unpublished.is_empty() && excluded.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let store = SqliteArtifactStore::open(cas_root).map_err(|error| fail(error.to_string()))?;
     let config = crate::config::Config::load(cas_root).unwrap_or_default();
@@ -867,15 +905,19 @@ pub(crate) fn publish_routed_evidence(
         { continue; }
         published.push(record);
     }
-    let upload = |path: &Path| -> Result<String, String> {
+    let upload = |path: &Path, allow_local: bool| -> Result<(String, bool), String> {
         let outcome = super::publish(&context, path).map_err(|error| error.to_string())?;
-        if outcome.disposition.storage_disposition() != super::StorageDisposition::Committed {
-            return Err(outcome.disposition.summary());
+        if outcome.disposition.storage_disposition() == super::StorageDisposition::Committed {
+            return Ok((outcome.artifact.id, false));
         }
-        Ok(outcome.artifact.id)
+        if allow_local && outcome.cloud_task_missing {
+            return Ok((outcome.artifact.id, true));
+        }
+        Err(outcome.disposition.summary())
     };
     let mut skipped = Vec::new();
     let mut files = Vec::new();
+    let mut local_only = Vec::new();
     for (name, path) in paths {
         let leaf = path.file_name().and_then(|leaf| leaf.to_str()).unwrap_or_default();
         // An uncited, non-empty file nobody has published is listed, never read
@@ -903,13 +945,17 @@ pub(crate) fn publish_routed_evidence(
             None => {
                 let within = || std::time::Instant::now() < deadline;
                 let budget = || format!("not published within the {} s park budget; retry close", PUBLISH_BUDGET.as_secs());
+                let allow_local = !routed && required(&name);
                 let result = if within() {
-                    upload(&path).or_else(|first| if within() { upload(&path) } else { Err(first) })
+                    upload(&path, allow_local).or_else(|first| if within() { upload(&path, allow_local) } else { Err(first) })
                 } else {
                     Err(budget())
                 };
                 match result {
-                    Ok(id) => id,
+                    Ok((id, local)) => {
+                        if local { local_only.push(format!("{name} ({id})")); }
+                        id
+                    }
                     Err(reason) if required(&name) => {
                         unpublished.push(format!("{}: {reason}", path.display()));
                         continue;
@@ -927,8 +973,11 @@ pub(crate) fn publish_routed_evidence(
     // directory, so the merge owner can restore nested captures at the paths
     // the ledger cites (GH #2079). Only a routed build makes it strict.
     let audience = if routed { source.unwrap_or_else(|| "the merge owner".into()) } else { "the merge owner".into() };
-    let manifest = EvidenceSync { machine_id, root: dir.display().to_string(), files, strict: routed, report: None };
-    let report = EvidenceReport { manifest, skipped, unpublished, excluded };
+    let manifest = EvidenceSync {
+        machine_id, root: dir.display().to_string(), files, strict: routed,
+        local_only: !local_only.is_empty(), report: None,
+    };
+    let report = EvidenceReport { manifest, skipped, unpublished, excluded, local_only };
     std::fs::create_dir_all(&dir).map_err(|error| fail(error.to_string()))?;
     let report_path = dir.join(EVIDENCE_REPORT);
     std::fs::write(&report_path, serde_json::to_vec(&report).map_err(|error| fail(error.to_string()))?)
@@ -939,14 +988,15 @@ pub(crate) fn publish_routed_evidence(
     let manifest_note = if inline.len() <= 4096 && report.manifest.files.len() <= EVIDENCE_SAMPLE {
         inline
     } else {
-        let artifact_id = match upload(&report_path) {
-            Ok(id) => Some(id),
+        let artifact_id = match upload(&report_path, false) {
+            Ok((id, _)) => Some(id),
             Err(error) if routed => return Err(fail(format!("{summary}\nManifest publication: {error}"))),
             Err(_) => None, // Ordinary evidence remains best effort.
         };
         serde_json::to_string(&EvidenceSync {
             machine_id: short_evidence_text(&report.manifest.machine_id, 128),
             root: short_evidence_text(&report.manifest.root, 512), files: Vec::new(), strict: routed,
+            local_only: report.manifest.local_only,
             report: Some(EvidenceReportRef { path: EVIDENCE_REPORT.into(), artifact_id }),
         }).map_err(|error| fail(error.to_string()))?
     };
@@ -962,7 +1012,7 @@ pub(crate) fn publish_routed_evidence(
     // GH #2322: the newest manifest is the only one read, so a retried park
     // replaces its previous evidence-sync note rather than appending another.
     tasks.append_trusted_note(&task.id, &note).map_err(|error| fail(error.to_string()))?;
-    Ok(())
+    Ok((!report.local_only.is_empty()).then(|| format!("\nWARNING: {summary} Review those files on the publishing machine.")))
 }
 
 /// Synced publication times order revisions. A receiver's artifact-store time
@@ -1086,6 +1136,12 @@ pub(crate) fn materialize_peer_evidence(cas_root: &Path, task: &cas_types::Task)
     let sealed = task.notes.lines().any(|line| line.starts_with(crate::cloud::peer_mailbox::train_parks::NOTE));
     if sealed && manifest.is_none() { return Err("Remote park has no valid complete evidence manifest".into()); }
     if let Some(mut sync) = manifest {
+        if sync.local_only && sync.machine_id != cas_types::Agent::get_or_generate_machine_id() {
+            return Err(format!(
+                "EVIDENCE NOT SYNCED: {} has required evidence on {}. Review it there or publish the evidence before remote review.",
+                task.id, sync.machine_id,
+            ));
+        }
         sync.strict |= sealed;
         let restored = (|| {
             if let Some(reference) = &sync.report {
@@ -1352,7 +1408,7 @@ mod tests {
                         serde_json::to_string(&records[usize::from(published_new)]).unwrap(),
                         serde_json::to_string(&records[0]).unwrap(),
                         serde_json::to_string(&EvidenceSync {
-                            machine_id: "publisher".into(), root: "/publisher/evidence".into(), strict, report: None,
+                            machine_id: "publisher".into(), root: "/publisher/evidence".into(), strict, local_only: false, report: None,
                             files: vec![SyncedFile { name: "LEDGER.md".into(),
                                 sha256: artifact.sha256.clone(), artifact_id: Some(artifact.id.clone()) }],
                         }).unwrap());
@@ -1485,8 +1541,10 @@ mod tests {
         std::fs::create_dir_all(owner.evidence_dir()).unwrap();
         // cas-df37: prose punctuation around a cited path is not part of it,
         // but a quoted path is verbatim and an existing exact path wins.
+        // cas-dfc3: a `path:LINE[:COL]` citation reads the file it points into.
         owner.task.deliverables.parked_close_reason = Some(format!(
-            "VERIFIED (target/runner.log). Log: {}. Also `target/proof.log!` and (target/proof.log!).", log.display()));
+            "VERIFIED (target/runner.log). Log: {}. Also `target/proof.log!` and (target/proof.log!). \
+             Pass at target/runner.log:1 and (target/runner.log:1:5).", log.display()));
         tokio::task::spawn_blocking(move || {
             publish_routed_evidence(&owner.root, &owner.task, &owner.repo).unwrap();
             let records = SqliteArtifactStore::open(&owner.root).unwrap().list_for_task(&owner.task.id).unwrap();
@@ -1505,6 +1563,12 @@ mod tests {
                 serde_json::from_str::<EvidenceSync>(line.strip_prefix(EVIDENCE_SYNC)?).ok()
             }).expect("an ordinary park records its evidence manifest");
             assert!(!manifest.strict);
+            // A line past the end of the cited file refuses the park.
+            owner.task.deliverables.parked_close_reason = Some("Fails at target/runner.log:2".into());
+            assert!(publish_routed_evidence(&owner.root, &owner.task, &owner.repo).is_err());
+            let report: EvidenceReport = serde_json::from_slice(
+                &std::fs::read(owner.evidence_dir().join(EVIDENCE_REPORT)).unwrap()).unwrap();
+            assert_eq!(report.unpublished.len(), 1, "{:?}", report.unpublished);
         }).await.unwrap();
     }
 

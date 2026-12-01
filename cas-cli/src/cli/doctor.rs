@@ -4791,23 +4791,8 @@ fn cloud_pull_freshness_check_at(
         return None;
     }
     let queue = crate::cloud::SyncQueue::open_read_only(cas_root).ok()?;
-    let mut watermarks = vec![queue.get_metadata("last_pull_at").ok().flatten()];
-    if let Some(team_id) = config.active_team_id()
-        && let Ok(project_id) = crate::cloud::resolve_canonical_id_for_sync(cas_root)
-    {
-        watermarks.push(
-            queue
-                .get_metadata(&format!("last_team_pull_at_{team_id}_{project_id}"))
-                .ok()
-                .flatten(),
-        );
-    }
-    let newest = watermarks
-        .into_iter()
-        .flatten()
-        .filter_map(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
-        .map(|at| at.with_timezone(&chrono::Utc))
-        .max();
+    let project_id = crate::cloud::resolve_canonical_id_for_sync(cas_root).ok();
+    let newest = queue.newest_pull_at(config.active_team_id().as_deref(), project_id.as_deref());
     let cause = if serve_live {
         "a `cas serve` is live for this store, so its sync is failing: inspect `cas cloud status` and `cas cloud queue --verbose`"
     } else {

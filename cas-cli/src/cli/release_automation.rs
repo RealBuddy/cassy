@@ -1,7 +1,8 @@
-//! Release script adapters. Train selection and notice delivery stay in core.
 use crate::qa_batch::ReleaseScope;
 use std::collections::BTreeMap;
-use crate::store::{open_agent_store, open_reminder_store, open_task_store};
+use crate::store::open_task_store;
+#[cfg(test)]
+use crate::store::open_agent_store;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use cas_types::{TaskStatus, TaskType};
@@ -12,13 +13,6 @@ use std::{
     process::Command,
 };
 
-#[derive(Debug, Args)]
-pub struct ContextArgs {
-    #[arg(long, conflicts_with = "version")]
-    branch: Option<String>,
-    #[arg(long)]
-    version: Option<String>,
-}
 #[derive(Debug, Args)]
 pub struct InventoryArgs {
     /// Portable ReleaseScope JSON identifying an exact released commit
@@ -188,24 +182,7 @@ impl ReleasePreview {
         value
     }
 
-    pub(crate) fn allow_cut(&self) -> Result<()> {
-        let missing: Vec<_> = self.review_missing.iter().filter(|id|
-            self.scope.included_task_ids.is_empty() || self.scope.included_task_ids.contains(id)).collect();
-        ensure!(missing.is_empty(), "REVIEW_MISSING: {}", missing.into_iter().cloned().collect::<Vec<_>>().join(", "));
-        let missing: Vec<_> = self.lane_ci_missing.iter().filter(|id|
-            self.scope.included_task_ids.is_empty() || self.scope.included_task_ids.contains(id)).collect();
-        ensure!(missing.is_empty(), "LANE_CI_MISSING: {}", missing.into_iter().cloned().collect::<Vec<_>>().join(", "));
-        // Legacy members outside this release's included tasks never refuse its cut.
-        use crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose;
-        let own: Vec<_> = self.members_by_id.iter().filter(|(id, _)|
-            self.scope.included_task_ids.is_empty() || self.scope.included_task_ids.contains(id)).map(|(_, o)| o).collect();
-        let closes = own.iter().any(|o| matches!(o, CassyMergeClose::Closed { .. }));
-        let stuck = own.iter().any(|o| matches!(o, CassyMergeClose::Held(_) | CassyMergeClose::NotEligible));
-        ensure!(closes || !stuck,
-            "release cut refused: {} members, zero would-close; by_reason {:?}; review_missing {:?}",
-            self.members, self.by_reason, self.review_missing);
-        Ok(())
-    }
+
 }
 
 fn preview_scope(root: &Path, repo: &Path, scope: ReleaseScope) -> Result<ReleasePreview> {
@@ -217,17 +194,14 @@ fn preview_scope(root: &Path, repo: &Path, scope: ReleaseScope) -> Result<Releas
 fn cut_scope(root: &Path, repo: &Path, commit: &str, version: &str, train: Option<&str>, inputs: Option<&Path>) -> Result<ReleaseScope> {
     ensure!(version_ok(version), "expected version x.y.z");
     ensure!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()), "release commit must be a full SHA");
-    let mut scope = super::release_adapters::tag_scope(root, repo, None, train.unwrap_or(""), &format!("v{version}"), commit)?;
+    let audit = inputs.map(|path| read_cut_inputs(path, repo, commit)).transpose()?;
+    let mut scope = super::release_adapters::tag_scope(root, repo, None, train.unwrap_or(""), &format!("v{version}"), commit, audit.as_ref())?;
     scope.release_tag = None;
     scope.constituent_epic_ids = train.map(|id| vec![id.to_string()]).unwrap_or_default();
-    if let Some(path) = inputs {
-        let audit = read_cut_inputs(path, repo, commit)?;
-        scope.included_task_ids = audit.included_task_ids;
-    }
-    scope.bind_reports(root).map_err(anyhow::Error::msg)?;
     Ok(scope)
 }
 
+// gate[G-121 release-verdict]: Exact-commit release input audit
 fn read_cut_inputs(path: &Path, repo: &Path, commit: &str) -> Result<ReleaseInputs> {
     let audit: ReleaseInputs = serde_json::from_slice(&fs::read(path)?)?;
     ensure!(!audit.checked_sha.is_empty(), crate::gates::tag("G-121", "release input audit has no checked_sha"));
@@ -246,17 +220,10 @@ pub fn inventory(args: &InventoryArgs, root: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Args)]
-pub struct TrackArgs {
-    #[arg(long)]
+#[cfg(test)]
+pub(in crate::cli) struct FixtureRelease {
     commit: String,
-    #[arg(long)]
     version: String,
-    #[arg(long)]
-    first_child: String,
-    /// Audited constituent refs, deferrals and included delivery IDs
-    #[arg(long)]
-    inputs: Option<PathBuf>,
 }
 #[derive(Debug, Args)]
 pub struct InstalledArgs {
@@ -267,26 +234,6 @@ pub struct InstalledArgs {
     /// Report exhausted installer attempts once, without retrying reconciliation
     #[arg(long)]
     failed_attempts: Option<std::num::NonZeroU32>,
-}
-/// A cut `release.sh` refused on a green tip (GH #2027).
-#[derive(Debug, Args)]
-pub struct RefusedArgs {
-    #[arg(long)]
-    train: String,
-    #[arg(long)]
-    branch: String,
-    /// Full SHA of the green train tip the cut started from
-    #[arg(long)]
-    commit: String,
-    /// ZERO_WOULD_CLOSE, REVIEW_MISSING or LANE_CI_MISSING
-    #[arg(long)]
-    gate: String,
-}
-
-pub fn refused(args: &RefusedArgs, root: &Path) -> Result<()> {
-    let path = crate::train_ci::record_release_red(root, &args.train, &args.branch, &args.commit, &args.gate)?;
-    println!("release red recorded for {} at {}: {} ({})", args.train, &args.commit[..12], args.gate, path.display());
-    Ok(())
 }
 #[derive(Debug, Args)]
 pub struct BackfillArgs {
@@ -333,16 +280,6 @@ pub(super) fn receipt_path(root: &Path, version: &str) -> Result<PathBuf> {
     ensure!(version_ok(version), "expected version x.y.z");
     Ok(root.join("releases").join(format!("v{version}.json")))
 }
-fn save(path: &Path, context: &ReleaseContext) -> Result<()> {
-    let dir = path.parent().context("release receipt directory")?;
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    use std::io::Write;
-    tmp.write_all(&serde_json::to_vec_pretty(context)?)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    Ok(())
-}
 pub(super) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     git_with_timeout(repo, args, std::time::Duration::from_secs(30))
 }
@@ -367,331 +304,6 @@ fn git_with_timeout(repo: &Path, args: &[&str], timeout: std::time::Duration) ->
 }
 
 /// Prefer the caller's explicit lane; otherwise use the shared default election.
-fn open_train(root: &Path) -> Result<(PathBuf, cas_types::Task)> {
-    open_train_on_branch(root, None)
-}
-
-fn open_train_on_branch(root: &Path, preferred: Option<&str>) -> Result<(PathBuf, cas_types::Task)> {
-    use crate::mcp::tools::core::task::{release_train, repo_context};
-    let (repo, integration) =
-        repo_context::integration_branch(root).context("no integration branch")?;
-    let store = open_task_store(root)?;
-    // The project store can live in the main checkout while the cut runs in
-    // a train worktree. Validate repository identity, then use the caller's tree.
-    let caller = PathBuf::from(git(
-        &std::env::current_dir()?,
-        &["rev-parse", "--show-toplevel"],
-    )?);
-    ensure!(
-        git(
-            &repo,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
-        )? == git(
-            &caller,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
-        )?,
-        "release checkout belongs to another repository"
-    );
-    let branch = match preferred {
-        Some(branch) => branch.to_string(),
-        None => git(&caller, &["branch", "--show-current"])?,
-    };
-    let explicit = release_train::active_trains(store.as_ref(), &integration)
-        .into_iter()
-        .find(|train| train.effective_epic_branch() == Some(branch.as_str()));
-    let train = match explicit {
-        Some(train) => Some(train),
-        None => release_train::select_train(store.as_ref(), &caller, &integration)
-            .map_err(anyhow::Error::msg)?,
-    }.context("no open release train; create work on the train first")?;
-    Ok((caller, train))
-}
-fn new_context(repo: &Path, train: &cas_types::Task) -> Result<ReleaseContext> {
-    let branch = train
-        .effective_epic_branch()
-        .context("train has no lane")?
-        .to_string();
-    let integration = train
-        .deliverables
-        .work_target
-        .as_ref()
-        .context("train has no integration target")?
-        .target_branch
-        .clone();
-    let owner = train
-        .epic_verification_owner
-        .clone()
-        .unwrap_or_else(|| "operator".into());
-    let repository = crate::github_repo::origin_slug(repo, std::time::Duration::from_secs(3))
-        .map_err(anyhow::Error::msg)?
-        .context("release checkout has no GitHub origin")?;
-    Ok(ReleaseContext {
-        train_id: train.id.clone(),
-        owner,
-        repository,
-        branch,
-        integration,
-        release_commit: None,
-        first_child_commit: None,
-        first_child_epoch: None,
-        landing_reminder: None,
-        publish_reminder: None,
-        release_inputs: None,
-    })
-}
-
-pub fn context(args: &ContextArgs, root: &Path) -> Result<()> {
-    let value: ReleaseContext = if let Some(version) = &args.version {
-        serde_json::from_slice(&fs::read(receipt_path(root, version)?)?)?
-    } else {
-        let (repo, train) = open_train_on_branch(root, args.branch.as_deref())?;
-        let value = new_context(&repo, &train)?;
-        if let Some(branch) = &args.branch {
-            ensure!(
-                branch == &value.branch,
-                "check out the open release train {} first",
-                value.branch
-            );
-        }
-        value
-    };
-    println!("{}", serde_json::to_string(&value)?);
-    Ok(())
-}
-
-pub fn track(args: &TrackArgs, root: &Path) -> Result<()> {
-    track_with_preview(args, root, serde_json::from_reader(std::io::stdin().lock())?)
-}
-
-fn track_with_preview(args: &TrackArgs, root: &Path, preview: ReleasePreview) -> Result<()> {
-    // cas-8e1b: track is the cut's first store write. Bring the store to the
-    // candidate's schema first, as the MCP runtime does; a failure stops the cut.
-    crate::migration::run_migrations(root, false)
-        .context("release track could not apply the candidate's migrations; nothing tracked")?;
-    let (repo, train) = open_train(root)?;
-    track_on_train(args, root, &repo, &train, preview)
-}
-// gate[G-121 release-verdict]: Release track checks (train branch, full SHA, train tip, version owner, input audit)
-fn track_on_train(
-    args: &TrackArgs,
-    root: &Path,
-    repo: &Path,
-    train: &cas_types::Task,
-    preview: ReleasePreview,
-) -> Result<()> {
-    let mut expected = new_context(repo, train)?;
-    let operations = crate::worktree::GitOperations::new(repo.to_path_buf());
-    let canonical_repo = operations.canonical_repo_key()?;
-    let _target_lock = crate::worktree::target_lock::lock_delivery_target(root, &canonical_repo, &expected.branch)?;
-    ensure!(
-        git(&repo, &["branch", "--show-current"])? == expected.branch,
-        crate::gates::tag("G-121", "release must be cut on the train branch")
-    );
-    ensure!(
-        args.commit.len() == 40 && args.commit.bytes().all(|c| c.is_ascii_hexdigit()),
-        crate::gates::tag("G-121", "release commit must be a full SHA")
-    );
-    ensure!(
-        git(&repo, &["rev-parse", "HEAD"])? == args.commit,
-        crate::gates::tag("G-121", "release commit must equal the train tip")
-    );
-    let path = receipt_path(root, &args.version)?;
-    fs::create_dir_all(path.parent().unwrap())?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path.parent().unwrap().join("tracking.lock"))?;
-    fs2::FileExt::lock_exclusive(&lock)?;
-    if path.exists() {
-        expected = serde_json::from_slice(&fs::read(&path)?)?;
-        ensure!(
-            expected.train_id == train.id,
-            crate::gates::tag("G-121", "version already belongs to another train")
-        );
-    }
-    if let Some(path) = &args.inputs {
-        expected.release_inputs = Some(read_cut_inputs(path, repo, &args.commit)?);
-    }
-    let previous_commit = expected.release_commit.replace(args.commit.clone());
-    if expected.first_child_commit.is_none() {
-        ensure!(
-            args.first_child.len() == 40 && args.first_child.bytes().all(|b| b.is_ascii_hexdigit()),
-            crate::gates::tag("G-121", "first child must be a full SHA")
-        );
-        git(
-            &repo,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                &args.first_child,
-                &args.commit,
-            ],
-        )?;
-        expected.first_child_epoch =
-            Some(git(&repo, &["show", "-s", "--format=%ct", &args.first_child])?.parse()?);
-        expected.first_child_commit = Some(args.first_child.clone());
-    }
-    let scope = &preview.scope;
-    ensure!(scope.final_release_sha == args.commit && scope.release_id == format!("v{}", args.version)
-        && scope.project_id == crate::cloud::resolve_canonical_id(root).context("project identity unavailable")?
-        && scope.repository == expected.repository && scope.release_tag.is_none() && scope.promotion_pr.is_none()
-        && scope.constituent_epic_ids == [train.id.clone()],
-        crate::gates::tag("G-121", "cut preview does not identify this train, release and commit"));
-    if let Some(inputs) = &expected.release_inputs {
-        ensure!(scope.included_task_ids == inputs.included_task_ids,
-            crate::gates::tag("G-121", "cut preview membership differs from the audited inputs"));
-    }
-    let mut bound = scope.clone();
-    bound.bind_reports(root).map_err(anyhow::Error::msg)?;
-    ensure!(bound.no_code_members == scope.no_code_members,
-        crate::gates::tag("G-121", "cut report proof differs from the recorded member reference"));
-    let mut rebuilt = ReleasePreview::from_members(scope.clone(), preview.members_by_id.clone());
-    rebuilt.candidate_build_seconds = preview.candidate_build_seconds;
-    rebuilt.allow_cut()?;
-    crate::release_reconcile::record_preview(root, repo, scope, serde_json::to_value(&rebuilt)?)
-        .map_err(anyhow::Error::msg)?;
-    // This is the cut boundary, before push/enqueue and independent of
-    // reminder availability. New tasks must not join the frozen lane.
-    let tasks = open_task_store(root)?;
-    crate::mcp::tools::core::task::release_train::mark_cut_trains(
-        root, repo, tasks.as_ref(), &train.id, &args.commit, &expected.integration, &scope.included_task_ids,
-    ).map_err(anyhow::Error::msg).context("could not persist release train cut markers")?;
-    // Review gaps belong to the cut receipt even when reminders are unavailable.
-    save(&path, &expected)?;
-    let tracking = (|| -> Result<()> {
-        let agents = open_agent_store(root)?.list(None)?;
-        let recipient =
-            crate::supervisor_notices::resolve(&agents, train.epic_verification_owner.as_deref(), None);
-        if train.epic_verification_owner.is_none() {
-            expected.owner = recipient.id.clone();
-        }
-        let reminders = open_reminder_store(root)?;
-        cancel_superseded_watches(root, &expected.train_id, &args.version, reminders.as_ref())?;
-        let mut existing = reminders.list_all_pending()?;
-        if previous_commit
-            .as_deref()
-            .is_some_and(|sha| sha != args.commit)
-        {
-            if let Some(old) = existing
-                .iter()
-                .find(|r| Some(r.id) == expected.landing_reminder)
-            {
-                reminders.cancel(old.id, &old.owner_id)?;
-            }
-            expected.landing_reminder = None;
-        }
-        existing.extend(reminders.list_recently_fired(7 * 24 * 3600)?);
-        // Save between effects; a crashed retry also recognizes the durable reminder row.
-        save(&path, &expected)?;
-        if recipient.id == "operator" {
-            println!(
-                "Release v{} tracking skipped: no reachable train supervisor; cut can continue",
-                args.version
-            );
-            return Ok(());
-        }
-        let landing = serde_json::json!({"commit": args.commit, "target_branch": expected.integration});
-        let publish = serde_json::json!({"tag": format!("v{}", args.version)});
-        for (event, filter, slot) in [
-            (
-                "branch_contained_in",
-                landing,
-                &mut expected.landing_reminder,
-            ),
-            ("tag_exists", publish, &mut expected.publish_reminder),
-        ] {
-            // A repaired train tip has its own landing condition; publication remains one version.
-            if slot.is_some() {
-                continue;
-            }
-            let found = existing.iter().find(|r| {
-                r.task_id.as_deref() == Some(&train.id)
-                    && r.message
-                        .starts_with(&format!("Release v{}:", args.version))
-                    && r.trigger_event.as_deref() == Some(event)
-                    && r.trigger_filter.as_ref() == Some(&filter)
-            });
-            *slot = Some(if let Some(reminder) = found {
-                reminder.id
-            } else {
-                reminders.create_with_scope(
-                    &recipient.id,
-                    None,
-                    &format!(
-                        "Release v{}: {event}; continue the release and inspect its receipt",
-                        args.version
-                    ),
-                    cas_store::ReminderTriggerType::Event,
-                    None,
-                    Some(event),
-                    Some(&filter),
-                    0,
-                    recipient.session.as_deref(),
-                    None,
-                    true,
-                    Some(&train.id),
-                )?
-            });
-        }
-        save(&path, &expected)?;
-        println!(
-            "Release v{} tracked: cross-session landing #{} and publication #{}",
-            args.version,
-            expected.landing_reminder.unwrap(),
-            expected.publish_reminder.unwrap()
-        );
-        Ok(())
-    })();
-    if let Err(error) = tracking {
-        eprintln!("Release train {} is frozen; reminder tracking unavailable: {error:#}. The cut can continue.", expected.branch);
-    }
-    Ok(())
-}
-
-/// A new version supersedes both old conditions for this train. The caller
-/// holds the project tracking lock, so simultaneous cuts cannot race this scan.
-fn cancel_superseded_watches(
-    root: &Path,
-    train_id: &str,
-    version: &str,
-    reminders: &dyn cas_store::ReminderStore,
-) -> Result<()> {
-    let current = semver::Version::parse(version)?;
-    let pending = reminders.list_all_pending()?;
-    for entry in fs::read_dir(root.join("releases"))? {
-        let path = entry?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(previous) = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.strip_prefix('v'))
-            .and_then(|s| semver::Version::parse(s).ok())
-        else {
-            continue;
-        };
-        if previous >= current {
-            continue;
-        }
-        let old: ReleaseContext = serde_json::from_slice(&fs::read(&path)?)?;
-        if old.train_id != train_id {
-            continue;
-        }
-        for id in [old.landing_reminder, old.publish_reminder]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(row) = pending.iter().find(|r| r.id == id) {
-                reminders.cancel(id, &row.owner_id)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 fn installed_at_root(root: &Path, repo: &str, version: &str) -> Result<bool> {
     let Some(context) = tracked_context(root, repo, version)? else {
         return Ok(false);
@@ -739,15 +351,15 @@ fn unmerged_factory_commit_count(repo: &Path, child: &cas_types::Task, tag_sha: 
 
 fn is_release_train_task(task: &cas_types::Task) -> bool {
     task.task_type == TaskType::Epic
-        && (crate::mcp::tools::core::task::release_train::is_release_train(task)
+        && (crate::mcp::tools::core::task::retired_trains::is_release_train(task)
             || task.effective_epic_branch().is_some_and(|lane| lane.starts_with("epic/release-train-")))
 }
 
-fn delivery_is_shipped(repo: &Path, child: &cas_types::Task, tag_sha: &str) -> bool {
+fn delivery_is_shipped(root: &Path, repo: &Path, child: &cas_types::Task, tag_sha: &str) -> bool {
     let Some(anchor) = crate::qa_batch::delivery_anchor(repo, child) else {
         return false;
     };
-    crate::qa_batch::release_tag_ships_delivery(repo, child.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str()), &anchor, tag_sha, &child.id)
+    crate::qa_batch::release_tag_ships_delivery(root, repo, child, &anchor, tag_sha)
 }
 
 fn published_later_tags(repo: &Path, tag: &str) -> Result<Vec<(String, String)>> {
@@ -804,13 +416,13 @@ fn preview_shipped_train(root: &Path, train_id: &str, tag: &str) -> Result<Strin
     let children = store.get_subtasks(train_id)?;
     let needs_later_tags = children.iter().any(|child| !child.is_terminal()
         && crate::qa_batch::delivery_anchor(&repo, child).is_some()
-        && !delivery_is_shipped(&repo, child, &tag_sha));
+        && !delivery_is_shipped(root, &repo, child, &tag_sha));
     let later_tags = if needs_later_tags { published_later_tags(&repo, tag)? } else { Vec::new() };
     let shipped_tags: std::collections::BTreeMap<_, _> = children.iter().filter_map(|child| {
-        if delivery_is_shipped(&repo, child, &tag_sha) {
+        if delivery_is_shipped(root, &repo, child, &tag_sha) {
             Some((child.id.clone(), tag.to_string()))
         } else {
-            later_tags.iter().find(|(_, sha)| delivery_is_shipped(&repo, child, sha))
+            later_tags.iter().find(|(_, sha)| delivery_is_shipped(root, &repo, child, sha))
                 .map(|(later_tag, _)| (child.id.clone(), later_tag.clone()))
         }
     }).collect();
@@ -993,11 +605,11 @@ pub(super) mod tests {
     }
 
     /// Shared with the release adapters' tests under a crate-unique name.
-    pub(in crate::cli) fn release_fixture() -> (tempfile::TempDir, PathBuf, Task, Agent, TrackArgs) {
+    pub(in crate::cli) fn release_fixture() -> (tempfile::TempDir, PathBuf, Task, Agent, FixtureRelease) {
         fixture()
     }
 
-    fn fixture() -> (tempfile::TempDir, PathBuf, Task, Agent, TrackArgs) {
+    fn fixture() -> (tempfile::TempDir, PathBuf, Task, Agent, FixtureRelease) {
         let temp = tempfile::TempDir::new().unwrap();
         let repo = temp.path();
         git(repo, &["init", "-b", "main"]).unwrap();
@@ -1076,261 +688,17 @@ pub(super) mod tests {
         )
         .unwrap();
         let sha = git(repo, &["rev-parse", "HEAD"]).unwrap();
-        let args = TrackArgs {
+        let args = FixtureRelease {
             commit: sha.clone(),
-            first_child: sha.clone(),
             version: "9.99.2".into(),
-            inputs: None,
         };
         (temp, root, train, owner, args)
     }
 
-    fn track(args: &TrackArgs, root: &Path) -> Result<()> {
-        let (repo, train) = open_train(root)?;
-        track_on_train(args, root, &repo, &train)
-    }
 
-    fn track_on_train(args: &TrackArgs, root: &Path, repo: &Path, train: &cas_types::Task) -> Result<()> {
-        let scope = cut_scope(root, repo, &args.commit, &args.version, Some(&train.id), args.inputs.as_deref())?;
-        super::track_on_train(args, root, repo, train, preview_scope(root, repo, scope)?)
-    }
 
-    #[test]
-    fn frozen_train_context_resolves_explicit_lane_from_local_alias_cas_5529() {
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        let (temp, root, mut train, _, tracking) = fixture();
-        train.labels.push(format!("release-train-frozen:{}:{}", chrono::Utc::now().timestamp(), tracking.commit));
-        open_task_store(&root).unwrap().update(&train).unwrap();
-        git(temp.path(), &["checkout", "-b", "sync-8b79"]).unwrap();
-        let _cwd = env.enter_dir(temp.path());
-        context(&ContextArgs { branch: train.branch.clone(), version: None }, &root).unwrap();
-        assert_eq!(git(temp.path(), &["branch", "--show-current"]).unwrap(), "sync-8b79");
-    }
 
-    #[test]
-    fn release_inventory_contract_roundtrip() {
-        use crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose;
-        let (temp, root, train, _, args) = fixture();
-        let scope = serde_json::to_value(cut_scope(&root, temp.path(), &args.commit, &args.version, Some(&train.id), None).unwrap()).unwrap();
-        assert!(ReleasePreview::from_members(serde_json::from_value(scope.clone()).unwrap(), BTreeMap::new()).allow_cut().is_ok());
-        // cas-a6c8: review/QA can close every member before the cut.
-        for (outcome, allowed) in [
-            (CassyMergeClose::AlreadyClosed, true),
-            (CassyMergeClose::Held("RELEASE_MEMBER_HELD: missing proof".into()), false),
-        ] {
-            let members = (0..13).map(|n| (format!("cas-{n:04x}"), outcome.clone())).collect();
-            let preview = ReleasePreview::from_members(serde_json::from_value(scope.clone()).unwrap(), members);
-            assert_eq!(preview.allow_cut().is_ok(), allowed);
-        }
-        // cas-be03: prowl's a201 cut held fourteen legacy members outside its two closed ones.
-        let mut members: BTreeMap<String, CassyMergeClose> = (0..14).map(|n| (format!("cas-1{n:03x}"),
-            CassyMergeClose::Held(if n < 12 { "RELEASE_MEMBER_REVERTED: ownership" } else { "MissingBase" }.into()))).collect();
-        members.extend(["cas-a001", "cas-a002"].map(|id| (id.to_string(), CassyMergeClose::AlreadyClosed)));
-        let mut legacy = ReleasePreview::from_members(serde_json::from_value(scope.clone()).unwrap(), members);
-        legacy.scope.included_task_ids = vec!["cas-a001".into(), "cas-a002".into()];
-        assert!(legacy.allow_cut().is_ok());
-        legacy.scope.included_task_ids.push("cas-1000".into());
-        assert!(legacy.allow_cut().is_err());
-        let mut preview = ReleasePreview::from_members(serde_json::from_value(scope.clone()).unwrap(), BTreeMap::from([
-            ("cas-0001".into(), CassyMergeClose::Held("REVIEW_MISSING: no approval".into())),
-            ("cas-0002".into(), CassyMergeClose::AlreadyClosed),
-            ("cas-0003".into(), CassyMergeClose::NotEligible),
-        ]));
-        assert!(preview.allow_cut().is_err());
-        preview.members_by_id.insert("cas-0004".into(), CassyMergeClose::Closed { notice: String::new() });
-        preview = ReleasePreview::from_members(preview.scope, preview.members_by_id);
-        preview.scope.included_task_ids = vec!["cas-0001".into(), "cas-0004".into()];
-        assert!(preview.allow_cut().is_err());
-        // Residuals outside this cut remain nonblocking.
-        preview.scope.included_task_ids = vec!["cas-0004".into()];
-        assert!(preview.allow_cut().is_ok());
-        preview.lane_ci_missing = vec!["cas-0004".into()];
-        assert!(preview.allow_cut().is_err());
-        preview.lane_ci_missing.clear();
-        assert_eq!((preview.members, preview.would_close, preview.would_hold, preview.already_closed, preview.not_eligible), (4, 1, 1, 1, 1));
-        assert_eq!(preview.by_reason["REVIEW_MISSING"], 1);
-        super::track_on_train(&args, &root, temp.path(), &train, preview.clone()).unwrap();
-        let tree = crate::release_reconcile::final_tree(temp.path(), &args.commit).unwrap();
-        let key = cas_store::release_reconcile_store::ReleaseOperationKey {
-            project_id: "release-fixture".into(), release_id: format!("v{}", args.version),
-            final_release_sha: tree,
-        };
-        let saved = cas_store::release_reconcile_store::load_release_operation(&root, &key).unwrap().unwrap();
-        assert_eq!(saved["preview"], serde_json::to_value(&preview).unwrap());
-        assert_eq!(saved["members"], serde_json::json!({})); // A dry run never commits a close.
-        assert!(crate::release_reconcile::completed_operation(&root, &key).unwrap().is_none());
-        let mut changed = preview.scope.clone();
-        changed.included_task_ids.push("cas-unshipped".into());
-        assert!(crate::release_reconcile::record_preview(&root, temp.path(), &changed,
-            serde_json::to_value(&preview).unwrap()).unwrap_err().contains("RELEASE_IDENTITY_CHANGED"));
-    }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn derived_no_code_proof_tracks_and_closes_once_cas_2ecc() {
-        use crate::qa_batch::{ReleaseProofKind, ReleaseProofRef};
-        use crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose;
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        let (temp, root, _, owner, mut args) = fixture();
-        args.version = env!("CARGO_PKG_VERSION").into();
-        let repo = temp.path();
-        fs::write(root.join("config.toml"), format!(
-            "[project]\ncanonical_id='release-fixture'\n[verification]\nenabled=false\n[factory]\nartifacts_root={:?}\n",
-            root.join("artifacts").display().to_string(),
-        )).unwrap();
-        env.set("CAS_AGENT_ID", &owner.id);
-        env.set("CAS_AGENT_NAME", &owner.name);
-        env.set("CAS_AGENT_ROLE", "supervisor");
-        let tasks = open_task_store(&root).unwrap();
-        for id in ["cas-e3041", "cas-ef2b", "cas-undeclared", "cas-closed"] {
-            let mut task = Task::new(id.into(), "No-code report".into());
-            task.origin_project = Some("release-fixture".into());
-            task.execution_note = Some("no-code".into());
-            task.status = if id == "cas-closed" { TaskStatus::Closed } else { TaskStatus::AwaitingMerge };
-            if id == "cas-closed" {
-                task.external_ref = Some("https://example.slack.com/archives/reports/p123456789".into());
-            }
-            task.risk = vec![cas_types::TaskRisk::None];
-            tasks.add(&task).unwrap();
-        }
-        let path = root.join("artifacts/cas-e3041/report.md");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "# Report\nRecorded findings.\n").unwrap();
-        let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
-        let artifact = crate::artifacts::publish(&crate::artifacts::PublishContext {
-            store: &artifacts,
-            roots: crate::artifacts::paths::PublishRoots::new(&root, &root.join("artifacts"), "cas-e3041"),
-            task_id: "cas-e3041".into(), cloud: None,
-        }, &path).unwrap().artifact;
-        for id in ["cas-e3041", "cas-ef2b", "cas-undeclared"] {
-            let mut task = tasks.get(id).unwrap();
-            task.external_ref = Some(format!("artifact:{}", artifact.id));
-            tasks.update(&task).unwrap();
-        }
-        let proof = ReleaseProofRef {
-            kind: ReleaseProofKind::Report, artifact_id: artifact.id.clone(),
-            sha256: artifact.sha256.clone(), size_bytes: artifact.size_bytes,
-            reviewed_sha: args.commit.clone(), receipt_id: None,
-        };
-        let inputs = root.join("input-audit.json");
-        fs::write(&inputs, serde_json::to_vec(&serde_json::json!({
-            "checked_sha": args.commit, "included_task_ids": ["cas-e3041"],
-        })).unwrap()).unwrap();
-        args.inputs = Some(inputs.clone());
-        let train = tasks.get("cas-a001").unwrap();
-        // A local publication is not portable proof until Cloud commits it.
-        assert_eq!(artifact.status, "local");
-        assert!(artifact.cloud_artifact_id.is_none());
-        assert!(track_on_train(&args, &root, repo, &train).unwrap_err().to_string()
-            .starts_with("RELEASE_NO_CODE_PROOF_BINDING"));
-        assert!(!receipt_path(&root, &args.version).unwrap().exists());
-        assert!(!crate::mcp::tools::core::task::release_train::is_cut_train(
-            &tasks.get(&train.id).unwrap()));
-        artifacts.mark_uploaded(&artifact.id, "cloud-report").unwrap();
-        artifacts.mark_committed(&artifact.id, None).unwrap();
-        for (id, reference) in [("cas-e3041", None), ("cas-e3041", Some("art-absent")),
-            ("cas-ef2b", Some(artifact.id.as_str()))] {
-            let mut member = tasks.get(id).unwrap();
-            member.external_ref = reference.map(str::to_string);
-            tasks.update(&member).unwrap();
-            fs::write(&inputs, serde_json::to_vec(&serde_json::json!({
-                "checked_sha": args.commit, "included_task_ids": [id],
-            })).unwrap()).unwrap();
-            assert!(track_on_train(&args, &root, repo, &train).is_err());
-            assert!(!receipt_path(&root, &args.version).unwrap().exists());
-            assert!(!crate::mcp::tools::core::task::release_train::is_cut_train(&tasks.get(&train.id).unwrap()));
-        }
-        let mut member = tasks.get("cas-e3041").unwrap();
-        member.external_ref = Some(artifact.id.clone());
-        tasks.update(&member).unwrap();
-        fs::write(&inputs, serde_json::to_vec(&serde_json::json!({
-            "checked_sha": args.commit, "included_task_ids": ["cas-e3041"],
-        })).unwrap()).unwrap();
-        let mut foreign = tasks.get("cas-e3041").unwrap();
-        foreign.origin_project = Some("other-project".into());
-        tasks.update(&foreign).unwrap();
-        assert!(track_on_train(&args, &root, repo, &train).unwrap_err().to_string()
-            .starts_with("RELEASE_NO_CODE_PROOF_BINDING"));
-        assert!(!crate::mcp::tools::core::task::release_train::is_cut_train(
-            &tasks.get(&train.id).unwrap()));
-        foreign.origin_project = Some("release-fixture".into());
-        tasks.update(&foreign).unwrap();
-        // A historical completed report's request link is not rebound as a
-        // new artifact. This does not exempt current members from approvals.
-        fs::write(&inputs, serde_json::to_vec(&serde_json::json!({
-            "checked_sha": args.commit, "included_task_ids": ["cas-e3041", "cas-closed"],
-        })).unwrap()).unwrap();
-        let pending = cut_scope(&root, repo, &args.commit, &args.version, Some(&train.id), args.inputs.as_deref()).unwrap();
-        assert!(!pending.no_code_members.contains_key("cas-closed"));
-        fs::write(&inputs, serde_json::to_vec(&serde_json::json!({
-            "checked_sha": args.commit, "included_task_ids": ["cas-e3041"],
-        })).unwrap()).unwrap();
-        // Portable report bytes alone do not approve its delivery.
-        assert!(track_on_train(&args, &root, repo, &train).is_err());
-        let boundary = cas_types::VerificationProofBoundary::task_at(cas_types::RepositoryProofBoundary {
-            peer_premerge: None, repository_root: repo.display().to_string(), worktree_root: repo.display().to_string(),
-            head_commit: args.commit.clone(), state_digest: String::new(), target_branch: None,
-            anchor_commits: vec![args.commit.clone()],
-        });
-        let dispatch = cas_store::create_verification_dispatch_bound(&root, "cas-e3041", "worker", &owner.id,
-            &boundary, chrono::Utc::now() + chrono::Duration::hours(1), false).unwrap();
-        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
-        conn.execute("UPDATE verification_dispatches SET state='resolved' WHERE id=?", [&dispatch.id]).unwrap();
-        conn.execute("INSERT INTO verifications (id,task_id,verification_type,status,created_at,dispatch_id) VALUES ('ver-report','cas-e3041','task','approved',?1,?2)",
-            rusqlite::params![chrono::Utc::now().to_rfc3339(), dispatch.id]).unwrap();
-        track_on_train(&args, &root, repo, &train).unwrap();
-        let context: ReleaseContext = serde_json::from_slice(
-            &fs::read(receipt_path(&root, &args.version).unwrap()).unwrap(),
-        ).unwrap();
-        let tag = format!("v{}", args.version);
-        git(repo, &["tag", &tag]).unwrap();
-        let scope = super::super::release_adapters::tag_scope(
-            &root, repo, Some(&context), &train.id, &tag, &args.commit,
-        ).unwrap();
-        assert_eq!(scope.no_code_members.get("cas-e3041"), Some(&vec![proof.clone()]));
-        // A legacy publication may already contain an explicitly included,
-        // unbound report. It remains a residual and cannot borrow external_ref.
-        let inventory = crate::qa_batch::resolve_release_inventory(&root, repo, &scope).unwrap();
-        assert!(!inventory.deliveries.iter().any(|d| d.task_id == "cas-undeclared"));
-        assert!(!inventory.exceptions.iter().any(|d| d.task_id == "cas-undeclared"));
-        let mut legacy = scope.clone();
-        legacy.no_code_members.clear();
-        let unbound = crate::qa_batch::resolve_release_inventory(&root, repo, &legacy).unwrap();
-        let held = crate::release_reconcile::reconcile_release(
-            &root, &legacy, &unbound, crate::release_reconcile::ReconcileTrigger::Publish { tag },
-        ).await.unwrap();
-        assert_eq!(tasks.get("cas-e3041").unwrap().status, TaskStatus::AwaitingMerge);
-        assert!(held.residuals.iter().any(|r| r.task_id == "cas-e3041"));
-        let mut undeclared = scope.clone();
-        undeclared.no_code_members.insert("cas-undeclared".into(), vec![proof.clone()]);
-        let extra = crate::qa_batch::resolve_release_inventory(&root, repo, &undeclared).unwrap();
-        assert!(crate::release_reconcile::reconcile_release(
-            &root, &undeclared, &extra, crate::release_reconcile::ReconcileTrigger::Backfill,
-        ).await.unwrap_err().starts_with("RELEASE_IDENTITY_CHANGED"));
-        // Release close now requires an approval bound to the report's own
-        // anchor, independently of the release-wide reviewed commit.
-        cas_store::import_qa_batch_receipt(&root, &cas_store::QaBatchReceipt {
-            schema_version: cas_store::RELEASE_VERDICT_SCHEMA, id: "qab-report-approved".into(),
-            project_id: "release-fixture".into(), ledger_artifact_id: "art-review".into(),
-            ledger_path: "/peer/report-review.md".into(), ledger_sha256: "b".repeat(64),
-            ledger_size_bytes: 20, staging_sha: args.commit.clone(),
-            task_heads: std::collections::BTreeMap::from([("cas-e3041".into(), args.commit.clone())]),
-            recorder_agent_id: "supervisor".into(), recorded_at: chrono::Utc::now().to_rfc3339(),
-            release_tag: None, ledger_author_id: Some("reviewer".into()),
-            ledger_author_role: Some("sub_agent".into()), author_overrides: Default::default(), imported: true,
-        }).unwrap();
-        let first = crate::release_reconcile::reconcile_release(
-            &root, &scope, &inventory, crate::release_reconcile::ReconcileTrigger::Backfill,
-        ).await.unwrap();
-        assert!(matches!(first.members.get("cas-e3041"), Some(CassyMergeClose::Closed { .. })), "{first:?}");
-        let closed = tasks.get("cas-e3041").unwrap();
-        assert_eq!(closed.status, TaskStatus::Closed);
-        let replay_inventory = crate::qa_batch::resolve_release_inventory(&root, repo, &scope).unwrap();
-        crate::release_reconcile::reconcile_release(
-            &root, &scope, &replay_inventory, crate::release_reconcile::ReconcileTrigger::Backfill,
-        ).await.unwrap();
-        assert_eq!(tasks.get("cas-e3041").unwrap().closed_at, closed.closed_at);
-        assert_eq!(tasks.get("cas-ef2b").unwrap().status, TaskStatus::AwaitingMerge);
-    }
 
     #[test]
     fn release_inventory_resolves_nested_and_unclosed_structured_deliveries() {
@@ -1404,6 +772,7 @@ pub(super) mod tests {
             ("cas-b00d", "successor"),
             ("cas-b00e", "unstarted"),
             ("cas-b00f", "new_cycle"),
+            ("cas-b010", "no_code_undeclared"),
         ] {
             let mut t = code.clone();
             t.id = id.into();
@@ -1438,6 +807,12 @@ pub(super) mod tests {
                 }
                 "cancelled" => {
                     t.status = TaskStatus::Cancelled;
+                }
+                "no_code_undeclared" => {
+                    // cas-d175: unstarted no-code task whose anchor is its start base.
+                    t.status = TaskStatus::Open;
+                    t.execution_note = Some("no-code".into());
+                    t.deliverables.factory_branch_anchor = Some(base.clone());
                 }
                 "missing_mapping" => {
                     git(repo, &["checkout", "-b", "unshipped", &base]).unwrap();
@@ -1646,91 +1021,131 @@ pub(super) mod tests {
         assert!(crate::qa_batch::resolve_release_inventory(&root, repo, &wrong).is_err());
     }
 
+
     #[test]
-    fn release_tracking_and_installed_notice_are_restart_safe() {
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-        crate::store::known_repos::ensure_host_schema().unwrap();
-        let (temp, root, mut train, owner, mut args) = fixture();
-        // A pending notice must remain deliverable after the binary upgrades.
-        args.version = "0.1.0".into();
+    fn audited_preview_proves_authorized_assembly_after_fragment_folding_cas_ae1f() {
+        use crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose;
+        use crate::qa_batch::ReleaseInventoryCode;
+        use cas_types::{AuthorizedMergeSource, FactoryBranchStart, PortablePremergeApproval};
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, train, owner, track) = fixture();
         let repo = temp.path();
-        let sha = args.commit.clone();
-        let audit = serde_json::json!({"checked_sha": sha, "epic_refs": ["origin/epic/constituent"],
-            "deferred_tasks": {"cas-0002": "next release"}, "included_task_ids": []});
-        let audit_path = root.join("input-audit.json");
-        fs::write(&audit_path, serde_json::to_vec(&audit).unwrap()).unwrap();
-        args.inputs = Some(audit_path);
-        track_on_train(&args, &root, repo, &train).unwrap();
-        track_on_train(&args, &root, repo, &train).unwrap();
-        let reminders = open_reminder_store(&root).unwrap();
-        let pending = reminders.list_all_pending().unwrap();
-        assert_eq!(pending.len(), 2);
-        for reminder in &pending {
-            assert!(reminder.cross_session);
-            assert_eq!(reminder.task_id.as_deref(), Some(train.id.as_str()));
-            assert_eq!(reminder.owner_id, owner.id);
-            reminders.mark_fired(reminder.id, None).unwrap();
-        }
-        track_on_train(&args, &root, repo, &train).unwrap();
-        assert!(reminders.list_all_pending().unwrap().is_empty());
-        let recorded: ReleaseContext =
-            serde_json::from_slice(&fs::read(receipt_path(&root, &args.version).unwrap()).unwrap())
-                .unwrap();
-        assert_eq!(recorded.release_inputs.map(|i| serde_json::to_value(i).unwrap()), Some(audit));
-        assert_eq!(recorded.first_child_commit.as_deref(), Some(sha.as_str()));
-        assert_eq!(
-            recorded.first_child_epoch,
-            Some(
-                git(repo, &["show", "-s", "--format=%ct", &sha])
-                    .unwrap()
-                    .parse()
-                    .unwrap()
-            )
-        );
-        // Installing reconciles the train from its published tag, so publish it.
-        let bare = repo.join("origin.git");
-        git(repo, &["init", "--bare", bare.to_str().unwrap()]).unwrap();
-        // Keep the GitHub identity the release scope needs; transport goes local.
-        git(repo, &["config", &format!("url.{}.insteadOf", bare.display()), "https://github.com/Example/Repo.git"]).unwrap();
-        let tag = format!("v{}", args.version);
-        git(repo, &["tag", "-a", &tag, "-m", "release", &sha]).unwrap();
-        git(repo, &["push", "origin", train.branch.as_deref().unwrap(), &tag]).unwrap();
-        // Core may roll to the next train before the host installs.
-        train.status = cas_types::TaskStatus::Closed;
-        train.epic_verification_owner = None;
-        open_task_store(&root).unwrap().update(&train).unwrap();
-        assert!(!installed_at_root(&root, "example/other", &args.version).unwrap());
-        let publication_path = root.join("publication.json");
-        fs::write(&publication_path, serde_json::to_vec(&serde_json::json!({
-            "tag_name": tag, "draft": false, "published_at": "2026-11-05T23:00:00Z",
+        let git = |args: &[&str]| super::git(repo, args).unwrap();
+        let write = |path: &str, contents: &str| {
+            let path = repo.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        };
+        let product = "first_run.rs";
+        write(product, "fn first_run() { baseline(); }\n");
+        write("docs/PRODUCT_OVERVIEW.md", "# Product\n\n## Primary Journeys\n\nBaseline.\n");
+        write("docs/qa/journeys.yaml", "version: 1\nbug_families: {}\njourneys: []\ninvariants: {}\n");
+        git(&["add", product, "docs"]);
+        git(&["commit", "-qm", "baseline"]);
+        let source_base = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-qb", "source"]);
+        write(product, "fn first_run() { delivered(); }\n");
+        git(&["commit", "-qam", "source delivery"]);
+        write("docs/product-overview.d/cas-source.md", "## Primary Journeys\n\nNew first-run behavior.\n");
+        write("docs/qa/bug-families/first-run.yaml", "title: First run\ntasks: [cas-source]\n");
+        git(&["add", "docs"]);
+        git(&["commit", "-qm", "source fragments"]);
+        let source_head = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", train.branch.as_deref().unwrap()]);
+        git(&["commit", "-qm", "assembly baseline", "--allow-empty"]);
+        let assembly_base = git(&["rev-parse", "HEAD"]);
+        git(&["merge", "--no-ff", "-qm", "authorized source import", "source"]);
+        let assembly_head = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "-qm", "freeze train", "--allow-empty"]);
+        let audited = git(&["rev-parse", "HEAD"]);
+        let fold = Command::new("python3")
+            .args(["-c", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/doc-fragments.py")), "compile", "--root"])
+            .arg(repo).output().unwrap();
+        assert!(fold.status.success(), "{fold:?}");
+        assert!(!repo.join("docs/product-overview.d/cas-source.md").exists());
+        assert!(!repo.join("docs/qa/bug-families/first-run.yaml").exists());
+        git(&["add", "docs"]);
+        git(&["commit", "-qm", &format!("release: v{}", track.version)]);
+        let prepared = git(&["rev-parse", "HEAD"]);
+
+        let tasks = open_task_store(&root).unwrap();
+        let project = crate::cloud::resolve_canonical_id(&root).unwrap();
+        let target = WorkTarget { repo_selector: format!("project:{project}"), target_branch: "main".into() };
+        let delivery = |id: &str, base, head: &str, status| {
+            let mut task = Task::new(id.into(), id.into());
+            task.origin_project = Some(project.clone());
+            task.status = status;
+            task.labels.push("force-verifier".into());
+            task.deliverables.work_target = Some(target.clone());
+            task.deliverables.factory_branch_start = Some(FactoryBranchStart {
+                work_target: target.clone(), base_sha: base, branch: id.into(), assignee: "worker".into(),
+            });
+            task.deliverables.factory_branch_anchor = Some(head.into());
+            task.deliverables.premerge_approval = Some(PortablePremergeApproval {
+                verdict_id: format!("verdict-{id}"), dispatch_id: format!("dispatch-{id}"),
+                approved_anchor: head.into(), delivery_cycle: task.deliverables.delivery_cycle,
+            });
+            task
+        };
+        let source = delivery("cas-source", source_base.clone(), &source_head, TaskStatus::Closed);
+        let mut assembly = delivery("cas-assembly", assembly_base, &assembly_head, TaskStatus::AwaitingMerge);
+        assembly.deliverables.authorized_merge_sources.push(AuthorizedMergeSource {
+            commit: source_head, supervisor_id: owner.id, work_target: target,
+        });
+        tasks.add(&source).unwrap();
+        tasks.add(&assembly).unwrap();
+        let inputs = root.join("release-inputs.json");
+        fs::write(&inputs, serde_json::to_vec(&serde_json::json!({
+            "checked_sha": audited, "included_task_ids": [source.id, assembly.id],
         })).unwrap()).unwrap();
-        let before = open_task_store(&root).unwrap().get(&train.id).unwrap();
-        for _ in 0..2 {
-            installed(&InstalledArgs {
-                receipt: publication_path.clone(), repo: "example/repo".into(), failed_attempts: None,
-            }, Some(&root)).unwrap();
-        }
-        let after = open_task_store(&root).unwrap().get(&train.id).unwrap();
-        assert_eq!(after.status, TaskStatus::Closed);
-        assert_eq!(after.closed_at, before.closed_at);
-        assert_eq!(after.updated_at, before.updated_at);
-        let rows = crate::store::open_prompt_queue_store(&root)
-            .unwrap()
-            .peek_all(10)
-            .unwrap();
-        // One post-release notice and one closeout notice from the shared operation.
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|row| row.target == owner.name));
-        assert!(rows.iter().any(|row| row.prompt.contains("kind=\"release_closeout\"")));
-        assert!(crate::supervisor_notices::is_action_envelope(
-            &rows[0].prompt
-        ));
-        fs::write(&publication_path, serde_json::to_vec(&serde_json::json!({
-            "tag_name": "v999.0.0", "draft": false, "published_at": "2026-11-05T23:00:00Z",
-        })).unwrap()).unwrap();
-        assert!(installed(&InstalledArgs {
-            receipt: publication_path, repo: "example/repo".into(), failed_attempts: None,
-        }, Some(&root)).is_err());
+        let record_proof = |id: &str, staging_sha, schema_version| {
+            cas_store::import_qa_batch_receipt(&root, &cas_store::QaBatchReceipt {
+                id: id.into(), staging_sha, schema_version, project_id: project.clone(),
+                ledger_artifact_id: format!("art-{id}"), ledger_path: "/peer/qa.md".into(),
+                ledger_sha256: "a".repeat(64), ledger_size_bytes: 10,
+                task_heads: BTreeMap::from([(assembly.id.clone(), assembly_head.clone())]),
+                recorder_agent_id: "supervisor".into(), recorded_at: "2026-11-11T00:00:00Z".into(),
+                release_tag: None, ledger_author_id: Some("reviewer".into()), ledger_author_role: Some("sub_agent".into()),
+                author_overrides: BTreeMap::new(), imported: true,
+            }).unwrap();
+        };
+        record_proof("qrel-stale", source_base.clone(), cas_store::RELEASE_VERDICT_SCHEMA);
+        let mut args = PreviewArgs { scope: None, commit: Some(prepared), version: Some(track.version),
+            inputs: Some(inputs), train: Some(train.id) };
+        let _cwd = env.enter_dir(repo);
+        let missing = preview_release_close(&args, &root).unwrap();
+        assert_eq!(missing.scope.reviewed_sha, audited);
+        assert!(missing.scope.proof_refs.is_empty());
+        record_proof("qab-current", audited.clone(), cas_store::QA_BATCH_RECEIPT_SCHEMA);
+        let preview = preview_release_close(&args, &root).unwrap();
+        assert_eq!(preview.scope.reviewed_sha, audited);
+        assert_eq!(preview.scope.proof_refs.iter().map(|proof| proof.receipt_id.as_deref()).collect::<Vec<_>>(), [Some("qab-current")]);
+        assert!(matches!(preview.members_by_id.get(&source.id), Some(CassyMergeClose::AlreadyClosed)));
+        assert!(matches!(preview.members_by_id.get(&assembly.id), Some(CassyMergeClose::Closed { .. })), "{:?}", preview.members_by_id);
+        args.inputs = None;
+        assert_eq!(preview_release_close(&args, &root).unwrap().scope.reviewed_sha, source_base);
+
+        let expect_hold = |scope, code: ReleaseInventoryCode| {
+            let preview = preview_scope(&root, repo, scope).unwrap();
+            assert!(matches!(preview.members_by_id.get(&assembly.id), Some(CassyMergeClose::Held(gate))
+                if *gate == code.close_gate()), "{:?}", preview.members_by_id);
+        };
+        let mut no_grant = assembly.clone();
+        no_grant.deliverables.authorized_merge_sources.clear();
+        tasks.update(&no_grant).unwrap();
+        expect_hold(preview.scope.clone(), ReleaseInventoryCode::UnprovenContent);
+        tasks.update(&assembly).unwrap();
+        let mut stale_review = source.clone();
+        stale_review.deliverables.premerge_approval.as_mut().unwrap().delivery_cycle += 1;
+        tasks.update(&stale_review).unwrap();
+        expect_hold(preview.scope.clone(), ReleaseInventoryCode::UnprovenContent);
+        tasks.update(&source).unwrap();
+        git(&["restore", "--source", &source_base, "--", product]);
+        git(&["commit", "-qam", "restore pre-delivery source"]);
+        let mut dropped = preview.scope;
+        dropped.final_release_sha = git(&["rev-parse", "HEAD"]);
+        expect_hold(dropped, ReleaseInventoryCode::Reverted);
     }
 
     /// cas-8e1b: a candidate one additive column ahead of the live store, as in
@@ -1795,63 +1210,7 @@ pub(super) mod tests {
              PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
     }
 
-    /// cas-8e1b: `release track` is the cut's first store write; on a lagging
-    /// store it applies the candidate's migrations before reading the train.
-    /// The cut runs in a Cassy worktree and names the live store by CAS_ROOT.
-    #[test]
-    fn candidate_track_migrates_a_lagging_store_cas_8e1b() {
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        crate::store::known_repos::ensure_host_schema().unwrap();
-        let (temp, root, train, _owner, args) = fixture();
-        fs::write(root.join("config.toml"),
-            "[project]\ncanonical_id = \"release-fixture\"\n\n[factory]\nrelease_train = true\n").unwrap();
-        let worktree = root.join("worktrees").join("cut");
-        git(temp.path(), &["checkout", "main"]).unwrap();
-        git(temp.path(), &["worktree", "add", worktree.to_str().unwrap(), train.branch.as_deref().unwrap()]).unwrap();
-        env.set("CAS_ROOT", &root);
-        let _cwd = env.enter_dir(&worktree);
-        let scope = cut_scope(&root, &worktree, &args.commit, &args.version, Some(&train.id), None).unwrap();
-        let preview = preview_scope(&root, &worktree, scope).unwrap();
-        lag_one_column(&root);
-        track_with_preview(&args, &root, preview).unwrap();
-        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
-        assert!(conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'review_dispatch_id')",
-            [], |row| row.get::<_, bool>(0)).unwrap());
-        assert_eq!(serde_json::from_slice::<ReleaseContext>(&fs::read(receipt_path(&root, &args.version).unwrap()).unwrap())
-            .unwrap().train_id, train.id);
-    }
 
-    #[test]
-    fn failed_install_notice_reaches_owner_once_cas_fed1() {
-        use clap::Parser;
-        let _env = crate::test_support::TestEnvGuard::temp_home();
-        crate::store::known_repos::ensure_host_schema().unwrap();
-        let (temp, root, mut train, owner, mut tracking) = fixture();
-        tracking.version = "0.1.0".into();
-        track_on_train(&tracking, &root, temp.path(), &train).unwrap();
-        // The receipt retains ownership after the release train has rolled over.
-        train.status = TaskStatus::Closed;
-        train.epic_verification_owner = None;
-        open_task_store(&root).unwrap().update(&train).unwrap();
-        let publication = root.join("failed-publication.json");
-        let before = open_task_store(&root).unwrap().get(&train.id).unwrap();
-        fs::write(&publication, r#"{"tag_name":"v0.1.0","draft":false,"published_at":"2026-11-05T23:00:00Z"}"#).unwrap();
-        let cli = super::super::Cli::try_parse_from([
-            "cas", "release", "installed", "--receipt", publication.to_str().unwrap(),
-            "--repo", "example/repo", "--failed-attempts", "3",
-        ]).unwrap();
-        let Some(super::super::Commands::Release(super::super::ReleaseCommands::Installed(args))) = cli.command else { panic!("wrong command"); };
-        for _ in 0..2 { installed(&args, Some(&root)).unwrap(); }
-        let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].target, owner.name);
-        assert!(crate::supervisor_notices::is_action_envelope(&rows[0].prompt));
-        let notices = crate::store::open_supervisor_queue_store(&root).unwrap()
-            .get_by_transition_key(&format!("supervisor-notice:release_post_publish_failed:{}:0.1.0:{}", train.id, owner.id)).unwrap();
-        assert!(notices.is_some());
-        // There is deliberately no published tag or Git transport for reconciliation.
-        assert_eq!(open_task_store(&root).unwrap().get(&train.id).unwrap().updated_at, before.updated_at);
-    }
 
     #[test]
     fn release_git_child_has_a_deadline() {
@@ -1863,178 +1222,7 @@ pub(super) mod tests {
         ).is_err());
     }
 
-    #[tokio::test]
-    async fn a_cut_train_sends_new_tasks_to_a_fresh_train_cas_2b8d() {
-        use rmcp::handler::server::wrapper::Parameters;
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        crate::store::known_repos::ensure_host_schema().unwrap();
-        let (temp, root, train, _, mut args) = fixture();
-        let repo = temp.path();
-        let store = open_task_store(&root).unwrap();
-        let origin = tempfile::tempdir().unwrap();
-        git(origin.path(), &["init", "--bare"]).unwrap();
-        git(repo, &["config", &format!("url.{}.insteadOf", origin.path().display()), "https://github.com/Example/Repo.git"]).unwrap();
-        let mut worker = Agent::new_with_role("rollover-worker-id".into(), "rollover-worker".into(), AgentRole::Worker);
-        worker.factory_session = Some("rollover-session".into());
-        open_agent_store(&root).unwrap().register(&worker).unwrap();
-        let old_main = git(repo, &["rev-parse", "main"]).unwrap();
-        git(repo, &["branch", "-f", "main", "HEAD"]).unwrap();
-        git(repo, &["update-ref", "refs/remotes/origin/main", "main"]).unwrap();
-        git(repo, &["commit", "--allow-empty", "-qm", "contained work"]).unwrap();
-        let contained = git(repo, &["rev-parse", "HEAD"]).unwrap();
-        git(repo, &["commit", "--allow-empty", "-qm", "cut work"]).unwrap();
-        args.commit = git(repo, &["rev-parse", "HEAD"]).unwrap();
-        let divergent = git(repo, &["commit-tree", &format!("main^{{tree}}"), "-p", "main", "-m", "other work"]).unwrap();
-        let rows = [
-            ("cas-b001", "epic/stale", old_main.as_str(), -1, true),
-            ("cas-b002", "epic/contained", contained.as_str(), -1, true),
-            ("cas-b003", "epic/fresh", "main", 1, false),
-            ("cas-b004", "epic/older-copy", args.commit.as_str(), -1, true),
-            ("cas-b005", "epic/newer-copy", args.commit.as_str(), 1, false),
-            ("cas-b006", "epic/divergent", divergent.as_str(), -1, false),
-        ];
-        for (id, lane, tip, age, _) in rows {
-            git(repo, &["branch", lane, tip]).unwrap();
-            let mut sibling = train.clone();
-            sibling.id = id.into();
-            sibling.branch = Some(lane.into());
-            sibling.created_at += chrono::Duration::seconds(age);
-            store.add(&sibling).unwrap();
-        }
-        let unfinished = Task::new("cas-b007".into(), "Unfinished stale work".into());
-        store.create_atomic(&unfinished, &[], Some("cas-b001"), None).unwrap();
-        // Trains are opt-in (GH #1613); this case covers the next train.
-        fs::write(root.join("config.toml"),
-            "[project]\ncanonical_id = \"release-fixture\"\n\n[factory]\nrelease_train = true\n").unwrap();
-        let compatible = git(repo, &["commit-tree", "main^{tree}", "-p", "main", "-m", "unmerged current-base delivery"]).unwrap();
-        let incompatible = git(repo, &["commit-tree", &format!("{old_main}^{{tree}}"), "-p", &old_main, "-m", "unmerged old-base delivery"]).unwrap();
-        let mut carry = Vec::new();
-        for (id, status, anchor) in [
-            ("cas-c001", TaskStatus::Open, None),
-            ("cas-c002", TaskStatus::InProgress, None),
-            ("cas-c003", TaskStatus::AwaitingMerge, Some(compatible)),
-            ("cas-c004", TaskStatus::AwaitingMerge, Some(incompatible)),
-        ] {
-            let mut child = Task::new(id.into(), "Unfinished delivery".into());
-            child.status = status;
-            child.assignee = Some(worker.name.clone());
-            child.deliverables.work_target = Some(WorkTarget { repo_selector: "project:fixture".into(), target_branch: train.branch.clone().unwrap() });
-            if let Some(anchor) = anchor {
-                let branch = format!("factory/{id}");
-                git(repo, &["branch", &branch, &anchor]).unwrap();
-                child.deliverables.factory_branch_anchor = Some(anchor);
-                child.deliverables.parked_branch = Some(branch);
-            }
-            store.create_atomic(&child, &[], Some(&train.id), None).unwrap();
-            carry.push(child);
-        }
-        let _cwd = env.enter_dir(temp.path());
-        track(&args, &root).unwrap();
-        let successor = store.get_parent_epic(&carry[0].id).unwrap().unwrap();
-        assert_ne!(successor.id, train.id);
-        let lane = successor.effective_epic_branch().unwrap();
-        assert_eq!(git(repo, &["rev-parse", lane]).unwrap(), git(repo, &["rev-parse", "main"]).unwrap());
-        for child in &carry {
-            let moved = store.get(&child.id).unwrap();
-            assert_eq!(store.get_parent_epic(&child.id).unwrap().unwrap().id, successor.id);
-            assert_eq!(moved.deliverables.work_target.as_ref().unwrap().target_branch, lane);
-            assert_eq!(moved.deliverables.factory_branch_anchor, child.deliverables.factory_branch_anchor);
-            assert_eq!(moved.status, if child.id == "cas-c004" { TaskStatus::Open } else { child.status });
-        }
-        assert_eq!(store.get_parent_epic("cas-b007").unwrap().unwrap().id, successor.id);
-        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
-        let notices: Vec<serde_json::Value> = queue.peek_all(100).unwrap().iter()
-            .filter_map(|row| row.prompt.lines().last().and_then(|line| serde_json::from_str(line).ok())).collect();
-        for child in &carry {
-            let notice = notices.iter().find(|row| row["task_id"] == child.id).unwrap();
-            assert_eq!(notice["target_train"], successor.id);
-            assert_eq!(notice["target_branch"], lane);
-            assert_eq!(notice["requires_target_merge"], child.id == "cas-c004", "{}", child.id);
-        }
 
-        for (id, _, _, _, retired) in rows {
-            let sibling = store.get(id).unwrap();
-            assert_eq!(crate::mcp::tools::core::task::release_train::is_cut_train(&sibling), retired, "{id}");
-            assert_eq!(sibling.status, train.status, "{id}");
-        }
-        assert_eq!(store.get("cas-b007").unwrap().status, unfinished.status);
-        // After checking retirement, finish the fixture's other admissions
-        // so the existing rollover assertion exercises opening a fresh train.
-        for (id, _, _, _, retired) in rows {
-            if !retired {
-                let mut sibling = store.get(id).unwrap();
-                sibling.labels.push("release-train-cut".into());
-                store.update(&sibling).unwrap();
-            }
-        }
-        let core = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
-        core.cas_task_create(Parameters(serde_json::from_value(serde_json::json!({
-            "title": "Next train followup", "task_type": "task", "risk": "none", "epic": train.id,
-        })).unwrap())).await.unwrap();
-        let store = open_task_store(&root).unwrap();
-        let child = store.list(None).unwrap().into_iter().find(|t| t.title == "Next train followup").unwrap();
-        let next = store.get_parent_epic(&child.id).unwrap().unwrap();
-        assert_ne!(next.id, train.id, "new work must not join the queued release");
-        assert_eq!(git(temp.path(), &["rev-parse", next.effective_epic_branch().unwrap()]).unwrap(),
-            git(temp.path(), &["rev-parse", "main"]).unwrap(), "fresh train starts from integration");
-        assert!(store.get(&train.id).unwrap().labels.iter().any(|label| label == "release-train-cut"));
-        // A restarted cut still resolves its original train, even after new
-        // work has opened a different train. Its reminders stay idempotent.
-        track(&args, &root).unwrap();
-        assert_eq!(open_reminder_store(&root).unwrap().list_all_pending().unwrap().len(), 2);
-        let recorded: ReleaseContext = serde_json::from_slice(&fs::read(receipt_path(&root, &args.version).unwrap()).unwrap()).unwrap();
-        assert_eq!(recorded.train_id, train.id);
-        assert_eq!(queue.peek_all(100).unwrap().len(), notices.len());
-    }
-    #[test]
-    fn release_tracking_owner_fallback_never_blocks() {
-        for (recorded_owner, peer_available, reminder_error) in [(false, true, false), (false, false, false), (true, false, false), (true, true, true)] {
-            let (temp, root, mut train, owner, args) = fixture();
-            if !recorded_owner {
-                train.epic_verification_owner = None;
-            }
-            if !peer_available {
-                open_agent_store(&root)
-                    .unwrap()
-                    .unregister(&owner.id)
-                    .unwrap();
-            }
-            if reminder_error {
-                open_reminder_store(&root).unwrap();
-                rusqlite::Connection::open(root.join("cas.db")).unwrap().execute_batch(
-                    "CREATE TRIGGER deny_reminder BEFORE INSERT ON reminders BEGIN SELECT RAISE(ABORT, 'fixture reminder unavailable'); END;"
-                ).unwrap();
-            }
-            track_on_train(&args, &root, temp.path(), &train).unwrap();
-            let pending = open_reminder_store(&root)
-                .unwrap()
-                .list_all_pending()
-                .unwrap();
-            assert_eq!(pending.len(), if peer_available && !reminder_error { 2 } else { 0 });
-            assert!(open_task_store(&root).unwrap().get(&train.id).unwrap().labels.iter().any(|label| label == "release-train-cut"));
-        }
-    }
-
-    #[test]
-    fn release_version_rebump_cancels_both_old_watches() {
-        let (temp, root, train, owner, mut args) = fixture();
-        track_on_train(&args, &root, temp.path(), &train).unwrap();
-        let reminders = open_reminder_store(&root).unwrap();
-        let old = reminders.list_all_pending().unwrap();
-        args.version = "9.99.3".into();
-        track_on_train(&args, &root, temp.path(), &train).unwrap();
-        let pending = reminders.list_all_pending().unwrap();
-        assert_eq!(pending.len(), 2);
-        assert!(
-            pending
-                .iter()
-                .all(|r| !old.iter().any(|old| old.id == r.id))
-        );
-        assert_eq!(
-            reminders.list_recently_ended(&owner.id, 60).unwrap().len(),
-            2
-        );
-    }
 
     #[test]
     fn published_train_backfill_preview_names_every_child_without_writes() {

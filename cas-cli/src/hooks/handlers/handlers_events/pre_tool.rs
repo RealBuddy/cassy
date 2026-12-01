@@ -700,15 +700,32 @@ fn handle_pre_tool_use_checked(
     // The credential gate refuses a shell command it cannot project. With a
     // Cassy root, the workspace contract below refuses one the shell-effects
     // recognizer cannot resolve, with that specific reason.
+    let artifact_projection = (|| {
+        if tool_name != "Bash" || !crate::harness_policy::is_factory_agent(input)
+            || !crate::harness_policy::is_worker(input)
+        {
+            return None;
+        }
+        let root = cas_root?;
+        let command = input.tool_input.as_ref()?.get("command")?.as_str()?;
+        let projected = shell_effects::project_generated_artifact_preview(command, || {
+            let config = Config::load(root).ok()?;
+            Some(crate::config::resolved_factory_artifact_paths(root, config.factory().artifacts_root.as_deref()).project_root)
+        })?;
+        let mut projection = input.clone();
+        projection.tool_input.as_mut()?.as_object_mut()?.insert("command".into(), projected.into());
+        Some(projection)
+    })();
+    let path_input = artifact_projection.as_ref().unwrap_or(input);
     let workspace_refuses_unresolved = cas_root.is_some()
         && tool_name == "Bash"
         && crate::harness_policy::is_factory_agent(input)
-        && input.tool_input.as_ref().and_then(|tool_input| tool_input.get("command"))
+        && path_input.tool_input.as_ref().and_then(|tool_input| tool_input.get("command"))
             .and_then(|command| command.as_str())
             .is_some_and(|command| shell_effects::collect(command, Path::new(&input.cwd)).is_err());
     if !workspace_refuses_unresolved
         && let Some(reason) =
-            super::worker_denied_tools::credential_store_access_denial(input, tool_name)
+            super::worker_denied_tools::credential_store_access_denial(path_input, tool_name)
     {
         return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-09", reason)));
     }
@@ -1246,9 +1263,10 @@ fn handle_pre_tool_use_checked(
                     .and_then(|staging| staging.scratch_root.clone()),
             )
         };
-        let mut artifacts_root = Some(crate::config::resolved_factory_artifact_paths(
-            cas_root, artifacts_root.as_deref()
-        ).project_root.display().to_string());
+        let artifact_paths = crate::config::resolved_factory_artifact_paths(
+            cas_root, artifacts_root.as_deref(),
+        );
+        let mut artifacts_root = Some(artifact_paths.project_root.display().to_string());
         if artifacts_root.as_deref().is_some_and(|root| {
             std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink())
         }) {
@@ -1262,7 +1280,7 @@ fn handle_pre_tool_use_checked(
             operator_write_policy_for(cas_root, &mut stores, input, is_supervisor);
         // gate[H-29 pre-tool]: Factory workspace contract / write roots
         match factory_write_decision(
-            input,
+            path_input,
             &artifacts_root,
             scratch_root.as_deref(),
             is_supervisor,
@@ -1276,7 +1294,7 @@ fn handle_pre_tool_use_checked(
             }
             FactoryWriteDecision::Denied(violation) => {
                 log_factory_workspace_rejection(cas_root, input, &violation);
-                let reason = crate::gates::tag("H-29", factory_workspace_contract_denial_with_roots(
+                let mut reason = factory_workspace_contract_denial_with_roots(
                     input,
                     &violation,
                     artifacts_root.as_deref(),
@@ -1284,7 +1302,16 @@ fn handle_pre_tool_use_checked(
                     Some(&worktree_root),
                     &write_policy,
                     &write_task_ids,
-                ));
+                );
+                if tool_name == "Bash"
+                    && matches!(violation.matched_rule, "unresolved shell variable" | "an unresolved shell write target")
+                    && let Some(assignment) = literal_task_artifact_assignment(&mut stores, input, &artifact_paths)
+                {
+                    reason.push_str(&format!(
+                        " For this task's artifacts, use `{assignment}` instead of the lookup and write under `\"$ARTIFACT_DIR\"`."
+                    ));
+                }
+                let reason = crate::gates::tag("H-29", reason);
                 if !shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason) {
                     return Ok(HookOutput::with_pre_tool_permission("deny", &reason));
                 }
@@ -1650,8 +1677,12 @@ fn handle_pre_tool_use_checked(
             .into_iter()
             .chain(shell_targets.iter().map(String::as_str))
         {
+            let template_granted = has_env_template_edit_grant(cas_root, &mut stores, input, path);
             // Block access to protected files (e.g., .env files)
             for pattern in &protection.files {
+                if pattern == ".env" && template_granted {
+                    continue;
+                }
                 if path.ends_with(pattern) || path.contains(&format!("/{pattern}")) {
                     let reason = crate::gates::tag("H-33", format!("Protected file: {pattern} files may contain secrets"));
                     if !(sandbox_denies_secret(path) && shadowed_by_sandbox(input, tool_name, Some(cas_root), &reason)) {
@@ -1932,7 +1963,7 @@ fn literal_worker_check_command(command: &str) -> Option<(Vec<String>, String)> 
     // Single quotes make the mandatory filter a literal shell argument. Match
     // the suffix after the filter so '&' within a filter is not backgrounding.
     if command.starts_with("cargo nextest ") {
-        let pattern = regex::Regex::new(r"^cargo\s+nextest\s+run\s+-p\s+([A-Za-z0-9_@.+-]+)(?:\s+(--lib)|\s+--test\s+([A-Za-z0-9_-]+))?\s+-E\s+'([^'\n]+)'(\s*(?:>{1,2}\s*[A-Za-z0-9_/.-]+\s*(?:2>&1\s*)?)?&?\s*)$").ok()?;
+        let pattern = regex::Regex::new(r"^cargo\s+nextest\s+run\s+-p\s+([A-Za-z0-9_@.+-]+)(?:\s+(--lib)|\s+--test\s+([A-Za-z0-9_-]+))?\s+-E\s+'([^'\n]+)'(?:\s+--manifest-path\s+([A-Za-z0-9_/.-]+))?(\s*(?:>{1,2}\s*[A-Za-z0-9_/.-]+\s*(?:2>&1\s*)?)?&?\s*)$").ok()?;
         let matched = pattern.captures(command)?;
         let mut args = vec![
             "nextest".into(),
@@ -1947,10 +1978,13 @@ fn literal_worker_check_command(command: &str) -> Option<(Vec<String>, String)> 
             args.extend(["--test".into(), harness.as_str().into()]);
         }
         args.extend(["-E".into(), matched[4].into()]);
+        if let Some(path) = matched.get(5) {
+            args.extend(["--manifest-path".into(), path.as_str().into()]);
+        }
         if !crate::factory_worker_check::allowed_args(&args) {
             return None;
         }
-        let suffix = matched.get(5)?.as_str();
+        let suffix = matched.get(6)?.as_str();
         return Some((
             args,
             if suffix.trim().is_empty() {
@@ -1986,6 +2020,21 @@ fn literal_worker_check_command(command: &str) -> Option<(Vec<String>, String)> 
 
 fn shell_quote_path(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
+}
+
+fn literal_task_artifact_assignment(
+    stores: &mut ToolHookStores<'_>,
+    input: &HookInput,
+    paths: &crate::config::FactoryArtifactPaths,
+) -> Option<String> {
+    let leases = stores.agents()?.list_renewable_task_leases(&current_agent_id(input)).ok()?;
+    let [lease] = leases.as_slice() else { return None };
+    let [task_dir, _legacy] = paths.task_dirs(&lease.task_id);
+    let path = crate::config::canonical_factory_task_artifact_dir(&paths.base, &task_dir)?;
+    if path.to_str()?.contains(['$', '`', '\n', '\r']) {
+        return None;
+    }
+    Some(format!("ARTIFACT_DIR={}", shell_quote_path(&path)))
 }
 
 /// The shell creates the log before the runner can inspect HEAD. An ignored
@@ -2880,6 +2929,9 @@ enum GitHeadAction {
     Navigate { reference: Option<String>, guess: bool },
     RefRewrite,
     Recover { branch: Option<String> },
+    /// `checkout [<tree-ish>] -- <paths>`: rewrites only index and worktree
+    /// files, never HEAD or a ref (cas-7e76a).
+    RestorePaths,
     Guarded,
 }
 
@@ -2939,7 +2991,13 @@ fn git_head_action(operation: &str, args: &[String]) -> GitHeadAction {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--" => {
-                if operation == "checkout" && words.peek().is_some() { return GitHeadAction::Guarded; }
+                if operation == "checkout" && words.peek().is_some() {
+                    return if references.len() <= 1 && !(creates || detach || track) {
+                        GitHeadAction::RestorePaths
+                    } else {
+                        GitHeadAction::Guarded
+                    };
+                }
                 references.extend(words.cloned());
                 break;
             }
@@ -3609,6 +3667,12 @@ fn check_worker_git_commit_scope_at_target(
             std::path::Path::new(&cwd),
         ) {
             crate::factory_isolation::WorkerBinding::Own => {}
+            // cas-7e76a: restoring files inside the registered worktree is
+            // the cleanup an authorized takeover needs before adoption; it
+            // cannot put a commit on the other worker's branch.
+            crate::factory_isolation::WorkerBinding::Sibling { .. }
+            | crate::factory_isolation::WorkerBinding::Unowned
+                if is_isolated && matches!(target.head_action, GitHeadAction::RestorePaths) => {}
             crate::factory_isolation::WorkerBinding::Sibling { owner } => {
                 // cas-ea31 (takeover case 1): inside the worker's own registered
                 // checkout the refusal carries the admitted way back.
@@ -5052,13 +5116,15 @@ pub(super) struct HeredocBody {
     pub(super) python_source: bool,
     /// A shell reads the body as commands.
     pub(super) shell_commands: bool,
+    /// GH #2556: unexpanded text an `apply_patch` reads as a patch. Nothing runs it.
+    pub(super) patch_text: bool,
 }
 
 /// Each heredoc body with its consumer. Anything else (an unknown tool, several
 /// heredocs on one line) reads or executes the body in a way not judged here,
 /// so it is never Python source data.
 pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBody> {
-    let mut pending: std::collections::VecDeque<(HeredocDelimiter, String, (bool, bool))> =
+    let mut pending: std::collections::VecDeque<(HeredocDelimiter, String, (bool, bool, bool))> =
         std::collections::VecDeque::new();
     let mut bodies = Vec::new();
     for line in command.split_inclusive('\n') {
@@ -5071,11 +5137,12 @@ pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBo
             };
             let is_delimiter = candidate == delimiter.value;
             if is_delimiter {
-                let (delimiter, text, (python, shell)) = pending.pop_front().expect("heredoc body is pending");
+                let (delimiter, text, (python, shell, patch)) = pending.pop_front().expect("heredoc body is pending");
                 bodies.push(HeredocBody {
                     text,
                     python_source: delimiter.literal_body && python,
                     shell_commands: shell,
+                    patch_text: delimiter.literal_body && patch,
                 });
             } else {
                 body.push_str(line);
@@ -5083,26 +5150,29 @@ pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBo
             continue;
         }
         let delimiters = heredoc_delimiters(line);
-        let consumer = if delimiters.len() == 1 { heredoc_consumer(line) } else { (false, false) };
+        let consumer = if delimiters.len() == 1 { heredoc_consumer(line) } else { (false, false, false) };
         pending.extend(delimiters.into_iter().map(|delimiter| (delimiter, String::new(), consumer)));
     }
     bodies
 }
 
-/// `(python_stdin, shell)` for the command a heredoc on `line` feeds: Python
-/// reading its program from stdin as the only command, or a shell last in the
-/// line.
-fn heredoc_consumer(line: &str) -> (bool, bool) {
+/// `(python_stdin, shell, patch)` for the command a heredoc on `line` feeds:
+/// Python reading its program from stdin as the only command, a shell last in
+/// the line, or a bare `apply_patch` last in the line with only `cd` before it.
+fn heredoc_consumer(line: &str) -> (bool, bool, bool) {
     let statements = shell_statement_arguments(line);
-    let Some(last) = statements.last() else { return (false, false) };
-    let Some((executable, args)) = last.split_first() else { return (false, false) };
+    let Some(last) = statements.last() else { return (false, false, false) };
+    let Some((executable, args)) = last.split_first() else { return (false, false, false) };
     let name = shell_word_basename(executable);
     let shell = matches!(name, "bash" | "sh" | "zsh" | "dash" | "ksh");
     let python = statements.len() == 1
         && name.strip_prefix("python").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
         && args.last().is_some_and(|last| last == "-")
         && args.iter().all(|arg| matches!(arg.as_str(), "-" | "-u" | "-B" | "-I" | "-S" | "-s" | "-E"));
-    (python, shell)
+    let patch = args.is_empty()
+        && matches!(name, "apply_patch" | "applypatch")
+        && statements[..statements.len() - 1].iter().all(|words| words.first().is_some_and(|word| word == "cd"));
+    (python, shell, patch)
 }
 
 /// Extract targets from known script write APIs only. The script itself is
@@ -7874,6 +7944,37 @@ fn operator_write_policy_for(
         });
     }
     (policy, task_ids)
+}
+
+fn has_env_template_edit_grant(
+    cas_root: &Path,
+    stores: &mut ToolHookStores<'_>,
+    input: &HookInput,
+    path: &str,
+) -> bool {
+    use crate::config::operator_policy::{OperatorWriteMode, load_operator_policy};
+
+    let path = Path::new(&input.cwd).join(path);
+    if !matches!(path.file_name().and_then(|name| name.to_str()), Some(".env.example" | ".env.sample" | ".env.template"))
+        || !path.symlink_metadata().is_ok_and(|metadata| metadata.is_file())
+    {
+        return false;
+    }
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(policy) = load_operator_policy(cas_root) else {
+        return false;
+    };
+    let tasks = agent_active_tasks(stores, input);
+    let agent_id = current_agent_id(input);
+    policy.grants.iter().any(|grant| {
+        grant.path == path
+            && grant.modes.contains(&OperatorWriteMode::Edit)
+            && tasks.iter().any(|task| task.id == grant.task)
+            && stores.agents().and_then(|agents| agents.get_lease(&grant.task).ok().flatten())
+                .is_some_and(|lease| lease.agent_id == agent_id && lease.is_valid())
+    })
 }
 
 /// cas-3147 (GH #1169 item 3): audit every out-of-tree change a write root or
@@ -11355,6 +11456,64 @@ EOF
                 "merged parser must retain guarded target {target:?}: {targets:?}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn gh_2478_glob_lookup_has_a_literal_artifact_retry() {
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().canonicalize().unwrap();
+        let worktree = home.join("project");
+        let cas_root = crate::store::init_cas_dir(&worktree).unwrap();
+        let artifacts = home.join("artifact space");
+        let task_id = "cas-a1fd";
+        let task_dir = crate::config::project_factory_artifacts_root(&cas_root, &artifacts).join(task_id);
+        std::fs::create_dir_all(&task_dir).unwrap();
+        std::fs::write(cas_root.join("config.toml"), format!(
+            "[factory]\nartifacts_root = {:?}\n", artifacts.to_str().unwrap(),
+        )).unwrap();
+        let mut worker = cas_types::Agent::new("gh-2478-session".into(), "gh-2478-worker".into());
+        worker.role = cas_types::AgentRole::Worker;
+        worker.factory_session = Some("gh-2478-factory".into());
+        let agents = crate::store::open_agent_store(&cas_root).unwrap();
+        agents.register(&worker).unwrap();
+        let mut task = cas_types::Task::new(task_id.into(), "Artifact proof".into());
+        task.status = cas_types::TaskStatus::InProgress;
+        task.assignee = Some(worker.id.clone());
+        crate::store::open_task_store(&cas_root).unwrap().add(&task).unwrap();
+        agents.try_claim(task_id, &worker.id, 600, None).unwrap();
+        env.set("CAS_FACTORY_MODE", "1");
+        env.set("CAS_AGENT_ROLE", "worker");
+        env.set("CAS_AGENT_NAME", &worker.name);
+        env.set("CAS_FACTORY_SESSION", worker.factory_session.as_deref().unwrap());
+        env.set("CAS_SESSION_ID", &worker.id);
+        env.set("CAS_CLONE_PATH", &worktree);
+        env.set("CAS_ROOT", &cas_root);
+
+        let decide = |command: &str| {
+            let input = bash_input(command, &worktree);
+            serde_json::to_value(handle_pre_tool_use(&input, Some(&cas_root)).unwrap()).unwrap()
+                ["hookSpecificOutput"].clone()
+        };
+        let glob = shell_quote_path(&artifacts.join("*").join(task_id));
+        let unresolved = decide(&format!("A=$(compgen -G {glob} | head -1); mkdir -p \"$A/regional\""));
+        assert_eq!(unresolved["permissionDecision"], "deny");
+        let reason = unresolved["permissionDecisionReason"].as_str().unwrap();
+        assert_eq!(crate::gates::codes_in(reason), ["H-29"]);
+        let assignment = reason.split('`').find(|part| part.starts_with("ARTIFACT_DIR=")).unwrap();
+        let retry = format!("{assignment}; mkdir -p \"$ARTIFACT_DIR/regional\"");
+        assert_eq!(decide(&retry)["permissionDecision"], "allow");
+        let status = std::process::Command::new("bash").args(["-c", &retry])
+            .current_dir(&worktree).status().unwrap();
+        assert!(status.success());
+        assert!(task_dir.join("regional").is_dir());
+
+        let outside = home.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, task_dir.join("outside")).unwrap();
+        let refused = decide(&format!("{assignment}; mkdir -p \"$ARTIFACT_DIR/outside/regional\""));
+        assert_eq!(refused["permissionDecision"], "deny");
+        assert_eq!(crate::gates::codes_in(refused["permissionDecisionReason"].as_str().unwrap()), ["H-29"]);
     }
 
     #[test]

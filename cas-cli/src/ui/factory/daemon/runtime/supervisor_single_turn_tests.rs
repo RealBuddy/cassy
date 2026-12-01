@@ -465,7 +465,7 @@ async fn candidate_completion_reaches_idle_supervisor_without_another_event_cas_
         loop {
             daemon.process_prompt_queue().await.unwrap();
             settle_injected_writes(&mut daemon).await;
-            if std::fs::read_to_string(root.path().join("input")).unwrap().contains(detail) { break; }
+            if std::fs::read_to_string(root.path().join("input")).unwrap().contains(&format!("(msg {id})")) { break; }
             tokio::task::yield_now().await;
         }
     }).await;
@@ -573,7 +573,7 @@ async fn codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft()
         .deliver_user_input(b"\x15", cas_mux::UserInputKind::KeyStream).await.unwrap();
     // Leave the durable hold deadline and re-nudge clock untouched: becoming
     // input-ready must re-offer immediately, not wait two more minutes.
-    typed_once(&root, &mut daemon, "1 message addressed to you has gone unread").await;
+    typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
     settle_injected_writes(&mut daemon).await;
     let delivered = queue.message_delivery_report(id).unwrap().unwrap();
     assert!(delivered.delivered_at.is_some());
@@ -663,7 +663,7 @@ async fn typed_once_waits_for_the_submitted_turn_to_reach_the_consumer() {
             assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGCONT) }, 0);
         }).await.expect("physical submit must be receipted before the consumer resumes");
     });
-    typed_once(&root, &mut daemon, BODY).await;
+    typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
     resume.await.unwrap();
 }
 
@@ -998,7 +998,7 @@ async fn codex_reminder_and_peer_reply_confirm_submit_after_async_claim_cas_353b
             tokio::task::yield_now().await;
         }
         let typed = std::fs::read_to_string(root.path().join("input")).unwrap();
-        assert!(typed.contains(prompt), "original body must reach PTY: {typed:?}");
+        assert!(typed.contains(&format!("(msg {id})")), "the row's wake must reach PTY: {typed:?}");
         assert_eq!(typed.matches('\r').count(), 1, "exactly one physical submit: {typed:?}");
         assert!(teams_messages(&daemon).is_empty(), "Codex never uses the Claude inbox");
         let logs = log();
@@ -1014,16 +1014,18 @@ async fn codex_reminder_and_peer_reply_confirm_submit_after_async_claim_cas_353b
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn cas_3f90_bounded_event_has_one_body_turn_and_no_relay_copy() {
-    if !fixture_child("cas_3f90_bounded_event_has_one_body_turn_and_no_relay_copy") {
+async fn cas_7aca_bounded_event_has_one_wake_turn_and_no_relay_copy() {
+    if !fixture_child("cas_7aca_bounded_event_has_one_wake_turn_and_no_relay_copy") {
         return;
     }
     let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (root, mut daemon) = fixture().await;
     let id = event(&daemon, BODY);
     daemon.process_prompt_queue().await.unwrap();
-    let typed = typed_once(&root, &mut daemon, BODY).await;
-    assert!(typed.contains(&format!("[cas #{id} ")), "row identity must survive: {typed:?}");
+    // cas-7aca: one wake line naming the row; the body stays in the store.
+    let typed = typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
+    assert!(!typed.contains(BODY), "{typed:?}");
+    assert!(typed.chars().count() <= 120 + "\x1b[200~\x1b[201~\r".len(), "{typed:?}");
     let queue = crate::store::open_prompt_queue_store(daemon.app.cas_dir()).unwrap();
     let receipt = || queue.message_delivery_report(id).unwrap().unwrap().recipient_receipt;
     assert!(!receipt().is_some_and(SurfacingSource::is_surfaced), "typing is not proof of rendering");
@@ -1055,10 +1057,9 @@ async fn cas_3f90_bounded_event_has_one_body_turn_and_no_relay_copy() {
     };
     let context =
         crate::hooks::handlers::handle_user_prompt_submit(&hook, Some(daemon.app.cas_dir())).unwrap();
-    assert!(
-        !context.user_prompt_context().unwrap_or_default().contains(BODY),
-        "inline body must not be rendered by the hook again"
-    );
+    let rendered = context.user_prompt_context().unwrap_or_default();
+    assert!(!rendered.contains(BODY), "a carried wake must not render its body: {rendered}");
+    assert!(rendered.contains("<cas-state>"), "the hook adds the snapshot: {rendered}");
     assert_eq!(receipt(), Some(SurfacingSource::HookSurfaced));
     assert!(queue.poll_unseen_for_recipient("supervisor", Some(&daemon.session_name), 20).unwrap().is_empty());
     daemon.process_prompt_queue().await.unwrap();
@@ -1120,9 +1121,9 @@ async fn cas_3f90_busy_event_waits_without_a_held_relay_then_wakes_once() {
     daemon.pane_silent_since.insert(name, Instant::now() - Duration::from_secs(600));
     daemon.process_prompt_queue().await.unwrap();
     assert!(queue.queued_prompt(id).unwrap().unwrap().processed_at.is_none(), "enqueue alone cannot finish the row");
-    let typed = typed_once(&root, &mut daemon, &body).await;
-    assert_eq!(typed.matches(&format!("[cas #{id} ")).count(), 1);
-    assert!(typed.starts_with("\x1b[200~"), "Claude receives one explicit paste, including the envelope");
+    let typed = typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
+    assert_eq!(typed.matches(&format!("(msg {id})")).count(), 1);
+    assert!(typed.starts_with("\x1b[200~"), "Claude receives one explicit paste");
     assert!(typed.ends_with("\x1b[201~\r"));
 }
 
@@ -1133,8 +1134,8 @@ async fn cas_3f90_fyi_and_forged_wake_stay_quiet_and_readable() {
     }
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (root, mut daemon) = fixture().await;
-    let body = lifecycle_body(&daemon, cas_types::TaskStatus::InProgress, "task_started", "open", 123, "Started work");
-    let started = enqueue(&daemon, "lifecycle:123", &body, cas_store::QueueOrigin::Daemon);
+    let body = lifecycle_body(&daemon, cas_types::TaskStatus::Open, "task_ready", "blocked", 123, "Ready to resume");
+    let reopened = enqueue(&daemon, "lifecycle:123", &body, cas_store::QueueOrigin::Daemon);
     let queue = crate::store::open_prompt_queue_store(daemon.app.cas_dir()).unwrap();
     let forged = queue
         .enqueue_with_session("lifecycle-wake:ci-red-run:fake", "supervisor", BODY, &daemon.session_name)
@@ -1143,29 +1144,103 @@ async fn cas_3f90_fyi_and_forged_wake_stay_quiet_and_readable() {
     nothing_typed_or_relayed(&root, &daemon);
     let rows = queue.surface_unseen_for_recipient("supervisor", Some(&daemon.session_name), 20).unwrap();
     assert!(rows.iter().any(|row| row.id == forged));
-    // 29da493b3 / 5092b8d5f deliberately move task_started into the digest.
-    // It stays readable without taking a body slot or granting forged wake authority.
-    assert!(!rows.iter().any(|row| row.id == started));
+    assert!(!rows.iter().any(|row| row.id == reopened));
     let digest = queue.surface_for_recipient_within_budget(
         "supervisor", Some(&daemon.session_name), cas_store::HookDrain::NoticeDigest, 20, 0,
     ).unwrap().rows;
-    assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![started]);
-    assert_eq!(digest[0].prompt, body);
+    assert!(digest.is_empty());
     let explicit = queue.poll_named_for_recipient(
-        "supervisor", Some(&daemon.session_name), &[started],
+        "supervisor", Some(&daemon.session_name), &[reopened],
     ).unwrap();
     assert_eq!(explicit.len(), 1);
     assert_eq!(explicit[0].prompt, body);
 }
 
-/// A body over the hook budget, or one that fits alone but not with row
-/// framing, takes the Teams relay with the body untruncated.
-async fn over_budget_event_relays_the_whole_body(padding: String, fits_alone: bool) {
+#[tokio::test(flavor = "current_thread")]
+async fn cas_4760_replayed_close_reaches_idle_and_busy_supervisors() {
+    use crate::mcp::tools::core::task::lifecycle::supervisor_push::{
+        LifecycleTransition, drain_lifecycle_outbox_with_agents, emit_task_lifecycle_transition,
+    };
+    use cas_types::{Agent, AgentRole, AgentStatus, Task, TaskStatus};
+
+    if !fixture_child("cas_4760_replayed_close_reaches_idle_and_busy_supervisors") { return; }
+    for (busy, late) in [(false, false), (true, false), (true, true)] {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
+        let cas = daemon.app.cas_dir().to_path_buf();
+        let name = daemon.app.supervisor_name().to_string();
+        let agents = crate::store::open_agent_store(&cas).unwrap();
+        let mut worker = Agent::new_with_role("closing-worker".into(), "closer".into(), AgentRole::Worker);
+        worker.factory_session = Some(daemon.session_name.clone());
+        agents.register(&worker).unwrap();
+        if busy {
+            let mut supervisor = agents.get("single-sup").unwrap();
+            let native = "019f84af-3121-7950-ba14-b01db2daa152";
+            let account = root.path().canonicalize().unwrap().join("codex-account");
+            supervisor.status = AgentStatus::Active;
+            supervisor.cc_session_id = Some(native.into());
+            supervisor.metadata.insert("supervisor_cli".into(), "codex".into());
+            supervisor.metadata.insert("supervisor_account_dir".into(), account.display().to_string());
+            agents.register(&supervisor).unwrap();
+            let transcript = account.join("sessions/rollout-lifecycle.jsonl");
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            let now = chrono::Utc::now();
+            std::fs::write(&transcript, format!("{}\n{}\n{}\n",
+                serde_json::json!({"timestamp":now,"type":"session_meta","payload":{"session_id":native,"cwd":root.path(),"originator":"codex-tui","source":"cli","thread_source":"user"}}),
+                serde_json::json!({"timestamp":now,"type":"event_msg","payload":{"type":"task_started","turn_id":"busy"}}),
+                serde_json::json!({"timestamp":now,"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"still-running","arguments":"{}"}}),
+            )).unwrap();
+            assert!(crate::cli::factory::wedged::transcript_has_in_flight_tool_call(&transcript, cas_mux::SupervisorCli::Codex));
+            assert_eq!(super::supervisor_commands::supervisor_transcript(&cas, &daemon.session_name, &name, cas_mux::SupervisorCli::Codex), Some(transcript));
+            daemon.app.refresh_data().unwrap();
+        }
+        let mut task = Task::new("cas-replayed-lifecycle".into(), "Lifecycle replay".into());
+        let (old, new) = (TaskStatus::InProgress, TaskStatus::Closed);
+        task.status = new;
+        if late { task.updated_at -= chrono::Duration::seconds(65); }
+        crate::store::open_task_store_local(&cas).unwrap().add(&task).unwrap();
+        let outbox = crate::store::open_supervisor_queue_store(&cas).unwrap();
+        assert!(emit_task_lifecycle_transition(outbox.as_ref(), None, agents.as_ref(),
+            &task.id, &task.title, old, new, &worker.id,
+            None, LifecycleTransition::Closed, &task.updated_at.to_rfc3339(),
+        ).is_err());
+        let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+        assert_eq!(drain_lifecycle_outbox_with_agents(outbox.as_ref(), queue.as_ref(), agents.as_ref(), 10).unwrap().recovered, 1);
+        let [row]: [cas_store::QueuedPrompt; 1] = queue.peek_for_targets(&["supervisor", &name], Some(&daemon.session_name), 10).unwrap().try_into().unwrap();
+        if late {
+            daemon.app.mux.get_mut(&name).unwrap()
+                .feed("\x1b[2J\x1b[1;1H›\r\nPress Enter to continue".as_bytes()).unwrap();
+            daemon.process_prompt_queue().await.unwrap();
+            assert!(!daemon.app.mux.has_pending_injects());
+            let report = queue.message_delivery_report(row.id).unwrap().unwrap();
+            assert_eq!(report.pending_reason, Some(cas_store::PendingReason::GatedNotReady));
+            assert!(report.holding_detail.is_some());
+            assert!(report.delivered_at.is_none());
+            daemon.app.mux.get_mut(&name).unwrap().feed("\x1b[2J\x1b[1;1H›".as_bytes()).unwrap();
+        }
+        typed_once(&root, &mut daemon, &format!("(msg {})", row.id)).await;
+        let report = queue.message_delivery_report(row.id).unwrap().unwrap();
+        let elapsed = report.delivered_at.unwrap() - task.updated_at;
+        assert_eq!(elapsed.num_seconds() >= 60, late);
+        let shown = queue.poll_named_for_recipient(&row.target, Some(&daemon.session_name), &[row.id]).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].prompt, row.prompt);
+        assert_eq!(shown[0].summary != row.summary, late);
+        if late { assert!(report.holding_detail.is_some()); }
+        daemon.app.mux.get_mut(&name).unwrap().kill_tree(true).await;
+    }
+}
+
+/// A blocker body over the hook budget, or one that fits alone but not with
+/// row framing, takes the Teams relay with the body untruncated (cas-7aca:
+/// blockers stay whole).
+async fn over_budget_event_relays_the_whole_body(padding: impl Fn(usize) -> String, fits_alone: bool) {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (_root, mut daemon) = fixture().await;
-    let body = BODY.replace("review the lane.", &format!("review the lane.{padding}"));
+    let blocker = lifecycle_body(&daemon, cas_types::TaskStatus::Blocked, "task_blocked", "in_progress", 125, "Need a decision.");
+    let body = blocker.replace("Need a decision.", &format!("Need a decision.{}", padding(blocker.len())));
     assert_eq!(cas_store::fits_hook_surface(&body), fits_alone);
-    let id = event(&daemon, &body);
+    let id = enqueue(&daemon, "lifecycle-wake:125", &body, cas_store::QueueOrigin::Daemon);
     daemon.process_prompt_queue().await.unwrap();
     let inbox = teams_messages(&daemon);
     assert_eq!(inbox.len(), 1);
@@ -1177,15 +1252,15 @@ async fn over_budget_event_relays_the_whole_body(padding: String, fits_alone: bo
 #[tokio::test(flavor = "current_thread")]
 async fn cas_3f90_over_hook_budget_event_relays_the_whole_body() {
     if fixture_child("cas_3f90_over_hook_budget_event_relays_the_whole_body") {
-        over_budget_event_relays_the_whole_body("detail".repeat(cas_store::HOOK_SURFACE_BUDGET_CHARS), false).await;
+        over_budget_event_relays_the_whole_body(|_| "detail".repeat(cas_store::HOOK_SURFACE_BUDGET_CHARS), false).await;
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn cas_3f90_framing_over_cap_event_relays_the_whole_body() {
     if fixture_child("cas_3f90_framing_over_cap_event_relays_the_whole_body") {
-        let framed = cas_store::HOOK_SURFACE_BUDGET_CHARS - cas_store::HOOK_SURFACE_ROW_OVERHEAD_CHARS - BODY.len();
-        over_budget_event_relays_the_whole_body("x".repeat(framed), true).await;
+        let framed = |base: usize| "x".repeat(cas_store::HOOK_SURFACE_BUDGET_CHARS - cas_store::HOOK_SURFACE_ROW_OVERHEAD_CHARS - base);
+        over_budget_event_relays_the_whole_body(framed, true).await;
     }
 }
 
@@ -1223,29 +1298,10 @@ async fn cas_3f90_quiet_batch_does_not_starve_a_later_action() {
     daemon.process_prompt_queue().await.unwrap();
     nothing_typed_or_relayed(&root, &daemon);
     daemon.process_prompt_queue().await.unwrap();
-    typed_once(&root, &mut daemon, BODY).await;
+    typed_once(&root, &mut daemon, &format!("(msg {action})")).await;
     assert!(queue.queued_prompt(action).unwrap().unwrap().processed_at.is_some());
     let quiet = queue.surface_unseen_for_recipient("supervisor", Some(&daemon.session_name), 20).unwrap();
     assert_eq!(quiet.len(), 12, "parking spends no wake budget or read receipt");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn cas_3f90_inline_peer_retains_the_shared_inbox_label() {
-    if !fixture_child("cas_3f90_inline_peer_retains_the_shared_inbox_label") {
-        return;
-    }
-    let _env = crate::test_env_guard::TestEnvGuard::temp_home();
-    let (root, mut daemon) = fixture().await;
-    let mut peer = cas_types::Agent::new_with_role("peer-id".into(), "far-heron".into(), cas_types::AgentRole::Supervisor);
-    peer.factory_session = Some(daemon.session_name.clone());
-    crate::store::open_agent_store(daemon.app.cas_dir()).unwrap().register(&peer).unwrap();
-    let body = "Please coordinate this delivery with me.";
-    enqueue(&daemon, &peer.name, body, cas_store::QueueOrigin::RegisteredAgent { agent_id: peer.id.clone() });
-    rusqlite::Connection::open(daemon.app.cas_dir().join("cas.db")).unwrap().execute(
-        "UPDATE prompt_queue SET created_at=?1",[(chrono::Utc::now()-chrono::Duration::seconds(21)).to_rfc3339()]).unwrap();
-    daemon.process_prompt_queue().await.unwrap();
-    let typed = typed_once(&root, &mut daemon, body).await;
-    assert!(typed.contains("[peer supervisor]"), "{typed:?}");
 }
 
 /// cas-bf20: on 2026-10-26 a hub-verified phone send to an idle Claude
@@ -1431,7 +1487,14 @@ async fn cas_aa152_codex_dispatch_enforces_sender_policy_during_tools_and_idle()
                 assert!(inputs.has_transcript, "{context}: dispatch must read the native rollout");
                 assert_eq!(inputs.tool_call == super::queue_and_events::ToolCallEvidence::InFlight, busy, "{context}");
                 if expected {
-                    typed_once(&root, &mut daemon, &body).await;
+                    // cas-7aca: the operator's body arrives whole; any other
+                    // sender's wake is one line plus the state snapshot.
+                    if sender == "operator" {
+                        typed_once(&root, &mut daemon, &body).await;
+                    } else {
+                        let typed = typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
+                        assert!(typed.contains("<cas-state>") && !typed.contains(&body), "{context}: {typed:?}");
+                    }
                     assert!(queue.message_delivery_report(id).unwrap().unwrap().delivered_at.is_some(), "{context}");
                 } else {
                     assert!(!daemon.app.mux.has_pending_injects(), "{context}: denied wake must not admit PTY bytes");
@@ -1501,7 +1564,9 @@ async fn cas_bc4d_directed_batches_preserve_budget_and_legacy_guards() {
         daemon.process_prompt_queue().await.unwrap();
         settle_injected_writes(&mut daemon).await;
         let inbox = teams_messages(&daemon);
-        if guard == "codex-budget" {
+        if budget {
+            // cas-7aca: an oversized directed burst is one turn of wake lines
+            // on either harness, never a Teams copy of the bodies.
             let typed = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     daemon.process_prompt_queue().await.unwrap();
@@ -1511,23 +1576,19 @@ async fn cas_bc4d_directed_batches_preserve_budget_and_legacy_guards() {
                         queue.message_delivery_report(*id).unwrap().unwrap().stage == cas_store::DeliveryStage::Delivered) { break typed; }
                     tokio::task::yield_now().await;
                 }
-            }).await.expect("oversized Codex directed batch submitted");
-            assert_eq!(typed.matches('\r').count(), 1, "one Codex turn");
+            }).await.expect("oversized directed batch submitted");
+            assert_eq!(typed.matches('\r').count(), 1, "{guard}: one turn");
             for (id, body) in ids.iter().zip(&bodies) {
-                assert_eq!(typed.matches(body).count(), 1, "full body without truncation or duplicate passenger");
-                assert!(typed.contains(&format!("[cas #{id} ")));
+                assert_eq!(typed.matches(&format!("(msg {id})")).count(), 1, "{guard}: no lost or duplicate passenger");
+                assert!(!typed.contains(body), "{guard}: {typed:?}");
             }
-            assert!(inbox.is_empty(), "Codex must not receive a duplicate Teams copy");
-        } else if budget {
-            assert_eq!(inbox.len(), 1, "oversized directed burst must use the full-body Teams path");
-            let text = inbox[0]["text"].as_str().unwrap();
-            for body in &bodies { assert!(text.contains(body), "no truncation or lost passenger"); }
+            assert!(teams_messages(&daemon).is_empty(), "{guard}: no Teams copy");
         } else {
             let held_marker = format!("[cas #{} ", ids[held]);
             assert_eq!(inbox.iter().filter(|message| message["text"].as_str().unwrap().contains(&held_marker)).count(), 1,
                 "{guard}: the held legacy copy must not be duplicated; headers={:?}",
                 inbox.iter().map(|message| message["text"].as_str().unwrap().lines().next()).collect::<Vec<_>>());
-            assert!(!std::fs::read_to_string(root.path().join("input")).unwrap().contains(&bodies[held]),
+            assert!(!std::fs::read_to_string(root.path().join("input")).unwrap().contains(&format!("(msg {})", ids[held])),
                 "{guard}: legacy content must not be typed again as a batch member");
             if guard == "memory-leader" {
                 assert_ne!(queue.message_delivery_report(ids[1]).unwrap().unwrap().stage,
@@ -1581,11 +1642,10 @@ async fn cas_bc4d_staggered_arrivals_share_one_deadline_and_turn() {
     advance(21);
     daemon.process_prompt_queue().await.unwrap();
     settle_injected_writes(&mut daemon).await;
-    let typed = typed_once(&root, &mut daemon, bodies[0]).await;
+    let typed = typed_once(&root, &mut daemon, &format!("(msg {})", ids[0])).await;
     let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
-    for (id, body) in ids.iter().zip(bodies) {
-        assert_eq!(typed.matches(body).count(), 1);
-        assert!(typed.contains(&format!("[cas #{id} ")));
+    for id in &ids {
+        assert_eq!(typed.matches(&format!("(msg {id})")).count(), 1);
         assert_eq!(queue.message_delivery_report(*id).unwrap().unwrap().stage,
             cas_store::DeliveryStage::Delivered);
     }
@@ -1670,9 +1730,8 @@ async fn cas_1e7e2_directed_burst_debounces_into_one_body_turn() {
         .await
         .expect("one submitted burst body");
         assert_eq!(typed.matches('\r').count(), 1, "one turn: {typed:?}");
-        assert!(typed.contains("From: peer"),"coalesced bodies retain sender attribution: {typed:?}");
         for body in bodies {
-            assert_eq!(typed.matches(body).count(), 1, "{typed:?}");
+            assert!(!typed.contains(body), "cas-7aca: wake lines, not bodies: {typed:?}");
         }
         assert!(
             teams_messages(&daemon).is_empty(),
@@ -1680,8 +1739,9 @@ async fn cas_1e7e2_directed_burst_debounces_into_one_body_turn() {
         );
         let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
         for id in &ids {
-            assert!(
-                typed.contains(&format!("[cas #{id} ")),
+            assert_eq!(
+                typed.matches(&format!("(msg {id})")).count(),
+                1,
                 "each row retains its identity"
             );
             assert_eq!(

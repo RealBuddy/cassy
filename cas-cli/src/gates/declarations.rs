@@ -15,6 +15,18 @@ pub(crate) struct GateDeclaration {
 pub(crate) const SCAN_ROOTS: &[&str] = &["cas-cli/src", "crates", "scripts"];
 pub(crate) const DELIVERY_STAGES: &[&str] = &["park", "close-after-merge", "epic-close", "merge-admission", "train-merge"];
 
+const SKIP_DIRECTORIES: &[&str] = &["target", "node_modules", "tests", "fixtures", "gates"];
+
+pub(crate) fn is_declaration_source(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+    matches!(extension, "rs" | "sh" | "py" | "registry")
+        && !name.ends_with("_tests.rs")
+        && name != "tests.rs"
+        && !path.parent().into_iter().flat_map(Path::iter)
+            .any(|part| part.to_str().is_some_and(|name| SKIP_DIRECTORIES.contains(&name)))
+}
+
 pub(crate) fn scan(repo_root: &Path) -> Result<Vec<GateDeclaration>, String> {
     let mut rows = Vec::new();
     let mut seen = BTreeMap::new();
@@ -41,20 +53,20 @@ fn collect(
     for path in paths {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
         if path.is_dir() {
-            if !matches!(name, "target" | "node_modules" | "tests" | "fixtures" | "gates") {
+            if !SKIP_DIRECTORIES.contains(&name) {
                 collect(&path, repo_root, rows, seen)?;
             }
             continue;
         }
-        let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-        if !matches!(extension, "rs" | "sh" | "py" | "registry") || name.ends_with("_tests.rs") || name == "tests.rs" {
+        let relative = path.strip_prefix(repo_root).unwrap_or(&path);
+        if !is_declaration_source(relative) {
             continue;
         }
         let source = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         if !source.contains("gate[") {
             continue;
         }
-        let relative = path.strip_prefix(repo_root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let relative = relative.to_string_lossy().replace('\\', "/");
         for (index, line) in source.lines().enumerate() {
             let Some((code, stage, title, policy)) = parse(line)? else { continue };
             let location = format!("{relative}:{}", index + 1);
@@ -70,7 +82,7 @@ fn collect(
 }
 
 /// Delivery-stage declarations require an explicit integrity/as-of policy.
-fn parse(line: &str) -> Result<Option<(String, String, String, Option<String>)>, String> {
+pub(crate) fn parse(line: &str) -> Result<Option<(String, String, String, Option<String>)>, String> {
     let trimmed = line.trim_start();
     let Some(body) = ["///", "//!", "//", "#", "<!--", "*"]
         .iter().find_map(|marker| trimmed.strip_prefix(marker))

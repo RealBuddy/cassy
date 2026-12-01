@@ -84,6 +84,11 @@ pub(crate) fn quiet(text: &str) -> bool {
         .strip_prefix("[CAS reply:")
         .and_then(|s| s.split_once('\n').map(|(_, text)| text))
         .unwrap_or(text);
+    let unframed = text.strip_prefix(QUIET).unwrap_or(text).trim_start();
+    if cas_types::parse_lifecycle_envelope(unframed)
+        .is_some_and(|event| event.new_status == cas_types::TaskStatus::Blocked) {
+        return false;
+    }
     text.starts_with(QUIET) || pure_ack(text)
 }
 
@@ -146,7 +151,7 @@ pub(crate) fn is_ask(prompt: &str) -> bool {
 /// kind counts as a peer's does.
 /// cas-eea8: ready handoffs and merge requests also need immediate action.
 fn waking_kind(prompt: &str) -> bool {
-    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker};
+    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker, Secret};
     prompt.contains("<cas-blocker ")
         || crate::prompt_revalidation::parse_worker_action_envelope(prompt)
             .is_some_and(|action| action.kind == crate::prompt_revalidation::WorkerActionKind::Ready)
@@ -155,7 +160,7 @@ fn waking_kind(prompt: &str) -> bool {
         || prompt.contains(&format!("{WAKING_KIND_TAG}answer\"/>"))
         || crate::cloud::peer_mailbox::parse_envelope(prompt)
             .is_some_and(|peer| peer.in_reply_to.is_some()
-                || matches!(peer.kind, Some(Ask | Answer | Blocker)))
+                || matches!(peer.kind, Some(Ask | Answer | Blocker | Secret)))
 }
 
 fn wants_wake_text(prompt: &str) -> bool {
@@ -496,6 +501,9 @@ fn machine_turn_names(text: &str, id: i64) -> bool {
         text = body.trim_start();
     }
     text.starts_with(&format!("[cas #{id} "))
+        // cas-7aca: a typed supervisor wake line names its message by handle.
+        || crate::hooks::handlers::handlers_middle::factory_inbox::wake_named_ids(text).first()
+            == Some(&id)
 }
 
 /// Bounded tail, read once per status call; unknown/truncated records stay
@@ -751,6 +759,7 @@ mod tests {
                 cas_dir: cas.into(),
                 session_name: "wake-session".into(),
                 supervisor_name: "wake-sup".into(),
+                supervisor_cli: cas_mux::SupervisorCli::Claude,
                 worker_names: vec![],
                 dead_workers: Default::default(),
                 replacement_workers: Default::default(),
@@ -904,8 +913,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             readable.iter().map(|row| row.id).collect::<Vec<_>>(),
-            vec![ack, receipt]
+            vec![ack]
         );
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[receipt]).unwrap();
+        assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![receipt]);
     }
     #[test]
     fn peer_cap_reports_eta_and_releases_linked_answer_cas_0e49() {
@@ -1022,9 +1033,13 @@ mod tests {
                 .iter()
                 .filter(|row| row.source == "supervisor-wake-cap")
                 .count(),
-            1,
-            "one readable notice, no notice storm"
+            0,
+            "state notices stay out of automatic hooks"
         );
+        let notices = queue.peek_all(30).unwrap().into_iter().filter(|row| row.source == "supervisor-wake-cap" && row.target == "supervisor").collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1);
+        let named = queue.poll_named_for_recipient("supervisor", Some("wake-session"), &[notices[0].id]).unwrap();
+        assert_eq!(named.len(), 1);
 
         // cas-eea8: actionable worker messages must start a turn at arrival,
         // even after six status wakes. Status remains capped; wake=false stays quiet.
@@ -1116,6 +1131,17 @@ mod tests {
                     {"type":"event_msg","payload":{"type":"task_complete"}},
                     {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"unrelated"}]}},
                     {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":999,"output_tokens":999}}}}
+                ]),
+                (200, 40),
+            ),
+            (
+                // cas-7aca: a typed wake line plus the snapshot.
+                "codex-wake",
+                serde_json::json!([
+                    {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":500,"output_tokens":100}}}},
+                    {"type":"response_item","timestamp":"2026-10-20T17:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"wake: status from peer (msg 42) · state below\n<cas-state>\nworkers: 1\n</cas-state>"}]}},
+                    {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":700,"output_tokens":140}}}},
+                    {"type":"event_msg","payload":{"type":"task_complete"}}
                 ]),
                 (200, 40),
             ),

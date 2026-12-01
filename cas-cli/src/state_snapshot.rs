@@ -74,9 +74,7 @@ fn delivery_closed(
         && task.closed_at.is_some_and(|at| at > row.created_at)
 }
 
-fn run_number(value: &serde_json::Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
-}
+
 
 fn ci_resolved(
     db: &Connection,
@@ -99,115 +97,32 @@ fn ci_resolved(
     )?)
 }
 
-fn train_red(
-    root: &Path,
-    db: &Connection,
-    row: &cas_store::QueuedPrompt,
-    tasks: &[crate::types::Task],
-) -> anyhow::Result<Option<String>> {
-    let Some(id) = attribute(&row.prompt, "notification_id").and_then(|id| id.parse::<i64>().ok())
-    else {
-        return Ok(None);
-    };
-    let (key, owner, payload): (String, String, String) = db.query_row(
-        "SELECT transition_key,supervisor_id,payload FROM supervisor_queue WHERE id=?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let Some(occurrence) = key
-        .strip_prefix("supervisor-notice:train_ci_red:")
-        .and_then(|key| key.strip_suffix(&format!(":{owner}")))
-    else {
-        return Ok(None);
-    };
-    let Some((train, run)) = occurrence.split_once(':') else {
-        return Ok(None);
-    };
-    let Some(task) = tasks.iter().find(|task| task.id == train) else {
-        return Ok(Some(train.to_owned()));
-    };
-    let path = crate::train_ci::directory(root, train)?.join("state.json");
-    let state: serde_json::Value = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Some(train.to_owned()));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let (red_run, red_attempt) = run.rsplit_once(':').unwrap_or((run, "1"));
-    let red_run = red_run.trim_matches('"').parse::<u64>()?;
-    let red_attempt = red_attempt.parse::<u64>()?;
-    let observed = (run_number(&state["run_id"]), state["run_attempt"].as_u64());
-    let branch = task.effective_epic_branch();
-    let same_branch = branch.is_some() && state["branch"].as_str() == branch;
-    let payload: serde_json::Value = serde_json::from_str(&payload)?;
-    let context = &payload["context"];
-    let red_receipt = crate::train_ci::directory(root, train)?
-        .join(format!("{red_run}-{red_attempt}/receipt.json"));
-    let historical: Option<serde_json::Value> = match fs::read(red_receipt) {
-        Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let red_head = context["head"]
-        .as_str()
-        .filter(|_| context["branch"].as_str() == branch)
-        .or_else(|| {
-            historical.as_ref().and_then(|receipt| {
-                receipt["head"]
-                    .as_str()
-                    .filter(|_| receipt["branch"].as_str() == branch)
-            })
-        })
-        .or_else(|| {
-            (observed == (Some(red_run), Some(red_attempt)))
-                .then(|| state["red_head"].as_str())
-                .flatten()
-        });
-    let mut green = false;
-    if same_branch && let Some(red_head) = red_head {
-        let repo = crate::train_guardrails::train_repo_root(root, task)?;
-        for entry in fs::read_dir(crate::train_ci::directory(root, train)?)? {
-            let path = entry?.path().join("receipt.json");
-            let receipt: serde_json::Value = match fs::read(path) {
-                Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let run = run_number(&receipt["run_id"]).zip(receipt["run_attempt"].as_u64());
-            if receipt["outcome"] == "PASS"
-                && receipt["branch"].as_str() == branch
-                && run.is_some_and(|run| run > (red_run, red_attempt))
-                && receipt["head"].as_str().is_some_and(|head| {
-                    crate::git_evidence::git_commit_is_ancestor(&repo, red_head, head)
-                })
-            {
-                green = true;
-                break;
-            }
-        }
-    }
-    let closed = same_branch
-        && observed == (Some(red_run), Some(red_attempt))
-        && state["head"]
-            .as_str()
-            .zip(branch)
-            .is_some_and(|(head, branch)| delivery_closed(task, row, branch, head));
-    Ok((!green && !closed).then(|| train.to_owned()))
-}
 
 pub(crate) fn state_snapshot(
     root: &Path,
     session: &str,
     recipient: &str,
     input: &HookInput,
+) -> anyhow::Result<Snapshot> {
+    render(
+        root,
+        session,
+        recipient,
+        input.transcript_path.as_deref().map(Path::new),
+        cas_mux::SupervisorCli::Claude,
+        &input.session_id,
+    )
+}
+
+/// cas-7aca: the snapshot for any harness; `transcript` and `harness_session`
+/// feed only the context line.
+pub(crate) fn render(
+    root: &Path,
+    session: &str,
+    recipient: &str,
+    transcript: Option<&Path>,
+    cli: cas_mux::SupervisorCli,
+    harness_session: &str,
 ) -> anyhow::Result<Snapshot> {
     let db = Connection::open_with_flags(root.join("cas.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_millis(50))?;
@@ -325,13 +240,6 @@ pub(crate) fn state_snapshot(
             if !closed && !ci_resolved(&db, &row, &red.branch, run)? {
                 ci.push((format!("{} ({handle})", short(&red.branch, 45)), handle));
             }
-        } else if row
-            .prompt
-            .starts_with("<cas-supervisor-notice kind=\"train_ci_red\"")
-        {
-            if let Some(train) = train_red(root, &db, &row, &all_tasks)? {
-                ci.push((format!("{} ({handle})", short(&train, 45)), handle));
-            }
         }
     }
 
@@ -398,27 +306,7 @@ pub(crate) fn state_snapshot(
             idle += 1;
         }
     }
-    let trains: Vec<_> = all_tasks
-        .iter()
-        .filter(|task| {
-            !task.is_terminal()
-                && crate::mcp::tools::core::task::release_train::is_release_train(task)
-        })
-        .collect();
-    let train: Vec<_> = trains
-        .iter()
-        .map(|task| {
-            let state =
-                if crate::mcp::tools::core::workflow::release_freeze::freeze_of(task).is_some() {
-                    "frozen"
-                } else if crate::mcp::tools::core::task::release_train::is_cut_train(task) {
-                    "cut"
-                } else {
-                    "open"
-                };
-            (format!("{} {state}", task.id), task.id.clone())
-        })
-        .collect();
+    let train: Vec<(String, String)> = Vec::new();
     let reminders = crate::store::open_reminder_store(root)?.list_all_pending()?;
     let mut reminders: Vec<_> = reminders
         .into_iter()
@@ -455,23 +343,16 @@ pub(crate) fn state_snapshot(
         .into_iter()
         .collect();
     let config = crate::config::Config::load(root).unwrap_or_default();
-    let context = input
-        .transcript_path
-        .as_deref()
+    let context = transcript
         .and_then(|path| {
-            crate::mcp::tools::service::factory_ops::read_context_usage_from_tail_for_cli(
-                Path::new(path),
-                cas_mux::SupervisorCli::Claude,
-            )
+            crate::mcp::tools::service::factory_ops::read_context_usage_from_tail_for_cli(path, cli)
         })
         .map(|usage| {
             let window = usage
                 .model_context_window
-                .or_else(|| crate::supervisor_auto_clear::harness_window(root, &input.session_id));
+                .or_else(|| crate::supervisor_auto_clear::harness_window(root, harness_session));
             let cap = config.factory().supervisor_wake_input_budget;
-            let threshold = window
-                .map(|window| window * 80 / 100)
-                .map_or(cap, |window| if cap == 0 { 0 } else { cap.min(window) });
+            let threshold = crate::supervisor_auto_clear::context_budget(cap, window);
             format!("{}K of {}K", usage.input_tokens / 1000, threshold / 1000)
         })
         .unwrap_or_else(|| "unknown".into());
@@ -506,6 +387,19 @@ fn reset_path(root: &Path, receipt: &Path) -> PathBuf {
 
 fn unavailable(error: anyhow::Error) -> String {
     format!("state: unavailable ({})", short(&error.to_string(), 140))
+}
+
+/// cas-7aca: the snapshot text a pane wake carries, or why it is unavailable.
+pub(crate) fn for_pane(
+    root: &Path,
+    session: &str,
+    recipient: &str,
+    transcript: Option<&Path>,
+    cli: cas_mux::SupervisorCli,
+    harness_session: &str,
+) -> String {
+    render(root, session, recipient, transcript, cli, harness_session)
+        .map_or_else(unavailable, |snapshot| snapshot.text)
 }
 
 pub(crate) fn reset(root: &Path, input: &HookInput) -> Option<String> {
@@ -570,11 +464,8 @@ fn surface_result(root: &Path, input: &HookInput) -> anyhow::Result<Option<Strin
     Ok(Some(snapshot.text))
 }
 
-pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
-    if matches!(
-        row.origin,
-        Some(cas_store::QueueOrigin::PairedDevice { .. })
-    ) || matches!(
+fn blocker(row: &cas_store::QueuedPrompt) -> bool {
+    matches!(
         row.kind.as_deref(),
         Some(
             "blocker" | "notice:blocker" | "worker_status:blocked" | "lifecycle_relay:task_blocked"
@@ -588,27 +479,69 @@ pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
         || crate::cloud::peer_mailbox::parse_envelope(&row.prompt).is_some_and(|peer| {
             peer.kind == Some(crate::cloud::peer_mailbox::PeerMessageKind::Blocker)
         })
+}
+
+/// cas-7aca: rows a supervisor pane always receives whole, with provenance:
+/// urgent control payloads, CAS's session briefs (startup, context clear and
+/// resume), the operator's own messages, anything CAS cannot attribute to
+/// itself or a registered agent, and blockers.
+pub(crate) fn shown_whole(row: &cas_store::QueuedPrompt) -> bool {
+    let session_brief = [
+        crate::ui::factory::daemon::runtime::queue_and_events::SUPERVISOR_STARTUP_SOURCE,
+        crate::supervisor_auto_clear::SOURCE,
+    ]
+    .contains(&row.source.as_str());
+    row.urgent
+        || row.operator.is_some()
+        || match &row.origin {
+            Some(cas_store::QueueOrigin::Daemon) => session_brief,
+            Some(cas_store::QueueOrigin::RegisteredAgent { .. }) => false,
+            _ => true,
+        }
+        || blocker(row)
+}
+
+/// cas-7aca: the one-line wake (at most 120 chars) that replaces a row's body
+/// in a supervisor pane; the body stays readable by its handle.
+pub(crate) fn wake_line(row: &cas_store::QueuedPrompt) -> String {
+    if row.origin == Some(cas_store::QueueOrigin::Daemon)
+        && let Some(event) = cas_types::parse_lifecycle_envelope(&row.prompt)
+        && let Some(kind @ ("task_started" | "task_closed")) = event.transition.as_deref()
     {
-        return None;
+        return format!("wake: {kind} for {} (msg {}) · state below", short(&event.task_id, 35), row.id);
     }
     let worker_action = crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt);
-    if row.kind.is_none()
-        && !crate::supervisor_message_wakes::is_ask(&row.prompt)
-        && worker_action.is_none()
-    {
-        return None;
-    }
-    let kind = row.kind.as_deref().unwrap_or(if worker_action.is_some() {
-        "status"
-    } else {
-        "ask"
-    });
-    Some(format!(
+    let kind = match row.kind.as_deref() {
+        Some(kind) => kind.split_once(":[").map_or(kind, |(kind, _)| kind),
+        None if worker_action.is_some() => "status",
+        None if crate::supervisor_message_wakes::is_ask(&row.prompt) => "ask",
+        None => "message",
+    };
+    format!(
         "wake: {} from {} (msg {}) · state below",
         short(kind, 25),
         short(&row.source, 35),
         row.id
-    ))
+    )
+}
+
+/// The hook's compact rendering: typed wakes become their wake line; legacy
+/// untyped mail keeps its body.
+pub(crate) fn wake(row: &cas_store::QueuedPrompt) -> Option<String> {
+    if matches!(
+        row.origin,
+        Some(cas_store::QueueOrigin::PairedDevice { .. })
+    ) || blocker(row)
+    {
+        return None;
+    }
+    if row.kind.is_none()
+        && !crate::supervisor_message_wakes::is_ask(&row.prompt)
+        && crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt).is_none()
+    {
+        return None;
+    }
+    Some(wake_line(row))
 }
 
 #[cfg(test)]
@@ -720,7 +653,7 @@ mod tests {
         let snapshot = snapshot_part(&first);
         assert!(snapshot.chars().count() <= 1000);
         assert!(snapshot.contains(&held.id));
-        assert!(snapshot.contains(&train.id));
+        assert!(!snapshot.contains(&train.id));
         assert!(
             snapshot
                 .lines()
