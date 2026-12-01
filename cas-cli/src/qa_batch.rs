@@ -1,6 +1,8 @@
 //! Validation shared by batch recording and close. No process or polling work.
 pub(crate) mod release_close;
 pub(crate) mod production;
+#[cfg(test)]
+mod production_tests;
 use crate::mcp::tools::core::task::lifecycle::close_ops::{
     TaskCommitReceiptWindow, squash_receipt_qa_anchor,
 };

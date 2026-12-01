@@ -1,0 +1,155 @@
+use super::*;
+use cas_types::{Agent, AgentRole, TaskStatus};
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing() {
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let directory = tempfile::tempdir().unwrap();
+    let origin = tempfile::tempdir().unwrap();
+    let repo = directory.path();
+    env.set_current_dir(repo);
+    git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["config", "user.name", "Fixture"]);
+    git(repo, &["config", "user.email", "fixture@example.test"]);
+    git(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+    std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
+    git(repo, &["add", ".gitignore"]);
+    git(repo, &["commit", "-qm", "base"]);
+    git(repo, &["push", "-q", "origin", "main"]);
+    let base = git(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["checkout", "-qb", "factory/worker"]);
+    std::fs::write(repo.join("index.html"), "<h1>Ranking</h1>\n").unwrap();
+    git(repo, &["add", "index.html"]);
+    git(repo, &["commit", "-qm", "feat(cas-rendered): ranking"]);
+    let anchor = git(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["commit", "--allow-empty", "-qm", "refresh candidate"]);
+    let source = git(repo, &["rev-parse", "HEAD"]);
+    let root = crate::store::init_cas_dir(repo).unwrap();
+    env.set("CAS_ROOT", &root);
+    env.set("CAS_CLONE_PATH", repo);
+    let configure = |extra: &str| std::fs::write(root.join("config.toml"), format!(
+        "[project]\ncanonical_id='candidate-fixture'\n{extra}",
+    )).unwrap();
+    configure("");
+    let agents = crate::store::open_agent_store(&root).unwrap();
+    let recorder = Agent::new_with_role("supervisor".into(), "supervisor".into(), AgentRole::Supervisor);
+    agents.register(&recorder).unwrap();
+    agents.register(&Agent::new_with_role("worker".into(), "worker".into(), AgentRole::Worker)).unwrap();
+    let tasks = crate::store::open_task_store(&root).unwrap();
+    let mut task = Task::new("cas-rendered".into(), "Ranking panel".into());
+    task.status = TaskStatus::AwaitingMerge;
+    task.assignee = Some("worker".into());
+    task.origin_project = Some("candidate-fixture".into());
+    task.deliverables.record_park(Some("factory/worker"), Some(&anchor), Some("worker"));
+    tasks.add(&task).unwrap();
+    let mut owner = Task::new("cas-batch".into(), "Browser walk".into());
+    owner.origin_project = task.origin_project.clone();
+    owner.execution_note = Some("no-code".into());
+    tasks.add(&owner).unwrap();
+    cas_store::defer_qa_batch_evidence(&root, &task.id, &anchor).unwrap();
+    let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
+    let capture = include_bytes!("../../../scripts/visual-qa-fixtures/batch-park/pass/127-0-0-1-52391-ranking-expanded-light-390x800.png");
+    std::fs::create_dir_all(repo.join("visual-qa")).unwrap();
+    std::fs::write(repo.join("unrelated.png"), capture).unwrap();
+    let sweep = |revision: &str| {
+        let mut report: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../scripts/visual-qa-fixtures/batch-park/pass/visual-qa.json",
+        )).unwrap();
+        report["build"]["revision"] = revision.into();
+        report["generatedAt"] = chrono::Utc::now().to_rfc3339().into();
+        let name = report["screenshots"][1]["path"].as_str().unwrap().to_owned();
+        std::fs::write(repo.join("visual-qa").join(&name), capture).unwrap();
+        std::fs::write(repo.join("visual-qa/visual-qa.json"), report.to_string()).unwrap();
+        format!("visual-qa/{name}")
+    };
+    let receive = |head: &str, build: &str, cited: Option<&str>| {
+        let ledger = repo.join("LEDGER.md");
+        let (counts, row) = match cited {
+            Some(path) => ("PASS=1; NOT EXERCISED=0", format!("| M01 | /ranking/ [expanded] | Ranking visible (index.html:1) | visible: Ranking | PASS | real-build | {path} | - |")),
+            None => ("PASS=0; NOT EXERCISED=1", "| M01 | /ranking/ [expanded] | Ranking visible (index.html:1) | not run | NOT EXERCISED: browser unavailable | real-build | - | - |".into()),
+        };
+        std::fs::write(&ledger, format!(
+            "schema: 2\nbuild: {build}\ncovers: cas-rendered\ncells=1; FAIL=0; {counts}\nlabels: real-build=1\n{}\n{row}\n", crate::qa_ledger::HEADER,
+        )).unwrap();
+        let context = crate::artifacts::PublishContext {
+            store: &artifacts,
+            roots: crate::artifacts::paths::PublishRoots::new(&root, &repo.join("artifacts"), &owner.id),
+            task_id: owner.id.clone(), cloud: None,
+        };
+        let artifact = crate::artifacts::publish(&context, &ledger).unwrap().artifact;
+        let receipt = prepare_receipt(
+            &root, &recorder, "external-reviewer", std::slice::from_ref(&task.id), head,
+            &artifact.id, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA,
+        )?;
+        cas_store::record_qa_batch_receipt(&root, &receipt).map_err(|error| error.to_string())
+    };
+    let candidate = production::merge_tree_candidate(repo, &base, &source).unwrap();
+    let admit = || production::admit(&root, repo, "main", &candidate, Some(&source), None);
+    configure("[qa]\napi_paths=['index.html']\n");
+    admit().unwrap();
+    configure("[factory]\nepic_base_branch='staging'\n");
+    admit().unwrap();
+    configure("");
+    let refused = || {
+        let error = admit().unwrap_err();
+        let mut fields = error.split_ascii_whitespace();
+        assert_eq!(fields.next(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
+        assert_eq!(fields.next(), Some(format!("candidate_sha={source}").as_str()));
+    };
+    refused();
+    assert!(ensure_deferred_close(&root, &task, Some(&source), None).is_err());
+    let walked = sweep(&anchor);
+    receive(&anchor, &anchor, Some(&walked)).unwrap();
+    refused();
+    let code = |error: String| error.split_ascii_whitespace().next().unwrap().to_owned();
+    assert_eq!(code(receive(&source, &anchor, Some(&walked)).unwrap_err()), "PRODUCTION_BATCH_QA_BUILD_MISMATCH");
+    assert_eq!(code(receive(&source, &source, Some(&walked)).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
+    let walked = sweep(&source);
+    assert_eq!(code(receive(&source, &source, None).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
+    assert_eq!(code(receive(&source, &source, Some("unrelated.png")).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
+    receive(&source, &source, Some(&walked)).unwrap();
+    admit().unwrap();
+    let synthetic = git(repo, &["commit-tree", &candidate.tree, "-p", &base, "-p", &source,
+        "-m", &format!("{}fixture", crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX)]);
+    let walked = sweep(&synthetic);
+    receive(&synthetic, &synthetic, Some(&walked)).unwrap();
+    production::admit(&root, repo, "main", &candidate, Some(&synthetic), None).unwrap();
+    assert!(ensure_deferred_close(&root, &task, Some(&source), None).is_err());
+    let moved = git(repo, &["commit-tree", &format!("{base}^{{tree}}"), "-p", &base, "-m", "advance production"]);
+    git(repo, &["update-ref", "refs/heads/main", &moved, &base]);
+    git(repo, &["update-ref", "refs/remotes/origin/main", &moved, &base]);
+    let moved_candidate = cas_store::ProductionCandidate { base_sha: moved.clone(), ..candidate.clone() };
+    let error = production::admit(&root, repo, "main", &moved_candidate, None, None).unwrap_err();
+    assert_eq!(code(error), "PRODUCTION_BATCH_QA_REQUIRED");
+    git(repo, &["update-ref", "refs/heads/main", &base, &moved]);
+    git(repo, &["update-ref", "refs/remotes/origin/main", &base, &moved]);
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["merge", "--no-ff", "-m", "land the checked tree", "factory/worker"]);
+    let landed = git(repo, &["rev-parse", "HEAD"]);
+    production::validate_landing(repo, &candidate, &synthetic, &landed, &base).unwrap();
+    let receipt = satisfying_deferred_receipt(&root, &task, repo, "main", &landed).unwrap().unwrap();
+    assert_eq!(receipt.staging_sha, synthetic);
+    ensure_deferred_close(&root, &task, Some(&landed), None).unwrap();
+    crate::qa_pass::sync::record_batch(&root, &receipt).unwrap();
+    let mut task = tasks.get(&task.id).unwrap();
+    let synced = crate::qa_pass::sync::take(&mut task.notes, &task.id);
+    git(repo, &["push", "-q", "origin", "main"]);
+    let peer = tempfile::tempdir().unwrap();
+    git(peer.path(), &["clone", "-q", "-b", "main", origin.path().to_str().unwrap(), "."]);
+    let peer_root = crate::store::init_cas_dir(peer.path()).unwrap();
+    std::fs::copy(root.join("config.toml"), peer_root.join("config.toml")).unwrap();
+    crate::store::open_task_store(&peer_root).unwrap().add(&task).unwrap();
+    crate::qa_pass::sync::import(&peer_root, &task, &synced).unwrap();
+    cas_store::defer_qa_batch_evidence(&peer_root, &task.id, &anchor).unwrap();
+    assert!(!Command::new("git").arg("-C").arg(peer.path()).args(["cat-file", "-e", &synthetic]).output().unwrap().status.success());
+    assert_eq!(satisfying_deferred_receipt(&peer_root, &task, peer.path(), "main", &landed)
+        .unwrap().unwrap().staging_sha, synthetic);
+    ensure_deferred_close(&peer_root, &task, Some(&landed), None).unwrap();
+}

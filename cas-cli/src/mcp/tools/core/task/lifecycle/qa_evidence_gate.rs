@@ -849,7 +849,10 @@ fn delivery_evidence_gate(
             )
         })?;
         if batch_defer && tier == EvidenceTier::Bundle {
-            evidence.visual_files = require_visual()?;
+            match require_visual() {
+                Ok(files) => evidence.visual_files = files,
+                Err(warning) => evidence.notes.push(warning),
+            }
         }
     }
     let mut pass = run_close_gate_with_write_dir(
@@ -953,7 +956,7 @@ fn delivery_evidence_gate(
             ));
         }
     }
-    evidence.notes = pass.notes;
+    evidence.notes.extend(pass.notes);
     Ok(evidence)
 }
 
@@ -1007,24 +1010,15 @@ mod tests {
                 );
                 let batch_park = expected == crate::config::QaMode::Batch
                     && integration != Some(true);
-                if batch_park {
-                    cas_store::waive_qa_pass(
-                        &root, &task.id, "supervisor", "worker", "factory/worker", &base,
-                        "Reviewed the prior tip", chrono::Utc::now(),
-                    ).unwrap();
-                    assert_eq!(crate::gates::codes_in(&check().unwrap_err()), ["G-171"]);
-                    cas_store::waive_qa_pass(
-                        &root, &task.id, "supervisor", "worker", "factory/worker", &head,
-                        "Reviewed the exact delivery", chrono::Utc::now(),
-                    ).unwrap();
-                }
                 let result = check();
                 assert_eq!(result.is_ok(), integration != Some(true),
                     "mode={expected}, integration={integration:?}: {result:?}");
                 assert_eq!(cas_store::has_qa_batch_deferral(&root, &task.id).unwrap(),
                     batch_park);
                 if batch_park {
-                    assert_eq!(crate::gates::override_codes_in(&result.unwrap().notes.join("\n")), ["G-171"]);
+                    let evidence = result.unwrap();
+                    assert!(evidence.visual_files.is_empty());
+                    assert_eq!(crate::gates::codes_in(&evidence.notes.join("\n")), ["G-171"]);
                     assert!(check().is_ok());
                     // Once integrated, recorded staging evidence remains due.
                     git(repo, &["branch", "-f", "main", &head]);
@@ -1040,7 +1034,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_park_requires_a_changed_state_visual_capture() {
+    fn batch_park_warns_about_visual_evidence_without_losing_its_deferral() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path();
@@ -1054,8 +1048,14 @@ mod tests {
         let task = Task::new("cas-0304-replay".into(), "Ranking panel".into());
         crate::store::open_task_store(&root).unwrap().add(&task).unwrap();
         let park = || qa_evidence_close_gate_for_paths(&root, &task, repo, "main", Some(&head), None, Some(&base));
-        let refused = || assert_eq!(crate::gates::codes_in(&park().unwrap_err()), ["G-171"]);
-        refused();
+        let warned = || {
+            let evidence = park().unwrap();
+            assert_eq!(crate::gates::codes_in(&evidence.notes.join("\n")), ["G-171"]);
+            assert!(evidence.visual_files.is_empty());
+            assert!(cas_store::has_qa_batch_deferral(&root, &task.id).unwrap());
+            assert!(cas_store::production_qa_batch_deferrals(&root).unwrap().contains(&task.id));
+        };
+        warned();
 
         let dir = task_evidence_dir(&root, &task).unwrap();
         let sweep = dir.join("visual-qa");
@@ -1092,21 +1092,20 @@ mod tests {
         let cell = "/ranking/ [expanded]";
         let citation = |name: &str| format!("visual-qa/{name}");
         write_row("NOT EXERCISED: deferred to batch", cell, "-");
-        refused();
+        warned();
         write_row("PASS", cell, "unrelated.png");
-        refused();
+        warned();
         write_row("PASS", "/ranking/", &citation(&name));
-        refused();
+        warned();
         write_row("PASS", cell, &citation(&name));
         std::fs::write(sweep.join(&name), captured!("pass/127-0-0-1-52391-ranking-light-390x800.png")).unwrap();
-        refused();
-        assert!(!cas_store::has_qa_batch_deferral(&root, &task.id).unwrap());
+        warned();
 
         std::fs::write(sweep.join(&name), capture).unwrap();
-        assert!(park().is_ok());
+        assert!(!park().unwrap().visual_files.is_empty());
         assert!(cas_store::has_qa_batch_deferral(&root, &task.id).unwrap());
 
-        let gate_codes = || park().err().map(|error| crate::gates::codes_in(&error)).unwrap_or_default();
+        let gate_codes = || crate::gates::codes_in(&park().unwrap().notes.join("\n"));
         let corrupt = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x06IDATx\x9c\xff\xff\xff\xff\x1d\xca|\x9e\x00\x00\x00\x00IEND\xaeB\x60\x82";
         install(&sweep, pass, &head, corrupt, true);
         let corrupt_codes = gate_codes();
