@@ -47,7 +47,15 @@ fn stall_and_task_ready_share_total_without_contained_delivery_cas_cc6b() {
     delivered.deliverables.delivery_pr_merge_commit = Some(merged);
     ready.deliverables.factory_branch_anchor = Some(unlanded);
     let outside_focus = Task::new("cas-backlog".into(), "Outside the staffing scope".into());
-    for task in [&ready, &delivered, &outside_focus] {
+    // Parked at its own start base: that commit is on trunk, but no work landed.
+    let mut empty_park = Task::new("cas-empty-park".into(), "Parked without commits".into());
+    let base = git(&["rev-parse", "main"]);
+    empty_park.deliverables.factory_branch_anchor = Some(base.clone());
+    empty_park.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+        work_target: cas_types::WorkTarget { repo_selector: "project:ready-fixture".into(), target_branch: "staging".into() },
+        assignee: "worker".into(), branch: "factory/empty".into(), base_sha: base,
+    });
+    for task in [&ready, &delivered, &outside_focus, &empty_park] {
         stores.task_store.add(task).unwrap();
     }
     active_ready_epic(&stores, &ready.id);
@@ -58,9 +66,9 @@ fn stall_and_task_ready_share_total_without_contained_delivery_cas_cc6b() {
         rmcp::handler::server::wrapper::Parameters(serde_json::from_value(json!({ "limit": 100 })).unwrap()),
     )).unwrap();
     let text = &result.content[0].as_text().unwrap().text;
-    let listed = [&ready, &delivered, &outside_focus].into_iter().filter(|task| text.contains(task.id.as_str())).count();
+    let listed = [&ready, &delivered, &outside_focus, &empty_park].into_iter().filter(|task| text.contains(task.id.as_str())).count();
     assert!(!text.contains(delivered.id.as_str()));
-    assert_eq!(listed, 2);
+    assert_eq!(listed, 3);
 
     let mut app = FactoryApp::for_test();
     app.cas_dir = cas.clone();

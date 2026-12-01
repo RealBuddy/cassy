@@ -126,10 +126,13 @@ pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn cas_store::TaskS
     use crate::mcp::tools::core::task::repo_context;
 
     let delivery = &task.deliverables;
+    // A park at the branch's own start base holds no work: that commit belongs
+    // to earlier landings, so its containment says nothing about this task.
+    let start_base = delivery.factory_branch_start.as_ref().map(|start| start.base_sha.as_str());
     let commits: Vec<_> = [
         delivery.delivery_pr_merge_commit.as_deref(),
         delivery.merge_commit.as_deref(),
-        delivery.factory_branch_anchor.as_deref(),
+        delivery.factory_branch_anchor.as_deref().filter(|sha| Some(*sha) != start_base),
         delivery.commit_hash.as_deref(),
     ].into_iter().flatten().filter(|sha| full_sha(sha)).collect();
     if commits.is_empty() { return false }
