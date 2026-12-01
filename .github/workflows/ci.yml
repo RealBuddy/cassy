@@ -178,12 +178,11 @@ jobs:
 
       # cas-e870: the macOS Check and Commander journeys run on prowl's
       # cas-mac-runner slots only when one starts a probe run within 60 s.
-      # The checkout is the PR head, which lacks the script when the branch
-      # predates it; pull requests never route, so a missing script runs hosted.
+      # The routing script comes from the base revision, not the checkout: a PR
+      # head may predate it or rewrite it. Absent at the base, the lanes run hosted.
       - id: mac-route
         if: >-
           vars.CASSY_MAC_RUNNERS == 'enabled'
-          && hashFiles('scripts/mac-ci-route.sh') != ''
           && steps.classify-diff.outputs.class != 'docs-only'
           && (!inputs.full-set
           || (steps.classify-diff.outputs.journeys-check-needed == 'true'
@@ -194,7 +193,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
-        run: scripts/mac-ci-route.sh
+          ROUTE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          route="$RUNNER_TEMP/mac-ci-route.sh"
+          if git show "$ROUTE_BASE_SHA:scripts/mac-ci-route.sh" > "$route"; then
+            bash "$route"
+          else
+            echo 'mac-runner=false' >> "$GITHUB_OUTPUT"
+            echo "::notice::scripts/mac-ci-route.sh is absent at $ROUTE_BASE_SHA; the lanes run hosted"
+          fi
 
   docs-lint:
     name: Docs Lint
