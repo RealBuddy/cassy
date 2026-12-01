@@ -272,3 +272,31 @@ async fn delivery_identity_follows_retargets_and_adoption_cas_faa9() {
         (TaskStatus::AwaitingMerge, Some(tip.as_str())), "{closed}",
     );
 }
+
+/// GH #2182: a reused lane reset to a target whose recent commits claim other
+/// tasks has no per-task ref, so start's close checks named the synthetic
+/// `factory/<worker>-<task>` while start recorded `factory/<worker>`, the only
+/// lane H-40 lets the worker push. Both must name the recorded lane.
+#[tokio::test]
+async fn start_close_checks_name_the_recorded_lane_when_reused_gh_2182() {
+    let mut fx = fixture(false);
+    let repo = fx.repo().to_path_buf();
+    git(&repo, &["checkout", "-q", "epic/train-a"]);
+    let target_tip = commit(&repo, "train.rs", "chore(cas-12d1): reviewed train work");
+    git(&repo, &["push", "-q", "origin", "epic/train-a"]);
+    git(&repo, &["checkout", "-q", "factory/test-agent"]);
+    fx._env.set("CAS_FACTORY_MODE", "1");
+
+    let id = fx.create_and_start("epic/train-a").await;
+
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), target_tip, "the reused lane was reset to the target");
+    let task = open_task_store(&fx.cas_dir()).unwrap().get(&id).unwrap();
+    let recorded = task.deliverables.factory_branch_start.unwrap().branch;
+    assert_eq!(recorded, "factory/test-agent");
+    let synthetic = format!("{recorded}-{id}");
+    assert!(
+        task.notes.contains(&format!("Branch: {recorded}")) && !task.notes.contains(&synthetic),
+        "start context must prescribe the recorded lane, never {synthetic}: {}",
+        task.notes,
+    );
+}
