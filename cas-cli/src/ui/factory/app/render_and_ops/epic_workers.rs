@@ -1,3 +1,4 @@
+use crate::mcp::tools::core::{Adoption, adopt_delivery_at_spawn};
 use crate::store::{open_agent_store, open_task_store_cached};
 use crate::ui::factory::app::imports::*;
 use crate::worktree::{RemoveOutcome, RescuedWork};
@@ -3548,19 +3549,23 @@ impl FactoryApp {
         // would. A refusal keeps the fresh branch, notes why on the task and has
         // the worker block with that reason.
         let adoption = match (&review, task_id.as_deref(), &expected_branch) {
-            (Ok(_), Some(id), Some(_)) if !queued_spawn => crate::mcp::tools::core::adopt_delivery_at_spawn(
+            (Ok(_), Some(id), Some(_)) if !queued_spawn => adopt_delivery_at_spawn(
                 self.cas_dir(), id, &worker_name, &cwd, &self.supervisor_name,
             ),
             _ => None,
         };
         let adoption_brief = adoption.as_ref().map(|adoption| match adoption {
-            Ok(adopted) => {
+            Ok(Adoption::Adopted(adopted)) => {
                 expected_branch = Some(adopted.branch.clone());
                 format!(
                     "\n\nDelivery adopted: your worktree is on {} at {}, this task's latest delivery. Build on it.",
                     adopted.branch, adopted.tip,
                 )
             }
+            Ok(Adoption::Landed { target, delivery }) => format!(
+                "\n\nDelivery already landed: {delivery} is in {target}, so there is nothing to adopt. \
+                 Check the task against {target} instead of redoing the delivery."
+            ),
             Err(reason) => format!(
                 "\n\nDelivery adoption REFUSED: {reason}. Your worktree does not hold this task's delivery. \
                  Do not edit: block the task and send the supervisor this reason as a blocker so it can adopt the delivery."
@@ -3569,7 +3574,8 @@ impl FactoryApp {
         // The spawn's outcome, as the supervisor sees it.
         if let (Some(adoption), Some(session)) = (&adoption, self.factory_session()) {
             let notice = match adoption {
-                Ok(adopted) => format!("DELIVERY ADOPTED: {} at {}", adopted.branch, adopted.tip),
+                Ok(Adoption::Adopted(adopted)) => format!("DELIVERY ADOPTED: {} at {}", adopted.branch, adopted.tip),
+                Ok(Adoption::Landed { target, delivery }) => format!("DELIVERY ALREADY LANDED on {target} at {delivery}: nothing adopted"),
                 Err(reason) => format!("DELIVERY ADOPTION REFUSED: {reason}; the worker was told to block"),
             };
             if let Err(error) = crate::ui::factory::daemon::runtime::queue_and_events::enqueue_spawn_warning_notice(
@@ -8422,6 +8428,78 @@ mod tests {
                 assert!(start.is_none_or(|start| start.assignee == "exited-worker"), "{id}: {start:?}");
             }
         }
+
+        // cas-7cf0 (Nov 30: cas-cc6b, cas-624d6, cas-11dd): a retired worker's
+        // delivery meets a fresh spawn right after the stale-assignee reset.
+        let mut takeover = |id: &str, worker: &str, branch: &str, delivery: &str| {
+            let mut task = task_with(id, Some("retired-worker"), TaskStatus::Open);
+            task.deliverables.work_target = Some(target.clone());
+            task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                work_target: target.clone(), assignee: "retired-worker".into(),
+                branch: branch.into(), base_sha: base.clone(),
+            });
+            task.deliverables.parked_branch = Some(branch.into());
+            task.deliverables.mint_or_append(delivery);
+            let store = crate::store::open_task_store(&cas_dir).unwrap();
+            store.add(&task).unwrap();
+            let worktree = manager.create_for_worker(worker).unwrap();
+            let checkout = worktree.path.clone();
+            let result = crate::ui::factory::app::WorkerSpawnResult {
+                worker_name: worker.into(), cwd: checkout.clone(), cas_root: None,
+                worktree: Some(worktree), worktree_created: true,
+                target_seed: None, target_seed_warning: None,
+            };
+            app.finish_worker_spawn(result, None, Some(cas_mux::WorkerSpec::codex_default(worker)), Some(id.into()))
+                .unwrap();
+            (store.get(id).unwrap().deliverables, checkout)
+        };
+        // A stale local ref (origin holds the delivery) does not mask origin's.
+        let stale = "factory/retired-worker-cas-ad04";
+        git(&project, &["push", "-q", "origin", &format!("{anchor}:refs/heads/{stale}")]);
+        git(&project, &["branch", "-q", stale, &base]);
+        let (_, checkout) = takeover("cas-ad04", "stale-taker", stale, &anchor);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), "factory/stale-taker-cas-ad04");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), anchor);
+
+        // A delivery already in main is not adopted: the fresh lane and the
+        // task's recorded delivery stay as they were.
+        let landed = "factory/retired-worker-cas-ad05";
+        git(&project, &["switch", "-qc", landed]);
+        commit_file(&project, "landed.txt", "landed delivery");
+        let landed_tip = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", landed]);
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["merge", "-q", "--no-ff", "-m", "merge landed delivery", landed]);
+        git(&project, &["push", "-q", "origin", "main"]);
+        git(&project, &["branch", "-qD", landed]);
+        let (deliverables, checkout) = takeover("cas-ad05", "landed-taker", landed, &landed_tip);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), "factory/landed-taker");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), git(&project, &["rev-parse", "origin/main"]));
+        assert_eq!(deliverables.factory_branch_anchor.as_deref(), Some(landed_tip.as_str()));
+        assert_eq!(deliverables.factory_branch_start.unwrap().assignee, "retired-worker");
+
+        // A delivery cut before main moved on takes main in: the delivery stays
+        // the first parent, its anchor moves to history and the start rebinds.
+        let diverged = "factory/retired-worker-cas-ad06";
+        git(&project, &["switch", "-qc", diverged, &base]);
+        commit_file(&project, "diverged.txt", "diverged delivery");
+        let diverged_tip = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", diverged]);
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["branch", "-qD", diverged]);
+        let main_tip = git(&project, &["rev-parse", "origin/main"]);
+        let (deliverables, checkout) = takeover("cas-ad06", "diverged-taker", diverged, &diverged_tip);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), "factory/diverged-taker-cas-ad06");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD^1"]), diverged_tip);
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD^2"]), main_tip);
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        assert_eq!(deliverables.factory_branch_anchor.as_deref(), Some(head.as_str()));
+        assert!(deliverables.historical_factory_branch_anchors.contains(&diverged_tip));
+        let start = deliverables.factory_branch_start.unwrap();
+        assert_eq!(
+            (start.assignee.as_str(), start.branch.as_str(), start.base_sha.as_str()),
+            ("diverged-taker", "factory/diverged-taker-cas-ad06", main_tip.as_str()),
+        );
 
         let id = "cas-b038";
         let worker = "retargeted-worker";
