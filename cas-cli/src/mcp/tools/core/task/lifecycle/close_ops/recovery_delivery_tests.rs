@@ -3325,3 +3325,42 @@ async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
         assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
     }
 }
+
+/// GH #2307: the epic's PR carried a parked child into the trunk and the epic
+/// branch was then deleted everywhere. The receipt is published and the lane
+/// is intact, so recovery and close must resolve it instead of blaming either.
+#[tokio::test]
+async fn published_child_delivery_resolves_when_epic_target_is_gone_gh2307() {
+    let mut env = TestEnvGuard::temp_home();
+    let target = "epic/retired-lane-cas-gone2";
+    let (f, supervisor, tasks) = parked_for(&mut env, target).await;
+    let repo = f.dir.path();
+    git(repo, &["branch", "-D", target]);
+    git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{target}")]);
+    open_agent_store(&repo.join(".cas")).unwrap().release_lease(TASK, "recovery-session").unwrap();
+    let close = || async {
+        let closed = supervisor.cas_task_close(Parameters(TaskCloseRequest {
+            id: TASK.into(), reason: Some("Reviewed the published delivery".into()),
+            commit_receipt: Some(f.final_tip.clone()), supervisor_override: None,
+            no_delivery: None, stranded_branch_override: None, search_manifest: None,
+        })).await.map(text);
+        closed.unwrap_or_else(|error| error.message.to_string())
+    };
+
+    // Adversarial probe: a missing target alone is not proof of publication
+    // (cas-04c6); an unpublished delivery is still refused and names the target.
+    assert!(supervisor.recover_task_delivery(TASK, &f.final_tip, "Reviewed the delivery").is_err());
+    let held = close().await;
+    assert!(crate::gates::codes_in(&held).contains(&"G-42") && held.contains(target), "{held}");
+
+    git(repo, &["merge", "-q", "--no-ff", BRANCH, "-m", "Merge pull request #7 from factory/recovered-worker"]);
+    git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let recovered = supervisor.recover_task_delivery(TASK, &f.final_tip, "Reviewed the published delivery");
+    assert!(recovered.is_ok(), "{recovered:?}");
+
+    // The deleted epic ref no longer stops close at G-42: it reaches G-70.
+    let message = close().await;
+    let codes = crate::gates::codes_in(&message);
+    assert!(codes.contains(&"G-70") && !codes.contains(&"G-42"), "{message}");
+    assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge, "{message}");
+}

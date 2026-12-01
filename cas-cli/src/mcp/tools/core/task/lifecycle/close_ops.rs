@@ -7420,6 +7420,24 @@ impl CasCore {
         {
             context.target_branch = target;
         }
+        // GH #2307: a child whose epic target is retired closes against the
+        // trunk that already carries its receipt; the persisted target stays.
+        if task.task_type != TaskType::Epic
+            && task.delivery_mode != cas_types::DeliveryMode::LocalMerge
+            && let Some(context) = declared_repo_context.as_mut()
+            && let Some(receipt) = req.commit_receipt.as_deref()
+                .and_then(|receipt| resolve_task_commit_receipt_sha(&context.repo_root, receipt).ok())
+            && let Some(trunk) = task_attribution::published_trunk_for_gone_target(
+                &context.repo_root, &context.target_branch, &[receipt.as_str()],
+            )
+        {
+            close_notes.record(&mut task, &format!(
+                "decision: target `{}` is retired and receipt {receipt} is on `{trunk}`, so close \
+                 measured the delivery there (GH #2307).",
+                context.target_branch,
+            ));
+            context.target_branch = trunk;
+        }
         let resolved_close_repo = declared_repo_context
             .as_ref()
             .map(|context| Ok(context.repo_root.clone()))

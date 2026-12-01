@@ -1,0 +1,6 @@
+title: Published child delivery refused when its epic target branch is deleted
+statement: A child delivery whose receipt is already on the released trunk resolves for close and recover_delivery after its epic target ref is deleted locally and on origin. A deleted target that does not carry the delivery names the missing branch and the retarget command, never an unreadable lane.
+found: Close blamed an unreadable lane and recover_delivery reported the commit was not an ancestor of the deleted epic branch, though the lane and receipt were intact (GH #2307).
+tasks: [cas-e28c]
+fixed_by: [cas-e28c]
+journeys: [FACTORY-CLOSE]
