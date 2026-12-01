@@ -7,12 +7,14 @@ use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 
 use super::Cli;
-use crate::gates::{Family, REGISTRY, UNCODED, facts};
+use crate::gates::{Family, REGISTRY, UNCODED, claims, facts};
 
 #[derive(Subcommand)]
 pub enum GatesCommands {
     /// List every registered check with its stable code and count by family
     List,
+    /// Reserve the next free gate code for a task in the Cassy store and print it
+    Next(NextArgs),
     /// Refusals, overrides and false positives per code since a release tag
     Report(ReportArgs),
     /// Record a supervisor-declared false positive of one gate code
@@ -44,6 +46,13 @@ pub struct OverrideArgs {
 }
 
 #[derive(Args)]
+pub struct NextArgs {
+    /// Task that will declare the code
+    #[arg(long)]
+    pub task: String,
+}
+
+#[derive(Args)]
 pub struct ReportArgs {
     /// Git tag (or any commit-ish) whose commit time starts the window
     #[arg(long)]
@@ -65,6 +74,17 @@ pub struct FalsePositiveArgs {
 pub fn execute(cmd: &GatesCommands, cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
     match cmd {
         GatesCommands::List => list(cli.json),
+        GatesCommands::Next(args) => {
+            let root = cas_root.context("no Cassy store here; run `cas init`")?;
+            let top = std::process::Command::new("git").args(["rev-parse", "--show-toplevel"]).output()
+                .context("run git rev-parse")?;
+            anyhow::ensure!(top.status.success(), "run `cas gates next` inside the repository checkout");
+            let repo = String::from_utf8_lossy(&top.stdout).trim().to_string();
+            let registered = claims::registered_codes(Path::new(&repo))?;
+            let store = crate::store::open_task_store(root)?;
+            println!("{}", claims::claim_next(store.as_ref(), &args.task, &registered)?);
+            Ok(())
+        }
         GatesCommands::Report(args) => {
             let root = cas_root.context("no Cassy store here; run `cas init`")?;
             report(root, &args.since, cli.json)

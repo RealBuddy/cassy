@@ -8554,6 +8554,13 @@ impl CasCore {
                     });
                     let tip_is_pushed = unpushed_refusal.is_none();
                     gate_refusals.extend(unpushed_refusal);
+                    if let Some(tip) = anchor.as_deref()
+                        && let Some(error) = gate_allocations::claim_refusal(
+                            &close_project_root, task_store.as_ref(), &task, &resolved_parent_branch, tip,
+                        )
+                    {
+                        gate_refusals.push(crate::gates::tag("G-160", error));
+                    }
                     let mut parking = task.clone();
                     let park_anchor = anchor.clone();
 
