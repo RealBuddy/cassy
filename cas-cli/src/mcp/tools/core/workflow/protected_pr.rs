@@ -119,6 +119,7 @@ pub(super) fn prepare(
     let body = crate::review_body::delivery_body(
         repo,
         task,
+        Some(slug),
         &format!("origin/{target}"),
         head,
         None,
