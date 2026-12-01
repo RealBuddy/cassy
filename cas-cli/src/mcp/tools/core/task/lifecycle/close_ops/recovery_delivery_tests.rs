@@ -225,22 +225,24 @@ fn text(result: CallToolResult) -> String {
         .join("\n")
 }
 
+async fn close_result(fixture: &Recovery) -> CallToolResult {
+    fixture
+        .core
+        .cas_task_close(Parameters(TaskCloseRequest {
+            no_delivery: None,
+            id: TASK.into(),
+            reason: Some("Recovered final pushed tip".into()),
+            commit_receipt: Some(fixture.final_tip.clone()),
+            supervisor_override: None,
+            stranded_branch_override: None,
+            search_manifest: None,
+        }))
+        .await
+        .unwrap()
+}
+
 async fn close_output(fixture: &Recovery) -> String {
-    text(
-        fixture
-            .core
-            .cas_task_close(Parameters(TaskCloseRequest {
-                no_delivery: None,
-                id: TASK.into(),
-                reason: Some("Recovered final pushed tip".into()),
-                commit_receipt: Some(fixture.final_tip.clone()),
-                supervisor_override: None,
-                stranded_branch_override: None,
-                search_manifest: None,
-            }))
-            .await
-            .unwrap(),
-    )
+    text(close_result(fixture).await)
 }
 
 async fn close(fixture: &Recovery) -> Task {
@@ -1981,6 +1983,31 @@ async fn cas_5dc0_merged_redelivery_cannot_create_a_postmerge_dispatch() {
     let ledger = cas_store::quality_events_for_task(&cas_dir, TASK).unwrap();
     assert!(ledger.iter().any(|event| matches!(&event.payload,
         cas_store::QualityPayload::Intervention { intervention: cas_store::InterventionKind::OverrideClose, .. })), "{ledger:?}");
+}
+
+/// cas-ddb5: a parked delivery whose tip is already on the target while a gate
+/// still refuses its content (G-56) kept its source refs, so close re-parked it:
+/// COMMITTED, `awaiting_merge` unchanged. Close must answer the gate instead.
+#[tokio::test]
+async fn close_of_integrated_parked_delivery_answers_its_gate_not_a_repark_cas_ddb5() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env);
+    let repo = f.dir.path();
+    close(&f).await;
+    git(repo, &["merge", "--no-ff", "-s", "ours", BRANCH, "-m", "integrate delivery, target tree kept"]);
+    std::fs::write(repo.join("footer.css"), ".footer { gap: 12px; }\n").unwrap();
+    git(repo, &["add", "footer.css"]);
+    git(repo, &["commit", "-qm", "later footer edit"]);
+    assert!(commit_is_merged_into_parent(repo, &f.final_tip, "main"));
+    assert!(git_ref_exists(repo, BRANCH), "the source ref is still present");
+
+    let result = close_result(&f).await;
+
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(result.structured_content, None, "a refusal is not a committed park");
+    assert!(crate::gates::codes_in(&text(result)).contains(&"G-56"));
+    let task = open_task_store(&repo.join(".cas")).unwrap().get(TASK).unwrap();
+    assert_eq!(task.status, TaskStatus::AwaitingMerge);
 }
 
 /// GH #2270 setup: `surface`'s delivery parks inside epic `cas-ep2270` with
