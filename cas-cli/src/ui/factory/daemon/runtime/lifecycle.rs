@@ -2138,15 +2138,16 @@ pub(super) mod worker_attention_tests {
     }
 
     #[test]
-    fn ct2_p2_second_stall_episode_relays() {
+    fn ct2_p2_stall_episodes_relay_once_per_worker_task_cas_3e412() {
         let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "ct2-stall")]);
         let temp = tempfile::TempDir::new().unwrap();
         let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
         register_supervisor(&cas_dir, "ct2-stall");
         let start = chrono::Utc::now();
-        let event = crate::ui::factory::director::DirectorEvent::WorkerStalled {
-            worker: "gold-fox".into(), task_id: "cas-same-task".into(), elapsed_secs: 600, escalate: true,
+        let stalled = |task_id: &str| crate::ui::factory::director::DirectorEvent::WorkerStalled {
+            worker: "gold-fox".into(), task_id: task_id.into(), elapsed_secs: 600, escalate: true,
         };
+        let event = stalled("cas-same-task");
         for epoch in [start, start + chrono::Duration::minutes(10)] {
             let sent = enqueue_worker_attention_relay_for_episode(&cas_dir, &event, Some(epoch));
             let retry = enqueue_worker_attention_relay_for_episode(&cas_dir, &event, Some(epoch));
@@ -2154,8 +2155,11 @@ pub(super) mod worker_attention_tests {
             assert_eq!(sent, retry);
         }
         let queue = crate::store::open_supervisor_queue_store(&cas_dir).unwrap();
-        assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 2);
+        // cas-3e412 row 9: a second stall episode on the same task is the same alarm.
+        assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 1);
         assert_eq!(enqueue_worker_attention_relay_for_episode(&cas_dir, &event, None), WorkerAttentionRelayOutcome::Pending);
+        let next = enqueue_worker_attention_relay_for_episode(&cas_dir, &stalled("cas-next-task"), Some(start));
+        assert!(matches!(next, WorkerAttentionRelayOutcome::Persisted { .. }));
         assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 2);
         assert_ne!(attention_episode_key("a:b", "c", start), attention_episode_key("a", "b:c", start));
     }
@@ -2829,13 +2833,15 @@ pub(super) mod worker_attention_tests {
         let _ = enqueue_worker_delivery_stalled_relay(&cas_dir, "silent-codex", 42, chrono::Utc::now());
         let _ = enqueue_usage_limit_relay(&cas_dir, "limited", "episode-2",
             "Worker limited, task cas-held: usage limit; waiting for reset. No restart queued.");
-        let stalled = crate::ui::factory::director::DirectorEvent::WorkerStalled {
-            worker: "steady-otter".to_string(),
-            task_id: "cas-d4ae".to_string(),
-            elapsed_secs: 300,
-            escalate: true,
-        };
-        let _ = enqueue_worker_attention_relay(&cas_dir, &stalled);
+        let _ = enqueue_worker_attention_relay(
+            &cas_dir,
+            &crate::ui::factory::director::DirectorEvent::WorkerStalled {
+                worker: "steady-otter".to_string(),
+                task_id: "cas-d4ae".to_string(),
+                elapsed_secs: 300,
+                escalate: true,
+            },
+        );
 
         let _ = enqueue_usage_limit_relay(&cas_dir, "limited", "episode-2",
             "Worker limited, task cas-held: usage limit; waiting for reset. No restart queued.");
@@ -2872,9 +2878,6 @@ pub(super) mod worker_attention_tests {
         .unwrap();
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert_eq!(alerts[0].task_id.as_deref(), Some("cas-d4ae"));
-        // cas-3e412: a later stall episode on the same task is not a second alarm.
-        let _ = enqueue_worker_attention_relay_for_episode(&cas_dir, &stalled, Some(chrono::Utc::now()));
-        assert_eq!(queue.peek_all(10).unwrap().len(), 4);
     }
 
     /// cas-2ffe (GH #915): three simultaneous harness exits reach the

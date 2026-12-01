@@ -1531,10 +1531,12 @@ const SPAWN_BASE_INFORMATIONAL: &[&str] = &[
 
 /// cas-00d5: close out a shutdown request. The row gets a terminal
 /// `stopped` or `failed` state (deferred to the store worker when this pass's
-/// store budget is spent, never dropped).
+/// store budget is spent, never dropped), and a failure is queued to the
+/// supervisor, who otherwise only saw "Queued shutdown request".
 fn record_shutdown_outcome(
     cas_dir: &std::path::Path,
     factory_session: &str,
+    supervisor_name: &str,
     request_id: Option<i64>,
     report: &crate::ui::factory::app::render_and_ops::epic_workers::ShutdownReport,
 ) {
@@ -1562,11 +1564,25 @@ fn record_shutdown_outcome(
     if let Some(id) = request_id {
         record_terminal_spawn_state(cas_dir, id, state, None, &detail, false);
     }
-    // cas-3e412: the requested shutdown's outcome is a log line and the
-    // spawn audit above, not a supervisor message.
-    if !report.failed.is_empty() {
-        tracing::warn!(stopped, failed = report.failed.len(), %detail, "worker shutdown partly failed");
+    // cas-3e412: a completed shutdown stays in the spawn audit above. A
+    // failure may leave a worker running, so the supervisor is told once.
+    if report.failed.is_empty() {
+        return;
     }
+    let request = request_id
+        .map(|id| format!("shutdown request {id}"))
+        .unwrap_or_else(|| "direct shutdown request".to_string());
+    let mut body = format!(
+        "Factory {request}: {stopped} worker(s) stopped, {} failed. Workers that failed may still be running; retry shutdown_workers or check worker_status.\n- {}",
+        report.failed.len(),
+        lines.join("\n- "),
+    );
+    let released: Vec<&str> = report.stopped.iter().flat_map(|(_, tasks)| tasks).map(String::as_str).collect();
+    if !released.is_empty() {
+        body.push_str(&format!("\nNext action: reassign {}.", released.join(", ")));
+    }
+    let summary = format!("Worker shutdown: {stopped} stopped, {} failed", report.failed.len());
+    notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, body, false);
 }
 
 /// Open, in-progress and blocked tasks still assigned to `worker`: the
@@ -12943,6 +12959,7 @@ impl FactoryDaemon {
                 record_shutdown_outcome(
                     self.app.cas_dir(),
                     &self.session_name,
+                    self.app.supervisor_name(),
                     shutdown_request_id,
                     &report,
                 );
@@ -14382,7 +14399,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_warns_supervisor_once_after_bound_cas_af63() {
+    fn held_cleanup_logs_without_a_supervisor_prompt_cas_af63() {
         use crate::ui::factory::app::render_and_ops::epic_workers::{WorkerCleanupJob, CrashCleanupOutcome, WORKER_CLEANUP_WARN_AFTER};
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
@@ -14401,12 +14418,8 @@ mod tests {
         assert!(queue.peek_all(10).unwrap().is_empty());
         daemon.poll_worker_cleanup_jobs_at(started + WORKER_CLEANUP_WARN_AFTER);
         daemon.poll_worker_cleanup_jobs_at(started + WORKER_CLEANUP_WARN_AFTER * 2);
-        let rows = queue.peek_all(10).unwrap();
-        assert_eq!(rows.len(), 1, "a held cleanup needs one supervisor warning");
-        assert_eq!(rows[0].target, daemon.app.supervisor_name());
-        assert_eq!(rows[0].origin, Some(cas_store::QueueOrigin::Daemon));
-        assert!(crate::prompt_revalidation::parse_blocker_envelope(&rows[0].prompt).is_none());
-        assert_eq!(rows[0].priority, cas_store::NotificationPriority::Normal);
+        // cas-3e412 row 8: a slow cleanup is logged, never sent to the supervisor.
+        assert!(queue.peek_all(10).unwrap().is_empty());
         drop(held);
         daemon.app.join_worker_worktree_cleanups();
     }
@@ -16458,7 +16471,8 @@ mod tests {
         let rows = queue.peek_all(10).unwrap();
         let worker_rows = rows.iter().filter(|row| row.target == worker.name).collect::<Vec<_>>();
         assert_eq!(worker_rows.len(), 1, "worker assignment must be reused: {rows:?}");
-        assert!(rows.iter().any(|row| row.target == "supervisor" && row.source.starts_with(LIFECYCLE_SOURCE_PREFIX)), "{rows:?}");
+        // cas-3e412 row 1: a queued start no longer relays task_started.
+        assert!(!rows.iter().any(|row| row.target == "supervisor" && row.source.starts_with(LIFECYCLE_SOURCE_PREFIX)), "{rows:?}");
         let row = worker_rows[0];
         assert_eq!(row.id, assignment_id);
         assert!(row.prompt.contains(&review), "{}", row.prompt);
@@ -20032,7 +20046,7 @@ mod tests {
         enqueue_spawn_outcome_notice(&cas_dir, "keen-crane", "factory-session", Some(1), "tender-owl-85",
             None,
             "register", true, "Worker is active in the Cassy agent registry for this factory session.").unwrap();
-        super::record_shutdown_outcome(&cas_dir, "factory-session", Some(2),
+        super::record_shutdown_outcome(&cas_dir, "factory-session", "keen-crane", Some(2),
             &crate::ui::factory::app::render_and_ops::epic_workers::ShutdownReport {
                 stopped: vec![("idle-claude".into(), Vec::new())], failed: Vec::new(),
             });
@@ -20046,7 +20060,7 @@ mod tests {
         enqueue_spawn_outcome_notice(&cas_dir, "keen-crane", "factory-session", Some(4), "happy-shark-29",
             None,
             "provision", false, "worktree add failed").unwrap();
-        super::record_shutdown_outcome(&cas_dir, "factory-session", Some(5),
+        super::record_shutdown_outcome(&cas_dir, "factory-session", "keen-crane", Some(5),
             &crate::ui::factory::app::render_and_ops::epic_workers::ShutdownReport {
                 stopped: vec![("idle-codex".into(), vec!["cas-held1".into()])], failed: vec![("stuck".into(), "pid alive".into())],
             });
@@ -20056,9 +20070,9 @@ mod tests {
             "WORKER BASE MISMATCH: resolved base 'epic/x' (ddd) does not contain the task's start commit.".into(),
         ]);
         let sent = rows();
-        // cas-3e412: a shutdown outcome, even a failed one, stays in the spawn audit.
-        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent.len(), 4, "{sent:?}");
         assert!(sent.iter().any(|s| s.starts_with("Worker spawn failed at provision")), "{sent:?}");
+        assert!(sent.iter().any(|s| s.starts_with("Worker shutdown: 1 stopped, 1 failed")), "{sent:?}");
         assert!(sent.iter().any(|s| s.starts_with("Worker spawn base warning")), "{sent:?}");
     }
 

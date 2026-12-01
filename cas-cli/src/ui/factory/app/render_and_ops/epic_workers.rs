@@ -4231,8 +4231,7 @@ impl FactoryApp {
         self.worktree_cleanup_jobs.iter().any(|job| !job.handle.is_finished())
     }
 
-    /// A warning is spent only after its durable write is admitted.
-    /// cas-3e412: a slow cleanup is a log line, not a supervisor message.
+    /// cas-3e412: a slow cleanup is logged once, not sent to the supervisor.
     pub(crate) fn warn_worker_cleanups_at(&mut self, now: Instant) {
         for job in &mut self.worktree_cleanup_jobs {
             let elapsed = now.saturating_duration_since(job.started);
