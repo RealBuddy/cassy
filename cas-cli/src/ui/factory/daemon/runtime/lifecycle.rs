@@ -1065,7 +1065,10 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
     // cas-d511: a worker that can only wait for the supervisor gets its copy
     // on the next turn. cas-25ce: a returned task is the worker's to start.
     let worker_body = match repair_outcome {
-        MergeQueueRepairOutcome::Returned(brief) => Some(format!("{brief}\nCassy returned {task_id} to you. Start it now.")),
+        MergeQueueRepairOutcome::Returned(brief) => {
+            relaunch_returned_task_owner(cas_dir, &task);
+            Some(format!("{brief}\nCassy returned {task_id} to you. Start it now."))
+        }
         MergeQueueRepairOutcome::Held(_) => None,
         _ => Some(format!("{}\n{detail}\nWait for the supervisor's merge recovery instructions before starting other work.",
             cas_store::QUIET_MESSAGE_MARKER)),
@@ -1090,6 +1093,17 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
     }
     super::delivery::wake_daemon_after_enqueue(cas_dir);
     WorkerAttentionRelayOutcome::Persisted { notification_id }
+}
+
+/// cas-1909: a returned task's prompt reaches only a live owner. A dead or
+/// retired one is relaunched under its own name, so the finding starts work
+/// without the supervisor.
+fn relaunch_returned_task_owner(cas_dir: &std::path::Path, task: &cas_types::Task) {
+    match crate::mcp::tools::core::task::lifecycle::supervisor_push::relaunch_dead_task_owner(cas_dir, task) {
+        Ok(true) => tracing::warn!(task_id = %task.id, "queued relaunch of the dead owner of a returned task"),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(task_id = %task.id, %error, "owner relaunch for a returned task failed"),
+    }
 }
 
 /// cas-25ce: what the CI watcher knows about one queue exit beyond the run.
@@ -1263,6 +1277,86 @@ impl MergeQueueRepair {
     }
 }
 
+enum PrLaneReturn {
+    /// Not Cassy's to return: the supervisor decides.
+    Left,
+    Returned,
+    /// A store write failed; the next poll repeats the whole relay.
+    Pending,
+}
+
+/// cas-1909: a red required lane on a parked delivery returns the task Open to
+/// its own worker, which is woken with the failing run (a dead owner is
+/// relaunched first). Once per task, like rule-176(5)'s queue repair: a later
+/// red lane, a repeat-review hold or a stale head stays with the supervisor.
+/// A replay after the return only repeats the idempotent worker wake.
+fn return_pr_lane_failure_to_worker(
+    cas_dir: &std::path::Path,
+    failure: &super::ci_watch::PrLaneFailure,
+) -> PrLaneReturn {
+    use crate::mcp::tools::core::task::lifecycle::supervisor_push::resolve_notice_recipient;
+    use crate::mcp::tools::core::task::repeat_review::{is_repair_hold, repair_parked};
+    use cas_types::TaskStatus;
+    const MARKER: &str = "pr-lane-repair head=";
+    if failure.worker.is_empty() {
+        return PrLaneReturn::Left;
+    }
+    let (Ok(agents), Ok(tasks)) = (crate::store::open_agent_store(cas_dir), crate::store::open_task_store_cached(cas_dir)) else {
+        return PrLaneReturn::Left;
+    };
+    let (Ok(Some(session)), Ok(task)) = (
+        delivery_relay_factory_session(agents.as_ref(), &failure.worker),
+        tasks.get(&failure.task_id),
+    ) else {
+        return PrLaneReturn::Left;
+    };
+    if task.assignee.as_deref() != Some(failure.worker.as_str()) {
+        return PrLaneReturn::Left;
+    }
+    let head = &failure.head_sha;
+    let reason = format!(
+        "pr_lane_failed: Delivery PR #{} for {} failed required check {} in run {} at {} ({MARKER}{head}). Reproduce it locally in the runner's environment, fix every failure in one batch, then re-deliver. A later red lane goes to the supervisor.",
+        failure.pr_number, failure.task_id, failure.check_name, failure.run_id, failure.run_url,
+    );
+    let brief = if task.status == TaskStatus::Open && task.notes.contains(&format!("{MARKER}{head}")) {
+        reason
+    } else {
+        let current_tip = task.deliverables.factory_branch_anchor.as_deref()
+            .is_none_or(|anchor| anchor.starts_with(head.as_str()) || head.starts_with(anchor));
+        if task.status != TaskStatus::AwaitingMerge || !current_tip || task.notes.contains(MARKER) {
+            return PrLaneReturn::Left;
+        }
+        let actor = resolve_notice_recipient(agents.as_ref(), Some(&session)).id;
+        match repair_parked(cas_dir, &task.id, &actor, &reason) {
+            Ok((_, brief)) => {
+                let _ = crate::store::publish_direct_task_write(cas_dir, &task.id);
+                brief
+            }
+            Err(error) if is_repair_hold(&error) => return PrLaneReturn::Left,
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, %error, "cas-1909: PR-lane failure did not return the delivery");
+                return PrLaneReturn::Left;
+            }
+        }
+    };
+    relaunch_returned_task_owner(cas_dir, &task);
+    let queued = crate::store::open_prompt_queue_store(cas_dir).is_ok_and(|queue| queue.enqueue_idempotent(
+        "pr-lane-failed",
+        &failure.worker,
+        &format!("{brief}\nCassy returned {} to you. Start it now.", task.id),
+        Some(&session),
+        Some(&format!("PR lane failed: {}", task.id)),
+        Some(cas_store::NotificationPriority::High),
+        &format!("pr-lane-failed-worker:{}", failure.dedupe_key()),
+        Some(&cas_store::QueueOrigin::Daemon),
+    ).is_ok());
+    if !queued {
+        return PrLaneReturn::Pending;
+    }
+    super::delivery::wake_daemon_after_enqueue(cas_dir);
+    PrLaneReturn::Returned
+}
+
 /// Surface a failed required PR-lane check through the same durable
 /// supervisor-facing worker-attention channel as merge-queue ejections.
 /// `PrLaneFailure::dedupe_key` binds retries to the PR head, so a plain CI
@@ -1271,7 +1365,7 @@ pub(super) fn enqueue_pr_lane_failure_relay(
     cas_dir: &std::path::Path,
     failure: &super::ci_watch::PrLaneFailure,
 ) -> WorkerAttentionRelayOutcome {
-    let detail = format!(
+    let mut detail = format!(
         "Delivery PR #{} for {} failed required check {} in run {} at {} (head {}).",
         failure.pr_number,
         failure.task_id,
@@ -1280,6 +1374,11 @@ pub(super) fn enqueue_pr_lane_failure_relay(
         failure.run_url,
         failure.head_sha,
     );
+    match return_pr_lane_failure_to_worker(cas_dir, failure) {
+        PrLaneReturn::Left => {}
+        PrLaneReturn::Returned => detail.push_str("\nCassy returned the task Open to its worker; no request_changes is needed."),
+        PrLaneReturn::Pending => return WorkerAttentionRelayOutcome::Pending,
+    }
     let key = failure.dedupe_key();
     enqueue_worker_attention_relay_detail_with_key(
         cas_dir,
@@ -3880,6 +3979,38 @@ pub(super) mod worker_attention_tests {
         assert!(rows.iter().any(|row| row.target == worker.name));
     }
 
+    /// cas-1909: the ejection already returned the task and queued its prompt,
+    /// but a retired owner never read it. The same relay now relaunches it.
+    #[test]
+    fn merge_queue_ejection_relaunches_a_retired_owner_cas_1909() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", "retired-owner-ejection");
+        let root = crate::store::init_cas_dir(env.home()).unwrap();
+        register_supervisor(&root, "retired-owner-ejection");
+        let mut worker = Agent::new_with_role("worker-id".into(), "retired-worker".into(), AgentRole::Worker);
+        worker.factory_session = Some("retired-owner-ejection".into());
+        worker.status = AgentStatus::Shutdown;
+        crate::store::open_agent_store(&root).unwrap().register(&worker).unwrap();
+        let tasks = crate::store::open_task_store_cached(&root).unwrap();
+        let head = "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa";
+        let mut task = cas_types::Task::new("cas-retired-eject".into(), "Parked delivery".into());
+        (task.status, task.assignee) = (cas_types::TaskStatus::AwaitingMerge, Some(worker.name.clone()));
+        task.deliverables.factory_branch_anchor = Some(head.into());
+        tasks.add(&task).unwrap();
+
+        let outcome = enqueue_merge_queue_ejection_relay(
+            &root, &task.id, &worker.name, 556, Some(601),
+            "queue-exit:2026-11-05T23:30:00Z", Some("Fast Validation"),
+            MergeQueueExit { head_sha: head, group_mate_failed: false },
+        );
+        assert!(matches!(outcome, WorkerAttentionRelayOutcome::Persisted { .. }));
+        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Open);
+        let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
+        assert_eq!(rows.iter().filter(|row| row.target == worker.name && row.prompt.contains("601")).count(), 1, "{rows:?}");
+        assert!(crate::store::open_spawn_queue_store(&root).unwrap()
+            .has_pending_spawn(&worker.name, Some("retired-owner-ejection")).unwrap());
+    }
+
     #[test]
     fn merge_queue_ejection_relays_to_supervisor_and_worker_once_and_notes_task() {
         let mut env = crate::test_support::TestEnvGuard::with_vars(&[(
@@ -4129,6 +4260,47 @@ pub(super) mod worker_attention_tests {
             assert!(rows[0].prompt.contains(&failure.check_name));
             assert!(rows[0].prompt.contains("33436155392"));
             assert_recovery_class_requires_daemon(&rows[0]);
+        }
+    }
+
+    /// cas-1909: a red required lane returns the parked task to the worker that
+    /// delivered it with the failing run, no supervisor request_changes; a
+    /// retired owner is relaunched under its own name first.
+    #[test]
+    fn red_pr_lane_returns_the_task_to_a_live_or_retired_owner_cas_1909() {
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "relay-watcher")]);
+        for retired in [false, true] {
+            let (_temp, cas_dir) = delivery_relay_fixture(false);
+            let mut worker = Agent::new_with_role("owner-id".into(), "delivery-worker".into(), AgentRole::Worker);
+            worker.factory_session = Some("delivery-owner".into());
+            if retired {
+                worker.status = AgentStatus::Shutdown;
+            }
+            crate::store::open_agent_store(&cas_dir).unwrap().register(&worker).unwrap();
+            let tasks = crate::store::open_task_store_cached(&cas_dir).unwrap();
+            let head = "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa";
+            let mut task = cas_types::Task::new("cas-lane-return".into(), "parked delivery".into());
+            (task.status, task.assignee) = (cas_types::TaskStatus::AwaitingMerge, Some(worker.name.clone()));
+            task.deliverables.factory_branch_anchor = Some(head.into());
+            tasks.add(&task).unwrap();
+            let failure = crate::ui::factory::daemon::runtime::ci_watch::PrLaneFailure {
+                task_id: task.id.clone(), worker: worker.name.clone(), pr_number: 659, head_sha: head.into(),
+                run_id: 33436155392, run_url: "https://github.test/runs/33436155392".into(),
+                check_name: crate::ui::factory::daemon::runtime::ci_watch::REQUIRED_PR_LANE_CHECK.into(),
+            };
+            for _ in 0..2 {
+                assert!(matches!(enqueue_pr_lane_failure_relay(&cas_dir, &failure), WorkerAttentionRelayOutcome::Persisted { .. }));
+            }
+
+            let returned = tasks.get(&task.id).unwrap();
+            assert_eq!(returned.status, cas_types::TaskStatus::Open, "retired={retired}");
+            assert_eq!(returned.assignee.as_deref(), Some("delivery-worker"));
+            let rows = crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap();
+            assert_eq!(rows.iter().filter(|row| row.target == worker.name && row.prompt.contains("33436155392")).count(), 1, "{rows:?}");
+            assert_eq!(rows.iter().filter(|row| row.target == "supervisor").count(), 1);
+            let relaunch = crate::store::open_spawn_queue_store(&cas_dir).unwrap()
+                .has_pending_spawn(&worker.name, Some("delivery-owner")).unwrap();
+            assert_eq!(relaunch, retired);
         }
     }
 

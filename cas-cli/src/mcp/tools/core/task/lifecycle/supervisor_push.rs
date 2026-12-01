@@ -551,13 +551,22 @@ fn owner_route(cas_root: &Path, task: &cas_types::Task) -> Result<OwnerRoute, St
     };
     let agents = crate::store::open_agent_store(cas_root)
         .map_err(|error| format!("agent store open failed while resolving the task owner: {error}"))?;
-    // A heartbeat that is merely late never counts as dead: a running harness
-    // keeps its unsaved work, and the daemon refuses to stop it for this relaunch.
-    let Some(owner) = super::super::resolve_agent_identity(agents.as_ref(), assignee).filter(|agent| {
-        agent.role == AgentRole::Worker
-            && agent.factory_session.is_some()
-            && !crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live()
-    }) else {
+    let named = agents
+        .list(None)
+        .map_err(|error| format!("agent list failed while resolving the task owner: {error}"))?
+        .into_iter()
+        .filter(|agent| agent.role == AgentRole::Worker && (agent.name == assignee || agent.id == assignee))
+        .collect::<Vec<_>>();
+    // A late heartbeat or a same-name successor is not a dead owner: a running
+    // harness keeps its unsaved work, and the daemon refuses to stop it.
+    if named.iter().any(|agent| crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live()) {
+        return Ok(OwnerRoute::Unreachable);
+    }
+    let Some(owner) = named
+        .into_iter()
+        .filter(|agent| agent.factory_session.is_some())
+        .max_by_key(|agent| agent.registered_at)
+    else {
         return Ok(OwnerRoute::Unreachable);
     };
     Ok(match crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(&owner) {
