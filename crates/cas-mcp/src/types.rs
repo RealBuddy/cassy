@@ -196,20 +196,20 @@ pub struct TaskRequest {
 
     /// Explicit complete read; start accepts this as brief=false.
     #[schemars(
-        description = "For show/get/notes: return complete text. For start: include sibling/epic context. Defaults to bounded reads (2000 UTF-8 bytes)."
+        description = "For show/get/notes: complete text. For start: sibling/epic context."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 
     /// Byte cursor into the complete show/notes text.
     #[schemars(
-        description = "For show/get/notes: UTF-8 byte offset into full text; follow next= from the previous page"
+        description = "For show/get/notes: UTF-8 byte offset; follow next="
     )]
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub offset: Option<usize>,
 
     /// Newest page of the complete show/notes text.
-    #[schemars(description = "For show/get/notes: newest page (last `limit` bytes); offset ignored")]
+    #[schemars(description = "For show/get/notes: newest page (last limit bytes)")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub tail: Option<bool>,
 
@@ -558,7 +558,7 @@ pub struct TaskRequest {
 
     /// Item limit for lists, byte budget for show/notes pages.
     #[schemars(
-        description = "Maximum list items; for show/get/notes: page body bytes (4..1600, default 1600), response <=2000 bytes"
+        description = "Max list items; for show/get/notes: page bytes (4..1600, default 1600)"
     )]
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub limit: Option<usize>,
