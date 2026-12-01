@@ -3022,12 +3022,18 @@ fn cas_root_override_of_a_differing_cwd_root_is_announced_on_stderr() {
     for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("NEXTEST_")) {
         worker_check.env_remove(key);
     }
-    let output = worker_check
+    let mut config = cas::config::Config::load(&copy_root).unwrap();
+    config.set("factory.build_guard.min_available_memory_gib", "65536").unwrap();
+    config.save(&copy_root).unwrap();
+    worker_check
         .current_dir(&worktree)
         .env("CAS_ROOT", &live_root)
         .args(["factory", "worker-check", "--cas-root"])
         .arg(&copy_root)
-        .args(["--", "nextest", "run", "-p", "fixture", "--lib", "-E", "test(named_case)"])
+        .args(["--", "nextest", "run", "-p", "fixture", "--lib", "-E", "test(named_case)"]);
+    worker_check.env("CAS_FACTORY_BUILD_GUARD", "on").assert().failure();
+    let output = worker_check
+        .env("CAS_FACTORY_BUILD_GUARD", "off")
         .output()
         .expect("cas factory worker-check must run");
     let stderr = String::from_utf8_lossy(&output.stderr);
