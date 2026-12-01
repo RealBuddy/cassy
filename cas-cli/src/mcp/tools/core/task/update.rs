@@ -2199,6 +2199,9 @@ impl CasCore {
 
         // Track warnings to include in response
         let mut warnings: Vec<String> = Vec::new();
+        if changes.contains(&"risk") || changes.contains(&"title") {
+            warnings.extend(crate::factory_build_routing::platform_prefix_warning(&task.title, &task.risk));
+        }
         let _source_admission = if req.assignee.as_deref().is_some_and(|assignee| !assignee.trim().is_empty())
             || changes.contains(&"external_ref")
             || (supervisor_override && task.external_ref.as_deref().and_then(crate::cloud::peer_claims::github_source_key).is_some())
