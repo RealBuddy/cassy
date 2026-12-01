@@ -558,6 +558,7 @@ esac
     // Consume the producer's output so this seam cannot invent a lane schema.
     let producer = root.join("ci-test-impact.py");
     std::fs::write(&producer, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/ci-test-impact.py"))).unwrap();
+    std::fs::write(root.join("ci_download.py"), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/ci_download.py"))).unwrap();
     let lane_path = root.join("lane.json");
     let output = std::process::Command::new("python3")
         .arg(producer)

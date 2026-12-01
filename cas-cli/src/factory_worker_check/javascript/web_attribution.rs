@@ -35,6 +35,7 @@ pub(super) fn attribute(
     // as lane CI, without depending on a source checkout at runtime.
     let helper = evidence.join("ci-test-impact.py");
     std::fs::write(&helper, include_str!("../../../../scripts/ci-test-impact.py"))?;
+    std::fs::write(evidence.join("ci_download.py"), include_str!("../../../../scripts/ci_download.py"))?;
     let mut command = Command::new("python3");
     command.current_dir(repo).envs(environment.iter().copied())
         .arg(&helper).arg("web-attribute").args(["--base-sha", &base])
