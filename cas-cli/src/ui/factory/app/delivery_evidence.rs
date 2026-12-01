@@ -28,7 +28,6 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 
 use super::{git_is_ancestor, last_close_rejection_reason};
-use super::assignment_evidence::{AssignmentEvidence, AssignmentRequest};
 use crate::ui::factory::director::{
     DeliveryHold, DirectorData, DirectorStores, MergedCloseBlockedTask, TaskSummary,
     blocker_note_after_park, hold_decision_after_park, merge_target_for_task, task_delivery_ref,
@@ -178,11 +177,9 @@ pub(crate) struct StallEvidenceRequest {
     cas_dir: PathBuf,
     epic_id: Option<String>,
     session: String,
-    supervisor_name: String,
     /// The parked deliveries in the loop's current snapshot, for a job that
     /// reads no new snapshot (the database is unchanged).
     parked: Vec<ParkedDelivery>,
-    assignment: Option<AssignmentRequest>,
 }
 
 impl StallEvidenceRequest {
@@ -190,24 +187,13 @@ impl StallEvidenceRequest {
         cas_dir: PathBuf,
         epic_id: Option<String>,
         session: String,
-        supervisor_name: String,
         current: &DirectorData,
     ) -> Self {
         let parked = epic_id
             .as_deref()
             .map(|epic_id| parked_deliveries(current, epic_id))
             .unwrap_or_default();
-        let assignment = AssignmentRequest::new(cas_dir.clone(), current, &session, &supervisor_name);
-        Self { cas_dir, epic_id, session, supervisor_name, parked, assignment }
-    }
-
-    pub(super) fn assignment_request(&self, fresh: Option<&DirectorData>) -> Option<AssignmentRequest> {
-        match fresh {
-            Some(data) => AssignmentRequest::new(
-                self.cas_dir.clone(), data, &self.session, &self.supervisor_name,
-            ),
-            None => self.assignment.clone(),
-        }
+        Self { cas_dir, epic_id, session, parked }
     }
 
     /// Read the store facts for every parked delivery, from `fresh` when the
@@ -332,11 +318,10 @@ impl StallEvidenceRequest {
     }
 }
 
-/// External stall evidence: delivery Git/CI plus ready-task ownership. Git,
-/// `gh` and bounded peer-claim reads belong here, never on the shared read lane.
+/// External stall evidence: delivery Git/CI. Git and `gh` reads belong here,
+/// never on the shared read lane.
 #[derive(Debug, Clone)]
 pub(crate) struct CiStatusRequest {
-    assignment: Option<AssignmentRequest>,
     repo_root: PathBuf,
     facts: Vec<ParkedFacts>,
     lane_ci_pending: LaneCiCache,
@@ -345,7 +330,6 @@ pub(crate) struct CiStatusRequest {
 
 pub(crate) struct StallExternalEvidence {
     pub(super) git: GitEvidenceMap,
-    pub(super) assignment: Option<AssignmentEvidence>,
 }
 
 impl CiStatusRequest {
@@ -358,7 +342,6 @@ impl CiStatusRequest {
     ) -> Option<Self> {
         let facts: Vec<ParkedFacts> = facts.values().filter(|f| f.needs_git()).cloned().collect();
         (!facts.is_empty()).then_some(Self {
-            assignment: None,
             repo_root,
             facts,
             lane_ci_pending,
@@ -366,22 +349,9 @@ impl CiStatusRequest {
         })
     }
 
-    pub(super) fn for_stall(
-        repo_root: PathBuf, facts: &ParkedFactsMap, lane_ci_pending: LaneCiCache,
-        containment: DeliveryContainmentCache, assignment: Option<AssignmentRequest>,
-    ) -> Option<Self> {
-        if assignment.is_none() {
-            return Self::new(repo_root, facts, lane_ci_pending, containment);
-        }
-        Some(Self { repo_root, facts: facts.values().filter(|f| f.needs_git()).cloned().collect(),
-            lane_ci_pending, containment, assignment })
-    }
-
-    /// Resolve assignments and deliveries off the loop, including when there
-    /// are ready children but no parked deliveries.
+    /// Resolve deliveries off the loop.
     pub(crate) fn run(&self) -> StallExternalEvidence {
-        StallExternalEvidence { assignment: self.assignment.as_ref().map(AssignmentRequest::read),
-            git: self.run_git() }
+        StallExternalEvidence { git: self.run_git() }
     }
 
     fn run_git(&self) -> GitEvidenceMap {
@@ -659,7 +629,7 @@ mod tests {
             epic.task_type = cas_types::TaskType::Epic;
             epic.branch = Some("epic/x".into());
             data.epic_tasks.push(epic);
-            supervisor_actionable_state_with_classifiers(&data, Some("cas-epic"), "supervisor", &Default::default(), Utc::now(), 600,
+            supervisor_actionable_state_with_classifiers(&data, Some("cas-epic"), "supervisor", &Default::default(),
                 |task, worker| evidence_delivery(&evidence, task, worker),
                 |task, _, target, _| evidence_merged_close_blocked(&evidence, task, target),
                 |task, worker| evidence_hold(&evidence, task, worker))
@@ -826,7 +796,6 @@ mod tests {
             dir.path().into(),
             Some("cas-epic".into()),
             "here".into(),
-            "supervisor".into(),
             &data,
         );
         let classify = |fresh| {
@@ -851,8 +820,6 @@ mod tests {
                 Some("cas-epic"),
                 "supervisor",
                 &Default::default(),
-                now,
-                600,
                 |task, worker| evidence_delivery(&evidence, task, worker),
                 |_, _, _, _| None,
                 |task, worker| evidence_hold(&evidence, task, worker),
