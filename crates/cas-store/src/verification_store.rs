@@ -1074,53 +1074,38 @@ pub fn get_latest_verification_dispatch(
     get_latest_verification_dispatch_with_conn(&conn, task_id)
 }
 
-/// cas-e54c: whether a live registered supervisor recorded a DECISION note on
-/// this task after the rejected review closed, and that note is about the
-/// rejection: it names the rejected dispatch or an acceptance criterion
-/// (`AC<n>`) the rejection flagged. The notes tool stamps `supervisor_decision`
-/// only for that authority, so a worker cannot author one. The unchanged
-/// rejected tip then earns a review of the amended requirements; without such a
-/// note, including an unrelated decision, the same tip stays refused.
+/// cas-e54c: whether a live registered supervisor attested an acceptance
+/// amendment after the rejected review closed: a DECISION note stamped with an
+/// [`cas_types::acceptance_digest`] that differs from the criteria the rejection
+/// judged. The notes tool stamps both fields, and only for that authority, so a
+/// worker cannot author one and a decision that leaves the criteria as they
+/// were does not count. The unchanged rejected tip then earns a review of the
+/// amended requirements; otherwise the same tip stays refused.
 fn premerge_repair_amended_with_conn(
     conn: &Connection,
     task_id: &str,
     repair: &cas_types::PremergeRepair,
 ) -> Result<bool> {
+    let Some(rejected) = repair.acceptance.as_deref() else { return Ok(false) };
     let has_events: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events')",
         [], |row| row.get(0),
     )?;
     if !has_events { return Ok(false); }
-    let notes = conn.prepare(
-        "SELECT json_extract(m.meta, '$.supervisor_decision')
-         FROM verification_dispatches d
-         JOIN (SELECT entity_id, created_at,
-                      CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END AS meta
-               FROM events WHERE entity_type = 'task' AND event_type = 'task_note_added') m
-           ON m.entity_id = d.task_id
-         WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
-           AND json_type(m.meta, '$.supervisor_decision') = 'text'
-           AND julianday(m.created_at) > julianday(d.resolved_at)",
-    )?.query_map(params![repair.dispatch_id, task_id], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if notes.iter().any(|note| note.contains(&repair.dispatch_id)) { return Ok(true); }
-    if notes.is_empty() { return Ok(false); }
-    let Some(rejection) = get_verification_for_dispatch_with_conn(conn, &repair.dispatch_id)? else {
-        return Ok(false);
-    };
-    let flagged: std::collections::HashSet<String> = std::iter::once(rejection.summary.as_str())
-        .chain(rejection.issues.iter().flat_map(|issue|
-            [issue.problem.as_str(), issue.suggestion.as_deref().unwrap_or_default(), issue.code.as_str()]))
-        .flat_map(criteria_named).collect();
-    Ok(notes.iter().flat_map(|note| criteria_named(note)).any(|id| flagged.contains(&id)))
-}
-
-/// The `AC<n>` acceptance criteria a text names, upper-cased.
-fn criteria_named(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !c.is_ascii_alphanumeric()).filter_map(|word| {
-        let number = word.get(2..).filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))?;
-        word[..2].eq_ignore_ascii_case("ac").then(|| format!("AC{number}"))
-    })
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM verification_dispatches d
+            JOIN (SELECT entity_id, created_at,
+                         CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END AS meta
+                  FROM events WHERE entity_type = 'task' AND event_type = 'task_note_added') m
+              ON m.entity_id = d.task_id
+            WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
+              AND json_type(m.meta, '$.supervisor_decision') = 'text'
+              AND json_type(m.meta, '$.acceptance') = 'text'
+              AND json_extract(m.meta, '$.acceptance') <> ?3
+              AND julianday(m.created_at) > julianday(d.resolved_at))",
+        params![repair.dispatch_id, task_id, rejected], |row| row.get(0),
+    )?)
 }
 
 /// See [`premerge_repair_amended_with_conn`].
@@ -3265,9 +3250,11 @@ fn request_changes_for_parked_delivery_impl(
         &tx, task_id, deliverables.delivery_cycle, now,
     )?;
     if let Some((dispatch_id, rejected_anchor)) = automatic_repair {
+        let criteria: String = tx.query_row("SELECT acceptance_criteria FROM tasks WHERE id = ?1", params![task_id], |row| row.get(0))?;
         deliverables.premerge_repair = Some(cas_types::PremergeRepair {
             dispatch_id: dispatch_id.into(), rejected_anchor: rejected_anchor.into(),
             repair_cycle: deliverables.delivery_cycle,
+            acceptance: Some(cas_types::acceptance_digest(&criteria)),
         });
     }
     let task_changed = tx.execute(

@@ -804,6 +804,17 @@ pub struct PremergeRepair {
     pub dispatch_id: String,
     pub rejected_anchor: String,
     pub repair_cycle: u32,
+    /// [`acceptance_digest`] of the criteria the rejected review judged. A
+    /// supervisor decision attesting a different digest is the amendment that
+    /// reopens the same tip; receipts minted without one cannot be amended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<String>,
+}
+
+/// Identity of a task's acceptance criteria, for telling an amendment from a restatement.
+pub fn acceptance_digest(criteria: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(criteria.trim().as_bytes()))
 }
 
 /// An approved pre-merge verdict carried on its task (cas-c8ae).
@@ -2239,6 +2250,7 @@ mod tests {
         let mut task = Task::new("repair".into(), "Repair".into());
         task.deliverables.premerge_repair = Some(PremergeRepair {
             dispatch_id: "vd-rejected".into(), rejected_anchor: "a".repeat(40), repair_cycle: 2,
+            acceptance: Some(acceptance_digest("AC1")),
         });
         let decoded: Task = serde_json::from_value(serde_json::to_value(&task).unwrap()).unwrap();
         assert_eq!(decoded.deliverables.premerge_repair, task.deliverables.premerge_repair);

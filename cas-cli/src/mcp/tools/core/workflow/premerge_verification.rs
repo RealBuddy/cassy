@@ -1506,7 +1506,7 @@ impl CasCore {
             && git(repo, &["rev-parse", source]).map_err(fail)? == receipt.rejected_anchor
             && !cas_store::premerge_repair_amended(&self.cas_root, &task.id, receipt).map_err(fail)?
         {
-            let mut error = fail("the automatic repair needs a new source commit, or a supervisor decision note recorded after the rejection, before another review");
+            let mut error = fail("the automatic repair needs a new source commit, or amended acceptance criteria followed by a supervisor decision note, before another review");
             error.data = Some(serde_json::json!({"reason": "premerge_repair_requires_new_commit", "dispatch_id": receipt.dispatch_id}));
             return Err(error);
         }
@@ -2865,17 +2865,22 @@ mod tests {
                 assert_eq!(stale.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit");
                 assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id);
                 if matches!(name, "documentation" | "evidence") {
-                    // cas-e54c: only a live supervisor's decision recorded after the rejection
-                    // that is about it amends the criteria. An unrelated one keeps both refusals.
-                    decide("AC1 reads by its outcome").await.unwrap();
-                    let refused = restarted.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
-                    assert_eq!(refused.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit", "{name}");
-                    let minted = cas_store::create_verification_dispatch(&root, &task.id, &worker.id, &owner.id,
-                        chrono::Utc::now() + chrono::Duration::minutes(10)).unwrap_err();
-                    assert!(matches!(minted, cas_store::StoreError::PremergeRepairRequiresNewCommit { .. }), "{name}: {minted:?}");
-                    // The decision names the rejected dispatch or the criterion it flagged.
-                    decide(&if name == "documentation" { format!("amends the review {}", dispatch.id) }
-                        else { "AC3 reads by its outcome".into() }).await.unwrap();
+                    // cas-e54c: the unchanged tip reopens only for a live supervisor's decision
+                    // made on amended criteria. Naming the rejected review is not enough.
+                    let refuses = |current: &Task, step: &str| {
+                        let refused = restarted.prepare_premerge_verification(current, repo, "factory/w", "main").unwrap_err();
+                        assert_eq!(refused.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit", "{name} {step}");
+                        let minted = cas_store::create_verification_dispatch(&root, &task.id, &worker.id, &owner.id,
+                            chrono::Utc::now() + chrono::Duration::minutes(10)).unwrap_err();
+                        assert!(matches!(minted, cas_store::StoreError::PremergeRepairRequiresNewCommit { .. }), "{name} {step}: {minted:?}");
+                    };
+                    decide(&format!("AC3 requirements unchanged, review {} stands", dispatch.id)).await.unwrap();
+                    refuses(&current, "restated");
+                    // Amending the criteria alone, with no ruling made on them, changes nothing.
+                    current.acceptance_criteria = "AC3 reads by its outcome".into();
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    refuses(&current, "unattested");
+                    decide("AC3 amended to read by its outcome").await.unwrap();
                     let held = core.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
                     assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")), "{name}");
                     let amended = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
@@ -2943,7 +2948,7 @@ mod tests {
         task.deliverables.delivery_cycle = 1;
         task.deliverables.premerge_repair = Some(cas_types::PremergeRepair {
             dispatch_id: "declined-dispatch".into(), rejected_anchor: source.clone(),
-            repair_cycle: task.deliverables.delivery_cycle,
+            repair_cycle: task.deliverables.delivery_cycle, acceptance: None,
         });
         let tasks = core.open_task_store().unwrap();
         tasks.add(&task).unwrap();
