@@ -579,7 +579,7 @@ fn cli_release_report_counts_exact_release_links_after_publication() {
         &format!(
             r##"#!/bin/sh
 case "$1 $2 $5 $6" in
-  "release view --repo example/project")
+  "release view example/project --json")
     printf '%s' '{{"name":"v4.53.0","url":"{release_url}","publishedAt":"2026-11-24T07:13:12Z","isDraft":false,"assets":[]}}'
     ;;
   "pr list --state merged")
