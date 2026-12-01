@@ -51,15 +51,17 @@ pub struct PrBodyArgs {
 
 fn execute_pr_body(args: &PrBodyArgs) -> Result<()> {
     let cwd = std::env::current_dir()?;
-    let task = if let Some(id) = &args.task {
+    let (task, default_repo) = if let Some(id) = &args.task {
         let root = crate::store::find_cas_root()?;
-        Some(crate::store::open_task_store_local(&root)?.get(id)?)
+        let task = crate::store::open_task_store_local(&root)?.get(id)?;
+        (Some(task), crate::github_issue_attach::default_repo_for(&root))
     } else {
-        None
+        (None, None)
     };
     let body = crate::review_body::delivery_body(
         &cwd,
         task.as_ref(),
+        default_repo.as_deref(),
         &args.base,
         &args.head,
         args.before.as_deref(),
