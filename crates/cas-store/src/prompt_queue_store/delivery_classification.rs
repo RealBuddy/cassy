@@ -35,7 +35,7 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "auto_clear_done" | "supervisor_boot_prompt"
         | "release_train_cut" | "train_main_sync" | "worker_boot_prompt"
         | "notice:premerge_verification:approved" | "capacity_wait"
-        | "reminder_fired:event" | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
+        | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
         | "notice:merge_outcome" | "notice:train_merge" | "notice:release_closeout"
         | "notice:repeat-review-train-detached" | "notice:send_outcome" | "notice:registration_outcome"
         | "notice:reminder_cancelled" | "notice:batch_close_hold" | "notice:batch_receipt_offer" | "supervisor-wake-cap"
@@ -125,22 +125,15 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
             _ => format!("notice:{notice}"),
         }
     } else if daemon && let Some(id) = crate::parse_reminder_delivery_id(prompt) {
-        let trigger: Option<(String, Option<String>, Option<String>)> = if table_exists(conn, "reminders")? {
-            conn.query_row("SELECT trigger_type, trigger_event, fired_event FROM reminders WHERE id=?1", [id], |row|
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?
+        // cas-3866: a fired reminder is the wake its owner armed, so a green
+        // ci_completed wakes as surely as a red one.
+        let event: Option<Option<String>> = if table_exists(conn, "reminders")? {
+            conn.query_row("SELECT trigger_event FROM reminders WHERE id=?1 AND trigger_type='event'", [id],
+                |row| row.get(0)).optional()?
         } else { None };
-        match trigger {
-            Some((trigger, event, fired)) if trigger == "event" => {
-                let fired: serde_json::Value = fired.as_deref().and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
-                let event = fired["event_type"].as_str().or(event.as_deref()).unwrap_or("unknown");
-                if matches!(event, "task_completed" | "epic_completed" | "ci_completed" | "branch_contained_in" | "tag_exists")
-                    && !matches!(fired["data"]["outcome"].as_str(), Some("failure" | "red"))
-                    && !fired["data"]["runs"].as_array().is_some_and(|runs| runs.iter().any(|run|
-                        matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")))) {
-                    "reminder_fired:event".into()
-                } else { format!("reminder_fired:event:{event}") }
-            }
-            _ => "reminder_fired:time".into(),
+        match event {
+            Some(event) => format!("reminder_fired:event:{}", event.as_deref().unwrap_or("unknown")),
+            None => "reminder_fired:time".into(),
         }
     } else if let Some(envelope) = lifecycle {
         match envelope.transition.as_deref() {
