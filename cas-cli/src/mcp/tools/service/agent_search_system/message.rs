@@ -7338,7 +7338,7 @@ mod cas_89e1_post_merge_message_type_tests {
             assert!(held.rows.is_empty());
             assert_eq!(held.over_budget.first().map(|(row, _)| *row), Some(id));
             if claimed {
-                assert!(queue.claim_recipient_transport(id, "supervisor-a").unwrap());
+                assert!(queue.claim_recipient_transport(id, "supervisor").unwrap());
             }
             let service = gh_1171_service(&core);
             let response = response_text(
@@ -7457,7 +7457,7 @@ mod cas_89e1_post_merge_message_type_tests {
             )
             .unwrap();
         // The daemon's handoff, then the turn its pointer wake started.
-        assert!(queue.claim_recipient_transport(id, "supervisor-a").unwrap());
+        assert!(queue.claim_recipient_transport(id, "supervisor").unwrap());
         queue.mark_transport_delivered(id).unwrap();
         let hook: crate::hooks::HookInput = serde_json::from_value(serde_json::json!({
             "session_id": "sup-session", "hook_event_name": "UserPromptSubmit",
