@@ -155,7 +155,7 @@ impl CasCore {
         }
         if qa.evidence_gate {
             lines.push(format!(
-                "Tier 2 (guard, hook, CI, release or close-gate paths): `cas qa ledger init --task {id}`, then a row starting `Adversarial probe:`."
+                "Tier 2 (guard, hook, CI, release or close-gate paths): `cas qa ledger init --task {id}`, then a row starting `Adversarial probe:`, or name a passing negative-control test in the close reason."
             ));
             if !task.demo_statement.trim().is_empty() && qa.mode != QaMode::Batch {
                 lines.push(format!(

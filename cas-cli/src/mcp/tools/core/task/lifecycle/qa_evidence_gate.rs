@@ -271,7 +271,7 @@ fn adversarial_probe_refusal(task_id: &str, ledger: &Path, paths: &[String]) -> 
         return None;
     }
     Some(crate::gates::tag("G-52", format!(
-        "QA EVIDENCE REJECTED: Tier 2 delivery has no adversarial probe. {reason} Run `cas qa ledger init --task {task_id}` if {} is missing, add a row whose cell starts `Adversarial probe:` with what you tried to get past and what happened, then retry the close.",
+        "QA EVIDENCE REJECTED: Tier 2 delivery has no adversarial probe. {reason} Run `cas qa ledger init --task {task_id}` if {} is missing, add a row whose cell starts `Adversarial probe:` with what you tried to get past and what happened, or name in the close reason a passing test that exercises a refusal or negative case; the verifier accepts either.",
         ledger.display()
     )))
 }

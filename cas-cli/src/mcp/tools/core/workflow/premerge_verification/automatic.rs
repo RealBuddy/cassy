@@ -86,8 +86,13 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
             "close_reason":task.close_reason, "deliverables":task.deliverables});
         parent_input = serde_json::Value::Null;
     }
+    // The measured tier, so the verifier never guesses which deliveries owe adversarial evidence.
+    let verification_tier = dispatch.repository.as_ref()
+        .and_then(|proof| review_tier::tier_for_delivery(task, Path::new(&proof.repository_root)))
+        .map(|decision| decision.tier.number());
     let inputs = serde_json::json!({
         "task": task_input, "parent": parent_input, "dispatch": dispatch, "review":review,
+        "verification_tier": verification_tier,
         "inherited_supervisor_call": inherited,
         "qa": {"mode": core.load_config().qa().mode},
         "supervisor_calls": supervisor_calls,
@@ -1072,7 +1077,7 @@ mod tests {
     fn rereview_prompt_scopes_repair_and_expands_changed_scope_cas_8e19() {
         use cas_store::VerificationStore;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
-        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy"] {
+        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy", "guard"] {
             let (dir, core, owner, mut rows) = contention_fixture(&["cas-8e19-fixture"]);
             env.set("CAS_ROOT", &core.cas_root);
             env.set("CAS_AGENT_ROLE", "supervisor");
@@ -1111,7 +1116,9 @@ mod tests {
                     .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                     .find(|value| value.get("review").is_some()).unwrap()
             };
-            assert_eq!(context(&task, &dispatch)["review"]["mode"], "full");
+            let first = context(&task, &dispatch);
+            assert_eq!(first["review"]["mode"], "full");
+            assert_eq!(first["verification_tier"], 1);
             let mut rejected = Verification::new("ver-8e19".into(), task.id.clone());
             rejected.status = VerificationStatus::Rejected;
             rejected.dispatch_id = Some(dispatch.id.clone());
@@ -1135,6 +1142,7 @@ mod tests {
             let next = match change {
                 "new_module" => commit("src/consumer.rs", "fn caller() { crate::review::apply(); }\nfn unrelated() {}\n"),
                 "same_module" => commit("src/review/extra.rs", "pub fn extra() {}\n"),
+                "guard" => commit("cas-cli/src/hooks/guard.rs", "pub fn refuse() {}\n"),
                 _ => commit("src/review/policy.rs", "pub fn apply() -> bool { true }\n"),
             };
             if change == "criteria" { task.acceptance_criteria.push_str(" and changed behavior"); }
@@ -1151,6 +1159,8 @@ mod tests {
             ).unwrap();
             let input = context(&task, &dispatch);
             assert_eq!(input["supervisor_decisions"], serde_json::json!([ruling]), "{change}");
+            // Only a delivery that reaches guard code is Tier 2 (adversarial evidence owed).
+            assert_eq!(input["verification_tier"], if change == "guard" { 2 } else { 1 }, "{change}");
             if matches!(change, "repair" | "merged_repair" | "same_module") {
                 assert_eq!(input["review"]["mode"], "delta", "{change}");
                 assert_eq!(input["review"]["prior_reviewed_sha"], head);
