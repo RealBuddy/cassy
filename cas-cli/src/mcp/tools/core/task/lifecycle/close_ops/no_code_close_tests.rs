@@ -3953,6 +3953,9 @@ async fn artifact_only_close_on_a_reset_reused_lane_never_pushes_gh2406() {
     let worker_path = f.cas_dir().join("worktrees").join(WORKER);
     git(repo, &["checkout", "-q", "epic/train"]);
     git(repo, &["merge", "-q", "--ff-only", LANE]);
+    std::fs::write(repo.join("sibling.rs"), "pub fn sibling() {}\n").unwrap();
+    git(repo, &["add", "sibling.rs"]);
+    git(repo, &["commit", "-q", "-m", "fix(cas-a0b2): sibling delivery"]);
     git(repo, &["push", "-q", "origin", "epic/train"]);
     git(repo, &["checkout", "-q", "main"]);
     git(repo, &["push", "-q", "origin", "--delete", LANE]);
