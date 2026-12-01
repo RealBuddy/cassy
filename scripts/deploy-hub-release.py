@@ -24,6 +24,7 @@ import time
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from ci_download import retry_download
 
 PROJECT = "prj_tk3Jeh4OZ4YYoP7jbjiERqzrOXey"  # cas-hub-static
 TEAM = "team_oYRRKRaKgk6MHCVvkwCePax5"  # richards-llc
@@ -59,11 +60,11 @@ def command(args, **kwargs):
     return result.stdout.strip()
 
 
-def fetch(url, token=None, timeout=60, with_csp=False):
+def fetch(url, token=None, timeout=60, with_csp=False, retry=True):
     headers = {"Cache-Control": "no-cache"}
     if token:
         headers["Authorization"] = "Bearer " + token
-    try:
+    def read():
         # No redirect following or bypass credentials on static-file requests.
         with HTTP.open(Request(url, headers=headers), timeout=timeout) as response:
             if response.status != 200:
@@ -71,6 +72,9 @@ def fetch(url, token=None, timeout=60, with_csp=False):
             if with_csp:
                 return response.read(), response.headers.get("Content-Security-Policy")
             return response.read()
+
+    try:
+        return retry_download(read) if retry else read()
     except (HTTPException, OSError) as error:
         raise RuntimeError(f"HTTP verification failed: {url} ({getattr(error, 'code', 'network error')})") from None
 
@@ -289,7 +293,7 @@ def verify_origin(origin, snapshot, deadline=None, csp=None):
         timeout = 60 if deadline is None else min(60, deadline - time.monotonic())
         if timeout <= 0:
             raise RuntimeError(f"verification deadline exceeded: {origin}")
-        body, served = fetch(origin + path, timeout=timeout, with_csp=True)
+        body, served = fetch(origin + path, timeout=timeout, with_csp=True, retry=deadline is None)
         if body != data:
             raise RuntimeError(f"byte mismatch (including possible SSO page): {origin}{path}")
         if csp is not None and served != csp:

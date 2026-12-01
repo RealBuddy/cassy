@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           args=()
           if [[ "$GITHUB_EVENT_NAME" == push && -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
-            git fetch --quiet --depth=1 origin "$BEFORE"
+            bash scripts/ci-retry.sh git fetch --quiet --depth=1 origin "$BEFORE"
             base_version="$(git show "$BEFORE:cas-cli/Cargo.toml" \
               | sed -n 's/^version = "\([^"]*\)"/\1/p' | head -n 1)"
             args=(--base-version "$base_version")

@@ -23,7 +23,7 @@ runs:
           if [[ -n "$checksum" ]]; then
             archive="mold-$version-$arch-linux"
             install_dir="$(mktemp -d "$RUNNER_TEMP/mold.XXXXXX")"
-            curl -fLsS --retry 3 "https://github.com/rui314/mold/releases/download/v$version/$archive.tar.gz" -o "$install_dir/mold.tar.gz"
+            curl -fLsS --retry 3 --retry-all-errors "https://github.com/rui314/mold/releases/download/v$version/$archive.tar.gz" -o "$install_dir/mold.tar.gz"
             echo "$checksum  $install_dir/mold.tar.gz" | sha256sum --check
             tar -xzf "$install_dir/mold.tar.gz" -C "$install_dir"
             export PATH="$install_dir/$archive/bin:$PATH"

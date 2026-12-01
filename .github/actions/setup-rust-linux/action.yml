@@ -54,7 +54,7 @@ runs:
         toolchain="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
         if ! command -v rustup >/dev/null || ! command -v cargo >/dev/null; then
           installer="$(mktemp "$RUNNER_TEMP/rustup-init.XXXXXX")"
-          curl --fail --location --proto '=https' --tlsv1.2 https://sh.rustup.rs -o "$installer"
+          curl --fail --location --retry 3 --retry-all-errors --proto '=https' --tlsv1.2 https://sh.rustup.rs -o "$installer"
           sh "$installer" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
           rm -f "$installer"
         fi

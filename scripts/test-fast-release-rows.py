@@ -114,7 +114,8 @@ class FastRows(unittest.TestCase):
                        "journeys-for-diff.py", "check-builtin-skill-limits.py",
                        "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py",
                        "mcp-call-surface.json", "fast-rows-pre-push.sh", "worker-run.sh", "release-train-announce.py", "classify-web-inputs.py",
-                       "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py"):
+                       "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py",
+                       "ci-retry.sh", "ci_download.py"):
             self.write("scripts/" + helper, (ROOT / "scripts" / helper).read_text())
         for source_dir in ("scripts/fixtures/communication-slos", "crates/cas-store/src/communication_slo"):
             for source in (ROOT / source_dir).glob("*.sql"):

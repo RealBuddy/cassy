@@ -3,8 +3,8 @@
 //! PR and the failing job. cas-e369's diagnosis and automatic re-enqueue are
 //! retired: a person decides what an ejection means (rule-176 (5)).
 //! cas-dab7: the one exception is an exit the PR's code did not cause (the
-//! runner was lost or the queue's check timed out); it is requeued once per
-//! head, and a second exit on that head reaches a person as before.
+//! runner was lost, a download failed in transit, or the check timed out);
+//! it is requeued once per head, and a second exit reaches a person as before.
 //! cas-e722: a job timeout, or failing tests that are all known flakes,
 //! qualify too.
 //! cas-503b: a test that passed only on its merge-queue retry is filed for
@@ -80,10 +80,45 @@ pub(crate) fn supervisor_prs(cas_dir: &Path) -> Vec<SupervisorPr> {
 pub(crate) struct FailedRunLookups {
     jobs: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, super::ci_watch::FailedJob>>>,
     named: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, String>>>,
-    tests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
+    logs: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, FailedLogEvidence>>>,
     annotations: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
     flakes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<String>>>>,
     retries_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, ()>>>,
+}
+
+#[derive(Clone)]
+struct FailedLogEvidence {
+    tests: Vec<String>,
+    download_exit: Option<u8>,
+}
+
+fn transport_download_exit(log: &str) -> Option<u8> {
+    use super::ci_watch::log_text;
+
+    let mut lines = log.lines().peekable();
+    while let Some(line) = lines.next() {
+        if !line.contains("curl: (") {
+            continue;
+        }
+        let text = log_text(line);
+        let Some((code, detail)) = text.trim().strip_prefix("curl: (").and_then(|text| text.split_once(')'))
+        else {
+            continue;
+        };
+        let retryable = match code {
+            "5" | "6" | "7" | "16" | "18" | "28" | "52" | "55" | "56" | "92" => true,
+            "22" => matches!(detail.split_whitespace().last().and_then(|word| word.parse::<u16>().ok()),
+                Some(408 | 425 | 429 | 500..=599 | 618)),
+            _ => false,
+        };
+        if retryable && lines.peek().is_some_and(|next| {
+            line.splitn(3, '\t').take(2).eq(next.splitn(3, '\t').take(2))
+                && log_text(next).trim() == format!("##[error]Process completed with exit code {code}.")
+        }) {
+            return code.parse().ok();
+        }
+    }
+    None
 }
 
 impl FailedRunLookups {
@@ -113,13 +148,21 @@ impl FailedRunLookups {
         Self::remember(&self.jobs, run_id, || transport.failed_job_detail(run_id).ok().flatten())
     }
 
+    fn log_evidence(&self, transport: &dyn CiTransport, run_id: u64) -> Option<FailedLogEvidence> {
+        Self::remember(&self.logs, run_id, || {
+            let log = transport.failed_log(run_id).ok()?.unwrap_or_default();
+            Some(FailedLogEvidence {
+                tests: super::ci_watch::failing_tests(&log).take(10).collect(),
+                download_exit: transport_download_exit(&log),
+            })
+        })
+    }
+
     /// "job › step" of the failed merge_group run, when GitHub names one, plus
     /// the failing tests its log names (cas-25ce: they become the worker's
     /// change request). Lookup errors degrade to `None`; the wake is sent
     /// either way.
     pub(crate) fn failing_job(&self, transport: &dyn CiTransport, run_id: Option<u64>) -> Option<String> {
-        /// Enough names to batch the repair; the run log holds the rest.
-        const TESTS: usize = 10;
         let run_id = run_id?;
         Self::remember(&self.named, run_id, || {
             let job = self.job(transport, run_id)?;
@@ -127,13 +170,10 @@ impl FailedRunLookups {
                 Some(step) => format!("{} › {step}", job.name),
                 None => job.name,
             };
-            let log = transport.failed_log(run_id).ok().flatten().unwrap_or_default();
-            let tests: Vec<_> = super::ci_watch::failing_tests(&log).take(TESTS).collect();
-            if !tests.is_empty() {
+            if let Some(FailedLogEvidence { tests, .. }) = self.log_evidence(transport, run_id)
+                && !tests.is_empty()
+            {
                 named.push_str(&format!(" (failing tests: {})", tests.join(", ")));
-                if let Ok(mut recorded) = self.tests.lock() {
-                    recorded.insert(run_id, tests);
-                }
             }
             Some(named)
         })
@@ -141,14 +181,14 @@ impl FailedRunLookups {
 
     /// cas-bc25: the structured names behind [`Self::failing_job`], once it ran.
     pub(crate) fn failing_test_names(&self, run_id: Option<u64>) -> Vec<String> {
-        run_id.and_then(|id| self.tests.lock().ok()?.get(&id).cloned()).unwrap_or_default()
+        run_id.and_then(|id| Some(self.logs.lock().ok()?.get(&id)?.tests.clone())).unwrap_or_default()
     }
 
     /// cas-dab7: why a queue exit is not the PR's fault, or `None`. Only a
     /// queue exit of a known head qualifies. With failing tests named, every
     /// one must be a known flake (cas-e722). With none, GitHub removed it for
-    /// `checks_timed_out`, or its run carries a runner-infrastructure or job
-    /// timeout annotation.
+    /// `checks_timed_out`, the failed log shows a transport-level download
+    /// exit, or its run carries a runner-infrastructure or job timeout annotation.
     pub(crate) fn infra_cause(&self, transport: &dyn CiTransport, ejection: &MergeQueueEjection) -> Option<String> {
         /// Runner loss or cancellation, in GitHub's annotation wording.
         const INFRA: [&str; 4] = [
@@ -160,11 +200,12 @@ impl FailedRunLookups {
         if !ejection.occurrence.starts_with("queue-exit:") || ejection.head_sha.is_empty() {
             return None;
         }
-        let tests = self.failing_test_names(ejection.failed_run_id);
+        let evidence = ejection.failed_run_id.and_then(|run| self.log_evidence(transport, run));
+        let tests = evidence.as_ref().map(|evidence| evidence.tests.as_slice()).unwrap_or_default();
         if !tests.is_empty() {
             let run_id = ejection.failed_run_id?;
             let known = Self::remember(&self.flakes, run_id, || {
-                transport.known_flaky_tests(run_id, ejection.pr_number, &tests).ok()
+                transport.known_flaky_tests(run_id, ejection.pr_number, tests).ok()
             })?;
             return tests.iter().all(|test| known.contains(test))
                 .then(|| format!("known flaky test(s) {}", tests.join(", ")));
@@ -173,6 +214,9 @@ impl FailedRunLookups {
             return Some("the merge queue's check timed out".to_string());
         }
         let run_id = ejection.failed_run_id?;
+        if let Some(code) = evidence.and_then(|evidence| evidence.download_exit) {
+            return Some(format!("CI download failed in transit (curl exit {code})"));
+        }
         let annotations = Self::remember(&self.annotations, run_id, || transport.failed_job_annotations(run_id).ok())?;
         annotations.into_iter().find(|message| INFRA.iter().any(|infra| message.contains(infra)))
             .map(|message| message.split(". ").next().unwrap_or_default().trim_end_matches('.').to_string())

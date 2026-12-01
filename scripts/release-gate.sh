@@ -202,7 +202,7 @@ if [[ "${1:-}" == --fast-rows ]]; then
         fallback_ref="${ZERO_BASE_REF:-origin/main}"
         if ! git rev-parse --verify --quiet "$fallback_ref^{commit}" >/dev/null \
             && [[ "$fallback_ref" == origin/* ]]; then
-            GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags origin \
+            GIT_TERMINAL_PROMPT=0 bash scripts/ci-retry.sh git fetch --quiet --no-tags origin \
                 "+refs/heads/${fallback_ref#origin/}:refs/remotes/$fallback_ref" 2>/dev/null || true
         fi
         if fallback_base="$(git merge-base "$fast_head" "$fallback_ref" 2>/dev/null)"; then
