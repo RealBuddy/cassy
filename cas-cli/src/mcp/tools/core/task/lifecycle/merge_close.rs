@@ -350,7 +350,10 @@ impl CasCore {
             let agents = crate::store::open_agent_store(&self.cas_root).map_err(|e| e.to_string())?;
             let session = super::supervisor_push::resolve_lifecycle_factory_session(
                 agents.as_ref(), task.assignee.as_deref().unwrap_or("cassy"));
-            let recipient = super::supervisor_push::resolve_notice_recipient(agents.as_ref(), session.as_deref());
+            // GH #2485: a peer's delivery is its own supervisor's notice.
+            let Some(recipient) = crate::supervisor_notices::delivery_recovery_recipient(
+                &self.cas_root, task, session.as_deref(),
+            ).map_err(|e| e.to_string())? else { return Ok(None) };
             let detail = format!("Post-merge close recovery for {}: delivery {anchor} landed at {merge}. The supervisor owns this gate; the delivery remains parked. Resolve the gate and retry supervisor close. The worker has no new source delivery or close action.\n{gate}", task.id);
             crate::supervisor_notices::enqueue_with_context(
                 &self.cas_root, &recipient, "post_merge_close_recovery", &detail,

@@ -3389,3 +3389,53 @@ async fn published_child_delivery_resolves_when_epic_target_is_gone_gh2307() {
     assert!(codes.contains(&"G-70") && !codes.contains(&"G-42"), "{message}");
     assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge, "{message}");
 }
+
+/// GH #2485: a landed delivery whose close Cassy holds is told to the
+/// supervisor that owns its train, not to the supervisor whose pass adopted it;
+/// and the notice is retired once the task closes before it is delivered.
+#[tokio::test]
+async fn held_close_recovery_reaches_only_the_trains_owner_gh2485() {
+    let mut env = TestEnvGuard::temp_home();
+    let (f, supervisor, tasks) = parked_for(&mut env, "develop").await;
+    let repo = f.dir.path();
+    let root = repo.join(".cas");
+    let mut owner = Agent::new_with_role("owner-supervisor-id".into(), "owner-supervisor".into(), AgentRole::Supervisor);
+    owner.factory_session = Some("owner-session".into());
+    open_agent_store(&root).unwrap().register(&owner).unwrap();
+    let mut train = Task::new("cas-train-2485".into(), "Owned train".into());
+    train.task_type = cas_types::TaskType::Epic;
+    train.epic_verification_owner = Some(owner.id.clone());
+    tasks.add(&train).unwrap();
+    tasks.add_dependency(&cas_types::Dependency::new(
+        TASK.into(), train.id.clone(), cas_types::DependencyType::ParentChild,
+    )).unwrap();
+    // An approval lets the close reach its gates; an unreceipted proof claim in
+    // the park reason holds it, so no verifier is dispatched and a supervisor owns the gate.
+    let mut task = tasks.get(TASK).unwrap();
+    task.deliverables.parked_close_reason = Some("CI passed".into());
+    tasks.update(&task).unwrap();
+    let review = Parameters(serde_json::from_value(serde_json::json!({
+        "task_id": TASK, "dispatch_id": null, "status": "approved", "summary": "Reviewed the integrated delivery"
+    })).unwrap());
+    merge_into(repo, "develop", BRANCH, "Merge pull request #44 from factory/recovered-worker");
+    supervisor.cas_verification_add(review).await.unwrap();
+    crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
+
+    let notices = crate::store::open_supervisor_queue_store(&root).unwrap();
+    let recoveries = |id: &str| notices.list_pending(id).unwrap().into_iter()
+        .filter(|notice| serde_json::from_str::<serde_json::Value>(&notice.payload).unwrap()["kind"] == "post_merge_close_recovery")
+        .count();
+    assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
+    assert_eq!(recoveries(&owner.id), 1);
+    assert_eq!(recoveries("supervisor-session"), 0, "the adopting supervisor does not own this delivery");
+
+    let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+    let rows = queue.peek_all(50).unwrap();
+    let row = rows.iter().find(|row| row.prompt.contains("post_merge_close_recovery")).unwrap();
+    assert_eq!(row.target, owner.name);
+    assert!(crate::qa_post_release::batch_notice_deliverable(&root, queue.as_ref(), row).unwrap());
+    let mut closed = tasks.get(TASK).unwrap();
+    closed.status = TaskStatus::Closed;
+    tasks.update(&closed).unwrap();
+    assert!(!crate::qa_post_release::batch_notice_deliverable(&root, queue.as_ref(), row).unwrap());
+}
