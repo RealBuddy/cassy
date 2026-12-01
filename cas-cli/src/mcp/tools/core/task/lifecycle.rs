@@ -5058,14 +5058,14 @@ mod related_recall_response_tests {
         };
         let bare = text(core.cas_task_create(Parameters(create("Repair gear rotation"))).await.unwrap());
         assert!(bare.contains(&warning), "{bare}");
-        let pinned = text(core.cas_task_create(Parameters(create("Linux: repair gear rotation"))).await.unwrap());
+        let pinned = text(core.cas_task_create(Parameters(create("Linux: swap spindle bearings"))).await.unwrap());
         assert!(!pinned.contains(&warning), "{pinned}");
 
         let id = core.open_task_store().unwrap().list(None).unwrap().into_iter()
-            .find(|task| task.title == "Linux: repair gear rotation").unwrap().id;
+            .find(|task| task.title == "Linux: swap spindle bearings").unwrap().id;
         for (fields, warns) in [
-            (serde_json::json!({"title": "Repair gear rotation"}), true),
-            (serde_json::json!({"title": "macOS: repair gear rotation"}), false),
+            (serde_json::json!({"title": "Calibrate lens focus"}), true),
+            (serde_json::json!({"title": "macOS: swap spindle bearings"}), false),
         ] {
             let mut fields = fields;
             fields["id"] = serde_json::json!(id);
