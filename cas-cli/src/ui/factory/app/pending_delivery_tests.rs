@@ -1,9 +1,7 @@
 use super::*;
-use cas_store::{AgentStore, ReminderStore, TaskStore};
-use cas_types::{Agent, Dependency, DependencyType, Task, TaskStatus, TaskType};
+use cas_store::TaskStore;
+use cas_types::{Dependency, DependencyType, Task, TaskStatus, TaskType};
 use serde_json::json;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn active_ready_epic(stores: &DirectorStores, task_id: &str) {
     let mut epic = Task::new("cas-active".into(), "Active work".into());

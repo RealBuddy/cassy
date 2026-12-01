@@ -87,7 +87,6 @@ fn data() -> DirectorData {
 
 #[test]
 fn awaiting_merge_names_task_branch_and_live_tip() {
-    let now = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
     let mut snapshot = data();
     snapshot.in_progress_tasks.push(task(
         "cas-merge",
@@ -118,7 +117,6 @@ fn awaiting_merge_names_task_branch_and_live_tip() {
 
 #[test]
 fn merged_delivery_is_classified_as_close_blocked_with_rejection_and_reclose() {
-    let now = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
     let mut snapshot = data();
     snapshot.in_progress_tasks.push(task(
         "cas-merged",
@@ -208,7 +206,6 @@ fn an_unanswered_idle_page_keeps_asking_for_the_operator_until_delivered_gh1302(
 
 #[test]
 fn all_terminal_children_choose_assembly_exit_step() {
-    let now = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
     let mut snapshot = data();
     snapshot.epic_closed_counts.insert("cas-epic".into(), 3);
 
@@ -523,7 +520,6 @@ fn blocker_note_and_open_qa_pass_hold_a_delivery_but_not_its_siblings_gh896() {
 fn held_delivery_is_not_reclassified_as_merged_close_blocked_gh896() {
     // The hold wins before the merged/close-blocked classifier runs, so a
     // held delivery cannot resurface as a close demand either.
-    let now = Utc.with_ymd_and_hms(2026, 9, 24, 20, 0, 0).unwrap();
     let snapshot = held_delivery_snapshot();
     let state = supervisor_actionable_state_with_classifiers(
         &snapshot,
@@ -554,7 +550,6 @@ fn blocker_note_counts_only_after_the_latest_park_gh896() {
 
 #[test]
 fn legacy_merge_classifier_entry_point_still_names_unheld_deliveries() {
-    let now = Utc.with_ymd_and_hms(2026, 9, 24, 20, 0, 0).unwrap();
     let snapshot = held_delivery_snapshot();
     let state = supervisor_actionable_state_with_merge_classifier(
         &snapshot,
@@ -717,7 +712,6 @@ fn merge_alert_names_the_per_task_branch_and_anchor_not_the_worker_base_cas_58d3
 
     // End to end: the merge-now alert names the task's delivery, not the
     // worker's base branch.
-    let now = Utc.with_ymd_and_hms(2026, 10, 2, 15, 50, 0).unwrap();
     let mut snapshot = held_delivery_snapshot();
     snapshot.in_progress_tasks.clear();
     snapshot.in_progress_tasks.push(task(
