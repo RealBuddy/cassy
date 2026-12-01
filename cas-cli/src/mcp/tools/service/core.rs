@@ -490,6 +490,7 @@ impl CasService {
             read: crate::mcp::tools::TaskReadOptions {
                 full: req.full.unwrap_or(false),
                 offset: req.offset,
+                tail: req.tail.unwrap_or(false),
                 limit: req.limit,
             },
         };
@@ -765,6 +766,7 @@ impl CasService {
                         read: TaskReadOptions {
                             full: req.full.unwrap_or(false),
                             offset: req.offset,
+                            tail: req.tail.unwrap_or(false),
                             limit: req.limit,
                         },
                     }))

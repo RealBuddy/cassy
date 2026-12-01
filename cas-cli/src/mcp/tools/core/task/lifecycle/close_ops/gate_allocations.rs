@@ -7,23 +7,43 @@ use cas_store::TaskStore;
 use cas_types::{DeliveryMode, Task};
 
 use crate::bounded_process::{Deadline, run_command};
+use crate::gates::claims;
 use crate::gates::declarations::{SCAN_ROOTS, is_declaration_source, parse};
 use crate::git_evidence::{is_safe_git_refname, resolve_branch_sha};
 
 use super::{freshest_target_ref, origin_remote_configured, remote_branch_name, task_delivery_branch_candidates};
 
-pub(super) fn check(repo: &Path, store: &dyn TaskStore, task: &Task, target: &str, head: &str) -> Result<(), String> {
+/// Gate codes this delivery adds against the target, with the target's current tip.
+fn added(probe: &GitProbe, repo: &Path, target: &str, head: &str) -> Result<Option<(String, BTreeSet<String>)>, String> {
     if !repo.join("cas-cli/build.rs").is_file() {
-        return Ok(());
+        return Ok(None);
     }
-    let probe = GitProbe { repo, deadline: Deadline::after(Duration::from_secs(12)) };
     let current_target = resolve_branch_sha(repo, &freshest_target_ref(repo, target))
         .ok_or_else(|| format!("Could not resolve the gate allocation target {target}."))?;
     let base = probe.text(&["merge-base", head, &current_target])?;
     let ours = probe.added_codes(&base, head)?;
-    if ours.is_empty() {
-        return Ok(());
-    }
+    Ok((!ours.is_empty()).then_some((current_target, ours)))
+}
+
+/// The refusal for a delivery that declares a gate code another task reserved in the Cassy
+/// store (GH #2496). A claim is explicit, so unlike the branch comparison in [`check`] this
+/// blocks; an unreadable repository or store never does.
+pub(super) fn claim_refusal(repo: &Path, store: &dyn TaskStore, task: &Task, target: &str, head: &str) -> Option<String> {
+    let probe = GitProbe { repo, deadline: Deadline::after(Duration::from_secs(12)) };
+    let (_, ours) = added(&probe, repo, target, head).ok()??;
+    let tasks = store.list(None).ok()?;
+    ours.into_iter().find_map(|code| {
+        let claimant = claims::claimant(&tasks, task, &code)?;
+        Some(format!(
+            "Gate code {code} is reserved by task {} ({}). Run `cas gates next --task {}` for a free code, declare that one and push the corrected delivery.",
+            claimant.id, claimant.title, task.id,
+        ))
+    })
+}
+
+pub(super) fn check(repo: &Path, store: &dyn TaskStore, task: &Task, target: &str, head: &str) -> Result<(), String> {
+    let probe = GitProbe { repo, deadline: Deadline::after(Duration::from_secs(12)) };
+    let Some((current_target, ours)) = added(&probe, repo, target, head)? else { return Ok(()) };
 
     let peers: Vec<_> = store.list(None).map_err(|error| error.to_string())?
         .into_iter()

@@ -44,7 +44,7 @@ with a new request ID.
 ## Approval registry stamps
 
 Gate codes must be unique across source declarations; `build.rs` generates the
-registry and rejects duplicates. `G-158` identifies verifier-launch owner
+registry and rejects duplicates. Never pick a new code by hand: `cas gates next --task <id>` reserves the next free one as a `G-CODE-CLAIM:` note on the task, and park refuses a delivery that declares a code another task reserved. `G-158` identifies verifier-launch owner
 liveness; `G-159` identifies supervisor-only `/standby`.
 
 Delivery-stage registry declarations use `gate[CODE stage integrity]: Title` or
@@ -70,6 +70,22 @@ lookup and adds no approval or delivery-cycle column.
 with `content`. Omitted fields retain their stored values. A successful edit
 returns `structured_content` with `id` and `changes` (the updated field names),
 alongside the existing text receipt.
+
+## Worker review before park
+
+The MCP-only `verification action=self_review task_id=<id> head_sha=<tip>
+summary="<planned close reason>"` lets the live assigned worker review its own
+InProgress code delivery. The source must be clean and match the live pushed branch;
+`local_merge` uses its committed local tip. It reuses the pre-merge candidate builder,
+verifier prompt, model/account routing and daemon launch. Omit `head_sha` to read the
+status and findings. Workers can correct findings and review a new tip in-session.
+
+Self-review is optional and advisory. Park records a current passing receipt, or logs
+and counts a missing, pending, stale or failing result as an allowed G-170 fact.
+Neither the self-verdict nor an error reading it refuses park. Self-review dispatches
+cannot accept `verification action=add`, write authoritative verifications, continue
+a merge or issue portable approvals. The supervisor's independent pre-merge review
+still runs after park.
 
 ## Native Codex verifier identity
 
@@ -1569,7 +1585,7 @@ Close measures the delivered diff from the task's recorded start to its anchor a
 | --- | --- | --- | --- |
 | 0 | `docs/**` except `docs/design`, `docs/review` and the QA catalog, Markdown outside `src/` that does not instruct agents, `CHANGELOG.md`, `hub-web/e2e/**`, `**/tests/**` | No independent verifier; CI and mechanical close gates still run | No journeys and no ledger row |
 | 1 | Everything else, including skills, agents and an unmeasurable diff | One pre-merge verifier, including in `qa.mode=batch` | The impacted journeys |
-| 2 | Hooks and guards, `.github/workflows/**`, `scripts/release*`, merge-queue and close-gate code | Its own pre-merge verifier plus an adversarial probe | An `Adversarial probe:` row in the task ledger, in batch mode too |
+| 2 | Hooks and guards, `.github/workflows/**`, `scripts/release*`, merge-queue and close-gate code | Its own pre-merge verifier plus an adversarial probe | An `Adversarial probe:` row in the task ledger, or a passing test the park receipt names that exercises a refusal or negative case, in batch mode too |
 
 A missing assignment, expired heartbeat or retired worker never waives required
 verification, including a no-code task carrying external proof. Close reports a
@@ -3564,17 +3580,19 @@ Factory pushes start in `.github/workflows/lane.yml` (cas-32e9), also named
 Validation checks (Docs Lint for a docs-only diff) and the hosted impact jobs
 above under their usual names, so a
 lane is not held up by dozens of skipped `ci.yml` jobs. Unset, it calls `ci.yml`
-and the lane runs exactly as before. When the repository variable
-`CASSY_LANE_SELF_HOSTED` is `enabled` (cas-14e0), those slim jobs run on the
-local light lane slots instead of waiting for a hosted slot: runner slots 3
-and 4 (cas-3b5e) carry only the `cas-lane-light` label, so merge-queue and
-release Rust jobs keep slots 1 and 2 (`cas-ci-32core`). The light units run at
+and the lane runs exactly as before. Every lane job runs on GitHub-hosted
+`ubuntu-latest` by default. Only when the repository variable `CI_RUNNER_ROUTE`
+is `local` (the operator's manual last resort) do the slim jobs, the impact
+build and its test shards run on the local light lane slots (cas-14e0): runner
+slots 3 and 4 (cas-3b5e) carry only the `cas-lane-light` label, so merge-queue
+and release Rust jobs keep slots 1 and 2 (`cas-ci-32core`). The same variable
+sends the merge queue's suite archive build to those heavy slots. The light units run at
 `Nice=10`, `CPUWeight=25`, `CPUQuota=200%` and `CARGO_BUILD_JOBS=2`, with no
 sccache; `scripts/install-cassy-actions-runner.sh` provisions them
 (`RUNNER_SLOT=3|4`). `lane.yml` has no pull request trigger, so forks
 never reach those runners; `scripts/ci_tiers/test-policy.py` pins the routing.
-Rollback is one setting: `gh variable delete CASSY_LANE_SELF_HOSTED --repo
-Richards-LLC/cassy` keeps the slim lane on hosted runners, and unsetting
+Rollback is one setting: `gh variable delete CI_RUNNER_ROUTE --repo
+Richards-LLC/cassy` returns the lane to hosted runners, and unsetting
 `CAS_LANE_SLIM` restores the full lane. Retiring the light slots also means
 `systemctl disable --now cassy-actions-runner-3 cassy-actions-runner-4` and
 reverting `lane.yml`'s label.
@@ -5455,8 +5473,9 @@ alert during the hold; lifting it alone generates no stale READY backlog.
 
 For nightly measurements, use `cas scorecard --since <RFC3339> --until <RFC3339>`.
 The interval is `[since, until)` and both bounds are required, excluding
-`--release`. This mode reads local recorded rows only, without fetching Cloud or
-GitHub. Text and JSON include refusal calls per observed merge, supervisor wake
+`--release`. By default this mode reads local recorded rows only. Add `--capture`
+to fetch and retain GitHub sensors for this window before replay, without pulling
+Cloud. Text and JSON include refusal calls per observed merge, supervisor wake
 latency per harness and issue-filing provenance. Closure receipts are counted by
 their update observation. Successful release reconciliation closes additionally
 record the time the close command completed; historical closes without that
@@ -5464,6 +5483,14 @@ observation remain unknown.
 
 The window's `efficiency.time_sinks` object and text output report:
 
+- `delivery_waterfall`: one row per merged factory PR to `main` in the window,
+  with park, exact-head lane CI, approved verifier dispatch and verdict, PR
+  open, first enqueue, final successful queue run and landing. Queue wait
+  includes requeues. Overlapping completed stages contribute zero rather than
+  double counting; missing timestamps leave adjacent durations unknown. Text
+  shows the per-delivery table and median/p90 by phase. JSON also keeps source
+  timestamps and run IDs. PR and Actions capture coverage is separate; a
+  capture checks workflow starts up to two days before the window.
 - Per-task first-lifecycle phases: creation to start, implementation to first
   review/park, review to park, park to train, train to main, and main to
   publication. Intervals are clipped to the requested window. Median/p90 use
@@ -5492,8 +5519,45 @@ The window's `efficiency.time_sinks` object and text output report:
   unattributed turns mean these are lower bounds. A close or train merge alone
   never counts as shipping.
 
+Seven more items live in `ledger_time_sinks_detail.rs` and are flattened into
+`efficiency.time_sinks`. Each reads recorded rows only; a source no producer
+keeps is a stated reason or count, never a zero.
+
+- `phase_boundaries`: eleven ordered boundaries (created, assigned, first turn,
+  first commit, park, review start, review verdict, queue entry, main, tag,
+  issue closed). Each adjacent pair reports completed minutes by end in the
+  window, a missing-boundary count, tasks that ended there, censored tasks and
+  order violations; a boundary source that errors is named in
+  `unavailable_sources`.
+- `worker_states`: alive minutes partitioned into compiling (worker-run spans),
+  paired tool-call time and time in the turn outside those calls, unsplit
+  turns when call timings are incomplete or unavailable, waiting on CI, review or
+  supervisor, leased-unattributed, idle with ready work and idle with nothing
+  ready. Ready spans are rebuilt from tasks, requires-start dependencies,
+  claims and starts.
+- `reminders`: fired reminders against the turns they woke, per recipient role,
+  as acted, no-op or no turn, with latency.
+- `ci_load`: reruns (attempt greater than one within a workflow run ID), jobs
+  missing identity, peak running and queued jobs, and minutes with a queue or
+  at peak, both overall and by runner pool. Pool capacity is not recorded;
+  queue pressure is not proof the pool was full.
+- `review_deliveries`: rounds per task and cycle, minutes per round, outcomes,
+  provenance, and new findings (`from-finding`, `reach:*` labels) attributed to the
+  delivery task. Later judgments use recorded reach transitions rather than a
+  finding's current labels.
+- `peer_action`: admitted and end-to-end latency to a peer-woken action, plus
+  routable slots and idle worker slots in capped-capacity samples. Retained turns identify a peer wake, not the exact
+  message, so matching uses recipient and time without reusing a turn.
+- `model_cost`: turns, minutes and input, output and cached-input tokens by
+  harness/model, by phase and for shipped fixes.
+
+Queue entries come from the retained GitHub PR timeline, not a guessed epoch
+from the first queue run. `capped_capacity` is sampled when routing a build
+with `auto_route_builds` on; nothing is recorded between attempts.
+
 `efficiency_observations` is a local, idempotent telemetry table populated by
-successful MCP retries, accepted peer messages and successful issue closes.
+successful MCP retries, accepted peer messages, successful issue closes, and
+finding reclassifications.
 It does not change action admission. The top-five ranking compares recorded
 worker, task, message, recovery and job minutes; categories overlap and must
 not be added together. Missing sources are excluded from that ranking.

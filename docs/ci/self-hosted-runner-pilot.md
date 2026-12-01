@@ -2,7 +2,8 @@
 
 > **Current route (cas-dab7).** cas-f95b deleted
 > `.github/workflows/self-hosted-fast-validation.yml` and the release lanes'
-> self-hosted routing. With `CASSY_MERGE_QUEUE_SELF_HOSTED=enabled`, a
+> self-hosted routing. With `CI_RUNNER_ROUTE=local` (unset by default, so every
+> job runs GitHub-hosted), a
 > `merge_group` run sends only the suite archive build to the two
 > `cas-ci-32core` slots, as `full-validation.yml`'s
 > `suite-archive-heavy` job. Preflight and doctests stay hosted. The hosted
@@ -16,7 +17,7 @@ Validation archive producer. Separately, the CI workflow may route the required
 archive producer, preflight, and doctest lanes for a `merge_group` tree to the
 same 32-core `soundwave` host.
 The route is explicit and fail-safe: unless repository variable
-`CASSY_MERGE_QUEUE_SELF_HOSTED` is exactly `enabled`, those required lanes run
+`CI_RUNNER_ROUTE` is exactly `local`, those required lanes run
 on GitHub-hosted Ubuntu. Pull-request work always remains hosted. The first
 real measurement kept the three exhaustive partitions in the same local job for
 evaluation; shard 1 stalled in three subprocess-spawning integration tests for
@@ -344,7 +345,7 @@ gh variable set CASSY_SELF_HOSTED_PILOT --repo Richards-LLC/cassy --body enabled
 Enable required merge-queue archive routing only after that online check:
 
 ```bash
-gh variable set CASSY_MERGE_QUEUE_SELF_HOSTED --repo Richards-LLC/cassy --body enabled
+gh variable set CI_RUNNER_ROUTE --repo Richards-LLC/cassy --body local
 ```
 
 The release train's full-set run can build its suite archive on the same
@@ -363,7 +364,7 @@ merge-queue routing and advisory assignment first, then stop the listener:
 
 ```bash
 gh variable set CASSY_SELF_HOSTED_PILOT --repo Richards-LLC/cassy --body disabled
-gh variable set CASSY_MERGE_QUEUE_SELF_HOSTED --repo Richards-LLC/cassy --body disabled
+gh variable set CI_RUNNER_ROUTE --repo Richards-LLC/cassy --body hosted
 sudo systemctl stop cassy-actions-runner.service
 sudo systemctl stop cassy-actions-runner-2.service
 ```

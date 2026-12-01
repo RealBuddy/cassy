@@ -254,7 +254,7 @@ pub use loop_store::{LOOP_SCHEMA, LoopStore, SqliteLoopStore};
 pub use verification_store::{
     IssuedVerifierCapability, ParentDependencyUpdate, ProofScopeCorrectionOutcome,
     REPEAT_REVIEW_REQUIRED, REQUEST_CHANGES_AUDIT_PREFIX, RequestChangesBoundary, RequestChangesOutcome,
-    SqliteVerificationStore, TaskReopenLifecycleOutbox,
+    SqliteVerificationStore,
     VERIFICATION_DISPATCH_REPOSITORY_PROOF_STATEMENT, VERIFICATION_DISPATCH_REVIEWED_PROOF_STATEMENT,
     VERIFICATION_DURATION_SOURCE_STATEMENT,
     VERIFICATION_SCHEMA, VERIFICATION_ISSUE_TRIAGE_STATEMENT, VERIFICATION_ISSUE_IMPACT_STATEMENT,
@@ -273,6 +273,7 @@ pub use verification_store::{
     unlaunched_pending_verification_dispatches,
     extend_verification_dispatch_deadline,
     get_latest_verification_dispatch, get_latest_verification_dispatch_with_conn,
+    get_latest_verification_dispatch_including_self_review, verification_dispatch_is_self_review,
     get_verification_dispatch, get_verification_dispatch_with_conn, get_verification_for_dispatch,
     get_verification_for_dispatch_with_conn,
     has_active_verification_dispatch, import_peer_premerge_verification, premerge_repair_amended, verification_dispatch_is_stale, inspect_bound_server_verifier_handoff,

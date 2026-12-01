@@ -763,6 +763,19 @@ fn surface_factory_inbox_with_transport_delivery(
             cas_store::SurfacingSource::HookSurfaced,
         );
     }
+    // cas-bfef: those receipts say hook_surfaced, but a wake line is not the
+    // body. Mark them, so the first inbox_poll that renders the body reads as
+    // the first delivery. A repeat of a polled row had its body from that poll.
+    let compact = crate::state_snapshot::enabled(input);
+    for row in carried.iter().chain(rows.iter().filter(|row| {
+        compact && !polled_unacked.contains(&row.id) && crate::state_snapshot::wake(row).is_some()
+    })) {
+        for alias in &aliases {
+            if let Err(error) = queue.record_wake_line_only(row.id, alias) {
+                tracing::debug!(prompt_id = row.id, %alias, %error, "cas-bfef: could not mark a wake-line-only receipt");
+            }
+        }
+    }
     // cas-6ccb: a block of repeats only says so; a mixed block keeps its
     // header and the [not acknowledged] note names the repeats.
     let header = if !rows.is_empty() && polled_unacked.len() == rows.len() {
@@ -802,7 +815,7 @@ fn surface_factory_inbox_with_transport_delivery(
         block_notes.extend(operator_sent_first_note(&earlier));
     }
     Some(SurfacingOutcome {
-        text: render_block(&block_notes, &rows, &lanes, digest_row(&digest), header, crate::state_snapshot::enabled(input)),
+        text: render_block(&block_notes, &rows, &lanes, digest_row(&digest), header, compact),
         complete,
     })
 }

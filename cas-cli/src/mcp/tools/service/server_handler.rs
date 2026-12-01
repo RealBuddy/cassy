@@ -24,6 +24,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = "Cassy: tasks, memory, search and f
 pub(crate) const MCP_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V_2025_03_26;
 
 const WORKER_MCP_ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const MCP_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Reserve before any identity/store lookup, without holding a mutex across
 /// SQLite. Concurrent clones skip an in-progress attempt; a failed attempt
@@ -55,27 +56,55 @@ impl Drop for WorkerMcpActivityPermit<'_> {
     }
 }
 
-/// Activity belongs to this server's authenticated caller, never a subject
-/// named by a tool payload. Heartbeat/registration telemetry is not progress.
-fn record_worker_mcp_activity(core: &CasCore, tool: &str, action: &str) {
-    use crate::mcp::server::AgentIdentitySource;
-    use cas_types::{AgentRole, AgentStatus, Event, EventEntityType, EventType};
-    if matches!(tool, "coordination" | "agent")
+/// Heartbeat/registration telemetry is neither progress nor proof of life.
+fn is_lifecycle_call(tool: &str, action: &str) -> bool {
+    matches!(tool, "coordination" | "agent")
         && matches!(action, "heartbeat" | "register" | "unregister" | "session_start" | "session_end")
-    {
-        return;
-    }
-    let Some(mut permit) = WorkerMcpActivityPermit::acquire(core) else { return };
+}
+
+/// The registered agent this server authenticated, never a subject named by a
+/// tool payload.
+fn authenticated_caller(core: &CasCore) -> Option<(std::sync::Arc<dyn crate::store::AgentStore>, cas_types::Agent)> {
+    use crate::mcp::server::AgentIdentitySource;
     let already_bound = core.agent_id.get().is_some();
-    let Ok(id) = core.get_registered_agent_id_read_only() else { return };
+    let id = core.get_registered_agent_id_read_only().ok()?;
     // A first request can resolve the registered server session from its
     // environment/PID mapping. Public registration must never rebind it.
     if !already_bound {
         let _ = core.bind_agent_identity(id.clone(), AgentIdentitySource::ServerInternal);
     }
-    if !core.has_server_internal_identity(&id) { return; }
-    let Ok(agents) = core.open_agent_store() else { return };
-    let Ok(agent) = agents.get(&id) else { return };
+    if !core.has_server_internal_identity(&id) { return None; }
+    let agents = core.open_agent_store().ok()?;
+    let agent = agents.get(&id).ok()?;
+    Some((agents, agent))
+}
+
+/// G-113 / cas-d800: train and CI-retry authority read the caller's heartbeat,
+/// but a supervisor that only makes MCP calls never ran the daemon tick that
+/// refreshes it. Any call from the authenticated caller is proof of life.
+fn refresh_caller_heartbeat(core: &CasCore, tool: &str, action: &str) {
+    if is_lifecycle_call(tool, action) { return; }
+    {
+        let Ok(mut state) = core.worker_mcp_activity.lock() else { return };
+        if state.last_heartbeat_at.is_some_and(|at| at.elapsed() < MCP_HEARTBEAT_INTERVAL) { return; }
+        state.last_heartbeat_at = Some(std::time::Instant::now());
+    }
+    let refreshed = authenticated_caller(core)
+        .is_some_and(|(agents, agent)| agents.heartbeat(&agent.id).is_ok());
+    if !refreshed
+        && let Ok(mut state) = core.worker_mcp_activity.lock() {
+        state.last_heartbeat_at = None;
+    }
+}
+
+/// Activity belongs to this server's authenticated caller, never a subject
+/// named by a tool payload. Heartbeat/registration telemetry is not progress.
+fn record_worker_mcp_activity(core: &CasCore, tool: &str, action: &str) {
+    use cas_types::{AgentRole, AgentStatus, Event, EventEntityType, EventType};
+    if is_lifecycle_call(tool, action) { return; }
+    let Some(mut permit) = WorkerMcpActivityPermit::acquire(core) else { return };
+    let Some((_, agent)) = authenticated_caller(core) else { return };
+    let id = agent.id.clone();
     if agent.role != AgentRole::Worker {
         // Standard is a bootstrap role: registration can reconcile the same
         // caller to Worker after this request. Only stable factory roles cache.
@@ -599,6 +628,7 @@ impl CasService {
         };
         // Before spawning the handler: a call in flight is already activity.
         // This universal boundary also covers factory and proxy tool calls.
+        refresh_caller_heartbeat(&self.inner, tool_name, action);
         record_worker_mcp_activity(&self.inner, tool_name, action);
         let task_id_key = if tool_name == "verification" || spawn { "task_id" } else { "id" };
         let task_id = arguments
@@ -1767,6 +1797,33 @@ mod tests {
             assert!((chrono::Utc::now() - activity.created_at).num_seconds() < 5);
             Ok(CallToolResult::success(vec![]))
         }).await.unwrap();
+    }
+
+    /// cas-d800 (G-113): a supervisor whose only activity is MCP calls reads as
+    /// live to train authority once any non-lifecycle call goes through dispatch.
+    #[tokio::test]
+    async fn cas_d800_any_mcp_call_keeps_a_registered_supervisor_live_for_train_authority() {
+        use crate::mcp::tools::service::CasService;
+        use cas_types::{Agent, AgentRole};
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let core = crate::mcp::server::CasCore::with_daemon(root.clone(), None, None);
+        let mut supervisor = Agent::new_with_role("supervisor-session".into(), "supervisor".into(), AgentRole::Supervisor);
+        supervisor.last_heartbeat = chrono::Utc::now()
+            - chrono::Duration::seconds(crate::factory_supervisor_overlap::SUPERVISOR_LIVE_SECS + 120);
+        let agents = core.open_agent_store().unwrap();
+        agents.register(&supervisor).unwrap();
+        agents.update(&supervisor).unwrap();
+        core.bind_agent_identity(supervisor.id.clone(), crate::mcp::server::AgentIdentitySource::ServerInternal).unwrap();
+        assert!(!crate::supervisor_notices::is_live(&agents.get(&supervisor.id).unwrap()), "fixture heartbeat must be stale");
+
+        let service = CasService::new(core, #[cfg(feature = "mcp-proxy")] None);
+        service.call_with_deadline_and_grace("task", None, std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5), async { Ok(rmcp::model::CallToolResult::success(vec![])) }).await.unwrap();
+
+        assert!(crate::supervisor_notices::is_live(&agents.get(&supervisor.id).unwrap()),
+            "an MCP call from the registered supervisor must refresh the heartbeat train authority reads");
     }
 
     fn result_text(result: &rmcp::model::CallToolResult) -> String {

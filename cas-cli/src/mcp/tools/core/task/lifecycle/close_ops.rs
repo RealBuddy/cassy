@@ -3,7 +3,7 @@ pub(crate) mod gate_text;
 mod loaded_proof;
 mod registry_upkeep;
 mod report_quality;
-mod ac_checklist;
+pub(crate) mod ac_checklist;
 mod fast_lane_gate;
 mod proof_claims;
 pub(crate) mod gate_preflight;
@@ -7420,6 +7420,24 @@ impl CasCore {
         {
             context.target_branch = target;
         }
+        // GH #2307: a child whose epic target is retired closes against the
+        // trunk that already carries its receipt; the persisted target stays.
+        if task.task_type != TaskType::Epic
+            && task.delivery_mode != cas_types::DeliveryMode::LocalMerge
+            && let Some(context) = declared_repo_context.as_mut()
+            && let Some(receipt) = req.commit_receipt.as_deref()
+                .and_then(|receipt| resolve_task_commit_receipt_sha(&context.repo_root, receipt).ok())
+            && let Some(trunk) = task_attribution::published_trunk_for_gone_target(
+                &context.repo_root, &context.target_branch, &[receipt.as_str()],
+            )
+        {
+            close_notes.record(&mut task, &format!(
+                "decision: target `{}` is retired and receipt {receipt} is on `{trunk}`, so close \
+                 measured the delivery there (GH #2307).",
+                context.target_branch,
+            ));
+            context.target_branch = trunk;
+        }
         let resolved_close_repo = declared_repo_context
             .as_ref()
             .map(|context| Ok(context.repo_root.clone()))
@@ -8504,11 +8522,14 @@ impl CasCore {
                     // a new branch tip requires the delivery anchor to move.
                     let anchor = measured_branch.as_deref()
                         .and_then(|branch| delivery_branch_tip(&close_project_root, &task, branch));
-                    // A merged delivery may have had its source refs cleaned
-                    // up. Reject also carries content refusals: keep that
-                    // decision instead of trying to re-park the integrated
-                    // anchor and replacing it with a missing-source error.
-                    if anchor.is_none()
+                    // A parked delivery already integrated into the target has
+                    // nothing left to merge. Reject also carries content
+                    // refusals (G-56 dropped, unverifiable, review rejected):
+                    // keep that decision, whether the source refs were cleaned
+                    // up (re-parking would replace it with a missing-source
+                    // error) or still exist (re-parking would confirm the park
+                    // and answer COMMITTED while changing nothing).
+                    if (anchor.is_none() || !is_merge_handoff(&msg))
                         && task.status == TaskStatus::AwaitingMerge
                         && task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
                             commit_is_merged_into_parent(
@@ -8533,8 +8554,23 @@ impl CasCore {
                     });
                     let tip_is_pushed = unpushed_refusal.is_none();
                     gate_refusals.extend(unpushed_refusal);
+                    if let Some(tip) = anchor.as_deref()
+                        && let Some(error) = gate_allocations::claim_refusal(
+                            &close_project_root, task_store.as_ref(), &task, &resolved_parent_branch, tip,
+                        )
+                    {
+                        gate_refusals.push(crate::gates::tag("G-160", error));
+                    }
                     let mut parking = task.clone();
                     let park_anchor = anchor.clone();
+
+                    if let Some(source) = park_anchor.as_deref() {
+                        if let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_advisory(
+                            self, &task, source, req.reason.as_deref().unwrap_or_default(),
+                        ) {
+                            close_notes.record(&mut parking, &receipt);
+                        }
+                    }
 
                     if let Some(refusal) = conflict_refusal {
                         if task.status == TaskStatus::AwaitingMerge
@@ -9058,6 +9094,7 @@ impl CasCore {
                     },
                 };
                 let mut superseded_approved_verdict_id = None;
+                let mut rejected_review_dispatch = None;
 
                 let resolved_verdict = match report_gate.approval() {
                     Some(approval) => Ok(Some(approval.verdict.clone())),
@@ -9088,6 +9125,7 @@ impl CasCore {
                         dispatch.id, verdict.id, verdict.summary
                     );
                     close_notes.record(&mut task, &rejection_note);
+                    rejected_review_dispatch = Some(dispatch.id.clone());
                     typed_dispatch = None;
                 }
 
@@ -9586,6 +9624,10 @@ impl CasCore {
                                 format!(
                                     "PRE-MERGE APPROVAL MISSING: no-code report {} has no approved independent verdict for its current report. Close does not dispatch a post-merge verifier. The report closes on a fresh approval that matches it: request changes so it is delivered and reviewed again.",
                                     task.id,
+                                )
+                            } else if let Some(dispatch) = rejected_review_dispatch.as_deref() {
+                                gate_text::rejected_premerge_review(
+                                    &task.id, dispatch, crate::mcp::tools::core::guidance::supervisor_prefix(),
                                 )
                             } else {
                                 format!(
@@ -11061,6 +11103,12 @@ impl CasCore {
                     parking.deliverables.factory_branch_anchor = None;
                     parking.deliverables.historical_factory_branch_anchors.clear();
                     parking.deliverables.parked_branch = None;
+                } else if let Some(source) = parking.deliverables.factory_branch_anchor.as_deref()
+                    && let Some(receipt) = crate::mcp::tools::core::workflow::premerge_verification::self_review::park_advisory(
+                        self, &task, source, req.reason.as_deref().unwrap_or_default(),
+                    )
+                {
+                    close_notes.record(&mut parking, &receipt);
                 }
                 let message = format!("PARKED {}; awaiting the train owner's review.", task.id);
                 self.park_task_awaiting_merge(
@@ -11557,9 +11605,9 @@ impl CasCore {
                         .map(|blockers| blockers.is_empty())
                         .unwrap_or(false);
                     // A task may be locally clear but still wait on an
-                    // unresolved cloud-owned dependency. Never emit a
-                    // ReadyReopened transition until both blocker domains
-                    // agree; a storage failure is fail-closed here.
+                    // unresolved cloud-owned dependency. Never auto-unblock
+                    // until both blocker domains agree; a storage failure is
+                    // fail-closed here.
                     let external_blockers_cleared =
                         cas_store::ExternalTaskDependencyStore::open(&self.cas_root)
                             .and_then(|store| store.list_blocking_for_task(&dependent_task.id))
@@ -11616,14 +11664,11 @@ impl CasCore {
                             format!("{}\n\n{}", dependent_task.notes, unblock_note);
                     }
                     if let Ok(persisted_at) = task_store.update(&dependent_task) {
-                        // cas-062d / cas-17e4: ready/reopened outbox for auto-unblocked dependents.
                         let dep_id = dependent_task.id.clone();
-                        let dep_title = dependent_task.title.clone();
                         let occurrence =
                             super::supervisor_push::occurrence_from_updated_at(persisted_at);
-                        // GH #673: task_ready is also a worker wake. A lifecycle
-                        // relay to the supervisor is not enough for an idle PTY
-                        // worker, whose message delivery is the turn trigger.
+                        // GH #673: an auto-unblock wakes the idle PTY worker, whose
+                        // message delivery is the turn trigger.
                         match super::supervisor_push::queue_auto_unblock_worker_wake(
                             &self.cas_root,
                             &dependent_task,
@@ -11653,34 +11698,8 @@ impl CasCore {
                                 task_id = %dep_id,
                                 blocker = %req.id,
                                 %error,
-                                "cas-673: synthetic auto-unblock wake failed after task_ready"
+                                "cas-673: synthetic auto-unblock wake failed after auto-unblock"
                             ),
-                        }
-                        let actor = self
-                            .get_agent_id()
-                            .ok()
-                            .and_then(|id| {
-                                self.open_agent_store()
-                                    .ok()
-                                    .and_then(|s| s.get(&id).ok())
-                                    .map(|a| a.name)
-                            })
-                            .unwrap_or_else(|| "unknown".into());
-                        if let Err(e) = self.push_task_lifecycle(
-                            &dep_id,
-                            &dep_title,
-                            TaskStatus::Blocked,
-                            TaskStatus::Open,
-                            &actor,
-                            Some("auto-unblocked"),
-                            super::supervisor_push::LifecycleTransition::ReadyReopened,
-                            &occurrence,
-                        ) {
-                            tracing::error!(
-                                task_id = %dep_id,
-                                error = %e,
-                                "supervisor lifecycle push failed after auto-unblock (task remains Open; replay outbox)"
-                            );
                         }
                         auto_unblocked_tasks.push(dep_id);
                     }
@@ -12500,51 +12519,11 @@ impl CasCore {
         let reopen_note = audit::reopen_note(
             task.updated_at, old_status, fresh_scope_dispatch.is_some(), &actor, reason,
         );
-        let actor = format!("{} ({})", actor.name, actor.id).replace(['\n', '\r'], " ");
-        let reason = reason.replace(['\n', '\r'], " ");
         if task.notes.is_empty() {
             task.notes = reopen_note;
         } else {
             task.notes = format!("{}\n\n{}", task.notes, reopen_note);
         }
-        // cas-ec74: the two atomic reopen paths below write `task.updated_at`
-        // through verbatim (it is their optimistic-concurrency key), so this
-        // occurrence is correct for them. The plain `update()` path re-stamps
-        // from the store clock, so that branch refreshes both below.
-        let mut occurrence = super::supervisor_push::occurrence_from_updated_at(task.updated_at);
-        let lifecycle_outbox = if matches!(old_status, TaskStatus::Closed | TaskStatus::Cancelled) {
-            let agent_store = self.open_agent_store().map_err(|error| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!("Failed to prepare reopen lifecycle: {error}")),
-                data: None,
-            })?;
-            let outbox = super::supervisor_push::prepare_task_lifecycle_outbox(
-                agent_store.as_ref(),
-                &task.id,
-                &task.title,
-                old_status,
-                TaskStatus::Open,
-                &actor,
-                req.reason.as_deref(),
-                super::supervisor_push::LifecycleTransition::ReadyReopened,
-                &occurrence,
-            );
-            if outbox.is_some() {
-                crate::store::open_supervisor_queue_store(&self.cas_root).map_err(|error| {
-                    McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed to initialize reopen lifecycle outbox: {error}"
-                        )),
-                        data: None,
-                    }
-                })?;
-            }
-            outbox
-        } else {
-            None
-        };
-
         let direct_write = (fresh_scope_dispatch.is_some() && old_status != TaskStatus::Closed)
             || matches!(old_status, TaskStatus::Closed | TaskStatus::Cancelled);
         if let Some(dispatch) = fresh_scope_dispatch
@@ -12572,7 +12551,6 @@ impl CasCore {
                 old_status,
                 original_updated_at,
                 cas_store::ParentDependencyUpdate::Unchanged,
-                lifecycle_outbox.as_ref(),
             )
             .map_err(|error| McpError {
                 code: ErrorCode::INTERNAL_ERROR,
@@ -12588,7 +12566,6 @@ impl CasCore {
                 message: Cow::from(format!("Failed to update: {e}")),
                 data: None,
             })?;
-            occurrence = super::supervisor_push::occurrence_from_updated_at(task.updated_at);
         }
 
         let sync = direct_write
@@ -12607,37 +12584,6 @@ impl CasCore {
                     )),
                     data: None,
                 })?;
-        }
-
-        // cas-062d / cas-17e4: ready/reopened outbox after successful reopen.
-        if let Err(e) = self.push_task_lifecycle(
-            &req.id,
-            &task.title,
-            old_status,
-            TaskStatus::Open,
-            &actor,
-            Some("reopen"),
-            super::supervisor_push::LifecycleTransition::ReadyReopened,
-            &occurrence,
-        ) {
-            let key = super::supervisor_push::transition_key(
-                &req.id,
-                old_status,
-                TaskStatus::Open,
-                std::env::var("CAS_FACTORY_SESSION").ok().as_deref(),
-                super::supervisor_push::LifecycleTransition::ReadyReopened,
-                &occurrence,
-            );
-            return Err(Self::error(
-                ErrorCode::INTERNAL_ERROR,
-                super::supervisor_push::lifecycle_push_failure_message(
-                    &req.id,
-                    TaskStatus::Open,
-                    super::supervisor_push::LifecycleTransition::ReadyReopened,
-                    &key,
-                    &e,
-                ),
-            ));
         }
 
         let suffix = if fresh_scope_dispatch.is_some() && old_status != TaskStatus::Closed {
@@ -25737,9 +25683,11 @@ pub(crate) fn release_delivery_has_source(
 /// reads later edits as drops: a sibling's merge resolution rewriting the
 /// delivered lines, a rebuilt bundle, or the task's own sync merge resolving
 /// an earlier draft. A dropped path is a real revert only when the task's
-/// net range no longer changes it, a revert commit outside the task's own
-/// first-parent work touches it, the target deleted it, or the target holds
-/// the pre-delivery content again. Any other drop is evolution.
+/// net range no longer changes it, a revert commit after the anchor touches
+/// it, the target deleted it, or the target holds the pre-delivery content
+/// again. Any other drop is evolution. A revert inside the delivered range
+/// (the task's own, or a sibling's merged in) is already in the anchor's net
+/// range and reverts nothing the release shipped (GH #2410, v4.53.0 cas-faa9).
 pub(crate) fn release_dropped_path_reverted(
     repo: &std::path::Path,
     base: &str,
@@ -25763,14 +25711,14 @@ pub(crate) fn release_dropped_path_reverted(
     if !net_changes || (exists(anchor) && !exists(target)) {
         return true;
     }
-    let (Some(own), Some(history)) = (
-        text(&["rev-list", "--first-parent", &format!("{base}..{anchor}")]),
+    let (Some(delivered), Some(history)) = (
+        text(&["rev-list", &format!("{base}..{anchor}")]),
         text(&["log", "--full-history", "--no-renames", "--format=%H%x1f%B%x1e", &format!("{base}..{target}"), "--", path]),
     ) else {
         return true;
     };
     let imported_revert = history.split('\u{1e}').filter_map(|record| record.trim().split_once('\u{1f}'))
-        .any(|(sha, message)| !own.lines().any(|commit| commit == sha)
+        .any(|(sha, message)| !delivered.lines().any(|commit| commit == sha)
             && delivery_evolution::is_revert_message(message));
     // The inverse patch applied in reverse is the delivery applied forward:
     // it applies only where the target again has the pre-delivery content.
@@ -47459,3 +47407,7 @@ mod g61_family_close_tests;
 #[cfg(test)]
 #[path = "close_ops/merge_only_delivery_tests.rs"]
 mod merge_only_delivery_tests;
+
+#[cfg(test)]
+#[path = "close_ops/worker_self_review_tests.rs"]
+mod worker_self_review_tests;

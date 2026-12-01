@@ -732,7 +732,7 @@ pub struct TaskDeliverables {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub delivery_cycle: u32,
 
-    /// One automatic non-behavioural repair, carried across its corrective
+    /// One automatic repair after a blocking rejection, carried across its corrective
     /// delivery cycle and Cloud sync. Manual request-changes starts a new budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub premerge_repair: Option<PremergeRepair>,

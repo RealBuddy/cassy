@@ -1340,6 +1340,7 @@ mod tests {
                     "model": if claude { "claude-opus-5-5" } else { "gpt-6.1-sol" },
                     "effort": if claude { "high" } else { "xhigh" },
                     "cached_input_tokens": 10,
+                    "tool_windows_ms": [[1000, 2000]],
                 }));
                 assert_eq!(turns[0].task_id.as_deref(), (role == AgentRole::Worker).then_some("cas-held"));
                 // An incremental incomplete turn cannot create a row; failed
@@ -1393,6 +1394,7 @@ mod tests {
                 let noop = serde_json::to_value(&rows[1].payload).unwrap();
                 assert_eq!(noop["no_op"], true);
                 assert_eq!(noop["actions"], serde_json::json!([]));
+                assert_eq!(noop["spend"]["tool_windows_ms"], serde_json::json!([[1000, 2000]]));
                 assert_eq!(noop["woken_by"], "terminal", "a wrong-recipient envelope is untrusted pane input");
                 assert!(noop["input_tokens"].is_null(), "missing usage must stay unknown");
                 // Truncation replays with the same natural keys, never duplicates.

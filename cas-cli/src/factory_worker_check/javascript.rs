@@ -2238,7 +2238,7 @@ fn owning_package(repo: &Path, dir: &Path) -> PathBuf {
 
 /// Runners evidenced in `dir`: config files, package.json dependencies or
 /// scripts, then locally installed executables. The first nonempty kind wins.
-fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
+pub(super) fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
     const RUNNERS: [&str; 3] = ["jest", "vitest", "playwright"];
     let configs: BTreeSet<_> = RUNNERS
         .into_iter()

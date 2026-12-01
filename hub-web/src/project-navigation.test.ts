@@ -56,6 +56,8 @@ describe("project-first navigation", () => {
         // cas-8c4f: Codex restarts its supervisor, so the card asks first.
         reload.mockClear(); action.click();
         expect(reload).not.toHaveBeenCalled();
+        expect(nav.querySelector(".conversation-reload")!.classList.contains("confirming")).toBe(true);
+        expect(nav.querySelector('[data-reload-cassy="confirm"]')!.classList.contains("primary"), "the confirming action is the primary one").toBe(true);
         nav.querySelector<HTMLButtonElement>('[data-reload-cassy="confirm"]')!.click();
         expect(reload).toHaveBeenLastCalledWith(expect.objectContaining({ key: supervisor.key }));
       } else expect(nav.textContent).toBeTruthy();

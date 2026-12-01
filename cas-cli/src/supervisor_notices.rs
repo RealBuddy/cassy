@@ -76,6 +76,38 @@ pub(crate) fn resolve(agents: &[Agent], owner: Option<&str>, session: Option<&st
         .unwrap_or_else(|| Recipient::operator(session.or(owner).unwrap_or("supervisor-recovery")))
 }
 
+/// GH #2485: who learns that a landed delivery's close is held. The parent
+/// epic names the owner and the worker's registered session locates a
+/// successor. `None` when the owner is a supervisor this machine never
+/// registered, or the worker is a peer's: that machine sends its own copy
+/// (GH #2310). `fallback_session` serves a task with no recorded worker.
+pub(crate) fn delivery_recovery_recipient(
+    root: &Path,
+    task: &cas_types::Task,
+    fallback_session: Option<&str>,
+) -> Result<Option<Recipient>, crate::error::CasError> {
+    let agents = open_agent_store(root)?.list(None)?;
+    let owner = crate::store::open_task_store_local(root)?
+        .get_parent_epic(&task.id)?
+        .and_then(|epic| epic.epic_verification_owner)
+        .filter(|owner| !owner.trim().is_empty());
+    let worker = task.assignee.as_deref()
+        .or_else(|| task.deliverables.factory_branch_start.as_ref().map(|start| start.assignee.as_str()));
+    let registered = worker.and_then(|name| agents.iter().find(|a| a.id == name || a.name == name));
+    let elsewhere = match owner.as_deref() {
+        Some(owner) => !agents.iter().any(|a| {
+            a.role == AgentRole::Supervisor
+                && (a.id == owner || a.name == owner || a.factory_session.as_deref() == Some(owner))
+        }),
+        None => worker.is_some() && registered.is_none(),
+    };
+    if elsewhere {
+        return Ok(None);
+    }
+    let session = registered.and_then(|a| a.factory_session.as_deref()).or(fallback_session);
+    Ok(Some(resolve(&agents, owner.as_deref(), session)))
+}
+
 /// Durably enqueue one CAS-authored action. A retry reuses both queue rows.
 pub(crate) fn enqueue(
     root: &Path,
@@ -98,6 +130,27 @@ pub(crate) fn enqueue_with_context(
 ) -> Result<(), crate::error::CasError> {
     let key = format!("supervisor-notice:{kind}:{occurrence}:{}", recipient.id);
     enqueue_keyed(root, recipient, kind, detail, &key, context)
+}
+
+/// cas-3e412: one notice per `occurrence` whoever the recipient is, so a
+/// supervisor restart or a re-resolved owner does not repeat it.
+pub(crate) fn enqueue_once(
+    root: &Path,
+    recipient: &Recipient,
+    kind: &str,
+    detail: &str,
+    occurrence: &str,
+    context: Option<serde_json::Value>,
+) -> Result<(), crate::error::CasError> {
+    let key = format!("supervisor-notice:{kind}:{occurrence}");
+    enqueue_keyed(root, recipient, kind, detail, &key, context)
+}
+
+/// cas-3e412: a merge outcome is reported once per (task, delivered tip,
+/// resulting status); a fail-then-land at one tip still reports the landing.
+pub(crate) fn merge_outcome_occurrence(task: &cas_types::Task) -> Option<String> {
+    let tip = task.deliverables.factory_branch_anchor.as_deref()?;
+    Some(format!("{}:{tip}:{}", task.id, task.status))
 }
 
 /// Keep routing identity separate from the operator-facing summary.

@@ -1,6 +1,0 @@
-title: Factory staffs duplicate workers for tasks with pending deliveries
-statement: Ready and available work and the supervisor staffing notice exclude tasks whose recorded delivery is already awaiting merge. Explicit spawn refuses before worker provisioning and identifies the existing delivery branch.
-found: A task appeared ready after its delivery PR entered the merge queue, so a duplicate worker booted before branch adoption refused it.
-tasks: [cas-7a3e]
-fixed_by: [cas-7a3e]
-journeys: [FACTORY-SUPERVISE]

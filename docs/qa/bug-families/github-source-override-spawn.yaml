@@ -1,4 +1,0 @@
-title: An approved second task can spawn without moving the peer's source claim
-statement: With a peer holding a GitHub source claim, spawning a different task linked to that source must refuse until a live supervisor records a nonblank reason. The update must work without changing any other fields. The approved task queues, and the peer stays the claim holder.
-tasks: [cas-9089]
-journeys: [FACTORY-SPAWN]

@@ -146,11 +146,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REPOSITORY: ${{ github.repository }}
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
+          SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
         # cas-dab7: only the merge-queue suite archive may use the soundwave
         # heavy slots; every other job, and the archive's takeover, is hosted.
         run: |
-          if [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == enabled ]]; then
+          if [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == local ]]; then
             echo 'archive-mode=self-hosted' >> "$GITHUB_OUTPUT"
           else
             echo 'archive-mode=hosted' >> "$GITHUB_OUTPUT"

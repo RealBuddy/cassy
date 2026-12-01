@@ -1,5 +1,0 @@
-title: A landed takeover must be reviewed at its own commit
-statement: Close retires an approved candidate only when its source is retained in anchor history and the replacement anchor has landed. A fresh dispatch binds the replacement commit, retries retain that dispatch, and close requires its approval. An unrecorded replacement keeps the existing merge requirement.
-tasks: [cas-15c2]
-fixed_by: [cas-15c2]
-journeys: [FACTORY-CLOSE]

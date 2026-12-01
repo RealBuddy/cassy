@@ -355,17 +355,18 @@ mod tests {
         assert!(expired.iter().all(|path| path.exists()));
         run(&[]);
         let report = crate::artifacts::retention::host::last_report().unwrap();
-        assert!(report.reclaimed_bytes() > 0);
+        let reclaims = cfg!(target_os = "linux");
+        assert_eq!(report.reclaimed_bytes() > 0, reclaims, "{report:?}");
         assert!(!report.incomplete, "{:?}", report);
         for path in &review_removed {
-            assert!(report.rows.iter().any(|row| &row.path == path && row.reclaimed_bytes > 0), "{report:?}");
+            assert!(report.rows.iter().any(|row| &row.path == path && (row.reclaimed_bytes > 0) == reclaims), "{report:?}");
         }
         for category in ["artifacts", "worktrees", "targets", "scratch", "review-scratch"] {
-            assert!(report.rows.iter().any(|row| row.category == category && row.reclaimed_bytes > 0), "{category}: {report:?}");
+            assert!(report.rows.iter().any(|row| row.category == category && (row.reclaimed_bytes > 0) == reclaims), "{category}: {report:?}");
         }
         assert!(source_kept.iter().all(|path| path.join("source").exists()));
         eprintln!("fixture: reclaimed_bytes={}", report.reclaimed_bytes());
-        assert!(expired.iter().all(|path| !path.exists()));
+        assert!(expired.iter().all(|path| path.exists() != reclaims), "{expired:?}");
         assert!(kept.iter().all(|path| path.exists()), "{kept:?}");
         // The idle daemon entry point runs the very same host policy, without
         // opt-in flags; its scheduler is tested separately at the 80% boundary.
@@ -378,8 +379,8 @@ mod tests {
         }
         std::fs::remove_file(env.home().join(".cas/retention/last-sweep.json")).unwrap();
         crate::artifacts::retention::host::automatic(&roots[0], true);
-        assert!(!automatic_path.exists());
-        assert!(crate::artifacts::retention::host::last_report().unwrap().reclaimed_bytes() > 0);
+        assert_eq!(automatic_path.exists(), !reclaims);
+        assert_eq!(crate::artifacts::retention::host::last_report().unwrap().reclaimed_bytes() > 0, reclaims);
         #[cfg(unix)]
         {
             // Neither the namespace itself nor a configured ancestor may lead

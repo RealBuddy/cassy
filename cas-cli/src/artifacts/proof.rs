@@ -748,6 +748,31 @@ fn cited_token(token: &str, quoted: bool, exists: impl Fn(&str) -> bool) -> &str
     value(cited)
 }
 
+/// The file a `path:LINE` or `path:LINE:COL` citation (grep, compiler and log
+/// viewers) points into, and its line. A file literally named `x.log:12` wins
+/// over its prefix, as for prose punctuation above (cas-dfc3).
+fn split_line_citation(token: &str, exists: impl Fn(&str) -> bool) -> (&str, Option<usize>) {
+    if exists(token) {
+        return (token, None);
+    }
+    let (mut path, mut line) = (token, None);
+    for _ in 0..2 {
+        let Some((head, digits)) = path.rsplit_once(':') else { break };
+        if head.is_empty() || digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            break;
+        }
+        (path, line) = (head, Some(digits.parse().unwrap_or(usize::MAX)));
+    }
+    (path, line)
+}
+
+/// Whether the 1-based `line` exists in `path`.
+fn has_line(path: &Path, line: usize) -> bool {
+    use std::io::BufRead;
+    line >= 1 && std::fs::File::open(path).is_ok_and(|file|
+        std::io::BufReader::new(file).split(b'\n').nth(line - 1).is_some_and(|segment| segment.is_ok()))
+}
+
 /// Directory words prose uses after `target/`, `qa/` or an artifacts path.
 const DIRECTORY_WORDS: [&str; 12] =
     ["target", "owner", "dist", "build", "out", "logs", "debug", "release", "qa", "terminal-qa", "cited", "artifacts"];
@@ -810,8 +835,13 @@ pub(crate) fn publish_routed_evidence(
                 let path = resolve(text);
                 in_evidence(text, &path) && path.exists()
             });
+            let (token, line) = split_line_citation(token, |text| resolve(text).exists());
             let path = resolve(token);
             if !in_evidence(token, &path) { continue; }
+            if let Some(line) = line.filter(|line| path.is_file() && !has_line(&path, *line)) {
+                let beyond = format!("{}:{line}: the file has no such line", path.display());
+                if !unpublished.contains(&beyond) { unpublished.push(beyond); }
+            }
             // Directory mentions are context, but a missing cited file must
             // not silently disappear from the peer's proof (cas-dae1).
             if path.is_dir() { continue; }
@@ -1511,8 +1541,10 @@ mod tests {
         std::fs::create_dir_all(owner.evidence_dir()).unwrap();
         // cas-df37: prose punctuation around a cited path is not part of it,
         // but a quoted path is verbatim and an existing exact path wins.
+        // cas-dfc3: a `path:LINE[:COL]` citation reads the file it points into.
         owner.task.deliverables.parked_close_reason = Some(format!(
-            "VERIFIED (target/runner.log). Log: {}. Also `target/proof.log!` and (target/proof.log!).", log.display()));
+            "VERIFIED (target/runner.log). Log: {}. Also `target/proof.log!` and (target/proof.log!). \
+             Pass at target/runner.log:1 and (target/runner.log:1:5).", log.display()));
         tokio::task::spawn_blocking(move || {
             publish_routed_evidence(&owner.root, &owner.task, &owner.repo).unwrap();
             let records = SqliteArtifactStore::open(&owner.root).unwrap().list_for_task(&owner.task.id).unwrap();
@@ -1531,6 +1563,12 @@ mod tests {
                 serde_json::from_str::<EvidenceSync>(line.strip_prefix(EVIDENCE_SYNC)?).ok()
             }).expect("an ordinary park records its evidence manifest");
             assert!(!manifest.strict);
+            // A line past the end of the cited file refuses the park.
+            owner.task.deliverables.parked_close_reason = Some("Fails at target/runner.log:2".into());
+            assert!(publish_routed_evidence(&owner.root, &owner.task, &owner.repo).is_err());
+            let report: EvidenceReport = serde_json::from_slice(
+                &std::fs::read(owner.evidence_dir().join(EVIDENCE_REPORT)).unwrap()).unwrap();
+            assert_eq!(report.unpublished.len(), 1, "{:?}", report.unpublished);
         }).await.unwrap();
     }
 

@@ -1,4 +1,0 @@
-title: Merge target lag must not be mistaken for diverged history
-statement: A local target that only lags origin fast-forwards if its checkout is clean or has only noncolliding untracked files. Real divergence or a checkout conflict refuses before publication, leaving local work intact.
-tasks: [cas-fed8f]
-journeys: [FACTORY-MERGE]

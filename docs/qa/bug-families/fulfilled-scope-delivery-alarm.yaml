@@ -1,6 +1,0 @@
-title: Fulfilled scope request still raises a delivery alarm
-statement: An authenticated supervisor answer to the original requester after transport delivery retires the alarm without confirming message consumption. Unrelated or unauthenticated activity retains escalation; notices describe missing confirmation.
-found: A Codex supervisor granted the requested producer scope without an explicit reply link. The worker-only action fallback still reported the request unread and recommended another channel ten minutes later.
-tasks: [cas-00c6]
-fixed_by: [cas-00c6]
-journeys: [FACTORY-SUPERVISE]

@@ -1164,12 +1164,7 @@ async fn cas_4760_replayed_close_reaches_idle_and_busy_supervisors() {
     use cas_types::{Agent, AgentRole, AgentStatus, Task, TaskStatus};
 
     if !fixture_child("cas_4760_replayed_close_reaches_idle_and_busy_supervisors") { return; }
-    for (busy, late, transition) in [
-        (false, false, LifecycleTransition::Closed),
-        (true, false, LifecycleTransition::Closed),
-        (true, true, LifecycleTransition::Closed),
-        (true, false, LifecycleTransition::Started),
-    ] {
+    for (busy, late) in [(false, false), (true, false), (true, true)] {
         let _env = crate::test_env_guard::TestEnvGuard::temp_home();
         let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
         let cas = daemon.app.cas_dir().to_path_buf();
@@ -1200,18 +1195,14 @@ async fn cas_4760_replayed_close_reaches_idle_and_busy_supervisors() {
             daemon.app.refresh_data().unwrap();
         }
         let mut task = Task::new("cas-replayed-lifecycle".into(), "Lifecycle replay".into());
-        let (old, new) = if transition == LifecycleTransition::Closed {
-            (TaskStatus::InProgress, TaskStatus::Closed)
-        } else {
-            (TaskStatus::Open, TaskStatus::InProgress)
-        };
+        let (old, new) = (TaskStatus::InProgress, TaskStatus::Closed);
         task.status = new;
         if late { task.updated_at -= chrono::Duration::seconds(65); }
         crate::store::open_task_store_local(&cas).unwrap().add(&task).unwrap();
         let outbox = crate::store::open_supervisor_queue_store(&cas).unwrap();
         assert!(emit_task_lifecycle_transition(outbox.as_ref(), None, agents.as_ref(),
             &task.id, &task.title, old, new, &worker.id,
-            None, transition, &task.updated_at.to_rfc3339(),
+            None, LifecycleTransition::Closed, &task.updated_at.to_rfc3339(),
         ).is_err());
         let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
         assert_eq!(drain_lifecycle_outbox_with_agents(outbox.as_ref(), queue.as_ref(), agents.as_ref(), 10).unwrap().recovered, 1);

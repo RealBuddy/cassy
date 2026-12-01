@@ -324,6 +324,12 @@ fn route_brief(task: &cas_types::Task, recipe: &Recipe) -> String {
         kind = task.task_type,
         priority = task.priority,
     );
+    if let Some(platform) = required_platform(task) {
+        brief.push_str(&format!(
+            "\nPlatform: its title prefix pins it to platform={platform}. Keep it local on this machine; never route it \
+             to another platform.\n",
+        ));
+    }
     if !recipe.is_empty() {
         brief.push_str(&format!(
             "\nWorker recipe: {}\nSpawn exactly this recipe. Never substitute another; if it cannot be \
@@ -440,13 +446,30 @@ fn send_error(error: impl ToString) -> crate::cloud::peer_mailbox::PeerSendError
     }
 }
 
-fn required_platform(task: &cas_types::Task) -> Option<&'static str> {
-    let (prefix, _) = task.title.split_once(':')?;
+/// The "macOS:" / "Linux:" title prefix is the only way a task names its
+/// required platform; `risk=platform` carries no platform value.
+fn title_platform(title: &str) -> Option<&'static str> {
+    let (prefix, _) = title.split_once(':')?;
     match prefix.trim().to_ascii_lowercase().as_str() {
         "macos" | "macos-only" => Some("macos"),
         "linux" | "linux-only" => Some("linux"),
         _ => None,
     }
+}
+
+fn required_platform(task: &cas_types::Task) -> Option<&'static str> {
+    title_platform(&task.title)
+}
+
+/// Create/update warning: `risk=platform` without a recognised title prefix
+/// does not pin the task, so a spawn may still route it to another platform.
+pub(crate) fn platform_prefix_warning(title: &str, risks: &[cas_types::TaskRisk]) -> Option<String> {
+    (risks.contains(&cas_types::TaskRisk::Platform) && title_platform(title).is_none()).then(|| {
+        "⚠️ risk=platform does not choose a host: only a \"macOS:\" or \"Linux:\" title prefix pins a task \
+         to that platform. This title has none, so spawn_workers may route the task to a peer on another \
+         platform. Retitle it (for example \"macOS: ...\") to keep it on that platform."
+            .to_string()
+    })
 }
 
 fn platform_matches(required: Option<&str>, advertised: Option<&str>) -> bool {
@@ -802,6 +825,23 @@ fn prepare(
     let accepted = crate::cloud::SyncQueue::open_read_only(root).ok()
         .and_then(|queue| queue.revision_observed_at(crate::cloud::EntityType::Task, &task.id).ok().flatten());
     let mut unsynced = false;
+    crate::efficiency_facts::capped_capacity(
+        root,
+        &task.id,
+        now,
+        serde_json::json!({
+            "local": local_machine,
+            "peers": peers.iter().filter(|peer| remote(peer)).map(|peer| {
+                let capacity = fresh_capacity(peer, now);
+                serde_json::json!({
+                    "machine": peer.machine,
+                    "free_slots": capacity.as_ref().map(|capacity| capacity.free_slots),
+                    "live_workers": capacity.as_ref().and_then(|capacity| capacity.live_workers),
+                    "max_workers": capacity.as_ref().and_then(|capacity| capacity.max_workers),
+                })
+            }).collect::<Vec<_>>(),
+        }),
+    );
     let mut candidates = peers
         .iter()
         .filter_map(|peer| {
@@ -1039,6 +1079,18 @@ mod tests {
         let mut local = Recipe::default();
         apply_route_recipe(&routed(&cas_types::Agent::get_or_generate_machine_id()), &mut local, Some(r#"[{"cli":"codex"}]"#)).unwrap();
         assert!(local.is_empty());
+    }
+
+    #[test]
+    fn routed_ask_tells_the_receiver_to_keep_a_prefixed_task_local_gh_2314() {
+        let ask = |title: &str| route_brief(&cas_types::Task::new("cas-plat".into(), title.into()), &Recipe::default());
+        let plain = ask("Repair gear rotation");
+        for (title, platform) in [("macOS: repair gear rotation", "macos"), ("Linux: repair gear rotation", "linux")] {
+            let pinned = ask(title);
+            assert_ne!(pinned, plain);
+            assert!(pinned.contains(platform), "{pinned}");
+        }
+        assert!(!plain.contains("macos") && !plain.contains("linux"), "{plain}");
     }
 
     fn peer(id: &str, slots: usize, load: f64, age: i64) -> serde_json::Value {

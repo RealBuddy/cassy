@@ -106,7 +106,9 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
         if let Some(refusal) = refusals.get(&task.id)
             && !refusal.operator_action_required
         {
-            close_held.insert(task.id.clone(), refusal.clone());
+            if !cas_store::has_active_verification_dispatch(cas_dir, &task.id).unwrap_or(false) {
+                close_held.insert(task.id.clone(), refusal.clone());
+            }
             return false;
         }
         // cas-e239: a blocked operator check is not locally actionable.

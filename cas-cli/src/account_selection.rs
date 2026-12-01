@@ -43,6 +43,13 @@ impl Selection<'_> {
         }) && self.recommended.is_none()
     }
 
+    pub(crate) fn excluded_notice(&self, now: DateTime<Utc>) -> String {
+        self.excluded.iter()
+            .filter(|(account, _)| account.flags.duplicate_of.is_none())
+            .map(|(account, why)| format!("{}: {why}{}", account.folder.display(), evidence(account, now)))
+            .collect::<Vec<_>>().join("; ")
+    }
+
     pub(crate) fn exhausted_folder(&self, folder: &Path, now: DateTime<Utc>) -> bool {
         if exhausted_until(folder).is_some_and(|until| until > now) {
             return true;
@@ -57,6 +64,40 @@ impl Selection<'_> {
                 })
             })
     }
+}
+
+pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
+    if account.flags.disabled {
+        return String::new();
+    }
+    let (label, at) = if account.login_state == LoginState::LoggedIn {
+        (format!("usage source={}", match account.provider {
+            Provider::Claude => "claude_statusline",
+            Provider::Codex => "codex_session",
+        }), account.usage_observed_at)
+    } else {
+        let state = match account.login_state {
+            LoginState::LoggedIn => "logged_in",
+            LoginState::LoggedOut => "logged_out",
+            LoginState::NeverLoggedIn => "never_logged_in",
+            LoginState::StaleLogin => "stale_login",
+            LoginState::Unknown => "unknown",
+        };
+        (format!("login source={}_{} state={state}", account.provider.name(), match account.provider {
+            Provider::Claude => "auth_status",
+            Provider::Codex => "login_status",
+        }), account.login_observed_at)
+    };
+    let Some(at) = at else { return format!(" [{label} unobserved]") };
+    let seconds = now.signed_duration_since(at).num_seconds();
+    let age = match seconds {
+        ..0 => "future".to_string(),
+        0..120 => format!("{seconds}s"),
+        120..7200 => format!("{}m", seconds / 60),
+        7200..172800 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    };
+    format!(" [{label} observed_at={} age={age}]", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// Pure selection: no clock reads, probes, environment or configuration I/O.
@@ -357,6 +398,7 @@ pub(crate) mod tests {
             identity: None,
             plan: None,
             usage_observed_at: None,
+            login_observed_at: None,
             login_state: LoginState::LoggedIn,
             flags: AccountFlags::default(),
             windows: vec![

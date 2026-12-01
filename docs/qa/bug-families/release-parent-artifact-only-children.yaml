@@ -1,7 +1,0 @@
-title: A published release epic must account for its closed artifact-only children
-found: GH #2456 — a closed no-code report under a published release epic held it with RELEASE_PARENT_MEMBER_HELD and no route could bind it.
-statement: Publish a release whose epic holds shipped code children plus a closed no-code report that no cut bound. Reconcile the release and confirm the epic queues its independent review once the report holds an approved verdict for its current artifacts, and stays held with RELEASE_PARENT_MEMBER_HELD while the report is unreviewed or its artifacts changed. The sealed release inventory must not gain the report.
-tasks: [cas-cf73]
-fixed_by: [cas-cf73]
-journeys: [CLI-RELEASE]
-invariants: []

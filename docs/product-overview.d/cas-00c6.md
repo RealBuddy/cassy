@@ -1,3 +1,0 @@
-## Primary Journeys
-
-Supervisor answers to workers carry answer intent in queue metadata, including legacy untyped direct replies, preserving the caller's message body. The delivery watchdog accepts a later answer from the same registered supervisor to the original requester in the same session as action evidence. It cancels stale alarms, including pending bounce writes, while retaining the original unconfirmed delivery receipt. Status activity, other recipients, other sessions and replies predating transport delivery do not retire the alarm. Sender and operator notices describe missing confirmation and ask for a fulfillment check before any resend.

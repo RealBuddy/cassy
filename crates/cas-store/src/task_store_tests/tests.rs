@@ -1022,7 +1022,6 @@ fn reopen_exact_rejects_a_mismatched_expected_updated_at() {
         &reopened,
         closed_at - chrono::Duration::seconds(1),
         crate::ParentDependencyUpdate::Unchanged,
-        None,
     );
     assert!(
         stale.is_err(),
@@ -1041,7 +1040,6 @@ fn reopen_exact_rejects_a_mismatched_expected_updated_at() {
         &reopened,
         closed_at,
         crate::ParentDependencyUpdate::Unchanged,
-        None,
     )
     .expect("matching expected_updated_at should succeed");
 
@@ -1082,7 +1080,6 @@ fn cancelled_reopen_is_atomic_and_clears_terminal_outcome() {
         TaskStatus::Cancelled,
         cancelled_at - chrono::Duration::seconds(1),
         crate::ParentDependencyUpdate::Unchanged,
-        None,
     );
     assert!(stale.is_err(), "a stale cancelled reopen must be refused");
     let unchanged = store.get(&id).unwrap();
@@ -1095,7 +1092,6 @@ fn cancelled_reopen_is_atomic_and_clears_terminal_outcome() {
         TaskStatus::Cancelled,
         cancelled_at,
         crate::ParentDependencyUpdate::Unchanged,
-        None,
     )
     .expect("matching cancelled outcome should reopen atomically");
 

@@ -360,6 +360,18 @@ fn passing_run_proves(run: &str, package: &str, harness: Option<&str>, filter: &
         && passes.iter().all(|pass| pass[1] == binary && stability::rust::filter_matches(filter, &pass[2]))
 }
 
+/// cas-2517: the union terms of a selected filter that no PASS line matched.
+fn unmatched_filter_terms<'a>(filter: &'a str, log: &str) -> Vec<&'a str> {
+    let terms = filter.split('|').map(str::trim).collect::<Vec<_>>();
+    if terms.len() < 2 {
+        return Vec::new();
+    }
+    let line = regex::Regex::new(r"^ *PASS +\[[^\]]*\] +(?:\( *[0-9]+/ *[0-9]+\) +)?\S+ +(\S+)$").expect("PASS line");
+    let run = passing_run_lines(log);
+    let names = run.lines().filter_map(|text| line.captures(text)).map(|pass| pass[1].to_string()).collect::<Vec<_>>();
+    terms.into_iter().filter(|term| !names.iter().any(|name| stability::rust::filter_matches(term, name))).collect()
+}
+
 pub(crate) fn named_filter(filter: &str) -> bool {
     regex::Regex::new(r"^[ \t]*test\(=?[A-Za-z0-9_][A-Za-z0-9_:.-]*\)(?:[ \t]*[|&][ \t]*test\(=?[A-Za-z0-9_][A-Za-z0-9_:.-]*\))*[ \t]*$")
         .is_ok_and(|pattern| pattern.is_match(filter))
@@ -3195,6 +3207,16 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
             if count == 0 {
                 bail!("Worker test executed zero tests; no PASS receipt recorded");
             }
+            let selected_log = selected_log.expect("targeted test log").keep()?.1;
+            // cas-2517: a nonzero union count cannot hide a term that ran nothing.
+            let empty = if widened_proof.is_none() {
+                unmatched_filter_terms(&test.filter, &std::fs::read_to_string(&selected_log)?)
+            } else { Vec::new() };
+            if !empty.is_empty() {
+                bail!(crate::gates::tag("G-61", format!(
+                    "EMPTY_FILTER_TERM: test: FAIL {head}: {} matched no executed test; no PASS receipt recorded ({})",
+                    empty.join(", "), selected_log.display())));
+            }
             Some(TestReceipt {
                 filter: test.filter,
                 harness: test.harness,
@@ -3207,7 +3229,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
                     inactive: Vec::new(),
                 }),
                 widened: widened_proof,
-                selected_log: Some(selected_log.expect("targeted test log").keep()?.1),
+                selected_log: Some(selected_log),
                 host_path_opt_out,
                 supervisor_recorded: None,
             })
@@ -4086,6 +4108,17 @@ case "$*" in
     *) printf '     Summary [ 0.01s] 0 tests run: 0 passed, 0 skipped\n' ;;
 esac"#);
         assert!(execute_at(&root, &args, &repo, &fake).is_err(), "passing guards cannot hide an empty requested selection");
+        assert!(passing_test_receipts(&root, &repo, &fixture_head(&repo)).is_empty());
+        // cas-2517 (cas-c95b): gates::registry_tests is absent on an old base,
+        // so only the union's other term runs; its nonzero count is no PASS.
+        fake_cargo(&fake, r#"[ -z "${CAS_GATE_AUDIT_SELECT_OUT:-}" ] || printf 0 > "$CAS_GATE_AUDIT_SELECT_OUT"
+printf '        PASS [ 0.01s] (1/1) cas::integration_factory codex_trust::tests::spawn\n'
+printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n'"#);
+        let empty_term = "test(gates::registry_tests)";
+        let mut union = args.clone();
+        union[7] = ["test(codex_trust::tests::)", empty_term].join(" | ");
+        let error = format!("{:#}", execute_at(&root, &union, &repo, &fake).unwrap_err());
+        assert!(error.contains("EMPTY_FILTER_TERM") && error.contains(empty_term), "{error}");
         assert!(passing_test_receipts(&root, &repo, &fixture_head(&repo)).is_empty());
         let captures = || std::fs::read_dir(selected.parent().unwrap()).unwrap()
             .map(|entry| entry.unwrap().path()).collect::<BTreeSet<_>>();

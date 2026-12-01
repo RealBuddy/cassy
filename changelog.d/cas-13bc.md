@@ -1,3 +1,0 @@
-### Fixed — Reload Cassy
-
-- **A newer MCP front is no longer reported as "already current"** — Was: when the installed binary was rolled back while a supervisor's MCP front kept running, the backend respawned from the older binary, so the loaded badge named only that backend and Reload Cassy answered "Already current" with nothing sent while the front was still the newer build. Now: a front newer than its backend is shown beside the backend's version in the badge, counts as needing a reload in Commander, and Reload Cassy reconnects it onto the installed build. An older front on a newer backend, the normal result of a hot update, stays current. (GH #2394)

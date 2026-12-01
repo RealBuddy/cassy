@@ -2682,6 +2682,15 @@ const PROMPT_QUEUE_RECIPIENT_SEEN_POLL_SETTLED_MIGRATION: &str = r#"
 ALTER TABLE prompt_queue_recipient_seen ADD COLUMN poll_settled TEXT;
 "#;
 
+/// cas-bfef: set when a turn-start hook showed this recipient only a wake line
+/// for the row, so the receipt says "hook_surfaced" while the body has not been
+/// shown. The first `inbox_poll` that renders the body clears it, so only a
+/// later poll reads as a replay. Store-local `ensure_column` plus ledger
+/// migration m306.
+const PROMPT_QUEUE_RECIPIENT_SEEN_WAKE_LINE_ONLY_MIGRATION: &str = r#"
+ALTER TABLE prompt_queue_recipient_seen ADD COLUMN wake_line_only_at TEXT;
+"#;
+
 /// cas-6853 (communication contract v2, P2.4/P3.7): broadcast audience
 /// policy. A newer `all_workers` row with the same `supersede_key` replaces an
 /// older one for every recipient that has not read it. `sticky` marks
@@ -3235,6 +3244,15 @@ pub trait PromptQueueStore: Send + Sync {
     /// cas-1f0c: whether `recipient` holds a body fallback for `prompt_id`.
     fn teams_body_fallback_claimed(&self, prompt_id: i64, recipient: &str) -> Result<bool>;
 
+    /// cas-bfef: a hook showed `recipient` only a wake line for `prompt_id`;
+    /// its `hook_surfaced` receipt does not mean the body was shown.
+    fn record_wake_line_only(&self, prompt_id: i64, recipient: &str) -> Result<()>;
+
+    /// cas-bfef: clear the wake-line-only mark for `prompt_id` under any of
+    /// `recipients`, as the `inbox_poll` that renders the body. `true` when a
+    /// mark was set, so that poll is the body's first showing.
+    fn take_wake_line_only(&self, prompt_id: i64, recipients: &[String]) -> Result<bool>;
+
     /// cas-ad92: the hook-free counterpart of
     /// [`Self::surface_wake_named_for_recipient`] for an `inbox_poll` that
     /// names notification ids. Takes the named rows addressed to `recipient`
@@ -3727,6 +3745,10 @@ pub trait PromptQueueStore: Send + Sync {
     /// cas-5c89: the first sign of an operator in this session: a verified
     /// paired-device Commander send or a terminal operator turn.
     fn first_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>>;
+
+    /// cas-0098b: the latest such operator activity, where "while the
+    /// operator was away" starts.
+    fn last_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>>;
 
     /// cas-5c89: the terminal operator turn in this session whose text is
     /// `prompt` (trimmed), recorded within `window_secs` of `at`; the nearest
@@ -8206,6 +8228,33 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         })
     }
 
+    fn record_wake_line_only(&self, prompt_id: i64, recipient: &str) -> Result<()> {
+        crate::shared_db::with_write_retry(|| {
+            let conn = crate::shared_db::lock_connection(&self.conn)?;
+            conn.execute(
+                "UPDATE prompt_queue_recipient_seen SET wake_line_only_at = ?
+                  WHERE prompt_id = ? AND recipient = ? AND source = 'hook_surfaced'",
+                params![Utc::now().to_rfc3339(), prompt_id, recipient],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn take_wake_line_only(&self, prompt_id: i64, recipients: &[String]) -> Result<bool> {
+        crate::shared_db::with_write_retry(|| {
+            let conn = crate::shared_db::lock_connection(&self.conn)?;
+            let mut taken = false;
+            for recipient in recipients {
+                taken |= conn.execute(
+                    "UPDATE prompt_queue_recipient_seen SET wake_line_only_at = NULL
+                      WHERE prompt_id = ? AND recipient = ? AND wake_line_only_at IS NOT NULL",
+                    params![prompt_id, recipient],
+                )? > 0;
+            }
+            Ok(taken)
+        })
+    }
+
     fn teams_body_fallback_claimed(&self, prompt_id: i64, recipient: &str) -> Result<bool> {
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         Ok(conn
@@ -9831,20 +9880,11 @@ impl PromptQueueStore for SqlitePromptQueueStore {
     }
 
     fn first_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>> {
-        let conn = crate::shared_db::lock_connection(&self.conn)?;
-        let at: Option<String> = conn.query_row(
-            "SELECT MIN(created_at) FROM prompt_queue
-              WHERE factory_session = ?
-                AND ((source LIKE 'commander:%' AND origin_kind = 'paired_device'
-                      AND operator_verified = 1)
-                     OR (source = 'terminal' AND target = 'terminal-history'))",
-            params![factory_session],
-            |row| row.get(0),
-        )?;
-        at.map(|at| DateTime::parse_from_rfc3339(&at)
-            .map(|at| at.with_timezone(&Utc))
-            .map_err(|error| StoreError::Parse(error.to_string())))
-            .transpose()
+        self.operator_activity_at("MIN", factory_session)
+    }
+
+    fn last_operator_activity_at(&self, factory_session: &str) -> Result<Option<DateTime<Utc>>> {
+        self.operator_activity_at("MAX", factory_session)
     }
 
     fn terminal_operator_turn_near(
@@ -10895,6 +10935,31 @@ impl PromptQueueStore for SqlitePromptQueueStore {
 }
 
 impl SqlitePromptQueueStore {
+    /// cas-5c89 operator activity: a verified paired-device Commander send or
+    /// a terminal operator turn. `aggregate` is `MIN` or `MAX`.
+    fn operator_activity_at(
+        &self,
+        aggregate: &'static str,
+        factory_session: &str,
+    ) -> Result<Option<DateTime<Utc>>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        let at: Option<String> = conn.query_row(
+            &format!(
+                "SELECT {aggregate}(created_at) FROM prompt_queue
+                  WHERE factory_session = ?
+                    AND ((source LIKE 'commander:%' AND origin_kind = 'paired_device'
+                          AND operator_verified = 1)
+                         OR (source = 'terminal' AND target = 'terminal-history'))"
+            ),
+            params![factory_session],
+            |row| row.get(0),
+        )?;
+        at.map(|at| DateTime::parse_from_rfc3339(&at)
+            .map(|at| at.with_timezone(&Utc))
+            .map_err(|error| StoreError::Parse(error.to_string())))
+            .transpose()
+    }
+
     /// Shared body of [`PromptQueueStore::poll_unseen_for_recipient`] and
     /// [`PromptQueueStore::surface_unseen_for_recipient`] (cas-7a01), plus
     /// the stricter fallback variant used after a tool result (cas-9568).
@@ -22623,6 +22688,14 @@ mod cas_bf890_notice_digest_tests {
                     (Utc::now()+chrono::Duration::minutes(10)).to_rfc3339(),
                     serde_json::json!({"anchor_commits":["a".repeat(40)]}).to_string()]).unwrap();
         }
+        let marker = temp.path().join("verification-runs/auto-review/self-review.json");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "{}").unwrap();
+        let advisory = store.enqueue_urgent_with_outcome("lifecycle-wake:advisory", "supervisor", &lifecycle,
+            Some(SESSION), None, None, false, Some(&QueueOrigin::Daemon)).unwrap().id();
+        assert_eq!(selected(&store), vec![advisory]);
+        store.mark_dropped(advisory, None).unwrap();
+        std::fs::remove_file(marker).unwrap();
         let automatic = store.enqueue_urgent_with_outcome("lifecycle-wake:auto", "supervisor", &lifecycle,
             Some(SESSION), None, None, false, Some(&QueueOrigin::Daemon)).unwrap().id();
         assert_eq!(kind_of(&store, automatic).as_deref(), Some("state"));

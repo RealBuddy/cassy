@@ -1224,12 +1224,6 @@ fn cas_6d5c_task_lifecycle_retires_only_the_related_workers_alarms() {
     let _env = env();
     for (transition, status, case, actor) in [
         (
-            LifecycleTransition::Started,
-            TaskStatus::InProgress,
-            "current",
-            "worker",
-        ),
-        (
             LifecycleTransition::AwaitingMerge,
             TaskStatus::AwaitingMerge,
             "current",

@@ -26,7 +26,6 @@ use std::time::Instant;
 use cas_factory::SourceChangesInfo;
 
 use super::delivery_evidence::{CiStatusRequest, StallExternalEvidence, ParkedFactsMap, StallEvidenceRequest};
-use super::assignment_evidence::{AssignmentEvidence, AssignmentRequest};
 use super::{
     CasDbFingerprint, FactoryApp, PhantomWorkerTarget, SessionEpicFocus, SessionProgressRead,
     merge_director_data_preserving_git, preferred_epic_focus_from_session_metadata_named,
@@ -58,8 +57,7 @@ pub(crate) struct DirectorRefreshRequest {
     /// discarded rather than rolling panel data back.
     requested_after: Instant,
     /// The supervisor-stall evidence to compute with the snapshot
-    /// (`None` without a factory session). Assignment ownership is checked
-    /// across the whole ready queue even when no epic is focused.
+    /// (`None` without a factory session).
     stall: Option<StallEvidenceRequest>,
     /// The factory session whose metadata the supervisor-stall check reads
     /// (cas-3b16: read here, not on the loop).
@@ -84,7 +82,6 @@ pub(crate) struct DirectorRefreshLoad {
     requested_after: Instant,
     /// The store half of the supervisor-stall evidence.
     facts: Option<ParkedFactsMap>,
-    pub(super) assignment: Option<AssignmentRequest>,
     /// The session metadata, read with the snapshot.
     session: Option<SessionProgressRead>,
     transcript_fingerprints: TranscriptFingerprints,
@@ -191,7 +188,6 @@ impl DirectorRefreshRequest {
             ),
             _ => None,
         };
-        let assignment = self.stall.as_ref().and_then(|stall| stall.assignment_request(fresh));
         DirectorRefreshLoad {
             qa_progress: crate::qa_walk_progress::read(&self.cas_dir, self.session.as_deref(), chrono::Utc::now()).ok(),
             fingerprint,
@@ -199,7 +195,6 @@ impl DirectorRefreshRequest {
             director,
             requested_after: self.requested_after,
             facts,
-            assignment,
             session: self.session.as_deref().map(|session| stall_session_progress_named(&self.cas_dir, session)),
             transcript_fingerprints: self
                 .transcript_paths
@@ -281,7 +276,6 @@ pub(crate) struct DeliveryInputs {
     /// Supervisor-stall store facts against the fresh read; `None` when the
     /// read failed (uncertain) or no `SupervisorStalled` event needs them.
     pub(super) facts: Option<ParkedFactsMap>,
-    pub(super) assignment: Option<AssignmentEvidence>,
     /// The session metadata a `SupervisorStalled` event is revalidated
     /// against, read with the facts.
     pub(super) session: Option<SessionProgressRead>,
@@ -304,7 +298,6 @@ impl DeliveryInputs {
             blocks_deps: Vec::new(),
             idle_liveness: HashMap::new(),
             facts: None,
-            assignment: None,
             session: None,
             merge_alerts: HashMap::new(),
             worker_waits: HashMap::new(),
@@ -419,9 +412,6 @@ impl DeliveryRequest {
                 if let Some((worker, wait)) = wait { worker_waits.insert(worker, wait); }
             }
         }
-        let assignment = self.stall.as_ref().and_then(|stall|
-            data.as_ref().ok().and_then(|fresh| stall.assignment_request(Some(fresh))))
-            .map(|request| request.read());
         DeliveryInputs {
             qa_progress: self.qa_needed.then(|| crate::qa_walk_progress::read(
                 &self.cas_dir, self.session.as_deref(), chrono::Utc::now()).ok()).flatten(),
@@ -442,7 +432,6 @@ impl DeliveryRequest {
             blocks_deps,
             idle_liveness,
             facts,
-            assignment,
             session,
             merge_alerts,
             worker_waits,
@@ -722,8 +711,7 @@ impl FactoryApp {
     }
 
     /// The supervisor-stall evidence request, when a factory session exists.
-    /// Parked deliveries use the focus when present; assignment ownership
-    /// spans every ready task so fallback work is covered without focus too.
+    /// Parked deliveries use the focus when present.
     fn stall_evidence_request(&self) -> Option<StallEvidenceRequest> {
         self.factory_session.as_ref()?;
         let epic_id = self
@@ -735,26 +723,23 @@ impl FactoryApp {
             self.cas_dir.clone(),
             epic_id,
             self.factory_session.clone()?,
-            self.supervisor_name.clone(),
             &self.unfiltered_director_data,
         ))
     }
 
-    /// External evidence for parked deliveries and ready assignment candidates.
-    /// With neither, there is no job (cas-223f review M1, cas-7806).
+    /// External evidence for parked deliveries. Without one, there is no
+    /// job (cas-223f review M1).
     pub(crate) fn ci_status_request(&self) -> Option<CiStatusRequest> {
-        let assignment = self.stall_evidence_request().and_then(|stall| stall.assignment_request(None));
-        CiStatusRequest::for_stall(
+        CiStatusRequest::new(
             self.delivery_repo_root(), &self.parked_facts,
             std::sync::Arc::clone(&self.lane_ci_pending),
-            std::sync::Arc::clone(&self.delivery_containment), assignment,
+            std::sync::Arc::clone(&self.delivery_containment),
         )
     }
 
     /// Apply a finished `CiStatus` job.
     pub(crate) fn apply_ci_status(&mut self, evidence: StallExternalEvidence) {
         self.git_evidence = evidence.git;
-        self.assignment_evidence = evidence.assignment.unwrap_or_default();
     }
 
     /// Capture what the delivery stage's fresh read needs to revalidate

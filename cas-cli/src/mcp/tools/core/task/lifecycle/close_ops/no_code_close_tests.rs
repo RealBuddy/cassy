@@ -2424,7 +2424,7 @@ async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_g
         "unchanged", "light-depth", "rapid-unsampled", "release-tagged", "republished",
         "revoked-before-launch", "peer-report-revoked-before-launch", "bytes-changed-before-launch",
         "size-changed-before-launch", "cloud-unavailable-at-launch", "republished-while-merge-waits",
-        "opencode-worker",
+        "opencode-worker", "epic-report",
     ] {
         let f = fixture(&mut env, "main");
         let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
@@ -2471,6 +2471,15 @@ async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_g
                 git(&checkout, &["tag", "v1.0.0"]);
                 git(&checkout, &["push", "-q", "origin", "v1.0.0"]);
             }
+            "epic-report" => {
+                let mut epic = f.task(id);
+                epic.task_type = TaskType::Epic;
+                epic.demo_statement = "Operators read the published report".into();
+                f.put(&epic);
+                let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(&f.cas_dir(), &epic).unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("LEDGER.md"), "# Report notes\n").unwrap();
+            }
             _ => {}
         }
 
@@ -2487,6 +2496,13 @@ async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_g
             wrong.push(format!("{case}: no review requested before the merge: {held:?}"));
             continue;
         };
+        if case == "epic-report" {
+            let proof = crate::mcp::tools::core::task::lifecycle::report_proof::ReportProof::recorded(&f.cas_dir(), &reviewed.id).unwrap();
+            if proof.is_none() {
+                wrong.push(format!("{case}: the review does not record the report it covers"));
+            }
+            continue;
+        }
         if case.ends_with("-launch") {
             use cas_types::VerificationDispatchState::{Invalidated, Pending};
             use wiremock::matchers::{any, method, path};
@@ -3095,6 +3111,70 @@ async fn no_code_task_with_own_task_branch_commit_still_refuses_gh1177() {
         assert_ne!(f.task(id).status, TaskStatus::Closed, "{subject}: {response}");
         assert!(response.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff), "{subject}: {response}");
     }
+}
+
+#[tokio::test]
+async fn pending_close_dispatch_suppresses_only_its_watchdog_relay_cas_31d9d() {
+    const SESSION: &str = "pending-close-31d9d";
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    env.set("CAS_FACTORY_SESSION", SESSION);
+    env.set("CAS_FACTORY_SUPERVISOR_CLI", "codex");
+    let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&f.cas_dir()).unwrap();
+    let agents = open_agent_store(&f.cas_dir()).unwrap();
+    for id in ["nocode-worker-session", "nocode-supervisor-session"] {
+        let mut agent = agents.get(id).unwrap();
+        agent.factory_session = Some(SESSION.into());
+        agents.update(&agent).unwrap();
+    }
+    let mut task = assigned("cas-31d9d-pending", TaskType::Spike, "main");
+    task.execution_note = Some("no-code".into());
+    task.external_ref = Some(PROOF.into());
+    f.put(&task);
+    claim(&f, &task.id);
+    let pending = call(&f.worker, serde_json::json!({
+        "action":"close", "id":task.id, "reason":"Read-only investigation complete",
+    })).await;
+    let dispatch = cas_store::get_latest_verification_dispatch(&f.cas_dir(), &task.id)
+        .unwrap().unwrap_or_else(|| panic!("{pending}"));
+    assert_eq!(dispatch.state, cas_types::VerificationDispatchState::Pending);
+    assert!(crate::mcp::tools::core::task::close_refusal::current(
+        open_task_store(&f.cas_dir()).unwrap().as_ref(), &f.task(&task.id),
+    ).unwrap().is_some());
+
+    let mut epic = assigned("cas-31d9d-other-gate", TaskType::Epic, "main");
+    epic.assignee = Some("supervisor".into());
+    epic.deliverables.phase_outcome = Some(serde_json::json!({
+        "target":{"completed":{"min":1}}, "evidence":null,
+    }));
+    f.put(&epic);
+    let refused = call(&f.supervisor, serde_json::json!({
+        "action":"close", "id":epic.id, "reason":"Delivered work is ready",
+    })).await;
+    let refusal = crate::mcp::tools::core::task::close_refusal::current(
+        open_task_store(&f.cas_dir()).unwrap().as_ref(), &f.task(&epic.id),
+    ).unwrap().unwrap_or_else(|| panic!("{refused}"));
+    assert_eq!(refusal.code, "phase_outcome_gate");
+    let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
+    let sweep = |at| crate::ui::factory::daemon::runtime::progress_watchdog::sweep(&f.cas_dir(), SESSION, at);
+    let relays = || queue.peek_all(100).unwrap().into_iter()
+        .filter(|row| row.prompt.contains("progress_close_refused")).collect::<Vec<_>>();
+    for minutes in [0, 45, 90] {
+        sweep(dispatch.requested_at + chrono::Duration::minutes(minutes));
+    }
+    let rows = relays();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].target, "supervisor");
+    assert!(rows[0].prompt.contains(&epic.id));
+    assert!(queue.peek_all(100).unwrap().iter().all(|row| row.target != "operator"));
+
+    cas_store::timeout_verification_dispatch(&f.cas_dir(), &task.id, dispatch.deadline_at).unwrap();
+    sweep(dispatch.deadline_at);
+    let rows = relays();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row.prompt.contains(&task.id)).count(), 1);
 }
 
 /// GH #1930: the real close dispatch's approved verdict must release the
@@ -3938,6 +4018,55 @@ async fn artifact_only_close_after_released_trunk_sync_gh1983() {
         }
         assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), tip);
     }
+}
+
+/// GH #2406: a no-code task anchored to its train epic starts on a worker lane
+/// already merged there, so start resets the lane to the epic tip. The lane
+/// has no commit of its own and no origin ref, and an artifact-only close must
+/// finish without publishing it: a branch push meets the pre-push fast-rows
+/// gate, which judged main's SHA instead of the lane.
+#[tokio::test]
+async fn artifact_only_close_on_a_reset_reused_lane_never_pushes_gh2406() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "epic/train");
+    let repo = f.dir.path();
+    let worker_path = f.cas_dir().join("worktrees").join(WORKER);
+    git(repo, &["checkout", "-q", "epic/train"]);
+    git(repo, &["merge", "-q", "--ff-only", LANE]);
+    std::fs::write(repo.join("sibling.rs"), "pub fn sibling() {}\n").unwrap();
+    git(repo, &["add", "sibling.rs"]);
+    git(repo, &["commit", "-q", "-m", "fix(cas-a0b2): sibling delivery"]);
+    git(repo, &["push", "-q", "origin", "epic/train"]);
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["push", "-q", "origin", "--delete", LANE]);
+    let agents = open_agent_store(&f.cas_dir()).unwrap();
+    let mut worker = agents.get("nocode-worker-session").unwrap();
+    worker.metadata.insert("clone_path".into(), worker_path.display().to_string());
+    agents.update(&worker).unwrap();
+
+    let id = "cas-a2406";
+    let mut task = assigned(id, TaskType::Task, "epic/train");
+    task.status = TaskStatus::Open;
+    task.execution_note = Some("no-code".into());
+    task.external_ref = Some("artifact:art-2406".into());
+    f.put(&task);
+    let started = call(&f.worker, serde_json::json!({"action":"start", "id":id, "full":true})).await;
+    assert!(started.contains("REUSED FACTORY BRANCH RESET"), "{started}");
+    assert_eq!(git(&worker_path, &["rev-parse", "HEAD"]), git(repo, &["rev-parse", "epic/train"]));
+    assert!(git(repo, &["ls-remote", "--heads", "origin", LANE]).is_empty());
+
+    // Any push from here meets the pre-push gate and is refused.
+    let hook = repo.join(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\necho refused >> \"$(dirname \"$0\")/pre-push.ran\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let origin_refs = git(repo, &["ls-remote", "origin"]);
+
+    let response = call(&f.worker, serde_json::json!({
+        "action":"close", "id":id, "reason":"Report published with portable artifact proof",
+    })).await;
+    assert_closed_without_lane(&f, id, &response);
+    assert_eq!(git(repo, &["ls-remote", "origin"]), origin_refs, "{response}");
+    assert!(!repo.join(".git/hooks/pre-push.ran").exists(), "{response}");
 }
 
 /// GH #2022: read-only work in artifacts does not own the shared checkout.

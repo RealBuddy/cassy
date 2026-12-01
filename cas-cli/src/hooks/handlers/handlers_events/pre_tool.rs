@@ -5107,13 +5107,15 @@ pub(super) struct HeredocBody {
     pub(super) python_source: bool,
     /// A shell reads the body as commands.
     pub(super) shell_commands: bool,
+    /// GH #2556: unexpanded text an `apply_patch` reads as a patch. Nothing runs it.
+    pub(super) patch_text: bool,
 }
 
 /// Each heredoc body with its consumer. Anything else (an unknown tool, several
 /// heredocs on one line) reads or executes the body in a way not judged here,
 /// so it is never Python source data.
 pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBody> {
-    let mut pending: std::collections::VecDeque<(HeredocDelimiter, String, (bool, bool))> =
+    let mut pending: std::collections::VecDeque<(HeredocDelimiter, String, (bool, bool, bool))> =
         std::collections::VecDeque::new();
     let mut bodies = Vec::new();
     for line in command.split_inclusive('\n') {
@@ -5126,11 +5128,12 @@ pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBo
             };
             let is_delimiter = candidate == delimiter.value;
             if is_delimiter {
-                let (delimiter, text, (python, shell)) = pending.pop_front().expect("heredoc body is pending");
+                let (delimiter, text, (python, shell, patch)) = pending.pop_front().expect("heredoc body is pending");
                 bodies.push(HeredocBody {
                     text,
                     python_source: delimiter.literal_body && python,
                     shell_commands: shell,
+                    patch_text: delimiter.literal_body && patch,
                 });
             } else {
                 body.push_str(line);
@@ -5138,26 +5141,29 @@ pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBo
             continue;
         }
         let delimiters = heredoc_delimiters(line);
-        let consumer = if delimiters.len() == 1 { heredoc_consumer(line) } else { (false, false) };
+        let consumer = if delimiters.len() == 1 { heredoc_consumer(line) } else { (false, false, false) };
         pending.extend(delimiters.into_iter().map(|delimiter| (delimiter, String::new(), consumer)));
     }
     bodies
 }
 
-/// `(python_stdin, shell)` for the command a heredoc on `line` feeds: Python
-/// reading its program from stdin as the only command, or a shell last in the
-/// line.
-fn heredoc_consumer(line: &str) -> (bool, bool) {
+/// `(python_stdin, shell, patch)` for the command a heredoc on `line` feeds:
+/// Python reading its program from stdin as the only command, a shell last in
+/// the line, or a bare `apply_patch` last in the line with only `cd` before it.
+fn heredoc_consumer(line: &str) -> (bool, bool, bool) {
     let statements = shell_statement_arguments(line);
-    let Some(last) = statements.last() else { return (false, false) };
-    let Some((executable, args)) = last.split_first() else { return (false, false) };
+    let Some(last) = statements.last() else { return (false, false, false) };
+    let Some((executable, args)) = last.split_first() else { return (false, false, false) };
     let name = shell_word_basename(executable);
     let shell = matches!(name, "bash" | "sh" | "zsh" | "dash" | "ksh");
     let python = statements.len() == 1
         && name.strip_prefix("python").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
         && args.last().is_some_and(|last| last == "-")
         && args.iter().all(|arg| matches!(arg.as_str(), "-" | "-u" | "-B" | "-I" | "-S" | "-s" | "-E"));
-    (python, shell)
+    let patch = args.is_empty()
+        && matches!(name, "apply_patch" | "applypatch")
+        && statements[..statements.len() - 1].iter().all(|words| words.first().is_some_and(|word| word == "cd"));
+    (python, shell, patch)
 }
 
 /// Extract targets from known script write APIs only. The script itself is

@@ -635,7 +635,7 @@ async fn task_read_byte_budget_and_lossless_pages() {
     task.assignee = Some("read-budget-owner".into());
     task.branch = Some("factory/read-budget-source".into());
     task.notes = format!(
-        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint",
+        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint — α🧪",
         "Older evidence α🧪\n".repeat(800)
     );
     store.add(&task).unwrap();
@@ -686,6 +686,20 @@ async fn task_read_byte_budget_and_lossless_pages() {
                     .is_err(),
                 "invalid cursor accepted"
             );
+        }
+        // GH #2489: the newest page needs no cursor, and a limit that cuts a
+        // character moves forward to the next boundary instead of failing.
+        for limit in 4..=12 {
+            let page = extract_text(
+                service
+                    .task(read(serde_json::json!({"tail": true, "offset": 0, "limit": limit})))
+                    .await
+                    .unwrap(),
+            );
+            let (header, text) = page.split_once("\n\n").expect("page header and body");
+            assert!(header.ends_with("next=end"), "{action}: {header}");
+            assert!(full.ends_with(text) && text.len() <= limit, "{action} tail {limit}");
+            assert!(text.len() + 3 >= limit, "{action} tail {limit} skipped a boundary");
         }
         let mut body = String::new();
         let mut offset = 0;

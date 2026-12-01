@@ -72,6 +72,7 @@ struct Pending {
     may_answer: bool,
     actions: BTreeSet<TurnAction>,
     calls: HashMap<String, (TurnAction, bool)>,
+    tool_timing: ToolTiming,
     // Claude streams multiple rows with one message id; use its final usage once.
     messages: HashMap<String, (u64, u64)>,
     usage: Option<(u64, u64)>,
@@ -83,6 +84,59 @@ struct Pending {
     model: Option<String>,
     effort: Option<String>,
     reply: String,
+}
+
+#[derive(Default)]
+struct ToolTiming {
+    calls: HashMap<String, (DateTime<Utc>, Option<DateTime<Utc>>)>,
+    incomplete: bool,
+}
+
+impl ToolTiming {
+    fn call(&mut self, id: Option<&str>, at: Option<DateTime<Utc>>) {
+        match id.zip(at) {
+            Some((id, at)) if self.calls.len() < 4096 => {
+                self.calls.entry(id.to_owned()).or_insert((at, None));
+            }
+            _ => self.incomplete = true,
+        }
+    }
+
+    fn settle(&mut self, id: Option<&str>, at: Option<DateTime<Utc>>) {
+        match id.and_then(|id| self.calls.get_mut(id)).zip(at) {
+            Some(((start, end), at)) if at >= *start => {
+                end.get_or_insert(at);
+            }
+            _ => self.incomplete = true,
+        }
+    }
+
+    fn windows(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> Option<Vec<(u64, u64)>> {
+        if self.incomplete || start > end {
+            return None;
+        }
+        let mut windows = Vec::new();
+        for &(called, done) in self.calls.values() {
+            let done = done?;
+            if called < start || done > end {
+                return None;
+            }
+            let range = ((called - start).num_milliseconds() as u64, (done - start).num_milliseconds() as u64);
+            if range.0 < range.1 {
+                windows.push(range);
+            }
+        }
+        windows.sort_unstable();
+        let mut union: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in windows {
+            if let Some(last) = union.last_mut().filter(|last| start <= last.1) {
+                last.1 = last.1.max(end);
+            } else {
+                union.push((start, end));
+            }
+        }
+        Some(union)
+    }
 }
 
 /// Identity strings are stored as slugs; anything else would refuse the whole event.
@@ -423,6 +477,7 @@ impl Pending {
             may_answer: false,
             actions: BTreeSet::new(),
             calls: HashMap::new(),
+            tool_timing: ToolTiming::default(),
             messages: HashMap::new(),
             usage: None,
             baseline,
@@ -551,6 +606,11 @@ impl Cursor {
             model: recorded(&turn.model, &self.identity.model),
             effort: recorded(&turn.effort, &self.identity.effort),
             cached_input_tokens: cached,
+            tool_windows_ms: if matches!(self.source.cli, cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex) {
+                turn.started.and_then(|started| turn.tool_timing.windows(started, at))
+            } else {
+                None
+            },
         };
         let mut event = NewQualityEvent::new(
             format!(
@@ -641,6 +701,7 @@ impl Cursor {
                 if !results.is_empty() {
                     if let Some(turn) = &mut self.pending {
                         for result in results {
+                            turn.tool_timing.settle(result["tool_use_id"].as_str(), at);
                             if let Some(id) = result["tool_use_id"].as_str() {
                                 turn.settle(id, result, true);
                             }
@@ -696,6 +757,11 @@ impl Cursor {
                         turn.model = Some(model.to_owned());
                     }
                     for part in content.as_array().into_iter().flatten() {
+                        match part["type"].as_str() {
+                            Some("tool_use") => turn.tool_timing.call(part["id"].as_str(), at),
+                            Some("server_tool_use") => turn.tool_timing.incomplete = true,
+                            _ => {}
+                        }
                         if part["type"] == "tool_use"
                             && let (Some(id), Some(name)) =
                                 (part["id"].as_str(), part["name"].as_str())
@@ -784,15 +850,20 @@ impl Cursor {
                     turn.reply(&payload["content"])
                 }
                 "function_call" | "custom_tool_call" => {
+                    turn.tool_timing.call(payload["call_id"].as_str(), at);
                     if let Some(id) = payload["call_id"].as_str() {
                         let (name, input) = codex_call(payload);
                         turn.call(id, &name, &input);
                     }
                 }
                 "function_call_output" | "custom_tool_call_output" => {
+                    turn.tool_timing.settle(payload["call_id"].as_str(), at);
                     if let Some(id) = payload["call_id"].as_str() {
                         turn.settle(id, &payload["output"], true);
                     }
+                }
+                "web_search_call" | "local_shell_call" | "image_generation_call" => {
+                    turn.tool_timing.incomplete = true;
                 }
                 _ => {}
             }

@@ -1286,8 +1286,8 @@ fn register_supervisor(cas_dir: &std::path::Path) -> String {
 }
 
 /// cas-b06f (spec-6194 P2.6, GH #197): a shutdown the supervisor asked for is
-/// not N deaths. Two workers stopped on request yield one receipt naming each
-/// worker's outcome and the task it released, and no Critical `worker_died`
+/// not N deaths. Two workers stopped on request yield one recorded outcome
+/// naming each worker and the task it released, and no Critical `worker_died`
 /// relay. The held task is still released, as GH #197 requires.
 #[tokio::test(flavor = "current_thread")]
 async fn ct2_p2_requested_shutdown_one_receipt_cas_b06f() {
@@ -1333,45 +1333,20 @@ async fn ct2_p2_requested_shutdown_one_receipt_cas_b06f() {
             .map(|notice| &notice.event_type)
             .collect::<Vec<_>>()
     );
-    let prompts = open_prompt_queue_store(&cas_dir).unwrap();
-    assert!(wait_until(Duration::from_secs(10), || !receipts(
-        &prompts, request_id
-    )
-    .is_empty()));
-    let rows = prompts.peek_all(100).unwrap();
-    assert!(
-        rows.iter().all(|row| !row.source.contains("worker-died")),
-        "no worker_died prompt relay: {rows:#?}"
-    );
-    let receipts = receipts(&prompts, request_id);
-    assert_eq!(receipts.len(), 1, "one receipt: {rows:#?}");
-    let receipt = &receipts[0];
+    // cas-3e412: the outcome is recorded on the request row (and the spawn
+    // audit), not sent to the supervisor who asked for it.
+    assert!(wait_until(Duration::from_secs(10), || shutdown_row_state(&cas_dir, request_id).1.is_some()));
+    let detail = shutdown_row_state(&cas_dir, request_id).1.unwrap();
     for (name, _) in &pids {
-        assert!(
-            receipt.contains(name.as_str()),
-            "{name} is listed: {receipt}"
-        );
+        assert!(detail.contains(name.as_str()), "{name} is listed: {detail}");
     }
+    assert!(detail.contains("cas-held1"), "the released task is listed: {detail}");
+    let rows = open_prompt_queue_store(&cas_dir).unwrap().peek_all(100).unwrap();
     assert!(
-        receipt.contains("cas-held1"),
-        "the released task is listed: {receipt}"
+        rows.iter().all(|row| !row.source.contains("worker-died")
+            && !row.prompt.contains(&format!("shutdown request {request_id}"))),
+        "no death relay and no shutdown receipt: {rows:#?}"
     );
-}
-
-fn receipts(
-    prompts: &std::sync::Arc<dyn cas_store::PromptQueueStore>,
-    request_id: i64,
-) -> Vec<String> {
-    prompts
-        .peek_all(100)
-        .unwrap()
-        .into_iter()
-        .filter(|row| {
-            row.prompt
-                .contains(&format!("shutdown request {request_id}"))
-        })
-        .map(|row| row.prompt)
-        .collect()
 }
 
 /// cas-c1a2 (GH #1178): a recycle relaunches the SAME pane name, and the

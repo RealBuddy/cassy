@@ -295,6 +295,7 @@ mod peer;
 mod carryover;
 mod automatic;
 pub(crate) use automatic::{direct_verdict, waiting_on_exhausted_accounts};
+pub(crate) mod self_review;
 mod review_scope;
 #[cfg(test)]
 pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prompt as verifier_prompt};
@@ -302,6 +303,8 @@ pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prom
 mod factory_launch;
 #[cfg(unix)]
 pub(crate) use factory_launch::launch as launch_factory_verifier;
+#[cfg(test)]
+pub(crate) use factory_launch::launch_with as launch_factory_verifier_with;
 /// The requester's launch entrypoint, for a test that runs it in a child process.
 #[cfg(test)]
 pub(crate) use automatic::launch as launch_automatic_verifier;
@@ -1304,7 +1307,7 @@ impl CasCore {
         dispatch: &VerificationDispatch,
     ) -> Result<Option<std::thread::JoinHandle<()>>, McpError> {
         let _phase = crate::mcp::tools::service::mutation_receipt::phase("dispatch");
-        if self.daemon.is_some() {
+        if self.daemon.is_some() || self_review::is_dispatch(&self.cas_root, &dispatch.id).map_err(fail)? {
             return match automatic::launch(self, task, dispatch) {
                 Ok(handle) => Ok(handle),
                 Err(error) => {
@@ -1362,11 +1365,11 @@ impl CasCore {
             crate::mcp::tools::core::task::repair_class::class_audit_gap(&self.cas_root, &task.id));
         let action = match (rejection, class_gap) {
             (Some(_), Some(gap)) => format!("Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: {gap} Unrelated deliveries may continue."),
-            (Some(_), None) => "Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: findings are behavioural or incomplete, the worker is unavailable, or the repair round is exhausted. Unrelated deliveries may continue.".into(),
+            (Some(_), None) => "Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: the rejection has no blocking finding, the worker cannot be reached, or the repair round is exhausted. Unrelated deliveries may continue.".into(),
             (None, _) if status == VerificationStatus::Approved => "The existing task verifier approved the candidate. Retry this delivery's worktree_merge; an unchanged candidate reuses this verdict. Changed delivery code or review context requires a new review. No worker close retry is needed.".into(),
             _ => "This delivery remains unpublished. Resolve this verdict or return only this delivery for repair; unrelated deliveries may continue.".into(),
         };
-        crate::supervisor_notices::enqueue_with_context(
+        crate::supervisor_notices::enqueue_once(
             &self.cas_root,
             &recipient,
             "premerge_verification",
@@ -1394,7 +1397,7 @@ impl CasCore {
         verdict: Option<&Verification>, findings: &str,
     ) -> Result<Option<String>, McpError> {
         use crate::mcp::tools::core::task::lifecycle::supervisor_push;
-        use cas_types::{FindingSeverity, IssueSeverity, TaskStatus};
+        use cas_types::{IssueSeverity, TaskStatus};
         if let Some(receipt) = &task.deliverables.premerge_repair {
             if receipt.dispatch_id == dispatch.id {
                 // A lost response/wake retries the same queue key, not the decline.
@@ -1413,17 +1416,15 @@ impl CasCore {
         if crate::mcp::tools::core::task::repair_class::class_audit_gap(&self.cas_root, &task.id).is_some() {
             return Ok(None);
         }
-        let eligible = verdict.is_some_and(|row| row.status == VerificationStatus::Rejected
-            && row.issues.iter().any(|issue| issue.severity == IssueSeverity::Blocking)
-            && row.issues.iter().all(|issue|
-                matches!(issue.triage.severity, FindingSeverity::Awkward | FindingSeverity::Cosmetic)
-                && matches!(issue.category.as_str(), "documentation" | "evidence" | "receipt"
-                    | "incomplete_close_reason" | "unnecessary_complexity")));
-        if !eligible || !matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Blocked)
-            || !supervisor_push::premerge_repair_worker_available(&self.cas_root, task).map_err(fail)?
+        // cas-1909: every blocking rejection restarts its owner on the finding;
+        // a dead owner is relaunched. A second rejection still holds.
+        let blocking = verdict.is_some_and(|row| row.status == VerificationStatus::Rejected
+            && row.issues.iter().any(|issue| issue.severity == IssueSeverity::Blocking));
+        if !blocking || !matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Blocked)
+            || !supervisor_push::returned_task_owner_reachable(&self.cas_root, task).map_err(fail)?
         { return Ok(None); }
         let Some(candidate) = candidate_for_dispatch(&self.cas_root, dispatch).map_err(fail)? else { return Ok(None); };
-        let reason = format!("Automatic non-behavioural repair for dispatch {}.\n{findings}", dispatch.id);
+        let reason = format!("Automatic repair for dispatch {}.\n{findings}", dispatch.id);
         let outcome = cas_store::auto_return_premerge_rejection(&self.cas_root, &task.id,
             &dispatch.owner_agent_id, &reason, &dispatch.id, &candidate.source_sha)
             .map_err(|error| crate::mcp::tools::core::task::repeat_review::transition_error(&self.cas_root, &task.id, error))?;
@@ -1513,15 +1514,11 @@ impl CasCore {
         let config = self.load_config();
         let fast_lane =
             crate::fast_lane::owns_review(&self.cas_root, task, repo, Some((source, target)));
-        use crate::mcp::tools::core::task::lifecycle::report_proof::{ReportGate, require_report_verdict};
-        let report = if task.task_type == cas_types::TaskType::Epic {
-            ReportGate::Exempt
-        } else {
-            require_report_verdict(&self.cas_root, config.verification_enabled(), &current, task)
-                .and_then(|gate| gate.retire_stale(&self.cas_root))
-                .map_err(|message| fail(crate::gates::tag("G-68", message)))?
-        };
-        if task.task_type == cas_types::TaskType::Epic
+        use crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict;
+        let report = require_report_verdict(&self.cas_root, config.verification_enabled(), &current, task)
+            .and_then(|gate| gate.retire_stale(&self.cas_root))
+            .map_err(|message| fail(crate::gates::tag("G-68", message)))?;
+        if (task.task_type == cas_types::TaskType::Epic && !report.covered())
             || (task.depth == cas_types::TaskDepth::Light && !fast_lane && !report.covered())
             || !config.verification_enabled()
             || (!report.covered()
@@ -2039,7 +2036,7 @@ impl CasCore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn inheritance_candidate(task_id: &str, source: &str, target: &str) -> Candidate {
@@ -2235,11 +2232,11 @@ mod tests {
         .is_none(), "changed delivery content must require a fresh supervisor decision");
     }
 
-    pub(super) fn run(repo: &Path, args: &[&str]) -> String {
+    pub(crate) fn run(repo: &Path, args: &[&str]) -> String {
         git(repo, &["-c", "user.name=t", "-c", "user.email=t@example.invalid"].iter().chain(args).copied().collect::<Vec<_>>()).unwrap()
     }
 
-    pub(super) fn commit_file(repo: &Path, path: &str, body: &str, message: &str) -> String {
+    pub(crate) fn commit_file(repo: &Path, path: &str, body: &str, message: &str) -> String {
         let file = repo.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, body).unwrap();
@@ -2691,7 +2688,7 @@ mod tests {
     }
 
     async fn replay_premerge_rejection(transactional: bool) {
-        use cas_types::{FindingSeverity, IssueSeverity, VerificationIssue};
+        use cas_types::{IssueSeverity, VerificationIssue};
 
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
@@ -2718,6 +2715,11 @@ mod tests {
         worker.factory_session = Some("ed08-fixture".into());
         worker.pid = Some(std::process::id());
         core.open_agent_store().unwrap().register(&worker).unwrap();
+        // cas-1909: a retired owner still bound to its task.
+        let mut retired = cas_types::Agent::new_with_role("retired-id".into(), "retired-worker".into(), cas_types::AgentRole::Worker);
+        retired.factory_session = Some("ed08-fixture".into());
+        retired.status = cas_types::AgentStatus::Shutdown;
+        core.open_agent_store().unwrap().register(&retired).unwrap();
         let repo = dir.path();
         run(repo, &["init", "-q", "-b", "main"]);
         run(repo, &["config", "user.name", "Fixture"]);
@@ -2726,49 +2728,36 @@ mod tests {
         run(repo, &["checkout", "-q", "-b", "factory/w"]);
         let source = commit_file(repo, "work.txt", "delivery\n", "delivery");
         std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='fixture'\n[verification]\nenabled=true\n").unwrap();
+        // cas-1909: every blocking rejection returns to its owner for the one
+        // repair round, behavioural findings and a dead owner included.
+        let mut warning = simplicity.clone();
+        warning.severity = IssueSeverity::Warning;
         let mut cases = vec![
             ("cas-2f46", vec![simplicity.clone()], true),
-            ("cas-d740", vec![data_loss], false),
+            ("cas-d740", vec![data_loss], true),
+            ("dead_owner", vec![simplicity.clone()], true),
             ("empty", vec![], false),
             ("unavailable", vec![simplicity.clone()], false),
             ("blocked", vec![simplicity.clone()], false),
             // cas-fd7b: recorded failing tests with no class audit hold for the
-            // supervisor even on an otherwise eligible paperwork finding.
+            // supervisor even on an otherwise eligible finding.
             ("failing_tests", vec![simplicity.clone()], false),
+            ("warnings_only", vec![warning], false),
         ];
-        // Only explicit proof, paperwork, documentation and simplicity
-        // categories qualify. Runtime validation and duplication are ambiguous.
-        for category in ["documentation", "evidence", "receipt", "incomplete_close_reason"] {
+        for category in ["documentation", "evidence"] {
             let mut issue = simplicity.clone();
             issue.category = category.into();
             issue.problem = "AC3 evidence is missing".into();
             cases.push((category, vec![issue], true));
         }
-        for category in ["missing_validation", "code_duplication", "correctness", "security", "unknown"] {
-            let mut issue = simplicity.clone();
-            issue.category = category.into();
-            cases.push((category, vec![issue], false));
-        }
-        let mut warning = simplicity.clone();
-        warning.severity = IssueSeverity::Warning;
-        cases.push(("warnings_only", vec![warning.clone()], false));
-        for (name, severity) in [("broken", FindingSeverity::Broken), ("data_loss", FindingSeverity::DataLoss), ("money", FindingSeverity::Money)] {
-            warning.triage.severity = severity;
-            cases.push((name, vec![simplicity.clone(), warning.clone()], false));
-        }
-        let missing_triage: VerificationIssue = serde_json::from_value(serde_json::json!({
-            "file": "proof", "category": "evidence", "problem": "missing receipt",
-            "triage": {"reach": "secondary", "repro": "replayed on the delivery"}
-        })).unwrap();
-        cases.push(("missing_triage", vec![missing_triage], false));
-
         if transactional { cases = vec![("transactional", vec![simplicity.clone()], true)]; }
-        let mut expected_worker_prompts = 0;
+        let mut expected_worker_prompts = std::collections::HashMap::<&str, usize>::new();
         for (name, issues, eligible) in cases {
+            let owner_name = match name { "unavailable" => "absent", "dead_owner" => retired.name.as_str(), _ => worker.name.as_str() };
             run(repo, &["checkout", "-q", "--detach", &source]);
             run(repo, &["update-ref", "refs/heads/factory/w", &source]);
             let mut task = Task::new(name.into(), "Review".into());
-            task.assignee = Some(if name == "unavailable" { "absent".into() } else { worker.name.clone() });
+            task.assignee = Some(owner_name.into());
             task.origin_project = Some("fixture".into());
             task.status = if name == "blocked" { cas_types::TaskStatus::Blocked } else { cas_types::TaskStatus::AwaitingMerge };
             task.deliverables.factory_branch_anchor = Some(source.clone());
@@ -2835,10 +2824,15 @@ mod tests {
             assert_eq!(current.status, if eligible { cas_types::TaskStatus::Open } else { task.status }, "{name}");
             assert_eq!(current.assignee, task.assignee);
             let prompts = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(200).unwrap();
-            let worker_prompts: Vec<_> = prompts.iter().filter(|p| p.target == worker.name).collect();
+            let worker_prompts: Vec<_> = prompts.iter().filter(|p| p.target == owner_name).collect();
             // Each eligible dispatch adds exactly one worker prompt, even on replay.
-            expected_worker_prompts += usize::from(eligible);
-            assert_eq!(worker_prompts.len(), expected_worker_prompts, "{name}");
+            let expected = expected_worker_prompts.entry(owner_name).or_default();
+            *expected += usize::from(eligible);
+            assert_eq!(worker_prompts.len(), *expected, "{name}");
+            // A dead owner is relaunched once, so the prompt has a worker to reach.
+            let relaunch_pending = crate::store::open_spawn_queue_store(&root).unwrap()
+                .has_pending_spawn(owner_name, Some("ed08-fixture")).unwrap();
+            assert_eq!(relaunch_pending, name == "dead_owner", "{name}");
             if eligible {
                 assert!(worker_prompts.iter().any(|p| p.prompt.contains(&serde_json::to_string(&issues).unwrap())), "{name}");
                 let receipt = serde_json::to_value(&current.deliverables).unwrap();
@@ -2912,7 +2906,7 @@ mod tests {
                 assert!(crate::mcp::tools::core::task::repeat_review::settle(&root, &task.id).unwrap().is_some());
                 assert_eq!(core.open_task_store().unwrap().get(&task.id).unwrap().status, task.status);
                 let after = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(200).unwrap();
-                assert_eq!(after.iter().filter(|p| p.target == worker.name).count(), worker_prompts.len());
+                assert_eq!(after.iter().filter(|p| p.target == owner_name).count(), worker_prompts.len());
             }
             let notices = crate::store::open_supervisor_queue_store(&root).unwrap().poll(&owner.id, 20).unwrap();
             assert_eq!(notices.len(), 1, "{name}");

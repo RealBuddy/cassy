@@ -43,9 +43,11 @@ pub(crate) fn arm_event(
         .read(true).write(true).open(root.join("delivery-wakes.lock"))?;
     lock.lock_exclusive()?;
     let reminders = crate::store::open_reminder_store(root)?;
+    // cas-3e412: keyed on (task, event, sha) only. A restarted supervisor has
+    // a new id; reminder delivery already hands a dead target's row to the
+    // live supervisor, so an owner-keyed check re-armed a duplicate.
     if reminders.list_for_task(task)?.iter().any(|row| {
-        row.owner_id == supervisor.id && row.target_id == supervisor.id
-            && row.trigger_event.as_deref() == Some(event)
+        row.trigger_event.as_deref() == Some(event)
             && row.trigger_filter.as_ref() == Some(&filter)
             && (row.status == ReminderStatus::Pending || (!rearm && row.status == ReminderStatus::Fired))
     }) { return Ok(()); }
@@ -264,9 +266,12 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
         tracing::info!(task_id = %task.id, %target, %landed, outcome = %outcome.followup(&task.id), "reconciled contained delivery");
         let crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose::Held(gate) = outcome else { continue };
         if active(&task.id) { continue }
+        // GH #2485: this pass adopts any project delivery, but only the
+        // delivery's own supervisor is told; a peer's machine tells its owner.
+        let Some(recipient) = crate::supervisor_notices::delivery_recovery_recipient(root, &task, supervisor.factory_session.as_deref())? else { continue };
         let detail = format!("Delivery {anchor} for {} is on {target} at {landed}, but Cassy's close is held. The supervisor owns this gate; the delivery remains parked.\n{gate}", task.id);
         crate::supervisor_notices::enqueue_with_context(
-            root, &crate::supervisor_notices::Recipient::agent(&supervisor), "post_merge_close_recovery", &detail,
+            root, &recipient, "post_merge_close_recovery", &detail,
             &format!("{}:{anchor}:{landed}", task.id),
             Some(json!({"task_id": task.id, "delivery": anchor, "merge": landed, "target": target, "owner": "supervisor"})),
         )?;
