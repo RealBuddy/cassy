@@ -172,7 +172,10 @@ async fn pending_delivery_is_listed_for_merge_not_staffing() {
         assert_eq!(store.get(id).unwrap().status, TaskStatus::Open);
     }
     for id in ["cas-local-only", "cas-reused"] {
-        assert!(ready.contains(id) && available.contains(id) && !pending.contains(id), "{id}");
+        assert!(
+            ready.contains(id) && available.contains(id) && !pending.contains(id),
+            "{id}: ready={} available={} pending={}", ready.contains(id), available.contains(id), pending.contains(id),
+        );
     }
     let mut app = FactoryApp::for_test();
     app.cas_dir = cas.clone();
