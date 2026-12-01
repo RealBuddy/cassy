@@ -43,6 +43,15 @@ impl Selection<'_> {
         }) && self.recommended.is_none()
     }
 
+    /// The refusal and receipt list: each canonical account once, with the
+    /// observation behind its exclusion. A duplicate alias adds no evidence.
+    pub(crate) fn excluded_notice(&self, now: DateTime<Utc>) -> String {
+        self.excluded.iter()
+            .filter(|(account, _)| account.flags.duplicate_of.is_none())
+            .map(|(account, why)| format!("{}: {why}{}", account.folder.display(), evidence(account, now)))
+            .collect::<Vec<_>>().join("; ")
+    }
+
     pub(crate) fn exhausted_folder(&self, folder: &Path, now: DateTime<Utc>) -> bool {
         if exhausted_until(folder).is_some_and(|until| until > now) {
             return true;
@@ -57,6 +66,37 @@ impl Selection<'_> {
                 })
             })
     }
+}
+
+/// The observation a decision rests on, with its age: the login answer when the
+/// account is not logged in, otherwise its usage snapshot. Machine-readable
+/// `key=value` pairs; empty for a disabled account, which no observation affects.
+pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
+    if account.flags.disabled {
+        return String::new();
+    }
+    let (label, at) = if account.login_state == LoginState::LoggedIn {
+        ("usage".to_string(), account.usage_observed_at)
+    } else {
+        let state = match account.login_state {
+            LoginState::LoggedIn => "logged_in",
+            LoginState::LoggedOut => "logged_out",
+            LoginState::NeverLoggedIn => "never_logged_in",
+            LoginState::StaleLogin => "stale_login",
+            LoginState::Unknown => "unknown",
+        };
+        (format!("login state={state}"), account.login_observed_at)
+    };
+    let Some(at) = at else { return format!(" [{label} unobserved]") };
+    let seconds = now.signed_duration_since(at).num_seconds();
+    let age = match seconds {
+        ..0 => "future".to_string(),
+        0..120 => format!("{seconds}s"),
+        120..7200 => format!("{}m", seconds / 60),
+        7200..172800 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    };
+    format!(" [{label} observed_at={} age={age}]", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// Pure selection: no clock reads, probes, environment or configuration I/O.
@@ -357,6 +397,7 @@ pub(crate) mod tests {
             identity: None,
             plan: None,
             usage_observed_at: None,
+            login_observed_at: None,
             login_state: LoginState::LoggedIn,
             flags: AccountFlags::default(),
             windows: vec![
