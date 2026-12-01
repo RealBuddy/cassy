@@ -2476,6 +2476,9 @@ async fn premerge_approval_of_a_no_code_spike_covers_the_artifacts_it_reviewed_g
                 epic.task_type = TaskType::Epic;
                 epic.demo_statement = "Operators read the published report".into();
                 f.put(&epic);
+                let dir = crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(&f.cas_dir(), &epic).unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("LEDGER.md"), "# Report notes\n").unwrap();
             }
             _ => {}
         }
