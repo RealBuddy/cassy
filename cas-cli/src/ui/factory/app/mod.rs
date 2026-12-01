@@ -5942,11 +5942,12 @@ mod tests {
         parked.status = TaskStatus::AwaitingMerge;
         parked.assignee = Some(worker.id.clone());
         stores.task_store.update(&parked).unwrap();
+        let merge = refresh(&mut app);
         assert!(matches!(
-            refresh(&mut app).as_slice(),
+            merge.as_slice(),
             [SupervisorActionableState::MergeBranches { branches }]
                 if branches.iter().map(|(task, ..)| task.as_str()).eq([parked.id.as_str()])
-        ));
+        ), "{merge:?}");
 
         for task in [&mut child, &mut parked] {
             task.status = TaskStatus::Closed;
