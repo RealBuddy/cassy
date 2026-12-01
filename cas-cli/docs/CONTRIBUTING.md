@@ -5473,8 +5473,9 @@ alert during the hold; lifting it alone generates no stale READY backlog.
 
 For nightly measurements, use `cas scorecard --since <RFC3339> --until <RFC3339>`.
 The interval is `[since, until)` and both bounds are required, excluding
-`--release`. This mode reads local recorded rows only, without fetching Cloud or
-GitHub. Text and JSON include refusal calls per observed merge, supervisor wake
+`--release`. By default this mode reads local recorded rows only. Add `--capture`
+to fetch and retain GitHub sensors for this window before replay, without pulling
+Cloud. Text and JSON include refusal calls per observed merge, supervisor wake
 latency per harness and issue-filing provenance. Closure receipts are counted by
 their update observation. Successful release reconciliation closes additionally
 record the time the close command completed; historical closes without that
@@ -5482,6 +5483,14 @@ observation remain unknown.
 
 The window's `efficiency.time_sinks` object and text output report:
 
+- `delivery_waterfall`: one row per merged factory PR to `main` in the window,
+  with park, exact-head lane CI, approved verifier dispatch and verdict, PR
+  open, first enqueue, final successful queue run and landing. Queue wait
+  includes requeues. Overlapping completed stages contribute zero rather than
+  double counting; missing timestamps leave adjacent durations unknown. Text
+  shows the per-delivery table and median/p90 by phase. JSON also keeps source
+  timestamps and run IDs. PR and Actions capture coverage is separate; a
+  capture checks workflow starts up to two days before the window.
 - Per-task first-lifecycle phases: creation to start, implementation to first
   review/park, review to park, park to train, train to main, and main to
   publication. Intervals are clipped to the requested window. Median/p90 use
@@ -5510,8 +5519,45 @@ The window's `efficiency.time_sinks` object and text output report:
   unattributed turns mean these are lower bounds. A close or train merge alone
   never counts as shipping.
 
+Seven more items live in `ledger_time_sinks_detail.rs` and are flattened into
+`efficiency.time_sinks`. Each reads recorded rows only; a source no producer
+keeps is a stated reason or count, never a zero.
+
+- `phase_boundaries`: eleven ordered boundaries (created, assigned, first turn,
+  first commit, park, review start, review verdict, queue entry, main, tag,
+  issue closed). Each adjacent pair reports completed minutes by end in the
+  window, a missing-boundary count, tasks that ended there, censored tasks and
+  order violations; a boundary source that errors is named in
+  `unavailable_sources`.
+- `worker_states`: alive minutes partitioned into compiling (worker-run spans),
+  paired tool-call time and time in the turn outside those calls, unsplit
+  turns when call timings are incomplete or unavailable, waiting on CI, review or
+  supervisor, leased-unattributed, idle with ready work and idle with nothing
+  ready. Ready spans are rebuilt from tasks, requires-start dependencies,
+  claims and starts.
+- `reminders`: fired reminders against the turns they woke, per recipient role,
+  as acted, no-op or no turn, with latency.
+- `ci_load`: reruns (attempt greater than one within a workflow run ID), jobs
+  missing identity, peak running and queued jobs, and minutes with a queue or
+  at peak, both overall and by runner pool. Pool capacity is not recorded;
+  queue pressure is not proof the pool was full.
+- `review_deliveries`: rounds per task and cycle, minutes per round, outcomes,
+  provenance, and new findings (`from-finding`, `reach:*` labels) attributed to the
+  delivery task. Later judgments use recorded reach transitions rather than a
+  finding's current labels.
+- `peer_action`: admitted and end-to-end latency to a peer-woken action, plus
+  routable slots and idle worker slots in capped-capacity samples. Retained turns identify a peer wake, not the exact
+  message, so matching uses recipient and time without reusing a turn.
+- `model_cost`: turns, minutes and input, output and cached-input tokens by
+  harness/model, by phase and for shipped fixes.
+
+Queue entries come from the retained GitHub PR timeline, not a guessed epoch
+from the first queue run. `capped_capacity` is sampled when routing a build
+with `auto_route_builds` on; nothing is recorded between attempts.
+
 `efficiency_observations` is a local, idempotent telemetry table populated by
-successful MCP retries, accepted peer messages and successful issue closes.
+successful MCP retries, accepted peer messages, successful issue closes, and
+finding reclassifications.
 It does not change action admission. The top-five ranking compares recorded
 worker, task, message, recovery and job minutes; categories overlap and must
 not be added together. Missing sources are excluded from that ranking.

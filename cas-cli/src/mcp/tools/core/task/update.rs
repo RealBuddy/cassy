@@ -2038,10 +2038,12 @@ impl CasCore {
             task.priority = priority;
         }
 
-        if triaged_labels != task.labels {
-            task.labels = triaged_labels;
+        let previous_labels = if triaged_labels != task.labels {
             changes.push("labels");
-        }
+            Some(std::mem::replace(&mut task.labels, triaged_labels))
+        } else {
+            None
+        };
 
         if let Some(description) = req.description {
             task.description = description;
@@ -3082,6 +3084,12 @@ impl CasCore {
             record_source_rebind(&self.cas_root, &task.id, audit);
         }
 
+        if let Some(previous) = previous_labels {
+            crate::efficiency_facts::finding_reclassified(
+                &self.cas_root, &task.id, &previous, &task.labels, chrono::Utc::now(),
+            );
+        }
+
         crate::epic_design_review::observe(&self.cas_root, &task.id)
             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR,
                 format!("Task updated, but epic design review trigger could not be evaluated: {error}")))?;
@@ -3441,6 +3449,24 @@ mod status_transition_tests {
         assert_eq!(stored.priority, Priority(2));
         assert!(stored.labels.iter().any(|l| l == "incident"));
         assert_eq!(stored.design, "x");
+        let observations = || -> i64 {
+            let db = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
+            if !db.table_exists(None, "efficiency_observations").unwrap() {
+                return 0;
+            }
+            db.query_row(
+                "SELECT count(*) FROM efficiency_observations WHERE kind='finding_judged_theoretical'
+                 AND json_extract(payload,'$.task_id')=?1",
+                [&task.id], |row| row.get(0),
+            ).unwrap()
+        };
+        assert_eq!(observations(), 0);
+        let theoretical: TaskUpdateRequest = serde_json::from_value(serde_json::json!({
+            "id": task.id, "labels": "reach:theoretical",
+        })).unwrap();
+        core.cas_task_update(Parameters(theoretical)).await.unwrap();
+        assert!(tasks.get(&task.id).unwrap().labels.iter().any(|label| label == "reach:theoretical"));
+        assert_eq!(observations(), 1);
     }
 
     #[tokio::test]
