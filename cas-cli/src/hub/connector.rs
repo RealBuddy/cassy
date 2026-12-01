@@ -469,7 +469,7 @@ mod tests {
         use crate::ui::factory::relay_token;
         use tokio_tungstenite::tungstenite::Error;
         let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("hub");
+        let root = home.path().canonicalize().unwrap().join("hub");
         let old = relay_token::mint(&root, "rotation").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
