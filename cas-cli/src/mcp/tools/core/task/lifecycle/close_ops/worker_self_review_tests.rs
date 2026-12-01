@@ -279,6 +279,7 @@ fn worker_self_review_is_advisory_and_never_approves_merge_cas_634f5() {
             run(repo, &["rev-parse", "main"]),
             run(repo, &["rev-parse", "origin/main"])
         );
+        let current = core.open_task_store().unwrap().get(&task.id).unwrap();
         park(&current, &second).unwrap();
         let parked = core.open_task_store().unwrap().get(&task.id).unwrap();
         assert_eq!(parked.status, TaskStatus::AwaitingMerge);
