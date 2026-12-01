@@ -2595,6 +2595,62 @@ async fn park_warns_on_a_gate_code_allocated_on_an_unmerged_remote_peer_cas_0c21
 }
 
 #[tokio::test]
+async fn park_refuses_a_gate_code_another_task_reserved_in_the_store_gh_2496() {
+    let mut env = test_env();
+    let fixture = rebound_merge_fixture(&mut env).await;
+    let repo = &fixture.repo.root;
+    let worker = &fixture.worker;
+    let target = "epic/rebound";
+    run_git(&["switch", target], repo);
+    std::fs::create_dir_all(repo.join("cas-cli")).unwrap();
+    std::fs::write(repo.join("cas-cli/build.rs"), "").unwrap();
+    run_git(&["add", "cas-cli/build.rs"], repo);
+    run_git(&["commit", "-m", "seed registry scope"], repo);
+    run_git(&["push", "origin", target], repo);
+    run_git(&["merge", "--no-edit", target], worker);
+
+    let commit_gate = |code: &str| {
+        std::fs::create_dir_all(worker.join("scripts")).unwrap();
+        std::fs::write(worker.join("scripts/alice.registry"), format!("# gate[{code} repair]: Fixture gate\n")).unwrap();
+        run_git(&["add", "scripts/alice.registry"], worker);
+        run_git(&["commit", "-m", "cas-e429: allocate gate"], worker);
+        run_git(&["push", "origin", fixture.branch.as_str()], worker);
+        git_stdout(worker, &["rev-parse", "HEAD"])
+    };
+    let colliding = commit_gate("G-999");
+
+    let tasks = open_task_store(&fixture.cas_root).unwrap();
+    let mut task = tasks.get("cas-e429").unwrap();
+    task.status = TaskStatus::InProgress;
+    task.deliverables.parked_branch = None;
+    task.deliverables.factory_branch_anchor = Some(colliding.clone());
+    tasks.update(&task).unwrap();
+    let mut peer_task = Task::new("cas-f429".into(), "Peer reserves a gate".into());
+    peer_task.status = TaskStatus::InProgress;
+    peer_task.assignee = Some("bob".into());
+    peer_task.notes = "[2026-12-01 15:14] 🔖 G-CODE-CLAIM: G-999".into();
+    peer_task.deliverables.work_target = task.deliverables.work_target.clone();
+    tasks.create_atomic(&peer_task, &[], Some("epic-rebound"), None).unwrap();
+
+    env.set_current_dir(worker);
+    let service = delivery_service(&fixture.cas_root, "rebound-worker");
+    let close = |tip: &str| Parameters(task_req(serde_json::json!({
+        "action": "close", "id": task.id, "reason": format!("PASS {tip}: fixture proof"),
+    })));
+    let refused = get_text(&service.task(close(&colliding)).await.unwrap());
+    assert!(cas::gates::codes_in(&refused).contains(&"G-160"), "{refused}");
+    assert!(refused.contains("G-999") && refused.contains("cas-f429"), "{refused}");
+    assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
+
+    let free = commit_gate("G-998");
+    let mut task = tasks.get(&task.id).unwrap();
+    task.deliverables.factory_branch_anchor = Some(free.clone());
+    tasks.update(&task).unwrap();
+    let parked = get_text(&service.task(close(&free)).await.unwrap());
+    assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::AwaitingMerge, "{parked}");
+}
+
+#[tokio::test]
 async fn cas_9533_first_park_binds_pushed_freshness_and_generated_head() {
     let mut env = test_env();
     for continuation in ["generated", "foreign"] {
