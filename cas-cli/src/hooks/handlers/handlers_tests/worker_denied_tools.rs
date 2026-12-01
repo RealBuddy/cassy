@@ -375,6 +375,37 @@ p.write_text(s.replace('old', new))"#;
     }
 }
 
+/// GH #2556: `apply_patch` reads a quoted heredoc body as patch text and runs
+/// nothing, so a fixture that spells a store path is data. An expanded body, a
+/// different consumer and a later real read stay refused.
+#[test]
+fn worker_apply_patch_fixture_text_is_data_gh_2556() {
+    let (_env, cwd) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let patch = r#"*** Begin Patch
+*** Add File: replay/driver.py
++import json
++CASE = {"tool_name": "Read", "tool_input": {"file_path": "~/.config/neonctl/credentials.json"}}
++print(json.dumps(CASE))
+*** End Patch"#;
+    let run = |command: &str| denial(handle_pre_tool_use(&bash(command, cwd.path()), Some(&cas_root)).unwrap());
+    for command in [
+        format!("apply_patch <<'PATCH'\n{patch}\nPATCH"),
+        format!("cd '{}' && apply_patch <<'PATCH'\n{patch}\nPATCH", project.path().display()),
+    ] {
+        assert_eq!(run(&command), None, "{command}");
+    }
+    for command in [
+        format!("apply_patch <<PATCH\n{patch}\nPATCH"),
+        format!("cat <<'PATCH' > replay.txt\n{patch}\nPATCH"),
+        format!("apply_patch <<'PATCH'\n{patch}\nPATCH\ncat ~/.config/neonctl/credentials.json"),
+    ] {
+        let reason = run(&command).unwrap_or_else(|| panic!("allowed: {command}"));
+        assert!(reason.contains("[H-09]"), "{command}: {reason}");
+    }
+}
+
 #[test]
 fn worker_python_source_edit_cannot_hide_live_reads_cas_5d392() {
     let (_env, cwd) = role_env("worker");
