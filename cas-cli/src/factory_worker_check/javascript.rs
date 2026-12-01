@@ -2350,12 +2350,35 @@ fn runner_path(repo: &Path, package: &Path, runner: &str) -> Result<PathBuf> {
             return Ok(executable);
         }
         if current == repo || !current.pop() {
-            bail!(
-                "{runner} is not installed locally for {}",
-                package.display()
-            );
+            break;
         }
     }
+    if runner != "playwright" {
+        bail!("{runner} is not installed locally for {}", package.display());
+    }
+    let path = std::env::var_os("PATH");
+    let executable = path.iter().flat_map(|path| std::env::split_paths(path))
+        .map(|dir| dir.join(runner))
+        .find(|candidate| {
+            let Ok(metadata) = candidate.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        });
+    if let Some(executable) = executable {
+        return Ok(std::path::absolute(executable)?);
+    }
+    bail!(
+        "Playwright is unavailable for {}. Install it locally or put the external playwright executable on PATH and set NODE_PATH for external test modules.",
+        package.display()
+    );
 }
 
 /// The one execution boundary (GH #2369): a selection that cannot run a test,
@@ -4152,6 +4175,31 @@ process.exit(listed.length ? 0 : 1);
     /// which lists no such spec, so no stability proof could be earned.
     #[test]
     fn playwright_spec_runs_under_the_config_that_lists_it_gh2195() {
+        const CHILD_BIN: &str = "CAS_TEST_CAPPED_PLAYWRIGHT_BIN";
+        use std::os::unix::fs::PermissionsExt;
+
+        let Some(external_bin) = std::env::var_os(CHILD_BIN).map(PathBuf::from) else {
+            let external = tempfile::tempdir().unwrap();
+            let bin = external.path().join("node_modules/.bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let playwright = bin.join("playwright");
+            std::fs::write(&playwright, "#!/bin/sh\nexit 73\n").unwrap();
+            std::fs::set_permissions(&playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let original_path = std::env::var_os("PATH").unwrap();
+            let path = std::env::join_paths(
+                std::iter::once(bin.clone()).chain(std::env::split_paths(&original_path)),
+            ).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "factory_worker_check::javascript::tests::playwright_spec_runs_under_the_config_that_lists_it_gh2195", "--nocapture"])
+                .env(CHILD_BIN, bin)
+                .env("PATH", path)
+                .output().unwrap();
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert_eq!(std::fs::read_to_string(playwright).unwrap(), STAND_IN_PLAYWRIGHT);
+            return;
+        };
+        let _env = crate::test_support::TestEnvGuard::temp_home();
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = Command::new("git").current_dir(repo.path())
@@ -4171,12 +4219,12 @@ process.exit(listed.length ? 0 : 1);
         write("playwright.config.js", "module.exports = { testDir: 'e2e' };");
         write("playwright.hermetic.config.js", "module.exports = { testDir: 'tests/e2e' };");
         write("node_modules/.bin/playwright", STAND_IN_PLAYWRIGHT);
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(repo.path().join("node_modules/.bin/playwright"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let local_playwright = repo.path().join("node_modules/.bin/playwright");
+        std::fs::set_permissions(&local_playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
         // GH #2349: Playwright greps the title followed by the tags, so a test
         // declared with the tag option is `title @tag`. One spec holds tests
         // whose titles share a prefix, tagged or not; each must run alone.
-        write(".gitignore", ".ran\n");
+        write(".gitignore", ".ran\nnode_modules/\n");
         write(".record-runs", "");
         let spec = "tests/e2e/sign-in.spec.ts";
         let source = |body: &str| format!(
@@ -4217,6 +4265,10 @@ process.exit(listed.length ? 0 : 1);
         // test, and a zero-test run is no proof.
         let default = repo.path().join("playwright.config.js");
         assert!(execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&default), &tests, None, &[]).is_err());
+
+        std::fs::rename(local_playwright, external_bin.join("playwright")).unwrap();
+        let proof = execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&explicit), &tests, None, &[]).unwrap();
+        assert_eq!(proof.tests, tests);
     }
 
     /// A config-free global test resolves its runner from package metadata;
