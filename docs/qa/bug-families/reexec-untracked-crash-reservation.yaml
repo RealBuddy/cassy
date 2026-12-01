@@ -1,6 +1,0 @@
-title: A worker-name reservation with no job behind it must not block daemon reexec
-statement: Mark a crashed worker without registering its cleanup job, then request reexec. The reservation is released and the handoff proceeds; a live cleanup for another worker still blocks and is named.
-found: After an in-session update, four crash cleanups showed as occurrence=untracked elapsed=unknown and reexec refused until a full factory restart (GH #2356).
-tasks: [cas-d9d31]
-fixed_by: [cas-d9d31]
-journeys: [FACTORY-SUPERVISE]

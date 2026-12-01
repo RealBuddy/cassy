@@ -1,3 +1,0 @@
-### Fixed — Factory supervisor
-
-- **A ready backlog no longer wakes an idle supervisor** — Was: the director fired a `supervisor_stalled` blocker every 10-30 minutes with "Drive to the exit: spawn worker(s) for ready/open task(s) …", and after unanswered wakes the daemon spawned workers for that backlog itself. Overnight Nov 30 to Dec 1 it woke supervisors on every factory without staffing anything, because the operator decides what runs. Now: only the focused epic's exit steps (merge a ready delivery, close an already-merged one, assemble the epic) produce the stall wake; ready or open tasks alone never do, and the daemon no longer staffs ready work on its own.

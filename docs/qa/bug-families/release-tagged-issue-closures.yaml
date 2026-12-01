@@ -1,7 +1,0 @@
-title: Release reports attribute post-publication issue closures
-statement: An issue closed at or after publication with a comment linking the exact release counts once at its observed closure time, even outside the PR window.
-found: The refreshed report for v4.53.0 counted no issues because the post-publication closures were not referenced in the release PR or changelog.
-tasks: [cas-0b51]
-fixed_by: [cas-0b51]
-journeys: [CLI-RELEASE]
-invariants: []

@@ -1,5 +1,0 @@
-title: Already submitted deliveries must not be dispatched again
-statement: Leave a task Open with only its recorded start, then push its branch. Confirm it is omitted from ready and available lists and the idle-supervisor nudge while an open or queued PR carries the tip, or once the target contains it, and that an explicit spawn refuses without replacing the assignee. A pushed branch with no PR and no landing must stay dispatchable.
-tasks: [cas-5b43]
-fixed_by: [cas-5b43]
-journeys: [FACTORY-SUPERVISE, FACTORY-SPAWN]

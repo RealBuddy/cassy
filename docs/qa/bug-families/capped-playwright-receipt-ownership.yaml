@@ -1,4 +1,0 @@
-title: Capped Playwright attribution ignores stale journey receipt owners
-statement: Leave a desktop-light receipt owner from a capped responsive journey, then run the default Playwright scope and compare failures against the exact base. The default run and both replays must use their own receipt outputs, without deleting or reusing the earlier owner's files. Genuine matching failures remain comparable across output paths.
-tasks: [cas-8a51]
-journeys: [FACTORY-CLOSE]

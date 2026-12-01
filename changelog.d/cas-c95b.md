@@ -1,3 +1,0 @@
-### Fixed — Codex workers
-
-- **A Codex spawn blocked by differing hooks names a step that clears it** — Was: when a worker's branch (such as an epic) changed `.codex/hooks.json` and the main checkout, level with its remote, still had the old copy, the refusal told you to run `git pull` or `git checkout`, neither of which could change the outcome. Now: the refusal prints a command only when it will clear the difference (restore an edited file, pull an upstream that carries the worker's hooks); otherwise it says the hooks change must reach the main checkout first and that a Claude worker can take the task meanwhile.
