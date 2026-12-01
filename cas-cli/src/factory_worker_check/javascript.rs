@@ -2455,7 +2455,8 @@ fn execute_selection(
     let mut inactive = BTreeSet::new();
     let mut attribution_notes = Vec::new();
     // GH #2172: a Playwright run writes its reports under the task's artifact
-    // directory; a failure keeps them so the traces it printed stay readable.
+    // directory; a failure keeps them so the traces it printed stay readable,
+    // and (GH #2304) a pass keeps the captures it wrote.
     let reports = if runner == "playwright" {
         let parent = javascript_reports_parent(cas_root, repo);
         std::fs::create_dir_all(&parent)?;
@@ -2722,6 +2723,9 @@ fn execute_selection(
     if super::clean_head(repo)? != head {
         bail!("repository changed during JavaScript stability run");
     }
+    if runner == "playwright" && let Some(kept) = keep_passed_playwright_evidence(reports) {
+        println!("playwright: PASS {head} evidence (frames, traces, receipts) kept at {}", kept.display());
+    }
     let proof = Proof {
         runner: runner.to_string(),
         tests: tests.iter().filter(|test| !inactive.contains(*test)).cloned().collect(),
@@ -2767,6 +2771,26 @@ fn retain_vitest_reports(cas_root: &Path, repo: &Path, head: &str, reports: &Pat
     }
     anyhow::ensure!(count > 0, "no Vitest JSON report was produced");
     Ok(kept.keep())
+}
+
+/// GH #2304: bytes one task's worker-check directory may hold before a
+/// passing run's captures are dropped; failure evidence is never capped.
+const PASSED_EVIDENCE_BUDGET: u64 = 256 << 20;
+
+/// GH #2304: a passing run that wrote captures keeps them beside the failure
+/// evidence, where a QA ledger can cite them; one that wrote none leaves
+/// nothing behind.
+fn keep_passed_playwright_evidence(reports: tempfile::TempDir) -> Option<PathBuf> {
+    let files = |root: &Path| walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .fold((0u64, 0u64), |(count, bytes), entry| (count + 1, bytes + entry.metadata().map_or(0, |meta| meta.len())));
+    if files(&reports.path().join("playwright-output")).0 == 0 { return None; }
+    let held = files(reports.path().parent()?).1;
+    if held > PASSED_EVIDENCE_BUDGET {
+        eprintln!("Playwright captures of the passing run were not kept: the task's worker-check directory holds {held} bytes, over the {PASSED_EVIDENCE_BUDGET} byte budget");
+        return None;
+    }
+    Some(reports.keep())
 }
 
 /// Where failure reports live: the task's artifact directory, or a shared
@@ -5329,6 +5353,59 @@ esac
                 assert!(!retained.contains(secret));
             }
         }
+    }
+
+    /// GH #2304: a passing capped journey run printed its stability PASS and then
+    /// deleted the frames and traces it wrote, so no QA ledger could cite them.
+    #[cfg(unix)]
+    #[test]
+    fn passing_playwright_captures_outlive_worker_check_gh2304() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(repo.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let write = |path: &str, text: &str| {
+            let path = repo.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        git(&["init", "--quiet"]);
+        write("package.json", "{}");
+        write("playwright.config.js", "module.exports = { testDir: 'e2e' };");
+        write("e2e/journey.spec.ts", "import { test } from '@playwright/test';\ntest('captures', async () => {});\n");
+        // The passing stand-in writes a frame and a trace under `--output`, as a journey project does.
+        let scratch = tempfile::tempdir().unwrap();
+        let stand_in = scratch.path().join("stand-in.js");
+        std::fs::write(&stand_in, STAND_IN_PLAYWRIGHT).unwrap();
+        let bin = repo.path().join("node_modules/.bin/playwright");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, format!(
+            "#!/bin/sh\nout=; prev=\nfor arg in \"$@\"; do [ \"$prev\" = --output ] && out=$arg; prev=$arg; done\n\
+             [ -n \"$out\" ] && mkdir -p \"$out/captures-chromium\" && printf frame > \"$out/captures-chromium/frame.png\" && printf trace > \"$out/captures-chromium/trace.zip\"\n\
+             exec node {} \"$@\"\n", stand_in.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(".gitignore", "node_modules/\n");
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "journey"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let cas_root = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::write(cas_root.path().join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts.path().display().to_string())).unwrap();
+
+        execute_tests(cas_root.path(), repo.path(), &head, "playwright", None, &[id("e2e/journey.spec.ts", "captures")], None, &[]).unwrap();
+        let kept: Vec<PathBuf> = walkdir::WalkDir::new(artifacts.path()).into_iter().filter_map(Result::ok)
+            .filter(|entry| entry.file_name() == "frame.png").map(|entry| entry.into_path()).collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read(kept[0].with_file_name("trace.zip")).unwrap(), b"trace");
+        // Contained: nothing leaked into the checkout.
+        assert_eq!(git(&["status", "--porcelain"]), "");
     }
 
     #[test]
