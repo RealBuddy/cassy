@@ -25669,9 +25669,11 @@ pub(crate) fn release_delivery_has_source(
 /// reads later edits as drops: a sibling's merge resolution rewriting the
 /// delivered lines, a rebuilt bundle, or the task's own sync merge resolving
 /// an earlier draft. A dropped path is a real revert only when the task's
-/// net range no longer changes it, a revert commit outside the task's own
-/// first-parent work touches it, the target deleted it, or the target holds
-/// the pre-delivery content again. Any other drop is evolution.
+/// net range no longer changes it, a revert commit after the anchor touches
+/// it, the target deleted it, or the target holds the pre-delivery content
+/// again. Any other drop is evolution. A revert inside the delivered range
+/// (the task's own, or a sibling's merged in) is already in the anchor's net
+/// range and reverts nothing the release shipped (GH #2410, v4.53.0 cas-faa9).
 pub(crate) fn release_dropped_path_reverted(
     repo: &std::path::Path,
     base: &str,
@@ -25695,14 +25697,14 @@ pub(crate) fn release_dropped_path_reverted(
     if !net_changes || (exists(anchor) && !exists(target)) {
         return true;
     }
-    let (Some(own), Some(history)) = (
-        text(&["rev-list", "--first-parent", &format!("{base}..{anchor}")]),
+    let (Some(delivered), Some(history)) = (
+        text(&["rev-list", &format!("{base}..{anchor}")]),
         text(&["log", "--full-history", "--no-renames", "--format=%H%x1f%B%x1e", &format!("{base}..{target}"), "--", path]),
     ) else {
         return true;
     };
     let imported_revert = history.split('\u{1e}').filter_map(|record| record.trim().split_once('\u{1f}'))
-        .any(|(sha, message)| !own.lines().any(|commit| commit == sha)
+        .any(|(sha, message)| !delivered.lines().any(|commit| commit == sha)
             && delivery_evolution::is_revert_message(message));
     // The inverse patch applied in reverse is the delivery applied forward:
     // it applies only where the target again has the pre-delivery content.

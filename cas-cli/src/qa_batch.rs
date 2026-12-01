@@ -342,7 +342,10 @@ pub(crate) fn resolve_release_inventory(
             issue(ReleaseInventoryCode::Cancelled);
             continue;
         }
-        if quarantined.contains(&id) {
+        // A marker holds a member the release would still close. A closed
+        // member whose delivery maps into the release has nothing to hold, and
+        // a marker written before it shipped cannot undo that (GH #2410).
+        if quarantined.contains(&id) && !(t.status == TaskStatus::Closed && mapped.is_some()) {
             issue(ReleaseInventoryCode::Quarantined);
         }
         let parent = dependencies
