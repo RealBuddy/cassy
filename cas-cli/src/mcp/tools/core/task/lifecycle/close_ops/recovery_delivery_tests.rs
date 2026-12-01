@@ -3325,3 +3325,32 @@ async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
         assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
     }
 }
+
+/// GH #2307: the epic's PR carried a parked child into the trunk and the epic
+/// branch was then deleted everywhere. The receipt is published and the lane
+/// is intact, so recovery and close must resolve it instead of blaming either.
+#[tokio::test]
+async fn published_child_delivery_resolves_when_epic_target_is_gone_gh2307() {
+    let mut env = TestEnvGuard::temp_home();
+    let target = "epic/retired-lane-cas-gone2";
+    let (f, supervisor, tasks) = parked_for(&mut env, target).await;
+    let repo = f.dir.path();
+    git(repo, &["merge", "-q", "--no-ff", BRANCH, "-m", "Merge pull request #7 from factory/recovered-worker"]);
+    git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(repo, &["branch", "-D", target]);
+    git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{target}")]);
+    let before = tasks.get(TASK).unwrap();
+
+    let recovered = supervisor.recover_task_delivery(TASK, &f.final_tip, "Reviewed the published delivery");
+    assert!(recovered.is_ok(), "{recovered:?}");
+
+    let closed = supervisor.cas_task_close(Parameters(TaskCloseRequest {
+        id: TASK.into(), reason: Some("Reviewed the published delivery".into()),
+        commit_receipt: Some(f.final_tip.clone()), supervisor_override: None,
+        no_delivery: None, stranded_branch_override: None, search_manifest: None,
+    })).await.map(text);
+    let message = closed.unwrap_or_else(|error| error.message.to_string());
+    assert!(!message.contains("lane history"), "{message}");
+    assert!(!message.contains("is not an ancestor of epic/"), "{message}");
+    let _ = before;
+}
