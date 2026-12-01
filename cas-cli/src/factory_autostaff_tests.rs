@@ -13,7 +13,15 @@ fn fixture() -> Fixture {
     let mut env = crate::test_support::TestEnvGuard::temp_home();
     env.set("CAS_FACTORY_BUILD_GUARD", "off");
     let project = tempfile::TempDir::new().unwrap();
-    let root = crate::store::init_cas_dir(&project.path().canonicalize().unwrap()).unwrap();
+    let repo = project.path().canonicalize().unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        let status = std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let root = crate::store::init_cas_dir(&repo).unwrap();
     // A harness with no account probe, so the spawn body does not depend on
     // which CLIs this machine is logged in to.
     let path = root.join("config.toml");
