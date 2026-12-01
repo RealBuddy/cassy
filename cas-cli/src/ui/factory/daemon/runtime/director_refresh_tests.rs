@@ -950,13 +950,12 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         return;
     }
     for scenario in [
-        "superseded",
         "superseded_queued",
         "missing",
         "shutdown",
         "merged_fallback",
-        "superseded_refused",
-        "superseded_unreported",
+        "refused",
+        "unreported",
     ] {
         let mut fixture = crate::ui::factory::app::merge_alert_tests::Fixture::new();
         fixture.ci(Some("failure"));
@@ -966,7 +965,7 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         attach_supervisor_pty(
             &mut daemon,
             cas_dir.parent().unwrap(),
-            if matches!(scenario, "superseded_refused" | "superseded_unreported") {
+            if matches!(scenario, "refused" | "unreported") {
                 cas_mux::SupervisorCli::Codex
             } else {
                 cas_mux::SupervisorCli::Claude
@@ -989,16 +988,9 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         assert!(!prompts[0].is_merge_ready());
         assert!(prompts[0].text.contains("CI failed"));
         let original_tip = prompts[0].merge_alert.as_ref().unwrap().factory_tip.clone();
-        if scenario.starts_with("superseded") && scenario != "superseded_queued" {
-            let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
-            let mut task = tasks.get("cas-9efb-test").unwrap();
-            task.deliverables.decline_factory_branch_anchor();
-            task.status = cas_types::TaskStatus::Open;
-            tasks.update(&task).unwrap();
-        }
         let mut refresh = DirectorRefresh::new();
         let worker = super::super::store_worker::global();
-        if scenario == "superseded_refused" {
+        if scenario == "refused" {
             daemon.queue_jobs.close_lanes_for_test();
             daemon
                 .deliver_director_events(
@@ -1012,7 +1004,7 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
                 )
                 .await;
         } else {
-            let gate = (scenario == "superseded_unreported").then(|| Arc::new(ReadGate::default()));
+            let gate = (scenario == "unreported").then(|| Arc::new(ReadGate::default()));
             if let Some(gate) = &gate {
                 refresh = DirectorRefresh::new().with_read_gate(Arc::clone(gate));
             }
@@ -1090,12 +1082,6 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         assert_eq!(prompt.retract_task.as_deref(), Some("cas-9efb-test"));
         assert_eq!(prompt.merge_alert.as_ref().unwrap().factory_tip, original_tip,
             "the original delivery identity must survive the queue handoff");
-        if scenario.starts_with("superseded") && scenario != "superseded_queued" {
-            // pin: a withdrawn delivery must be labelled superseded and must never ask for a merge.
-            assert!(prompt.text.contains("Superseded delivery"));
-            // pin: a withdrawn delivery must never instruct a supervisor to merge it.
-            assert!(!prompt.text.contains("MERGE REQUIRED"));
-        }
         if scenario == "superseded_queued" {
             let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
             let mut task = tasks.get("cas-9efb-test").unwrap();
@@ -1106,7 +1092,7 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         if scenario == "merged_fallback" {
             fixture.advance_target(true);
         }
-        if scenario == "superseded_refused" {
+        if scenario == "refused" {
             // Resume the same durable row after the unavailable lanes restart.
             daemon.queue_jobs = super::super::prompt_queue_jobs::QueueJobs::start(
                 cas_dir.clone(),
@@ -1137,7 +1123,8 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         });
         let report = queue.message_delivery_report(row.id).unwrap().unwrap();
         let capture = cas_dir.parent().unwrap().join("input");
-        if scenario == "merged_fallback" {
+        // cas-3e412: a delivery superseded while queued is withdrawn, not relabelled.
+        if matches!(scenario, "merged_fallback" | "superseded_queued") {
             assert_eq!(
                 report.pending_reason,
                 Some(cas_store::PendingReason::SupersededStale)
@@ -1155,12 +1142,7 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
                     // pin: delayed request_changes must render the informational superseded label.
                     // cas-7aca: re-rendered there, it stays whole; an unchanged body is its one-line wake.
                     let wake = format!("(msg {})", row.id);
-                    let expected = if scenario == "superseded_queued" { "Superseded delivery" } else { &wake };
-                    if written.contains(expected) && written.ends_with('\r') {
-                        if scenario.starts_with("superseded") {
-                            // pin: a delivery withdrawn during queue delay must not ask for a merge.
-                            assert!(!written.contains("MERGE REQUIRED"));
-                        }
+                    if written.contains(&wake) && written.ends_with('\r') {
                         assert_eq!(written.matches('\r').count(), 1, "one submitted wake");
                         break;
                     }
@@ -1250,13 +1232,10 @@ async fn cas_91bab_non_green_native_transport_fallbacks() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
         if scenario == "superseded" {
-            // pin: this failure identifies the missing superseded-body batch handoff.
-            assert!(
-                batch.prompts[0].1,
-                "superseded prompt must survive the batch handoff"
-            );
+            // cas-3e412: a superseded delivery is withheld at the batch check.
+            assert!(!batch.prompts[0].1, "a superseded prompt is not delivered");
+            continue;
         }
-        let expected_task = prompts[0].retract_task.clone();
         let expected_text = prompts[0].text.lines().next().unwrap().to_string();
         let capture = cas_dir.parent().unwrap().join("input");
         if matches!(scenario, "missing" | "shutdown" | "merged_fallback") {
@@ -1316,18 +1295,7 @@ async fn cas_91bab_non_green_native_transport_fallbacks() {
         let rows: Vec<super::super::teams::InboxMessage> =
             serde_json::from_str(&std::fs::read_to_string(inbox).unwrap_or_else(|_| "[]".into()))
                 .unwrap();
-        if scenario == "superseded" {
-            assert_eq!(
-                rows.len(),
-                1,
-                "a superseded delivery must reach the teammate inbox"
-            );
-            assert_eq!(rows[0].retract_task, expected_task);
-            // pin: request_changes must reach the supervisor as superseded, without a merge instruction.
-            assert!(rows[0].text.contains("Superseded delivery"));
-            // pin: this heading asks the supervisor to merge a superseded tip.
-            assert!(!rows[0].text.contains("MERGE REQUIRED"));
-        } else if scenario == "merged_fallback" {
+        if scenario == "merged_fallback" {
             // A later marker on the same PTY proves all earlier queued payloads
             // have reached cat before absence of the stale body is judged.
             let name = daemon.app.supervisor_name().to_string();

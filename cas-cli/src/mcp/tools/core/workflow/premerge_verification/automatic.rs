@@ -977,7 +977,7 @@ fn notice(
         .list(None)
         .map_err(|e| e.to_string())?;
     let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-    crate::supervisor_notices::enqueue_with_context(
+    crate::supervisor_notices::enqueue_once(
         &core.cas_root,
         &recipient,
         "premerge_verification",
@@ -1031,7 +1031,7 @@ pub(super) async fn approved(
                 .and_then(|data| data["reason"].as_str());
             let sent = match reason {
                 Some("ci_pending_retry_armed" | "candidate_preparation_pending" | "automatic_verifier_scheduled") =>
-                    notice(core, dispatch, &detail, &format!("{}:{detail}", dispatch.id), "approved"),
+                    notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved"),
                 _ => attention(core, dispatch, &detail),
             };
             sent.map_err(fail)?;
@@ -1042,15 +1042,17 @@ pub(super) async fn approved(
     // call, so no merge receipt reports it. Its landing opens the supervisor's
     // next step (promotion, notes, dependents): one wake per dispatch.
     if landed {
-        let status = core.open_task_store().ok().and_then(|tasks| tasks.get(&dispatch.task_id).ok())
-            .map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
+        let current = core.open_task_store().ok().and_then(|tasks| tasks.get(&dispatch.task_id).ok());
+        let status = current.as_ref().map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
+        let occurrence = current.as_ref().and_then(crate::supervisor_notices::merge_outcome_occurrence)
+            .unwrap_or_else(|| format!("automatic-approval:{}", dispatch.id));
         let woke = (|| -> Result<(), String> {
             let rows = core.open_agent_store().map_err(|e| e.to_string())?.list(None).map_err(|e| e.to_string())?;
             let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-            crate::supervisor_notices::enqueue(&core.cas_root, &recipient, "merge_outcome",
+            crate::supervisor_notices::enqueue_once(&core.cas_root, &recipient, "merge_outcome",
                 &format!("Task {} dispatch {}: approved; the merge landed automatically and the task status is now `{status}`.",
                     dispatch.task_id, dispatch.id),
-                &format!("automatic-approval:{}", dispatch.id)).map_err(|e| e.to_string())
+                &occurrence, None).map_err(|e| e.to_string())
         })();
         if let Err(error) = woke {
             tracing::warn!(task = %dispatch.task_id, %error, "automatic merge landed; supervisor wake not recorded");

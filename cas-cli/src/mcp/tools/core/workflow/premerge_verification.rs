@@ -1366,7 +1366,7 @@ impl CasCore {
             (None, _) if status == VerificationStatus::Approved => "The existing task verifier approved the candidate. Retry this delivery's worktree_merge; an unchanged candidate reuses this verdict. Changed delivery code or review context requires a new review. No worker close retry is needed.".into(),
             _ => "This delivery remains unpublished. Resolve this verdict or return only this delivery for repair; unrelated deliveries may continue.".into(),
         };
-        crate::supervisor_notices::enqueue_with_context(
+        crate::supervisor_notices::enqueue_once(
             &self.cas_root,
             &recipient,
             "premerge_verification",

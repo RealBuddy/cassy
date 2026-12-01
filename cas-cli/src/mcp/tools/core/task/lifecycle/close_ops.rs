@@ -11581,9 +11581,9 @@ impl CasCore {
                         .map(|blockers| blockers.is_empty())
                         .unwrap_or(false);
                     // A task may be locally clear but still wait on an
-                    // unresolved cloud-owned dependency. Never emit a
-                    // ReadyReopened transition until both blocker domains
-                    // agree; a storage failure is fail-closed here.
+                    // unresolved cloud-owned dependency. Never auto-unblock
+                    // until both blocker domains agree; a storage failure is
+                    // fail-closed here.
                     let external_blockers_cleared =
                         cas_store::ExternalTaskDependencyStore::open(&self.cas_root)
                             .and_then(|store| store.list_blocking_for_task(&dependent_task.id))
@@ -11640,14 +11640,11 @@ impl CasCore {
                             format!("{}\n\n{}", dependent_task.notes, unblock_note);
                     }
                     if let Ok(persisted_at) = task_store.update(&dependent_task) {
-                        // cas-062d / cas-17e4: ready/reopened outbox for auto-unblocked dependents.
                         let dep_id = dependent_task.id.clone();
-                        let dep_title = dependent_task.title.clone();
                         let occurrence =
                             super::supervisor_push::occurrence_from_updated_at(persisted_at);
-                        // GH #673: task_ready is also a worker wake. A lifecycle
-                        // relay to the supervisor is not enough for an idle PTY
-                        // worker, whose message delivery is the turn trigger.
+                        // GH #673: an auto-unblock wakes the idle PTY worker, whose
+                        // message delivery is the turn trigger.
                         match super::supervisor_push::queue_auto_unblock_worker_wake(
                             &self.cas_root,
                             &dependent_task,
@@ -11677,34 +11674,8 @@ impl CasCore {
                                 task_id = %dep_id,
                                 blocker = %req.id,
                                 %error,
-                                "cas-673: synthetic auto-unblock wake failed after task_ready"
+                                "cas-673: synthetic auto-unblock wake failed after auto-unblock"
                             ),
-                        }
-                        let actor = self
-                            .get_agent_id()
-                            .ok()
-                            .and_then(|id| {
-                                self.open_agent_store()
-                                    .ok()
-                                    .and_then(|s| s.get(&id).ok())
-                                    .map(|a| a.name)
-                            })
-                            .unwrap_or_else(|| "unknown".into());
-                        if let Err(e) = self.push_task_lifecycle(
-                            &dep_id,
-                            &dep_title,
-                            TaskStatus::Blocked,
-                            TaskStatus::Open,
-                            &actor,
-                            Some("auto-unblocked"),
-                            super::supervisor_push::LifecycleTransition::ReadyReopened,
-                            &occurrence,
-                        ) {
-                            tracing::error!(
-                                task_id = %dep_id,
-                                error = %e,
-                                "supervisor lifecycle push failed after auto-unblock (task remains Open; replay outbox)"
-                            );
                         }
                         auto_unblocked_tasks.push(dep_id);
                     }
@@ -12524,51 +12495,11 @@ impl CasCore {
         let reopen_note = audit::reopen_note(
             task.updated_at, old_status, fresh_scope_dispatch.is_some(), &actor, reason,
         );
-        let actor = format!("{} ({})", actor.name, actor.id).replace(['\n', '\r'], " ");
-        let reason = reason.replace(['\n', '\r'], " ");
         if task.notes.is_empty() {
             task.notes = reopen_note;
         } else {
             task.notes = format!("{}\n\n{}", task.notes, reopen_note);
         }
-        // cas-ec74: the two atomic reopen paths below write `task.updated_at`
-        // through verbatim (it is their optimistic-concurrency key), so this
-        // occurrence is correct for them. The plain `update()` path re-stamps
-        // from the store clock, so that branch refreshes both below.
-        let mut occurrence = super::supervisor_push::occurrence_from_updated_at(task.updated_at);
-        let lifecycle_outbox = if matches!(old_status, TaskStatus::Closed | TaskStatus::Cancelled) {
-            let agent_store = self.open_agent_store().map_err(|error| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!("Failed to prepare reopen lifecycle: {error}")),
-                data: None,
-            })?;
-            let outbox = super::supervisor_push::prepare_task_lifecycle_outbox(
-                agent_store.as_ref(),
-                &task.id,
-                &task.title,
-                old_status,
-                TaskStatus::Open,
-                &actor,
-                req.reason.as_deref(),
-                super::supervisor_push::LifecycleTransition::ReadyReopened,
-                &occurrence,
-            );
-            if outbox.is_some() {
-                crate::store::open_supervisor_queue_store(&self.cas_root).map_err(|error| {
-                    McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed to initialize reopen lifecycle outbox: {error}"
-                        )),
-                        data: None,
-                    }
-                })?;
-            }
-            outbox
-        } else {
-            None
-        };
-
         let direct_write = (fresh_scope_dispatch.is_some() && old_status != TaskStatus::Closed)
             || matches!(old_status, TaskStatus::Closed | TaskStatus::Cancelled);
         if let Some(dispatch) = fresh_scope_dispatch
@@ -12596,7 +12527,6 @@ impl CasCore {
                 old_status,
                 original_updated_at,
                 cas_store::ParentDependencyUpdate::Unchanged,
-                lifecycle_outbox.as_ref(),
             )
             .map_err(|error| McpError {
                 code: ErrorCode::INTERNAL_ERROR,
@@ -12612,7 +12542,6 @@ impl CasCore {
                 message: Cow::from(format!("Failed to update: {e}")),
                 data: None,
             })?;
-            occurrence = super::supervisor_push::occurrence_from_updated_at(task.updated_at);
         }
 
         let sync = direct_write
@@ -12631,37 +12560,6 @@ impl CasCore {
                     )),
                     data: None,
                 })?;
-        }
-
-        // cas-062d / cas-17e4: ready/reopened outbox after successful reopen.
-        if let Err(e) = self.push_task_lifecycle(
-            &req.id,
-            &task.title,
-            old_status,
-            TaskStatus::Open,
-            &actor,
-            Some("reopen"),
-            super::supervisor_push::LifecycleTransition::ReadyReopened,
-            &occurrence,
-        ) {
-            let key = super::supervisor_push::transition_key(
-                &req.id,
-                old_status,
-                TaskStatus::Open,
-                std::env::var("CAS_FACTORY_SESSION").ok().as_deref(),
-                super::supervisor_push::LifecycleTransition::ReadyReopened,
-                &occurrence,
-            );
-            return Err(Self::error(
-                ErrorCode::INTERNAL_ERROR,
-                super::supervisor_push::lifecycle_push_failure_message(
-                    &req.id,
-                    TaskStatus::Open,
-                    super::supervisor_push::LifecycleTransition::ReadyReopened,
-                    &key,
-                    &e,
-                ),
-            ));
         }
 
         let suffix = if fresh_scope_dispatch.is_some() && old_status != TaskStatus::Closed {

@@ -43,9 +43,11 @@ pub(crate) fn arm_event(
         .read(true).write(true).open(root.join("delivery-wakes.lock"))?;
     lock.lock_exclusive()?;
     let reminders = crate::store::open_reminder_store(root)?;
+    // cas-3e412: keyed on (task, event, sha) only. A restarted supervisor has
+    // a new id; reminder delivery already hands a dead target's row to the
+    // live supervisor, so an owner-keyed check re-armed a duplicate.
     if reminders.list_for_task(task)?.iter().any(|row| {
-        row.owner_id == supervisor.id && row.target_id == supervisor.id
-            && row.trigger_event.as_deref() == Some(event)
+        row.trigger_event.as_deref() == Some(event)
             && row.trigger_filter.as_ref() == Some(&filter)
             && (row.status == ReminderStatus::Pending || (!rearm && row.status == ReminderStatus::Fired))
     }) { return Ok(()); }

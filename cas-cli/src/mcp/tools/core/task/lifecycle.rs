@@ -3948,8 +3948,6 @@ impl CasCore {
             };
         }
 
-        // Capture old status before mutation for lifecycle push (cas-062d).
-        let old_status = task.status;
         // A worker has acted on the supervisor's recovery choice; remove the
         // structured rejection-reopen marker so a later unrelated Open state
         // cannot be rendered as waiting on the supervisor.
@@ -4112,53 +4110,10 @@ impl CasCore {
                 }
             }
         }
-        // cas-062d / cas-17e4: durable outbox push after successful start.
         let actor = agent_store
             .get(&agent_id)
             .map(|a| a.name)
             .unwrap_or_else(|_| agent_id.clone());
-        let occurrence = supervisor_push::occurrence_from_updated_at(task.updated_at);
-        let push_note = match self.push_task_lifecycle(
-            &req.id,
-            &task.title,
-            old_status,
-            TaskStatus::InProgress,
-            &actor,
-            None,
-            supervisor_push::LifecycleTransition::Started,
-            &occurrence,
-        ) {
-            Ok(supervisor_push::LifecyclePushResult::Enqueued { notification_id })
-            | Ok(supervisor_push::LifecyclePushResult::Recovered { notification_id }) => {
-                format!("\n\n📡 Supervisor notified (lifecycle event id={notification_id})")
-            }
-            Ok(supervisor_push::LifecyclePushResult::AlreadyComplete { .. }) => {
-                "\n\n📡 Supervisor lifecycle event already complete (outbox)".to_string()
-            }
-            Ok(supervisor_push::LifecyclePushResult::NoSupervisor
-                | supervisor_push::LifecyclePushResult::Superseded) => String::new(),
-            Err(e) => {
-                let key = supervisor_push::transition_key(
-                    &req.id,
-                    old_status,
-                    TaskStatus::InProgress,
-                    std::env::var("CAS_FACTORY_SESSION").ok().as_deref(),
-                    supervisor_push::LifecycleTransition::Started,
-                    &occurrence,
-                );
-                // gate[G-18 start]: Lifecycle outbox push failure on start
-                return Err(Self::error(
-                    ErrorCode::INTERNAL_ERROR,
-                    crate::gates::tag("G-18", supervisor_push::lifecycle_push_failure_message(
-                        &req.id,
-                        TaskStatus::InProgress,
-                        supervisor_push::LifecycleTransition::Started,
-                        &key,
-                        &e,
-                    )),
-                ));
-            }
-        };
 
         // For subtasks, show parent epic's worktree; for epics, show newly created worktree
         let wt_info = parent_worktree_info.or(worktree_info).unwrap_or_default();
@@ -4367,7 +4322,7 @@ impl CasCore {
         };
 
         Ok(Self::success(format!(
-            "Started task: {} - {}\nDelivery mode: {}{}{}{repair_brief}{}{}{}{}{}{}{}{}{}{}{}{}",
+            "Started task: {} - {}\nDelivery mode: {}{}{}{repair_brief}{}{}{}{}{}{}{}{}{}{}{}",
             req.id,
             task.title,
             task.delivery_mode,
@@ -4387,7 +4342,6 @@ impl CasCore {
             self.workflow_guidance(),
             start_guidance,
             predicted_impact,
-            push_note,
         )))
     }
 }
@@ -6794,6 +6748,20 @@ mod preassigned_start_message_order_tests {
         assert_eq!(
             task_store.get(&task.id).unwrap().status,
             TaskStatus::InProgress
+        );
+        // cas-3e412: the supervisor assigned this work; a start is not relayed back.
+        assert!(
+            prompt_queue
+                .peek_unseen_for_recipient(supervisor_name, Some(factory_session), 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            crate::store::open_supervisor_queue_store(temp.path())
+                .unwrap()
+                .pending_count("supervisor-agent")
+                .unwrap(),
+            0
         );
     }
 

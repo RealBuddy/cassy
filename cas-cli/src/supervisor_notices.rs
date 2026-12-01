@@ -100,6 +100,27 @@ pub(crate) fn enqueue_with_context(
     enqueue_keyed(root, recipient, kind, detail, &key, context)
 }
 
+/// cas-3e412: one notice per `occurrence` whoever the recipient is, so a
+/// supervisor restart or a re-resolved owner does not repeat it.
+pub(crate) fn enqueue_once(
+    root: &Path,
+    recipient: &Recipient,
+    kind: &str,
+    detail: &str,
+    occurrence: &str,
+    context: Option<serde_json::Value>,
+) -> Result<(), crate::error::CasError> {
+    let key = format!("supervisor-notice:{kind}:{occurrence}");
+    enqueue_keyed(root, recipient, kind, detail, &key, context)
+}
+
+/// cas-3e412: a merge outcome is reported once per (task, delivered tip,
+/// resulting status); a fail-then-land at one tip still reports the landing.
+pub(crate) fn merge_outcome_occurrence(task: &cas_types::Task) -> Option<String> {
+    let tip = task.deliverables.factory_branch_anchor.as_deref()?;
+    Some(format!("{}:{tip}:{}", task.id, task.status))
+}
+
 /// Keep routing identity separate from the operator-facing summary.
 pub(crate) fn enqueue_with_summary(
     root: &Path,

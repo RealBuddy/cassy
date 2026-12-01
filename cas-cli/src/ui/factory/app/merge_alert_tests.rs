@@ -1115,16 +1115,8 @@ fn cas_3f728_release_uses_original_delivery_and_labels_request_changes() {
                 "already-integrated tip must not borrow the next lane tip: {}",
                 prompt.text
             ),
-            "superseded" => {
-                // pin: released director signals must name a declined tip as superseded.
-                assert!(
-                    prompt.text.to_lowercase().contains("superseded"),
-                    "{}",
-                    prompt.text
-                );
-                // pin: this heading asks the supervisor to merge and must disappear on supersession.
-                assert!(!prompt.text.contains("MERGE REQUIRED"), "{}", prompt.text);
-            }
+            // cas-3e412: a declined tip's signal is dropped, not relabelled.
+            "superseded" => assert!(!deliver, "superseded tip must not be sent: {}", prompt.text),
             "refs_converged" | "refs_diverged" => {
                 assert!(deliver, "a pending merge or push still releases");
                 let push_required = outcome == "refs_diverged";

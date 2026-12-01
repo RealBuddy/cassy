@@ -3248,14 +3248,11 @@ impl CasCore {
             }
         }
 
-        // cas-062d: push blocked / ready-reopened transitions.
+        // cas-062d: push blocked / closed transitions.
         if let Some((old_st, new_st)) = lifecycle_status_change {
             use crate::mcp::tools::core::task::lifecycle::supervisor_push::LifecycleTransition;
             let kind = match new_st {
                 TaskStatus::Blocked => Some(LifecycleTransition::Blocked),
-                TaskStatus::Open if matches!(old_st, TaskStatus::Blocked | TaskStatus::Closed) => {
-                    Some(LifecycleTransition::ReadyReopened)
-                }
                 TaskStatus::Closed => Some(LifecycleTransition::Closed),
                 _ => None,
             };

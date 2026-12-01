@@ -1564,46 +1564,24 @@ fn record_shutdown_outcome(
     if let Some(id) = request_id {
         record_terminal_spawn_state(cas_dir, id, state, None, &detail, false);
     }
-    // cas-b06f (spec-6194 P2.6): the supervisor asked for this, so it gets
-    // ONE receipt with every worker's outcome, never a Critical worker_died
-    // alarm per worker. A failure is still named, with what to do next.
-    // cas-73fa: a clean shutdown that released no task asks nothing of the
-    // supervisor, who asked for it; the spawn audit above records it.
-    let released: Vec<&String> = report.stopped.iter().flat_map(|(_, tasks)| tasks).collect();
-    if report.failed.is_empty() && released.is_empty() {
+    // cas-3e412: a completed shutdown stays in the spawn audit above. A
+    // failure may leave a worker running, so the supervisor is told once.
+    if report.failed.is_empty() {
         return;
     }
     let request = request_id
         .map(|id| format!("shutdown request {id}"))
         .unwrap_or_else(|| "direct shutdown request".to_string());
-    let (summary, headline) = if report.failed.is_empty() {
-        (
-            format!("Shut down {stopped} worker(s) as requested"),
-            format!("Factory {request}: shut down {stopped} worker(s) as requested."),
-        )
-    } else {
-        (
-            format!(
-                "Worker shutdown: {stopped} stopped, {} failed",
-                report.failed.len()
-            ),
-            format!(
-                "Factory {request}: {stopped} worker(s) stopped, {} failed. Workers that failed may still be running; retry shutdown_workers or check worker_status.",
-                report.failed.len()
-            ),
-        )
-    };
-    let mut body = if lines.is_empty() {
-        format!("{headline}\nNo live workers matched the request.")
-    } else {
-        format!("{headline}\n- {}", lines.join("\n- "))
-    };
+    let mut body = format!(
+        "Factory {request}: {stopped} worker(s) stopped, {} failed. Workers that failed may still be running; retry shutdown_workers or check worker_status.\n- {}",
+        report.failed.len(),
+        lines.join("\n- "),
+    );
+    let released: Vec<&str> = report.stopped.iter().flat_map(|(_, tasks)| tasks).map(String::as_str).collect();
     if !released.is_empty() {
-        body.push_str(&format!(
-            "\nNext action: reassign {}.",
-            released.iter().map(|task| task.as_str()).collect::<Vec<_>>().join(", ")
-        ));
+        body.push_str(&format!("\nNext action: reassign {}.", released.join(", ")));
     }
+    let summary = format!("Worker shutdown: {stopped} stopped, {} failed", report.failed.len());
     notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, body, false);
 }
 
@@ -2969,7 +2947,7 @@ pub(crate) fn read_row_facts(
             if crate::ui::factory::director::refresh_ci_merge_signal(
                 &mut prompt, &data, cas_dir, &repo_root,
             ) {
-                return Ok((!prompt.text.starts_with("Superseded delivery ")).then_some(prompt));
+                return Ok(Some(prompt));
             }
             // A failed fetch is not evidence that the merge action went away.
             // Releasing its episode would leave the later digest copies with
@@ -2982,7 +2960,11 @@ pub(crate) fn read_row_facts(
                     crate::prompt_revalidation::revalidate_merge_request(&repo_root, &evidence.factory_tip, &target.target_branch),
                     crate::prompt_revalidation::MergeRequestDecision::AlreadyIntegrated { .. }
                 ));
-                if (!active && task.status != cas_types::TaskStatus::AwaitingMerge) || moved || integrated {
+                // cas-3e412: a declined or replaced tip is withdrawn, not retained.
+                let superseded = task.deliverables.declined_factory_anchors().contains(&evidence.factory_tip)
+                    || task.deliverables.factory_branch_anchor.as_ref().is_some_and(|anchor|
+                        task.status == cas_types::TaskStatus::AwaitingMerge && anchor != &evidence.factory_tip);
+                if (!active && task.status != cas_types::TaskStatus::AwaitingMerge) || moved || integrated || superseded {
                     return Ok(None);
                 }
             }
@@ -12019,41 +12001,7 @@ impl FactoryDaemon {
     /// either: (a) check if the in-flight spawn finished, or (b) start a new one.
     pub(super) fn poll_worker_cleanup_jobs_at(&mut self, now: Instant) {
         self.app.poll_worker_worktree_cleanups();
-        let root = self.app.cas_dir().to_path_buf();
-        let supervisor = self.app.supervisor_name().to_string();
-        let session = self.session_name.clone();
-        let relays = &mut self.relay_jobs;
-        let jobs = &mut self.queue_jobs;
-        self.app.warn_worker_cleanups_at(now, |worker, occurrence, elapsed| {
-            let key = format!("worker-cleanup-warning:{session}:{occurrence}");
-            let root = root.clone();
-            let supervisor = supervisor.clone();
-            let session = session.clone();
-            let worker = worker.to_string();
-            let job_key = key.clone();
-            relays.submit_write(jobs, &job_key, None, move || {
-                let body = format!(
-                    "Cleanup for worker '{worker}' exceeded {}s and was still running when this notice was queued. \
-                     Its name stays reserved until completion is applied. Inspect its target or worktree cleanup \
-                     before reusing the worker; the daemon continues processing messages.", elapsed.as_secs(),
-                );
-                tracing::warn!(worker = %worker, elapsed_secs = elapsed.as_secs(), "worker cleanup still running");
-                let result = (|| -> anyhow::Result<()> {
-                    let queue = open_prompt_queue_store(&root)?;
-                    queue.enqueue_idempotent(
-                        "director", &supervisor,
-                        &body,
-                        Some(&session), Some(&format!("Worker cleanup still running: {worker}")),
-                        Some(cas_store::NotificationPriority::Normal), &key,
-                        Some(&cas_store::QueueOrigin::Daemon),
-                    )?;
-                    super::delivery::wake_daemon_after_enqueue(&root);
-                    Ok(())
-                })();
-                if let Err(error) = result { tracing::error!(%error, %worker, "worker cleanup warning could not be queued"); }
-                super::relay_jobs::RelayOutput::ProbeWritten
-            })
-        });
+        self.app.warn_worker_cleanups_at(now);
     }
 
     /// cas-3766: a dequeued request whose task-queue binding failed has no
@@ -13007,8 +12955,7 @@ impl FactoryDaemon {
                     released.sort();
                 }
                 // cas-00d5: the queue row was marked processed at dequeue; it
-                // must end in a terminal state. cas-b06f: the supervisor gets
-                // one receipt listing every worker's outcome.
+                // must end in a terminal state.
                 record_shutdown_outcome(
                     self.app.cas_dir(),
                     &self.session_name,
@@ -14452,7 +14399,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_warns_supervisor_once_after_bound_cas_af63() {
+    fn held_cleanup_logs_without_a_supervisor_prompt_cas_af63() {
         use crate::ui::factory::app::render_and_ops::epic_workers::{WorkerCleanupJob, CrashCleanupOutcome, WORKER_CLEANUP_WARN_AFTER};
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
@@ -14471,12 +14418,8 @@ mod tests {
         assert!(queue.peek_all(10).unwrap().is_empty());
         daemon.poll_worker_cleanup_jobs_at(started + WORKER_CLEANUP_WARN_AFTER);
         daemon.poll_worker_cleanup_jobs_at(started + WORKER_CLEANUP_WARN_AFTER * 2);
-        let rows = queue.peek_all(10).unwrap();
-        assert_eq!(rows.len(), 1, "a held cleanup needs one supervisor warning");
-        assert_eq!(rows[0].target, daemon.app.supervisor_name());
-        assert_eq!(rows[0].origin, Some(cas_store::QueueOrigin::Daemon));
-        assert!(crate::prompt_revalidation::parse_blocker_envelope(&rows[0].prompt).is_none());
-        assert_eq!(rows[0].priority, cas_store::NotificationPriority::Normal);
+        // cas-3e412 row 8: a slow cleanup is logged, never sent to the supervisor.
+        assert!(queue.peek_all(10).unwrap().is_empty());
         drop(held);
         daemon.app.join_worker_worktree_cleanups();
     }
@@ -16528,7 +16471,8 @@ mod tests {
         let rows = queue.peek_all(10).unwrap();
         let worker_rows = rows.iter().filter(|row| row.target == worker.name).collect::<Vec<_>>();
         assert_eq!(worker_rows.len(), 1, "worker assignment must be reused: {rows:?}");
-        assert!(rows.iter().any(|row| row.target == "supervisor" && row.source.starts_with(LIFECYCLE_SOURCE_PREFIX)), "{rows:?}");
+        // cas-3e412 row 1: a queued start no longer relays task_started.
+        assert!(!rows.iter().any(|row| row.target == "supervisor" && row.source.starts_with(LIFECYCLE_SOURCE_PREFIX)), "{rows:?}");
         let row = worker_rows[0];
         assert_eq!(row.id, assignment_id);
         assert!(row.prompt.contains(&review), "{}", row.prompt);
@@ -17860,7 +17804,7 @@ mod tests {
             "a caller-settable source must not by itself buy a PTY write into the supervisor pane"
         );
 
-        let fyi = lifecycle_prompt_source(LifecycleTransition::ReadyReopened, 42);
+        let fyi = lifecycle_prompt_source(LifecycleTransition::Closed, 42);
         assert!(
             !FactoryDaemon::delivery_should_nudge_pane(
                 &data,
