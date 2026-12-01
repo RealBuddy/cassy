@@ -1754,7 +1754,7 @@ fn recommend_spawn_accounts(
         let unresolved = |spec: &cas_mux::WorkerSpec| automatic(spec)
             && !(lane_request && cli == cas_mux::SupervisorCli::Codex
                 && inherited(spec).is_some() && exhausted(spec).is_none());
-        let excluded = || selection.excluded.iter().map(|(account, why)| format!("{}: {why}", account.folder.display())).collect::<Vec<_>>().join("; ");
+        let excluded = || selection.excluded_notice(now);
         if selection.all_exhausted() {
             return Err(format!("No {} worker can start: all configured accounts are exhausted ({}). Wait for capacity or select an eligible account.", provider.name(), excluded()));
         }
@@ -1766,8 +1766,8 @@ fn recommend_spawn_accounts(
                 }
                 spec.config_dir = Some(recommended.account.folder.to_string_lossy().into_owned());
             }
-            notices.push(format!("{} recommended account={} ({}): {}", provider.name(), recommended.account.display_name,
-                recommended.account.folder.display(), recommended.reason));
+            notices.push(format!("{} recommended account={} ({}): {}{}", provider.name(), recommended.account.display_name,
+                recommended.account.folder.display(), recommended.reason, crate::account_selection::evidence(recommended.account, now)));
         } else {
             if let Some(folder) = specs.iter().filter(|spec| automatic(spec)).find_map(exhausted) {
                 return Err(format!("No {} worker can start: {} has exhausted capacity and no eligible alternate is available ({}). Wait for capacity or select an eligible account.",
@@ -17437,6 +17437,33 @@ mod tests {
             Ok(vec![support, daniel, pippenz])
         }).unwrap();
         assert_eq!(specs[0].config_dir.as_deref(), Some("/fixture/.codex-pippenz"), "{receipt}");
+    }
+
+    /// GH #2590: the refusal listed one account twice (its folder and a
+    /// duplicate alias) and gave no age for the login answer or quota it used.
+    #[test]
+    fn spawn_account_notice_lists_each_account_once_with_observation_ages_gh_2590() {
+        let now: chrono::DateTime<chrono::Utc> = "2026-10-27T12:00:00Z".parse().unwrap();
+        let provider = crate::accounts::Provider::Claude;
+        let row = crate::account_selection::tests::row;
+        let mut silent = row(provider, "pippenz", 6, 0.0, 0.0);
+        silent.login_state = crate::account_registry::LoginState::Unknown;
+        silent.login_observed_at = Some(now - chrono::Duration::seconds(3));
+        let mut alias = row(provider, "alias", 6, 0.0, 0.0);
+        alias.flags.duplicate_of = Some(silent.folder.clone());
+        let mut specs = build_spawn_specs_with_project_config(1, Some("claude"), None, None, None, None, None).unwrap();
+        let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+            |_| Ok(vec![silent.clone(), alias.clone()])).unwrap();
+        assert_eq!(receipt.matches(".claude-pippenz").count(), 1, "{receipt}");
+        assert!(!receipt.contains(".claude-alias"), "{receipt}");
+        assert!(receipt.contains("observed_at=2026-10-27T11:59:57Z"), "{receipt}");
+
+        // A recommendation states how old its quota reading is.
+        let mut ready = row(provider, "ready", 6, 0.0, 0.0);
+        ready.usage_observed_at = Some(now - chrono::Duration::hours(3));
+        let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+            |_| Ok(vec![silent.clone(), ready.clone()])).unwrap();
+        assert!(receipt.contains("observed_at=2026-10-27T09:00:00Z"), "{receipt}");
     }
 
     #[test]
