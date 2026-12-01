@@ -248,6 +248,10 @@ impl CasCore {
             .then(|| self.resolve_live_supervisor_authority().ok()).flatten();
         if supervisor.is_some() {
             metadata["supervisor_decision"] = serde_json::json!(note);
+            // cas-e54c: the criteria in force when the supervisor ruled; a pre-merge repair
+            // reopens its unchanged tip only for a ruling made on criteria it did not judge.
+            let criteria = crate::store::open_task_store(&self.cas_root)?.get(task_id)?.acceptance_criteria;
+            metadata["acceptance"] = serde_json::json!(cas_types::acceptance_digest(&criteria));
         }
         let event = Event::new(
             EventType::TaskNoteAdded,

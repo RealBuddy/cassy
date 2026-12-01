@@ -1099,6 +1099,57 @@ pub fn get_latest_verification_dispatch(
     get_latest_verification_dispatch_with_conn(&conn, task_id)
 }
 
+/// cas-e54c: whether the task's criteria stand amended since the rejected review
+/// and a live registered supervisor ruled on exactly those criteria after it
+/// closed: the current [`cas_types::acceptance_digest`] differs from the one the
+/// rejection judged and equals the one stamped on a DECISION note recorded
+/// later. The notes tool stamps both fields, and only for that authority, so a
+/// worker cannot author one, a decision on unchanged criteria does not count, and
+/// restoring the rejected criteria withdraws the amendment. The unchanged
+/// rejected tip then earns a review of the amended requirements; otherwise the
+/// same tip stays refused.
+fn premerge_repair_amended_with_conn(
+    conn: &Connection,
+    task_id: &str,
+    repair: &cas_types::PremergeRepair,
+) -> Result<bool> {
+    let Some(rejected) = repair.acceptance.as_deref() else { return Ok(false) };
+    let tables: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('events', 'tasks')",
+        [], |row| row.get(0),
+    )?;
+    if tables < 2 { return Ok(false); }
+    let Some(criteria) = conn.query_row(
+        "SELECT acceptance_criteria FROM tasks WHERE id = ?1", params![task_id], |row| row.get::<_, String>(0),
+    ).optional()? else { return Ok(false) };
+    let current = cas_types::acceptance_digest(&criteria);
+    if current == rejected { return Ok(false); }
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM verification_dispatches d
+            JOIN (SELECT entity_id, created_at,
+                         CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END AS meta
+                  FROM events WHERE entity_type = 'task' AND event_type = 'task_note_added') m
+              ON m.entity_id = d.task_id
+            WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
+              AND json_type(m.meta, '$.supervisor_decision') = 'text'
+              AND json_extract(m.meta, '$.acceptance') = ?3
+              AND julianday(m.created_at) > julianday(d.resolved_at))",
+        params![repair.dispatch_id, task_id, current], |row| row.get(0),
+    )?)
+}
+
+/// See [`premerge_repair_amended_with_conn`].
+pub fn premerge_repair_amended(
+    cas_dir: &Path,
+    task_id: &str,
+    repair: &cas_types::PremergeRepair,
+) -> Result<bool> {
+    let store = SqliteVerificationStore::open(cas_dir)?;
+    let conn = crate::shared_db::lock_connection(&store.conn)?;
+    premerge_repair_amended_with_conn(&conn, task_id, repair)
+}
+
 pub fn get_latest_verification_dispatch_including_self_review(
     cas_dir: &Path, task_id: &str,
 ) -> Result<Option<VerificationDispatch>> {
@@ -1373,10 +1424,10 @@ fn create_verification_dispatch_bound_in_transaction(
                     params![receipt_id, transaction_id, task_id], |row| row.get::<_, String>(0),
                 ).optional()?
             } else { deliverables.factory_branch_anchor.clone() };
-            if source.as_deref().is_none_or(|source|
-                !matches!(source.len(), 40 | 64) || !source.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    || source.eq_ignore_ascii_case(&repair.rejected_anchor))
-            {
+            let unprovable = source.as_deref().is_none_or(|source|
+                !matches!(source.len(), 40 | 64) || !source.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            let same_tip = source.as_deref().is_some_and(|source| source.eq_ignore_ascii_case(&repair.rejected_anchor));
+            if unprovable || (same_tip && !premerge_repair_amended_with_conn(conn, task_id, repair)?) {
                 return Err(StoreError::PremergeRepairRequiresNewCommit { dispatch_id: repair.dispatch_id.clone() });
             }
         }
@@ -3225,9 +3276,11 @@ fn request_changes_for_parked_delivery_impl(
         &tx, task_id, deliverables.delivery_cycle, now,
     )?;
     if let Some((dispatch_id, rejected_anchor)) = automatic_repair {
+        let criteria: String = tx.query_row("SELECT acceptance_criteria FROM tasks WHERE id = ?1", params![task_id], |row| row.get(0))?;
         deliverables.premerge_repair = Some(cas_types::PremergeRepair {
             dispatch_id: dispatch_id.into(), rejected_anchor: rejected_anchor.into(),
             repair_cycle: deliverables.delivery_cycle,
+            acceptance: Some(cas_types::acceptance_digest(&criteria)),
         });
     }
     let task_changed = tx.execute(
