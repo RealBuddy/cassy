@@ -178,9 +178,12 @@ jobs:
 
       # cas-e870: the macOS Check and Commander journeys run on prowl's
       # cas-mac-runner slots only when one starts a probe run within 60 s.
+      # The checkout is the PR head, which lacks the script when the branch
+      # predates it; pull requests never route, so a missing script runs hosted.
       - id: mac-route
         if: >-
           vars.CASSY_MAC_RUNNERS == 'enabled'
+          && hashFiles('scripts/mac-ci-route.sh') != ''
           && steps.classify-diff.outputs.class != 'docs-only'
           && (!inputs.full-set
           || (steps.classify-diff.outputs.journeys-check-needed == 'true'
