@@ -119,7 +119,10 @@ pub(crate) fn list_ready_tasks(
     store: &dyn cas_store::TaskStore,
 ) -> cas_store::Result<Vec<cas_types::Task>> {
     let mut tasks = store.list_ready()?;
-    tasks.retain(|task| !crate::factory_delivery_wake::ready_delivery_contained(cas_root, store, task));
+    tasks.retain(|task| {
+        !crate::factory_delivery_wake::ready_delivery_contained(cas_root, store, task)
+            && crate::pending_delivery::pending_branch(cas_root, store, task).is_none()
+    });
     Ok(tasks)
 }
 

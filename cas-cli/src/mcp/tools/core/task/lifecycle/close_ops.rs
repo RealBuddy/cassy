@@ -8041,6 +8041,7 @@ impl CasCore {
         // A resolved approval owns its exact correction head, even if the
         // previous rejected anchor already landed and its preservation ref
         // still points there. Track only an attributed, receipted pushed fix.
+        let mut takeover_head = None;
         let reviewed_delivery = if close_disposition.requires_delivery_gates()
             && task.task_type != TaskType::Epic
             && task.execution_note.as_deref() != Some("no-code")
@@ -8057,6 +8058,22 @@ impl CasCore {
                 Err(error) => return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, error))),
             };
             let repo = worker_worktree_path.as_deref().unwrap_or(close_project_root.as_path());
+            match verified_delivery::landed_takeover(&self.cas_root, repo, &task, &resolved_parent_branch) {
+                Ok(Some((dispatch, head))) => {
+                    if reviewed.as_ref().is_some_and(|reviewed| reviewed.dispatch == dispatch) {
+                        if let Err(error) = cas_store::invalidate_verification_dispatch_for_repository_drift(&self.cas_root, &dispatch) {
+                            return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, error.to_string())));
+                        }
+                        close_notes.record(&mut task, &format!(
+                            "Retired superseded candidate dispatch {dispatch}; takeover delivery {head} landed on {resolved_parent_branch} and requires its own verification.",
+                        ));
+                        reviewed = None;
+                    }
+                    takeover_head = Some(head);
+                }
+                Ok(None) => {}
+                Err(error) => return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, error))),
+            }
             // cas-6c33: retire a review of an unrelated head; this close
             // then answers as a delivery with no reusable verdict.
             if let Some(foreign) = reviewed.as_ref()
@@ -8959,7 +8976,7 @@ impl CasCore {
         let parent_release_review = crate::qa_batch::release_close::parent_review(&self.cas_root, &task.id);
         let release_verdict_covers = parent_release_review.is_some() && !report_covered;
         // gate[G-68 park as-of]: Verification jail (VERIFICATION REQUIRED / FAILED / timed out)
-        if renew_expired_task_dispatch.is_some()
+        if takeover_head.is_some() || renew_expired_task_dispatch.is_some()
             || (verification_enabled
                 && !skip_verification
                 && !depth_light
@@ -9515,6 +9532,7 @@ impl CasCore {
 
                         // gate[G-70 close-after-merge as-of]: Pre-merge approval missing for a merged factory delivery
                         if !is_epic && !empty_delivery
+                            && takeover_head.is_none()
                             && !(supervisor_tier_two_recovery && merged_receipt.is_some())
                             && !(in_contained_reconcile_close()
                                 && task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor|
@@ -9569,7 +9587,7 @@ impl CasCore {
                                 };
                                 // A target-bound peer proof never reads this checkout's files.
                                 let proof_checkout_clean = || peer_lane_proof.is_some() || checkout_is_clean(&proof_worktree);
-                                let repository_proof = if let Some(reference) = epic_proof_ref.as_deref()
+                                let repository_proof = if let Some(reference) = takeover_head.as_deref().or(epic_proof_ref.as_deref())
                                     .or(peer_lane_proof.as_ref().map(|(reference, _)| reference.as_str()))
                                 {
                                     crate::mcp::tools::core::task::lifecycle::repository_proof::capture_repository_proof_at_target(

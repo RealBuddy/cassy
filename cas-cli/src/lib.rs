@@ -122,6 +122,7 @@ pub(crate) mod ci_waste;
 pub mod opencode_preflight;
 pub(crate) mod prompt_revalidation;
 pub(crate) mod task_assignment;
+pub(crate) mod pending_delivery;
 pub(crate) mod worker_task_queue;
 pub(crate) mod worker_lifecycle;
 pub mod qa_pass;

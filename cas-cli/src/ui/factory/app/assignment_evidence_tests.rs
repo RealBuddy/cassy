@@ -75,6 +75,136 @@ fn stall_and_task_ready_share_total_without_contained_delivery_cas_cc6b() {
     }));
 }
 
+#[cfg(unix)]
+fn pending_delivery_fixture(env: &mut crate::test_support::TestEnvGuard) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = tempfile::tempdir().unwrap();
+    let repo = project.path();
+    let bare = repo.join("origin.git");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(repo).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--bare", "origin.git"]);
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    let slug = format!("fixture/delivery-{}", repo.file_name().unwrap().to_str().unwrap());
+    let url = format!("https://github.com/{slug}");
+    git(&["config", &format!("url.{}.insteadOf", bare.display()), &url]);
+    git(&["remote", "add", "origin", &url]);
+    git(&["commit", "--allow-empty", "-m", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["push", "origin", "main"]);
+    git(&["switch", "-c", "factory/local-only"]);
+    git(&["commit", "--allow-empty", "-m", "delivery"]);
+    let anchor = git(&["rev-parse", "HEAD"]);
+    git(&["push", bare.to_str().unwrap(), "HEAD:refs/heads/factory/delivered", "HEAD:refs/heads/factory/reused"]);
+    git(&["update-ref", "refs/remotes/origin/factory/local-only", &anchor]);
+
+    let cas = crate::store::init_cas_dir(repo).unwrap();
+    let store = crate::store::open_task_store(&cas).unwrap();
+    store.init().unwrap();
+    let stores = DirectorStores::open(&cas).unwrap();
+    for (id, branch, tip) in [
+        ("cas-delivered", "factory/delivered", &anchor),
+        ("cas-open-pr", "factory/open-pr", &anchor),
+        ("cas-queued-pr", "factory/queued-pr", &anchor),
+        ("cas-local-only", "factory/local-only", &anchor),
+        ("cas-reused", "factory/reused", &base),
+    ] {
+        let mut task = Task::new(id.into(), id.into());
+        task.deliverables.record_park(Some(branch), Some(tip), None);
+        store.add(&task).unwrap();
+        if id == "cas-delivered" {
+            active_ready_epic(&stores, id);
+        } else {
+            store.add_dependency(&Dependency::new(id.into(), "cas-active".into(), DependencyType::ParentChild)).unwrap();
+        }
+    }
+
+    let pulls: Vec<_> = [(1, "factory/open-pr", false), (2, "factory/queued-pr", true)]
+        .into_iter().map(|(number, branch, queued)| json!({
+            "number": number, "headRefName": branch, "headRefOid": anchor,
+            "isInMergeQueue": queued, "updatedAt": "2026-01-01T00:00:00Z",
+        })).collect();
+    let response = json!({"data": {"repository": {"pullRequests": {"nodes": pulls}}}});
+    let gh = repo.join("gh-fixture");
+    std::fs::write(&gh, format!("#!/bin/sh\ncase \"$1 $2\" in\n'repo view') printf '%s\\n' '{{\"nameWithOwner\":\"{slug}\"}}';;\n'api graphql') printf '%s\\n' '{response}';;\n*) exit 1;;\nesac\n")).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.set(crate::github_issue_attach::GH_BIN_ENV, gh);
+    project
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pending_delivery_is_listed_for_merge_not_staffing() {
+    use rmcp::handler::server::wrapper::Parameters;
+    use crate::mcp::CasCore;
+    use crate::mcp::tools::{TaskAvailableRequest, TaskListRequest, TaskReadyBlockedRequest};
+
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let project = pending_delivery_fixture(&mut env);
+    let cas = project.path().join(".cas");
+    let core = CasCore::with_daemon(cas.clone(), None, None);
+    let ready: TaskReadyBlockedRequest = serde_json::from_value(json!({"epic": "cas-active"})).unwrap();
+    let available: TaskAvailableRequest = serde_json::from_value(json!({})).unwrap();
+    let pending: TaskListRequest = serde_json::from_value(json!({"status": "awaiting_merge"})).unwrap();
+    let text = |result: rmcp::model::CallToolResult| {
+        result.content.iter().filter_map(|item| item.as_text().map(|item| item.text.as_str())).collect::<Vec<_>>().join("\n")
+    };
+    let ready = text(core.cas_task_ready(Parameters(ready)).await.unwrap());
+    let available = text(core.cas_tasks_available(Parameters(available)).await.unwrap());
+    let pending = text(core.cas_task_list(Parameters(pending)).await.unwrap());
+    let store = crate::store::open_task_store(&cas).unwrap();
+    for id in ["cas-delivered", "cas-open-pr", "cas-queued-pr"] {
+        assert!(!ready.contains(id) && !available.contains(id) && pending.contains(id), "{id}");
+        assert_eq!(store.get(id).unwrap().status, TaskStatus::Open);
+    }
+    for id in ["cas-local-only", "cas-reused"] {
+        assert!(ready.contains(id) && available.contains(id) && !pending.contains(id), "{id}");
+    }
+    let mut app = FactoryApp::for_test();
+    app.cas_dir = cas.clone();
+    app.current_epic_id = Some("cas-active".into());
+    app.unfiltered_director_data = DirectorData::load_fast(&cas).unwrap();
+    let evidence = super::assignment_evidence::AssignmentRequest::new(
+        cas, &app.unfiltered_director_data, "fixture", &app.supervisor_name,
+    ).unwrap().read();
+    assert_eq!(app.supervisor_actionable_from_ownership(&app.unfiltered_director_data,
+        &Default::default(), Some(&HashSet::new()), Utc::now(), &evidence),
+        Some(crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
+            task_ids: vec!["cas-local-only".into(), "cas-reused".into()], idle_workers: Vec::new(),
+            ready_total: Some(2),
+        }));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pending_delivery_refuses_spawn_before_provisioning() {
+    use crate::mcp::{CasCore, CasService};
+
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let project = pending_delivery_fixture(&mut env);
+    let cas = project.path().join(".cas");
+    let core = CasCore::with_daemon(cas.clone(), None, None);
+    #[cfg(feature = "mcp-proxy")]
+    let service = CasService::new(core, None);
+    #[cfg(not(feature = "mcp-proxy"))]
+    let service = CasService::new(core);
+    let context = crate::ops::fleet::FleetContext::operator("fixture");
+    for (id, branch) in [("cas-delivered", "factory/delivered"), ("cas-queued-pr", "factory/queued-pr")] {
+        let req = serde_json::from_value(json!({"action": "spawn_workers", "task_id": id})).unwrap();
+        let error = service.factory_spawn_workers_in(&context, req).await.unwrap_err();
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_REQUEST);
+        assert_eq!(error.data, Some(json!({"code": "delivery_awaiting_merge", "task_id": id, "branch": branch})));
+    }
+    assert!(crate::store::open_spawn_queue_store(&cas).unwrap().peek(10).unwrap().is_empty());
+    assert!(crate::store::open_agent_store(&cas).unwrap().list(None).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn cas_7806_stall_assignment_respects_peer_splits_and_live_claims() {
     let server = MockServer::start().await;
