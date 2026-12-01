@@ -1505,8 +1505,9 @@ impl CasCore {
         if let Some(receipt) = &current.deliverables.premerge_repair
             && receipt.repair_cycle == current.deliverables.delivery_cycle
             && git(repo, &["rev-parse", source]).map_err(fail)? == receipt.rejected_anchor
+            && !cas_store::premerge_repair_amended(&self.cas_root, &task.id, receipt).map_err(fail)?
         {
-            let mut error = fail("the automatic repair needs a new source commit before another review");
+            let mut error = fail("the automatic repair needs a new source commit, or amended acceptance criteria followed by a supervisor decision note, before another review");
             error.data = Some(serde_json::json!({"reason": "premerge_repair_requires_new_commit", "dispatch_id": receipt.dispatch_id}));
             return Err(error);
         }
@@ -2743,6 +2744,12 @@ pub(crate) mod tests {
             ("failing_tests", vec![simplicity.clone()], false),
             ("warnings_only", vec![warning], false),
         ];
+        for category in ["documentation", "evidence"] {
+            let mut issue = simplicity.clone();
+            issue.category = category.into();
+            issue.problem = "AC3 evidence is missing".into();
+            cases.push((category, vec![issue], true));
+        }
         if transactional { cases = vec![("transactional", vec![simplicity.clone()], true)]; }
         let mut expected_worker_prompts = std::collections::HashMap::<&str, usize>::new();
         for (name, issues, eligible) in cases {
@@ -2766,6 +2773,13 @@ pub(crate) mod tests {
                 task.deliverables.work_target = task.deliverables.factory_branch_start.as_ref().map(|start| start.work_target.clone());
             }
             core.open_task_store().unwrap().add(&task).unwrap();
+            let decide = |note: &str| core.cas_task_notes(rmcp::handler::server::wrapper::Parameters(
+                crate::mcp::tools::TaskNotesRequest {
+                    id: task.id.clone(), note_type: "decision".into(), note: note.into(), reason: None, supervisor_override: None,
+                }
+            ));
+            // A ruling the reviewer already had does not amend anything afterwards.
+            if name == "documentation" { decide("AC3 reads by its outcome").await.unwrap(); }
             if name == "failing_tests" {
                 crate::mcp::tools::core::task::repair_class::record_failing_tests(&root, &task.id, &["ui::list::sorts".into()]);
             }
@@ -2844,6 +2858,34 @@ pub(crate) mod tests {
                 let stale = restarted.prepare_premerge_verification(&task, repo, "factory/w", "main").unwrap_err();
                 assert_eq!(stale.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit");
                 assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id);
+                if matches!(name, "documentation" | "evidence") {
+                    // cas-e54c: the unchanged tip reopens only for a live supervisor's decision
+                    // made on amended criteria. Naming the rejected review is not enough.
+                    let refuses = |current: &Task, step: &str| {
+                        let refused = restarted.prepare_premerge_verification(current, repo, "factory/w", "main").unwrap_err();
+                        assert_eq!(refused.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit", "{name} {step}");
+                        let minted = cas_store::create_verification_dispatch(&root, &task.id, &worker.id, &owner.id,
+                            chrono::Utc::now() + chrono::Duration::minutes(10)).unwrap_err();
+                        assert!(matches!(minted, cas_store::StoreError::PremergeRepairRequiresNewCommit { .. }), "{name} {step}: {minted:?}");
+                    };
+                    decide(&format!("AC3 requirements unchanged, review {} stands", dispatch.id)).await.unwrap();
+                    refuses(&current, "restated");
+                    // Amending the criteria alone, with no ruling made on them, changes nothing.
+                    let original = std::mem::replace(&mut current.acceptance_criteria, "AC3 reads by its outcome".into());
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    refuses(&current, "unattested");
+                    decide("AC3 amended to read by its outcome").await.unwrap();
+                    // Restoring the rejected criteria withdraws the amendment the ruling covered.
+                    let amended = std::mem::replace(&mut current.acceptance_criteria, original);
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    refuses(&current, "restored");
+                    current.acceptance_criteria = amended;
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    let held = core.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
+                    assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")), "{name}");
+                    let reviewed = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+                    assert_ne!(reviewed.id, dispatch.id, "{name}");
+                }
                 if name != "cas-2f46" { continue; }
                 // A corrected delivery in this repair cycle gets review, but
                 // another rejection consumes no new automatic repair budget.
@@ -2906,7 +2948,7 @@ pub(crate) mod tests {
         task.deliverables.delivery_cycle = 1;
         task.deliverables.premerge_repair = Some(cas_types::PremergeRepair {
             dispatch_id: "declined-dispatch".into(), rejected_anchor: source.clone(),
-            repair_cycle: task.deliverables.delivery_cycle,
+            repair_cycle: task.deliverables.delivery_cycle, acceptance: None,
         });
         let tasks = core.open_task_store().unwrap();
         tasks.add(&task).unwrap();
