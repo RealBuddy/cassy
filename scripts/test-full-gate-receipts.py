@@ -140,7 +140,7 @@ class FullGateReceipts(unittest.TestCase):
 
     def test_full_set_requires_each_producer_and_current_tree(self):
         jobs={name:{'result':'success'} for name in (
-            'fast-validation-preflight','fast-validation-ci-tiers','fast-validation-web',
+            'fast-validation-preflight','fast-validation-light',
             'fast-validation-suite-build','fast-validation-suite-shards','fast-validation-docs')}
         evidence=self.root/'evidence'
         def collect(expected=0):
