@@ -7,10 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-### Fixed — Verified web test runner
-
-- **Verified Playwright runs keep their report with a custom output directory** — Was: a passing run whose config put Playwright's output directory elsewhere than `e2e/.results` ended with a file-not-found failure and lost its report. → Now: the runner creates the receipt directory, keeps the native report there and returns the native verdict without repeating the run.
-
 ## [3.96.0] - 2026-11-02
 
 ### Fixed — Commander messages and replies
