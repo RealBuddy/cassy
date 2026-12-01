@@ -546,8 +546,18 @@ impl ReleaseClose {
         }
         let leaves: Vec<_> = descendants.iter().filter(|c| c.task_type != cas_types::TaskType::Epic && c.status != cas_types::TaskStatus::Cancelled).collect();
         if leaves.is_empty() { return Err("RELEASE_EMPTY_PARENT: no delivered descendants; operator disposition required".into()); }
+        let verification_on = crate::config::Config::load(&self.root).unwrap_or_default().verification_enabled();
+        let conn = read_connection(&self.root)?;
+        // A closed no-code report or evidence-only child has no code delivery,
+        // and the immutable inventory binds proof only for members still open
+        // at cut. It counts when its own current report holds an approved
+        // independent verdict; the inventory itself stays untouched.
+        let accounted = |child: &Task| self.delivery(&child.id).is_some()
+            || ((crate::qa_pass::is_no_code(child) || child.deliverables.evidence_only.is_some())
+                && crate::mcp::tools::core::task::lifecycle::report_proof::read_report_verdict(&conn, verification_on, child, child)
+                    .is_ok_and(|report| !report.covered() || report.approval().is_some()));
         for child in &leaves {
-            if child.status != cas_types::TaskStatus::Closed || self.delivery(&child.id).is_none() || self.member_error(&child.id).is_some() {
+            if child.status != cas_types::TaskStatus::Closed || !accounted(child) || self.member_error(&child.id).is_some() {
                 return Err(format!("RELEASE_PARENT_MEMBER_HELD: {}", child.id));
             }
         }
@@ -584,12 +594,17 @@ impl ReleaseClose {
         let integration = self.clone().scope(async {
             let mut proofs = std::collections::BTreeSet::new();
             for child in &leaves {
-                let anchor = self.delivery(&child.id).and_then(|d| d.anchor.as_deref());
+                let delivery = self.delivery(&child.id);
+                // Artifact-only children shipped no tree to QA; their report
+                // review was checked above.
+                if delivery.is_none_or(|d| d.membership == ReleaseMembership::ExplicitNoCode) { continue; }
+                let anchor = delivery.and_then(|d| d.anchor.as_deref());
                 let Some(anchor) = anchor else { return Ok::<_, String>(None); };
                 let qa = satisfying_receipt(&self.root, child, &self.repo, &self.inventory.scope.final_release_sha, anchor)?;
                 let Some(qa) = qa else { return Ok(None); };
                 proofs.insert(qa.ledger_artifact_id);
             }
+            if proofs.is_empty() { return Ok(None); }
             Ok(Some(format!("Release QA of the mapped tree: {}", proofs.into_iter().collect::<Vec<_>>().join(", "))))
         }).await?;
         self.parent = Some(ParentReleaseEvidence {
