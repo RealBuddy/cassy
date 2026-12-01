@@ -1752,14 +1752,16 @@ pub fn handle_session_end(
     }
 
     // Factory session hygiene (task cas-a9ab): append a durable manifest of
-    // the main worktree's uncommitted state so the next supervisor can see
+    // the uncommitted state (a worker's own worktree, else main) so the next supervisor can see
     // what was left behind if this session died mid-task. Best-effort —
     // never let hygiene logging break session-end.
     {
         let agent_name = std::env::var("CAS_AGENT_NAME").ok();
         let agent_role = std::env::var("CAS_AGENT_ROLE").ok();
+        let worker_worktree = crate::hooks::handlers::session_hygiene::worker_worktree_from_env();
         if let Some(path) = crate::hooks::handlers::session_hygiene::write_session_end_manifest(
             cas_root,
+            worker_worktree.as_deref(),
             &input.session_id,
             agent_name.as_deref(),
             agent_role.as_deref(),
