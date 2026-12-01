@@ -188,6 +188,10 @@ pub(super) fn validated_started_delivery(
         .chain(gated_prior_target_refs(repo, &target, task))
         .map(|reference| format!("^{reference}"))
         .collect();
+    let is_upstream = |sha: &str| {
+        git_commit_is_ancestor(repo, sha, &target)
+            || upstream.iter().any(|reference| git_commit_is_ancestor(repo, sha, &reference[1..]))
+    };
     let mut identity = task_commit_identity(task, None);
     include_superseded_commits(repo, task, &mut identity)?;
     include_cycle_anchors(repo, task, &mut identity);
@@ -227,6 +231,7 @@ pub(super) fn validated_started_delivery(
     }
     sides.sort_unstable();
     sides.dedup();
+    sides.retain(|parent| !is_upstream(parent));
     let side_history = if sides.is_empty() {
         String::new()
     } else {
@@ -260,14 +265,13 @@ pub(super) fn validated_started_delivery(
         if seen.len() > 200 {
             return Err(refuse("the start-to-delivery range exceeds 200 commits"));
         }
+        if is_upstream(sha) {
+            continue;
+        }
         let parents: Vec<String> = metadata.map(str::to_owned).collect();
         let merged = parents.get(1..).unwrap_or_default();
         let approved_import = merged.iter().any(|parent| identity.approved_merge_parents.contains(parent));
-        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| {
-            git_commit_is_ancestor(repo, parent, &target)
-                || upstream.iter().any(|reference|
-                    git_commit_is_ancestor(repo, parent, &reference[1..]))
-        })
+        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| is_upstream(parent))
         {
             continue;
         }
