@@ -4232,15 +4232,13 @@ impl FactoryApp {
     }
 
     /// A warning is spent only after its durable write is admitted.
-    pub(crate) fn warn_worker_cleanups_at(
-        &mut self,
-        now: Instant,
-        mut warn: impl FnMut(&str, &str, std::time::Duration) -> bool,
-    ) {
+    /// cas-3e412: a slow cleanup is a log line, not a supervisor message.
+    pub(crate) fn warn_worker_cleanups_at(&mut self, now: Instant) {
         for job in &mut self.worktree_cleanup_jobs {
             let elapsed = now.saturating_duration_since(job.started);
             if !job.warned && !job.handle.is_finished() && elapsed >= WORKER_CLEANUP_WARN_AFTER {
-                job.warned = warn(&job.worker, &job.occurrence, elapsed);
+                tracing::warn!(worker = %job.worker, elapsed_secs = elapsed.as_secs(), "worker cleanup still running");
+                job.warned = true;
             }
         }
     }

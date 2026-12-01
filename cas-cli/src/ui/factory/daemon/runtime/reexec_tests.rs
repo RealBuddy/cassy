@@ -116,7 +116,7 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     let occurrence = job.occurrence.clone();
     job.started = Instant::now() - WORKER_CLEANUP_WARN_AFTER;
     daemon.app.register_worker_cleanup(job);
-    daemon.app.warn_worker_cleanups_at(Instant::now(), |_, _, _| true);
+    daemon.app.warn_worker_cleanups_at(Instant::now());
     daemon.app.mark_worker_crashed_in_memory("crashed-worker");
     daemon.pending_spawns.push_back(PendingSpawn::Named {
         request_id: Some(4343), name: "queued-worker".into(), isolate: true,

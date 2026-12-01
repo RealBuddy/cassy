@@ -236,9 +236,10 @@ impl MutationResponseReceipt {
             }
             let summary = super::server_handler::late_close_summary(&joined);
             let recorded = tokio::task::spawn_blocking(move || -> Result<(), String> {
-                let status = self.task.as_deref().and_then(|task| {
+                let current = self.task.as_deref().and_then(|task| {
                     service.inner.open_task_store().ok()?.get(task).ok()
-                }).map(|task| task.status.to_string());
+                });
+                let status = current.as_ref().map(|task| task.status.to_string());
                 self.finish(&joined, &receipt, status.as_deref()).map_err(|error| error.to_string())?;
                 let close = receipt.followup.lock().ok().and_then(|followup| followup.clone());
                 let failed = !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true));
@@ -265,8 +266,10 @@ impl MutationResponseReceipt {
                     .list(None).map_err(|error| error.to_string())?;
                 let owner = service.inner.get_registered_agent_id_read_only().ok();
                 let recipient = crate::supervisor_notices::resolve(&agents, owner.as_deref(), None);
-                crate::supervisor_notices::enqueue_with_context(&service.inner.cas_root, &recipient,
-                    "merge_outcome", &detail, &self.id, Some(json!({"receipt_id":self.id, "receipt_path":self.path,
+                let occurrence = current.as_ref().and_then(crate::supervisor_notices::merge_outcome_occurrence)
+                    .unwrap_or_else(|| self.id.clone());
+                crate::supervisor_notices::enqueue_once(&service.inner.cas_root, &recipient,
+                    "merge_outcome", &detail, &occurrence, Some(json!({"receipt_id":self.id, "receipt_path":self.path,
                         "task_status":status, "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())})))
                     .map_err(|error| error.to_string())
             }).await;

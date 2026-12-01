@@ -556,14 +556,18 @@ fn enqueue_worker_attention_relay_for_episode(
             None,
         );
     }
-    enqueue_worker_attention_relay_detail(
+    // cas-3e412: one stall alarm per (worker, task); a later stall episode on
+    // the same task is the same unanswered alarm, not a new one.
+    let stable_key = (kind == "worker_stalled").then_some(subject.as_str());
+    enqueue_worker_attention_relay_detail_with_key(
         cas_dir,
         kind,
         worker,
         task_id,
         elapsed_secs,
-        &detail,
+        |_| detail.clone(),
         &episode_key,
+        stable_key,
     )
 }
 
@@ -2825,15 +2829,13 @@ pub(super) mod worker_attention_tests {
         let _ = enqueue_worker_delivery_stalled_relay(&cas_dir, "silent-codex", 42, chrono::Utc::now());
         let _ = enqueue_usage_limit_relay(&cas_dir, "limited", "episode-2",
             "Worker limited, task cas-held: usage limit; waiting for reset. No restart queued.");
-        let _ = enqueue_worker_attention_relay(
-            &cas_dir,
-            &crate::ui::factory::director::DirectorEvent::WorkerStalled {
-                worker: "steady-otter".to_string(),
-                task_id: "cas-d4ae".to_string(),
-                elapsed_secs: 300,
-                escalate: true,
-            },
-        );
+        let stalled = crate::ui::factory::director::DirectorEvent::WorkerStalled {
+            worker: "steady-otter".to_string(),
+            task_id: "cas-d4ae".to_string(),
+            elapsed_secs: 300,
+            escalate: true,
+        };
+        let _ = enqueue_worker_attention_relay(&cas_dir, &stalled);
 
         let _ = enqueue_usage_limit_relay(&cas_dir, "limited", "episode-2",
             "Worker limited, task cas-held: usage limit; waiting for reset. No restart queued.");
@@ -2870,6 +2872,9 @@ pub(super) mod worker_attention_tests {
         .unwrap();
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert_eq!(alerts[0].task_id.as_deref(), Some("cas-d4ae"));
+        // cas-3e412: a later stall episode on the same task is not a second alarm.
+        let _ = enqueue_worker_attention_relay_for_episode(&cas_dir, &stalled, Some(chrono::Utc::now()));
+        assert_eq!(queue.peek_all(10).unwrap().len(), 4);
     }
 
     /// cas-2ffe (GH #915): three simultaneous harness exits reach the
