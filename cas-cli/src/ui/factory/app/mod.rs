@@ -16,7 +16,7 @@ use super::director::{
     DiffLine, DirectorData, DirectorEvent, DirectorEventDetector, DirectorStores,
     PanelAreas, Prompt, SidecarFocus, ViewMode,
     generate_prompt_at, revalidate_event_for_delivery_with_context,
-    revalidate_event_for_delivery_with_focus, supervisor_actionable_state_with_ownership,
+    revalidate_event_for_delivery_with_focus, supervisor_actionable_state_with_classifiers,
 };
 use crate::store::open_prompt_queue_store;
 use crate::types::Worktree;
@@ -30,11 +30,10 @@ use crate::ui::theme::ActiveTheme;
 use crate::ui::widgets::TreeItemType;
 use crate::worktree::WorktreeManager;
 
-mod assignment_evidence;
 mod branch_visibility;
 pub(crate) mod delivery_evidence;
 #[cfg(test)]
-mod assignment_evidence_tests;
+mod pending_delivery_tests;
 mod director_refresh;
 mod imports;
 #[cfg(unix)]
@@ -1226,7 +1225,6 @@ pub struct FactoryApp {
     /// `CiStatus` job on the external lane. The stall check joins the two in
     /// memory and only looks them up.
     git_evidence: delivery_evidence::GitEvidenceMap,
-    assignment_evidence: assignment_evidence::AssignmentEvidence,
     /// cas-3b16: the session metadata the supervisor-stall check reads, from
     /// the latest director snapshot job (never read on the loop).
     session_progress: SessionProgressRead,
@@ -1742,7 +1740,6 @@ impl FactoryApp {
             blocks_deps,
             idle_liveness,
             facts,
-            assignment,
             session: session_progress,
             mut merge_alerts,
             worker_waits,
@@ -1850,7 +1847,6 @@ impl FactoryApp {
                         &unfiltered_data,
                         &evidence,
                         &session_progress,
-                        assignment.as_ref(),
                     )
                         .then(|| event.clone())
                 } else {
@@ -2055,12 +2051,11 @@ impl FactoryApp {
         // Synchronous callers resolve the git half of the stall evidence
         // here too; the daemon runs it as a `CiStatus` job instead.
         if let Some(facts) = load.facts()
-            && let Some(request) = delivery_evidence::CiStatusRequest::for_stall(
+            && let Some(request) = delivery_evidence::CiStatusRequest::new(
                 self.delivery_repo_root(),
                 facts,
                 std::sync::Arc::clone(&self.lane_ci_pending),
                 std::sync::Arc::clone(&self.delivery_containment),
-                load.assignment.clone(),
             )
         {
             self.apply_ci_status(request.run());
@@ -2121,12 +2116,10 @@ impl FactoryApp {
         let actionable = if self.session_progress.open_operator_ask {
             None
         } else {
-            self.supervisor_actionable_from_ownership(
+            self.supervisor_actionable_from_evidence(
                 &self.unfiltered_director_data,
                 &evidence,
                 self.session_progress.held_workers.as_ref(),
-                now,
-                &self.assignment_evidence,
             )
         };
         let supervisor_ids = self
@@ -2169,7 +2162,6 @@ impl FactoryApp {
             occurrence: now.to_rfc3339(),
             actionable_idle_secs: observation.actionable_idle_secs,
             operator_page_episode: observation.operator_page_episode,
-            daemon_staff: observation.daemon_staff,
         })
     }
 
@@ -2179,7 +2171,6 @@ impl FactoryApp {
         data: &DirectorData,
         evidence: &delivery_evidence::DeliveryEvidenceMap,
         session_progress: &SessionProgressRead,
-        assignment: Option<&assignment_evidence::AssignmentEvidence>,
     ) -> bool {
         let DirectorEvent::SupervisorStalled {
             next_step,
@@ -2204,72 +2195,33 @@ impl FactoryApp {
         if last_call.is_some_and(|last| last > detected_at) {
             return false;
         }
-        self.supervisor_actionable_from_ownership(data, evidence, session_progress.held_workers.as_ref(), Utc::now(),
-            assignment.unwrap_or(&Default::default()))
+        self.supervisor_actionable_from_evidence(data, evidence, session_progress.held_workers.as_ref())
             .as_ref()
             == Some(next_step)
     }
 
     /// The supervisor's next action over `data`, classifying parked
-    /// deliveries from precomputed evidence (cas-223f). No IO.
+    /// deliveries from precomputed evidence (cas-223f). No IO. Delivery
+    /// evidence carries its own holds, so an unreadable hold set still lets
+    /// merge and close prompts through (cas-f497).
     fn supervisor_actionable_from_evidence(
         &self,
         data: &DirectorData,
         evidence: &delivery_evidence::DeliveryEvidenceMap,
-        held_workers: &HashSet<String>,
-        now: DateTime<Utc>,
-    ) -> Option<super::director::SupervisorActionableState> {
-        self.supervisor_actionable_from_ownership(data, evidence, Some(held_workers), now, &self.assignment_evidence)
-    }
-
-    /// cas-f497: an unreadable hold set refuses only assignment, which could
-    /// otherwise pick a held worker. Merge and close prompts still reach the
-    /// supervisor; delivery evidence carries their own holds.
-    fn supervisor_actionable_from_ownership(
-        &self,
-        data: &DirectorData,
-        evidence: &delivery_evidence::DeliveryEvidenceMap,
         held_workers: Option<&HashSet<String>>,
-        now: DateTime<Utc>,
-        assignment: &assignment_evidence::AssignmentEvidence,
     ) -> Option<super::director::SupervisorActionableState> {
         let no_holds = HashSet::new();
-        let actionable = supervisor_actionable_state_with_ownership(
+        supervisor_actionable_state_with_classifiers(
             data,
             self.epic_state.epic_id().or(self.current_epic_id.as_deref()),
             &self.supervisor_name,
             held_workers.unwrap_or(&no_holds),
-            now,
-            self.supervisor_stall_after_secs,
             |task, worker| delivery_evidence::evidence_delivery(evidence, task, worker),
             |task, _factory_branch, target_branch, _factory_tip| {
                 delivery_evidence::evidence_merged_close_blocked(evidence, task, target_branch)
             },
             |task, worker| delivery_evidence::evidence_hold(evidence, task, worker),
-            |task| assignment.allows(&task.id),
         )
-        .filter(|state| {
-            held_workers.is_some()
-                || !matches!(state, super::director::SupervisorActionableState::AssignReadyWork { .. })
-        })?;
-        match actionable {
-            super::director::SupervisorActionableState::AssignReadyWork {
-                task_ids,
-                idle_workers,
-                ..
-            } => {
-                let idle_workers = idle_workers
-                    .into_iter()
-                    .filter(|worker| !assignment.worker_waiting_on_other(worker))
-                    .collect::<Vec<_>>();
-                Some(super::director::SupervisorActionableState::AssignReadyWork {
-                    task_ids,
-                    idle_workers,
-                    ready_total: assignment.ready_total,
-                })
-            }
-            other => Some(other),
-        }
     }
 
     /// Route worker panes whose registry rows are all non-live through the normal shutdown path.
@@ -5904,8 +5856,13 @@ mod tests {
         );
     }
 
+    /// cas-ee0a: overnight a ready backlog alone woke supervisors every 10-30
+    /// minutes with "spawn worker(s) for ready/open task(s)". Ready work is
+    /// the operator's call, not a stall; only the focused epic's exit steps
+    /// (merge, then assembly) wake a silent supervisor, and a covering
+    /// reminder or open operator ask still quiets them.
     #[test]
-    fn director_refresh_preserves_stall_reminders_closed_counts_and_start_gates() {
+    fn director_refresh_stalls_on_exit_steps_not_ready_backlog_cas_ee0a() {
         use cas_store::{AgentStore, ReminderStore, TaskStore};
         use cas_types::{Agent, AgentRole, Dependency, DependencyType};
         use crate::ui::factory::director::{DirectorStores, SupervisorActionableState, SupervisorStallTracker};
@@ -5937,9 +5894,8 @@ mod tests {
         epic.status = TaskStatus::InProgress;
         stores.task_store.add(&epic).unwrap();
         let mut child = Task::new("cas-child".into(), "Ready child".into());
-        let mut gate = Task::new("cas-gate".into(), "Start prerequisite".into());
-        gate.task_type = TaskType::Gate;
-        for task in [&child, &gate] {
+        let mut parked = Task::new("cas-parked".into(), "Parked delivery".into());
+        for task in [&child, &parked] {
             stores.task_store.add(task).unwrap();
             stores.task_store.add_dependency(&Dependency::new(
                 task.id.clone(), epic.id.clone(), DependencyType::ParentChild,
@@ -5958,13 +5914,20 @@ mod tests {
         app.supervisor_stall_after_secs = 600;
         app.director_data.git_loaded = true;
         app.last_git_refresh = std::time::Instant::now();
-        app.assignment_evidence = super::assignment_evidence::AssignmentRequest::new(
-            cas.clone(), &DirectorData::load_fast(&cas).unwrap(), session, "supervisor",
-        ).unwrap().read();
         let refresh = |app: &mut super::FactoryApp| {
             app.last_db_fingerprint = None;
             app.supervisor_stall_tracker = None;
             let load = app.director_refresh_request().read(Some(&stores));
+            // As `refresh_data`: the git half of the delivery evidence first.
+            if let Some(facts) = load.facts()
+                && let Some(request) = super::delivery_evidence::CiStatusRequest::new(
+                    app.delivery_repo_root(), facts,
+                    std::sync::Arc::clone(&app.lane_ci_pending),
+                    std::sync::Arc::clone(&app.delivery_containment),
+                )
+            {
+                app.apply_ci_status(request.run());
+            }
             app.apply_director_refresh(load).unwrap().into_iter().filter_map(|event| {
                 if let DirectorEvent::SupervisorStalled { next_step, .. } = event {
                     Some(next_step)
@@ -5973,16 +5936,19 @@ mod tests {
                 }
             }).collect::<Vec<_>>()
         };
-        assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssignReadyWork {
-            task_ids: vec![child.id.clone()], idle_workers: vec![worker.name.clone()], ready_total: Some(2),
-        }]);
-
-        stores.task_store.add_dependency(&Dependency::new(
-            child.id.clone(), gate.id.clone(), DependencyType::RequiresStart,
-        )).unwrap();
+        // A ready child and an idle worker under a silent supervisor: no wake.
         assert!(refresh(&mut app).is_empty());
 
-        for task in [&mut child, &mut gate] {
+        parked.status = TaskStatus::AwaitingMerge;
+        parked.assignee = Some(worker.id.clone());
+        stores.task_store.update(&parked).unwrap();
+        assert!(matches!(
+            refresh(&mut app).as_slice(),
+            [SupervisorActionableState::MergeBranches { branches }]
+                if branches.iter().map(|(task, ..)| task.as_str()).eq([parked.id.as_str()])
+        ));
+
+        for task in [&mut child, &mut parked] {
             task.status = TaskStatus::Closed;
             stores.task_store.update(task).unwrap();
         }
@@ -6009,11 +5975,11 @@ mod tests {
         let already_detected = DirectorEvent::SupervisorStalled {
             next_step: SupervisorActionableState::AssembleGatePipeline { epic_id: epic.id.clone() },
             occurrence: now.to_rfc3339(), actionable_idle_secs: 600,
-            operator_page_episode: None, daemon_staff: false,
+            operator_page_episode: None,
         };
         assert!(!app.supervisor_stall_event_is_current(
             &already_detected, &app.unfiltered_director_data, &Default::default(),
-            &super::stall_session_progress_named(&cas, session), Some(&app.assignment_evidence),
+            &super::stall_session_progress_named(&cas, session),
         ));
         queue.record_terminal_operator_turn(session, &format!(
             "[CAS reply: explicitly acknowledges notification_id={ask}]\nProceed",

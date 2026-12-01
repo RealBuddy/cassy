@@ -101,8 +101,6 @@ fn awaiting_merge_names_task_branch_and_live_tip() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         |branch| (branch == "factory/gold-fox").then(|| "abc123".to_string()),
     );
 
@@ -134,8 +132,6 @@ fn merged_delivery_is_classified_as_close_blocked_with_rejection_and_reclose() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         |branch| (branch == "factory/gold-fox").then(|| "factory-tip".to_string()),
         |task, factory_branch, target_branch, factory_tip| {
             assert_eq!(task.id, "cas-merged");
@@ -167,194 +163,6 @@ fn merged_delivery_is_classified_as_close_blocked_with_rejection_and_reclose() {
     );
 }
 
-#[test]
-fn ready_work_and_idle_worker_become_actionable_only_after_threshold() {
-    let now = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
-    let mut snapshot = data();
-    snapshot
-        .ready_tasks
-        .push(task("cas-ready", TaskStatus::Open, None, Some("cas-epic")));
-    snapshot
-        .agents
-        .push(worker("gold-fox", now - Duration::seconds(599)));
-
-    let early = supervisor_actionable_state(
-        &snapshot,
-        Some("cas-epic"),
-        "supervisor",
-        &HashSet::new(),
-        now,
-        600,
-        |_| None,
-    );
-    assert_eq!(early, None);
-
-    snapshot.agents[0].registered_at = now - Duration::seconds(600);
-    let ready = supervisor_actionable_state(
-        &snapshot,
-        Some("cas-epic"),
-        "supervisor",
-        &HashSet::new(),
-        now,
-        600,
-        |_| None,
-    );
-    assert_eq!(
-        ready,
-        Some(SupervisorActionableState::AssignReadyWork {
-            task_ids: vec!["cas-ready".into()],
-            idle_workers: vec!["gold-fox".into()],
-            ready_total: None,
-        })
-    );
-}
-
-/// cas-7456 (GH #1302 C): a supervisor set tasks to Blocked (waiting on a
-/// human) and the workers holding them vanished from the idle list, so the
-/// ready-work page never fired while they idled for 10 h.
-#[test]
-fn a_blocked_task_does_not_hide_its_idle_worker_from_ready_work_gh1302() {
-    let now = Utc.with_ymd_and_hms(2026, 10, 20, 11, 0, 0).unwrap();
-    let mut snapshot = data();
-    snapshot
-        .ready_tasks
-        .push(task("cas-waits-on-ben", TaskStatus::Blocked, Some("gold-fox"), Some("cas-epic")));
-    snapshot
-        .ready_tasks
-        .push(task("cas-ready", TaskStatus::Open, None, Some("cas-epic")));
-    snapshot.agents.push(worker("gold-fox", now - Duration::hours(10)));
-
-    assert_eq!(
-        supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), now, 600, |_| None),
-        Some(SupervisorActionableState::AssignReadyWork {
-            task_ids: vec!["cas-ready".into()],
-            idle_workers: vec!["gold-fox".into()],
-            ready_total: None,
-        })
-    );
-}
-
-/// GH #1432: an intentionally idle worker does not authorize the historical
-/// backlog, with or without a focused epic. Explicit ready children still surface.
-#[test]
-fn historical_backlog_is_not_authorized_idle_work_cas_c243() {
-    let now = Utc.with_ymd_and_hms(2026, 10, 20, 11, 0, 0).unwrap();
-    let mut snapshot = data();
-    snapshot.in_progress_tasks.push(task(
-        "cas-running", TaskStatus::InProgress, Some("busy-owl"), Some("cas-epic"),
-    ));
-    for n in 0..220 {
-        snapshot.ready_tasks.push(task(&format!("cas-legacy-{n:03}"), TaskStatus::Open, None, None));
-    }
-    snapshot.agents.push(worker("gold-fox", now - Duration::hours(10)));
-    for focus in [Some("cas-epic"), None] {
-        let state = supervisor_actionable_state(&snapshot, focus, "supervisor", &HashSet::new(), now, 600, |_| None);
-        assert_eq!(state, None);
-        assert!(!wake_for(state, now));
-    }
-    snapshot.ready_tasks.push(task("cas-focused", TaskStatus::Open, None, Some("cas-epic")));
-    snapshot.ready_tasks.push(task("cas-other-epic", TaskStatus::Open, None, Some("cas-other")));
-    let focused = supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), now, 600, |_| None);
-    assert_eq!(focused, Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-focused".into()], idle_workers: vec!["gold-fox".into()], ready_total: None,
-    }));
-    // cas-f65c: without a focus, ready children of open epics still surface.
-    assert_eq!(supervisor_actionable_state(&snapshot, None, "supervisor", &HashSet::new(), now, 600, |_| None), focused);
-    let held = HashSet::from(["gold-fox".to_string()]);
-    assert_eq!(supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &held, now, 600, |_| None),
-        Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new(), ready_total: None }));
-}
-
-#[test]
-fn pending_reviewers_are_not_idle_assignment_candidates_cas_c73a() {
-    use cas_factory::{ActiveLeaseSummary, PendingQaSummary};
-    let now = Utc.with_ymd_and_hms(2026, 10, 27, 12, 0, 0).unwrap();
-    for (identity, claimed) in [("id-reviewer", false), ("reviewer", false), ("id-reviewer", true), ("reviewer", true)] {
-        let mut snapshot = data();
-        snapshot.ready_tasks.push(task("cas-focused", TaskStatus::Open, None, Some("cas-epic")));
-        let mut implementer = worker("implementer", now - Duration::hours(1));
-        implementer.current_task = Some("cas-review".into());
-        implementer.active_lease = Some(ActiveLeaseSummary {
-            task_id: "cas-review".into(), task_title: "Under review".into(), task_status: TaskStatus::AwaitingMerge,
-            close_rejected_reason: None,
-            pending_qa: Some(PendingQaSummary { pass_id: "qa-current".into(), round: 1, qa_task_id: None,
-                bound_head: "review-head".into(), reviewer_agent_id: Some(identity.into()), claimed,
-                deadline_at: now + Duration::minutes(30) }),
-        });
-        snapshot.agents = vec![implementer, worker("reviewer", now - Duration::hours(1))];
-        let action = |snapshot: &DirectorData| supervisor_actionable_state(snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), now, 600, |_| None);
-        let unnamed = Some(SupervisorActionableState::AssignReadyWork { task_ids: vec!["cas-focused".into()], idle_workers: Vec::new(), ready_total: None });
-        assert_eq!(action(&snapshot), unnamed, "pending reviewer {identity} is reserved");
-        snapshot.agents[0].active_lease.as_mut().unwrap().pending_qa.as_mut().unwrap().deadline_at = now;
-        assert!(matches!(action(&snapshot), Some(SupervisorActionableState::AssignReadyWork { .. })), "an expired round does not reserve the reviewer");
-        snapshot.agents[0].active_lease.as_mut().unwrap().pending_qa = None;
-        assert!(matches!(action(&snapshot), Some(SupervisorActionableState::AssignReadyWork { .. })), "unreserved worker remains available");
-        snapshot.agents[1].qa_reviewer_between_rounds = true;
-        assert_eq!(action(&snapshot), unnamed, "reviewer between rounds remains reserved");
-        snapshot.agents[1].qa_reviewer_between_rounds = false;
-        snapshot.ready_tasks.push(task("cas-open-qa-role", TaskStatus::Open, Some("reviewer"), None));
-        assert_eq!(action(&snapshot), unnamed, "an assigned open QA role is not idle for new work");
-    }
-}
-
-#[test]
-fn identical_assignment_nudge_has_a_session_cooldown_cas_c73a() {
-    let start = Utc.with_ymd_and_hms(2026, 10, 27, 12, 0, 0).unwrap();
-    let action = Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-ready".into()], idle_workers: vec!["gold-fox".into()], ready_total: None,
-    });
-    let mut tracker = SupervisorStallTracker::default();
-    assert!(tracker.observe(action.clone(), Some(start - Duration::minutes(20)), false, start - Duration::minutes(10), 600).wake.is_none());
-    assert!(tracker.observe(action.clone(), Some(start - Duration::minutes(20)), false, start, 600).wake.is_some());
-    // The session receipt survives a daemon serialization round trip and a
-    // supervisor tool call; neither may restart an identical assignment nag.
-    let mut tracker: SupervisorStallTracker = serde_json::from_str(&serde_json::to_string(&tracker).unwrap()).unwrap();
-    assert!(tracker.observe(action.clone(), Some(start - Duration::minutes(20)), false, start + Duration::minutes(10), 600).wake.is_none());
-    let changed = Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-new-ready".into()], idle_workers: vec!["gold-fox".into()], ready_total: None,
-    });
-    assert!(tracker.observe(changed, Some(start - Duration::minutes(20)), false, start + Duration::minutes(10), 600).wake.is_some());
-    let active = Some(start + Duration::minutes(11));
-    assert!(tracker.observe(action.clone(), active, false, start + Duration::minutes(11), 600).wake.is_none());
-    assert!(tracker.observe(action.clone(), active, false, start + Duration::minutes(21), 600).wake.is_none());
-    assert!(tracker.observe(action, active, false, start + Duration::minutes(31), 600).wake.is_some());
-}
-
-/// cas-f65c: overnight Nov 29 the focus was a frozen train waiting on the
-/// operator, no worker was live, and ready children of another open epic
-/// waited four hours without one wake. Ready work with no worker wakes on a
-/// bounded cadence; from the third unanswered wake the daemon staffs it, and
-/// supervisor activity hands staffing back.
-#[test]
-fn ready_work_with_no_worker_rewakes_and_hands_staffing_to_the_daemon_cas_f65c() {
-    let start = Utc.with_ymd_and_hms(2026, 11, 29, 8, 43, 0).unwrap();
-    let mut snapshot = data();
-    snapshot.epic_tasks.push(epic("cas-next-train"));
-    snapshot.ready_tasks.push(task("cas-legacy", TaskStatus::Open, None, None));
-    snapshot.ready_tasks.push(task("cas-next", TaskStatus::Open, None, Some("cas-next-train")));
-    let action = supervisor_actionable_state(&snapshot, Some("cas-epic"), "supervisor", &HashSet::new(), start, 600, |_| None);
-    assert_eq!(action, Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-next".into()], idle_workers: Vec::new(), ready_total: None,
-    }));
-
-    let mut tracker = SupervisorStallTracker::default();
-    let mut sample = |tracker: &mut SupervisorStallTracker, last_call: i64, minutes: std::ops::RangeInclusive<i64>| {
-        minutes.filter_map(|minute| {
-            let observed = tracker.observe(action.clone(), Some(start + Duration::minutes(last_call)), false,
-                start + Duration::minutes(minute), 600);
-            observed.wake.map(|_| (minute, observed.daemon_staff))
-        }).collect::<Vec<_>>()
-    };
-    let night = sample(&mut tracker, 0, 0..=257);
-    assert!(night.len() >= 8, "{night:?}");
-    assert!(night[0].0 <= 10 && night.windows(2).all(|pair| pair[1].0 - pair[0].0 <= 30), "{night:?}");
-    assert_eq!(night.iter().map(|(_, staff)| *staff).collect::<Vec<_>>()[..3], [false, false, true]);
-    assert!(night[2..].iter().all(|(_, staff)| *staff));
-
-    let answered = sample(&mut tracker, 258, 258..=300);
-    assert!(!answered.is_empty() && answered.iter().all(|(_, staff)| !staff), "{answered:?}");
-}
-
 /// cas-7456 (GH #1302 D): two supervisors left their idle page unanswered for
 /// 11–12 h overnight. From two hours of silence with work waiting, every
 /// wake asks to page the operator for that silence episode. cas-b080: the
@@ -364,10 +172,8 @@ fn ready_work_with_no_worker_rewakes_and_hands_staffing_to_the_daemon_cas_f65c()
 #[test]
 fn an_unanswered_idle_page_keeps_asking_for_the_operator_until_delivered_gh1302() {
     let start = Utc.with_ymd_and_hms(2026, 10, 20, 1, 5, 0).unwrap();
-    let actionable = Some(SupervisorActionableState::AssignReadyWork {
-        task_ids: vec!["cas-ready".into()],
-        idle_workers: vec!["gold-fox".into()],
-        ready_total: None,
+    let actionable = Some(SupervisorActionableState::AssembleGatePipeline {
+        epic_id: "cas-epic".into(),
     });
     let mut tracker = SupervisorStallTracker::default();
     let pages = |tracker: &mut SupervisorStallTracker, last_call: i64, minutes: std::ops::RangeInclusive<i64>| {
@@ -387,16 +193,17 @@ fn an_unanswered_idle_page_keeps_asking_for_the_operator_until_delivered_gh1302(
             })
             .collect::<Vec<_>>()
     };
-    // Assignment cooldown changes wake cadence; each silence episode still
-    // asks for only one operator page.
+    // Every wake from two hours of silence asks, naming the same episode;
+    // the durable operator turn dedupes on it.
     let first = pages(&mut tracker, 0, 10..=160);
-    assert_eq!(
-        first,
-        vec![(140, start)],
-        "later wakes in the same silence do not request another operator page"
-    );
+    assert_eq!(first.first().map(|(minute, _)| *minute), Some(120), "{first:?}");
+    assert!(first.iter().all(|(_, episode)| *episode == start), "{first:?}");
     let second = pages(&mut tracker, 400, 410..=540);
-    assert_eq!(second, vec![(540, start + Duration::minutes(400))], "a new silence is a new episode");
+    assert_eq!(second.first().map(|(minute, _)| *minute), Some(520), "{second:?}");
+    assert!(
+        second.iter().all(|(_, episode)| *episode == start + Duration::minutes(400)),
+        "a new silence is a new episode: {second:?}"
+    );
 }
 
 #[test]
@@ -411,8 +218,6 @@ fn all_terminal_children_choose_assembly_exit_step() {
             Some("cas-epic"),
             "supervisor",
             &HashSet::new(),
-            now,
-            600,
             |_| None,
         ),
         Some(SupervisorActionableState::AssembleGatePipeline {
@@ -602,169 +407,6 @@ fn merged_close_blocked_stall_wakes_for_changed_delivery_without_refiring_same_s
     );
 }
 
-/// cas-6577: a gate task whose `requires_start` prerequisite is still in
-/// progress is refused by `task action=start`, so the stall detector must not
-/// tell the supervisor to assign it to an idle worker.
-#[test]
-fn start_gated_task_is_never_named_for_assignment() {
-    let now = Utc.with_ymd_and_hms(2026, 9, 22, 22, 18, 0).unwrap();
-    let mut snapshot = data();
-    snapshot.in_progress_tasks.push(task(
-        "cas-7294",
-        TaskStatus::InProgress,
-        Some("id-watchful-swan-31"),
-        Some("cas-epic"),
-    ));
-    snapshot
-        .ready_tasks
-        .push(task("cas-1cd0", TaskStatus::Open, None, Some("cas-epic")));
-    snapshot.start_gated_task_ids.insert("cas-1cd0".into());
-    let mut busy = worker("watchful-swan-31", now - Duration::seconds(3600));
-    busy.current_task = Some("cas-7294".into());
-    snapshot.agents.push(busy);
-    snapshot
-        .agents
-        .push(worker("lively-hawk-36", now - Duration::seconds(3600)));
-
-    let state = supervisor_actionable_state(
-        &snapshot,
-        Some("cas-epic"),
-        "supervisor",
-        &HashSet::new(),
-        now,
-        600,
-        |_| None,
-    );
-    assert_eq!(state, None, "only start-gated work is open: no nudge");
-
-    // An ungated sibling is still named; the gate never is.
-    snapshot
-        .ready_tasks
-        .push(task("cas-free", TaskStatus::Open, None, Some("cas-epic")));
-    let state = supervisor_actionable_state(
-        &snapshot,
-        Some("cas-epic"),
-        "supervisor",
-        &HashSet::new(),
-        now,
-        600,
-        |_| None,
-    );
-    assert_eq!(
-        state,
-        Some(SupervisorActionableState::AssignReadyWork {
-            task_ids: vec!["cas-free".into()],
-            idle_workers: vec!["lively-hawk-36".into()],
-            ready_total: None,
-        })
-    );
-
-    // Once the prerequisite is terminal the snapshot no longer gates it.
-    snapshot.start_gated_task_ids.clear();
-    let state = supervisor_actionable_state(
-        &snapshot,
-        Some("cas-epic"),
-        "supervisor",
-        &HashSet::new(),
-        now,
-        600,
-        |_| None,
-    );
-    assert_eq!(
-        state,
-        Some(SupervisorActionableState::AssignReadyWork {
-            task_ids: vec!["cas-1cd0".into(), "cas-free".into()],
-            idle_workers: vec!["lively-hawk-36".into()],
-            ready_total: None,
-        })
-    );
-}
-
-/// cas-0c98 (GH #995): the pulse-card supervisor was nudged to assign
-/// gabber-studio tasks to its idle workers. Seed a real store with a
-/// foreign-origin open task linked under the session's focused epic plus a
-/// foreign epic with its own ready child; the stall nudge built from the
-/// session's project-scoped load names only the local task.
-#[test]
-fn stall_nudge_never_suggests_foreign_origin_tasks_cas_0c98() {
-    use cas_store::{AgentStore, EventStore, TaskStore};
-    use cas_types::{Dependency, DependencyType, Task};
-
-    let temp = tempfile::tempdir().unwrap();
-    let stores = cas_factory::DirectorStores::open(temp.path()).unwrap();
-    stores.task_store.init().unwrap();
-    stores.agent_store.init().unwrap();
-    stores.event_store.init().unwrap();
-    let add = |id: &str, task_type: TaskType, origin: &str, epic: Option<&str>| {
-        let mut task = Task::new(id.to_string(), format!("{id} title"));
-        task.task_type = task_type;
-        task.origin_project = Some(origin.to_string());
-        if task_type == TaskType::Epic {
-            task.status = TaskStatus::InProgress;
-            task.branch = Some(format!("epic/{id}"));
-        }
-        stores.task_store.add(&task).unwrap();
-        if let Some(epic) = epic {
-            stores
-                .task_store
-                .add_dependency(&Dependency::new(
-                    id.to_string(),
-                    epic.to_string(),
-                    DependencyType::ParentChild,
-                ))
-                .unwrap();
-        }
-    };
-    add("cas-epic", TaskType::Epic, "pulse-card", None);
-    add("cas-local-ready", TaskType::Task, "pulse-card", Some("cas-epic"));
-    add("cas-1aec", TaskType::Task, "gabber-studio", Some("cas-epic"));
-    add("cas-foreign-epic", TaskType::Epic, "gabber-studio", None);
-    add("cas-72d3", TaskType::Task, "gabber-studio", Some("cas-foreign-epic"));
-
-    let now = Utc::now();
-    let nudge = |project: Option<&str>, focus: &str| {
-        let mut snapshot =
-            DirectorData::load_for_project(temp.path(), None, false, project).unwrap();
-        snapshot
-            .agents
-            .push(worker("gold-fox", now - Duration::seconds(3_600)));
-        supervisor_actionable_state(
-            &snapshot,
-            Some(focus),
-            "supervisor",
-            &HashSet::new(),
-            now,
-            600,
-            |_| None,
-        )
-    };
-
-    assert_eq!(
-        nudge(Some("pulse-card"), "cas-epic"),
-        Some(SupervisorActionableState::AssignReadyWork {
-            task_ids: vec!["cas-local-ready".into()],
-            idle_workers: vec!["gold-fox".into()],
-            ready_total: None,
-        }),
-        "the stall nudge must name only this project's task"
-    );
-    // A foreign pin never surfaces the foreign epic's children; cas-f65c:
-    // this project's open-epic work still counts when the pin has none.
-    assert_eq!(
-        nudge(Some("pulse-card"), "cas-foreign-epic"),
-        nudge(Some("pulse-card"), "cas-epic"),
-        "a foreign epic's children are never suggested"
-    );
-    // Precondition: without a project scope the foreign rows reach the nudge,
-    // which is the GH #995 symptom.
-    let Some(SupervisorActionableState::AssignReadyWork { task_ids, .. }) =
-        nudge(None, "cas-epic")
-    else {
-        panic!("unscoped load should still offer ready work");
-    };
-    assert!(task_ids.contains(&"cas-1aec".to_string()), "{task_ids:?}");
-}
-
 /// GH #896 (cas-e4f8): a parked delivery the supervisor deliberately holds —
 /// a held worker, a blocker note after the park, or an open independent QA
 /// pass — is not "merge now", so it never produces a supervisor_stalled wake.
@@ -804,8 +446,6 @@ fn held_worker_delivery_produces_no_stall_wake_gh896() {
         Some("cas-epic"),
         "supervisor",
         &held,
-        now,
-        600,
         |_| Some("tip".to_string()),
     );
     assert_eq!(state, None, "a held worker's delivery is not merge-now");
@@ -817,8 +457,6 @@ fn held_worker_delivery_produces_no_stall_wake_gh896() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         |_| Some("tip".to_string()),
     );
     assert!(matches!(unheld, Some(SupervisorActionableState::MergeBranches { .. })));
@@ -847,8 +485,6 @@ fn blocker_note_and_open_qa_pass_hold_a_delivery_but_not_its_siblings_gh896() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         worker_branch_tip,
         |_, _, _, _| None,
         |task, worker| match (task.id.as_str(), worker) {
@@ -875,8 +511,6 @@ fn blocker_note_and_open_qa_pass_hold_a_delivery_but_not_its_siblings_gh896() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         worker_branch_tip,
         |_, _, _, _| None,
         |_, _| Some(DeliveryHold::QaPassOpen),
@@ -896,8 +530,6 @@ fn held_delivery_is_not_reclassified_as_merged_close_blocked_gh896() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         |_, worker| (format!("factory/{worker}"), Some("tip".to_string())),
         |_, _, _, _| panic!("a held delivery must not be classified"),
         |_, _| Some(DeliveryHold::BlockerNote),
@@ -929,8 +561,6 @@ fn legacy_merge_classifier_entry_point_still_names_unheld_deliveries() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         |_| Some("tip".to_string()),
         |_, _, _, _| None,
     );
@@ -1000,8 +630,6 @@ fn supervisor_decision_hold_silences_merge_now_cas_58d3() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         worker_branch_tip,
         |_, _, _, _| None,
         classify,
@@ -1024,8 +652,6 @@ fn supervisor_decision_hold_silences_merge_now_cas_58d3() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         worker_branch_tip,
         |_, _, _, _| None,
         classify,
@@ -1105,8 +731,6 @@ fn merge_alert_names_the_per_task_branch_and_anchor_not_the_worker_base_cas_58d3
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         |task, worker| {
             task_delivery_ref(&task.id, worker, None, Some("942a65e1"), resolve, contains)
         },
@@ -1146,8 +770,6 @@ fn lane_ci_pending_delivery_is_not_a_ready_merge_cas_207e() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         worker_branch_tip,
         |_, _, _, _| None,
         pending_ci,
@@ -1169,8 +791,6 @@ fn lane_ci_pending_delivery_is_not_a_ready_merge_cas_207e() {
         Some("cas-epic"),
         "supervisor",
         &HashSet::new(),
-        now,
-        600,
         worker_branch_tip,
         |_, _, _, _| None,
         |_, _| Some(DeliveryHold::LaneCiPending),
@@ -1237,8 +857,6 @@ fn pending_ci_or_merge_reminder_quiets_the_stall_for_its_delivery_cas_03ff() {
             Some("cas-epic"),
             "supervisor",
             &HashSet::new(),
-            now,
-            600,
             sha_tip,
             |_, _, _, _| None,
             |_, _| None,
