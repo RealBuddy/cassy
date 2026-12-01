@@ -635,7 +635,7 @@ async fn task_read_byte_budget_and_lossless_pages() {
     task.assignee = Some("read-budget-owner".into());
     task.branch = Some("factory/read-budget-source".into());
     task.notes = format!(
-        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint",
+        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint — α🧪",
         "Older evidence α🧪\n".repeat(800)
     );
     store.add(&task).unwrap();
@@ -686,6 +686,20 @@ async fn task_read_byte_budget_and_lossless_pages() {
                     .is_err(),
                 "invalid cursor accepted"
             );
+        }
+        // GH #2489: the newest page needs no cursor, and a limit that cuts a
+        // character moves forward to the next boundary instead of failing.
+        for limit in 4..=12 {
+            let page = extract_text(
+                service
+                    .task(read(serde_json::json!({"tail": true, "offset": 0, "limit": limit})))
+                    .await
+                    .unwrap(),
+            );
+            let (header, text) = page.split_once("\n\n").expect("page header and body");
+            assert!(header.ends_with("next=end"), "{action}: {header}");
+            assert!(full.ends_with(text) && text.len() <= limit, "{action} tail {limit}");
+            assert!(text.len() + 3 >= limit, "{action} tail {limit} skipped a boundary");
         }
         let mut body = String::new();
         let mut offset = 0;
@@ -6167,6 +6181,17 @@ async fn transfer_adopt_branch_uses_isolated_receivers_managed_worktree_cas_2d20
     let denied = guard("git fetch origin && git merge --ff-only origin/main");
     assert_eq!(denied.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("deny"), "{denied}");
     assert!(denied.to_string().contains("adopt_branch=true"), "{denied}");
+    // cas-7e76a: the receiver already started its own fresh task lane and
+    // left edits on the source checkout. Cleaning that checkout is allowed.
+    let own = cas::factory_isolation::worker_task_branch(&receiver.name, &task.id);
+    branch_transfer_git(root, &["branch", &own, &format!("{tip}^")]);
+    std::fs::write(managed.join("delivery.txt"), "unsaved takeover edit").unwrap();
+    let cleanup = guard("git checkout -- .");
+    assert_eq!(cleanup.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("allow"), "{cleanup}");
+    // The allowance never reaches outside the registered worktree.
+    let shared = guard(&format!("git -C '{}' checkout -- .", root.display()));
+    assert_eq!(shared.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("deny"), "{shared}");
+    branch_transfer_git(&managed, &["checkout", "--", "."]);
     // The named recovery must work in one supervisor call without asking
     // the worker to run a checkout that the guard itself refuses.
     env.set("CAS_AGENT_ROLE", "supervisor");

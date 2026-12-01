@@ -69,9 +69,13 @@ impl Fixture {
 }
 
 pub(super) fn with_fixture(check: impl FnOnce(&mut Fixture)) {
+    with_fixture_env(&[], check)
+}
+
+pub(super) fn with_fixture_env(extra_env: &[(&str, &str)], check: impl FnOnce(&mut Fixture)) {
     let temp = tempfile::TempDir::new().unwrap();
     let home = tempfile::TempDir::new().unwrap();
-    let _env = crate::test_support::TestEnvGuard::with_vars(&[
+    let mut _env = crate::test_support::TestEnvGuard::with_vars(&[
         ("HOME", home.path().to_str().unwrap()),
         ("XDG_CONFIG_HOME", home.path().join(".config").to_str().unwrap()),
         ("CAS_FACTORY_SESSION", "bfa1-round2"),
@@ -81,6 +85,9 @@ pub(super) fn with_fixture(check: impl FnOnce(&mut Fixture)) {
             temp.path().join("git-trace.json").to_str().unwrap(),
         ),
     ]);
+    for (key, value) in extra_env {
+        _env.set(key, value);
+    }
     let repo = temp.path().join("repo");
     let origin = temp.path().join("origin.git");
     std::fs::create_dir(&repo).unwrap();
@@ -609,53 +616,110 @@ fn spawn_unpublished_diverged_epic_resets_only_without_unique_delivery_cas_dab9(
                     parent
                 );
             } else {
-                let error = result
-                    .err()
-                    .expect("unique deliveries or unverified publication must refuse")
-                    .to_string();
-
+                // Unique deliveries or unverified publication forbid the reset;
+                // a clean divergence is cut from the epic tip unchanged.
+                let work = result
+                    .expect("a cleanly mergeable epic spawns without a reset")
+                    .worktree_info
+                    .unwrap();
                 assert_eq!(git(&f.repo, &["rev-parse", "epic/round2"]), tip);
-                assert!(!f.repo.join(".cas/worktrees/round2-worker").exists());
+                let base = work.base_ref.as_deref().unwrap_or(&work.parent_branch);
+                assert_eq!(git(&f.repo, &["rev-parse", base]), tip);
             }
         });
     }
 }
 
 #[test]
-fn spawn_reconcile_command_uses_existing_epic_checkout_cas_6e67() {
-    with_fixture(|f| {
-        let linked = f.repo.parent().unwrap().join("epic checkout");
-        git(
-            &f.repo,
-            &["worktree", "add", linked.to_str().unwrap(), "epic/round2"],
-        );
-        commit(&linked, "epic-work");
-        // Publishing prevents a planning-only reset and requires reconciliation.
-        git(&f.repo, &["push", "origin", "epic/round2"]);
-        f.advance_parent();
-        let error = f
-            .prepare()
-            .err()
-            .expect("divergence must refuse")
-            .to_string();
-        let command = error
-            .split("Reconcile: `")
-            .nth(1)
-            .unwrap()
-            .split('`')
-            .next()
-            .unwrap();
-        let output = std::process::Command::new("sh")
-            .args(["-c", command])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "printed reconciliation must work with a linked checkout: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        git(&linked, &["merge-base", "--is-ancestor", &f.base, "HEAD"]);
-        assert_eq!(git(&f.repo, &["branch", "--show-current"]), "main");
+fn spawn_onto_published_epic_behind_parent_cas_7b3d1() {
+    for conflict in [false, true] {
+        with_fixture(|f| {
+            let linked = f.repo.parent().unwrap().join("epic checkout");
+            git(
+                &f.repo,
+                &["worktree", "add", linked.to_str().unwrap(), "epic/round2"],
+            );
+            commit(&linked, "epic-work");
+            if conflict {
+                std::fs::write(linked.join("initial"), "epic side").unwrap();
+                git(&linked, &["commit", "-am", "epic edit"]);
+            }
+            // Publishing prevents a planning-only reset.
+            git(&f.repo, &["push", "origin", "epic/round2"]);
+            let tip = git(&linked, &["rev-parse", "HEAD"]);
+            if conflict {
+                std::fs::write(f.repo.join("initial"), "parent side").unwrap();
+                git(&f.repo, &["commit", "-am", "parent edit"]);
+            }
+            f.advance_parent();
+            let result = f.prepare();
+            assert_eq!(git(&f.repo, &["rev-parse", "epic/round2"]), tip);
+            assert_eq!(git(&f.origin, &["rev-parse", "epic/round2"]), tip);
+            if !conflict {
+                let work = result
+                    .expect("an epic merely behind its parent spawns")
+                    .worktree_info
+                    .unwrap();
+                let base = work.base_ref.as_deref().unwrap_or(&work.parent_branch);
+                assert_eq!(git(&f.repo, &["rev-parse", base]), tip);
+                return;
+            }
+            let error = result
+                .err()
+                .expect("a conflicting divergence must refuse")
+                .to_string();
+            assert!(!f.repo.join(".cas/worktrees/round2-worker").exists());
+            let command = error
+                .split("Reconcile: `")
+                .nth(1)
+                .unwrap()
+                .split('`')
+                .next()
+                .unwrap();
+            std::process::Command::new("sh")
+                .args(["-c", command])
+                .output()
+                .unwrap();
+            // The printed reconciliation runs in the linked epic checkout.
+            git(&linked, &["rev-parse", "--verify", "MERGE_HEAD"]);
+            assert_eq!(git(&f.repo, &["branch", "--show-current"]), "main");
+        });
+    }
+}
+
+#[test]
+fn stale_epic_target_refuses_before_queueing_or_provisioning_cas_cc6b() {
+    with_fixture(|fixture| {
+        let tasks = open_task_store_cached(&fixture.root).unwrap();
+        let mut task = cas_types::Task::new("cas-stale-target".into(), "Detached task".into());
+        task.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:bfa1-round2".into(), target_branch: "epic/round2".into(),
+        });
+        tasks.add(&task).unwrap();
+        let preflight = |fixture: &Fixture| preflight_spawn_base(&fixture.root, &fixture.repo, Some(&task.id), None);
+        fixture.advance_parent();
+        preflight(fixture).unwrap();
+        commit(&fixture.repo, "second-parent-change");
+        git(&fixture.repo, &["push", "origin", "main"]);
+        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+        assert!(fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&task.id))
+            .err().unwrap().to_string().starts_with("SPAWN_TARGET_STALE:"));
+        assert_eq!(git(&fixture.repo, &["rev-parse", "epic/round2"]), fixture.old);
+
+        git(&fixture.repo, &["branch", "-f", "epic/round2", "main"]);
+        let mut epic = tasks.get("cas-round2-epic").unwrap();
+        epic.status = cas_types::TaskStatus::Closed;
+        tasks.update(&epic).unwrap();
+        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+        epic.status = cas_types::TaskStatus::Open;
+        tasks.update(&epic).unwrap();
+        git(&fixture.repo, &["branch", "-D", "epic/round2"]);
+        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+
+        task.deliverables.work_target.as_mut().unwrap().target_branch = "main".into();
+        tasks.update(&task).unwrap();
+        let prepared = fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&task.id)).unwrap();
+        assert_eq!(prepared.worktree_info.unwrap().parent_branch, "main");
     });
 }
 
@@ -1111,6 +1175,46 @@ fn cas_bfa1_round3_seen_remote_with_failed_fetch_is_unverified_not_deleted() {
             )
             .is_empty()
         );
+    });
+}
+
+/// GH #1724: an origin whose first answer outlasts the fetch bound (idle NAS
+/// disks) is reachable. The spawn retries once and cuts the worker from the
+/// fetched tip instead of refusing at the first timeout.
+#[cfg(unix)]
+#[test]
+fn gh_1724_slow_reachable_origin_is_retried_not_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    with_fixture_env(&[("CAS_SPAWN_FETCH_TIMEOUT_SECS", "1")], |f| {
+        let mut task = cas_types::Task::new("cas-slow-origin".into(), "Slow origin".into());
+        task.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:bfa1-round2".into(),
+            target_branch: "main".into(),
+        });
+        open_task_store_cached(&f.root).unwrap().add(&task).unwrap();
+        // Origin moved on; local main and its tracking ref are stale, so only
+        // a successful fetch can bring the spawn to the published tip.
+        commit(&f.repo, "published-later");
+        git(&f.repo, &["push", "origin", "main"]);
+        let tip = git(&f.repo, &["rev-parse", "main"]);
+        git(&f.repo, &["reset", "--hard", &f.old]);
+        git(&f.repo, &["update-ref", "refs/remotes/origin/main", &f.old]);
+        // Real local Git transport: the first upload-pack stalls past the 1 s
+        // bound; every later one answers at once, like a NAS with spun-up disks.
+        let script = f.repo.parent().unwrap().join("slow-first-upload-pack.sh");
+        let marker = f.repo.parent().unwrap().join("slow-first-seen");
+        std::fs::write(&script, format!(
+            "#!/bin/sh\nif [ ! -f '{0}' ]; then touch '{0}'; sleep 3; fi\nexec git-upload-pack \"$@\"\n",
+            marker.display()
+        )).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&f.repo, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
+
+        prepare_existing_task(&f.repo, &f.root, &task.id)
+            .expect("a slow but reachable origin is retried, not refused");
+
+        assert!(marker.exists(), "the stalled first fetch must have run");
+        assert_eq!(git(&f.repo, &["rev-parse", "origin/main"]), tip);
     });
 }
 

@@ -154,6 +154,9 @@ mod tests {
         {
             upgraded.execute(sql, []).unwrap();
         }
+        for sql in super::super::m305_spawn_completed_workers::MIGRATION.up {
+            upgraded.execute(sql, []).unwrap();
+        }
         let upgraded_cols = spawn_queue_columns(&upgraded);
         assert!(
             upgraded_cols.contains(&"task_id".to_string()),

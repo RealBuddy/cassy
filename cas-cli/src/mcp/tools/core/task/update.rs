@@ -69,26 +69,6 @@ fn divergent_unparked_target(
         .then_some(reference)
 }
 
-/// GH #1919: G-100 asks the supervisor to retarget unfinished work to the
-/// next train. When the corrected target is another open train's lane and the
-/// task's parent is a different train, the parent moves with the target.
-/// Returns (old parent, new train).
-fn train_parent_move(
-    cas_root: &std::path::Path,
-    store: &dyn cas_store::TaskStore,
-    task_id: &str,
-    target: &cas_types::WorkTarget,
-) -> Option<(String, String)> {
-    use super::release_train::is_release_train;
-    let parent = store.get_parent_epic(task_id).ok().flatten().filter(is_release_train)?;
-    let lane = target.target_branch.as_str();
-    store.list(None).ok()?.into_iter()
-        .filter(|train| is_release_train(train) && !train.is_terminal() && train.id != parent.id)
-        .find(|train| train.effective_epic_branch().is_some_and(|branch| {
-            branch == lane || super::repo_context::effective_epic_ref(cas_root, branch) == lane
-        }))
-        .map(|train| (parent.id, train.id))
-}
 
 fn refresh_epic_lane_binding(task: &mut Task) {
     if task.task_type == TaskType::Epic
@@ -1175,18 +1155,6 @@ impl CasCore {
             .as_deref()
             .map(|targets| crate::mcp::tools::types::parse_proof_targets(Some(targets)))
             .unwrap_or_else(|| cas_types::normalize_proof_targets(&task.proof_targets));
-        if effective_risk.contains(&cas_types::TaskRisk::BlastRadius)
-            && effective_proof_targets.is_empty()
-        {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "TASK UPDATE REJECTED: risk=blast-radius requires at least one non-empty proof_targets entry."
-                        .to_string(),
-                ),
-                data: None,
-            });
-        }
         let origin_project = req
             .origin_project
             .as_deref()
@@ -1605,12 +1573,6 @@ impl CasCore {
             task.pending_verification = false;
             task.pending_worktree_merge = false;
         task.updated_at = chrono::Utc::now();
-            let train_move = corrected_target.as_ref()
-                .filter(|_| req.epic.is_none() && !proof_targets_fix && !risk_fix && !methodology_fix)
-                .and_then(|target| train_parent_move(&self.cas_root, task_store.as_ref(), &task.id, target));
-            let parent_moved = train_move.as_ref()
-                .map(|(old, new)| format!(" Parent moved from train {old} to train {new}."))
-                .unwrap_or_default();
             let target_description = if methodology_fix {
                 format!("Execution methodology corrected to {}.", task.execution_note.as_deref().unwrap_or("<cleared>"))
             } else if risk_fix {
@@ -1628,7 +1590,7 @@ impl CasCore {
                     .as_ref()
                     .map(|target| {
                         format!(
-                            "Work target is now {} @ {}.{parent_moved}",
+                            "Work target is now {} @ {}.",
                             target.repo_selector, target.target_branch
                         )
                     })
@@ -1691,7 +1653,7 @@ impl CasCore {
                     original_updated_at,
                     &supervisor.id,
                     reason,
-                    train_move.as_ref().map(|(old, new)| (old.as_str(), new.as_str())),
+                    None,
                 )
             };
             correction.map_err(|error| McpError {
@@ -1699,12 +1661,6 @@ impl CasCore {
                 message: Cow::from(format!("PROOF-SCOPE FIX REJECTED: {error}")),
                 data: None,
             })?;
-            if let Some((old_parent, new_parent)) = train_move.as_ref() {
-                let moved = |to: &String| Dependency::new(task.id.clone(), to.clone(), DependencyType::ParentChild);
-                if let Err(error) = task_store.publish_dependency_move(&moved(old_parent), &moved(new_parent)) {
-                    tracing::warn!(task_id = %task.id, %error, "cas-cc3a: parent move not queued for cloud sync");
-                }
-            }
             let _ = crate::store::publish_direct_task_write(&self.cas_root, &task.id);
             let result_target = if methodology_fix {
                 format!("Execution methodology corrected to {}. Ordinary delivery and close proofs still apply.", task.execution_note.as_deref().unwrap_or("<cleared>"))
@@ -1723,7 +1679,7 @@ impl CasCore {
                     .as_ref()
                     .map(|target| {
                         format!(
-                            "New work target: {} @ {}.{parent_moved}",
+                            "New work target: {} @ {}.",
                             target.repo_selector, target.target_branch
                         )
                     })
@@ -2245,6 +2201,7 @@ impl CasCore {
         let mut warnings: Vec<String> = Vec::new();
         let _source_admission = if req.assignee.as_deref().is_some_and(|assignee| !assignee.trim().is_empty())
             || changes.contains(&"external_ref")
+            || (supervisor_override && task.external_ref.as_deref().and_then(crate::cloud::peer_claims::github_source_key).is_some())
         {
             let admission = self.task_source_admission_for(&task,
                 supervisor_override.then_some(proof_scope_fix_reason.unwrap_or(""))).await?;
@@ -2289,8 +2246,6 @@ impl CasCore {
                             data: None,
                         })?;
 
-                    // cas-2f4d: a new assignment is staffing, so a frozen train
-                    // refuses it here, on the path MCP and Commander share.
                     if assignment_changes {
                         crate::epic_design_review::ensure_staffing_allowed(&self.cas_root, &task.id)
                             .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
@@ -3274,6 +3229,17 @@ impl CasCore {
             }
         }
 
+        if task.status == TaskStatus::InProgress
+            && (task.assignee != prior_assignee || lifecycle_status_change.is_some())
+            && let Some(assignee) = task.assignee.as_deref()
+            && let Ok(agents) = self.open_agent_store().and_then(|store| store.list(None)
+                .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string())))
+            && let Some((worker, _)) = assignment_agent(&agents, assignee)
+            && let Some(notice) = crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, worker, &task.id)
+        {
+            warnings.push(notice);
+        }
+
         if task.assignee.is_some() && task.assignee != prior_assignee {
             let publication = super::lifecycle::epic_lane::assignment_branch_note(&self.cas_root, task_store.as_ref(), &task);
             if !publication.is_empty() { warnings.push(publication.trim().to_string()); }
@@ -3423,38 +3389,6 @@ mod status_transition_tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    #[tokio::test]
-    async fn update_labels_replaces_cut_train_set_gh1891() {
-        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
-        let temp = TempDir::new().unwrap();
-        let core = CasCore::with_daemon(temp.path().to_path_buf(), None, None);
-        let tasks = core.open_task_store().unwrap();
-        tasks.init().unwrap();
-        core.open_agent_store().unwrap().init().unwrap();
-        let mut train = Task::new("cas-cf795".into(), "Release train v4.21".into());
-        train.task_type = TaskType::Epic;
-        train.branch = Some("epic/release-train-v4.21".into());
-        train.labels = vec!["release-train".into(), "release-train-cut".into()];
-        tasks.add(&train).unwrap();
-        let target = super::super::repo_context::effective_epic_ref(
-            temp.path(), train.branch.as_deref().unwrap(),
-        );
-        assert!(super::super::release_train::check_cut_merge(temp.path(), &target, None).is_err());
-
-        for (labels, expected) in [
-            (Some("release-train"), vec!["release-train"]),
-            (Some(" release-train, release-train, ,incident,incident "), vec!["release-train", "incident"]),
-            (None, vec!["release-train", "incident"]),
-            (Some(""), vec![]),
-        ] {
-            let request: TaskUpdateRequest = serde_json::from_value(serde_json::json!({
-                "id": train.id, "labels": labels,
-            })).unwrap();
-            core.cas_task_update(Parameters(request)).await.unwrap();
-            assert_eq!(tasks.get(&train.id).unwrap().labels, expected);
-            assert!(super::super::release_train::check_cut_merge(temp.path(), &target, None).is_ok());
-        }
-    }
 
     #[tokio::test]
     async fn finding_priority_stays_derived_and_the_reply_says_why_gh1636() {

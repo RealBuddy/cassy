@@ -184,7 +184,9 @@ fn cas_0660_a_withdrawn_director_merge_alert_is_not_surfaced() {
             } else {
                 crate::hooks::handlers::handlers_middle::factory_inbox::surface_factory_inbox(Some(temp.path()), &hook)
             };
-            let shown = surfaced.as_deref().is_some_and(|text| text.contains(token));
+            // A stamped alert is an unclassified wake: the supervisor gets the
+            // one-line pointer naming its handle, not the body (cas-1a8e).
+            let shown = surfaced.as_deref().is_some_and(|text| text.contains(token) || text.contains(&format!("msg {id})")));
             assert_eq!(shown, !(withdrawn && stamped), "withdrawn={withdrawn} stamped={stamped} boundary={tool_boundary}: {surfaced:?}");
             if withdrawn && stamped {
                 // Receipted, so the next turn does not surface it again.
@@ -2008,7 +2010,8 @@ fn cas_6ccb_a_repeat_named_by_the_turn_pointer_gets_one_note() {
 }
 
 /// cas-bf890 (GH #1215 §3): write one CAS-stamped digest notice for the
-/// supervisor, as the abandonment producer does for an ended recipient.
+/// supervisor, as the abandonment producer did for an ended recipient before
+/// cas-7aca made those notices state. Stored rows keep this kind.
 fn insert_digest_notice(temp: &TempDir, n: usize) -> i64 {
     let conn = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
     conn.execute(

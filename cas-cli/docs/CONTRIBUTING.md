@@ -430,6 +430,16 @@ can be used alone. Explicit `--project-dir` and `--cas-root` must resolve to
 the selected session's store; conflicts fail before enqueueing. The success
 line and JSON `session` field name the session written to the queue.
 
+An external CLI message to the selected supervisor is inbox-only. The
+recipient can read it at the next hook or inbox poll. For a wake, send
+`coordination action=message` through an authenticated MCP session that
+can address the recipient. The CLI reports this route in JSON as
+`delivery_mode: "inbox_only"` and `wake_route: "authenticated_coordination"`.
+With `--wait-ack`, a successful enqueue still exits zero. JSON includes
+`transport_observed`, and `ack_event_id` appears when the CLI found a
+matching transport event. The terminal receipt also reports when the wait
+expired without observing transport. Recipient acknowledgement is separate.
+
 Planning recall at task creation and worker spawn requires matching content terms;
 weak incidental matches stay silent. Each recalled item and operation lesson is
 shown at most once in a harness session. Spawn lessons tagged for a harness are
@@ -479,7 +489,7 @@ If the wake ledger exceeds the cap while the latest call is below the context
 threshold, the supervisor inbox gets one quiet line with both measurements.
 It acts only at an idle
 boundary: the turn has ended, no newer turn is running, no delivery-target
-lock is held, no release train is frozen, no `release-repair` task is open, and
+lock is held, no `release-repair` task is open, and
 no operator ask or operator message is waiting. Otherwise it defers to a later
 turn end. It saves a role-supervisor handoff memory from the session-end lane
 snapshot (with a JSON receipt under `supervisor-handoffs/`). The auto-clear
@@ -528,8 +538,8 @@ A manually claimed dispatch remains with its verifier. Non-daemon callers retain
 
 A nontransactional task merge records a recovery intent before Git changes and
 an immutable observation afterward. Once that observation is durable, advisory
-CI and explicit CI overrides finish the intent without requesting automatic
-close. Green published merges retain it only while close or verification
+CI finishes the intent without requesting automatic close when reconciling a
+published merge. Green published merges retain it only while close or verification
 dispatch still needs recovery. A repeated merge after completion returns
 `Already contained`, even if a peer advanced the target.
 
@@ -890,12 +900,29 @@ OS sandbox (cas-3751a):
   are regenerated at every spawn and recycle. Starting a task the running
   profile does not grant queues one recycle of that worker, and a queue
   boundary restarts a sandboxed worker before its successor starts.
+- **Live QA walks (GH #2387):** the profile denies binding or connecting to
+  loopback ports. A worker whose current tasks include one labelled `qa`,
+  `qa-pass` or `qa-walk` gets `network.allowLocalBinding`, so it can serve the
+  build under test. Starting such a task relaunches the worker, and the next
+  task's relaunch drops the grant. Account homes such as `CODEX_HOME` stay
+  read-only: a second harness keeps its state in a directory under the task's
+  artifact directory.
 - **`off`:** workers launch without the sandbox, and those guards enforce.
 
 Linux workers and supervisors are not sandboxed. The corpus test
 `worker_sandbox::tests::bypass_corpus_is_blocked_through_the_generated_profile`
 runs only when a named capped run passes `CAS_SRT_BIN=<sandbox-runtime srt>`;
 otherwise it skips with a reason.
+
+If the macOS worker sandbox refuses a required fixture, use the [bounded
+supervisor proof and receipt route](#worker-checks-targeted-tests-and-merge-queue-integration)
+at the clean delivery tip. If pre-push fast rows hit the sandbox, resolve the
+push base from the authoritative task-bound branch and live remote ref. The
+registered supervisor runs `bash scripts/release-gate.sh --fast-rows --base <base>`
+at that exact clean tip in the same Git common directory. Confirm the real
+receipt matches the tip and base and any required web proof exists. The worker
+then pushes its own ref explicitly with `git push origin <owned-branch>` (no
+`-u`). Do not copy receipts, bypass checks or weaken the sandbox.
 
 Use `cas config set factory.claude.remote_control true` to opt in, and
 `cas config set factory.claude.fallback_model sonnet` to choose a fallback.
@@ -1542,7 +1569,7 @@ Close measures the delivered diff from the task's recorded start to its anchor a
 | --- | --- | --- | --- |
 | 0 | `docs/**` except `docs/design`, `docs/review` and the QA catalog, Markdown outside `src/` that does not instruct agents, `CHANGELOG.md`, `hub-web/e2e/**`, `**/tests/**` | No independent verifier; CI and mechanical close gates still run | No journeys and no ledger row |
 | 1 | Everything else, including skills, agents and an unmeasurable diff | One pre-merge verifier, including in `qa.mode=batch` | The impacted journeys |
-| 2 | Hooks and guards, `.github/workflows/**`, `scripts/release*`, merge-queue and close-gate code | Its own pre-merge verifier plus an adversarial probe | An `Adversarial probe:` row in the task ledger, in batch mode too |
+| 2 | Hooks and guards, `.github/workflows/**`, `scripts/release*`, merge-queue and close-gate code | Its own pre-merge verifier plus an adversarial probe | An `Adversarial probe:` row in the task ledger, or a passing test the park receipt names that exercises a refusal or negative case, in batch mode too |
 
 A missing assignment, expired heartbeat or retired worker never waives required
 verification, including a no-code task carrying external proof. Close reports a
@@ -1642,7 +1669,7 @@ availability failures remain unacknowledged for retry.
 
 An existing dispatch or verdict keeps its authority, and the `force-verifier` label keeps a verifier on Tier 0.
 
-The release verdict is computed from each code delivery's existing approved merge verdict, local or peer, and the green full-set receipt for the frozen train tip. The cut names members missing an approval and stops before push or enqueue. There is no separate release review, published review ledger or recorder identity for code deliveries. Batch QA remains separate evidence; its ledger cannot approve code. The merge queue remains the final gate to `main`. Deliberate depth=light, rapid-response sampling and Tier 0 exemptions use green lane CI plus the green frozen-train run. Pending or rejected reviews retain their authority. Missing lane CI is named separately from a missing required review.
+Delivery approvals and lane CI remain required before merge; the merge queue proves the landing tree on `main`. Release preparation uses green main. Batch QA remains separate evidence; its ledger cannot approve code.
 
 Verifier improvements stay in the verdict; verifiers never file or request tasks. A supervisor staffs a follow-up for a reproduced defect affecting someone today, carrying `repro` and `affected` plus severity, reach and journey. Code-read findings remain theoretical P4 backlog, except theoretical money/data loss on a declared main journey is P2. Visible main-journey failures rank ahead of those hypotheses. `cas qa polish --epic <id>` lists an epic's warning findings by file at release prep, for one polish task per release or none. After a release's scope freeze, findings go to the next board unless they lose data, hide state or hurt someone today.
 
@@ -2526,6 +2553,11 @@ the existing ancestry, ownership, fast-row and local-gate checks.
 At park, `receipt_scope::park_refusal` reads passing capped test receipts.
 Missing local proof, including per-crate receipts, warns and never refuses.
 Green lane CI on the exact tip plus named tests is the proof.
+For Commander web changes, workers run touched Vitest files and typecheck;
+selected Playwright journeys belong to lane CI and release batch QA, not
+worker park receipts. Regenerating only `hub-web/dist/` does not invalidate
+web receipts for runs that use source or build their own snapshot. The
+carried receipt still names the commit the worker tested.
 A fresh park evaluates focused proof at the accepted delivery boundary. A
 rebase that restores the checkpoint through
 an identical-tree merge uses the same patch, ownership and sibling checks as
@@ -2906,14 +2938,10 @@ their existing interfaces.
 values. Omit `labels` to preserve them, or pass an empty value to clear them.
 Finding provenance is retained; nonempty corrections preserve omitted triage
 axes, while an empty correction resets findings to broken/theoretical. This
-same handler serves MCP and CLI task updates, including removal of a release
-train's `release-train-cut` label.
+same handler serves MCP and CLI task updates.
 
-An open release train does not own main: `worktree_merge` into main or any
-other branch is never refused because a train is open, cut or frozen. Only a
-merge into a cut or frozen train's own lane is refused. Ship a one-item hotfix
-train with `scripts/release.sh --hotfix` from its lane, through the existing
-release PR, merge queue and publication workflow.
+New standalone deliveries target main. `scripts/release.sh --hotfix` prepares a
+patch version PR from green main through the merge queue and publication workflow.
 
 Commander **Reload Cassy** (`/mcp`) is a Claude-only native reconnect of the
 managed `cas` MCP server. It preserves the conversation and confirms a new
@@ -2941,22 +2969,6 @@ Merge-queue proof reuse accepts successful completed `merge_group` runs from
 `merge_group_run=<id>` followed by ordinary separator punctuation, including a
 colon. Repository identities, queue branch, exact tree receipt and landed
 containment remain mandatory.
-
-Release cuts accept the nearest green train ancestor when all intervening commits
-change only the release assets recognized by `scripts/train-ci.py`. This includes
-CODEMAP, changelog, notes, release reports and per-task doc fragments. Source
-changes, even if reverted later, require fresh proof. The receipt still needs
-matching run identity, complete logs, successful full-set jobs and the current
-main baseline. Normal train observation continues to report the exact tip.
-A pending `.claude/CODEMAP.md` edit can ride the release commit without a
-separate train commit. The release verdict uses existing member approvals and
-the green frozen-train receipt, with no separate batch release review. Missing
-required member approvals or exempt-lane CI still refuse the cut by task ID.
-The zero-would-close check counts only the release's `included_task_ids` (every
-member when that list is empty): it refuses when none of them would close and
-one is held or ineligible. Held members outside that list print as `legacy
-holds outside this release (nonblocking)` and never refuse the cut
-(`scripts/release.sh` `preview_cut`, `release_automation.rs` `allow_cut`).
 
 Tool and CLI status text follows [Status words and their evidence](../../docs/status-words.md).
 Name cached or recorded state as such; a successful mutation does not establish
@@ -3105,6 +3117,11 @@ This is an explicit supervisor attestation of the recorded process exit code.
 The task must be assigned to a registered worker; its checkout and the tested
 checkout must both still be clean at `head`. The command must satisfy the same
 single-package, named-test and explicit-harness rules as a worker run. The
+same workspace selector applies: run capped Cargo commands from the nested
+workspace, or append `--manifest-path app/Cargo.toml` to the scoped command
+and to `cargo_args` when recording from the checkout root. The manifest must
+resolve to a tracked Cargo workspace inside the checkout. Receipts retain the
+workspace as well as the checkout and commit. The
 non-empty UTF-8 log (at most 25 MiB) must contain exactly one nextest summary,
 with a nonzero selection and every executed test passed. Supply the selected
 run's log, without separate guard-run summaries. Ordinary capped runs print
@@ -3112,21 +3129,28 @@ run's log, without separate guard-run summaries. Ordinary capped runs print
 passing receipt (`test.selected_log` in its JSON). This is the untouched selected
 Cargo output, including ANSI bytes; automatic guards remain in the original
 producer log. Each attempt keeps a separate capture beside the redirected
-producer log, or under the receipt directory's `logs/` for foreground runs.
+producer log only when it is outside the checkout. Otherwise the capture goes
+under the receipt directory's `logs/`, keeping the checkout clean.
 Use that selected path as `log_path`; no extraction or filtering is needed.
 Optional `repeat_log_paths` records additional independent runs; no repeat
 count is required. Each supplied log must be a distinct passing run of the
 owned tests. Short, failed, reused or mismatched logs are refused.
 A failed recorded retry removes
 that exact command's previous receipt. An active worker run refuses recording.
+A record that outlasts the response budget answers `IN_PROGRESS` with the path of
+a receipt file under `.cas/test-receipt-records/`; read it for `state: completed`
+and `mutation_outcome` (`COMMITTED` or `NOT_COMMITTED`). An identical retry returns
+that receipt rather than recording again.
 The action writes the normal worker-check receipt key and adds
 `supervisor-recorded` provenance to both its displayed receipt and task audit
 note, including the issuer, tested checkout, command and log SHA-256. Park reads
 it through the existing receipt contract; the recording action runs no Cargo
 command and changes no worker admission guard.
 
-Build admission reads Linux `/proc/pressure/cpu` and `/proc/pressure/memory`
-`some avg10` stall percentages, plus `MemAvailable` from `/proc/meminfo`.
+Build admission reads Linux CPU PSI `some avg10`, memory PSI `some avg10`
+and `some avg60`, and `MemAvailable` from `/proc/meminfo`. When only the
+short memory average exceeds the limit, the guard reads PSI once more after
+2.1 seconds. If the follow-up reading is unavailable, it keeps the first.
 Valid CPU PSI replaces the raw load check, so unrelated I/O-heavy work does not
 block an otherwise healthy host. When neither CPU PSI nor a native CPU utilisation sample is available, admission
 falls back to one-minute load divided by CPU count. Missing memory probes remain
@@ -3147,6 +3171,12 @@ the builder cap would refuse the next build; heartbeat sampling never runs GC.
 a single-task `spawn_workers task_id=...` request can instead ask a live
 supervisor of the same account and repository on another machine to staff it.
 Teammates and peers whose account cannot be confirmed are never selected.
+Prefix a task title with `macOS:` or `Linux:` (or `macOS-only:` or `Linux-only:`)
+to require that operating system. `risk=platform` alone is not a host requirement.
+Automatic routing checks the OS in the peer's capacity sample before ranking;
+an older peer with no OS is eligible only for unpinned work. If no matching host
+has capacity, retry from a supervisor on the required OS when a slot frees up.
+`force=true` does not override the OS requirement for a local spawn.
 Task creation and assignment retain their existing local behavior. Both the
 heartbeat and capacity sample must be at most 90 seconds old, with no future timestamps. Unknown or unavailable capacity retains local
 behaviour. Selection prefers the most free slots, then the lowest load per CPU;
@@ -3159,7 +3189,8 @@ workers keep their work, ordered task queues remain local, and `force=true` on
 spawn retains the explicit local override. Routing stores a `BUILD_ROUTE` note
 with the stable `build-route:<repo>:<task>` identity, leaves the local assignee
 empty and sends one `kind=ask` through the existing durable peer outbox with the
-full task and supervisor brief. Retries reuse its selected recipient and send
+full task, supervisor brief and the requested worker recipe (cli, model, effort or
+lane; the receiving spawn applies it or refuses, never substitutes). Retries reuse its selected recipient and send
 key only while the peer is live, its heartbeat and sample remain fresh, and the
 route is less than 15 minutes old. Otherwise an expired note restores local
 admission; history still prevents routing onward. Unsent retry entries are
@@ -3478,10 +3509,13 @@ target commit already contained in the delivery, including train merges after
 task start. The recorded start base in `refs/cas/delivery-base/<branch>` is a
 fallback only when the target cannot be resolved and the record is an ancestor
 of HEAD. The plan logs selection and attribution bases separately.
-`Scoped Validation — impact own tests` builds the selection and runs the changed
-modules' unit tests, edited integration suites, directly changed crates and
-explicit file-reading contracts first; up to three `impact ring` shards run the
-rest from its archive after own tests pass. The plan's `own` expression is lane
+`Scoped Validation — impact build` compiles the selection once into a nextest
+archive on a lane slot (cas-260e). Up to four `impact tests` shards, one per
+500 tests, then run on the lane slots in parallel from that archive. Each shard
+runs its partition of own tests and the rest of the selection together. Own
+tests are the changed modules' unit tests, edited integration suites, directly
+changed crates and explicit file-reading contracts. A workspace plan's shards
+run own tests only; the train's full set owns the rest. The plan's `own` expression is lane
 CI's (regex and `or` included); the plan also logs `Worker proof`, one admitted
 named-filter `worker-check` command per package and harness covering each own
 part, and `lane CI only` for parts no named filter can express, such as a whole
@@ -3492,7 +3526,7 @@ functions with matching file literals, including local helper/constant reads.
 Cargo manifests/lockfiles, nextest configuration, `.cargo/`, `vendor/` and
 unmapped code retain conservative workspace/crate selection. No Rust match
 produces an explicit empty selection and invokes no Cargo. A failed test fails the lane only when it passes (or
-does not exist) at the delivery's base. The same job first looks for explicit
+does not exist) at the delivery's base. The failing shard first looks for explicit
 failure receipts from existing CI runs at that exact SHA, matching package,
 binary, test, compiler, nextest, runner image and profile/configuration. A prior
 lane's explicit base replay can supply this proof even when its own head differs.
@@ -3505,67 +3539,25 @@ lookup, worktree, build and test times, with a twenty-minute total replay budget
 inside the unchanged forty-five-minute job. Interrupted or failed preparation
 leaves explicit unresolved identities and keeps the lane red. Lane receipts are
 published as `lane-impact-*`, outside the selector's failure history.
-Merges into a release train start no train suite; lane CI already proved each
-delivery. The daemon's train CI scan
-dispatches `full-validation.yml` once per frozen train tip; a frozen train
-accepts no merge that could supersede that run, and a repair merged onto it is
-a new tip with its own run. If the dispatched run is still queued with zero
-jobs ninety seconds after creation, the scan dispatches one replacement at the
-same head and records the abandoned run without cancelling it
-(`train_ci.rs` `dispatch_frozen`). That dispatched run and
-merge-group events call the same reusable `ci.yml` through
-`full-validation.yml`: preflight, every script/CI-tier test, Commander web,
-cumulative changed-web journeys, doctests and the exhaustive Rust archive/shards.
-The archive feeds six disjoint `count:N/6` shards. Classification, runner routing
-and tree reuse share one classifier job. The hosted Full-set gate collects Rust
-reports, publishes repairs and checks every direct producer, including the
-default-feature queue check. Its receipt records gate and repair-publication
-step outcomes. The required `Fast Validation` context is the outer job in
-`full-validation.yml`, which passes only when that graph succeeds.
-Both preserve the first failure, publish P0 repair issues and run without retries
-or test exclusions. The schema-2 `train-full-gate` artifact
-binds every required job to the source tree and main baseline; train cuts refuse
-legacy or partial receipts. The queue can reuse this complete proof after only
-release-plumbing changes with main unchanged, then runs compile/source-built
-smoke and asset drift checks. Otherwise the queue runs the full graph. Explicit
-non-train hotfixes retain their emergency cut path, disclose the absent receipt
-and always receive full queue validation. Train and queue wall clocks enter the
-friction ledger once per immutable run attempt. CI retains complete native logs;
-the daemon still holds a red train and wakes its supervisor once.
+The merge queue calls `full-validation.yml` and its reusable `ci.yml` graph:
+preflight, one job for script/CI tiers, Commander web and the Slack bridge,
+changed-web journeys in two shards, doctests and the Rust archive with three
+disjoint shards (cas-9037: a run fits GitHub Free's 20 concurrent hosted jobs). Every selected producer, the default-feature
+queue check and repair-publication step must pass. The outer `Fast Validation`
+context passes only when the graph succeeds. Complete native logs and repair
+issues preserve the first failure without retries or test exclusions.
 
-Each full-set test/build job also publishes a schema-2 job receipt through
-`.github/actions/full-gate-job`. Its key binds the job's input content, stable
-job/matrix identity, workflow/actions, effective selection, main baseline and
-runner inputs. Commander web/journeys can reuse successful proof across Rust-only
-repairs that do not touch web dependencies; web inputs include the hub asset list,
-preview CSP and Rust crypto fixtures. The Rust archive, shards and doctests can reuse across unrelated web
-source repairs. Rust inputs retain scripts, docs, embedded dist, public assets,
-web fixtures and journey instrumentation. Script tiers and preflight retain
-whole-tree keys because their tests read source across subsystems. Unknown paths
-invalidate every scope, and unknown jobs retain whole-tree keys. Web keys also
-bind the CLI version embedded in their build. Full-set coverage stays exhaustive.
-Content-based keys apply only to full-set dispatches on release-train branches;
-merge-group and other job receipts retain exact-tree keys.
-A requeue can reuse a successful producer job from a failed overall run; it
-validates the completed producer workflow and that particular job through GitHub.
-Failed jobs, changed inputs, missing proof and lookup errors execute normally.
-The Rust archive must still exist before its builder can skip; remaining shards
-download from the original producer run. Reused receipts bind the current evaluated
-tree while retaining their original producer and source tree. Reused native train
-reports feed the existing full-suite collector. Cached flake observations retain their original
-run identity, so reuse cannot count as another independent failure. The final
-full-set receipt still requires every selected job and durable flake publication;
-a per-job receipt alone never authorizes a release.
-Park reads, and never
-runs, a capped test PASS in every workspace crate whose sources or tests
-changed. A receipt in another crate does not count, and a missing test receipt
-is refused with its fix. Pull requests keep the targeted `ci-test-impact.py`
-fallback. The merge queue is the final-tree integration gate
-and the only gate to `main`; its required checks either run on the exact merged tree or reuse the complete
-source-tree receipt after the strictly checked release-plumbing delta. Commander journeys run there only when `hub-web/`
-product inputs change. Do not add lane-merge compile checks, park re-runs or a
-separate assembly journey run. If more than two merge-queue ejections per epic
-follow from this, unset `CAS_LANE_SLIM`: that one setting is the D1 rollback.
+Each job publishes an exact-tree receipt through `.github/actions/full-gate-job`
+and `scripts/full-gate-receipts.py`. Requeues may reuse only a completed producer
+workflow's successful job with the same tree, job identity, effective selection,
+workflow/actions and runner inputs. Missing, failed, expired or mismatched proof
+executes normally. Archive consumers require the original producer artifact.
+The full-set collector still requires every selected job and repair publication;
+a per-job receipt alone never authorizes release publication.
+
+Workers run capped compile checks and named tests; missing local receipts warn at
+park. The full suite runs once on the landing tree in the merge queue. Ordinary
+lane CI and pre-merge verification remain delivery gates.
 
 Factory pushes start in `.github/workflows/lane.yml` (cas-32e9), also named
 `CI`. With `CAS_LANE_SLIM=true` it runs only Classify CI diff, the two Scoped
@@ -3599,8 +3591,7 @@ required checks are covered, and each skipped target check has a successful
 source check with the same name/app identity. The target also needs a successful
 check. Changed trees, missing tests, pending, failed, cancelled and budget-blocked
 checks refuse. The receipt records merge SHA, source SHA, tree and required check
-identities; no ancestor search or new test run is performed. An authenticated
-supervisor may use `supervisor_override=true` with an audited reason. Where the
+identities; no ancestor search or new test run is performed. Where the
 epic close gate accepts a local `ASSEMBLY_PROOF`, it covers the Rust build and
 suite only; it does not replace the queue's path to `main` or require a
 journey receipt.
@@ -3678,6 +3669,13 @@ contract-phrase requirements do not gate delivery or releases.
 - `test-env` and `fixture-paths-src`: the environment failures.
 - `builtin-projections-src`: the no-build half of `builtin-projections`. It
   checks that the root task-verifier projection matches its embedded body.
+- `workflow-job-graph`: a delivery that changes `.github/workflows/*.yml`
+  fails when a job is gone or a step now belongs to another job (a deleted job
+  header absorbs its steps into the job above), unless the delivery's
+  `changelog.d` fragment declares it with `<!-- ci-jobs-removed: <job> -->` or
+  `<!-- ci-steps-moved: <job> -->` (the job the steps left; `<file>.yml:<job>`
+  scopes either to one workflow). It also runs the pinned actionlint with
+  `.github/actionlint.yaml`; `CAS_ACTIONLINT` names another binary.
 
 A failed row prints `FIX <row>: …` so lane CI or the merge queue identifies the
 row to repair.
@@ -4023,12 +4021,15 @@ cannot evict main's dependencies from the shared 10 GB cache (`ci.yml`,
 `lane.yml`, `release-prebuild.yml`). A read-only branch run is expected, not a
 cache fault.
 
-Capped worker checks and named tests override both `RUSTC_WRAPPER` and
-`RUSTC_WORKSPACE_WRAPPER` with empty strings, including Cargo-config and
-`CARGO_BUILD_*` fallbacks. Their Cargo/rustc descendants inherit a private target
-lifetime lease; a compiler-cache daemon must not retain it after Cargo exits.
-Prestarting sccache cannot prevent its client from spawning another daemon if
-the server exits. Supervisor and CI builds keep their configured wrappers.
+Capped worker checks and named tests use sccache for leased build slots when
+it is available on PATH. They otherwise compile directly. The sccache launcher
+closes the inherited target lease before starting the client, including when
+the client starts a replacement server. Cargo holds the lease for the build.
+Sandboxed macOS Claude workers use a Unix socket and disk cache within their
+checkout's temporary directory. A launch without that socket grant compiles directly.
+`CAS_FACTORY_DISABLE_SCCACHE=1` compiles directly. Capped runs clear inherited
+workspace wrappers and Cargo-config fallbacks. Supervisor and CI builds keep
+their configured wrappers.
 
 When a worker delivery parks awaiting merge or closes, Cassy keeps only
 `factory.target_cache_retention_count` warm parked check caches (default: 1).
@@ -4040,8 +4041,10 @@ The next check re-seeds missing debug outputs from the immutable baseline.
 Active builders and open test/output handles prevent reclamation. Source files,
 receipts and the baseline stay intact; concurrent workers keep independent targets.
 
-Actual worker shutdown also reclaims the complete `target/` after lane, Cargo
-lock, registered-checkout and process checks. Before deletion, non-build files
+Actual worker shutdown releases a managed build slot after lane, Cargo lock,
+registered-checkout and process checks. A replacement assigned to the same
+task can reuse that slot. Other workers reuse unreserved slots. Older in-tree
+targets are reclaimed by the same retirement checks. Before either operation, non-build files
 including check logs and `nextest` receipts are copied, synced and verified in
 `<project-artifacts>/<last-task>/retired-target/<worker>/<head>-<attempt>/`.
 A worker without an associated task uses the inventory-only `_retired-workers`
@@ -4276,8 +4279,9 @@ The value must be an absolute path. Once it is set, each project gets its own
 `<scratch_root>/<project-key>/` directory, where the key is the
 `<name>-<sha256>` label the durable artifacts root uses:
 
-- Each managed worker (`.cas/worktrees/<name>`) builds into
-  `<scratch_root>/<project-key>/targets/<name>`. The spawn environment's
+- Each managed Rust worker (`.cas/worktrees/<name>`) leases
+  `<scratch_root>/<project-key>/targets/slot-<id>` or `.cas/targets/slot-<id>`
+  when the scratch root is unset. The spawn environment's
   `CARGO_TARGET_DIR`, the capped worker check, target seeding, ownership
   leases, parking and retirement all resolve this same path. Sources stay in
   the checkout, and the main checkout and lane previews keep their in-tree
@@ -4408,12 +4412,11 @@ Build profiles must use `panic = "unwind"`. The MCP tool-dispatch panic catcher 
 
 ## Skill & Rule Sync
 
-Rule-driven code and tests carry a `cas-rule:` comment with the rule id and
-JSON-quoted verbatim scope. The brief or close receipt declares each causal
-site; close checks adjacent markers at the delivered tip and verifier review
-checks omissions. `cas rules refs <id> --json` lists tracked sites. See
-[Rule references](../../docs/RULE_REFERENCES.md) for syntax, legacy behavior and
-the optional stakeholder provenance seam.
+The brief or close receipt records each rule-driven code and test site, with the
+rule ID, path, exact source anchor and verbatim scope. Close checks the anchor
+at the delivered tip and the scope against the stored rule; review checks for
+omissions. `cas rules refs <id> --json` lists legacy source markers but does not
+affect close. See [Rule references](../../docs/RULE_REFERENCES.md) for syntax.
 
 Cassy auto-syncs rules to `.claude/rules/` and skills to `.claude/skills/` as SKILL.md files with YAML frontmatter. The sync logic lives in `cas-cli/src/sync/`. Rule promotion uses configurable outcome evidence: `sync.promotion_threshold` defaults to 2 and `sync.promotion_evidence` accepts `helpful` and/or `retrieval`; one `mcp__cas__rule action=helpful` call never promotes. A reviewer's explicit decision uses `mcp__cas__rule action=promote id=<id> change_note="<why>"` instead of voting. Judgement-call decisions require two distinct `source_ids`; `rule action=update source_ids="<all contributing IDs>"` preserves merged evidence. An observed mechanical constraint tagged `enforceable:lint`, `enforceable:test`, `enforceable:hook`, `enforceable:gate`, or `enforceable:type` can be promoted after its first verified occurrence. Only an operator-authorised write from the registered non-factory operator session files its idempotent encode chore, even while draft. Agent and supervisor writes create no encode chore and name the operator command (`rule action=update id=<id> tags="<current tags>"`); previous rule authority does not grant a later writer permission to file one. Retired or harmful rules do not file chores. `factory action=epic_status` includes pending encode chores from the project backlog. Retrieval promotion requires useful outcomes across at least two distinct privacy-preserving sessions. Harmful feedback and negative retrieval outcomes require `sync.demotion_threshold` (default 2) before demoting Proven rules to Stale and removing their synced files. Existing Proven rules are grandfathered until new evidence crosses the configured threshold.
 
@@ -5139,6 +5142,21 @@ outside these:
   <id> [--path <dir>]` removes it. Grants are stored in
   `.cas/operator/write-policy.toml`.
 
+For an assigned environment-template edit, the operator can grant the exact
+existing `.env.example`, `.env.sample` or `.env.template` file, including one
+inside the worker's checkout:
+
+```bash
+cas config grant-write --task <id> --path /absolute/worker/apps/backend/.env.example --mode edit --reason "Document the assigned feature flag"
+```
+
+H-33 then permits the assigned worker's file reads and edits while its task is
+in progress and its lease is valid. Directory grants and project write roots
+do not exempt templates. Grant only a sanitized template: `.env`, `.env.local`,
+`.env.production`, credential-pattern matches and symlink operands remain
+protected even with a grant. Without readable task, lease and grant state,
+the hook keeps refusing the template. Revoke the grant to end access early.
+
 Root paths are resolved to canonical absolute directories when set: `~`
 expands to `$HOME`, symlinks resolve to their target, and an entry with a `..`
 component is refused. `/`, `$HOME` and its ancestors, the project root, and
@@ -5326,6 +5344,15 @@ project's evidence. New writes, issue attachments, QA rounds, message spills,
 search discovery and cleanup use the scoped namespace. No automatic file move
 or ownership guess is made for legacy directories.
 
+For a worker's artifact preview, use a literal absolute template under the
+task artifact directory with `scratch=$(mktemp -d '…/preview.XXXXXX')` or
+`scratch=$(mktemp -d -p '…' preview.XXXXXX)`. Chain the assignment, any
+`git show REV:PATH > "$scratch/file"` extracts, and
+`(cd "$scratch" && <preview command>)` with `&&` so the preview only runs
+after directory creation succeeds. The guards check the generated directory
+as a new child of its literal parent. Dynamic templates and symlink escapes
+do not qualify.
+
 
 ### Factory delivery scope and reference admission
 
@@ -5379,141 +5406,21 @@ pinned memories; explicit retrieval by ID still preserves the historical words.
 A leading word such as `SUPERSEDED` in prose never retires a memory or a
 handoff. A deadline alone remains sufficient for ordinary time-limited memories.
 
-## Release freeze
+## Release preparation from main
 
-`factory action=train_freeze id=<train> reason="release-freeze: <reason>"`
-needs a live registered supervisor and a nonempty reason after that explicit
-confirmation prefix. Without it the call refuses before freezing. This is a
-release freeze, not a temporary CI hold: a published release covering its tip,
-the operator's Commander lift or the train supervisor's audited lift ends it.
-For an open epic that is not yet a release train, the refusal returns the exact
-`factory action=train_freeze id=<epic> decision="promote"
-reason="release-freeze: <reason>"` retry payload. This single call validates
-that the lane exists and has not diverged from another open train, then writes
-`release-train`, the repository's integration work target, and the freeze in one
-update. Divergence refuses with the epic ids before changing the task. Promotion
-preserves the epic lane and repository selector. This promotion mode is MCP-only;
-there is no separate CLI train-freeze command.
-Commander's `freeze_train` operation does the same for the operator. Both
-`freeze_train` and `lift_train_freeze` require only a verified pairing's baseline
-`machine:read` scope, without worker-management permissions. Preview pairings
-cannot mutate a train. The freeze is a `release-train-frozen:<unix>:<tip>`
-label on the train epic. One gate in `workflow/release_freeze.rs` refuses
-`worktree_merge` into the frozen lane (through `check_cut_merge`, before and
-under the target lock) and nothing else: merges into other branches, staffing
-(`ensure_staffing_allowed` reads only the epic design-review pause), spawns, task
-starts and CI retries never read the freeze. A
-`release-repair` task is admitted only while the train is red, and each
-admission is noted on the train. A repair's merge admission into the frozen
-train needs `Scoped Validation (fast)` and `Scoped Validation (factory/PR)`
-green at its exact SHA; unfinished `Scoped Validation — impact` jobs do not
-hold it, because the new frozen tip's full-set run supplies Rust proof. A
-completed impact failure still refuses, and missing freeze or check evidence
-falls back to ordinary lane admission. After publishing the merge, Cassy
-cancels that lane run only when its remaining unfinished jobs are all impact
-jobs; a failed cancel does not undo the merge
-(`worktree_ops/frozen_train_ci.rs`). A cut train also admits its own nonterminal
-`release-repair` child while its freeze is active and its red is recorded; this leaves
-both cut and freeze markers intact, and ordinary work, another train's repair and
-repairs without red evidence remain refused. Task create retargets new work aimed at a
-frozen train to the next train. The freeze ends when a published release covers its tip (the
-`Release` ledger event that `release-published-receipt.sh` records, whose version tag
-contains the frozen tip), through the operator's Commander
-`lift_train_freeze` operation, or through the supervisor lift (cas-444b):
-`factory action=train_freeze id=<train> decision=lift reason="<why>"`. The
-caller must be a live registered supervisor, the reason is required
-(`TRAIN_LIFT_REASON_REQUIRED`), and a live supervisor of another factory session
-than the train owner's is refused (`TRAIN_LIFT_NOT_TRAIN_SUPERVISOR`). Freezes
-from auto-cut or a supervisor carry a `release-train-freeze-supervisor-liftable`
-label. A freeze without it is the operator's: a Commander freeze, a freeze from
-before the label existed, or a Cassy freeze the operator froze again (the repeat
-removes the label). A supervisor lift of one is refused
-(`TRAIN_LIFT_OPERATOR_FREEZE`) unless the operator set the operator-only
-`release.supervisor_lifts_operator_freeze`. Both lifts append a
-`RELEASE FREEZE LIFTED: <json>` decision to the train (actor, time, reason, lane
-tip, frozen tip); the supervisor lift also queues a `release_freeze_lifted`
-operator notice. Auto-cut reads that decision and never re-freezes the lifted
-tip (cas-b523); the next merge moves the tip and re-arms it. Lift when a Cassy
-gate blocks the cut on a green frozen tip, or when the operator asked for new
-work in the release; never as a temporary CI hold.
+Deliveries target main by default. Release-train creation, freezes, successors,
+auto-cut and train merge queues are retired. After landing this change, a live
+registered supervisor runs `cas release retire-trains`: it migrates open legacy
+train children to main once with decision notes and removes parent edges, then
+marks open train epics superseded. Existing release history remains readable.
+Legacy `factory.release_train=true` is ignored; setting it true is refused.
 
-### Temporary CI merge hold follow-up
-
-A supervisor-reversible, peer-synced merge hold tied to a CI run is a separate
-follow-up, not an existing `train_freeze` mode. That route should let the owner
-clear the hold and end it when the named CI run completes, without freezing
-staffing or CI retries. Until available, leave the train unfrozen, record the
-CI wait on the train, and coordinate peer supervisors to defer `train_merge`
-and `worktree_merge`; resume those calls after the run. This manual wait does
-not enforce a shared hold across machines.
-
-Auto-cut (`workflow/release_auto_cut.rs`) runs inside the daemon's cut-notice
-poll (`train_guardrails::notify_train_cuts`). For an uncut train it may freeze
-when the tip holds `changelog.d/` fragments, its declared must-land scope has
-landed, no merge-queue run is in flight, the operator has not paused it
-(Commander's `set_auto_cut_paused` operation, a `release-auto-cut-paused`
-label), `epic_verification_owner` identifies a supervisor registered on this
-machine and the cadence
-allows it: fewer than `release.auto_cut_max_per_day` (default 4) other trains
-frozen in 24 hours, the last at least `release.auto_cut_min_interval_hours`
-(default 2) ago. A zero daily cap turns auto-cut off. Only the verification
-owner's machine applies its project config; a peer daemon cannot substitute
-its own enabled defaults, and an unknown owner or machine declines with
-G-122, naming the owner as this machine resolves it (name, id and registered
-machine). A live successor on the owner's machine can recover the cut. A live
-supervisor's `train_freeze` takes over release ownership
-(`epic_verification_owner`) from a departed, stale or other-machine owner, so
-after a cross-machine handoff the receiving supervisor's freeze makes its
-machine the train's (GH #1826); a live owner of another factory session on
-this machine keeps the train. Every freeze note, including an operator
-takeover, records `machine=<label>`. The cut notice counts each task's newest
-merge into the train once while it is still that task's delivery, so merged
-deliveries awaiting their verdict or batch QA count and a dropped, reopened one
-does not.
-It freezes the train, then waits for the supervisor's
-`release-notes.md` in the train's artifact directory, waking the supervisor
-once per tip with a deadline. With the draft present it runs the
-repository's `scripts/release.sh --notes <draft>` once per tip in a dedicated
-lane worktree and logs to `auto-cut.log` beside it; a nonzero exit wakes the
-supervisor once. `release.sh` arms landing and publication reminders, and the
-post-publish notice has the supervisor post the approved notes. Cassy never
-writes or posts notes. Declined trains get the ordinary ready-to-cut notice,
-which names the reason.
-
-Record a required delivery with
-`task action=dep_add id=<train> to_id=<delivery> dep_type=blocks`.
-Auto-cut names unresolved blocking tasks and waits before freezing. Ordinary
-closure after merge or cancellation clears a blocker; moving a delivery to
-another target also removes it from this train's cut scope. Other dependency
-types and optional children do not hold the cut. Without Blocks dependencies,
-the existing fragment, queue and cadence rules apply. Free-text decision notes
-do not define machine scope; record the required IDs as dependencies. An
-explicit release cut remains available to the operator.
-
-## Ordered train merge queue
-
-A registered supervisor can submit `factory action=train_merge id=<epic>` to
-merge that train's parked deliveries in updated-time order, or add
-`task_ids=["cas-first","cas-second"]` for an explicit order. The CLI parity is
-`cas factory train merge <epic> [task ...]`. Only exact parked anchors from the
-same train and factory session are admitted. A known red train suite holds the
-queue, including a repair tip still pending. A registered supervisor can accept
-that observed run with `supervisor_override=true reason="<decision>"` (CLI:
-`--supervisor-override --reason "<decision>"`); Cassy records the decision on the
-train. The override never waives a later red or a delivery's own merge gates.
-
-Appending to an active queue returns its committed revision and delivery
-positions before origin reads, candidate preparation or verifier handoffs. The
-existing factory daemon starts the appended reviews on its next pass.
-The action records the queue and returns immediately. The existing factory
-daemon's CI scan resumes it through `worktree_merge`, reusing the current
-candidate approval or requesting review when context changes. Pending reviews
-and CI retain the current position. A content conflict reopens only its own task
-with the conflicting files and keeps its assignee; later deliveries continue.
-Single merges into the target are held throughout the queue, including between
-verdicts. Other targets remain independent. Repeat the action without `task_ids`
-to inspect an active queue; a successor may adopt a dead owner's queue. Queue
-state and results live in `.cas/train-merges/`. No CI stage is added.
+`scripts/release.sh --notes <draft>` requires green CI at the fetched main SHA,
+creates a version branch from main and opens its version-bump PR through the
+same merge queue. `--hotfix` selects the next patch. Retry on the prepared
+`release/v*` branch after enqueue failure. The release workflow tags and publishes
+the landed main commit using the queue's exact-tree prebuild archives. See the
+builtin `cas-cut-release` skill for publication and installation receipts.
 
 ## Operator project holds
 

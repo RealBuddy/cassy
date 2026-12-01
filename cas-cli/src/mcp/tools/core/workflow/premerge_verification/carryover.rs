@@ -26,7 +26,7 @@ fn scope(root: &Path, task: &Task) -> Result<String, String> {
     let mut seen = std::collections::HashSet::new();
     while let Some(plan) = current {
         if !seen.insert(plan.id.clone()) { return Err("cyclic carry-over plan".into()); }
-        if !crate::mcp::tools::core::task::release_train::is_release_train(&plan) {
+        if !crate::mcp::tools::core::task::retired_trains::is_release_train(&plan) {
             let mut context = task_context(&plan);
             context.as_object_mut().unwrap().remove("work_target");
             context.as_object_mut().unwrap().remove("proof");
@@ -176,7 +176,7 @@ pub(super) fn reuse(core: &CasCore, task: &Task, repo: &Path, source: &str, targ
         verdict_id:verdict.id.clone(), dispatch_id:dispatch.id.clone(), approved_anchor:candidate.source_sha.clone(), delivery_cycle:carried.deliverables.delivery_cycle,
     });
     core.open_task_store()?.update_if_current(&carried,&current).map_err(fail)?;
-    Ok(Some(Approval { candidate, dispatch_id:dispatch.id.clone(), verdict_id:verdict.id }))
+    Ok(Some(Approval { candidate, dispatch_id:dispatch.id.clone(), verdict_id:verdict.id, target_advance:TargetAdvancePolicy::RequireDisjoint }))
 }
 
 /// Release/close consumes the same mapping, with a positively checked landing.
@@ -186,7 +186,7 @@ pub(super) fn published(root:&Path, task:&Task, anchor:&str, published:&str) -> 
     let Some(candidate)=mapped(root,&dispatch,&original)? else { return Ok(None) };
     if candidate.source_sha != anchor { return Ok(None); }
     let Some(verdict)=verdict(root,&dispatch)? else { return Ok(None) };
-    let approval=Approval {candidate,dispatch_id:dispatch.id,verdict_id:verdict.id.clone()};
+    let approval=Approval {candidate,dispatch_id:dispatch.id,verdict_id:verdict.id.clone(),target_advance:TargetAdvancePolicy::ExistingProof};
     if approval.promotion()?.is_some_and(|record|git(&approval.candidate.repository,&["merge-base","--is-ancestor",&record.landed_sha,published]).is_ok()) { return Ok(Some(verdict.id)); }
     Ok(None)
 }

@@ -38,6 +38,14 @@ HTTP status codes, executes SQL correctly or interprets Git history. Give that
 adapter its own boundary contract test. Avoid live paid or credential-dependent
 services in the normal deterministic loop.
 
+Before writing a fake output, open the real producer and follow any validation or
+normalization to the boundary the fake replaces. Check required fields, allowed
+variants and runtime invariants. In TypeScript, use the producer's exported type
+or derive it (for example, `satisfies Awaited<ReturnType<typeof readReaction>>`),
+or pass the value to a mock typed from that producer. An `as` assertion, including
+`as never`, is not evidence. Use invalid values deliberately when testing the
+boundary that rejects them, not as normal output from a validated producer.
+
 ## Keep owned behavior real
 
 Keep the function under test, private helpers, your own modules and internal

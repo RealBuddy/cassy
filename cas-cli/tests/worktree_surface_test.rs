@@ -2209,161 +2209,6 @@ fn register_worker_agent(cas_root: &Path, name: &str, factory_session: Option<&s
 }
 
 #[tokio::test]
-async fn cut_frozen_train_admits_only_its_red_repair_cas_82e4() {
-    use cas::types::{Dependency, DependencyType};
-
-    let mut env = test_env();
-    let repo = GitRepo::new();
-    let lane = "epic/sane-delivery-identity-cleanup-train-pr-0-7-ledger-cas-cf795";
-    run_git(&["checkout", "-b", lane], &repo.root);
-    std::fs::write(repo.root.join("release.txt"), "cut release\n").unwrap();
-    run_git(&["add", "release.txt"], &repo.root);
-    run_git(&["commit", "-m", "cut release"], &repo.root);
-    let frozen_tip = git_stdout(&repo.root, &["rev-parse", "HEAD"]);
-    run_git(&["checkout", "main"], &repo.root);
-    let remote = TempDir::new().unwrap();
-    run_git(&["init", "--bare", remote.path().to_str().unwrap()], &repo.root);
-    let origin = "https://github.com/org/cut-repair-fixture.git";
-    run_git(&["remote", "add", "origin", origin], &repo.root);
-    run_git(&["config", &format!("url.{}.insteadOf", remote.path().display()), origin], &repo.root);
-    run_git(&["push", "origin", "main", lane], &repo.root);
-
-    let root = init_cas_dir(&repo.root, &mut env).unwrap();
-    std::fs::write(root.join("config.toml"),
-        "[project]\ncanonical_id='cut-repair-fixture'\n[worktrees]\nenabled=false\n[verification]\nenabled=false\n").unwrap();
-    cas::store::known_repos::register_repo_strict(&repo.root).unwrap();
-    let tasks = open_task_store(&root).unwrap();
-    let mut train = Task::new("cas-cf795".into(), "Cut release awaiting its CI repair".into());
-    train.task_type = TaskType::Epic;
-    train.branch = Some(lane.into());
-    train.deliverables.work_target = Some(WorkTarget {
-        repo_selector: "project:cut-repair-fixture".into(), target_branch: "main".into(),
-    });
-    tasks.add(&train).unwrap();
-    let mut other = Task::new("cas-other".into(), "Another train".into());
-    other.task_type = TaskType::Epic;
-    tasks.add(&other).unwrap();
-    let mut repair = Task::new("cas-4dab".into(), "Repair the ejected verification test".into());
-    repair.status = TaskStatus::AwaitingMerge;
-    repair.depth = TaskDepth::Light;
-    repair.assignee = Some("alice".into());
-    repair.deliverables.work_target = Some(WorkTarget {
-        repo_selector: "project:cut-repair-fixture".into(), target_branch: lane.into(),
-    });
-    tasks.add(&repair).unwrap();
-    let worker = root.join("worktrees/alice");
-    repo.add_worktree(&worker, "factory/alice");
-    run_git(&["merge", "--ff-only", lane], &worker);
-    std::fs::write(worker.join("repair.txt"), "verification test uses its stable gate code\n").unwrap();
-    run_git(&["add", "repair.txt"], &worker);
-    run_git(&["commit", "-m", "fix(cas-4dab): repair the ejected verification test"], &worker);
-    let repair_tip = git_stdout(&worker, &["rev-parse", "HEAD"]);
-    run_git(&["push", "origin", "factory/alice"], &worker);
-    park_merge_fixture(&root, &worker, "alice", &repair.id);
-    repair = tasks.get(&repair.id).unwrap();
-    register_delivery_agent(&root, "release-supervisor", "supervisor", AgentRole::Supervisor, "release-repair");
-    let service = delivery_service(&root, "release-supervisor");
-    env.set_current_dir(&repo.root);
-    let factory = cas::config::Config::load(&root).unwrap().factory();
-    let artifacts = cas::config::resolved_factory_artifacts_root(factory.artifacts_root.as_deref());
-    let receipts = cas::config::factory_task_artifact_dirs(&root, &artifacts, &train.id)[0]
-        .join("train-ci");
-    std::fs::create_dir_all(&receipts).unwrap();
-    let freeze = format!("release-train-frozen:1730000000:{frozen_tip}");
-
-    for scenario in ["no-red", "unlabelled", "foreign-parent", "closed", "unfrozen", "repair"] {
-        train.status = if scenario == "closed" { TaskStatus::Closed } else { TaskStatus::Open };
-        train.labels = vec!["release-train".into(), "release-train-cut".into()];
-        if scenario != "unfrozen" { train.labels.push(freeze.clone()); }
-        tasks.update(&train).unwrap();
-        repair.labels = if scenario == "unlabelled" { vec![] } else { vec!["release-repair".into()] };
-        tasks.update(&repair).unwrap();
-        for parent in [&train.id, &other.id] { tasks.remove_dependency(&repair.id, parent).unwrap(); }
-        let parent = if scenario == "foreign-parent" { &other.id } else { &train.id };
-        tasks.add_dependency(&Dependency::new(repair.id.clone(), parent.clone(), DependencyType::ParentChild)).unwrap();
-        let state = receipts.join("state.json");
-        if scenario == "no-red" {
-            if state.exists() { std::fs::remove_file(&state).unwrap(); }
-        } else {
-            std::fs::write(state, serde_json::json!({
-                "branch":lane, "red_since":"2026-11-12T21:47:00Z", "red_head":frozen_tip, "run_id":"43310659062",
-            }).to_string()).unwrap();
-        }
-        let mut request = coord_req("worktree_merge");
-        request.id = Some("factory/alice".into());
-        request.task_id = Some(repair.id.clone());
-        request.cleanup = Some(false);
-        let result = service.factory(Parameters(request)).await;
-        if scenario == "repair" {
-            let response = result.expect("the named child repair of the red cut must merge without lifting");
-            assert_ne!(response.is_error, Some(true), "{response:?}");
-            run_git(&["cat-file", "-e", &format!("{lane}:repair.txt")], &repo.root);
-            assert_eq!(git_stdout(&repo.root, &["rev-parse", lane]),
-                git_stdout(remote.path(), &["rev-parse", lane]));
-            run_git(&["merge-base", "--is-ancestor", &repair_tip, lane], &repo.root);
-        } else {
-            assert!(result.is_err(), "{scenario}: {result:?}");
-            assert_eq!(git_stdout(&repo.root, &["rev-parse", lane]), frozen_tip, "{scenario}");
-            assert_eq!(git_stdout(remote.path(), &["rev-parse", lane]), frozen_tip, "{scenario}");
-        }
-        assert_eq!(tasks.get(&train.id).unwrap().labels, train.labels, "{scenario}");
-        assert!(worker.join("repair.txt").is_file());
-    }
-    let train = tasks.get(&train.id).unwrap();
-    assert_eq!(train.notes.lines().filter(|line| line.contains("cas-4dab")).count(), 1);
-}
-
-#[tokio::test]
-async fn test_worktree_merge_keeps_cut_trains_frozen_after_landing_cas_2b8d() {
-    let repo = GitRepo::new();
-    let mut env = test_env();
-    let cas_root = init_cas_dir(&repo.root, &mut env).unwrap();
-    disable_system_a(&cas_root);
-    run_git(&["checkout", "-b", "epic/cut"], &repo.root);
-    std::fs::write(repo.root.join("release.txt"), "frozen release\n").unwrap();
-    run_git(&["add", "release.txt"], &repo.root);
-    run_git(&["commit", "-m", "freeze release"], &repo.root);
-    run_git(&["checkout", "main"], &repo.root);
-    let (epic_id, child_id) = create_epic_and_worker_task(&cas_root, "epic/cut", Some("alice"));
-    let tasks = open_task_store(&cas_root).unwrap();
-    let mut epic = tasks.get(&epic_id).unwrap();
-    epic.labels = vec!["release-train".into(), "release-train-cut".into()];
-    epic.deliverables.work_target = Some(WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() });
-    tasks.update(&epic).unwrap();
-    let worker = cas_root.join("worktrees/alice");
-    repo.add_worktree(&worker, "factory/alice");
-    std::fs::write(worker.join("late.txt"), "next release\n").unwrap();
-    run_git(&["add", "late.txt"], &worker);
-    run_git(&["commit", "-m", "unfinished work"], &worker);
-    let before = git_stdout(&repo.root, &["rev-parse", "epic/cut"]);
-    let _cwd = env.enter_dir(&repo.root);
-    let svc = make_service(cas_root);
-    let request = || {
-        let mut req = coord_req("worktree_merge");
-        req.id = Some("factory/alice".into());
-        req.task_id = Some(child_id.clone());
-        req.force = Some(true);
-        req.cleanup = Some(false);
-        req
-    };
-    let held = svc.factory(Parameters(request())).await.unwrap_err();
-    assert!(held.message.contains("epic/cut"), "{held:?}");
-    assert_eq!(git_stdout(&repo.root, &["rev-parse", "epic/cut"]), before, "the cut lane stays frozen");
-    assert!(worker.join("late.txt").is_file(), "source work is preserved");
-    run_git(&["merge", "--no-ff", "epic/cut", "-m", "release lands"], &repo.root);
-    for status in [TaskStatus::Open, TaskStatus::Closed] {
-        epic.status = status;
-        tasks.update(&epic).unwrap();
-        let held = svc.factory(Parameters(request())).await.unwrap_err();
-        if status == TaskStatus::Closed {
-        } else {
-        }
-        assert_eq!(git_stdout(&repo.root, &["rev-parse", "epic/cut"]), before, "a landed cut lane stays frozen even after closure");
-        assert!(worker.join("late.txt").is_file(), "late work remains available for retargeting");
-    }
-}
-
-#[tokio::test]
 async fn test_worktree_merge_targets_epic_branch_when_task_id_given() {
     for (origin_only, target_valid) in [(false, true), (true, true), (true, false)] {
         let repo = GitRepo::new();
@@ -2683,6 +2528,70 @@ async fn rebound_merge_fixture(env: &mut TestEnvGuard) -> ReboundMergeFixture {
         tip,
         service,
     }
+}
+
+#[tokio::test]
+async fn park_warns_on_a_gate_code_allocated_on_an_unmerged_remote_peer_cas_0c21() {
+    let mut env = test_env();
+    let fixture = rebound_merge_fixture(&mut env).await;
+    let repo = &fixture.repo.root;
+    let worker = &fixture.worker;
+    let origin = fixture.origin.path().to_str().unwrap();
+    let target = "epic/rebound";
+    run_git(&["switch", target], repo);
+    std::fs::create_dir_all(repo.join("cas-cli")).unwrap();
+    std::fs::write(repo.join("cas-cli/build.rs"), "").unwrap();
+    run_git(&["add", "cas-cli/build.rs"], repo);
+    run_git(&["commit", "-m", "seed registry scope"], repo);
+    run_git(&["push", "origin", target], repo);
+    let target_tip = git_stdout(repo, &["rev-parse", target]);
+    run_git(&["merge", "--no-edit", target], worker);
+
+    let peer_checkout = TempDir::new_in(cas::test_paths::runtime_fixture_parent()).unwrap();
+    let peer = peer_checkout.path();
+    run_git(&["clone", "--no-local", "-b", target, origin, peer.to_str().unwrap()], repo);
+    run_git(&["config", "user.name", "Peer"], peer);
+    run_git(&["config", "user.email", "peer@example.test"], peer);
+    run_git(&["switch", "-c", "factory/bob"], peer);
+    for (checkout, source, subject, branch) in [
+        (worker.as_path(), "scripts/alice.registry", "cas-e429: allocate gate", fixture.branch.as_str()),
+        (peer, "scripts/bob.registry", "cas-f429: allocate gate", "factory/bob"),
+    ] {
+        std::fs::create_dir_all(checkout.join("scripts")).unwrap();
+        std::fs::write(checkout.join(source), "# gate[G-999 repair]: Fixture gate\n").unwrap();
+        run_git(&["add", source], checkout);
+        run_git(&["commit", "-m", subject], checkout);
+        run_git(&["push", "origin", branch], checkout);
+    }
+
+    let tasks = open_task_store(&fixture.cas_root).unwrap();
+    let mut task = tasks.get("cas-e429").unwrap();
+    task.status = TaskStatus::InProgress;
+    task.deliverables.parked_branch = None;
+    let tip = git_stdout(worker, &["rev-parse", "HEAD"]);
+    task.deliverables.factory_branch_anchor = Some(tip.clone());
+    tasks.update(&task).unwrap();
+    let mut peer_task = Task::new("cas-f429".into(), "Peer allocates a gate".into());
+    peer_task.status = TaskStatus::InProgress;
+    peer_task.assignee = Some("bob".into());
+    peer_task.deliverables.work_target = task.deliverables.work_target.clone();
+    tasks.create_atomic(&peer_task, &[], Some("epic-rebound"), None).unwrap();
+    let peer_tip = git_stdout(peer, &["rev-parse", "HEAD"]);
+    assert!(!Command::new("git").args(["cat-file", "-e", &peer_tip]).current_dir(repo).output().unwrap().status.success());
+
+    env.set_current_dir(worker);
+    let service = delivery_service(&fixture.cas_root, "rebound-worker");
+    let parked = service.task(Parameters(task_req(serde_json::json!({
+        "action": "close", "id": task.id, "reason": format!("PASS {tip}: fixture proof"),
+    })))).await.unwrap();
+    let diagnostic = get_text(&parked);
+    assert!(diagnostic.lines().any(|line| {
+        line.contains("G-999") && line.contains(&fixture.branch) && line.contains("factory/bob")
+    }), "{diagnostic}");
+    let stored = tasks.get(&task.id).unwrap();
+    assert_eq!(stored.status, TaskStatus::AwaitingMerge, "{diagnostic}");
+    assert_eq!(stored.deliverables.factory_branch_anchor.as_deref(), Some(tip.as_str()));
+    assert_eq!(git_stdout(fixture.origin.path(), &["rev-parse", target]), target_tip);
 }
 
 #[tokio::test]
@@ -4288,12 +4197,12 @@ async fn cas_01dc_empty_checkpoint_proves_task_content_but_not_empty_only_delive
 }
 #[tokio::test]
 async fn cas_8045_retries_failed_observation_and_dispatches_verification() {
-    for (conclusion, ci_override) in [("success", false), ("failure", true), ("neutral", false)] {
-        check_observation_recovery(conclusion, ci_override).await;
+    for conclusion in ["success", "neutral"] {
+        check_observation_recovery(conclusion).await;
     }
 }
 
-async fn check_observation_recovery(conclusion: &str, ci_override: bool) {
+async fn check_observation_recovery(conclusion: &str) {
     let mut env = test_env();
     let repo = GitRepo::new();
     let remote = TempDir::new_in(cas::test_paths::runtime_fixture_parent()).unwrap();
@@ -4386,8 +4295,6 @@ async fn check_observation_recovery(conclusion: &str, ci_override: bool) {
     request.id = Some("factory/alice".into());
     request.task_id = Some(task_id.into());
     request.cleanup = Some(false);
-    request.supervisor_override = Some(ci_override);
-    request.reason = ci_override.then(|| "Fixture supervisor reviewed failing CI".into());
     let held = service.factory(Parameters(request.clone())).await
         .expect_err("required verification now precedes the merge");
 
@@ -4430,14 +4337,14 @@ async fn check_observation_recovery(conclusion: &str, ci_override: bool) {
     let current = dispatch.as_ref().expect("pre-merge approval remains recorded");
     assert_eq!(current.id, prepared.id);
     assert_eq!(current.state, cas::types::VerificationDispatchState::Resolved);
-    if !ci_override && conclusion == "neutral" {
+    if conclusion == "neutral" {
         assert!(tasks.get(task_id).unwrap().notes.contains("CI unconfirmed"), "{text}");
     }
     let self_handoffs: i64 = conn.query_row(
         "SELECT COUNT(*) FROM prompt_queue WHERE source LIKE 'verification-dispatch:%'",
         [], |row| row.get(0),
     ).unwrap();
-    assert_eq!(self_handoffs, 1, "one review before publication, including CI overrides");
+    assert_eq!(self_handoffs, 1, "one review before publication");
     let observations: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM observed_delivery_merges WHERE task_id = ?1",
@@ -5014,8 +4921,8 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
     run_git(&["commit", "-am", "fix: worker delivery"], &worker);
     let anchor = git_stdout(&worker, &["rev-parse", "HEAD"]);
     run_git(&["push", "origin", branch], &worker);
-    let parked = service.task(Parameters(close())).await.unwrap();
-    assert!(get_text(&parked).contains("MERGE REQUIRED"), "{}", get_text(&parked));
+    service.task(Parameters(close())).await.unwrap();
+    assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::AwaitingMerge);
 
     run_git(&["switch", "epic/conflict"], &repo.root);
     std::fs::write(repo.root.join("README.md"), "target delivery\n").unwrap();
@@ -5047,37 +4954,16 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
     let returned = tasks.get(&task.id).unwrap();
     assert_eq!(returned.status, TaskStatus::Open, "conflict must release parked task");
     assert_eq!(returned.assignee, task.assignee);
-    assert!(returned.notes.contains("merge_conflicted"));
-    assert!(returned.notes.contains("README.md"));
-    assert!(returned.notes.contains(&target_tip));
     assert_eq!(returned.deliverables.factory_branch_anchor, None);
-    let notices: Vec<_> = cas::store::open_prompt_queue_store(&root).unwrap()
-        .poll_all(100).unwrap().into_iter()
-        .filter(|row| row.prompt.contains("merge_conflicted")).collect();
+    let notices = cas::store::open_prompt_queue_store(&root).unwrap()
+        .peek_unseen_for_recipient("alice", Some("conflict-session"), 10).unwrap();
     assert_eq!(notices.len(), 1, "one worker notice per declined delivery");
     assert_eq!(notices[0].target, "alice");
-    assert!(notices[0].prompt.contains("README.md"));
-    assert!(notices[0].prompt.contains(&target_tip));
 
     env.set_current_dir(&worker);
     let inbox = service.coordination(Parameters(coord_req("inbox_poll"))).await.unwrap();
-    assert!(get_text(&inbox).contains("merge_conflicted"), "{}", get_text(&inbox));
-    service.task(Parameters(start())).await.unwrap_err();
-    register_delivery_agent(&root, "correction-worker", "bob", AgentRole::Worker, "conflict-session");
-    let mut correction = agents.get("correction-worker").unwrap();
-    correction.metadata.insert("clone_path".into(), worker.to_string_lossy().into_owned());
-    agents.update(&correction).unwrap();
-    let branch = "factory/bob-cas-5dc4";
-    run_git(&["switch", "-c", branch], &worker);
-    run_git(&["push", "origin", branch], &worker);
-    for request in [
-        serde_json::json!({"action":"update", "id":task.id, "assignee":"bob"}),
-        serde_json::json!({"action":"rebind_branch", "id":task.id, "branch":branch,
-            "reason":"Approve the fresh conflict correction worker"}),
-    ] {
-        supervisor.task(Parameters(task_req(request))).await.unwrap();
-    }
-    let service = delivery_service(&root, "correction-worker");
+    let findings = get_text(&inbox);
+    assert!(findings.contains("README.md") && findings.contains(&target_tip));
     let started = service.task(Parameters(start())).await.unwrap();
     assert!(!started.is_error.unwrap_or(false), "{}", get_text(&started));
     assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
@@ -5088,13 +4974,85 @@ async fn cas_5dc4_conflicting_parked_merge_returns_worker_for_redelivery() {
     run_git(&["add", "README.md"], &worker);
     run_git(&["commit", "-m", "fix: resolve delivery conflict"], &worker);
     run_git(&["push", "origin", branch], &worker);
-    let delivered = service.task(Parameters(close())).await.unwrap();
-    assert!(get_text(&delivered).contains("MERGE REQUIRED"), "{}", get_text(&delivered));
+    service.task(Parameters(close())).await.unwrap();
     let repaired = tasks.get(&task.id).unwrap();
     assert_eq!(repaired.status, TaskStatus::AwaitingMerge);
+    assert_eq!(repaired.assignee, task.assignee);
+    assert_eq!(repaired.deliverables.parked_branch.as_deref(), Some(branch));
     assert_ne!(repaired.deliverables.factory_branch_anchor.as_deref(), Some(anchor.as_str()));
     assert_eq!(repaired.deliverables.factory_branch_anchor,
         Some(git_stdout(&worker, &["rev-parse", "HEAD"])));
+}
+
+/// GH #2592: a delivery merged with cleanup removes its worker's checkout and
+/// branch. The worker's registration still names that path, so the successor's
+/// `task start` must provision a fresh checkout cut from the target, whether
+/// the successor is a plain assignment or the head the worker's queue reserved.
+#[tokio::test]
+async fn gh_2592_successor_start_recreates_checkout_removed_after_merge() {
+    for queued in [false, true] {
+        gh_2592_successor_start(queued).await;
+    }
+}
+
+async fn gh_2592_successor_start(queued: bool) {
+    let mut env = test_env();
+    let project = format!("gh2592-{}", if queued { "queued" } else { "plain" });
+    let repo = GitRepo::new();
+    let remote = TempDir::new_in(cas::test_paths::runtime_fixture_parent()).unwrap();
+    run_git(&["init", "--bare", remote.path().to_str().unwrap()], &repo.root);
+    run_git(&["remote", "add", "origin", remote.path().to_str().unwrap()], &repo.root);
+    run_git(&["branch", "epic/next"], &repo.root);
+    run_git(&["push", "origin", "main", "epic/next"], &repo.root);
+    let root = init_cas_dir(&repo.root, &mut env).unwrap();
+    std::fs::write(root.join("config.toml"),
+        format!("[verification]\nenabled = false\n[project]\ncanonical_id = \"{project}\"\n")).unwrap();
+    cas::store::known_repos::register_repo_strict(&repo.root).unwrap();
+    register_delivery_agent(&root, "alice-session", "alice", AgentRole::Worker, "gh2592-session");
+
+    // The prior delivery's checkout and branch, then its post-merge cleanup.
+    let worker = root.join("worktrees/alice");
+    repo.add_worktree(&worker, "factory/alice-cas-2591");
+    run_git(&["worktree", "remove", "--force", worker.to_str().unwrap()], &repo.root);
+    run_git(&["branch", "-D", "factory/alice-cas-2591"], &repo.root);
+    assert!(!worker.exists(), "fixture: cleanup removed the worker checkout");
+    let agents = open_agent_store(&root).unwrap();
+    let mut alice = agents.get("alice-session").unwrap();
+    alice.metadata.insert("clone_path".into(), worker.to_string_lossy().into_owned());
+    agents.update(&alice).unwrap();
+
+    let mut successor = Task::new("cas-2592".into(), "Successor delivery".into());
+    successor.depth = TaskDepth::Light;
+    successor.assignee = Some("alice".into());
+    successor.deliverables.work_target = Some(WorkTarget {
+        repo_selector: format!("project:{project}"), target_branch: "epic/next".into(),
+    });
+    let tasks = open_task_store(&root).unwrap();
+    tasks.add(&successor).unwrap();
+    if queued {
+        // The prior delivery's close advanced the queue and reserved this head.
+        let mut queue = cas_store::worker_task_queue_store::WorkerTaskQueue {
+            current_task: Some(successor.id.clone()),
+            starting: true,
+            dispatch_from: Some("cas-2591".into()),
+            ..Default::default()
+        };
+        cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&root).unwrap()
+            .save("gh2592-session", "alice", &mut queue).unwrap();
+    }
+    env.set_current_dir(&repo.root);
+
+    let started = delivery_service(&root, "alice-session")
+        .task(Parameters(task_req(serde_json::json!({"action": "start", "id": successor.id}))))
+        .await
+        .unwrap_or_else(|error| panic!("{project}: successor start must provision its checkout: {}", error.message));
+    assert!(!started.is_error.unwrap_or(false), "{}", get_text(&started));
+    assert_eq!(tasks.get(&successor.id).unwrap().status, TaskStatus::InProgress);
+    assert_eq!(git_stdout(&worker, &["rev-parse", "--abbrev-ref", "HEAD"]), "factory/alice-cas-2592");
+    assert_eq!(git_stdout(&worker, &["rev-parse", "HEAD"]),
+        git_stdout(&repo.root, &["rev-parse", "origin/epic/next"]));
+    assert!(git_stdout(&repo.root, &["worktree", "list", "--porcelain"])
+        .contains(worker.to_str().unwrap()), "the fresh checkout is a registered linked worktree");
 }
 
 #[tokio::test]

@@ -2318,6 +2318,11 @@ impl CasService {
         if role == "supervisor" && req.kind.as_deref() == Some("ask") {
             message = crate::supervisor_message_wakes::attach_waking_kind(&message, "ask");
         }
+        let supervisor_answer = role == "supervisor"
+            && matches!(req.kind.as_deref(), None | Some("answer"))
+            && resolved_target_agent
+                .as_ref()
+                .is_some_and(|agent| agent.role == cas_types::AgentRole::Worker);
         let linked_worker_reply = worker_to_own_supervisor && explicit_reply_to.is_some();
         if role == "worker"
             && let Some(kind @ ("ask" | "answer")) = req.kind.as_deref()
@@ -2979,7 +2984,22 @@ impl CasService {
                 // the addressed worker before either metadata or queue state
                 // is touched. This closes the reserved-but-never-created id
                 // race while preserving ordinary urgent stop messages.
-                let assignment_task_id = urgent_assignment_task_id(&message);
+                // The caller's task_id argument is the binding when the target
+                // is a single worker; prose is only the fallback.
+                let explicit_task_id = req
+                    .task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .filter(|_| {
+                        resolved_target_agent.as_ref().is_some_and(|agent| {
+                            agent.role == AgentRole::Worker
+                                && agent.name.eq_ignore_ascii_case(&resolved_target)
+                        })
+                    });
+                let assignment_task_id = explicit_task_id
+                    .map(str::to_owned)
+                    .or_else(|| urgent_assignment_task_id(&message));
                 if let Some(task_id) = assignment_task_id.as_deref() {
                     let Some(target_agent) = resolved_target_agent.as_ref().filter(|agent| {
                         agent.role == AgentRole::Worker
@@ -3230,7 +3250,9 @@ impl CasService {
                         action_origin,
                     )
                 } else {
-                    queue.enqueue_urgent_with_outcome(
+                    let attribution = supervisor_answer
+                        .then(|| serde_json::json!({"message_kind": "answer"}));
+                    queue.enqueue_attributed_urgent_with_outcome(
                         &row_source,
                         &resolved_target,
                         &message,
@@ -3238,6 +3260,7 @@ impl CasService {
                         Some(summary.as_str()),
                         priority,
                         urgent,
+                        attribution.as_ref(),
                         queue_origin.as_ref(),
                     )
                 };
@@ -7244,7 +7267,7 @@ mod cas_89e1_post_merge_message_type_tests {
             );
             if rows.len() != 1
                 || crate::supervisor_message_wakes::quiet(&row.prompt) != quiet
-                || transports.len() != usize::from(!quiet)
+                || !transports.is_empty()
                 || messages
                     .iter()
                     .any(|(body, _)| !row.prompt.contains(body) || !full.contains(body))

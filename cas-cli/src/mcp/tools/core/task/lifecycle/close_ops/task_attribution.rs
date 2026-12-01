@@ -162,8 +162,19 @@ pub(super) fn validated_started_delivery(
         }
     });
     let Some(branch) = branch else { return Ok(None); };
-    let tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
+    let mut tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
         .ok_or_else(|| refuse("the delivery tip cannot be read"))?;
+    // GH #1442: once parked, the worker's next task may reuse the lane. The
+    // immutable park anchor ends this delivery; in-progress anchors never
+    // truncate WIP, and an anchor off this start or tip keeps the live tip.
+    if matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Closed)
+        && let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref()
+        && git_commit_is_ancestor(repo, &start.base_sha, anchor)
+        && git_commit_is_ancestor(repo, anchor, &tip)
+    {
+        tip = resolve_branch_sha(repo, &format!("{anchor}^{{commit}}"))
+            .ok_or_else(|| refuse("the parked delivery cannot be read"))?;
+    }
     let target = preferred_diff_target_ref_for_delivery(
         repo,
         &current_target.target_branch,
@@ -188,6 +199,10 @@ pub(super) fn validated_started_delivery(
         .chain(gated_prior_target_refs(repo, &target, task))
         .map(|reference| format!("^{reference}"))
         .collect();
+    let is_upstream = |sha: &str| {
+        git_commit_is_ancestor(repo, sha, &target)
+            || upstream.iter().any(|reference| git_commit_is_ancestor(repo, sha, &reference[1..]))
+    };
     let mut identity = task_commit_identity(task, None);
     include_superseded_commits(repo, task, &mut identity)?;
     include_cycle_anchors(repo, task, &mut identity);
@@ -227,6 +242,7 @@ pub(super) fn validated_started_delivery(
     }
     sides.sort_unstable();
     sides.dedup();
+    sides.retain(|parent| !is_upstream(parent));
     let side_history = if sides.is_empty() {
         String::new()
     } else {
@@ -260,14 +276,13 @@ pub(super) fn validated_started_delivery(
         if seen.len() > 200 {
             return Err(refuse("the start-to-delivery range exceeds 200 commits"));
         }
+        if is_upstream(sha) {
+            continue;
+        }
         let parents: Vec<String> = metadata.map(str::to_owned).collect();
         let merged = parents.get(1..).unwrap_or_default();
         let approved_import = merged.iter().any(|parent| identity.approved_merge_parents.contains(parent));
-        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| {
-            git_commit_is_ancestor(repo, parent, &target)
-                || upstream.iter().any(|reference|
-                    git_commit_is_ancestor(repo, parent, &reference[1..]))
-        })
+        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| is_upstream(parent))
         {
             continue;
         }

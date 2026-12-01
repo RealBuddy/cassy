@@ -1,0 +1,4 @@
+title: Build admission distinguishes transient and sustained memory pressure
+statement: An isolated Linux memory PSI spike can clear on a bounded recheck. Sustained stalls and low available memory still block admission.
+tasks: [cas-a22a]
+journeys: [FACTORY-SPAWN]

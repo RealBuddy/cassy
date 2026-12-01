@@ -428,23 +428,6 @@ pub(crate) fn final_tree(repo: &Path, sha: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Persist the dry run on the same operation the publication will resume.
-/// No member decision here is a committed lifecycle effect.
-pub(crate) fn record_preview(root: &Path, repo: &Path, scope: &ReleaseScope, preview: serde_json::Value) -> Result<()> {
-    let key = ReleaseOperationKey {
-        project_id: scope.project_id.clone(), release_id: scope.release_id.clone(),
-        final_release_sha: final_tree(repo, &scope.final_release_sha)?,
-    };
-    let operation = ReleaseOperation::open(root, key.clone()).map_err(|e| e.to_string())?;
-    let mut saved = match operation.load().map_err(|e| e.to_string())? {
-        Some(saved) => serde_json::from_value(saved).map_err(|e| e.to_string())?,
-        None => new_receipt(key, scope),
-    };
-    same_identity(&saved, scope)?;
-    saved.preview = Some(preview);
-    operation.save(&serde_json::to_value(saved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-}
-
 /// The sole authoritative completed-operation lookup. Partial/held operations
 /// return None so backfill or promotion can resume them; JSON exports are derived.
 pub(crate) fn completed_operation(

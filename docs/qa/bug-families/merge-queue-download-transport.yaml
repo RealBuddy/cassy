@@ -1,0 +1,6 @@
+title: A failed CI download ejected a healthy merge-queue entry
+statement: CI retries transient download failures a bounded number of times. A download exit with no failing test requeues the same commit once; a repeated ejection or a test failure not recognized as a flake still reaches the supervisor.
+found: Both the preflight and doctest jobs exited on HTTP 618 while installing mold; curl's default retry policy skipped that status.
+tasks: [cas-2f47]
+fixed_by: [cas-2f47]
+journeys: [FACTORY-SUPERVISE]

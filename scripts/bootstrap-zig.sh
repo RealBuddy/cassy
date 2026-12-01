@@ -71,7 +71,7 @@ TEMP_DIR=$(mktemp -d)
 trap "rm -rf $TEMP_DIR" EXIT
 
 echo "Downloading $DOWNLOAD_URL..."
-curl -L --progress-bar "$DOWNLOAD_URL" -o "$TEMP_DIR/zig.tar.xz"
+curl --fail --location --retry 3 --retry-all-errors --progress-bar "$DOWNLOAD_URL" -o "$TEMP_DIR/zig.tar.xz"
 
 # Extract (use xz + tar since macOS tar doesn't support .tar.xz natively)
 echo "Extracting..."

@@ -236,6 +236,7 @@ pub struct PublishOutcome {
     pub disposition: PublishDisposition,
     /// The canonical path the bytes were read from.
     pub source: PathBuf,
+    pub(crate) cloud_task_missing: bool,
 }
 
 impl PublishOutcome {
@@ -517,10 +518,13 @@ pub fn publish(
             artifact,
             disposition: PublishDisposition::NotLoggedIn.with_qa_error(qa_error),
             source,
+            cloud_task_missing: false,
         });
     };
 
-    let mut disposition = match upload(client, context.store, &artifact, &source) {
+    let upload = upload(client, context.store, &artifact, &source);
+    let cloud_task_missing = matches!(&upload, Err(UploadFailure::TaskNotFound { .. }));
+    let mut disposition = match upload {
         Ok(cloud_url) => PublishDisposition::Committed { cloud_url },
         Err(UploadFailure::NotLive { reason }) => PublishDisposition::StorageNotLive { reason },
         Err(other) => PublishDisposition::UploadFailed {
@@ -549,6 +553,7 @@ pub fn publish(
         artifact,
         disposition,
         source,
+        cloud_task_missing,
     };
     if let Some((_temp, archive)) = closure {
         if outcome.disposition.is_committed() {

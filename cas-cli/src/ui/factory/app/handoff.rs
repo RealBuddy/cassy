@@ -44,9 +44,12 @@ pub(crate) fn reexec_job_blocker(
 }
 
 impl FactoryApp {
-    /// Both preflight guards share one refusal, before any job or pane custody
-    /// changes. Daemon-owned spawns cannot mask app-owned cleanup blockers.
-    pub(crate) fn ensure_reexec_jobs_idle(&self, mut blockers: Vec<String>) -> anyhow::Result<()> {
+    pub(crate) fn ensure_reexec_jobs_idle<'a>(
+        &mut self,
+        mut blockers: Vec<String>,
+        crash_occurrences: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> anyhow::Result<()> {
+        self.apply_finished_worker_cleanups();
         let now = Instant::now();
         blockers.extend(self.pending_workers.iter().map(|worker| {
             reexec_job_blocker(
@@ -57,43 +60,38 @@ impl FactoryApp {
                 now,
             )
         }));
-        blockers.extend(self.worktree_cleanup_jobs.iter().map(|job| {
-            reexec_job_blocker(
-                "worktree_cleanup",
-                &job.worker,
-                &job.occurrence,
-                Some(job.started),
-                now,
-            )
-        }));
+        let ordinary = self.worktree_cleanup_jobs.iter().map(|job| {
+            ("worktree_cleanup", job.worker.as_str(), job.occurrence.as_str(), Some(job.started))
+        });
+        let crashes = crash_occurrences.into_iter().map(|(worker, occurrence)| {
+            ("crash_cleanup", worker, occurrence, None)
+        });
+        let mut tracked = HashMap::new();
+        for (kind, worker, occurrence, started) in ordinary.chain(crashes) {
+            *tracked.entry(worker).or_insert(0) += 1;
+            blockers.push(reexec_job_blocker(kind, worker, occurrence, started, now));
+        }
         for (worker, count) in &self.crash_cleanups_pending {
-            let tracked = self
-                .worktree_cleanup_jobs
-                .iter()
-                .filter(|job| &job.worker == worker)
-                .count();
-            if *count > tracked || tracked == 0 {
-                // Crash jobs outside this collection have no recorded clock or
-                // occurrence. Report that gap without inventing either value.
+            let untracked = count.saturating_sub(tracked.get(worker.as_str()).copied().unwrap_or(0));
+            if untracked != 0 {
                 blockers.push(format!(
-                    "{} pending={}",
+                    "{} pending={untracked}",
                     reexec_job_blocker("crash_cleanup", worker, "untracked", None, now),
-                    count.saturating_sub(tracked),
                 ));
             }
         }
         blockers.sort();
         anyhow::ensure!(
             blockers.is_empty(),
-            "Reexec blocked by active jobs: {}. Recovery: once workers are idle, fully restart this factory. \
-             Cleanup jobs and worker-name reservations stay active until completion or factory shutdown.",
+            "Reexec blocked by active jobs: {}. Retry after these jobs settle. If an occurrence stays stuck, \
+             fully restart this factory once workers are idle; cleanup reservations remain held until completion or shutdown.",
             blockers.join("; "),
         );
         Ok(())
     }
 
     pub(crate) async fn prepare_handoff(&mut self) -> anyhow::Result<AppHandoff> {
-        self.ensure_reexec_jobs_idle(Vec::new())?;
+        self.ensure_reexec_jobs_idle(Vec::new(), [])?;
         Ok(AppHandoff {
             cas_dir: self.cas_dir.clone(),
             project_dir: self.project_dir.clone(),

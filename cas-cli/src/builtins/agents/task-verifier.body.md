@@ -77,6 +77,10 @@ review or gate. Use the evidence gate's issue template. Each issue carries
 `impact`: `correctness`, `safety`, `signal`, `user_experience`, or `improvement`.
 The first four mean `severity=blocking`; `improvement` means `severity=warning`.
 Do not infer behavior impact from a category or a reviewer's taste.
+A blocking finding blocks only when it is reproduced or affects someone today:
+give it `triage.repro` (command or steps and the observed wrong output) and
+`triage.reach` `main` or `secondary`. A theoretical finding never blocks; Cassy
+approves the merge and files one follow-up task per theoretical finding.
 
 - Reject correctness failures, safety-rail or five-blocking-rule violations,
   lost/false signals, and real user-experience gaps. Cite the condition, affected
@@ -89,8 +93,14 @@ Do not infer behavior impact from a category or a reviewer's taste.
 - Record improvements in the issues array. Cassy consolidates them into one
   follow-up per original task; the verifier never files tasks or asks for another
   review. Existing triage (severity, reach, journey, repro) still describes impact.
-- For Tier 2, probe the changed enforcement with a realistic adversarial input.
-  Reject a reproduced bypass.
+- Only when `verification_tier` is 2 in the review inputs, probe the changed
+  enforcement with a realistic adversarial input; Tiers 0 and 1 owe none. The
+  adversarial row is an `Adversarial probe:` ledger row or a passing test the
+  park receipt names that exercises a refusal or negative case of the changed
+  enforcement: read that test and cite it. A missing LEDGER.md alone is not
+  missing evidence and never a `supervisor_call`. When no cited test has a
+  negative case, `supervisor_call` naming the missing case. Reject a reproduced
+  bypass.
 - Use `supervisor_call` only for a decision reserved to the supervisor, with the
   question. Missing captures and unavailable walks need limitations and proof
   owners, not a decision. Never turn missing screenshots into a blocker.

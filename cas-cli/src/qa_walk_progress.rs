@@ -30,6 +30,11 @@ impl Report {
     }
 }
 
+/// A task whose worker walks a live build: the `qa`, `qa-pass` or `qa-walk` label.
+pub(crate) fn is_qa_walk_task(task: &cas_types::Task) -> bool {
+    task.labels.iter().any(|label| matches!(label.as_str(), "qa" | "qa-pass" | "qa-walk"))
+}
+
 /// Failure is uncertainty, never an empty/healthy roster. Callers surface it.
 pub(crate) fn read(
     cas_dir: &Path,
@@ -62,11 +67,7 @@ pub(crate) fn read(
         .collect::<Result<_, _>>()?;
     let qa_ids: HashSet<_> = candidates
         .iter()
-        .filter(|task| {
-            task.labels
-                .iter()
-                .any(|label| matches!(label.as_str(), "qa" | "qa-pass" | "qa-walk"))
-        })
+        .filter(|task| is_qa_walk_task(task))
         .map(|task| task.id.clone())
         .collect();
     let workers: Vec<_> = data

@@ -301,11 +301,8 @@ pub(crate) fn orphan_epics(root: &Path, ending: &Agent) -> Result<(), crate::err
     Ok(())
 }
 
-/// The release step a train's supervisor is woken for (cas-dcc9, cas-61e0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseNoticePhase {
-    CutReady,
-    RustRed,
     #[allow(dead_code)] // cas-61e0 sends it on publish.
     PostPublish,
     PostPublishFailed,
@@ -314,21 +311,12 @@ pub(crate) enum ReleaseNoticePhase {
 impl ReleaseNoticePhase {
     pub(crate) fn kind(self) -> &'static str {
         match self {
-            Self::CutReady => "release_cut_ready",
-            Self::RustRed => "train_ci_red",
             Self::PostPublish => "release_post_publish",
             Self::PostPublishFailed => "release_post_publish_failed",
         }
     }
 }
 
-/// One waking release action for the train's owning supervisor, sent once
-/// per `occurrence` (the train revision or version it is about). GH #2310: a
-/// train-gated notice (cut ready, CI red) for an owner that is no supervisor of
-/// this machine belongs to a peer elsewhere, which sends its own copy; a local
-/// supervisor that is not the owner gets none. The post-publish notices take
-/// their owner from the release receipt, which may name `operator`, so they
-/// keep the fallback chain.
 pub(crate) fn release_action(
     root: &Path,
     train: &cas_types::Task,
@@ -349,22 +337,7 @@ pub(crate) fn release_action_with_context(
 ) -> Result<(), crate::error::CasError> {
     let agents = open_agent_store(root)?.list(None)?;
     let owner = train.epic_verification_owner.as_deref();
-    if matches!(phase, ReleaseNoticePhase::CutReady | ReleaseNoticePhase::RustRed)
-        && owner.is_some_and(|owner| !agents.iter().any(|a| {
-            a.role == AgentRole::Supervisor && (a.id == owner || a.name == owner)
-        }))
-    {
-        return Ok(());
-    }
     let recipient = resolve(&agents, owner, None);
-    if phase == ReleaseNoticePhase::CutReady {
-        let mut children: Vec<_> = open_task_store(root)?.get_subtasks(&train.id)?
-            .into_iter().map(|child| (child.id, child.status)).collect();
-        children.sort_by(|a, b| a.0.cmp(&b.0));
-        let key = format!("supervisor-notice:{}:{}", phase.kind(),
-            serde_json::json!([train.id, occurrence, children]));
-        return enqueue_keyed(root, &recipient, phase.kind(), detail, &key, context);
-    }
     enqueue_with_context(root, &recipient, phase.kind(), detail, &format!("{}:{occurrence}", train.id), context)
 }
 
@@ -373,7 +346,7 @@ pub(crate) fn is_action_envelope(body: &str) -> bool {
     let Some((tag, _)) = body.split_once('\n') else {
         return false;
     };
-    let valid_kind = ["blocker", "premerge_verification", "repeat-review-train-detached", "premerge_candidate_ready", "premerge_candidate_failed", "train_ready", "batch_close_hold", "epic_orphaned", "integration_conflict", "capacity_wait", "epic_ready", "reminder_expiring", "reminder_cancelled", "release_cut_ready", "release_post_publish", "release_post_publish_failed", "release_closeout", "factory_binary_skew", "train_ci_red", "train_main_sync", "registration_outcome", "send_outcome"]
+    let valid_kind = ["blocker", "premerge_verification", "verification_close_recovery", "repeat-review-train-detached", "premerge_candidate_ready", "premerge_candidate_failed", "train_ready", "batch_close_hold", "epic_orphaned", "retired_epic_target", "integration_conflict", "capacity_wait", "epic_ready", "reminder_expiring", "reminder_cancelled", "release_cut_ready", "release_post_publish", "release_post_publish_failed", "release_closeout", "factory_binary_skew", "train_ci_red", "train_main_sync", "registration_outcome", "send_outcome"]
         .iter()
         .any(|kind| {
             tag.starts_with(&format!(

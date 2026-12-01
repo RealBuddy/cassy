@@ -57,6 +57,10 @@ pub(super) fn worktree(cas_root: &Path, path: &Path) -> Option<PathBuf> {
             return Some(tree.to_path_buf());
         }
     }
+    #[cfg(unix)]
+    if super::owner::slot_key(path).is_some() {
+        return super::owner::slot_worktree(cas_root, path);
+    }
     let scratch = crate::factory_scratch::configured_scratch_root(cas_root)?;
     let targets =
         cas_types::factory_scratch::project_scratch_dir(&scratch, cas_root).join("targets");
@@ -248,7 +252,7 @@ fn owner_marker() -> &'static str {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
 
@@ -312,6 +316,7 @@ mod tests {
         (env, cas, target, task, policy)
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn exact_retired_target_survives_global_budget_exhaustion() {
         let (_env, cas, target, _task, policy) = fixture();
@@ -345,6 +350,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn exact_consent_keeps_liveness_quiet_identity_and_evidence_guards() {
         let (_env, cas, target, mut task, policy) = fixture();
@@ -481,6 +487,11 @@ mod tests {
     #[tokio::test]
     async fn named_consent_mcp_route_is_narrow_and_dry_by_default() {
         use rmcp::handler::server::wrapper::Parameters;
+        #[cfg(target_os = "macos")]
+        if run_test_in_lsof_denied_child() {
+            return;
+        }
+
         let (_env, cas, target, _task, _policy) = fixture();
         // The real request handler loads policy, rather than the unit test policy.
         let config = fs::read_to_string(cas.join("config.toml")).unwrap();
@@ -500,7 +511,7 @@ mod tests {
         core.set_agent_id_for_testing(supervisor.id.clone());
         let service = crate::mcp::CasService::new(core, None);
         let request = |force, dry_run| {
-            serde_json::json!({"action":"gc_cleanup",
+            serde_json::json!({"action":"gc_cleanup", "full":true,
             "reclaim_unknown_target": target, "force":force, "dry_run":dry_run})
         };
         for (force, dry_run) in [(true, None), (false, Some(false))] {
@@ -532,10 +543,32 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(result.is_error, Some(true), "{result:?}");
-        assert!(
-            !target.exists(),
-            "native MCP named reclaim failed: {result:?}"
-        );
+        #[cfg(target_os = "macos")]
+        {
+            let report = target_cache_status(&result);
+            assert_eq!(report["dry_run"], true);
+            assert_eq!(report["reclaimed_bytes"], 0);
+            assert!(target.join("debug/output").is_file());
+            assert_eq!(report["terminal_reclaim_command"].as_str(), Some(TERMINAL_RECLAIM_COMMAND));
+            let mut default_view = request(true, Some(false));
+            default_view.as_object_mut().unwrap().remove("full");
+            let result = service
+                .factory_request(Parameters(serde_json::from_value(default_view).unwrap()))
+                .await
+                .unwrap();
+            let text = result
+                .content
+                .iter()
+                .filter_map(|content| match content {
+                    rmcp::model::ContentBlock::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            assert!(text.contains(TERMINAL_RECLAIM_COMMAND), "default view dropped the terminal handoff: {text}");
+            assert!(target.join("debug/output").is_file());
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert!(!target.exists(), "native MCP named reclaim failed: {result:?}");
         assert!(cas.join("worktrees/retired/source.rs").is_file());
         assert!(cas.join("worktrees/retired/target/proof.txt").is_file());
         assert!(
@@ -544,6 +577,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     async fn legacy_mcp_request(
         service: &crate::mcp::CasService,
         target: &Path,
@@ -555,6 +589,10 @@ mod tests {
         .unwrap();
         let result = service.factory_request(Parameters(request)).await.unwrap();
         assert_ne!(result.is_error, Some(true), "{result:?}");
+        target_cache_status(&result)
+    }
+
+    fn target_cache_status(result: &rmcp::model::CallToolResult) -> serde_json::Value {
         let text = result
             .content
             .iter()
@@ -572,6 +610,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn legacy_exact_mcp_routes_preserve_scope_and_destructive_guards() {
         let (_env, cas, unrelated, _task, _policy) = fixture();

@@ -70,9 +70,8 @@ impl LifecycleTransition {
     /// parked in `awaiting_merge` idling silently until a cron sweep, with
     /// every drain discovered by poll and never by push.
     ///
-    /// `Started` / `ReadyReopened` / `Closed` stay false — they are progress
-    /// FYI, and waking a supervisor for them would re-create the noise the
-    /// idle-nudge exclusion (cas-dab2) was added to stop.
+    /// Started and closed notices use the ordinary lifecycle source and a
+    /// separate native-input path, not the action wake marker.
     pub fn wakes_idle_supervisor(self) -> bool {
         match self {
             Self::CloseRejected
@@ -421,8 +420,11 @@ pub(crate) fn queue_approved_verification_close_recovery(
     let head = dispatch.repository.as_ref()
         .map(|proof| format!(" Bound head: {}.", proof.head_commit))
         .unwrap_or_default();
+    let hold = super::merge_close::no_delivery_close_hold(&task.notes, dispatch_id)
+        .map(|gate| format!(" Automatic close held: {gate}"))
+        .unwrap_or_default();
     let detail = format!(
-        "Verification approved for task {} (exact dispatch {dispatch_id}).{head} Supervisor recovery: inspect the live task and run {prefix}task action=close id={} through the ordinary gates, without supervisor_override. Resolve any independent hold first. {recovery}",
+        "Verification approved for task {} (exact dispatch {dispatch_id}).{head}{hold} Supervisor recovery: inspect the live task and run {prefix}task action=close id={} through the ordinary gates, without supervisor_override. Resolve any independent hold first. {recovery}",
         task.id, task.id,
         recovery = super::close_ops::gate_text::SUPERVISOR_CLOSE_RECOVERY,
     );
@@ -430,6 +432,34 @@ pub(crate) fn queue_approved_verification_close_recovery(
         cas_root, &recipient, "verification_close_recovery", &detail, dispatch_id,
     ).map_err(|error| error.to_string())?;
     Ok(ApprovedCloseRecovery::Queued)
+}
+
+pub(crate) fn route_held_no_delivery_close(
+    root: &Path,
+    task_id: &str,
+) -> anyhow::Result<bool> {
+    use cas_types::{VerificationDispatchState, VerificationStatus, VerificationType};
+
+    let tasks = crate::store::open_task_store_local(root)?;
+    let task = match tasks.get(task_id) {
+        Ok(task) => task,
+        Err(cas_store::StoreError::TaskNotFound(_)) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(intent) = task.deliverables.no_delivery_close_intent.as_ref().filter(|intent|
+        task.status == TaskStatus::InProgress && task.assignee == intent.assignee
+        && super::merge_close::no_delivery_close_hold(&task.notes, &intent.dispatch_id).is_some())
+    else { return Ok(false); };
+    let Some(dispatch) = cas_store::get_latest_verification_dispatch(root, task_id)?.filter(|dispatch|
+        dispatch.id == intent.dispatch_id && dispatch.state == VerificationDispatchState::Resolved)
+    else { return Ok(false); };
+    let approved = cas_store::get_verification_for_dispatch(root, &dispatch.id)?
+        .is_some_and(|verdict| verdict.task_id == task_id
+            && verdict.status == VerificationStatus::Approved
+            && verdict.verification_type == VerificationType::Task);
+    if !approved { return Ok(false); }
+    Ok(matches!(queue_approved_verification_close_recovery(root, &task, &dispatch)
+        .map_err(anyhow::Error::msg)?, ApprovedCloseRecovery::Queued))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1294,7 +1324,7 @@ fn emit_task_lifecycle_transition_in_project(
         branch_tip,
         &recipient.name,
         recipient.session.as_deref(),
-        verification_wait || answered_blocker,
+        verification_wait,
     )
     .map_err(|error| error.to_string())?;
 
@@ -1909,8 +1939,7 @@ fn deliver_lifecycle_outbox_row_with_agents(
                 None => factory_session,
             },
         },
-        ["verification_wait", "answered_blocker"].iter().any(|key|
-            payload.get(key).and_then(|value| value.as_bool()).unwrap_or(false))
+        payload.get("verification_wait").and_then(|value| value.as_bool()).unwrap_or(false)
             && kind == LifecycleTransition::Blocked
             && recipient.as_ref().is_none_or(|current| {
                 payload.get("supervisor_id").and_then(|value| value.as_str()) == Some(current.id.as_str())
@@ -2202,10 +2231,9 @@ mod tests {
     }
 
     /// cas-f02b (GH #101): the transitions that park a worker behind supervisor
-    /// action are exactly the ones allowed to wake an idle supervisor. Progress
-    /// FYI must not — that noise is what cas-dab2's exclusion stopped.
+    /// action are exactly the ones marked as action wakes by the producer.
     #[test]
-    fn only_parked_transitions_wake_an_idle_supervisor() {
+    fn only_parked_transitions_use_the_action_wake_marker() {
         assert!(LifecycleTransition::AwaitingMerge.wakes_idle_supervisor());
         assert!(LifecycleTransition::CloseRejected.wakes_idle_supervisor());
         assert!(LifecycleTransition::Blocked.wakes_idle_supervisor());
@@ -2309,12 +2337,14 @@ mod tests {
             HookDrain::Unseen, 10, 10000).unwrap().rows.is_empty());
         let digest = queue.surface_for_recipient_within_budget("merge-worker", Some("sess-merge-notices"),
             HookDrain::NoticeDigest, 10, 0).unwrap().rows;
-        assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![parked, closed]);
-        let parked_notice = digest.iter().find(|row| row.id == parked).unwrap();
+        assert!(digest.is_empty());
+        let named = queue.poll_named_for_recipient("merge-worker", Some("sess-merge-notices"), &[parked, closed]).unwrap();
+        assert_eq!(named.iter().map(|row| row.id).collect::<Vec<_>>(), vec![parked, closed]);
+        let parked_notice = named.iter().find(|row| row.id == parked).unwrap();
         // pin: the worker reading this notice must distinguish cached-ref provenance from a live push receipt.
         assert!(parked_notice.prompt.contains("cached origin refs") && !parked_notice.prompt.contains("your pushed tip"),
             "the notice must name the cached publication evidence: {}", parked_notice.prompt);
-        for row in &digest {
+        for row in &named {
             assert!(row.prompt.contains(&task.id) && row.prompt.contains("merge-tip"),
                 "the next turn must retain task and merge evidence");
         }

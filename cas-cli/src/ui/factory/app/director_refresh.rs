@@ -30,7 +30,7 @@ use super::assignment_evidence::{AssignmentEvidence, AssignmentRequest};
 use super::{
     CasDbFingerprint, FactoryApp, PhantomWorkerTarget, SessionEpicFocus, SessionProgressRead,
     merge_director_data_preserving_git, preferred_epic_focus_from_session_metadata_named,
-    session_progress_named, unfiltered_snapshot_from,
+    stall_session_progress_named, unfiltered_snapshot_from,
 };
 use crate::mcp::tools::service::worker_liveness::Observation;
 use crate::ui::factory::director::{
@@ -200,7 +200,7 @@ impl DirectorRefreshRequest {
             requested_after: self.requested_after,
             facts,
             assignment,
-            session: self.session.as_deref().map(session_progress_named),
+            session: self.session.as_deref().map(|session| stall_session_progress_named(&self.cas_dir, session)),
             transcript_fingerprints: self
                 .transcript_paths
                 .iter()
@@ -404,7 +404,7 @@ impl DeliveryRequest {
             _ => None,
         };
         let session = match (&self.session, &facts) {
-            (Some(session), Some(_)) => Some(session_progress_named(session)),
+            (Some(session), Some(_)) => Some(stall_session_progress_named(&self.cas_dir, session)),
             _ => None,
         };
         let (mut merge_alerts, mut worker_waits) = (HashMap::new(), HashMap::new());

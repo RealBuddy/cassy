@@ -10,11 +10,11 @@ For a poisoned prompt queue, run `gc_report` first, then `factory action=gc_clea
 
 ## Supervisor restart
 
-When your pane exits on its own (`/exit`, a crash, a kill), the factory shuts down and every worker pane stops with it; only a requested restart spares them. Tell the operator this before recommending a restart.
+If the supervisor's harness exits on its own while worker panes remain, the factory keeps them running. Run `cas attach <session>` to start a replacement supervisor in the same factory. The replacement receives the prior supervisor's handoff; do not respawn the workers. A confirmed Commander Exit or an explicit factory shutdown still stops the factory.
 
-- **New `cas serve` binary:** ask the operator to use the harness's MCP reconnect control (Claude Code: `/mcp`). Your pane and the workers keep running; use `recycle_worker` for stale workers.
-- **A new harness version or a fresh context:** record a handoff with `memory action=remember entry_type=handoff`, then run `factory action=restart_supervisor`. The daemon starts a new session with the factory's boot harness, model and effort; workers keep their tasks, panes and leases, and a `/model` change does not carry over. If your session still runs after 10 seconds, the restart did not happen: a refusal arrives as a message, and silence means the daemon predates the action.
-- **A crash, or a daemon without `restart_supervisor`:** treat it as a factory restart. Have each worker commit and push or park and write `HANDOFF.md` under each task's artifacts directory, record your handoff, then after the restart and preflight respawn the workers by name on their tasks; a respawn by name reuses the kept worktree.
+- **Installed build or context pressure:** keep working. Cassy refreshes the supervisor at an idle boundary under context pressure and resumes from the saved handoff. The supervisor loads the installed build in its next session; workers update between tasks.
+- **An intentional harness change:** record a handoff with `memory action=remember entry_type=handoff`, then run `factory action=restart_supervisor`. The daemon starts a new session with the factory's boot harness, model and effort; workers keep their tasks, panes and leases, and a `/model` change does not carry over.
+- **The factory daemon itself has stopped:** follow interrupted-worker recovery below. Reattaching can replace a supervisor only while the original daemon is still running.
 
 ## Disposable verification and walk checkouts
 

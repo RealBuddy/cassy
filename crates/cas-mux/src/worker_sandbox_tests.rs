@@ -48,7 +48,7 @@ fn generated_profile_never_allowlists_the_shared_git_dir() {
             write_roots: &[],
             cas_root: &tmp.path().join("cas"),
         });
-        apply_worktree(&mut sandbox, checkout, Some(&git), &[]);
+        assert!(apply_worktree(&mut sandbox, checkout, Some(&git), &LaunchInputs::default()).is_none());
         let allow = allow_list(&sandbox);
         assert!(!allow.contains(&common), "the shared .git is allowlisted for {}", checkout.display());
         let deny: Vec<PathBuf> = sandbox["filesystem"]["denyWrite"]
@@ -187,7 +187,7 @@ fn bypass_corpus_is_blocked_through_the_generated_profile() {
         write_roots: &[own_artifacts.clone()],
         cas_root: &root.join("cas"),
     });
-    apply_worktree(&mut sandbox, &worktree, Some(&git_layout), &launch.checkout_scratch(&worktree));
+    let _ = apply_worktree(&mut sandbox, &worktree, Some(&git_layout), &launch);
     let settings = root.join("srt-settings.json");
     std::fs::write(&settings, srt_settings(&sandbox).to_string()).unwrap();
     let sandbox_box = Box_ { srt, settings, worktree: worktree.clone(), outside: outside.clone() };
@@ -267,7 +267,7 @@ fn login_persistence_dir_is_denied_even_when_write_roots_list_it() {
         write_roots: &[launch_agents.clone()],
         cas_root: &tmp.path().join("cas"),
     });
-    apply_worktree(&mut sandbox, &worktree, Some(&git), &[]);
+    assert!(apply_worktree(&mut sandbox, &worktree, Some(&git), &LaunchInputs::default()).is_none());
     assert!(allow_list(&sandbox).contains(&launch_agents), "the operator root is still granted");
     let denied = sandbox["filesystem"]["denyWrite"].as_array().unwrap();
     assert!(denied.iter().any(|path| path.as_str() == launch_agents.to_str()), "LaunchAgents is not denied: {denied:?}");

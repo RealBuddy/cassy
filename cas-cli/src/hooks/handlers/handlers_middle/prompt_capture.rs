@@ -49,7 +49,10 @@ pub(crate) fn is_harness_prompt(prompt: &str) -> bool {
     ];
     prompt.lines().any(|line| {
         let line = line.trim_start();
+        // cas-7aca: a typed supervisor wake line starts its line, after any
+        // paste wrapper (the shared anchored parse).
         MACHINE_PREFIXES.iter().any(|prefix| line.starts_with(prefix))
+            || super::factory_inbox::wake_line_id(line).is_some()
     }) || is_harness_whole_message(prompt.trim())
 }
 

@@ -557,6 +557,9 @@ pub struct TaskReadOptions {
     /// UTF-8 byte cursor into the full rendered text.
     #[serde(default)]
     pub offset: Option<usize>,
+    /// Newest page: the last `limit` bytes, snapped forward to a character boundary.
+    #[serde(default)]
+    pub tail: bool,
     /// Page body budget, clamped to 4..1600 bytes.
     #[serde(default)]
     pub limit: Option<usize>,

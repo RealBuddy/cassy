@@ -161,6 +161,20 @@ pub(crate) fn message_ref_committed(reference: &str) {
     }
 }
 
+/// cas-c475 (GH #2323): the supervisor's test receipt was recorded: its task
+/// note and its check receipt are both written.
+pub(crate) fn test_receipt_recorded(task_id: &str) {
+    if let Some(receipt) = current()
+        && receipt.tool == "factory"
+        && receipt.action == "record_test_receipt"
+    {
+        let _ = receipt.commit.set(Commit {
+            description: format!("test receipt for task `{task_id}` recorded"),
+            notification_id: None,
+        });
+    }
+}
+
 pub(crate) fn registration_committed(id: &str, session_id: &str) {
     if let Some(receipt) = current()
         && receipt.tool == "coordination"

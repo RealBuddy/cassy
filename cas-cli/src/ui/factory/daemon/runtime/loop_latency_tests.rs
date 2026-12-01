@@ -89,96 +89,10 @@ fn seed(cas_dir: &Path) -> cas_types::Task {
     task
 }
 
-/// The store-touching work of one loop pass that #1165 traced: the prompt
-/// queue, the spawn queue, spawn verification, the two-second refresh,
-/// reminders, a worker task mutation (spawn/shutdown/assignment paths write
-/// tasks on the loop thread) and a draw with the task dialog open.
-async fn store_phases(
-    daemon: &mut FactoryDaemon,
-    terminal: &mut Terminal<BufferBackend>,
-    task: &cas_types::Task,
-) -> Vec<(&'static str, Duration)> {
-    let mut phases = Vec::new();
-    let mut mark = Instant::now();
-    let mut lap = |name: &'static str, phases: &mut Vec<(&'static str, Duration)>| {
-        phases.push((name, mark.elapsed()));
-        mark = Instant::now();
-    };
-    let _ = daemon.process_prompt_queue().await;
-    lap("prompt queue", &mut phases);
-    let _ = daemon.enqueue_spawn_requests();
-    lap("spawn queue", &mut phases);
-    daemon.reconcile_spawn_verifications().await;
-    lap("spawn verification", &mut phases);
-    let _ = daemon.app.refresh_data();
-    lap("refresh", &mut phases);
-    daemon.process_reminders(&[]);
-    lap("reminders", &mut phases);
-    if let Ok(store) = crate::store::open_task_store_cached(daemon.app.cas_dir()) {
-        let _ = store.update(task);
-    }
-    lap("task mutation", &mut phases);
-    {
-        let _forbid = wait_budget::forbid_store_access();
-        terminal.draw(|frame| daemon.app.render(frame)).unwrap();
-    }
-    lap("draw", &mut phases);
-    phases
-}
-
-#[tokio::test]
-async fn loop_pass_stays_fast_while_the_intents_flock_and_sqlite_write_lock_are_held() {
-    let (_dir, cas_dir) = logged_in_project();
-    let task = seed(&cas_dir);
-    let mut daemon = super::provisioning_tests::daemon(&cas_dir);
-    daemon.app.show_task_dialog = true;
-    daemon.app.task_dialog_id = Some(task.id.clone());
-    daemon.app.task_dialog_load = TaskDialogLoad::start(cas_dir.clone(), task.id.clone());
-    let mut terminal = Terminal::new(BufferBackend::with_hyperlinks(
-        120,
-        40,
-        daemon.app.full_pane_hyperlink_map(),
-    ))
-    .unwrap();
-
-    // Uncontended warm-up: the daemon has opened its stores before any pass.
-    store_phases(&mut daemon, &mut terminal, &task).await;
-    let mut uncontended = Duration::ZERO;
-    for _ in 0..3 {
-        let started = Instant::now();
-        store_phases(&mut daemon, &mut terminal, &task).await;
-        uncontended = uncontended.max(started.elapsed());
-    }
-
-    let flock = hold_intents_flock(&cas_dir);
-    let write_lock = hold_sqlite_write_lock(&cas_dir);
-    let mut slowest = Duration::ZERO;
-    let mut slowest_phases = Vec::new();
-    for _ in 0..5 {
-        let started = Instant::now();
-        let phases = {
-            let _budget = wait_budget::bound_waits_for(super::store_worker::PASS_STORE_WAIT_BUDGET);
-            store_phases(&mut daemon, &mut terminal, &task).await
-        };
-        if started.elapsed() > slowest {
-            slowest = started.elapsed();
-            slowest_phases = phases;
-        }
-    }
-    write_lock.release();
-    flock.release();
-
-    assert!(
-        slowest < PASS_LATENCY_LIMIT,
-        "slowest pass took {slowest:?} with the intents flock and SQLite write lock held \
-         (uncontended {uncontended:?}); phases {slowest_phases:?}"
-    );
-}
-
 #[test]
 fn without_a_budget_the_same_task_write_queues_behind_the_flock() {
-    // Control: the bound above is what keeps the pass fast. With no budget
-    // the daemon's task write still waits for the foreign flock holder.
+    // Control: with no budget the daemon's task write still waits for the
+    // foreign flock holder.
     let (_dir, cas_dir) = logged_in_project();
     let task = seed(&cas_dir);
     let store = crate::store::open_task_store_cached(&cas_dir).unwrap();

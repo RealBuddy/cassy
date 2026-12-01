@@ -2909,6 +2909,195 @@ bug_families:
     statement: Cut polling, green CI and the progress watchdog share one durable readiness wake per train tip and child status set. Repeated polls and note changes do not add wakes. New tips and child status sets can wake again; watchdog escalation stays independent.
     tasks: [cas-8a6c]
     journeys: [FACTORY-SUPERVISE, HUB-J5, HUB-J26]
+  hub-double-wire-drift:
+    title: Commander journey double diverges from hub serializers
+    statement: Session catalog, lease, session-end, supervisor command receipt and machine-event fixtures match the Rust hub wire schemas.
+    tasks: [cas-b5b5]
+    journeys: [HUB-J3, HUB-J14]
+  mcp-startup-without-ps:
+    title: MCP startup without ps
+    statement: A real MCP front opens its private backend and completes initialization even when ps cannot run. The backend still rejects parents that are not Cas serve fronts and refuses nested backends.
+    found: Backend ownership verification depended on spawning ps, so an execution denial prevented the front from reaching readiness.
+    tasks: [cas-e171]
+    fixed_by: [cas-e171]
+    journeys: [HUB-J27]
+  qa-startup-host-discovery:
+    title: QA startup host discovery containment
+    statement: Validated QA startup and automatic daemon retention leave the inherited host registry and maintenance metadata unchanged; malformed context and shared stores outside the sandbox refuse startup. Ordinary local registration and retention are preserved.
+    found: Actual serve --sandbox MCP initialize succeeded while a temporary inherited registry gained a row and host sweep metadata was created (GH 2580). The embedded heartbeat later also created an inherited host database despite a validated sandbox.
+    tasks: [cas-6893, cas-b0d7, cas-2dd35]
+    fixed_by: [cas-6893, cas-b0d7, cas-2dd35]
+    journeys: [HUB-J26]
+  supervisor-close-merge-admission:
+    title: Supervisor close on an unmerged parked delivery
+    statement: A registered supervisor closing a parked code delivery without active review receives the exact merge admission command and no committed park receipt.
+    found: Repeated supervisor closes returned committed park receipts while no pre-merge verification dispatch was created.
+    tasks: [cas-c1a9]
+    fixed_by: [cas-c1a9]
+    journeys: [FACTORY-CLOSE]
+  worker-cargo-slot-handoff:
+    title: Cargo target handoff between factory workers
+    statement: A replacement worker inherits the previous worker's reusable Cargo target after the build lease clears. Concurrent workers retain separate targets, and retirement preserves worker evidence.
+    found: New worker names selected empty Cargo targets, so rejection repairs rebuilt cached dependencies from scratch.
+    tasks: [cas-7962]
+    fixed_by: [cas-7962]
+    journeys: [FACTORY-SPAWN]
+  worker-web-park-proof:
+    title: Commander web proof at worker park
+    statement: Park keeps Vitest evidence and records impacted Playwright journeys for batch QA. A source-backed web receipt carries across a bundle-only refresh and preserves its tested commit.
+    found: Park demanded locally served Playwright journeys as worker proof and discarded source-based evidence after refreshing only the generated Commander bundle.
+    tasks: [cas-15b6]
+    fixed_by: [cas-15b6]
+    journeys: [FACTORY-CLOSE]
+  armed-green-ci-merge-handoff:
+    title: An armed merge retry can stall after its CI checks pass
+    statement: After its merge checks pass, the retry lands the parked commit, hands that exact commit to the merge queue, or sends one actionable notice when the source or landing cannot be verified.
+    tasks: [cas-4f6e]
+    fixed_by: [cas-4f6e]
+    journeys: [FACTORY-MERGE]
+  artifact-close-worker-stall:
+    title: Worker stall alarms while an approved artifact-only close waits on its supervisor
+    statement: A completed Codex turn with only a persistent Node REPL reports waiting. A current approved verdict with a held no-delivery close sends a single actionable recovery notice to its supervisor without waking its worker or changing the verdict.
+    found: A completed artifact-only turn with no outstanding tool call generated two worker-stall relays while the approved close was still held.
+    tasks: [cas-a09b]
+    fixed_by: [cas-a09b]
+    journeys: [FACTORY-SUPERVISE, FACTORY-CLOSE]
+  build-route-unstaffed-handoff:
+    title: Routed build task left unstaffed after a peer hand-off
+    statement: A build route reaches only a peer that has synced the task. An ask that nobody staffs is retired at its lifetime and re-routed or staffed locally, and a receiver that cannot staff it (task missing, or a spawn that fails at any stage) refuses it back to the sender's daemon, which staffs the routed recipe.
+    found: A task routed before the peer had synced it failed to spawn there; the peer's promise to staff it lived only in chat, and the task sat open and unassigned for 17 hours.
+    tasks: [cas-58bd]
+    fixed_by: [cas-58bd]
+    journeys: [FACTORY-SPAWN]
+  deleted-predecessor-slot:
+    title: A removed predecessor checkout must not strand its build slot
+    statement: A replacement provisions successfully after its predecessor's checkout is removed, preserving evidence before reusing the slot. A refused harness launch releases the replacement's slot while retaining its checkout.
+    tasks: [cas-43cc]
+    fixed_by: [cas-43cc]
+    journeys: [FACTORY-SPAWN]
+  factory-account-exhaustion:
+    title: Exhausted factory accounts
+    statement: Automatic review retries the exact dispatch on an eligible account or asks the supervisor once; automatic worker spawn never falls back to a known exhausted login.
+    found: An exhausted Codex workspace still appeared eligible with unknown usage, and heavy-lane admission could inherit a login already excluded by capacity policy.
+    tasks: [cas-0ece, cas-d39b]
+    fixed_by: [cas-0ece]
+    journeys: [FACTORY-MERGE, FACTORY-SPAWN]
+  reexec-completed-worker-cleanup:
+    title: Completed worker cleanups before daemon reexec
+    statement: Daemon reexec applies finished shutdown and crash cleanup results, and keeps reservations and locks for live cleanup even if the checkout is gone.
+    found: After a manual worktree removal succeeded, unapplied cleanup results could still prevent daemon reexec.
+    tasks: [cas-7e09]
+    fixed_by: [cas-7e09]
+    journeys: [FACTORY-SUPERVISE]
+  task-close-artifact-ownership:
+    title: Task close resolves owned artifact evidence
+    statement: Automatic post-merge close resolves a synced publication for the task and refuses missing or foreign artifact IDs. A same-machine park retains cited local evidence when Cloud cannot find the task.
+    found: Automatic close looked only in the local artifact table. A separate close refused to park after Cloud rejected the upload of a required local receipt.
+    tasks: [cas-31cd, cas-bccc]
+    fixed_by: [cas-31cd]
+    journeys: [FACTORY-CLOSE, FACTORY-QA-RECEIPT]
+  task-scoped-spawn-retry:
+    title: Task-scoped worker spawn retries
+    statement: Repeating an unsettled worker spawn returns the original receipt and does not queue a second worker. Once the worker registers and shuts down, an identical unkeyed spawn can admit its replacement under normal assignment rules.
+    found: Retrying a timed-out spawn could queue two workers before either registered and claimed the task.
+    tasks: [cas-3a51]
+    fixed_by: [cas-3a51]
+    journeys: [FACTORY-SPAWN]
+  terminal-supervisor-exit:
+    title: Terminal supervisor exit preserves live worker ownership
+    statement: Workers keep their processes and leases when the supervisor harness exits. A replacement joins the same factory on reattach and receives the prior supervisor's handoff.
+    found: A provider usage limit ended the supervisor and killed a worker partway through a batch of external writes.
+    tasks: [cas-382b]
+    fixed_by: [cas-382b]
+    invariants: [HUB-J27-EXIT-WORKER-RECOVERY]
+    journeys: [HUB-J27]
+  worker-check-checkout-drift:
+    title: Queued worker checks must not build a changed checkout
+    statement: Change the worker checkout while a capped run waits for admission. The run must refuse before Cargo starts and leave no receipt on either commit. An unchanged queued run must still finish and produce a receipt.
+    tasks: [cas-22f6]
+    journeys: [FACTORY-CLOSE]
+  worker-launch-recipe:
+    title: Worker spawn and relaunch share the resolved recipe
+    statement: An omitted effort follows the selected model, and a native status observation cannot replace the recipe used by sandbox relaunch or recycle.
+    tasks: [cas-3206, cas-17e49]
+    journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]
+  worker-mcp-disconnect:
+    title: A live worker loses its Cassy MCP channel
+    statement: When the last listed Cassy MCP front for the current live worker exits, the supervisor gets one recovery notice. A new connection in the same harness retains the existing worker and task lease.
+    found: A Claude worker could still use shell tools but could no longer park its pushed task or contact its supervisor through Cassy MCP. The supervisor saw idle notices.
+    tasks: [cas-3c8a1]
+    fixed_by: [cas-3c8a1]
+    journeys: [FACTORY-SUPERVISE, FACTORY-CLOSE]
+  worker-status-historical-start-refusal:
+    title: Worker status separates refused starts from accepted work
+    statement: A queued start refusal remains actionable until the same worker starts that task and holds its active lease. Worker status then retains the task and gate IDs as history without the obsolete retry instructions.
+    tasks: [cas-736c]
+    journeys: [FACTORY-SPAWN]
+  assigned-env-template:
+    title: Assigned environment templates have an exact operator grant route
+    statement: H-33 admits only an explicitly granted template file for its assigned worker with a live task lease; live env files, credential patterns and symlink operands remain protected.
+    tasks: [cas-0957]
+    journeys: []
+  build-route-platform-requirement:
+    title: Platform-specific build task routed to an incompatible host
+    statement: A task with an OS-prefixed title is staffed only on that OS. Under builder pressure, platform filtering precedes capacity ranking; mismatched and unknown peers receive no staffing ask, and unpinned tasks retain capacity-based routing.
+    found: A macOS-only task overflowed to a Linux supervisor with free builder slots, where the reported defect could not reproduce.
+    tasks: [cas-e3f6]
+    fixed_by: [cas-e3f6]
+    journeys: [FACTORY-SPAWN]
+  host-only-platform-proof:
+    title: Linux-only host work can close with its declared Linux platform proof
+    statement: Ordinary close accepts a complete Linux proof on a scoped no-code task without recording a merge or waiving platform risk. Wrong, failed, or undeclared platform proof is refused.
+    found: "GH #2586 required a macOS receipt for approved Linux-only storage work with no code transaction."
+    tasks: [cas-11dd]
+    fixed_by: [cas-11dd]
+    journeys: [FACTORY-CLOSE]
+  recycle-package-run-ownership:
+    title: Package-local runs retain their worker checkout ownership during recycle
+    statement: An isolated worker with a package-local run that has no recorded exit code can recycle in place once its checkout lease is free. A shared or foreign checkout still refuses.
+    tasks: [cas-e89f]
+    journeys: [FACTORY-SUPERVISE, HUB-J26]
+  release-preview-audited-assembly:
+    title: Audited release preview proves a reviewed single-source assembly
+    statement: An audited preview binds receipts to the exact reviewed candidate and recognizes the authorized import after fragment folding without accepting a source revert.
+    found: Release preview selected an unrelated ancestor's review and held the unchanged assembly because its first-parent range contained only a merge.
+    tasks: [cas-ae1f]
+    fixed_by: [cas-ae1f]
+    journeys: [CLI-RELEASE]
+    invariants: [FACTORY-RELEASE-CLOSEOUT]
+  shared-server-stand-cleanup:
+    title: Worker shutdown removes a live shared server's stand data
+    statement: Worktree cleanup retains a checkout and its ignored stand data while a shared server uses it, without retaining unrelated checkouts. The checkout is removable after the shared server stops.
+    found: Git removed a clean linked checkout and its ignored .cas/stand directory while the registered shared server kept running.
+    tasks: [cas-daa1]
+    fixed_by: [cas-daa1]
+    journeys: [FACTORY-SUPERVISE]
+  supervisor-context-refresh:
+    title: Supervisor context recovery asks the operator to restart
+    statement: A Claude or Codex supervisor under context pressure saves a handoff at an idle boundary and resumes in a fresh session without an operator action or a separate model turn. The workers keep running. Routine version skew does not ask the operator to reconnect.
+    found: Supervisors asked the operator to intervene after context warnings or binary-skew maintenance notices.
+    tasks: [cas-eac8]
+    fixed_by: [cas-eac8]
+    journeys: [FACTORY-SUPERVISE]
+  task-lifecycle-relay-delay:
+    title: Task start and close relays wait for an unrelated supervisor turn
+    statement: Cassy relays task starts and closes to idle or working supervisors without interrupting them. An unsafe input boundary keeps the relay pending and records why.
+    found: Task closes and starts entered the local queue immediately but waited 21 to 53 minutes for a hook or inbox drain.
+    tasks: [cas-4760]
+    fixed_by: [cas-4760]
+    journeys: [FACTORY-CLOSE]
+  vitest-proof-process-status:
+    title: Vitest package fallback fails outside test assertions
+    statement: Worker-check reports the child status when the JSON is missing or unreadable, and retains a passing JSON verdict when the child fails without recording a passing receipt.
+    found: GitHub issue 2548 reported a refused package fallback with a saved passing JSON verdict and no inner process status.
+    tasks: [cas-02a7e]
+    fixed_by: [cas-02a7e]
+    journeys: [FACTORY-CLOSE]
+  worker-check-redirected-logs:
+    title: An ignored worker-check redirect must not dirty the checkout
+    statement: Run a capped named test with producer output redirected to an ignored file at the checkout root. Generated selected-test logs must stay with the receipt, the checkout must remain clean, and the passing run must record its receipt. An actual untracked checkout edit must still refuse proof.
+    tasks: [cas-d679]
+    journeys: [FACTORY-CLOSE]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts
@@ -3180,8 +3369,8 @@ invariants:
     check: Run supervisor-commands.test.ts with rejection, timeout, late-status and session-isolation cases, then the HUB-J27 error-before-ended-catalog stage at desktop and 390px. Batch QA verifies real Claude and Codex Exit against authenticated ended receipts with at least 120 seconds of failure observation allowance.
     bug: {task: cas-7f2a}
   HUB-J27-EXIT-WORKER-RECOVERY:
-    statement: Supervisor exit retains and prints each worker's unfinished task, dirty and unpushed counts, checkpoint tip and observed stop outcome; a confirmed stopped worker's started task stays Blocked under that worker for explicit recovery instead of entering the ready queue, its lease is released, and the receipt keeps the observed exit reason.
-    check: Run supervisor_exit_reports_and_releases_unfinished_worker_cas_affc through the native pane-exit event, actual worker PTY teardown, client stream and durable receipt. Batch QA confirms native Exit retains those worker states on a disposable session; the browser double alone cannot prove worker shutdown.
+    statement: Explicit factory shutdown retains and prints each worker's unfinished work and stop outcome. An unrequested supervisor exit preserves live workers, their tasks and leases, and reattaching replaces only the supervisor.
+    check: Run factory_teardown_reports_and_releases_unfinished_worker_cas_affc through actual worker PTY teardown, client stream and durable receipt. Run supervisor_exit_and_restart_keep_live_worker_ownership_cas_382b through a terminal pane exit, same-worker writes and reattach with the current handoff. The browser double alone cannot prove worker liveness or shutdown.
     bug: {task: cas-affc}
   HUB-J27-REFUSAL-ROW:
     statement: Refusals of one command share one conversation row that names the reason and the attempts, the row clears once that command is accepted, a command error raises no Attention event, and an error after the daemon's receipt stays uncertain rather than refused.
@@ -3837,7 +4026,7 @@ journeys:
   kind: cli
   entry: {url: 'cli:cas release', trigger: Prepare the release train}
   steps: [Assemble the train, Verify the final tree, Resolve exact-SHA shipped deliveries and proof references, Preview member decisions before push and refuse unreviewed included deliveries or zero closable members, Read older-release missing-review residuals in the cut receipt, Read the release publication receipt]
-  owners: [cas-cli/src/qa_batch.rs, cas-cli/src/qa_batch/release_close.rs, cas-cli/src/qa_batch/release_close_tests.rs, scripts/train-ci.py, scripts/test-train-ci.py, scripts/install-on-publish.sh, scripts/test-install-on-publish.sh, scripts/release-report-post.py, scripts/test-release-report-post.py, cas-cli/src/release_reconcile.rs, crates/cas-store/src/release_reconcile_store.rs, cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/release_parent.rs, cas-cli/src/cli/release_automation.rs, cas-cli/src/mcp/tools/core/task/release_train.rs, cas-cli/src/cli/release_notice_failure.rs, cas-cli/src/cli/release_adapters.rs, scripts/release.sh, scripts/release_changelog.py, scripts/test-release-completion.py, cas-cli/src/finding_triage.rs]
+  owners: [cas-cli/src/qa_batch.rs, cas-cli/src/qa_batch/release_close.rs, cas-cli/src/qa_batch/release_close_tests.rs, scripts/full-gate-receipts.py, scripts/test-full-gate-receipts.py, scripts/install-on-publish.sh, scripts/test-install-on-publish.sh, scripts/release-report-post.py, scripts/test-release-report-post.py, cas-cli/src/release_reconcile.rs, crates/cas-store/src/release_reconcile_store.rs, cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/release_parent.rs, cas-cli/src/cli/release_automation.rs, cas-cli/src/mcp/tools/core/task/retired_trains.rs, cas-cli/src/cli/release_notice_failure.rs, cas-cli/src/cli/release_adapters.rs, scripts/release.sh, scripts/release_changelog.py, scripts/test-release-completion.py, cas-cli/src/finding_triage.rs]
   invariants: [CLI-RELEASE-EPIC-PROMOTION, CLI-RELEASE-NOTICE-EXHAUSTION, CLI-RELEASE-INSTALLED-RECONCILER, FACTORY-RELEASE-PORTABLE-LEDGER, FACTORY-FINDING-PRIORITY, FACTORY-RELEASE-CLOSEOUT]
   spec: cas-cli/tests/mcp_tools_test/task_tools/independent_qa.rs
   traffic: {share_pct: null, basis: No per-workflow usage instrumentation.}

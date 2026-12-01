@@ -740,7 +740,7 @@ pub struct FactoryRequest {
     pub task_id: Option<String>,
 
     /// Ordered task queue for one spawned worker, replacement pending IDs for
-    /// worker_queue, or exact parked delivery order for train_merge id=<epic>.
+    /// worker_queue.
     #[serde(default)]
     pub task_ids: Option<Vec<String>>,
 
@@ -1073,7 +1073,7 @@ pub struct CoordinationRequest {
     pub external_ref: Option<String>,
 
     /// Immutable idempotency key for external-work mutations; claim_status lookup key.
-    #[schemars(description = "External-work mutation: optional lowercase UUID request_id. claim_status: required original request_id")]
+    #[schemars(description = "spawn_workers or external-work mutation: optional UUID identifying one dispatch. Reuse it with the same arguments to recover an uncertain outcome, or use a new UUID for a deliberate new dispatch. claim_status: required original request_id")]
     #[serde(default)]
     pub request_id: Option<String>,
 
@@ -1249,11 +1249,9 @@ pub struct CoordinationRequest {
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub cleanup: Option<bool>,
 
-    /// worktree_merge only: allow an already failed lane CI result to merge.
-    /// Requires a live registered supervisor and a non-empty reason; the
-    /// decision is appended to the task notes before Git changes the target.
+    /// Legacy worktree_merge input; it cannot waive CI.
     #[schemars(
-        description = "worktree_merge only: allow a red lane CI result to merge. Requires a live registered supervisor, an explicit task_id, and a non-empty reason; records a decision note on that task. Independent of force= (dirty worktree only)."
+        description = "Legacy worktree_merge input, ignored. Rerun or repair failing CI before merging."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub supervisor_override: Option<bool>,
@@ -1325,9 +1323,9 @@ pub struct CoordinationRequest {
     #[serde(default)]
     pub completion_promise: Option<String>,
 
-    /// Reason for loop_cancel or a worktree_merge CI override.
+    /// Reason for loop_cancel or train_freeze.
     #[schemars(
-        description = "Reason for loop_cancel; worktree_merge requires a non-empty audit reason with supervisor_override=true"
+        description = "Reason for loop_cancel or train_freeze."
     )]
     #[serde(default)]
     pub reason: Option<String>,

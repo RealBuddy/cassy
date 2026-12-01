@@ -349,7 +349,13 @@ impl CasCore {
         let session = worker.factory_session.as_deref().expect("validated session");
         let queues = SqliteWorkerTaskQueueStore::open(&self.cas_root).map_err(error)?;
         let queue = queues.get(session, &worker.name).map_err(error)?;
-        render(&worker, &queue, self.open_task_store()?.as_ref()).map_err(error)
+        render(
+            &worker,
+            &queue,
+            self.open_task_store()?.as_ref(),
+            self.open_agent_store()?.as_ref(),
+        )
+        .map_err(error)
     }
 
     /// Called after either close or park commits, including immutable receipts.
@@ -676,8 +682,8 @@ impl CasCore {
                 return Ok(Some(format!("Task queue waiting for worker lifecycle before {id}")));
             }
             if queue.context_reset_request.is_none() && !spawns.has_pending_spawn(&worker.name, Some(session)).map_err(error)? {
-                let spec = crate::mcp::tools::service::factory_ops::worker_spec_from_agent(&worker);
-                cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default()).map_err(error)?;
+                let spec = crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(&worker)
+                    .map_err(error)?;
                 let recipe = serde_json::to_string(&spec).map_err(error)?;
                 queue.context_reset_request = Some(spawns.enqueue_recycle(&worker.name, Some(&recipe), Some(session)).map_err(error)?);
                 queues.save(session, &worker.name, &mut queue).map_err(error)?;
@@ -746,6 +752,9 @@ impl CasCore {
                     lease.agent_id == worker.id && lease.status == cas_types::LeaseStatus::Active
                 });
             if started {
+                if let Err(error) = crate::worker_sandbox_profile::relaunch_for_started_task(&self.cas_root, &worker, &id) {
+                    tracing::warn!(worker = %worker.name, task = %id, %error, "could not refresh the queued worker's launch");
+                }
                 return Ok(());
             }
             let output = self
@@ -841,13 +850,14 @@ pub(crate) fn render(
     worker: &Agent,
     queue: &WorkerTaskQueue,
     tasks: &dyn cas_store::TaskStore,
+    agents: &dyn cas_store::AgentStore,
 ) -> cas_store::Result<String> {
     // The cursor retains held work for dispatch recovery; execution and holds
     // come from current task state, without rewriting that durable position.
     let owns = |task: &cas_types::Task| task.assignee.as_deref()
         .is_some_and(|assignee| assignee == worker.name || assignee == worker.id);
     let current = tasks.list(Some(TaskStatus::InProgress))?.into_iter()
-        .find(|task| owns(task)).map(|task| task.id).unwrap_or_else(|| "none".into());
+        .find(|task| owns(task)).map(|task| task.id);
     let mut held = tasks.list(Some(TaskStatus::Blocked))?.into_iter()
         .filter(|task| owns(task)).map(|task| task.id).collect::<Vec<_>>();
     held.sort();
@@ -858,15 +868,27 @@ pub(crate) fn render(
         queue.pending.join(" -> ")
     };
     let mut output = format!(
-        "Task queue for {} (revision {})\nCurrent: {current}\nHeld: {held}\nPending: {pending}",
-        worker.name, queue.revision
+        "Task queue for {} (revision {})\nCurrent: {}\nHeld: {held}\nPending: {pending}",
+        worker.name, queue.revision, current.as_deref().unwrap_or("none")
     );
     if queue.starting && queue.context_reset_from.is_some() {
         output.push_str(&format!("\nContext reset: waiting for fresh conversation (request {})",
             queue.context_reset_request.map(|id| id.to_string()).unwrap_or_else(|| "pending".into())));
     }
     if let Some(note) = queue.notes.last() {
-        output.push_str(&format!("\n{note}"));
+        let deferred = note.strip_prefix("Task queue deferred ")
+            .and_then(|entry| entry.split_once(": "));
+        if let Some((task_id, refusal)) = deferred
+            && refusal.ends_with("\n\n[G-13]")
+            && current.as_deref() == Some(task_id)
+            && agents.get_lease(task_id).is_ok_and(|lease| {
+                lease.is_some_and(|lease| lease.agent_id == worker.id && lease.is_valid())
+            })
+        {
+            output.push_str(&format!("\nStart history: earlier queue refusal for {task_id} [G-13]"));
+        } else {
+            output.push_str(&format!("\n{note}"));
+        }
     }
     Ok(output)
 }

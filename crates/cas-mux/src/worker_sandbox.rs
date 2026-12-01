@@ -26,6 +26,7 @@ pub const SHADOW: &str = "shadow";
 /// Harness environment listing the tasks whose artifact directories the
 /// launched profile grants, comma-separated; empty when it grants none.
 pub const TASKS_ENV: &str = "CAS_WORKER_SANDBOX_TASKS";
+pub const SCCACHE_DIR_ENV: &str = "CAS_WORKER_SANDBOX_SCCACHE_DIR";
 /// Top-level worker settings key carrying [`LaunchInputs`]. The launch
 /// removes it before Claude reads the settings.
 pub const LAUNCH_KEY: &str = "casWorkerLaunch";
@@ -108,6 +109,14 @@ impl LaunchInputs {
         }
         dirs.iter().map(|dir| canonical_spelling(dir)).collect()
     }
+}
+
+pub fn sccache_dir(checkout_tmp: &Path) -> Option<PathBuf> {
+    const MACOS_UNIX_SOCKET_PATH_BYTES: usize = 104;
+    const STARTUP_SOCKET_SUFFIX: &str = "/sccacheXXXXXX/sock";
+    let dir = canonical_spelling(checkout_tmp).join("sc");
+    (dir.as_os_str().as_encoded_bytes().len() + STARTUP_SOCKET_SUFFIX.len() < MACOS_UNIX_SOCKET_PATH_BYTES
+        && canonical_spelling(&dir) == dir).then_some(dir)
 }
 
 /// Seatbelt matches the kernel's canonical path, and sandbox-runtime keeps an
@@ -224,12 +233,17 @@ pub fn git_paths_for(git_dir: &Path, common: &Path) -> GitPaths {
 /// Add the worker checkout's paths to a `sandbox` block: the checkout, its
 /// own scratch directories, its exact git paths, and denies for Claude
 /// settings a worker could otherwise widen its own profile with.
-pub fn apply_worktree(sandbox: &mut Value, worktree: &Path, git: Option<&GitPaths>, scratch: &[PathBuf]) {
+pub fn apply_worktree(
+    sandbox: &mut Value,
+    worktree: &Path,
+    git: Option<&GitPaths>,
+    launch: &LaunchInputs,
+) -> Option<PathBuf> {
     let Some(filesystem) = sandbox.get_mut("filesystem").and_then(Value::as_object_mut) else {
-        return;
+        return None;
     };
     let mut allow = vec![worktree.to_path_buf()];
-    allow.extend(scratch.iter().cloned());
+    allow.extend(launch.checkout_scratch(worktree));
     let mut deny = vec![
         worktree.join(".claude/settings.json"),
         worktree.join(".claude/settings.local.json"),
@@ -241,6 +255,15 @@ pub fn apply_worktree(sandbox: &mut Value, worktree: &Path, git: Option<&GitPath
     }
     extend_paths(filesystem, "allowWrite", &allow);
     extend_paths(filesystem, "denyWrite", &deny);
+    let root = canonical_spelling(launch.tmp_root.as_deref()?);
+    let temporary = checkout_tmp_dir(&root, worktree);
+    if canonical_spelling(&temporary) != temporary {
+        return None;
+    }
+    let dir = sccache_dir(&temporary)?;
+    let network = sandbox.get_mut("network")?.as_object_mut()?;
+    extend_paths(network, "allowUnixSockets", std::slice::from_ref(&dir));
+    Some(dir)
 }
 
 fn extend_paths(filesystem: &mut serde_json::Map<String, Value>, key: &str, paths: &[PathBuf]) {
@@ -259,11 +282,10 @@ fn extend_paths(filesystem: &mut serde_json::Map<String, Value>, key: &str, path
 /// The same profile in sandbox-runtime (`srt --settings`) form, for tests and
 /// manual probes outside the harness.
 pub fn srt_settings(sandbox: &Value) -> Value {
+    let mut network = sandbox["network"].clone();
+    network["deniedDomains"] = json!([]);
     json!({
-        "network": {
-            "allowedDomains": sandbox["network"]["allowedDomains"].clone(),
-            "deniedDomains": [],
-        },
+        "network": network,
         "filesystem": {
             "denyRead": [],
             "allowWrite": sandbox["filesystem"]["allowWrite"].clone(),

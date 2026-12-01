@@ -2025,6 +2025,14 @@ pub fn recover_expired_dead_verifier_dispatch(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND status IN ('in_progress','awaiting_merge','blocked'))",
         [&dispatch.task_id], |row| row.get(0),
     )?;
+    // GH #2405: the child's own unanswered question is not a verdict. It
+    // exited after asking, so its expired claim is as dead as an errored one.
+    let unanswered_question: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM (SELECT status,status_detail,agent_id,provenance FROM verifications
+         WHERE dispatch_id=?1 ORDER BY created_at DESC,id DESC LIMIT 1)
+         WHERE status='error' AND status_detail='supervisor_call' AND agent_id=?2 AND provenance='task_verifier')",
+        params![dispatch_id, dead_child.id], |row| row.get(0),
+    )?;
     if !owner_matches || !child_matches || !task_active
         || owner.machine_id.as_deref() != Some(machine.as_str())
         || !(dead_child.machine_id.as_deref() == Some(machine.as_str())
@@ -2035,7 +2043,8 @@ pub fn recover_expired_dead_verifier_dispatch(
         || !matches!(dispatch.state, VerificationDispatchState::Claimed | VerificationDispatchState::TimedOut)
         || dispatch.deadline_at > now
         || get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?.as_ref().map(|d| d.id.as_str()) != Some(dispatch_id)
-        || latest_dispatch_status(&tx, dispatch_id)?.is_some_and(|s| !matches!(s, VerificationStatus::Error | VerificationStatus::Pending))
+        || (!unanswered_question
+            && latest_dispatch_status(&tx, dispatch_id)?.is_some_and(|s| !matches!(s, VerificationStatus::Error | VerificationStatus::Pending)))
     {
         tx.commit()?;
         return Ok(dispatch);
@@ -2645,11 +2654,16 @@ fn correct_parked_delivery_proof_scope_inner(
     // GH #2045: clearing methodology changes no reviewed code. Retain only
     // the resolved approval for this unchanged delivery/scope; close still
     // checks the live source and exact candidate landing independently.
+    // cas-ed55: risk on a merged delivery is likewise close-gate evidence,
+    // not reviewed code or review tier.
     let execution_note_only = allow_merged_delivery && !require_merged_delivery
         && original.execution_note.is_some() && corrected_task.execution_note.is_none()
+        && original.risk == corrected_task.risk;
+    let risk_only = require_merged_delivery && original.risk != corrected_task.risk
+        && original.execution_note == corrected_task.execution_note;
+    let preserves_delivery = (execution_note_only || risk_only)
         && original.assignee == corrected_task.assignee
         && original.external_ref == corrected_task.external_ref
-        && original.risk == corrected_task.risk
         && original.proof_targets == corrected_task.proof_targets
         && original.deliverables.work_target == corrected_task.deliverables.work_target
         && original.deliverables.factory_branch_start == corrected_task.deliverables.factory_branch_start
@@ -2658,7 +2672,7 @@ fn correct_parked_delivery_proof_scope_inner(
         && original.deliverables.parked_branch == corrected_task.deliverables.parked_branch
         && original.deliverables.commit_hash == corrected_task.deliverables.commit_hash
         && original.deliverables.files_changed == corrected_task.deliverables.files_changed;
-    let preserve_approval = if execution_note_only
+    let preserve_approval = if preserves_delivery
         && let Some(active) = dispatch.as_ref()
         && active.state == VerificationDispatchState::Resolved
         // Synthetic candidates carry source identity in their manifest, not

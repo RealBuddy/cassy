@@ -207,9 +207,6 @@ async fn untyped_peer_mail_wakes_idle_supervisor_prowl_rows_cas_7dd1d() {
     use crate::cloud::peer_mailbox::{PeerScope, attach_message_intent};
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let stamp = |body: &str| attach_message_intent(body, None, false).unwrap();
-    // cas-35563: a published landing wakes, so the supervisor sees its train
-    // move. cas-9cda: #4240970 (Nov 12) rendered it as kind=ask with a reply
-    // instruction; it is a status that asks for no answer.
     let landing = format!("CAS_PEER_PREMERGE_V1 {}", serde_json::to_string(&cas_types::PeerPremergeReceipt {
             registry_version: None,
         status: cas_types::VerificationStatus::Approved,
@@ -231,7 +228,7 @@ async fn untyped_peer_mail_wakes_idle_supervisor_prowl_rows_cas_7dd1d() {
         ("pm-8e716afb", PeerScope::User, "other-box", stamp("What's its ETA?"), true),
         ("pm-9c915946", PeerScope::User, "this-box", stamp("Reply right away: the release is waiting on you."), true),
         ("pm-legacy", PeerScope::Project, "other-box", "Substantive field report".to_string(), true),
-        ("pm-landing-4240970", PeerScope::Project, "other-box", landing.clone(), true),
+        ("pm-landing-4240970", PeerScope::Project, "other-box", landing.clone(), false),
         ("pm-explicit-receipt", PeerScope::Project, "other-box", attach_message_intent(&landing, Some("receipt"), false).unwrap(), false),
         ("pm-explicit-quiet", PeerScope::Project, "other-box", format!("<cas-message-quiet/>\n{landing}"), false),
     ];
@@ -357,7 +354,9 @@ async fn peer_ask_real_queue_wakes_cas_1f25() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn peer_blocker_real_queue_wakes_cas_1f25() {
-    action_wakes("blocker").await;
+    for kind in ["blocker", "secret"] {
+        action_wakes(kind).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
