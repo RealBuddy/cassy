@@ -518,11 +518,54 @@ fn unregistered_reconcile_queues_parent_review_cas_d47d() {
         promotion_pr: None, release_tag: None, constituent_epic_ids: vec![parent.id.clone()],
         included_task_ids: vec![child.id.clone()], no_code_members: BTreeMap::new(), proof_refs: vec![],
     };
+    // GH #2456: a closed no-code report under the parent, bound by no cut, has
+    // no inventory delivery. It holds the parent until its own report holds an
+    // approved independent verdict.
+    let mut report = Task::new("cas-report".into(), "Closed report".into());
+    report.origin_project = parent.origin_project.clone();
+    report.task_type = cas_types::TaskType::Spike;
+    report.execution_note = Some("no-code".into());
+    report.external_ref = Some("https://example.test/reports/1".into());
+    report.status = TaskStatus::Closed;
+    tasks.add(&report).unwrap();
+    tasks.add_dependency(&cas_types::Dependency::new(
+        report.id.clone(), parent.id.clone(), cas_types::DependencyType::ParentChild,
+    )).unwrap();
+    let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
+    artifacts.record_local(&cas_store::NewArtifact {
+        id: "art-report".into(), task_id: report.id.clone(), name: "report.md".into(),
+        mime: "text/markdown".into(), size_bytes: 10, sha256: "c".repeat(64),
+    }).unwrap();
+    artifacts.mark_uploaded("art-report", "cloud-report").unwrap();
+    artifacts.mark_committed("art-report", None).unwrap();
     let core = crate::mcp::CasCore::for_cli(root.clone());
     assert!(core.get_agent_id().is_err());
     let inventory = resolve_release_inventory(&root, &repo, &scope).unwrap();
     assert!(inventory.exceptions.is_empty(), "{:?}", inventory.exceptions);
+    assert!(!inventory.deliveries.iter().any(|d| d.task_id == report.id));
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    let unreviewed = runtime.block_on(crate::release_reconcile::reconcile_release(
+        &root, &scope, &inventory, crate::release_reconcile::ReconcileTrigger::Backfill,
+    )).unwrap();
+    assert!(matches!(unreviewed.parents.get(&parent.id),
+        Some(crate::release_reconcile::ParentOutcome::Held { gate, .. }) if gate.contains("RELEASE_PARENT_MEMBER_HELD: cas-report")),
+        "{:?}", unreviewed.parents);
+    let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+    let reviewed = crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict(&root, true, &report, &report)
+        .unwrap().proof_to_record().unwrap();
+    let report_dispatch = cas_store::create_verification_dispatch_reviewing_with_conn(
+        &conn, &report.id, &reviewer.id, &reviewer.id, &cas_types::VerificationProofBoundary::task(),
+        Some(&reviewed), chrono::Utc::now() + chrono::Duration::hours(1), false,
+    ).unwrap();
+    let mut verdict = cas_types::Verification::new("ver-report".into(), report.id.clone());
+    verdict.status = cas_types::VerificationStatus::Approved;
+    verdict.summary = "Report reviewed".into();
+    verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+    verdict.agent_id = Some(reviewer.id.clone());
+    verdict.issuer_agent_id = verdict.agent_id.clone();
+    verdict.dispatch_id = Some(report_dispatch.id.clone());
+    cas_store::VerificationStore::add(&cas_store::SqliteVerificationStore::open(&root).unwrap(), &verdict).unwrap();
+    cas_store::resolve_verification_dispatch_with_conn(&conn, &report_dispatch.id, &reviewer.id, None, true).unwrap();
     let result = runtime.block_on(crate::release_reconcile::reconcile_release(
         &root, &scope, &inventory, crate::release_reconcile::ReconcileTrigger::Backfill,
     )).unwrap();
