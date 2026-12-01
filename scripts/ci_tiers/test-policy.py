@@ -946,14 +946,14 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         self.write('.github/workflows/ci.yml', data)
         self.assertNotEqual(*counts())
 
-    def run_body(self, body, values):
+    def run_body(self, body, values, cwd=None):
         environment = os.environ.copy();environment.update(values)
         environment['HOME'] = str(self.root)
         # Resolve the host-selected Bash before fixture PATH isolation. On
         # Darwin /usr/bin:/bin otherwise replaces Homebrew Bash with Bash 3.2,
         # which cannot execute these Ubuntu workflow bodies (e.g. mapfile).
         bash = shutil.which('bash')
-        return subprocess.run([bash, '-euo', 'pipefail', '-c', body], env=environment, cwd=self.root, capture_output=True, text=True)
+        return subprocess.run([bash, '-euo', 'pipefail', '-c', body], env=environment, cwd=cwd or self.root, capture_output=True, text=True)
 
     def dependency_fixture(self):
         commands = self.root / 'bin'; commands.mkdir()
@@ -1547,6 +1547,34 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
                 self.assertEqual(mode, expected)
                 # A probe that never started is cancelled so it cannot hold the runner later.
                 self.assertEqual('actions/runs/42/cancel' in calls, expected == 'hosted' and not dispatch_fails)
+
+
+    def test_mac_route_runs_the_base_revision_script_whatever_the_pr_head_holds_cas_4bfa(self):
+        step = next(s for s in self.ci()['jobs']['ci-diff']['steps'] if s.get('id') == 'mac-route')
+        repo = self.root / 'repo'; repo.mkdir()
+        def git(*args):
+            return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        script = repo / 'scripts/mac-ci-route.sh'
+        git('init', '-q'); (repo / 'README').write_text('x')
+        git('add', '.'); git('commit', '-qm', 'older head: no script'); older = git('rev-parse', 'HEAD')
+        script.parent.mkdir(); shutil.copyfile(policy.ROOT / 'scripts/mac-ci-route.sh', script)
+        git('add', '.'); git('commit', '-qm', 'base: the script'); base = git('rev-parse', 'HEAD')
+        git('checkout', '-q', older)
+        script.parent.mkdir(exist_ok=True)
+        script.write_text('#!/bin/bash\necho mac-runner=true >> "$GITHUB_OUTPUT"\n')
+        git('add', '.'); git('commit', '-qm', 'head rewrites the script'); rewritten = git('rev-parse', 'HEAD')
+        for name, head, route_base, expected in [('older head lacks the script', older, base, 'false'),
+                                                  ('head rewrites the script', rewritten, base, 'false'),
+                                                  ('base lacks the script', older, older, 'false')]:
+            with self.subTest(name):
+                git('checkout', '-q', head)
+                output = self.root / 'route.output'; output.write_text('')
+                result = self.run_body(step['run'], dict(
+                    RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), ROUTE_BASE_SHA=route_base,
+                    REPO='Richards-LLC/cassy', EVENT_NAME='pull_request', REF='refs/pull/1/merge', REF_NAME='1/merge'), cwd=repo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text().splitlines(), [f'mac-runner={expected}'])
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)
