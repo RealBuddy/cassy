@@ -297,6 +297,11 @@ pub(crate) fn check_runs_key(repo: &str, sha: &str) -> String {
     format!("check-runs {repo} {sha}")
 }
 
+pub(crate) fn stored_check_runs(repo: &str, sha: &str) -> Option<Vec<u8>> {
+    let name = cache_name(&check_runs_key(repo, sha));
+    std::fs::read(cas_home()?.join("gh-cache").join(format!("{name}.json"))).ok()
+}
+
 /// A stable, id-free name for what a call asks GitHub for.
 pub(crate) fn endpoint_class(args: &[&OsStr]) -> String {
     let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();

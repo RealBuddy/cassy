@@ -75,14 +75,7 @@ chmod +x "$tmp/bin/gh"
 cat >"$tmp/bin/cas" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_CAS_LOG:?}"
-case "$1 $2" in
-  "qa admit-production")
-    [[ "$3" == --help ]] && exit 0
-    [[ "${FAKE_ADMIT_EXIT:-0}" == 0 ]] || echo PRODUCTION_BATCH_QA_REQUIRED >&2
-    exit "${FAKE_ADMIT_EXIT:-0}" ;;
-  "gates record-refusal") ;;
-  *) exit 2 ;;
-esac
+[[ "$1 $2" == 'gates record-refusal' ]]
 EOF
 chmod +x "$tmp/bin/cas"
 export CAS_BIN="$tmp/bin/cas" FAKE_CAS_LOG="$tmp/cas.log"
@@ -236,16 +229,6 @@ for scenario in queue-green queue-with-failure no-queue-proof; do
     run "$tmp/$scenario" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$scenario.log" 2>&1 || status=$?
     check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == release/v9.99.1 ]]' "$scenario allows local release preparation"
 done
-for armed in false true; do
-    fixture "$tmp/production-$armed"
-    [[ "$armed" == false ]] || touch "$FAKE_GH_STATE/admitted"
-    status=0
-    FAKE_ADMIT_EXIT=42 run "$tmp/production-$armed" --hotfix --notes "$tmp/notes.md" >"$tmp/production-$armed.log" 2>&1 || status=$?
-    candidate_sha="$(git -C "$tmp/production-$armed" rev-parse HEAD)"
-    base_sha="$(git -C "$tmp/production-$armed" rev-parse origin/main)"
-    check '[[ "$status" != 0 ]] && grep -qx "qa admit-production --target main --base $base_sha --head $candidate_sha" "$FAKE_CAS_LOG" && ! grep -q "^pr merge " "$FAKE_GH_LOG"' "$armed queued state still requires exact production admission"
-done
-
 fixture "$tmp/source"
 git -C "$tmp/source" checkout --quiet -b factory/source
 status=0

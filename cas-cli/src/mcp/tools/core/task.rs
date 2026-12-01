@@ -6,7 +6,7 @@ pub(crate) mod repair_class;
 mod dependencies;
 pub(crate) mod lifecycle;
 mod notes;
-pub(crate) use notes::note_notification_ids;
+pub(crate) use notes::{compact_task_notes, note_notification_ids};
 mod proposals;
 mod query;
 pub(crate) mod rebind;
@@ -31,6 +31,8 @@ pub(crate) fn caller_note_marker_rejection(text: &str) -> Option<&'static str> {
         Some("Task notes cannot contain QA proof markers; Cassy records QA verdicts and published evidence itself.\n\n[G-19]")
     } else if text.lines().any(|line| line.starts_with(crate::fast_lane::PROOF)) {
         Some("Task notes cannot contain FAST_LANE_PROOF: markers; Cassy records fast-lane merges, reruns, reverts and follow-ups itself.\n\n[G-19]")
+    } else if text.lines().any(|line| line.starts_with("COMPACTED_BLOCKS:")) {
+        Some("Task notes cannot contain compaction control lines; use task note_type=compact_notes.\n\n[G-19]")
     } else {
         None
     }

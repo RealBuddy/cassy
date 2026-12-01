@@ -1549,6 +1549,10 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
     // whenever a field's formatting differs (received_at did) and leave two
     // server-attested sections, which no reader can trust.
     let remote_has_provenance = remote.split("\n\n").any(is_provenance_paragraph);
+    // GH #2309: blocks an intentional compaction archived on either machine
+    // stay archived; a peer's older copy cannot restore them.
+    let mut archived = cas_store::task_note_markers::compacted_fingerprints(local);
+    archived.extend(cas_store::task_note_markers::compacted_fingerprints(remote));
     let mut blocks = Vec::<(Option<chrono::NaiveDateTime>, usize, String)>::new();
     // cas-3588: a timestamped note can be read with a different untimestamped
     // tail on each machine (note_blocks glues a following orphan paragraph to
@@ -1563,6 +1567,7 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
             let block = block.trim();
             if block.is_empty()
                 || (is_local && remote_has_provenance && is_provenance_paragraph(block))
+                || cas_store::task_note_markers::is_compacted_away(block, &archived)
                 || blocks.iter().any(|(_, _, existing)| existing == block)
             {
                 continue;
@@ -1692,7 +1697,7 @@ fn receipted_terminal_projection(local: &Task, remote: &Task) -> Option<Task> {
     Some(projected)
 }
 
-fn lifecycle_audit_note(note: &str) -> Option<(chrono::DateTime<chrono::Utc>, &str)> {
+pub(crate) fn lifecycle_audit_note(note: &str) -> Option<(chrono::DateTime<chrono::Utc>, &str)> {
     let (timestamp, event) = note.trim().strip_prefix('[')?.split_once(']')?;
     let timestamp = chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M").ok()?;
     Some((timestamp.and_utc(), event.trim_start()))
@@ -4919,6 +4924,66 @@ mod web_close_tests {
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].winner_side, "merged");
         assert!(conflicts[0].discarded_row_json.contains("local first"));
+    }
+
+    /// GH #2309: after a supervisor compacts oversized notes, a peer that still
+    /// holds the old blocks must not restore them, and a note the peer wrote
+    /// meanwhile must survive, whichever machine pulls the other's row.
+    #[test]
+    fn compacted_notes_stay_compacted_and_concurrent_notes_survive_in_both_pull_orders() {
+        fn peer(notes: &str) -> (TempDir, Arc<dyn cas_store::TaskStore>, CloudSyncer) {
+            let temp = TempDir::new().unwrap();
+            let cas_dir = init_cas_dir(temp.path()).unwrap();
+            let store = open_task_store(&cas_dir).unwrap();
+            let queue = Arc::new(SyncQueue::open(&cas_dir).unwrap());
+            queue.init().unwrap();
+            let syncer = CloudSyncer::new(queue, CloudConfig::default(), CloudSyncerConfig::default());
+            let mut task = Task::new("cas-gh2309".to_string(), "oversized notes".to_string());
+            task.notes = notes.to_string();
+            store.add(&task).unwrap();
+            (temp, store, syncer)
+        }
+        let lines = (0..30)
+            .map(|i| format!("[2026-11-20 10:{i:02}] 📝 PROGRESS bulk {i}"))
+            .collect::<Vec<_>>();
+        let concurrent = "[2026-12-01 10:00] 📝 PROGRESS concurrent";
+        let decision = cas_store::request_changes_audit_note(
+            chrono::DateTime::parse_from_rfc3339("2026-11-19T10:00:00Z").unwrap().with_timezone(&chrono::Utc),
+            "Preserve the review decision", "Keep prior commits",
+        );
+        let initial = format!("{decision}\n\n{}", lines.join("\n\n"));
+        for compacted_peer_pulls in [false, true] {
+            let (_a, compacted, compacted_sync) = peer(&initial);
+            let (_b, stale, stale_sync) = peer(&initial);
+            let archive = TempDir::new().unwrap();
+            crate::mcp::tools::core::task::compact_task_notes(&*compacted, archive.path(), "cas-gh2309").unwrap();
+            let compacted_notes = compacted.get("cas-gh2309").unwrap().notes;
+            assert!(cas_store::task_note_markers::note_blocks(&compacted_notes).contains(&decision.as_str()));
+            stale.append_note("cas-gh2309", concurrent).unwrap();
+
+            let (receiver, receiver_sync, sender) = if compacted_peer_pulls {
+                (&compacted, &compacted_sync, &stale)
+            } else {
+                (&stale, &stale_sync, &compacted)
+            };
+            let mut remote = sender.get("cas-gh2309").unwrap();
+            remote.updated_at = receiver.get("cas-gh2309").unwrap().updated_at + chrono::Duration::minutes(1);
+            let sent = remote.notes.clone();
+            assert!(matches!(
+                receiver_sync.upsert_task(&**receiver, remote, "sync-gh2309", "personal_pull"),
+                Ok(UpsertResult::Updated)
+            ));
+
+            let notes = receiver.get("cas-gh2309").unwrap().notes;
+            let blocks = cas_store::task_note_markers::note_blocks(&notes);
+            for (i, line) in lines.iter().enumerate() {
+                assert_eq!(blocks.contains(&line.as_str()), i >= 10, "bulk {i}, compacted_peer_pulls={compacted_peer_pulls}");
+            }
+            assert_eq!(blocks.iter().filter(|block| **block == concurrent).count(), 1);
+            assert_eq!(blocks.iter().filter(|block| **block == decision.as_str()).count(), 1);
+            assert_eq!(blocks.iter().filter(|block| block.contains("NOTES_COMPACTED")).count(), 1);
+            assert_eq!(merge_task_notes(&notes, &sent), notes);
+        }
     }
 
     #[test]
