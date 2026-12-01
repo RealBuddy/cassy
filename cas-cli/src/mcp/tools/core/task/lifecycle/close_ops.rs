@@ -2710,8 +2710,8 @@ fn ops_only_epic_close_note(
         && children.iter().all(|child| child.is_terminal() && !has_recorded_code_delivery(child)))
     .then(|| format!(
         "decision: operations-only epic `{}`: {} child task(s) are terminal with no code \
-         delivery and epic verification {verdict} is approved. It has no structural range, \
-         so the pre-close structural lint was not run.",
+         delivery and epic verification {verdict} is approved. It has no structural range \
+         or delivered tip, so neither the pre-close structural lint nor exact-SHA CI applied.",
         epic.id,
         children.len(),
     ))
@@ -2791,12 +2791,15 @@ fn close_task_delivery_tip(
     receipt: Option<&str>,
     merged_anchor: Option<&str>,
     epic_has_recorded_delivery: bool,
+    ops_only_epic: bool,
 ) -> Result<Option<String>, String> {
     if task.task_type == TaskType::Epic {
         // cas-04c6: planning/ops epics have no Git delivery window. A
         // declared branch, receipt or durable parent/child delivery must
         // still resolve; absence is never permission to measure HEAD.
-        if task.branch.is_none()
+        // GH #2411: an approved operations-only epic (GH #2384) keeps its
+        // branch but delivers nothing, so the branch is no delivery claim.
+        if (task.branch.is_none() || ops_only_epic)
             && receipt.is_none()
             && merged_anchor.is_none()
             && !epic_has_recorded_delivery
@@ -10568,6 +10571,7 @@ impl CasCore {
                     parked_head.as_deref()
                 },
                 epic_has_recorded_delivery,
+                ops_only_epic_note.is_some(),
             ) {
                 Ok(tip) => tip,
                 Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-71", message))),

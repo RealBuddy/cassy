@@ -4447,6 +4447,23 @@ async fn ops_only_epic_on_root_commit_closes_by_ordinary_path_gh2384() {
 
     child.deliverables.commit_hash = None;
     f.put(&child);
+
+    // GH #2411: the repository is on GitHub with no merge queue and no
+    // declared required checks. The root-commit epic has no delivery, so no
+    // CI authority is owed for it.
+    let gh = env.home().join("gh");
+    crate::test_paths::warm_stub(&gh, r#"#!/bin/sh
+case "$1 $2" in
+'repo view') printf '%s\n' '{"nameWithOwner":"acme/epic"}' ;;
+'api graphql') printf '%s\n' '{"data":{"repository":{"mergeQueue":null}}}' ;;
+*) exit 1 ;;
+esac
+"#);
+    env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
+    let bare = f._origin.path().to_str().unwrap();
+    git(f.dir.path(), &["config", &format!("url.{bare}.insteadOf"), "https://github.com/acme/epic"]);
+    git(f.dir.path(), &["config", "remote.origin.url", "https://github.com/acme/epic"]);
+
     let response = call(&f.supervisor, close).await;
     let closed = f.task(&epic.id);
     assert_eq!(closed.status, TaskStatus::Closed, "{response}");
