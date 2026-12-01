@@ -1459,8 +1459,11 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
         checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
         (fixture / f'{asset}.sha256').write_text(f'{checksum}  {archive.name}\n')
         curl = fixture / 'curl'
+        # cas-92991: curl's -f exit 22 on a status such as 618 is retried only under --retry-all-errors.
         curl.write_text('''#!/bin/sh
 set -eu
+echo >> "$DOWNLOAD/requests"
+case " $* " in *" --retry-all-errors "*) ;; *) exit 22 ;; esac
 for arg; do
     case "$arg" in https://*) cp "$DOWNLOAD/${arg##*/}" . ;; esac
 done
@@ -1471,10 +1474,10 @@ done
             workflow, job = workflow_job
             steps = policy.load(self.root / f'.github/workflows/{workflow}.yml')['jobs'][job]['steps']
             step = next(step for step in steps if str(installer) in step.get('run', ''))
-            temp = self.root / job
-            temp.mkdir()
+            temp = Path(tempfile.mkdtemp(prefix=f'{job}-', dir=self.root))
             path = temp / 'path'
             env = dict(CARGO_HOME=str(shared.parent), RUNNER_TEMP=str(temp), GITHUB_PATH=str(path),
+                       RUNNER_TOOL_CACHE=str(self.root / 'tool'),
                        DOWNLOAD=str(fixture), PATH=f'{fixture}:{shared}:{os.environ["PATH"]}')
             result = self.run_body(step['run'], env)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1487,6 +1490,15 @@ done
         with existing.open('r+b'), ThreadPoolExecutor(max_workers=len(sites)) as slots:
             list(slots.map(install, sites))
         self.assertEqual(existing.read_bytes(), Path(shutil.which('false')).read_bytes())
+
+        # cas-92991: the verified download is reused with no request; a damaged copy is not trusted.
+        requests = lambda: len((fixture / 'requests').read_text().splitlines())
+        first = requests()
+        install(sites[0])
+        self.assertEqual(requests(), first)
+        (self.root / 'tool/cassy-nextest/0.9.152' / archive.name).write_bytes(b'damaged')
+        install(sites[0])
+        self.assertEqual(requests(), first + 1)
 
     def test_queue_run_fails_fast_on_its_first_red_lane_cas_e722(self):
         """cas-e722: #2680's first lane failed at 10 min but its run held the
