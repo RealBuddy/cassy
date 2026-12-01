@@ -53,6 +53,7 @@ pub enum SupervisorActionableState {
     AssignReadyWork {
         task_ids: Vec<String>,
         idle_workers: Vec<String>,
+        ready_total: Option<usize>,
     },
     AssembleGatePipeline {
         epic_id: String,
@@ -99,21 +100,23 @@ impl SupervisorActionableState {
             Self::AssignReadyWork {
                 task_ids,
                 idle_workers,
+                ready_total,
             } => {
                 // A session-wide ready queue can be long (134 tasks in GH
                 // #1302); name the first few and count the rest.
                 const NAMED: usize = 10;
                 let mut tasks = task_ids.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
                 if task_ids.len() > NAMED {
-                    tasks.push_str(&format!(" and {} more", task_ids.len() - NAMED));
+                    tasks.push_str(&format!(" and {} more in this staffing scope", task_ids.len() - NAMED));
                 }
+                let total = ready_total.map(|count| format!("Project ready total: {count}. ")).unwrap_or_default();
                 if idle_workers.is_empty() {
                     format!(
-                        "Drive to the exit: spawn worker(s) for ready/open task(s) {tasks} now, one task per fresh worker."
+                        "{total}Drive to the exit: spawn worker(s) for ready/open task(s) {tasks} now, one task per fresh worker."
                     )
                 } else {
                     format!(
-                        "Drive to the exit: assign ready/open task(s) {tasks} to idle worker(s) {} now.",
+                        "{total}Drive to the exit: assign ready/open task(s) {tasks} to idle worker(s) {} now.",
                         idle_workers.join(", ")
                     )
                 }
@@ -315,9 +318,11 @@ impl SupervisorStallTracker {
         let merged_state_repeated = merged_key.as_ref().is_some_and(|key| {
             self.last_merged_close_blocked_key.as_ref() == Some(key)
         });
-        let assignment_key = actionable.as_ref().and_then(|action| {
-            matches!(action, SupervisorActionableState::AssignReadyWork { .. })
-                .then(|| action.next_step_text())
+        let assignment_key = actionable.as_ref().and_then(|action| match action {
+            SupervisorActionableState::AssignReadyWork { task_ids, idle_workers, .. } => {
+                Some(format!("{task_ids:?}:{idle_workers:?}"))
+            }
+            _ => None,
         });
         self.recent_assignment_wakes.retain(|_, at| {
             (now - *at).num_seconds() < ASSIGN_READY_WORK_COOLDOWN_SECS
@@ -905,6 +910,7 @@ pub(crate) fn supervisor_actionable_state_with_ownership(
     Some(SupervisorActionableState::AssignReadyWork {
         task_ids,
         idle_workers,
+        ready_total: None,
     })
 }
 
