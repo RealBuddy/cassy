@@ -946,7 +946,7 @@ impl CasCore {
         let agent_store = self.open_agent_store()?;
 
         // Get ready tasks (open, not blocked)
-        let ready_tasks = task_store.list_ready().map_err(|e| McpError {
+        let ready_tasks = super::super::task::list_ready_tasks(&self.cas_root, task_store.as_ref()).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to list tasks: {e}")),
             data: None,
@@ -977,9 +977,6 @@ impl CasCore {
                     || project_scope.shows(t)
             })
             .filter(|t| !claimed_ids.contains(t.id.as_str()))
-            .filter(|task| {
-                crate::pending_delivery::pending_branch(&self.cas_root, task_store.as_ref(), task).is_none()
-            })
             .collect();
 
         // cas-61d3 (GH #111): `sort`/`sort_order` are accepted by this action's
