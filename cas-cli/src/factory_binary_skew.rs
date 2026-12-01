@@ -23,12 +23,23 @@ pub(crate) struct ServerVersion {
     pub version: Option<String>,
     /// The live process's build hash (cas-724e); `None` before it was recorded.
     pub build: Option<String>,
+    /// The stable MCP front's own version, known only for a confirmed front.
+    pub front_version: Option<String>,
     pub older: bool,
 }
 
 impl ServerVersion {
+    /// The front's version when it is newer than the backend it serves (GH #2394).
+    /// A hot update only ever pairs an older front with a newer backend, so a
+    /// front that outran its backend (install rolled back) is an untested split
+    /// that only a reload, which respawns the front from the installed binary, fixes.
+    pub(crate) fn front_ahead(&self) -> Option<&str> {
+        let front = self.front_version.as_deref()?;
+        (version_triplet(front)? > self.version.as_deref().and_then(version_triplet)?).then_some(front)
+    }
+
     pub(crate) fn is_installed_build(&self, version: &str, build: Option<&str>) -> bool {
-        self.version.as_deref() == Some(version) && self.build.as_deref() == build
+        self.version.as_deref() == Some(version) && self.build.as_deref() == build && self.front_ahead().is_none()
     }
 }
 
@@ -161,7 +172,8 @@ pub(crate) fn snapshot_with_installed(
         .list_recent_daemon_epochs(&since, 4096)
         .map_err(|e| format!("binary epochs: {e}"))?;
     let local_machine = Agent::get_or_generate_machine_id();
-    let mut by_agent_pid = BTreeMap::<u32, Vec<(u32, Option<String>, Option<String>)>>::new();
+    type Serving = (u32, Option<String>, Option<String>, Option<String>);
+    let mut by_agent_pid = BTreeMap::<u32, Vec<Serving>>::new();
     let mut seen_server_pid = BTreeSet::new();
     for epoch in epochs {
         if epoch.epoch_kind != EPOCH_KIND_DAEMON_START {
@@ -182,13 +194,13 @@ pub(crate) fn snapshot_with_installed(
         let Some(mut parent_pid) = epoch_live_parent(pid, &epoch.started_at) else {
             continue;
         };
-        let version = if let Some(state) = crate::mcp::serving_state(cas_root, parent_pid) {
+        let (version, front_version) = if let Some(state) = crate::mcp::serving_state(cas_root, parent_pid) {
             // A prepared candidate may already have a daemon epoch. Only the
             // front's confirmed serving child is user-visible version proof.
             if state.backend_pid != pid { continue; }
             parent_pid = state.harness_pid;
-            Some(state.backend_version)
-        } else { epoch.version };
+            (Some(state.backend_version), Some(state.front_version))
+        } else { (epoch.version, None) };
         if !seen_server_pid.insert(pid) {
             continue;
         }
@@ -196,11 +208,11 @@ pub(crate) fn snapshot_with_installed(
         by_agent_pid
             .entry(pid)
             .or_default()
-            .push((pid, version.clone(), epoch.build.clone()));
+            .push((pid, version.clone(), epoch.build.clone(), front_version.clone()));
         by_agent_pid
             .entry(parent_pid)
             .or_default()
-            .push((pid, version, epoch.build));
+            .push((pid, version, epoch.build, front_version));
     }
     let mut seen = BTreeSet::new();
     let mut servers = Vec::new();
@@ -222,11 +234,12 @@ pub(crate) fn snapshot_with_installed(
                 pid,
                 version: None,
                 build: None,
+                front_version: None,
                 older: false,
             });
             continue;
         }
-        for (server_pid, version, build) in matches {
+        for (server_pid, version, build, front_version) in matches {
             let older = version
                 .as_deref()
                 .and_then(version_triplet)
@@ -239,6 +252,7 @@ pub(crate) fn snapshot_with_installed(
                 pid: server_pid,
                 version,
                 build,
+                front_version,
                 older,
             });
         }
@@ -524,6 +538,17 @@ mod tests {
         let snapshot = snapshot_with_installed(&root, "9.99.7", Utc::now()).unwrap();
         assert!(snapshot.servers.iter().any(|server| server.pid == child.0.id()
             && server.version.as_deref() == Some("9.99.7") && !server.older), "{snapshot:?}");
+        // A hot update leaves an older front on a newer backend: still current.
+        let serving = |snapshot: &Snapshot| snapshot.servers.iter().find(|server| server.pid == child.0.id()).cloned().unwrap();
+        let hot_updated = serving(&snapshot);
+        assert!(hot_updated.is_installed_build("9.99.7", hot_updated.build.as_deref()), "{hot_updated:?}");
+        // GH #2394: a front newer than its backend is a split, never "already current".
+        report["front_version"] = serde_json::json!("9.99.9");
+        std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+        let split = serving(&snapshot_with_installed(&root, "9.99.7", Utc::now()).unwrap());
+        assert!(!split.is_installed_build("9.99.7", split.build.as_deref()), "{split:?}");
+        let badge = crate::ui::factory::daemon::runtime::supervisor_commands::loaded_badge(&split).unwrap();
+        assert!(badge.contains("9.99.7") && badge.contains("9.99.9"), "{badge}");
         report["front_starttime"] = serde_json::json!(u64::MAX);
         std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
         let stale = snapshot_with_installed(&root, "9.99.7", Utc::now()).unwrap();
@@ -645,6 +670,7 @@ mod tests {
                     pid: 11,
                     version: Some("9.99.1".into()),
                     build: None,
+                    front_version: None,
                     older: true,
                 },
                 ServerVersion {
@@ -654,6 +680,7 @@ mod tests {
                     pid: 22,
                     version: Some("9.99.1".into()),
                     build: None,
+                    front_version: None,
                     older: true,
                 },
                 ServerVersion {
@@ -663,6 +690,7 @@ mod tests {
                     pid: 23,
                     version: Some("9.99.2".into()),
                     build: None,
+                    front_version: None,
                     older: false,
                 },
             ],

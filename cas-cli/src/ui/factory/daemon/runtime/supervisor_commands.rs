@@ -133,11 +133,16 @@ fn registered_cassy_server(root: &std::path::Path, session: &str, supervisor: &s
     matching.next().is_none().then_some(server)
 }
 
+/// A front newer than its backend is named beside the backend's version (GH #2394).
+fn front_note(server: &crate::factory_binary_skew::ServerVersion) -> String {
+    server.front_ahead().map_or_else(String::new, |front| format!(" (front {front})"))
+}
+
 /// The durable on-screen result: what this live MCP process loaded, and when.
 pub(crate) fn loaded_badge(server: &crate::factory_binary_skew::ServerVersion) -> Option<String> {
     let version = server.version.as_deref()?;
     let at = crate::factory_binary_skew::process_started_at(server.pid)?;
-    Some(format!("cassy {version} · loaded {}", crate::cli::release_report::eastern_time(at)))
+    Some(format!("cassy {version}{} · loaded {}", front_note(server), crate::cli::release_report::eastern_time(at)))
 }
 
 /// A replacement process proves a reconnect; only the installed build proves a reload.
@@ -148,8 +153,8 @@ fn reload_observation(root: &std::path::Path, session: &str, supervisor: &str, b
     let installed = crate::factory_binary_skew::installed_identity();
     if !installed.as_ref().is_some_and(|(version, build)| server.is_installed_build(version, build.as_deref())) {
         let build = |version: &str, build: &Option<String>| build.as_ref().map_or(version.to_owned(), |build| format!("{version} ({build})"));
-        return Some((Phase::Unconfirmed, format!("Cassy reconnected but runs {}, not the installed {}. Check which cas is first on PATH, then Reload Cassy again.",
-            build(&running, &server.build), installed.as_ref().map_or("version (unavailable)".to_owned(), |(version, hash)| build(version, hash)))));
+        return Some((Phase::Unconfirmed, format!("Cassy reconnected but runs {}{}, not the installed {}. Check which cas is first on PATH, then Reload Cassy again.",
+            build(&running, &server.build), front_note(&server), installed.as_ref().map_or("version (unavailable)".to_owned(), |(version, hash)| build(version, hash)))));
     }
     let badge = loaded_badge(&server).unwrap_or_else(|| format!("cassy {running}"));
     Some((Phase::Observed, format!("Cassy reloaded: {badge} (PID {}, previous PID {before}).", server.pid)))
