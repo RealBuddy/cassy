@@ -25,19 +25,32 @@ struct SpawnDispatch {
     fingerprint: String,
 }
 
+/// What the receipt answers for: a merge, a spawn admission or (cas-c475,
+/// GH #2323) a supervisor test-receipt record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Merge,
+    Spawn,
+    Record,
+}
+
 #[derive(Clone)]
 pub(super) struct MutationResponseReceipt {
     id: String,
     path: PathBuf,
     task: Option<String>,
     source: Option<String>,
-    spawn: bool,
+    kind: Kind,
 }
 
 impl MutationResponseReceipt {
-    pub(super) fn begin(root: &Path, arguments: Option<&serde_json::Map<String, Value>>, spawn: bool) -> io::Result<Admission> {
-        let id = uuid::Uuid::new_v4().to_string();
+    pub(super) fn begin(root: &Path, arguments: Option<&serde_json::Map<String, Value>>, kind: Kind) -> io::Result<Admission> {
+        let spawn = kind == Kind::Spawn;
         let get = |key| arguments.and_then(|args| args.get(key)).and_then(Value::as_str).map(str::to_string);
+        if kind == Kind::Record {
+            return Self::begin_record(root, get("task_id"), get("payload"));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
         let task = get("task_id").or_else(|| {
             if !spawn { return None; }
             let ids = arguments?.get("task_ids")?.as_array()?;
@@ -46,7 +59,7 @@ impl MutationResponseReceipt {
         });
         let directory = if spawn { "spawn-receipts" } else { "merge-receipts" };
         let receipt = Self { path: root.join(directory).join(format!("{id}.json")), id,
-            task, source: get("id"), spawn };
+            task, source: get("id"), kind };
         let explicit = spawn.then(|| get("request_id")).flatten()
             .map(|key| uuid::Uuid::parse_str(&key)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error)))
@@ -92,6 +105,40 @@ impl MutationResponseReceipt {
         Ok(Admission::Start(receipt))
     }
 
+    /// cas-c475 (GH #2323): one receipt per exact (task, payload), so a retry of
+    /// a record that outlived its response finds that record, still running or
+    /// already committed, instead of writing it again. A refused or abandoned
+    /// record (another process's, or a refusal) starts afresh.
+    fn begin_record(root: &Path, task: Option<String>, payload: Option<String>) -> io::Result<Admission> {
+        let id = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&task, &payload))?));
+        let receipt = Self { path: root.join("test-receipt-records").join(format!("{id}.json")),
+            id, task, source: None, kind: Kind::Record };
+        if let Some(previous) = std::fs::read(&receipt.path).ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        {
+            let running = previous["state"] != "completed" && previous["process_id"] == std::process::id();
+            if running || previous["mutation_outcome"] == "COMMITTED" {
+                return Ok(Admission::Replay(receipt.record_answer(
+                    if running { "IN_PROGRESS" } else { "COMMITTED" })));
+            }
+        }
+        receipt.save(json!({"state":"preparing", "mutation_outcome":"IN_PROGRESS"}))?;
+        Ok(Admission::Start(receipt))
+    }
+
+    fn record_answer(&self, outcome: &str) -> CallToolResult {
+        let (state, detail) = if outcome == "COMMITTED" {
+            ("committed", "The test receipt is recorded; this request did not record it again.")
+        } else {
+            ("preparing", "The test receipt is still being recorded; its final state is in the receipt.")
+        };
+        let mut answer = CallToolResult::success(vec![ContentBlock::text(format!(
+            "{outcome}: {detail} Receipt: {}. Do not retry: an identical retry returns this receipt.", self.path.display()))]);
+        answer.structured_content = Some(json!({"mutation_outcome":outcome, "state":state,
+            "receipt_id":self.id, "receipt_path":self.path, "task_id":self.task}));
+        answer
+    }
+
     fn save(&self, mut value: Value) -> io::Result<()> {
         value["receipt_id"] = json!(self.id);
         value["task_id"] = json!(self.task);
@@ -106,7 +153,7 @@ impl MutationResponseReceipt {
             Ok(Err(error)) => json!({"error":error}),
             Err(error) => json!({"handler_error":error.to_string()}),
         };
-        if self.spawn {
+        if self.kind == Kind::Spawn {
             let request_id = receipt.spawn_request_id.get();
             let outcome = match (request_id, joined) {
                 (Some(_), _) => "COMMITTED",
@@ -123,9 +170,12 @@ impl MutationResponseReceipt {
     }
 
     pub(super) fn answer(&self, receipt: &Receipt) -> CallToolResult {
-        if self.spawn {
+        if self.kind == Kind::Spawn {
             let request_id = receipt.spawn_request_id.get().copied();
             return self.spawn_answer(if request_id.is_some() { "COMMITTED" } else { "IN_PROGRESS" }, request_id);
+        }
+        if self.kind == Kind::Record {
+            return self.record_answer(if receipt.commit.get().is_some() { "COMMITTED" } else { "IN_PROGRESS" });
         }
         let committed = receipt.commit.get();
         let outcome = if committed.is_some() { "COMMITTED" } else { "IN_PROGRESS" };
@@ -158,7 +208,24 @@ impl MutationResponseReceipt {
         tokio::spawn(async move {
             let _work = work;
             let joined = handle.await;
-            if self.spawn {
+            if self.kind == Kind::Record {
+                let summary = super::server_handler::late_close_summary(&joined);
+                let recorded = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    self.finish(&joined, &receipt, None).map_err(|error| error.to_string())?;
+                    let outcome = if receipt.commit.get().is_some() { "COMMITTED" } else { "NOT_COMMITTED" };
+                    let task = self.task.as_deref().ok_or("receipt has no task")?;
+                    // qa_evidence::is_system_outcome_note consumes this prefix.
+                    service.inner.open_task_store().map_err(|error| error.to_string())?
+                        .append_note(task, &format!("[{}] 📝 PROGRESS POST_COMMIT_OUTCOME: Test receipt record finished after its response: {outcome}. {summary}. Full result: {}",
+                            chrono::Utc::now().format("%Y-%m-%d %H:%M"), self.path.display()))
+                        .map(|_| ()).map_err(|error| error.to_string())
+                }).await;
+                if !matches!(&recorded, Ok(Ok(()))) {
+                    tracing::warn!(?recorded, "Test receipt outcome could not be recorded");
+                }
+                return;
+            }
+            if self.kind == Kind::Spawn {
                 if let Err(error) = tokio::task::spawn_blocking(move || self.finish(&joined, &receipt, None))
                     .await.map_err(|error| error.to_string())
                     .and_then(|saved| saved.map_err(|error| error.to_string()))
