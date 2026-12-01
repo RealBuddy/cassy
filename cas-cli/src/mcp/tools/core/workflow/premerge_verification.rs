@@ -2870,7 +2870,7 @@ mod tests {
                     let held = restarted.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
                     assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")));
                     let amended = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
-                    assert_ne!(amended.id, dispatch.id);
+                    assert_ne!(amended.id, dispatch.id, "{held:?}");
                 }
                 if name != "cas-2f46" { continue; }
                 // A corrected delivery in this repair cycle gets review, but
