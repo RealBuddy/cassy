@@ -26,12 +26,18 @@ case "$1 $2" in
   "release view") exit 1 ;;
   "release create") ;;
   "api repos/"*)
-    if [[ "$2" == */pulls ]]; then echo '{}'
+    if [[ "$2" == "repos/example/repo/actions/runs?head_sha=$(git rev-parse origin/main)&per_page=100" ]]; then
+      if [[ -f "$state/main-runs" ]]; then cat "$state/main-runs"; else echo '[{"workflow_runs":[]}]'; fi
+    elif [[ "$2" == */pulls ]]; then echo '{}'
     elif [[ "${FAKE_MAIN_CI:-green}" == missing ]]; then echo '[{"check_runs":[]}]'
     else
       sha="${2#*/commits/}"
       sha="${sha%%/*}"
       if [[ "$sha" == "$(git rev-parse origin/main)" ]]; then
+        if [[ -f "$state/main-checks" ]]; then
+          if [[ "$2" == *'filter=all'* ]]; then cat "$state/main-checks"; else jq '.[0:1]' "$state/main-checks"; fi
+          exit
+        fi
         result="${FAKE_MAIN_CI:-success}"
       elif [[ -f "$state/pending" ]]; then
         rm "$state/pending"
@@ -196,6 +202,36 @@ for result in failure missing; do
     status=0
     FAKE_MAIN_CI="$result" run "$tmp/$result" --hotfix --notes "$tmp/notes.md" >"$tmp/$result.log" 2>&1 || status=$?
     check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/$result" rev-parse HEAD)" == "$before" ]] && [[ "$(git -C "$tmp/$result" branch --show-current)" == main ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' "$result main CI refuses before branch, commit or PR mutation"
+done
+for scenario in queue-green queue-with-failure no-queue-proof; do
+    fixture "$tmp/$scenario"
+    before="$(git -C "$tmp/$scenario" rev-parse HEAD)"
+    jq -n --arg sha "$before" --arg scenario "$scenario" '
+      def check($suite; $name; $status; $conclusion):
+        {head_sha: $sha, check_suite: {id: $suite}, name: $name, status: $status, conclusion: $conclusion};
+      [{check_runs: [check(1; "Merge queue proof / Full-set gate"; "completed"; "success"),
+                    check(2; "Fast Validation"; "completed"; "cancelled"),
+                    check(3; "Fast Validation"; "in_progress"; null)]}]
+      + if $scenario == "queue-with-failure" then
+          [{check_runs: [check(3; "Fast Validation"; "completed"; "failure")]}]
+        else [] end
+    ' >"$FAKE_GH_STATE/main-checks"
+    jq -n --arg sha "$before" --arg scenario "$scenario" '
+      def run($suite; $path; $event; $status; $conclusion):
+        {head_sha: $sha, check_suite_id: $suite, path: $path, event: $event, status: $status, conclusion: $conclusion};
+      [{workflow_runs: [run(1; ".github/workflows/full-validation.yml";
+                            (if $scenario == "no-queue-proof" then "workflow_dispatch" else "merge_group" end);
+                            "completed"; "success"),
+                        run(2; ".github/workflows/ci.yml"; "push"; "completed"; "cancelled"),
+                        run(3; ".github/workflows/ci.yml"; "push"; "in_progress"; null)]}]
+    ' >"$FAKE_GH_STATE/main-runs"
+    status=0
+    run "$tmp/$scenario" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$scenario.log" 2>&1 || status=$?
+    if [[ "$scenario" == queue-green ]]; then
+        check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == release/v9.99.1 ]]' "$scenario prepares from the proven tip"
+    else
+        check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == main ]]' "$scenario refuses before release preparation"
+    fi
 done
 fixture "$tmp/source"
 git -C "$tmp/source" checkout --quiet -b factory/source
