@@ -133,15 +133,15 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def slack_timestamp_since(value: str) -> str:
+def slack_timestamp_since(value: str, label: str) -> str:
     match = SLACK_TIMESTAMP.fullmatch(value)
     if not match:
-        fail("USER_THREAD_TS must be a valid Slack timestamp (seconds[.fraction])")
+        fail(f"{label} must be a valid Slack timestamp (seconds[.fraction])")
     seconds, fraction = match.groups()
     try:
         timestamp = datetime.fromtimestamp(int(seconds), tz=timezone.utc)
     except (OverflowError, OSError, ValueError):
-        fail("USER_THREAD_TS must be a valid Slack timestamp (seconds[.fraction])")
+        fail(f"{label} must be a valid Slack timestamp (seconds[.fraction])")
     timestamp = timestamp.replace(microsecond=int((fraction or "").ljust(6, "0")))
     return timestamp.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
@@ -603,7 +603,7 @@ class McpClient:
                     return decoded
         fail(f"Violet tool {name} returned no JSON envelope")
 
-    def read_file(self, channel: str, file_id: str, since: str) -> bytes:
+    def read_file(self, channel: str, file_id: str, since: str, label: str = "PDF") -> bytes:
         """Read an uploaded file through the hub's authenticated file packer.
 
         ``file_id`` scopes the read to this file only (no history or channel
@@ -635,21 +635,21 @@ class McpClient:
             if file.get("skipped") is True:
                 reason = file.get("skip_reason")
                 fail(
-                    "Violet file read skipped the uploaded PDF content "
+                    f"Violet file read skipped the uploaded {label} content "
                     f"(skip_reason={reason if isinstance(reason, str) else 'unknown'})"
                 )
             content = file.get("content_base64")
             if not isinstance(content, str) or not content:
-                fail("Violet file read returned no uploaded PDF bytes")
+                fail(f"Violet file read returned no uploaded {label} bytes")
             try:
                 raw = base64.b64decode(content, validate=True)
             except (ValueError, binascii.Error):
-                fail("Violet file read returned invalid uploaded PDF bytes")
+                fail(f"Violet file read returned invalid uploaded {label} bytes")
             size = file.get("size_bytes")
             if not isinstance(size, int) or size != len(raw):
-                fail("Violet file read returned inconsistent uploaded PDF size")
+                fail(f"Violet file read returned inconsistent uploaded {label} size")
             return raw
-        fail("Violet file read returned no receipt for the uploaded PDF")
+        fail(f"Violet file read returned no receipt for the uploaded {label}")
 
 
 def message_receipt(
@@ -669,23 +669,23 @@ def message_receipt(
     return message_id, permalink
 
 
-def file_receipt(envelope: dict[str, Any]) -> tuple[str, str, str | None]:
-    message_id, message_permalink = message_receipt(envelope, "PDF", allow_unavailable_permalink=True)
+def file_receipt(envelope: dict[str, Any], label: str = "PDF") -> tuple[str, str, str | None]:
+    message_id, message_permalink = message_receipt(envelope, label, allow_unavailable_permalink=True)
     file_block = envelope.get("file")
     if not isinstance(file_block, dict):
         files = envelope.get("files")
         if isinstance(files, list) and len(files) == 1:
             file_block = files[0]
     if not isinstance(file_block, dict):
-        fail("PDF post returned no file id")
+        fail(f"{label} post returned no file id")
     file_id = file_block.get("file_id") or file_block.get("id")
     file_permalink = file_block.get("permalink") or file_block.get("url")
     if not isinstance(file_id, str) or not file_id.strip() or file_id == message_id:
-        fail("PDF post returned no distinct file id")
+        fail(f"{label} post returned no distinct file id")
     if not isinstance(file_permalink, str) or not file_permalink.startswith("https://"):
-        fail("PDF post returned no HTTPS file permalink")
+        fail(f"{label} post returned no HTTPS file permalink")
     if file_permalink == message_permalink:
-        fail("PDF post returned no distinct file permalink")
+        fail(f"{label} post returned no distinct file permalink")
     download_url = file_block.get("download_url")
     return file_id, file_permalink, checked_download_url(download_url) if download_url is not None else None
 
@@ -729,6 +729,23 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def require_same_bytes(
+    label: str, remote_bytes: bytes, local_bytes: bytes, local_sha: str
+) -> tuple[str, int]:
+    """Fail unless the stored file is byte-identical to the local artifact."""
+
+    remote_size = len(remote_bytes)
+    if remote_size != len(local_bytes):
+        fail(
+            f"uploaded {label} byte count mismatch "
+            f"(local={len(local_bytes)}, remote={remote_size})"
+        )
+    remote_sha = sha256(remote_bytes)
+    if remote_sha != local_sha:
+        fail(f"uploaded {label} SHA-256 does not match the local {label}")
+    return remote_sha, remote_size
+
+
 def verify_remote_pdf(
     client: McpClient,
     channel: str,
@@ -746,15 +763,7 @@ def verify_remote_pdf(
         if download_url
         else client.read_file(channel, file_id, since)
     )
-    remote_size = len(remote_bytes)
-    if remote_size != len(local_bytes):
-        fail(
-            "uploaded PDF byte count mismatch "
-            f"(local={len(local_bytes)}, remote={remote_size})"
-        )
-    remote_sha = sha256(remote_bytes)
-    if remote_sha != local_sha:
-        fail("uploaded PDF SHA-256 does not match the local PDF")
+    remote_sha, remote_size = require_same_bytes("PDF", remote_bytes, local_bytes, local_sha)
 
     with tempfile.NamedTemporaryFile(prefix="cassy-release-report-", suffix=".pdf") as remote_file:
         remote_file.write(remote_bytes)
@@ -803,6 +812,21 @@ def html_url(tag: str) -> str:
             )
         return configured
     return f"https://github.com/{repo}/blob/{ref}/docs/release-reports/{tag}.html"
+
+
+def html_link(tag: str) -> str | None:
+    """A report link only when the operator names a published ref or URL.
+
+    The HTML is always attached, so a report that has not reached main or the
+    tag needs no link; an explicit setting still obeys the html_url ref policy.
+    """
+
+    if not any(
+        os.environ.get(name, "").strip()
+        for name in ("CAS_RELEASE_TRAIN_REPORT_HTML_REF", "CAS_RELEASE_TRAIN_REPORT_HTML_URL")
+    ):
+        return None
+    return html_url(tag)
 
 
 def write_receipt(path: Path, fields: dict[str, str]) -> None:
@@ -858,11 +882,14 @@ def main(argv: list[str]) -> int:
             return 2
 
     try:
-        read_since = slack_timestamp_since(user_thread)
-        report_url = html_url(tag)
+        read_since = slack_timestamp_since(user_thread, "USER_THREAD_TS")
+        html_since = slack_timestamp_since(dev_thread, "DEV_THREAD_TS")
+        report_url = html_link(tag)
         pdf_bytes = pdf_path.read_bytes()
-        check_upload_size(f"PDF {pdf_path.name}", len(pdf_bytes), hub_upload_limit())
+        upload_limit = hub_upload_limit()
+        check_upload_size(f"PDF {pdf_path.name}", len(pdf_bytes), upload_limit)
         html_bytes = html_path.read_bytes()
+        check_upload_size(f"HTML {html_path.name}", len(html_bytes), upload_limit)
         pdf_sha = sha256(pdf_bytes)
         html_sha = sha256(html_bytes)
         pages = page_count(pdf_path, pdf_bytes)
@@ -888,8 +915,9 @@ def main(argv: list[str]) -> int:
             for tool in tools.get("tools", [])
             if isinstance(tool, dict) and isinstance(tool.get("name"), str)
         }
-        if "violet_post" not in tool_names:
-            fail("authenticated Violet tools/list does not expose violet_post")
+        for tool_name in ("violet_post", "violet_read"):
+            if tool_name not in tool_names:
+                fail(f"authenticated Violet tools/list does not expose {tool_name}")
 
         pdf_envelope = client.tool(
             "violet_post",
@@ -910,16 +938,30 @@ def main(argv: list[str]) -> int:
         remote_pdf_sha, remote_pdf_size, remote_pdf_pages = verify_remote_pdf(
             client, channel, pdf_file_id, pdf_download_url, read_since, pdf_bytes, pdf_sha, pages
         )
-        html_envelope = client.tool(
-            "violet_post",
-            {
-                "channel": channel,
-                "kind": "message",
-                "reply_to": dev_thread,
-                "text": f"Release report HTML: <{report_url}|open the standalone report>",
-            },
+        html_post: dict[str, Any] = {
+            "channel": channel,
+            "kind": "file",
+            "reply_to": dev_thread,
+            "files": [{
+                "filename": html_path.name,
+                "title": f"Cassy {tag} release report (HTML)",
+                "content": base64.b64encode(html_bytes).decode("ascii"),
+                "content_encoding": "base64",
+            }],
+        }
+        if report_url:
+            html_post["initial_comment"] = f"Release report HTML: <{report_url}|open the standalone report>"
+        html_envelope = client.tool("violet_post", html_post)
+        html_message_id, html_message_permalink = message_receipt(
+            html_envelope, "HTML", allow_unavailable_permalink=True
         )
-        html_file_id, _html_permalink = message_receipt(html_envelope, "HTML")
+        html_file_id, html_permalink, _html_download_url = file_receipt(html_envelope, "HTML")
+        remote_html_sha, remote_html_size = require_same_bytes(
+            "HTML",
+            client.read_file(channel, html_file_id, html_since, "HTML"),
+            html_bytes,
+            html_sha,
+        )
         write_receipt(
             receipt_path,
             {
@@ -932,12 +974,18 @@ def main(argv: list[str]) -> int:
                 "PDF_REMOTE_SIZE_BYTES": str(remote_pdf_size),
                 "PDF_REMOTE_PAGE_COUNT": str(remote_pdf_pages),
                 "HTML_SHA256": html_sha,
+                "HTML_SIZE_BYTES": str(len(html_bytes)),
+                "HTML_REMOTE_SHA256": remote_html_sha,
+                "HTML_REMOTE_SIZE_BYTES": str(remote_html_size),
                 "PAGE_COUNT": str(pages),
                 "PDF_FILE_PERMALINK": pdf_permalink,
                 "PDF_FILE_ID": pdf_file_id,
                 "PDF_MESSAGE_ID": pdf_message_id,
                 "PDF_MESSAGE_PERMALINK": pdf_message_permalink if pdf_message_permalink is not None else "unavailable",
+                "HTML_FILE_PERMALINK": html_permalink,
                 "HTML_FILE_ID": html_file_id,
+                "HTML_MESSAGE_ID": html_message_id,
+                "HTML_MESSAGE_PERMALINK": html_message_permalink if html_message_permalink is not None else "unavailable",
                 "USER_THREAD_TS": user_thread,
                 "DEV_THREAD_TS": dev_thread,
             },
