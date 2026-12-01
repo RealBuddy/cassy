@@ -4798,7 +4798,7 @@ mod spawn_base_tests {
 
     /// Base-selection fixtures exercise real provisioning without depending on
     /// the host's free disk. Disk-floor refusal has its own spawn-isolation test.
-    fn without_spawn_disk_floor(repo: &std::path::Path) {
+    pub(super) fn without_spawn_disk_floor(repo: &std::path::Path) {
         let cas_dir = repo.join(".cas");
         let mut config = crate::config::Config::load(&cas_dir).unwrap();
         config.factory.get_or_insert_with(Default::default).spawn_min_free_gib = 0;
@@ -4837,7 +4837,7 @@ mod spawn_base_tests {
 
     /// cas-7587 (GH #122) fixtures: two epics with real branches, plus a task
     /// store where a child task hangs off the *second* epic.
-    fn commit_file(repo: &std::path::Path, name: &str, body: &str) {
+    pub(super) fn commit_file(repo: &std::path::Path, name: &str, body: &str) {
         std::fs::write(repo.join(name), body).unwrap();
         Command::new("git")
             .args(["add", name])
@@ -8319,6 +8319,8 @@ mod tests {
     /// delivery, or one whose branch is gone, keeps the fresh lane.
     #[test]
     fn spawn_onto_declined_delivery_starts_on_its_tip_cas_0299() {
+        use super::spawn_base_tests::{commit_file, without_spawn_disk_floor};
+
         // Launch preflight reads ambient PATH: re-exec with a private harness.
         const CHILD: &str = "CAS_0299_SPAWN_ADOPT_CHILD";
         if std::env::var_os(CHILD).is_none() {
@@ -8420,6 +8422,81 @@ mod tests {
                 assert!(start.is_none_or(|start| start.assignee == "exited-worker"), "{id}: {start:?}");
             }
         }
+
+        let id = "cas-b038";
+        let worker = "retargeted-worker";
+        let retired = "epic/retired";
+        let source = "factory/exited-worker-cas-b038";
+        let current_hooks = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.codex/hooks.json"));
+        let mut stale_hooks: serde_json::Value = serde_json::from_str(current_hooks).unwrap();
+        stale_hooks["hooks"]["PostToolUse"][0]["matcher"] = serde_json::json!("^Bash$");
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        git(&project, &["switch", "-qc", retired]);
+        commit_file(&project, ".codex/hooks.json", &stale_hooks.to_string());
+        commit_file(&project, "epic-only.txt", "retired epic work");
+        let retired_base = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["switch", "-qc", source]);
+        commit_file(&project, "delivery.txt", "retargeted delivery");
+        let old_tip = git(&project, &["rev-parse", "HEAD"]);
+        git(&project, &["push", "-q", "origin", source]);
+
+        let mut task = task_with(id, None, TaskStatus::AwaitingMerge);
+        let old_target = cas_types::WorkTarget { target_branch: retired.into(), ..target.clone() };
+        task.deliverables.work_target = Some(old_target.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: old_target, assignee: "exited-worker".into(),
+            branch: source.into(), base_sha: retired_base,
+        });
+        task.deliverables.parked_branch = Some(source.into());
+        task.deliverables.mint_or_append(&old_tip);
+        let store = crate::store::open_task_store(&cas_dir).unwrap();
+        store.add(&task).unwrap();
+
+        git(&project, &["switch", "-q", "main"]);
+        git(&project, &["branch", "-qD", retired, source]);
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        commit_file(&project, ".codex/hooks.json", current_hooks);
+        git(&project, &["push", "-q", "origin", "main"]);
+        let main = git(&project, &["rev-parse", "origin/main"]);
+        assert_eq!(git(&project, &["rev-parse", "main"]), main);
+        let stale_checkout = env.home().join("stale-hooks-control");
+        let stale_checkout = stale_checkout.to_str().unwrap();
+        git(&project, &["worktree", "add", "--detach", stale_checkout, &old_tip]);
+        let refused = cas_pty::prepare_codex_project_hooks_in(
+            &env.home().join("probe.toml"), std::path::Path::new(stale_checkout),
+        ).unwrap_err().to_string();
+        assert_eq!(refused.split_once(':').map(|(code, _)| code), Some("codex_main_checkout_hooks_stale"));
+        git(&project, &["worktree", "remove", stale_checkout]);
+
+        let previous_update = task.updated_at;
+        task.updated_at = chrono::Utc::now();
+        task.deliverables.work_target = Some(target.clone());
+        task.deliverables.work_target_pinned = true;
+        cas_store::correct_parked_delivery_proof_scope(
+            &cas_dir, &task, previous_update, "supervisor", "Retired epic lane",
+        ).unwrap();
+
+        without_spawn_disk_floor(&project);
+        app.set_worktree_manager_for_test(manager);
+        let result = app.prepare_worker_spawn(Some(worker), true, Some(id)).unwrap()
+            .run_for_task(Some(id)).unwrap();
+        let checkout = result.cwd.clone();
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), main);
+        app.finish_worker_spawn(result, None, Some(cas_mux::WorkerSpec::codex_default(worker)), Some(id.into()))
+            .unwrap();
+
+        let adopted = store.get(id).unwrap();
+        let start = adopted.deliverables.factory_branch_start.unwrap();
+        assert_eq!(start.work_target, target);
+        assert_eq!(start.base_sha, main);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), start.branch);
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD^1"]), main);
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        assert_eq!(adopted.deliverables.factory_branch_anchor.as_deref(), Some(head.as_str()));
+        assert!(adopted.deliverables.historical_factory_branch_anchors.contains(&old_tip));
+        assert_eq!(git(&checkout, &["diff", "--name-only", &main, "HEAD"]), "delivery.txt");
+        assert_eq!(git(&checkout, &["show", "HEAD:delivery.txt"]), git(&project, &["show", &format!("{old_tip}:delivery.txt")]));
+        assert_eq!(git(&checkout, &["rev-parse", &format!("origin/{source}")]), old_tip);
     }
 
     /// The row a same-name predecessor received must not swallow the

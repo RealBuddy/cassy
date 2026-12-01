@@ -4928,6 +4928,7 @@ impl FactoryDaemon {
                             delivery_pr_observations,
                             ci_wakes,
                             ci_rearms,
+                            retry_flakes,
                         } = super::ci_watch::read_github(
                             &watch_cas_dir,
                             &project,
@@ -4946,6 +4947,7 @@ impl FactoryDaemon {
                             }
                             requeue_transport.as_ref().expect("set above").requeue(pr, head)
                         });
+                        super::merge_queue_ejection::file_retry_flakes(&watch_cas_dir, &retry_flakes);
                         for (supervisor, task, filter) in ci_rearms {
                             if let Err(error) = crate::factory_delivery_wake::arm_event(
                                 &watch_cas_dir, &supervisor, &task, "ci_completed", &filter, true,

@@ -162,9 +162,43 @@ pub(crate) trait CiTransport {
     }
     /// cas-dab7: annotation messages on the run's first failed job, where
     /// GitHub says "The hosted runner lost communication with the server".
+    /// cas-e722: plus the timeout annotation of any job GitHub cancelled for
+    /// exceeding its `timeout-minutes`.
     fn failed_job_annotations(&self, _run_id: u64) -> Result<Vec<String>, CiWatchError> {
         Ok(Vec::new())
     }
+    /// cas-e722: the newest `merge_group` run of the PR still going, created
+    /// within the last hour. A fail-fast run ejects its entry before the run
+    /// completes.
+    fn pending_merge_group_run(&self, _pr_number: u64) -> Result<Option<u64>, CiWatchError> {
+        Ok(None)
+    }
+    /// cas-e722: which of `tests` an open `flaky` issue
+    /// (scripts/ci-queue-flakes.py) saw fail in a run other than `run_id`
+    /// that was not this PR's queue run.
+    fn known_flaky_tests(
+        &self,
+        _run_id: u64,
+        _pr_number: u64,
+        _tests: &[String],
+    ) -> Result<Vec<String>, CiWatchError> {
+        Ok(Vec::new())
+    }
+    /// cas-503b: each test id and failed-attempt log from the run's
+    /// `retry-passed-*` artifacts (scripts/ci-queue-flakes.py): tests that
+    /// failed, then passed on their one merge-queue retry.
+    fn retry_passed_tests(&self, _run_id: u64) -> Result<Vec<(String, String)>, CiWatchError> {
+        Ok(Vec::new())
+    }
+}
+
+/// cas-503b: a test that passed only on its merge-queue retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RetryFlake {
+    pub test: String,
+    pub log: String,
+    pub run_url: String,
+    pub run_created: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// cas-e369: a failed job and the step inside it that failed.
@@ -550,7 +584,7 @@ fn ahead_entry(transport: &dyn CiTransport, failed: &CiRun, pr_number: u64) -> A
                 && merge_group_pr_number(&run.head_branch).is_some_and(|number| number != pr_number)
         })
         .collect();
-    if let Some(run) = ahead.iter().find(|run| run.conclusion.as_deref() == Some("failure")) {
+    if let Some(run) = ahead.iter().find(|run| queue_run_failed(run)) {
         AheadEntry::Failed(run.id)
     } else if ahead.iter().any(|run| run.status != "completed") {
         AheadEntry::Unknown
@@ -1016,6 +1050,19 @@ struct CiStep {
     conclusion: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Artifact {
+    id: u64,
+    name: String,
+    size_in_bytes: u64,
+    expired: bool,
+}
+
+#[derive(Deserialize)]
+struct Artifacts {
+    artifacts: Vec<Artifact>,
+}
+
 /// A job conclusion that makes a run red. `cancelled` and `skipped` do not:
 /// a run whose jobs were all cancelled failed nothing (cas-c188).
 fn job_conclusion_is_failure(conclusion: Option<&str>) -> bool {
@@ -1173,20 +1220,20 @@ impl GhCiTransport {
 
     /// Read the existing lane evidence, never the display/log attribution.
     /// The run and companion plan bind each caused test to this exact head.
-    fn lane_caused_tests(&self, run_id: u64, head: &str) -> Result<Vec<String>, CiWatchError> {
-        #[derive(Deserialize)]
-        struct Artifact { id: u64, name: String, size_in_bytes: u64, expired: bool }
-        #[derive(Deserialize)]
-        struct Artifacts { artifacts: Vec<Artifact> }
+    fn run_artifacts(&self, run_id: u64) -> Result<Vec<Artifact>, CiWatchError> {
         let response: Artifacts = serde_json::from_slice(&crate::gh_budget::shared_read(
             &format!("run-artifacts {} {run_id}", self.repo),
             RUN_EVIDENCE_TTL,
             || self.gh_bytes(&["api".into(), format!("repos/{}/actions/runs/{run_id}/artifacts?per_page=100", self.repo)]),
         )?)
         .map_err(|e| CiWatchError::Malformed(format!("invalid GitHub Actions JSON: {e}")))?;
+        Ok(response.artifacts)
+    }
+
+    fn lane_caused_tests(&self, run_id: u64, head: &str) -> Result<Vec<String>, CiWatchError> {
         let prefix = format!("lane-impact-{run_id}-");
         let mut names = Vec::new();
-        for artifact in response.artifacts.into_iter().filter(|artifact| {
+        for artifact in self.run_artifacts(run_id)?.into_iter().filter(|artifact| {
             !artifact.expired && artifact.size_in_bytes <= 64 * 1024 * 1024
                 && artifact.name.strip_prefix(prefix.as_str()).is_some_and(|suffix|
                     suffix == "own" || suffix.strip_prefix("ring-")
@@ -1517,14 +1564,80 @@ impl CiTransport for GhCiTransport {
     }
 
     fn failed_job_annotations(&self, run_id: u64) -> Result<Vec<String>, CiWatchError> {
-        let failed = self.run_jobs(run_id)?.jobs.into_iter()
-            .find(|job| job_conclusion_is_failure(job.conclusion.as_deref()) && job.id != 0);
-        let Some(job) = failed else { return Ok(Vec::new()) };
-        let annotations: Vec<serde_json::Value> = self.gh_json(&[
-            "api".to_string(),
-            format!("repos/{}/check-runs/{}/annotations", self.repo, job.id),
+        let jobs = self.run_jobs(run_id)?.jobs;
+        let annotations = |job: &CiJob| -> Result<Vec<String>, CiWatchError> {
+            let annotations: Vec<serde_json::Value> = self.gh_json(&[
+                "api".to_string(),
+                format!("repos/{}/check-runs/{}/annotations", self.repo, job.id),
+            ])?;
+            Ok(annotations.iter().filter_map(|a| a["message"].as_str().map(str::to_string)).collect())
+        };
+        let mut messages = match jobs.iter()
+            .find(|job| job_conclusion_is_failure(job.conclusion.as_deref()) && job.id != 0)
+        {
+            Some(job) => annotations(job)?,
+            None => Vec::new(),
+        };
+        // cas-e722: GitHub ends a timed-out job `cancelled`, like the siblings
+        // a fail-fast cancel stopped; only its annotation tells them apart.
+        for job in jobs.iter().filter(|job| job.conclusion.as_deref() == Some("cancelled") && job.id != 0) {
+            messages.extend(annotations(job)?.into_iter().filter(|message| message.contains(JOB_TIMEOUT)));
+        }
+        Ok(messages)
+    }
+
+    fn pending_merge_group_run(&self, pr_number: u64) -> Result<Option<u64>, CiWatchError> {
+        Ok(pending_queue_run(&self.recent_runs()?, pr_number))
+    }
+
+    fn known_flaky_tests(
+        &self,
+        run_id: u64,
+        pr_number: u64,
+        tests: &[String],
+    ) -> Result<Vec<String>, CiWatchError> {
+        let issues: Vec<serde_json::Value> = self.gh_json(&[
+            "api".to_string(), "-X".to_string(), "GET".to_string(),
+            format!("repos/{}/issues", self.repo),
+            "-f".to_string(), "labels=flaky".to_string(),
+            "-f".to_string(), "state=open".to_string(),
+            "-f".to_string(), "per_page=100".to_string(),
         ])?;
-        Ok(annotations.iter().filter_map(|a| a["message"].as_str().map(str::to_string)).collect())
+        let completed = self.completed_runs()?;
+        // Another PR's queue run, or a run outside the queue, failed it too.
+        let independent = |id: u64| {
+            let run = completed.iter().find(|run| run.id == id).cloned().or_else(|| {
+                self.gh_json::<CiRun>(&["api".to_string(), format!("repos/{}/actions/runs/{id}", self.repo)]).ok()
+            });
+            run.is_some_and(|run| run.event != "merge_group" || merge_group_pr_number(&run.head_branch) != Some(pr_number))
+        };
+        let mut known = Vec::new();
+        for (test, runs) in issues.iter().filter_map(|issue| queue_flake(issue["body"].as_str()?)) {
+            if tests.contains(&test) && !known.contains(&test)
+                && runs.into_iter().any(|id| id != run_id && independent(id))
+            {
+                known.push(test);
+            }
+        }
+        Ok(known)
+    }
+
+    fn retry_passed_tests(&self, run_id: u64) -> Result<Vec<(String, String)>, CiWatchError> {
+        let mut tests = Vec::new();
+        for artifact in self.run_artifacts(run_id)?.into_iter().filter(|artifact|
+            !artifact.expired && artifact.size_in_bytes <= 1024 * 1024 && artifact.name.starts_with("retry-passed-"))
+        {
+            let bytes = self.gh_bytes(&["api".into(), format!("repos/{}/actions/artifacts/{}/zip", self.repo, artifact.id)])?;
+            let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { continue };
+            for index in 0..archive.len() {
+                let Ok(file) = archive.by_index(index) else { continue };
+                let Ok(record) = serde_json::from_reader::<_, serde_json::Value>(file) else { continue };
+                tests.extend(record["tests"].as_array().into_iter().flatten().filter_map(|test| {
+                    Some((test["id"].as_str()?.to_string(), test["log"].as_str().unwrap_or_default().to_string()))
+                }));
+            }
+        }
+        Ok(tests)
     }
 
     fn merge_queue_pull_requests(&self) -> Result<Vec<MergeQueuePullRequest>, CiWatchError> {
@@ -1587,6 +1700,40 @@ impl CiTransport for GhCiTransport {
 /// project's whole parked set (111 today) is one read; only a larger one takes
 /// another.
 const DELIVERY_PR_BATCH: usize = 150;
+
+/// cas-e722: a queue run whose entry failed. A fail-fast job cancels the
+/// rest of a red queue run, so the run ends `cancelled`, not `failure`.
+fn queue_run_failed(run: &CiRun) -> bool {
+    matches!(run.conclusion.as_deref(), Some("failure" | "cancelled"))
+}
+
+/// cas-e722: the PR's newest `merge_group` run still going. A run created
+/// over an hour ago no longer holds an exit; the queue watchdog cancels
+/// stale runs well before that.
+fn pending_queue_run(runs: &[CiRun], pr_number: u64) -> Option<u64> {
+    let horizon = chrono::Utc::now() - chrono::Duration::hours(1);
+    runs.iter()
+        .filter(|run| run.event == "merge_group" && run.status != "completed"
+            && merge_group_pr_number(&run.head_branch) == Some(pr_number)
+            && run.created_at.is_some_and(|created| created > horizon))
+        .map(|run| run.id)
+        .max()
+}
+
+/// GitHub's annotation on a job stopped by its `timeout-minutes`.
+pub(crate) const JOB_TIMEOUT: &str = "exceeded the maximum execution time";
+
+/// cas-e722: the Rust test and observed run ids in a flake issue body's
+/// `<!-- cas-queue-flake: {json} -->` line (scripts/ci-queue-flakes.py).
+fn queue_flake(body: &str) -> Option<(String, Vec<u64>)> {
+    let state = body.lines().find_map(|line| line.strip_prefix("<!-- cas-queue-flake: ")?.strip_suffix(" -->"))?;
+    let state: serde_json::Value = serde_json::from_str(state).ok()?;
+    if state["test"]["runner"] != "rust" {
+        return None;
+    }
+    let runs = state["runs"].as_array()?.iter().filter_map(|id| id.as_str()?.parse().ok()).collect();
+    Some((state["test"]["name"].as_str()?.to_string(), runs))
+}
 
 fn merge_group_pr_number(branch: &str) -> Option<u64> {
     let (_, suffix) = branch.rsplit_once("/pr-")?;
@@ -1686,6 +1833,9 @@ pub(crate) struct GithubPoll {
     pub delivery_pr_observations: Vec<DeliveryPrObservation>,
     pub ci_wakes: (Vec<CiWake>, bool),
     pub ci_rearms: Vec<(cas_types::Agent, String, serde_json::Value)>,
+    /// cas-503b: tests that passed only on a merge-queue retry, from runs
+    /// this watcher reads for the first time.
+    pub retry_flakes: Vec<RetryFlake>,
 }
 
 /// cas-c24e: the daemon's poll and `cas factory ci-watch-dry-run` share this
@@ -1757,6 +1907,7 @@ pub(crate) fn read_github(
         })
         .collect();
     let delivery_pr_observations = collect_delivery_pr_observations(&transport, &deliveries)?;
+    let retry_flakes = lookups.retry_flakes(&transport);
     // Settle outstanding promises from the poll's existing completed-run read.
     // Job timestamps are fetched only for a matching unsettled promise.
     let mut pending=crate::quality_ledger::estimates::pending_pipeline_subjects(cas_dir);
@@ -1783,7 +1934,7 @@ pub(crate) fn read_github(
             }
         }
     }
-    Ok(GithubPoll { failures, queue_poll, ejections, delivery_pr_observations, ci_wakes, ci_rearms })
+    Ok(GithubPoll { failures, queue_poll, ejections, delivery_pr_observations, ci_wakes, ci_rearms, retry_flakes })
 }
 
 /// cas-e369: as above, also tracking supervisor-owned epic PRs. An epic PR
@@ -1809,7 +1960,7 @@ pub(crate) fn collect_tracked_merge_queue_ejections(
     let mut failed_runs = BTreeMap::<u64, &CiRun>::new();
     for run in &runs {
         if run.event == "merge_group"
-            && run.conclusion.as_deref() == Some("failure")
+            && queue_run_failed(run)
             && let Some(pr) = merge_group_pr_number(&run.head_branch)
         {
             failed_runs
@@ -1866,6 +2017,15 @@ pub(crate) fn collect_tracked_merge_queue_ejections(
         // delivered the same failure twice. The PR update retains distinct
         // later queue exits even when GitHub still lists an older red run.
         let disarmed = arm_vanished && failed_run_id.is_none() && !previously_queued.contains(&pr.number);
+        // cas-e722: a fail-fast run ejects its entry while the run is still
+        // cancelling. Hold the exit until that run completes, so it is judged
+        // by its own run rather than by none or an older one.
+        let pending = transport.pending_merge_group_run(pr.number).ok().flatten();
+        if !disarmed && pending.is_some_and(|run| failed_run_id.is_none_or(|failed| run > failed)) {
+            poll.held_exits.insert(pr.number);
+            poll.queued_prs.insert(pr.number);
+            continue;
+        }
         // cas-73fa: a PR GitHub is merging can look dequeued for one poll, and
         // its failed run can be listed a poll after the exit. Hold a run-less
         // exit for one confirming poll, and key the episode by the exit alone
@@ -2081,23 +2241,43 @@ pub(crate) fn first_failing_test(log: &str) -> Option<String> {
     failing_tests(log).next()
 }
 
-/// Every failing test in log order, each once (cas-25ce).
+/// Every failing test in log order, each once (cas-25ce). cas-503b: a test
+/// that passed on its retry printed its first failure too; it is not one.
 pub(crate) fn failing_tests(log: &str) -> impl Iterator<Item = String> + '_ {
+    let flaky: std::collections::HashSet<String> = log.lines()
+        .filter_map(|line| passed_on_retry(&log_text(line)))
+        .collect();
     let mut seen = std::collections::HashSet::new();
     log.lines()
         .filter_map(|line| failing_test(&log_text(line)))
-        .filter(move |name| seen.insert(name.clone()))
+        .filter(move |name| !flaky.contains(name) && seen.insert(name.clone()))
 }
 
 /// The test a libtest `test <name> ... FAILED` line or a nextest
-/// `FAIL [time] (n/m) <binary> <name>` line names.
+/// `FAIL [time] (n/m) <binary> <name>` line names; after a retry, nextest's
+/// final failure reads `TRY 2 FAIL [time] ...` (cas-503b).
 fn failing_test(text: &str) -> Option<String> {
     let text = text.trim();
     if let Some(test) = text.strip_prefix("test ") {
         let (name, outcome) = test.rsplit_once(" ... ")?;
         return outcome.contains("FAILED").then(|| name.trim().to_string());
     }
+    let text = match text.strip_prefix("TRY ") {
+        Some(retry) => retry.split_once(' ').filter(|(attempt, _)| attempt.parse::<u32>().is_ok_and(|n| n > 1))?.1,
+        None => text,
+    };
     text.strip_prefix("FAIL [")?.split_whitespace().last().map(str::to_string)
+}
+
+/// cas-503b: the test a nextest line reports passing on a retry: `TRY 2
+/// PASS [time] ...` as it runs, `FLAKY 2/2 [time] ...` in the summary.
+fn passed_on_retry(text: &str) -> Option<String> {
+    let text = text.trim();
+    let rest = match text.strip_prefix("FLAKY ") {
+        Some(rest) => rest,
+        None => text.strip_prefix("TRY ")?.split_once(' ')?.1.strip_prefix("PASS [")?,
+    };
+    rest.split_whitespace().last().map(str::to_string)
 }
 
 /// cas-d5f6: a `gh run view --log-failed` line is `job<TAB>step<TAB>timestamp
@@ -2249,6 +2429,9 @@ mod tests {
         }
         fn runs_for_sha(&self, sha: &str) -> Result<Vec<CiRun>, CiWatchError> {
             Ok(self.runs.iter().filter(|run| run.head_sha == sha).cloned().collect())
+        }
+        fn pending_merge_group_run(&self, pr_number: u64) -> Result<Option<u64>, CiWatchError> {
+            Ok(pending_queue_run(&self.runs, pr_number))
         }
     }
 
@@ -2847,6 +3030,109 @@ mod tests {
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].number, 932);
         assert_eq!(pulls[0].merge_commit.as_ref().unwrap().oid, "merge-tip");
+    }
+
+    /// cas-e722: a fail-fast queue run ends `cancelled`, as does a job its
+    /// `timeout-minutes` stopped; only the timeout's annotation is an infra
+    /// cause. A red test is a known flake when its open `flaky` issue saw it
+    /// fail in a run other than this PR's own queue runs.
+    #[test]
+    fn gh_reads_job_timeouts_and_known_flakes_cas_e722() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let gh = temp.path().join("gh");
+        crate::test_paths::warm_stub(&gh, &format!(
+            "#!/bin/sh\ncase \"$2\" in -X) path=\"$4\" ;; *) path=\"$2\" ;; esac\ncat '{}/'\"$(printf '%s' \"$path\" | tr / _)\" || exit 97\n",
+            temp.path().display(),
+        ));
+        let write = |path: &str, body: serde_json::Value| {
+            std::fs::write(temp.path().join(path.replace('/', "_")), body.to_string()).unwrap()
+        };
+        const TIMEOUT: &str = "The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 15 minutes.";
+        write("repos/org/repo/actions/runs/9/jobs", serde_json::json!({"jobs": [
+            {"id": 1, "name": "Rust Suite", "conclusion": "cancelled"},
+            {"id": 2, "name": "suite archive build", "conclusion": "cancelled"}]}));
+        write("repos/org/repo/check-runs/1/annotations", serde_json::json!([{"message": "The operation was canceled."}]));
+        write("repos/org/repo/check-runs/2/annotations", serde_json::json!([{"message": TIMEOUT}]));
+        let run = |id: u64, event: &str, branch: &str| serde_json::json!({"id": id, "head_branch": branch,
+            "head_sha": "s", "html_url": "u", "status": "completed", "conclusion": "failure", "event": event});
+        write("repos/org/repo/actions/runs", serde_json::json!({"workflow_runs": [
+            run(100, "push", "main"), run(101, "merge_group", "gh-readonly-queue/main/pr-2667-a")]}));
+        write("repos/org/repo/actions/runs/102", run(102, "merge_group", "gh-readonly-queue/main/pr-2700-b"));
+        let flake = |name: &str, runner: &str, runs: &[&str]| serde_json::json!({"body": format!(
+            "Observed runs\n\n<!-- cas-queue-flake: {} -->\n",
+            serde_json::json!({"schema": 1, "runs": runs, "test": {"runner": runner, "binary": "cas-cli", "name": name}}),
+        )});
+        write("repos/org/repo/issues", serde_json::json!([
+            flake("on_main", "rust", &["9", "100"]),
+            flake("only_in_this_pr", "rust", &["9", "101"]),
+            flake("in_another_queue_entry", "rust", &["102"]),
+            flake("browser", "playwright", &["100"]),
+        ]));
+        let transport = GhCiTransport {
+            repo: "org/repo".to_string(), cwd: temp.path().to_path_buf(), gh_binary: gh,
+            completed: Default::default(), recent: Default::default(),
+        };
+        assert_eq!(transport.failed_job_annotations(9).unwrap(), [TIMEOUT]);
+        let tests = ["on_main", "only_in_this_pr", "in_another_queue_entry", "browser", "unfiled"].map(str::to_string);
+        assert_eq!(transport.known_flaky_tests(9, 2667, &tests).unwrap(), ["on_main", "in_another_queue_entry"]);
+    }
+
+    /// cas-503b: a test that failed, then passed on its one queue retry gets
+    /// one P0 deletion task, whichever runs saw it. Each run is read once;
+    /// a closed task is refiled only by a run newer than it.
+    #[test]
+    fn retry_passed_test_files_one_deletion_task_cas_503b() {
+        use std::io::Write;
+        const TEST: &str = "cas::integration_cli hub_clean_home_test::healthy_current_hub_with_unresolvable_public_url_keeps_its_pid";
+        let temp = tempfile::TempDir::new().unwrap();
+        let gh = temp.path().join("gh");
+        crate::test_paths::warm_stub(&gh, &format!(
+            "#!/bin/sh\ncase \"$2\" in -X) path=\"$4\" ;; *) path=\"$2\" ;; esac\ncat '{}/'\"$(printf '%s' \"$path\" | tr / _)\" || exit 97\n",
+            temp.path().display(),
+        ));
+        let write = |path: &str, body: &[u8]| std::fs::write(temp.path().join(path.replace('/', "_")), body).unwrap();
+        let run = |id: u64, event: &str, created: &str| serde_json::json!({"id": id, "name": "CI", "head_branch": "b",
+            "head_sha": "s", "html_url": format!("https://github.com/org/repo/actions/runs/{id}"), "status": "completed",
+            "conclusion": "success", "event": event, "created_at": created});
+        write("repos/org/repo/actions/runs", serde_json::json!({"workflow_runs": [
+            run(8, "merge_group", "2026-11-30T21:00:00Z"), run(7, "merge_group", "2026-11-30T20:00:00Z"),
+            run(6, "push", "2026-11-30T19:00:00Z")]}).to_string().as_bytes());
+        for (run_id, artifact) in [(8, 58), (7, 57)] {
+            write(&format!("repos/org/repo/actions/runs/{run_id}/artifacts?per_page=100"), serde_json::json!({"artifacts": [
+                {"id": artifact, "name": "retry-passed-rust-2", "size_in_bytes": 900, "expired": false},
+                {"id": 1, "name": "queue-flakes-rust-2", "size_in_bytes": 9_000_000, "expired": false}]}).to_string().as_bytes());
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file("retry-passed.json", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(serde_json::json!({"schema": 1, "run_id": run_id.to_string(), "shard": "2/3",
+                "tests": [{"id": TEST, "log": "thread panicked: hub pid changed"}]}).to_string().as_bytes()).unwrap();
+            write(&format!("repos/org/repo/actions/artifacts/{artifact}/zip"), &zip.finish().unwrap().into_inner());
+        }
+        let transport = GhCiTransport {
+            repo: "org/repo".to_string(), cwd: temp.path().to_path_buf(), gh_binary: gh,
+            completed: Default::default(), recent: Default::default(),
+        };
+        let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+        let store = crate::store::open_task_store_cached(&cas_dir).unwrap();
+        let deletions = || store.list(None).unwrap().into_iter()
+            .filter(|task| task.external_ref.as_deref() == Some(format!("flaky-test:{TEST}").as_str())).collect::<Vec<_>>();
+        let lookups = super::super::merge_queue_ejection::FailedRunLookups::default();
+        let flakes = lookups.retry_flakes(&transport);
+        assert_eq!(flakes.iter().map(|flake| (flake.test.as_str(), flake.run_url.as_str())).collect::<Vec<_>>(), [
+            (TEST, "https://github.com/org/repo/actions/runs/8"), (TEST, "https://github.com/org/repo/actions/runs/7")]);
+        assert!(lookups.retry_flakes(&transport).is_empty(), "a run is read once");
+        for _ in 0..2 {
+            super::super::merge_queue_ejection::file_retry_flakes(&cas_dir, &flakes);
+        }
+        let [mut task] = deletions().try_into().unwrap();
+        assert_eq!((task.title.as_str(), task.priority, task.task_type),
+            (format!("Delete flaky test {TEST}").as_str(), cas_types::Priority::CRITICAL, cas_types::TaskType::Chore));
+        task.status = cas_types::TaskStatus::Closed;
+        store.update(&task).unwrap();
+        super::super::merge_queue_ejection::file_retry_flakes(&cas_dir, &flakes);
+        assert_eq!(deletions().len(), 1, "runs older than the closed task are covered by it");
+        let later = RetryFlake { run_created: Some(chrono::Utc::now() + chrono::Duration::hours(1)), ..flakes[0].clone() };
+        super::super::merge_queue_ejection::file_retry_flakes(&cas_dir, &[later]);
+        assert_eq!(deletions().len(), 2, "a flake after the closed task is filed again");
     }
 
     /// cas-a9eb: 111 parked deliveries, nearly all train lanes that never get a
@@ -3568,9 +3854,26 @@ esac
         assert_eq!(confirmed.ejections.len(), 1, "still dequeued on the confirming poll");
         let mut failed = run_with("gh-readonly-queue/main/pr-1479-base", "queue-sha", 41904635260, Some("failure"));
         failed.event = "merge_group".to_string();
-        let later = poll(&transport(vec![failed], dequeued), &confirmed.queued_prs, &confirmed.held_exits);
+        let later = poll(&transport(vec![failed.clone()], dequeued.clone()), &confirmed.queued_prs, &confirmed.held_exits);
         assert!(later.ejections.iter().all(|e| e.occurrence == confirmed.ejections[0].occurrence),
             "a failed run listed after the exit is the same episode, not a second notice: {:?}", later.ejections);
+
+        // cas-e722: a fail-fast run ejects its entry while still cancelling.
+        // The exit waits for that run past the confirming poll, then is
+        // judged by it (it ends `cancelled`), not by the older failed run.
+        let mut cancelling = run_with("gh-readonly-queue/main/pr-1479-next", "queue-sha-2", 41904635270, None);
+        (cancelling.event, cancelling.status) = ("merge_group".to_string(), "in_progress".to_string());
+        cancelling.created_at = Some(chrono::Utc::now());
+        let held = BTreeSet::from([1479]);
+        let waiting = poll(&transport(vec![failed.clone(), cancelling.clone()], dequeued.clone()), &held, &held);
+        assert!(waiting.ejections.is_empty() && waiting.held_exits.contains(&1479));
+        let mut stuck = cancelling.clone();
+        stuck.created_at = Some(chrono::Utc::now() - chrono::Duration::hours(2));
+        assert_eq!(poll(&transport(vec![failed.clone(), stuck], dequeued.clone()), &held, &held).ejections.len(), 1,
+            "a run stuck for over an hour holds nothing");
+        (cancelling.status, cancelling.conclusion) = ("completed".to_string(), Some("cancelled".to_string()));
+        let judged = poll(&transport(vec![failed, cancelling], dequeued), &waiting.queued_prs, &waiting.held_exits);
+        assert_eq!(judged.ejections[0].failed_run_id, Some(41904635270));
     }
 
     #[test]

@@ -977,6 +977,9 @@ impl CasCore {
                     || project_scope.shows(t)
             })
             .filter(|t| !claimed_ids.contains(t.id.as_str()))
+            .filter(|task| {
+                crate::pending_delivery::pending_branch(&self.cas_root, task_store.as_ref(), task).is_none()
+            })
             .collect();
 
         // cas-61d3 (GH #111): `sort`/`sort_order` are accepted by this action's

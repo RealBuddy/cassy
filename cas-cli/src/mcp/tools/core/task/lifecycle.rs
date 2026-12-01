@@ -2535,6 +2535,9 @@ impl CasCore {
         if !req.include_foreign {
             tasks.retain(|task| project_scope.shows(task));
         }
+        tasks.retain(|task| {
+            crate::pending_delivery::pending_branch(&self.cas_root, task_store.as_ref(), task).is_none()
+        });
 
         // Apply sorting. cas-06f9 (GH #104): unspecified means priority order
         // here, not creation order — this is the "what should I pick up next"

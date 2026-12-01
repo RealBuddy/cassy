@@ -1,0 +1,6 @@
+title: Retargeted worker deliveries
+statement: A successor worker starts from the current delivery target and carries the parked task changes without importing the retired target's changes.
+found: Automatic adoption moved the worker from current main to the parked tip on a deleted epic branch before Codex validated the project hooks.
+tasks: [cas-b038]
+fixed_by: [cas-b038]
+journeys: [FACTORY-SPAWN]

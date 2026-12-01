@@ -1,0 +1,6 @@
+title: Factory approvals on a moving target
+statement: A clean rebuild with an unchanged delivery diff and no overlapping target commits keeps the existing dispatch and records both candidate SHAs.
+found: Rebuilding an unchanged delivery after main advanced could trigger another full review.
+tasks: [cas-4045]
+fixed_by: [cas-4045]
+journeys: [FACTORY-MERGE]
