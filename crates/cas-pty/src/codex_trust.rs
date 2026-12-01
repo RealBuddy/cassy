@@ -205,8 +205,6 @@ fn cas_hook_trust_entries(hooks_path: &Path) -> io::Result<Vec<HookTrustEntry>> 
     cas_hook_trust_entries_from(hooks_path, &contents)
 }
 
-/// [`cas_hook_trust_entries`] for `contents` that live (or lived in Git) at
-/// `hooks_path`, which only keys the entries and names errors.
 fn cas_hook_trust_entries_from(
     hooks_path: &Path,
     contents: &str,
@@ -541,10 +539,6 @@ fn visible_hook_path(path: &Path) -> String {
 /// generated copy (cas-6591). Codex 0.162 runs the main checkout's file, so a
 /// stale body (observed: PreToolUse `^Bash$`, timeout 3) would be trusted and
 /// silently guard less than the current hooks. Neither trust nor rewrite it.
-///
-/// The refusal names only a recovery that clears it (GH #2589): `git pull` and
-/// `git checkout` cannot help when the worker's hooks come from its base branch
-/// (an epic) and exist nowhere on the main checkout's branch or upstream.
 fn ensure_main_hooks_current(main: &Path, main_hooks: &Path, own: &Path) -> io::Result<()> {
     if !has_cas_tool_hooks(own)? {
         return Ok(());
@@ -583,8 +577,6 @@ fn ensure_main_hooks_current(main: &Path, main_hooks: &Path, own: &Path) -> io::
     ))
 }
 
-/// The committed copy of the main checkout's hooks at `rev`, read from Git
-/// without touching the checkout. `None` when Git or the revision is absent.
 fn main_hooks_at(main: &Path, rev: &str) -> Option<String> {
     let output = std::process::Command::new("git")
         .arg("-C")
@@ -602,9 +594,6 @@ fn main_hooks_at(main: &Path, rev: &str) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-/// What clears a hooks divergence, decided from the main checkout's own Git
-/// state: restore its edited file, pull the upstream that carries the worker's
-/// hooks, or (neither carries them) land the worker's hooks change first.
 fn main_hooks_advice(main: &Path, main_hooks: &Path, own_hashes: &[String]) -> String {
     let matches_own = |text: &str| {
         cas_hook_trust_entries_from(main_hooks, text)
@@ -1814,8 +1803,6 @@ mod tests {
         git(checkout, &["commit", "-q", "-m", "hooks"]);
     }
 
-    /// A real main checkout named `name` whose `main` commits `hooks` and
-    /// tracks a bare origin.
     fn real_main(dir: &TempDir, name: &str, hooks: &str) -> PathBuf {
         let origin = dir.join("origin.git");
         std::fs::create_dir_all(&origin).unwrap();
@@ -1832,8 +1819,6 @@ mod tests {
         main
     }
 
-    /// Push `hooks` to origin from a second clone, then fetch it into `main`
-    /// without merging, as a main checkout that fell behind its remote.
     fn publish_hooks(dir: &TempDir, main: &Path, hooks: &str) {
         let other = dir.join("other");
         git(
@@ -1850,7 +1835,6 @@ mod tests {
         git(main, &["fetch", "-q"]);
     }
 
-    /// The worker's linked worktree, cut from `start` like a factory spawn.
     fn add_worker(main: &Path, linked: &Path, start: &str) {
         git(
             main,
@@ -1866,7 +1850,6 @@ mod tests {
         );
     }
 
-    /// The commands the refusal prints for the operator to paste.
     fn printed_commands(message: &str) -> Vec<&str> {
         message
             .split('`')
@@ -1876,8 +1859,6 @@ mod tests {
 
     #[test]
     fn hooks_divergence_refusal_prints_only_a_recovery_that_clears_it_gh_2589() {
-        // GH #2589: the worker's hooks came from an epic that main (level with
-        // origin) lacks; the printed `pull` and `checkout` could not clear it.
         let epic = CURRENT_HOOKS.replace("\"^Bash$\"", "\"^Bash$|^mcp__cs__\"");
         let stale = CURRENT_HOOKS.replace("\"timeout\":120", "\"timeout\":3");
         for scenario in ["epic", "behind", "edited"] {
@@ -1908,7 +1889,6 @@ mod tests {
             );
             let commands = printed_commands(&message);
             if scenario == "epic" {
-                // Neither Git step helps; landing the change on main does.
                 assert!(commands.is_empty(), "{message}");
                 for args in [["pull"].as_slice(), &["checkout", ".codex/hooks.json"]] {
                     git(&main, args);
@@ -2007,7 +1987,6 @@ mod tests {
         publish_hooks(&dir, &main, CURRENT_HOOKS);
         let linked = dir.join("linked");
         add_worker(&main, &linked, "origin/main");
-        // A locally edited, outdated file needs both steps: restore, then pull.
         let edited = format!("{stale}\n");
         std::fs::write(main.join(".codex/hooks.json"), &edited).unwrap();
         let main_hooks = main.join(".codex/hooks.json");
