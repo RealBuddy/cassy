@@ -1754,7 +1754,7 @@ fn recommend_spawn_accounts(
         let unresolved = |spec: &cas_mux::WorkerSpec| automatic(spec)
             && !(lane_request && cli == cas_mux::SupervisorCli::Codex
                 && inherited(spec).is_some() && exhausted(spec).is_none());
-        let excluded = || selection.excluded.iter().map(|(account, why)| format!("{}: {why}", account.folder.display())).collect::<Vec<_>>().join("; ");
+        let excluded = || selection.excluded_notice(now);
         if selection.all_exhausted() {
             return Err(format!("No {} worker can start: all configured accounts are exhausted ({}). Wait for capacity or select an eligible account.", provider.name(), excluded()));
         }
@@ -1766,8 +1766,8 @@ fn recommend_spawn_accounts(
                 }
                 spec.config_dir = Some(recommended.account.folder.to_string_lossy().into_owned());
             }
-            notices.push(format!("{} recommended account={} ({}): {}", provider.name(), recommended.account.display_name,
-                recommended.account.folder.display(), recommended.reason));
+            notices.push(format!("{} recommended account={} ({}): {}{}", provider.name(), recommended.account.display_name,
+                recommended.account.folder.display(), recommended.reason, crate::account_selection::evidence(recommended.account, now)));
         } else {
             if let Some(folder) = specs.iter().filter(|spec| automatic(spec)).find_map(exhausted) {
                 return Err(format!("No {} worker can start: {} has exhausted capacity and no eligible alternate is available ({}). Wait for capacity or select an eligible account.",
@@ -17448,6 +17448,97 @@ mod tests {
             Ok(vec![support, daniel, pippenz])
         }).unwrap();
         assert_eq!(specs[0].config_dir.as_deref(), Some("/fixture/.codex-pippenz"), "{receipt}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_claude_spawn_observations_stay_consistent_gh_2590() {
+        use crate::account_registry::{LoginState, collect_for};
+        use crate::accounts::Provider;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().to_path_buf();
+        let folder = home.join(".claude-fixture");
+        let alias = home.join(".claude-zalias");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"stable-account"}}"#).unwrap();
+        symlink(&folder, &alias).unwrap();
+        let binary = home.join("claude-fixture");
+        std::fs::write(&binary, r#"#!/bin/sh
+if /bin/mkdir "$CLAUDE_CONFIG_DIR/probed" 2>/dev/null; then
+    echo '{"loggedIn":true}'
+else
+    echo '{"loggedIn":false}'
+fi
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set("CAS_TEST_CLAUDE_BIN", &binary);
+        let now = chrono::Utc::now();
+        let identity = crate::account_registry::account(Provider::Claude, &home, folder.clone()).identity;
+        let write_usage = |used: f64, observed_at: chrono::DateTime<chrono::Utc>| {
+            std::fs::write(folder.join(".cas-claude-usage.json"), serde_json::to_vec(&serde_json::json!({
+                "identity": serde_json::to_string(&identity).unwrap(),
+                "observed_at": observed_at,
+                "windows": [{"name":"weekly", "used_percent":used,
+                    "reset_at":(now + chrono::Duration::days(1)).to_rfc3339(), "spend_dollars":null}]
+            })).unwrap()).unwrap();
+        };
+        let observed_at = now - chrono::Duration::hours(3);
+        write_usage(0.0, observed_at);
+        let recommend = || {
+            let mut specs = build_spawn_specs_with_project_config(1, Some("claude"), None, None, None, None, None).unwrap();
+            let mut rows = Vec::new();
+            let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+                |provider| {
+                    rows = collect_for(provider, &home, false)?;
+                    Ok(rows.clone())
+                });
+            (rows, specs[0].config_dir.clone(), receipt)
+        };
+        let start = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..2).map(|_| scope.spawn(|| { start.wait(); recommend() })).collect();
+            calls.into_iter().map(|call| call.join().unwrap()).collect::<Vec<_>>()
+        });
+        let login_at = results[0].0[0].login_observed_at.unwrap();
+        for (rows, selected, receipt) in &results {
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.login_state == LoginState::LoggedIn));
+            assert!(rows.iter().all(|row| row.login_observed_at == Some(login_at)));
+            assert_eq!(rows[1].flags.duplicate_of.as_ref(), Some(&folder));
+            assert_eq!(selected.as_deref(), folder.to_str());
+            let receipt = receipt.as_ref().unwrap();
+            assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+            assert!(!receipt.contains(alias.to_str().unwrap()));
+            assert!(receipt.contains("source=claude_statusline"));
+            assert!(receipt.contains(&format!("observed_at={}", observed_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))));
+            assert!(receipt.contains("age=3h"));
+        }
+        write_usage(100.0, now);
+        let (rows, selected, receipt) = recommend();
+        assert!(selected.is_none());
+        assert_eq!(rows[0].windows[0].used_percent, Some(100.0));
+        assert_eq!(rows[0].usage_observed_at, Some(now));
+        let receipt = receipt.unwrap_err();
+        assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+        assert!(!receipt.contains(alias.to_str().unwrap()));
+        assert!(receipt.contains("age=0s"));
+
+        std::fs::remove_file(folder.join(".cas-claude-usage.json")).unwrap();
+        std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+        let (rows, selected, receipt) = recommend();
+        assert!(selected.is_none());
+        assert_eq!(rows[0].login_state, LoginState::StaleLogin);
+        assert!(rows[0].windows.is_empty());
+        assert!(rows[0].usage_observed_at.is_none());
+        assert!(rows[0].login_observed_at.unwrap() >= login_at);
+        let receipt = receipt.unwrap();
+        assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+        assert!(!receipt.contains(alias.to_str().unwrap()));
+        assert!(receipt.contains("state=stale_login"));
+        assert!(receipt.contains("source=claude_auth_status"));
     }
 
     #[test]
