@@ -276,6 +276,11 @@ mod m299_tasks_review_dispatch;
 mod m300_tasks_priority_created_index;
 mod m301_history_epochs_build;
 mod m302_verification_dispatch_reviewed_proof;
+mod m303_entries_purge_session_noise;
+mod m304_verification_issue_impact;
+mod m305_spawn_completed_workers;
+mod m306_prompt_queue_recipient_seen_wake_line_only;
+pub(super) use m303_entries_purge_session_noise::purge_queue as purge_session_noise_queue;
 pub(crate) use m262_tasks_normalize_proof_targets::normalize_legacy_proof_targets;
 
 /// All migrations in order. IDs must be sequential and never reused.
@@ -589,6 +594,10 @@ pub const MIGRATIONS: &[Migration] = &[
     m300_tasks_priority_created_index::MIGRATION,
     m301_history_epochs_build::MIGRATION,
     m302_verification_dispatch_reviewed_proof::MIGRATION,
+    m303_entries_purge_session_noise::MIGRATION,
+    m304_verification_issue_impact::MIGRATION,
+    m305_spawn_completed_workers::MIGRATION,
+    m306_prompt_queue_recipient_seen_wake_line_only::MIGRATION,
 ];
 
 #[cfg(test)]

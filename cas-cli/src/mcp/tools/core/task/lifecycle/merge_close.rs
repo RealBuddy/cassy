@@ -51,6 +51,16 @@ pub(crate) struct MergedLane<'a> {
     pub tip: &'a str,
 }
 
+tokio::task_local! {
+    static PUBLISHED_LANE: (std::path::PathBuf, String, String);
+}
+
+pub(super) fn published_lane_tip(repo: &std::path::Path, branch: &str) -> Option<String> {
+    PUBLISHED_LANE.try_with(|(source_repo, source_branch, tip)| {
+        (source_repo == repo && source_branch == branch).then(|| tip.clone())
+    }).ok().flatten()
+}
+
 /// A reused worker lane is not task identity. The recorded start excludes
 /// preceding work, including a prior task's tip at exactly that boundary.
 /// Legacy tasks need a durable task anchor or an explicitly named commit.
@@ -340,7 +350,10 @@ impl CasCore {
             let agents = crate::store::open_agent_store(&self.cas_root).map_err(|e| e.to_string())?;
             let session = super::supervisor_push::resolve_lifecycle_factory_session(
                 agents.as_ref(), task.assignee.as_deref().unwrap_or("cassy"));
-            let recipient = super::supervisor_push::resolve_notice_recipient(agents.as_ref(), session.as_deref());
+            // GH #2485: a peer's delivery is its own supervisor's notice.
+            let Some(recipient) = crate::supervisor_notices::delivery_recovery_recipient(
+                &self.cas_root, task, session.as_deref(),
+            ).map_err(|e| e.to_string())? else { return Ok(None) };
             let detail = format!("Post-merge close recovery for {}: delivery {anchor} landed at {merge}. The supervisor owns this gate; the delivery remains parked. Resolve the gate and retry supervisor close. The worker has no new source delivery or close action.\n{gate}", task.id);
             crate::supervisor_notices::enqueue_with_context(
                 &self.cas_root, &recipient, "post_merge_close_recovery", &detail,
@@ -366,43 +379,46 @@ impl CasCore {
         admission: cas_types::MergeCiAdmission,
         lane: Option<MergedLane<'_>>,
     ) -> CassyMergeClose {
-        let Ok(store) = self.open_task_store() else {
-            return CassyMergeClose::NotEligible;
-        };
-        if admission != cas_types::MergeCiAdmission::Override
-            && let Some(lane) = lane
-            && let Err(error) = self.park_merged_lane(store.as_ref(), task_id, merge_commit, &lane)
-        {
-            return CassyMergeClose::Held(error);
-        }
-        // One conditional field write, never a read-modify-write of the row:
-        // a worker close landing first must stay closed.
-        match store.record_merge_admission(task_id, merge_commit, admission) {
-            Ok(true) => {
-                if admission == cas_types::MergeCiAdmission::Override {
-                    // An override remains a manual close, including after a
-                    // verdict arrives. Recording evidence grants no close authority.
-                    return CassyMergeClose::NotEligible;
-                }
-                if admission == cas_types::MergeCiAdmission::Advisory {
-                    let note = format!(
-                        "CI unconfirmed at merge {merge_commit}; the merge was recorded under advisory CI policy (worktree_merge, or a landing Cassy observed on the target)."
-                    );
-                    if let Err(error) = store.append_trusted_note(task_id, &note) {
-                        return CassyMergeClose::Held(format!(
-                            "the advisory CI close note could not be recorded ({error}); retry task close."
-                        ));
-                    }
-                }
-                self.close_green_merged_delivery(task_id).await
+        let source = lane.as_ref().map(|lane| (lane.repo.to_path_buf(), lane.branch.to_string(), lane.tip.to_string()));
+        let close = async {
+            let Ok(store) = self.open_task_store() else {
+                return CassyMergeClose::NotEligible;
+            };
+            if admission != cas_types::MergeCiAdmission::Override
+                && let Some(lane) = lane
+                && let Err(error) = self.park_merged_lane(store.as_ref(), task_id, merge_commit, &lane)
+            {
+                return CassyMergeClose::Held(error);
             }
-            Ok(false) => match store.get(task_id) {
-                Ok(task) if task.status == TaskStatus::Closed => CassyMergeClose::AlreadyClosed,
-                _ => CassyMergeClose::NotEligible,
-            },
-            Err(error) => CassyMergeClose::Held(format!(
-                "the published merge could not be recorded ({error}); retry task close."
-            )),
+            match store.record_merge_admission(task_id, merge_commit, admission) {
+                Ok(true) => {
+                    if admission == cas_types::MergeCiAdmission::Override {
+                        return CassyMergeClose::NotEligible;
+                    }
+                    if admission == cas_types::MergeCiAdmission::Advisory {
+                        let note = format!(
+                            "CI unconfirmed at merge {merge_commit}; the merge was recorded under advisory CI policy (worktree_merge, or a landing Cassy observed on the target)."
+                        );
+                        if let Err(error) = store.append_trusted_note(task_id, &note) {
+                            return CassyMergeClose::Held(format!(
+                                "the advisory CI close note could not be recorded ({error}); retry task close."
+                            ));
+                        }
+                    }
+                    self.close_green_merged_delivery(task_id).await
+                }
+                Ok(false) => match store.get(task_id) {
+                    Ok(task) if task.status == TaskStatus::Closed => CassyMergeClose::AlreadyClosed,
+                    _ => CassyMergeClose::NotEligible,
+                },
+                Err(error) => CassyMergeClose::Held(format!(
+                    "the published merge could not be recorded ({error}); retry task close."
+                )),
+            }
+        };
+        match source {
+            Some(source) => PUBLISHED_LANE.scope(source, close).await,
+            None => close.await,
         }
     }
 
@@ -849,7 +865,7 @@ impl CasCore {
                     hold("the release verdict has no delivery anchor for this task");
                     continue;
                 };
-                if !crate::qa_batch::release_tag_ships_delivery(&repo, task.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str()), anchor, &receipt.staging_sha, &task.id) {
+                if !crate::qa_batch::release_tag_ships_delivery(&self.cas_root, &repo, &task, anchor, &receipt.staging_sha) {
                     hold("the release tag no longer contains this delivery");
                     continue;
                 }

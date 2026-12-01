@@ -323,10 +323,15 @@ pub(crate) fn resolve_release_inventory(
             }
         };
         let mapped = anchor.as_deref().and_then(&release_mapping);
-        if !expected.contains(&id) && mapped.is_none()
-            && !d.historical_factory_branch_anchors.iter()
-                .filter_map(|sha| recorded_commit(sha))
-                .any(|historical| release_mapping(&historical).is_some())
+        let no_code = crate::qa_pass::is_no_code(t) || d.evidence_only.is_some();
+        // A no-code task has no delivery to map: its anchor can be only the
+        // start base. It ships only when the scope declares it.
+        if !expected.contains(&id)
+            && (no_code
+                || (mapped.is_none()
+                    && !d.historical_factory_branch_anchors.iter()
+                        .filter_map(|sha| recorded_commit(sha))
+                        .any(|historical| release_mapping(&historical).is_some())))
         {
             continue;
         }
@@ -338,7 +343,10 @@ pub(crate) fn resolve_release_inventory(
             issue(ReleaseInventoryCode::Cancelled);
             continue;
         }
-        if quarantined.contains(&id) {
+        // A marker holds a member the release would still close. A closed
+        // member whose delivery maps into the release has nothing to hold, and
+        // a marker written before it shipped cannot undo that (GH #2410).
+        if quarantined.contains(&id) && !(t.status == TaskStatus::Closed && mapped.is_some()) {
             issue(ReleaseInventoryCode::Quarantined);
         }
         let parent = dependencies
@@ -352,9 +360,7 @@ pub(crate) fn resolve_release_inventory(
             }
         }
         let explicit = scope.no_code_members.get(&id);
-        let (anchor, shipped_commit, membership, proofs) = if crate::qa_pass::is_no_code(t)
-            || t.deliverables.evidence_only.is_some()
-        {
+        let (anchor, shipped_commit, membership, proofs) = if no_code {
             let Some(proofs) = explicit.filter(|proofs| {
                 !proofs.is_empty()
                     && proofs.iter().all(|p| {
@@ -423,8 +429,8 @@ pub(crate) fn resolve_release_inventory(
     for (delivery, measured) in members {
         if measured
             && let Some(anchor) = delivery.anchor.as_deref()
-            && let Err(code) = release_delivery_effect_reviewed(
-                repo, delivery.base_sha.as_deref(), anchor, &scope.final_release_sha, &delivery.task_id,
+            && let Err(code) = release_delivery_effect_for_task(
+                root, repo, &tasks[&delivery.task_id], delivery.base_sha.as_deref(), anchor, &scope.final_release_sha,
                 review.reviewed_drop(&delivery.task_id, Some(anchor)).as_deref(),
             )
         {
@@ -490,6 +496,16 @@ pub(crate) fn commit(repo: &Path, rev: &str) -> Option<String> {
 /// An unresolvable newer anchor must never resurrect an older reviewed tip,
 /// and a recorded anchor is a commit id, never a ref name.
 pub(crate) fn delivery_anchor(repo: &Path, task: &Task) -> Option<String> {
+    use crate::mcp::tools::core::task::lifecycle::close_ops::{task_delivery_branch, delivery_branch_tip};
+    if !matches!(task.status, cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled)
+        && let Some(branch) = task.deliverables.parked_branch.clone()
+            .or_else(|| task.deliverables.factory_branch_start.as_ref().map(|start| start.branch.clone()))
+            .or_else(|| task_delivery_branch(repo, task))
+    {
+        if let Some(tip) = delivery_branch_tip(repo, task, &branch) {
+            return Some(tip);
+        }
+    }
     task.deliverables
         .factory_branch_anchor
         .as_ref()
@@ -552,10 +568,14 @@ pub(crate) fn delivery_generation(task: &Task) -> String {
     format!("cycle:{}", task.deliverables.delivery_cycle)
 }
 
-/// The delivery identity every receipt consumer shares: the recorded anchor, or,
-/// when none was ever recorded (PR merge), the merged branch tip. Invalid
-/// recorded anchors never fall back.
 pub(crate) fn resolved_delivery_anchor(repo: &Path, task: &Task, target: &str) -> Option<String> {
+    let d = &task.deliverables;
+    if d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty() {
+        let merged = merged_branch_anchor(repo, task, target);
+        if merged.is_some() || d.factory_branch_start.is_some() {
+            return merged;
+        }
+    }
     delivery_anchor(repo, task).or_else(|| {
         let d = &task.deliverables;
         (d.factory_branch_anchor.is_none() && d.historical_factory_branch_anchors.is_empty())
@@ -1090,9 +1110,9 @@ pub(crate) fn prepare_release_tag_receipt(
         let anchor = resolved_delivery_anchor(&repo, &task, &target)
             .ok_or_else(|| crate::gates::tag("G-117", format!("task {id} has no resolvable delivery anchor")))?;
         let reviewed_drop = release_close::reviewed_drop_for_tag(&reviews, &repo, id, &anchor, &candidate);
-        if release_delivery_effect_reviewed(&repo,
+        if release_delivery_effect_for_task(root, &repo, &task,
             task.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str()),
-            &anchor, &candidate, &task.id, reviewed_drop.as_deref()).is_err() {
+            &anchor, &candidate, reviewed_drop.as_deref()).is_err() {
             return Err(crate::gates::tag("G-117", format!("release tag {tag} does not contain task {id}'s delivery tree effect")));
         }
         heads.insert(id.clone(), anchor);
@@ -1120,20 +1140,65 @@ pub(crate) fn prepare_release_tag_receipt(
 
 /// History membership cannot prove shipment: a later revert retains ancestry.
 /// The final tree must preserve the delivery's effect, including ordinary edits.
-pub(crate) fn release_tag_ships_delivery(repo: &Path, base: Option<&str>, anchor: &str, tag_sha: &str, task_id: &str) -> bool {
-    release_delivery_effect(repo, base, anchor, tag_sha, task_id).is_ok()
+pub(crate) fn release_tag_ships_delivery(root: &Path, repo: &Path, task: &Task, anchor: &str, tag_sha: &str) -> bool {
+    let base = task.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str());
+    release_delivery_effect_for_task(root, repo, task, base, anchor, tag_sha, None).is_ok()
 }
 
-pub(crate) fn release_delivery_effect(
-    repo: &Path, base: Option<&str>, anchor: &str, target: &str, task_id: &str,
+fn release_delivery_effect_for_task(
+    root: &Path, repo: &Path, task: &Task, base: Option<&str>, anchor: &str, target: &str,
+    reviewed_drop: Option<&str>,
 ) -> Result<(), ReleaseInventoryCode> {
-    release_delivery_effect_reviewed(repo, base, anchor, target, task_id, None)
+    let presence = release_delivery_effect_reviewed(repo, base, anchor, target, &task.id, reviewed_drop);
+    if !matches!(presence, Err(ReleaseInventoryCode::UnprovenContent)) {
+        return presence;
+    }
+    let source_effect = || {
+        use crate::mcp::tools::core::{task::{self, lifecycle::close_ops, repo_context}, workflow::premerge_verification::cycle};
+        let base = base?;
+        let grants = close_ops::task_commit_identity(task, None).approved_merge_parents;
+        if grants.is_empty() || ancestor(repo, anchor, target) != Some(true) {
+            return None;
+        }
+        let parents = Command::new("git").args(["show", "-s", "--format=%P", anchor, "--"])
+            .current_dir(repo).output().ok().filter(|output| output.status.success())?;
+        let parents: Vec<_> = std::str::from_utf8(&parents.stdout).ok()?.split_whitespace().collect();
+        let [first_parent, source_head] = parents.as_slice() else { return None; };
+        let tree = |revision: &str| Command::new("git")
+            .args(["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{tree}}")])
+            .current_dir(repo).output().ok().filter(|output| output.status.success())
+            .map(|output| output.stdout);
+        let same_tree = |left: &str, right: &str| tree(left).is_some_and(|id| tree(right) == Some(id));
+        if *first_parent != base || !grants.iter().any(|grant| grant == source_head)
+            || !same_tree(anchor, source_head) {
+            return None;
+        }
+        let project = crate::cloud::resolve_canonical_id(root)?;
+        let sources = release_close::read_tasks(root).ok()?.list(Some(cas_types::TaskStatus::Closed)).ok()?;
+        let mut sources = sources.iter().filter(|source| {
+            source.id != task.id && source.task_type != cas_types::TaskType::Epic
+                && !crate::qa_pass::is_no_code(source) && source.deliverables.evidence_only.is_none()
+                && source.deliverables.factory_branch_anchor.as_deref() == Some(*source_head)
+                && task::task_owned_by_project(source, root, Some(&project))
+        });
+        let source = sources.next()?;
+        let start = source.deliverables.factory_branch_start.as_ref()?;
+        if sources.next().is_some() || start.base_sha == *source_head
+            || commit(repo, &start.base_sha).as_deref() != Some(start.base_sha.as_str())
+            || ancestor(repo, &start.base_sha, source_head) != Some(true)
+            || !repo_context::repo_answers_to(repo, &start.work_target.repo_selector)
+            || !same_tree(base, &start.base_sha) {
+            return None;
+        }
+        let approved = cycle::approved(root, repo, source, source_head, target).ok()?.is_some()
+            || (release_close::no_local_review(&release_close::read_connection(root).ok()?, &source.id).ok()?
+                && release_close::carried_approval(source, source_head));
+        approved.then(|| release_delivery_effect_reviewed(repo, Some(&start.base_sha), source_head, target, &source.id, None))
+    };
+    source_effect().unwrap_or(presence)
 }
 
-/// As [`release_delivery_effect`], where a supervisor's reviewed drop may
-/// accept measured loss. The default stays held: the review must name
-/// commits that resolve, reach the target and touch the dropped paths.
-pub(crate) fn release_delivery_effect_reviewed(
+fn release_delivery_effect_reviewed(
     repo: &Path, base: Option<&str>, anchor: &str, target: &str, task_id: &str,
     reviewed_drop: Option<&str>,
 ) -> Result<(), ReleaseInventoryCode> {
@@ -1185,8 +1250,6 @@ fn release_effect_range<'a>(
     Ok((base != Some(anchor)).then_some((base, shipped)))
 }
 
-/// cas-0e29e: walk every member's delivered paths once, together, before
-/// `release_delivery_effect` judges each member (`(base, anchor, task_id)`).
 fn prewalk_release_effects(repo: &Path, target: &str, members: &[(Option<&str>, &str, &str)]) {
     use crate::mcp::tools::core::task::lifecycle::close_ops::{self, TaskDeliveryRange};
     let ranges: Vec<_> = members
@@ -1296,7 +1359,7 @@ fn walk_receipts(
                 if !known
                     || ![anchor.as_str(), head].contains(&reviewed.as_str())
                     || commit(repo, &tag_ref).as_deref() != Some(receipt.staging_sha.as_str())
-                    || !release_tag_ships_delivery(repo, task.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str()), reviewed, &receipt.staging_sha, &task.id)
+                    || !release_tag_ships_delivery(root, repo, task, reviewed, &receipt.staging_sha)
                 {
                     break 'judge Some("TAG_UNBOUND");
                 }

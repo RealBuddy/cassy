@@ -492,7 +492,7 @@ impl WorktreeManager {
         let Some(plan) = self.worker_removal_plan(worker_name) else {
             return Ok(RemoveOutcome::NotTracked);
         };
-        let outcome = remove_worker_worktree_io(&plan);
+        let outcome = remove_worker_worktree_io(&self.repo_root.join(".cas"), &plan);
         if matches!(outcome, Ok(RemoveOutcome::Removed | RemoveOutcome::RemovedPreserved(_))) {
             self.forget_worker(worker_name);
         }
@@ -532,10 +532,17 @@ pub struct WorkerRemovalPlan {
 /// tree is removed and its branch deleted best effort; a tree with live
 /// external symlinks or uncommitted files is kept and described. The caller
 /// forgets the worker only on [`RemoveOutcome::Removed`].
-pub fn remove_worker_worktree_io(plan: &WorkerRemovalPlan) -> WorktreeResult<RemoveOutcome> {
+pub fn remove_worker_worktree_io(
+    cas_root: &Path,
+    plan: &WorkerRemovalPlan,
+) -> WorktreeResult<RemoveOutcome> {
     let worktree = &plan.worktree;
     let git = GitOperations::new(plan.repo_root.clone());
     if worktree.path.exists() {
+        crate::ui::factory::server_registry::ensure_worktree_unused_by_shared_servers(
+            cas_root,
+            &worktree.path,
+        )?;
         // cas-df97: live external symlinks block regardless of dirty
         // state — this is the actual production path
         // (finalize_worker_worktree) that the reported incident went

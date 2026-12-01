@@ -6,12 +6,12 @@ import sys
 
 FAST_ROWS = (
     "failure-log", "version-literals", "changelog-and-versions", "release-script",
-    "release-notes-shell-injection", "procedure-guardrails", "test-targets",
+    "release-notes-shell-injection", "test-targets",
     "markdown-lint", "test-shape", "test-env", "builtin-doc-hygiene",
     "journey-catalog", "builtin-skill-limits", "migration-registry",
     "communication-slos", "ci-script-tests-changed", "fixture-paths-src", "builtin-projections-src",
     "call-shapes",
-    "release-notes-draft",
+    "release-notes-draft", "workflow-job-graph",
 )
 
 

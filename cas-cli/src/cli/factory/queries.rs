@@ -813,6 +813,7 @@ pub(super) fn execute_message(
     } else {
         target.to_string()
     };
+    let supervisor_inbox_only = kind.is_none() && resolved_target == session.metadata.supervisor.name;
 
     let message_id = if let Some(kind) = kind {
         anyhow::ensure!(target == "operator", "--kind requires --target operator");
@@ -909,6 +910,12 @@ pub(super) fn execute_message(
             enqueued: bool,
             message_id: i64,
             #[serde(skip_serializing_if = "Option::is_none")]
+            delivery_mode: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wake_route: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            transport_observed: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             ack_event_id: Option<i64>,
         }
 
@@ -920,6 +927,9 @@ pub(super) fn execute_message(
                 target: resolved_target,
                 enqueued: true,
                 message_id,
+                delivery_mode: supervisor_inbox_only.then_some("inbox_only"),
+                wake_route: supervisor_inbox_only.then_some("authenticated_coordination"),
+                transport_observed: wait_ack.then_some(ack_event_id.is_some()),
                 ack_event_id,
             })?
         );
@@ -934,6 +944,18 @@ pub(super) fn execute_message(
         message_id, resolved_target, session.name
     ))
     .render(&mut fmt)?;
+    if supervisor_inbox_only {
+        StatusLine::info(
+            "Inbox-only supervisor message. To request a wake, use authenticated MCP \
+             coordination (action=message) from a session that can address this supervisor.",
+        )
+        .render(&mut fmt)?;
+    }
+    if let Some(event_id) = ack_event_id {
+        StatusLine::success(format!("Transport observed (event {event_id}).")).render(&mut fmt)?;
+    } else if wait_ack {
+        StatusLine::warning("No transport event observed before the timeout.").render(&mut fmt)?;
+    }
     Ok(())
 }
 

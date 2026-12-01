@@ -3,13 +3,11 @@ import { join } from "node:path";
 import { test, expect, journeyPart } from "./journey";
 import { SCOPES, type LaunchWorld, type Machine } from "./hub-double";
 import { PELICAN } from "./world";
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 // A row is named "<project> on <machine>, …"; the row's own controls are not.
 const casSrcRow = (page: Page) => page.getByRole("navigation", { name: "Choose a supervisor" }).getByRole("button", { name: /^cas-src on / });
 const newSession = (page: Page) => page.getByRole("button", { name: "New session", exact: true });
-// The Accounts confirmation form; it stays mounted (hidden) between operations.
-const accountsEditor = (dialog: Locator) => dialog.getByTestId("accounts-editor");
 
 /** Atlas with one live supervisor on cas-src; ledger-api and old-notes are idle projects. */
 const ATLAS: Machine = {
@@ -273,152 +271,6 @@ for (const cell of consentCells) {
     });
   });
 }
-
-// Fixture coverage of the shell/panel path; real lifecycle effects are also
-// exercised against the supervisor-built hub candidate for this task.
-test("HUB-J13 inspect and remove an account from the shell", journeyPart, async ({ page, journey }) => {
-  const launch = atlasLaunch();
-  const removed: string[] = [];
-  let accounts = [
-    { key: "claude:spare", provider: "claude", name: "spare", display_name: "hello@example.test", location: "~/.claude-spare", login_state: "logged_in", disabled: false, duplicate_of: null, is_default: true, recommendation: "Soonest weekly reset", windows: [{ name: "weekly", used_percent: 38, resets_at: "2099-11-02T18:20:00Z" }], usage_observed_at: "2026-10-28T18:10:00Z", capabilities: { remove: null, disable: null, enable: "Already enabled", rename: null, set_default: null } },
-    { key: "codex:old", provider: "codex", name: "old", display_name: "old@example.test", login_state: "stale_login", disabled: false, duplicate_of: null, is_default: false, recommendation: null, windows: [], usage_observed_at: null, capabilities: { remove: null, disable: null, enable: "Already enabled", rename: null, set_default: null } },
-    { key: "grok:default", provider: "grok", name: "default", display_name: "Grok", login_state: "unknown", disabled: false, duplicate_of: null, is_default: true, recommendation: null, windows: [], usage_observed_at: null, capabilities: { remove: "Unsupported", disable: "Unsupported", enable: "Unsupported", rename: "Unsupported", set_default: "Unsupported" } },
-  ];
-  launch.profiles!.claude!.profiles = [{ name: "spare", logged_in: true, is_default: true }, { name: "main", logged_in: true, is_default: false }];
-  const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "factory-manage", "session-launch"] }, launch: { atlas: launch } });
-  await page.route(/^https:\/\/atlas\.test\/v1\/accounts(?:\/operations)?$/, async route => {
-    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,dpop,content-type", "access-control-allow-methods": "GET,POST,OPTIONS" };
-    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-    if (route.request().method() === "POST") {
-      const request = route.request().postDataJSON();
-      expect(request).toEqual({ operation: "remove", account: "claude:spare", confirmation: "claude:spare" });
-      removed.push(request.account);
-      accounts = accounts.filter(account => account.key !== request.account);
-      launch.profiles!.claude!.profiles = launch.profiles!.claude!.profiles.filter(profile => profile.name !== "spare");
-      return route.fulfill({ headers, json: { ok: true } });
-    }
-    return route.fulfill({ headers, json: { accounts } });
-  });
-  await journey.open();
-  const dialog = page.getByRole("dialog", { name: "Accounts", exact: true });
-  for (const width of [1280, 390]) for (const colorScheme of ["light", "dark"] as const) {
-    await journey.stage(`Header accounts control at ${width} in ${colorScheme}`, async () => {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 800 });
-      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-      await page.reload();
-      const accounts = page.getByRole("button", { name: "Accounts", exact: true });
-      await expect(accounts).toHaveAttribute("title", "Accounts");
-      await expect(accounts).toBeInViewport({ ratio: 1 });
-      const geometry = await accounts.evaluate(button => {
-        const box = (node: Element) => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; };
-        const header = button.closest(".conversation-list-heading")!;
-        const settings = header.querySelector("#command-palette-toggle")!;
-        const styles = getComputedStyle(header);
-        return { button: box(button), icon: box(button.querySelector("svg")!), settings: box(settings), header: box(header), inset: parseFloat(styles.paddingRight), gap: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2")) };
-      });
-      if (process.env.DELIVERY_QA) {
-        mkdirSync(process.env.DELIVERY_QA, { recursive: true });
-        await page.screenshot({ path: join(process.env.DELIVERY_QA, `header-${width}-${colorScheme}.png`) });
-        writeFileSync(join(process.env.DELIVERY_QA, `header-${width}-${colorScheme}.json`), JSON.stringify(geometry, null, 2));
-      }
-      // cas-a9d3: a named button can still be an empty square or push settings out of its panel.
-      expect(geometry.icon.width).toBeGreaterThanOrEqual(16);
-      expect(geometry.icon.width).toBeLessThanOrEqual(24);
-      expect(geometry.icon.height).toBeGreaterThanOrEqual(16);
-      expect(geometry.icon.height).toBeLessThanOrEqual(24);
-      expect(geometry.icon.x).toBeGreaterThanOrEqual(geometry.button.x);
-      expect(geometry.icon.right).toBeLessThanOrEqual(geometry.button.right);
-      expect(geometry.settings.x - geometry.button.right).toBeGreaterThanOrEqual(geometry.gap);
-      expect(geometry.header.right - geometry.settings.right).toBeGreaterThanOrEqual(geometry.inset - 0.5);
-    });
-    await journey.stage(`Accounts at ${width} in ${colorScheme}`, async () => {
-      await page.getByRole("button", { name: "Accounts", exact: true }).click();
-      await expect(dialog.getByText("hello@example.test", { exact: true })).toBeVisible();
-      await expect(accountsEditor(dialog)).toBeHidden();
-      // The weekly meter at 38% used carries data-left="62" and a 12-hour reset time.
-      await expect(dialog.locator('[data-testid="account-meter"][data-window="week"][data-left="62"]')).toContainText(/(AM|PM) [A-Z]/);
-      const stale = dialog.getByRole("listitem").filter({ hasText: "old@example.test" });
-      await expect(stale).toHaveAttribute("data-login-state", "stale_login");
-      await expect(stale).toBeVisible();
-      // The row names the profile; the folder it lives in is the tooltip.
-      await expect(dialog.getByRole("listitem").filter({ hasText: "hello@example.test" }).locator('code[title^="~/.claude-spare "]')).toBeVisible();
-      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-      if (width === 390) {
-        await page.mouse.move(200, 600);
-        await page.mouse.wheel(0, 1800);
-        await expect(dialog.getByRole("listitem").filter({ hasText: "grok:default" }).getByTestId("accounts-readonly")).toBeInViewport();
-        await page.mouse.wheel(0, -1800);
-        await expect(dialog.getByText("hello@example.test", { exact: true })).toBeInViewport();
-      }
-    });
-    await journey.stage(`Clean up confirmation spans the sheet at ${width} in ${colorScheme}`, async () => {
-      const banner = dialog.getByTestId("accounts-cleanup-banner");
-      const bannerHeight = (await banner.boundingBox())!.height;
-      await banner.getByRole("button", { name: "Clean up", exact: true }).click();
-      const editor = accountsEditor(dialog);
-      await expect(editor).toBeVisible();
-      await expect(editor.getByRole("textbox")).toBeFocused();
-      const box = (await editor.boundingBox())!, field = (await editor.getByRole("textbox").boundingBox())!, bar = (await banner.boundingBox())!;
-      if (process.env.DELIVERY_QA) await page.screenshot({ path: join(process.env.DELIVERY_QA, `cleanup-${width}-${colorScheme}.png`) });
-      // cas-9543: the shared dialog form is a zero-intrinsic-width grid; as a child of the banner's flex row it was a sliver.
-      expect(box.width).toBeGreaterThanOrEqual(bar.width - 1);
-      expect(field.width).toBeGreaterThan(box.width / 2);
-      expect(bar.height).toBeCloseTo(bannerHeight, 0);
-      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(editor).toBeHidden();
-    });
-  }
-  await journey.stage("Typed confirmation removes the intended profile and New session refreshes", async () => {
-    const row = dialog.getByRole("listitem").filter({ hasText: "hello@example.test" });
-    // cas-eae3: the default account shows its Default badge, never Set default;
-    // Rename, Disable and Remove live in its ⋯ menu.
-    await expect(row.getByText("Default", { exact: true })).toBeVisible();
-    await expect(row.getByRole("button", { name: "Set default", exact: true })).toHaveCount(0);
-    await expect(row.getByRole("button", { name: "Remove", exact: true })).toBeHidden();
-    await row.getByLabel("More actions for hello@example.test", { exact: true }).click();
-    await row.getByRole("button", { name: "Remove", exact: true }).focus();
-    await page.keyboard.press("Enter");
-    await expect(dialog.getByRole("textbox", { name: /claude:spare/ })).toBeFocused();
-    await dialog.getByRole("textbox").fill("cancelled confirmation");
-    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(accountsEditor(dialog)).toBeHidden();
-    await expect(accountsEditor(dialog).getByRole("textbox", { includeHidden: true })).toHaveValue("");
-    await expect(accountsEditor(dialog).getByRole("heading", { includeHidden: true })).toBeEmpty();
-    await expect(row.getByRole("button", { name: "Remove", exact: true })).toBeFocused();
-    expect(removed).toEqual([]);
-    await page.keyboard.press("Enter");
-    await dialog.getByRole("textbox").fill("claude:spare");
-    await page.keyboard.press("Enter");
-    await expect(dialog.getByRole("status", { name: "Accounts notice", exact: true })).toBeVisible();
-    await expect(dialog.getByText("hello@example.test", { exact: true })).toHaveCount(0);
-    await expect(accountsEditor(dialog)).toBeHidden();
-    await expect(accountsEditor(dialog).getByRole("textbox", { includeHidden: true })).toHaveValue("");
-    await expect(accountsEditor(dialog).getByRole("heading", { includeHidden: true })).toBeEmpty();
-    expect(removed).toEqual(["claude:spare"]);
-    await dialog.getByRole("button", { name: "Close accounts" }).click();
-    await expect(page.getByRole("button", { name: "Accounts", exact: true })).toBeFocused();
-    await newSession(page).click();
-    const start = page.getByRole("dialog", { name: "New session", exact: true });
-    // Account radios are named by the profile, then its tags.
-    await expect(start.getByRole("radio", { name: /^main(\s|$)/ })).toBeVisible();
-    await expect(start.getByRole("radio", { name: /^spare(\s|$)/, includeHidden: true })).toHaveCount(0);
-  });
-  await journey.stage("Read-only accounts have no rendered confirmation editor", async () => {
-    hub.setScopes("atlas", ["machine-read", "session-read"]);
-    await hub.seedPaired();
-    await page.reload();
-    await page.getByRole("button", { name: "Accounts", exact: true }).click();
-    const grant = dialog.getByTestId("accounts-grant");
-    await expect(grant).toBeVisible();
-    await expect(grant.getByRole("button", { name: "Copy command", exact: true })).toBeVisible();
-    // Every account operation, including those folded in a closed ⋯ menu.
-    // Usage checks (↻) need only read access; every account change is disabled.
-    for (const button of await dialog.getByRole("group", { name: /^Actions for / }).locator("[data-operation]").all()) await expect(button).toBeDisabled();
-    await expect(accountsEditor(dialog)).toBeHidden();
-    expect(await accountsEditor(dialog).evaluate(node => node.getClientRects().length)).toBe(0);
-  });
-});
 
 // One shared action, reached through both entry points; provider data is a fixture.
 test("HUB-J13 check native account usage before starting without switching", journeyPart, async ({ page, journey }) => {

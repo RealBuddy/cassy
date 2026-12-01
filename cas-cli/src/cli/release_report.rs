@@ -420,7 +420,7 @@ fn pipeline_latency_section(evidence: &ReleaseEvidence) -> String {
             "Within budget: every measured stage met its budget in scripts/release-stage-budgets.json.\n\n",
         ),
         Some(_) => output.push_str(&format!(
-            "FAILED: {} over budget. {}. Post-publication files a P0 task for each over-budget release.\n\n",
+            "FAILED: {} over budget. {}. Misses are reported in the nightly scorecard; no tasks are auto-filed.\n\n",
             over.len(),
             over.iter()
                 .map(|(stage, seconds)| format!(
@@ -921,12 +921,10 @@ fn acquire_sources(
 
     let github_repo = config.issue_repo_registry_for_project(project_root).project;
     let mut release = None;
-    let mut issues = Vec::new();
     let mut assets = Vec::new();
     let mut release_pr = None;
     let mut counting_window = None;
-    let mut issues_still_open = Vec::new();
-    let mut issues_closed_outside = Vec::new();
+    let mut closures = ClosureSnapshot::default();
 
     if let Some(repo) = &github_repo {
         match gh_json(
@@ -1012,28 +1010,46 @@ fn acquire_sources(
             std::thread::sleep(pause);
         };
         match gather_closures(fetch, &referenced, counting_window.as_ref(), repo, Utc::now, sleep) {
-            Ok(snapshot) => {
-                issues = snapshot.closed;
-                for issue in &mut issues {
-                    issue.theme = classify_area(&issue.title, "");
-                }
-                issues_still_open = snapshot.still_open;
-                issues_closed_outside = snapshot.closed_outside;
-                if !snapshot.missing.is_empty() {
-                    warnings.push(format!(
-                        "GitHub issues: referenced issues not found: {}",
-                        snapshot
-                            .missing
-                            .iter()
-                            .map(|number| format!("#{number}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-            }
+            Ok(snapshot) => closures = snapshot,
             Err(error) => warnings.push(format!(
                 "GitHub issues: {error}; remedy `gh issue list --repo {repo} --state all`"
             )),
+        }
+        if let Some(metadata) = &release
+            && metadata.is_draft != Some(true)
+            && let Some(published) = parse_utc(metadata.published_at.as_deref())
+        {
+            match fetch_tagged_closures(project_root, repo, tag, published) {
+                Ok(tagged) => {
+                    let numbers: BTreeSet<_> = tagged.iter().map(|issue| issue.number).collect();
+                    closures
+                        .closed
+                        .retain(|issue| !numbers.contains(&issue.number));
+                    closures.still_open.retain(|number| !numbers.contains(number));
+                    closures
+                        .closed_outside
+                        .retain(|number| !numbers.contains(number));
+                    closures.missing.retain(|number| !numbers.contains(number));
+                    closures.closed.extend(tagged);
+                    closures.closed.sort_by_key(|issue| issue.number);
+                    closures.closed.dedup_by_key(|issue| issue.number);
+                }
+                Err(error) => warnings.push(format!("GitHub issues linking {tag}: {error}")),
+            }
+        }
+        if !closures.missing.is_empty() {
+            warnings.push(format!(
+                "GitHub issues: referenced issues not found: {}",
+                closures
+                    .missing
+                    .iter()
+                    .map(|number| format!("#{number}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        for issue in &mut closures.closed {
+            issue.theme = classify_area(&issue.title, "");
         }
     } else {
         warnings.push(
@@ -1064,7 +1080,7 @@ fn acquire_sources(
         ));
     }
 
-    let issue_count = issues.len();
+    let issue_count = closures.closed.len();
     let changes = changelog
         .as_ref()
         .map(|section| changelog_changes(&section.body))
@@ -1074,15 +1090,15 @@ fn acquire_sources(
         changes,
         release_pr,
         closure_window: counting_window,
-        issues_still_open,
-        issues_closed_outside,
+        issues_still_open: closures.still_open,
+        issues_closed_outside: closures.closed_outside,
         changelog,
         changelog_path,
         release_notes,
         release_note_articles: release_note_draft.articles,
         release_note_user_punch: release_note_draft.user_punch,
         release,
-        issues,
+        issues: closures.closed,
         assets,
         release_evidence,
         github_repo,
@@ -1136,7 +1152,9 @@ fn parse_changelog_section(content: &str, version: &str) -> Option<ChangelogSect
                 .unwrap_or(value)
                 .trim()
                 .to_string();
-        } else if let Some(value) = line.trim_start().strip_prefix("- ") {
+        } else if let Some(value) = line.strip_prefix("- ") {
+            // Only a column-zero bullet starts an entry; an indented bullet is
+            // a sub-point of the entry above and joins its text below.
             if let Some(entry) = current.take() {
                 entries.push(entry);
             }
@@ -1272,6 +1290,11 @@ fn plain_change_title(title: &str) -> String {
         .trim_matches('*')
         .trim()
         .replace(';', ",");
+    // A first word with its own capitals (`macOS`, `iOS`) is a name as written.
+    let first_word = title.split_whitespace().next().unwrap_or_default();
+    if first_word.chars().any(char::is_uppercase) {
+        return title;
+    }
     let mut chars = title.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -1343,7 +1366,9 @@ fn changelog_changes(body: &str) -> Vec<ShippedChange> {
             titled_has_entry |= line.starts_with("- ");
             text.push(' ');
             text.push_str(trimmed);
-        } else if let Some(value) = line.trim_start().strip_prefix("- ") {
+        } else if let Some(value) = line.strip_prefix("- ") {
+            // Column-zero bullets are changes; indented ones are sub-points of
+            // the bullet above and fall through to its continuation text.
             flush_bullet(&mut bullet, &kind, &mut changes);
             bullet = Some(value.trim().to_string());
         } else if let Some(text) = bullet.as_mut() {
@@ -1663,6 +1688,62 @@ pub(crate) fn publication_epic_for_reports(cas_root: &Path, files: &[PathBuf]) -
     released.or(Some(focused))
 }
 
+fn fetch_tagged_closures(
+    project_root: &Path,
+    repo: &str,
+    tag: &str,
+    published: DateTime<Utc>,
+) -> anyhow::Result<Vec<GithubIssue>> {
+    let release_url = format!("https://github.com/{repo}/releases/tag/{tag}");
+    let search = format!(
+        "\"{release_url}\" in:comments closed:>={}",
+        published.date_naive()
+    );
+    let value = gh_json(
+        project_root,
+        &[
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "closed",
+            "--search",
+            &search,
+            "--limit",
+            "1000",
+            "--json",
+            "number,title,url,state,closedAt,labels,body,comments",
+        ],
+    )?;
+    let url = Regex::new(r#"https://[^\s<>()\[\]"'`]+"#).expect("comment URL regex");
+    let numbers = value
+        .as_array()
+        .context("expected a GitHub issue list")?
+        .iter()
+        .filter_map(|issue| {
+            let closed = parse_utc(issue.get("closedAt").and_then(Value::as_str))?;
+            if closed < published {
+                return None;
+            }
+            let comments = issue.get("comments")?.as_array()?;
+            comments
+                .iter()
+                .filter_map(|comment| comment.get("body")?.as_str())
+                .flat_map(|body| url.find_iter(body))
+                .any(|link| {
+                    link.as_str()
+                        .trim_end_matches(['.', ',', ';', ':', '!'])
+                        .split(['?', '#'])
+                        .next()
+                        == Some(release_url.as_str())
+                })
+                .then_some(issue.get("number")?.as_u64()?)
+        })
+        .collect();
+    Ok(classify_closures(&value, &numbers, None, repo).closed)
+}
+
 /// Split one snapshot of issue states into this release's closures.
 fn classify_closures(
     value: &Value,
@@ -1834,11 +1915,6 @@ fn assemble_markdown(
         })
         .collect::<Vec<_>>();
     let source_refs = source_reference_line(sources, tag, project_root);
-    let release_pr_label = sources
-        .release_pr
-        .as_ref()
-        .map(|pr| format!("PR #{}", pr.number));
-
     // Page one shows measured, nonzero values only; zeros and missing
     // measurements are named in the counting note instead.
     let mut glance = Vec::<(String, String, String)>::new();
@@ -1872,10 +1948,7 @@ fn assemble_markdown(
         glance.push((
             "GitHub issues closed".to_string(),
             issue_count.to_string(),
-            match &release_pr_label {
-                Some(pr) => format!("Closed from {pr} opening to {CLOSURE_WINDOW_MINUTES} min after merge"),
-                None => "Referenced issues that are closed; no release PR found".to_string(),
-            },
+            "Referenced closures (within the release PR window when available) and closures at or after publication with a comment linking to this release".to_string(),
         ));
     } else {
         zero_notes.push("No GitHub issues are counted in this report's fixes ledger.".to_string());
@@ -1996,6 +2069,11 @@ fn assemble_markdown(
         _ => method.push(
             "No merged release PR was found, so every referenced closed issue counts.".to_string(),
         ),
+    }
+    if sources.release.as_ref().is_some_and(|release| {
+        release.is_draft != Some(true) && parse_utc(release.published_at.as_deref()).is_some()
+    }) {
+        method.push("An issue also counts once if it closed at or after publication and a comment links to this exact release, even outside the PR window.".to_string());
     }
     method.extend(zero_notes);
     if !unavailable.is_empty() {
@@ -3485,6 +3563,43 @@ mod tests {
             "The report reports supervisor delivery evidence without truncation."
         );
         assert!(heading_from_entry(&section.entries[0].text).starts_with('`'));
+    }
+
+    /// GH #2328: an indented sub-bullet belongs to its parent entry. It is
+    /// neither counted nor charted, in an untitled or a grouped heading, and a
+    /// title keeps the case a product name was written in.
+    #[test]
+    fn indented_sub_bullets_are_not_separate_changes_gh_2328() {
+        let section = parse_changelog_section(
+            "## [9.99.4] - 2026-12-01\n\n### Fixed\n\n\
+             - **macOS test fixtures stay private** — Was: shared. Now: per run.\n\
+             - **A worker's sandbox covers only its own task** — Was: wide. Now:\n\
+             \x20 narrow.\n\
+             \x20 - Git paths are exact.\n\
+             \x20 - `factory.claude.worker_sandbox=off` restores the old launch.\n\n\
+             ### Added — Factory\n\n\
+             - **Sandboxed workers** — Was: none. Now: sandboxed.\n\
+             \x20 - Write and Edit stay guarded.\n\
+             - **Task notes tail** — Was: lost. Now: kept.\n",
+            "9.99.4",
+        )
+        .expect("section");
+
+        let titles = changelog_changes(&section.body)
+            .into_iter()
+            .map(|change| change.title)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            vec![
+                "macOS test fixtures stay private",
+                "A worker's sandbox covers only its own task",
+                "Sandboxed workers",
+                "Task notes tail",
+            ]
+        );
+        assert_eq!(section.entries.len(), 4);
+        assert!(section.entries[1].text.contains("Git paths are exact."));
     }
 
     #[test]

@@ -59,7 +59,7 @@ root = Path(os.environ.get("CAS_ROOT") or Path(sys.argv[1]).parent / ".cas").exp
 try:
     with sqlite3.connect((root / "cas.db").as_uri() + "?mode=ro", uri=True) as db:
         targets = set()
-        for (raw,) in db.execute("SELECT deliverables FROM tasks WHERE status='in_progress'"):
+        for (raw,) in db.execute("SELECT deliverables FROM tasks WHERE status IN ('in_progress', 'awaiting_merge')"):
             data = json.loads(raw or "{}")
             if (data.get("factory_branch_start") or {}).get("branch") == sys.argv[2]:
                 target = (data.get("work_target") or {}).get("target_branch")

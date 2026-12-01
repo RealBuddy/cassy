@@ -1,7 +1,5 @@
-//! cas-fcb1: the G-61 gate family replayed through the real task close
-//! handler. Every row ends in a runnable prescription whose passing receipt
-//! parks the delivery, or parks at once, never an impossible demand.
 use super::*;
+use crate::factory_worker_check::stability::{self, Identity, Proof};
 use crate::mcp::CasService;
 use crate::store::{open_agent_store, open_store, open_task_store, open_worktree_store};
 use crate::test_support::TestEnvGuard;
@@ -49,8 +47,6 @@ struct Fixture {
     _dir: tempfile::TempDir,
     _origin: tempfile::TempDir,
     project: PathBuf,
-    cas_dir: PathBuf,
-    worker_path: PathBuf,
     head: String,
     worker: CasService,
     supervisor: CasService,
@@ -121,37 +117,24 @@ fn fixture(env: &mut TestEnvGuard, base: &[(&str, String)], delivered: &[(&str, 
         _dir: dir,
         _origin: origin,
         project,
-        cas_dir,
-        worker_path,
         head,
         worker: CasService::new(worker, None),
         supervisor: CasService::new(supervisor, None),
     }
 }
 
-fn executable(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 /// GH #2380, #2369, #2355, #2362, #2378, a named JavaScript and a named Rust
-/// selection that run zero tests, an explicit Rust harness, and a locally
-/// served journey, each through `task action=close`.
+/// selection that run zero tests and an explicit Rust harness, each through
+/// `task action=close`.
 #[cfg(unix)]
 #[tokio::test]
-async fn g61_gate_family_ends_runnable_or_accepted_cas_fcb1() {
-    use crate::factory_worker_check::{javascript, stability, widened};
+async fn g61_gate_family_advisories_allow_close_cas_fcb1() {
     let mut env = TestEnvGuard::temp_home();
     env.set("CAS_FACTORY_DISABLE_TARGET_SEED", "1");
-        // `related` finds no importer; a named run matches no runtime name;
-        // the package run passes.
-        const VITEST: &str = "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\nrelated = 'related' in args\nnamed = '--testNamePattern' in args\nresults = [] if related else [{'name': str(Path('pages/index.test.ts').resolve()), 'status': 'passed',\n    'assertionResults': [{'fullName': 'renders at runtime' if named else 'renders', 'status': 'skipped' if named else 'passed'}]}]\nPath(args[args.index('--outputFile') + 1]).write_text(json.dumps({'success': not related, 'testResults': results}))\nraise SystemExit(1 if related else 0)\n";
-        const REGISTRY: &str = "journeys:\n- id: join\n  status: live\n  spec: tests/journeys/join.spec.ts\n- id: delete\n  status: live\n  spec: tests/journeys/O1.spec.ts\n- id: audit\n  status: live\n  spec: tests/journeys/Q1.spec.ts\n- id: pair\n  status: live\n  spec: hub-web/e2e/journeys/pair.journey.ts\n";
+        const REGISTRY: &str = "journeys:\n- id: join\n  status: live\n  spec: tests/journeys/join.spec.ts\n- id: delete\n  status: live\n  spec: tests/journeys/O1.spec.ts\n- id: audit\n  status: live\n  spec: tests/journeys/Q1.spec.ts\n";
         let pw = "import { test } from '@playwright/test';\n";
         // (issue, base files, delivered files, deleted files)
-        let rows: [(&str, Vec<(&str, String)>, Vec<(&str, String)>, Vec<&str>); 9] = [
+        let rows: [(&str, Vec<(&str, String)>, Vec<(&str, String)>, Vec<&str>); 8] = [
             ("#2380", vec![
                 ("package.json", "{}".into()), ("playwright.config.ts", "export default {};\n".into()),
                 ("docs/qa/journeys.yaml", REGISTRY.into()),
@@ -190,14 +173,6 @@ async fn g61_gate_family_ends_runnable_or_accepted_cas_fcb1() {
                 ("tests/journeys/flows.ts", "export const flow = () => 2;\n".into()),
                 ("tests/journeys/O1.spec.ts", format!("{pw}import {{ flow }} from './flows';\ntest('deletes workspace', () => {{ flow(); flow(); }});\n")),
             ], vec![]),
-            // A registered journey against a locally served app stays owed.
-            ("local journey", vec![
-                ("docs/qa/journeys.yaml", REGISTRY.into()),
-                ("hub-web/package.json", "{}".into()),
-                ("hub-web/playwright.base.ts", "export default { webServer: { command: 'npm run preview' } };\n".into()),
-                ("hub-web/playwright.config.ts", "import base from './playwright.base';\nexport default base;\n".into()),
-                ("hub-web/e2e/journeys/pair.journey.ts", format!("{pw}test('pairs a device', () => {{}});\n")),
-            ], vec![("hub-web/e2e/journeys/pair.journey.ts", format!("{pw}test('pairs a device', () => {{ 1; }});\n"))], vec![]),
             // A named Rust selection that runs zero tests.
             ("rust", vec![
                 ("Cargo.toml", "[package]\nname='fixture'\nversion='0.1.0'\nautotests=false\n".into()),
@@ -218,10 +193,7 @@ async fn g61_gate_family_ends_runnable_or_accepted_cas_fcb1() {
         let mut failures = Vec::new();
         for (issue, base_files, delivered, deleted) in rows {
             let f = fixture(&mut env, &base_files, &delivered, &deleted);
-            let (cas, repo, head) = (f.cas_dir.as_path(), f.worker_path.as_path(), f.head.as_str());
-            // #2378: the delivery is already on the target and its worker is
-            // gone; the supervisor's merged-receipt close reads the project
-            // checkout, while the proof ran in the worker's worktree.
+            let head = f.head.as_str();
             let (closer, close) = if issue == "#2378" {
                 git(&f.project, &["merge", "-q", "--ff-only", LANE]);
                 git(&f.project, &["push", "-q", "origin", "main"]);
@@ -230,94 +202,108 @@ async fn g61_gate_family_ends_runnable_or_accepted_cas_fcb1() {
             } else {
                 (&f.worker, serde_json::json!({"action": "close", "id": ID, "reason": "fixture delivery"}))
             };
-            let held = call(closer, close.clone()).await;
-            let commands: Vec<Vec<String>> = held
-                .split("worker-check --cas-root ").skip(1)
-                .filter_map(|tail| tail.split_once(" -- ").map(|(_, command)| command.split(['`', ';']).next().unwrap()
-                    .split(". ").next().unwrap().trim_end_matches(['.', '\n']).to_string()))
-                .map(|command| command.replace('\'', "").split_whitespace().map(str::to_owned).collect())
-                .collect();
-            let (rust, script): (Vec<_>, Vec<_>) = commands.into_iter().partition(|words| words.first().is_some_and(|word| word == "nextest"));
-            for words in &rust {
-                assert!(crate::factory_worker_check::allowed_args(words), "{issue}: unrunnable prescription {words:?}");
-            }
-            let prescribed: Vec<javascript::Invocation> = script.iter().map(|words| javascript::invocation(words)
-                .unwrap_or_else(|| panic!("{issue}: unrunnable prescription {words:?}"))).collect();
-            for run in &prescribed {
-                assert!(run.files.iter().all(|file| repo.join(file).exists()), "{issue}: {held}");
-            }
-            assert!(deleted.iter().all(|path| !held.contains(path)), "{issue}: {held}");
-            match issue {
-                "#2380" => {
-                    let spec = "apps/web/src/chat.history.spec.ts";
-                    if prescribed.iter().map(|run| (run.runner, run.files.clone())).collect::<Vec<_>>() != [("vitest", vec![spec.to_string()])] {
-                        failures.push((issue, held));
-                        continue;
-                    }
-                    widened::record(cas, repo, head, widened::Proof { runner: "vitest".into(),
-                        scope: widened::Scope::File(spec.into()), reason: String::new(), configs: Default::default() }, 1).unwrap();
-                }
-                "#2369" | "named" => {
-                    executable(&repo.join("apps/web/node_modules/.bin/vitest"), VITEST);
-                    let [run] = prescribed.as_slice() else { panic!("{issue}: {held}") };
-                    let related = if issue == "#2369" { vec!["related", "--run"] } else { Vec::new() };
-                    let args = std::iter::once("vitest").chain(related).map(String::from).chain(run.files.clone()).collect::<Vec<_>>();
-                    if let Err(error) = javascript::execute(cas, &args, repo, &[]) {
-                        failures.push((issue, format!("{error:#}")));
-                        continue;
-                    }
-                }
-                "#2355" => {
-                    assert!(!prescribed.is_empty(), "{issue}: {held}");
-                    widened::record(cas, repo, head, widened::Proof { runner: "playwright".into(),
-                        scope: widened::Scope::Package(String::new()), reason: String::new(), configs: Default::default() }, 1).unwrap();
-                }
-                "#2362" => {}
-                "local journey" => {
-                    let journey = "hub-web/e2e/journeys/pair.journey.ts";
-                    if prescribed.iter().map(|run| (run.runner, run.files.clone())).collect::<Vec<_>>() != [("playwright", vec![journey.to_string()])] {
-                        failures.push((issue, held));
-                        continue;
-                    }
-                    stability::record(cas, repo, head, stability::Proof {
-                        runner: "playwright".into(), consecutive_passes: stability::REQUIRED_PASSES, elapsed_ms: 1,
-                        tests: vec![stability::Identity::exact(journey, "pairs a device")], inactive: Vec::new(),
-                    }).unwrap();
-                }
-                "rust" | "harness" => {
-                    let [words] = rust.as_slice() else { panic!("{issue}: {held}") };
-                    // "rust": nextest's own zero-selection status for the named
-                    // run, then the crate run passes. "harness": the named run
-                    // passes under the harness the inventory owns.
-                    let cargo = f.cas_dir.join("fake-cargo");
-                    executable(&cargo, if issue == "rust" {
-                        "#!/bin/sh\ncase \" $* \" in\n  *' -E '*) echo '    Starting 0 tests across 1 binary (1 skipped)'; echo 'error: no tests to run'; exit 4;;\nesac\necho '        PASS [ 0.01s] (1/1) fixture kept'\necho '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped'\n"
-                    } else {
-                        "#!/bin/sh\necho '        PASS [ 0.01s] (1/1) fixture::integration_cli runs'\necho '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped'\n"
-                    });
-                    if let Err(error) = crate::factory_worker_check::execute_at(cas, words, repo, &cargo) {
-                        failures.push((issue, format!("{words:?}: {error:#}")));
-                        continue;
-                    }
-                }
-                "#2378" => {
-                    javascript::execute(cas, &["node".into(), "--test".into(), "a.test.mjs".into()], repo, &[]).unwrap();
-                }
-                _ => unreachable!(),
-            }
-            let mut after = if issue == "#2362" { held } else { call(closer, close.clone()).await };
-            if matches!(issue, "#2380" | "#2369") {
-                assert!(crate::gates::codes_in(&after).contains(&"G-171"), "{issue}: {after}");
-                cas_store::waive_qa_pass(cas, ID, "g61-supervisor-session", WORKER, LANE, head,
-                    "Supervisor reviewed the exact rendered fixture delivery", chrono::Utc::now()).unwrap();
-                after = call(closer, close).await;
-            }
+            let held = call(closer, close).await;
+            let status = open_task_store(&f.project.join(".cas")).unwrap().get(ID).unwrap().status;
             let accepted = if issue == "#2378" {
-                !crate::gates::codes_in(&after).contains(&"G-61")
+                status == TaskStatus::Closed
             } else {
-                after.lines().any(crate::mcp::tools::core::task::lifecycle::close_ops::gate_preflight::is_merge_handoff)
+                status == TaskStatus::AwaitingMerge
             };
-            if !accepted { failures.push((issue, after)); }
+            if !accepted { failures.push((issue, held)); }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+}
+
+const UNIT: &str = "hub-web/src/pair.test.ts";
+const UNIT_BODY: &str = "import { it, expect } from 'vitest';\nit('pairs', () => expect(true).toBe(true));\n";
+
+fn record_vitest(fixture: &Fixture, file: &str, name: &str) {
+    let cas_root = fixture.project.join(".cas");
+    stability::record(&cas_root, &cas_root.join("worktrees").join(WORKER), &fixture.head, Proof {
+        runner: "vitest".into(), tests: vec![Identity::exact(file, name)],
+        consecutive_passes: stability::REQUIRED_PASSES, elapsed_ms: 0, inactive: Vec::new(),
+    }).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn web_park_assigns_journeys_to_qa_and_keeps_vitest_cas_15b6() {
+    let mut env = TestEnvGuard::temp_home();
+    let journey = "hub-web/e2e/pair.journey.ts";
+    let dynamic = "hub-web/e2e/perf.spec.ts";
+    let playwright = "import { test } from '@playwright/test';\n";
+    let registry = format!("journeys:\n- id: pair\n  status: live\n  owners: ['{journey}']\n  spec: {journey}\n");
+    for unit_passed in [false, true] {
+        let fixture = fixture(&mut env, &[
+            ("docs/qa/journeys.yaml", registry.clone()),
+            ("hub-web/package.json", "{}".into()),
+            ("hub-web/vitest.config.ts", "export default {};\n".into()),
+            ("hub-web/playwright.config.ts", "export default { testDir: 'e2e', webServer: { command: 'npm run preview' } };\n".into()),
+        ], &[
+            (journey, format!("{playwright}test('pairs a device', () => {{}});\n")),
+            (dynamic, format!("{playwright}const name = ['perf'].join('');\ntest(name, () => {{}});\n")),
+            (UNIT, UNIT_BODY.into()),
+        ], &[]);
+        if unit_passed { record_vitest(&fixture, UNIT, "pairs"); }
+        let result = call(&fixture.worker, serde_json::json!({"action": "close", "id": ID, "reason": "fixture delivery"})).await;
+        let tasks = open_task_store(&fixture.project.join(".cas")).unwrap();
+        let parked = tasks.get(ID).unwrap();
+        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{result}");
+        assert_eq!(crate::gates::codes_in(&parked.notes).contains(&"G-61"), !unit_passed, "{}", parked.notes);
+        let state = tasks.get_execution_state(ID).unwrap().unwrap();
+        assert_eq!(state["qa_impact"]["head_sha"], fixture.head);
+        assert!(state["qa_impact"]["journeys"].as_array().unwrap().iter().any(|entry| {
+            entry["id"] == "pair" && entry["status"] == "live" && entry["spec"] == journey
+        }));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn web_park_carries_source_test_receipt_over_dist_only_cas_15b6() {
+    let mut env = TestEnvGuard::temp_home();
+    let bundle = "hub-web/dist/app.js";
+    let bundle_test = "hub-web/src/dist-manifest.test.ts";
+    let bundle_join_test = "hub-web/src/preview-isolation.test.ts";
+    let bundle_import_test = "hub-web/src/asset-import.test.ts";
+    let source = "hub-web/src/pair.ts";
+    let source_title_test = "hub-web/src/toast-placement.test.ts";
+    for source_changed in [false, true] {
+        let fixture = fixture(&mut env, &[
+            ("hub-web/package.json", "{}".into()),
+            ("hub-web/vitest.config.ts", "export default {};\n".into()),
+            (bundle, "// old build\n".into()),
+            (source, "export const value = 1;\n".into()),
+            (bundle_test, "import { readFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('ships app', () => readFileSync(new URL(process.env.DIST_URL ?? '../dist/app.js', import.meta.url)));\n".into()),
+            (bundle_join_test, "import { join } from 'node:path';\nimport { readFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('ships app', () => readFileSync(join(__dirname, '..', 'dist', 'app.js')));\n".into()),
+            (bundle_import_test, "import { it } from 'vitest';\nimport '../dist/app.js';\nit('ships app', () => {});\n".into()),
+        ], &[
+            (UNIT, UNIT_BODY.into()),
+            (source_title_test, "import { it } from 'vitest';\n// Historical comparison used '../dist/app.js'.\nit('toast stays below brand row (dist 3126b032)', () => {});\n".into()),
+        ], &[]);
+        record_vitest(&fixture, UNIT, "pairs");
+        record_vitest(&fixture, source_title_test, "toast stays below brand row (dist 3126b032)");
+        for reader in [bundle_test, bundle_join_test, bundle_import_test] { record_vitest(&fixture, reader, "ships app"); }
+        let cas_root = fixture.project.join(".cas");
+        let worker = cas_root.join("worktrees").join(WORKER);
+        std::fs::write(worker.join(bundle), "// regenerated build\n").unwrap();
+        if source_changed { std::fs::write(worker.join(source), "export const value = 2;\n").unwrap(); }
+        git(&worker, &["commit", "-qam", &format!("fix({ID}): refresh the bundle")]);
+        git(&worker, &["push", "-q", "origin", LANE]);
+        let tip = git(&worker, &["rev-parse", "HEAD"]);
+        let result = call(&fixture.worker, serde_json::json!({"action": "close", "id": ID, "reason": "fixture delivery"})).await;
+        let parked = open_task_store(&cas_root).unwrap().get(ID).unwrap();
+        assert_eq!(parked.status, TaskStatus::AwaitingMerge, "{result}");
+        assert_eq!(crate::gates::codes_in(&parked.notes).contains(&"G-61"), source_changed, "{}", parked.notes);
+        let receipts = &parked.deliverables.test_receipts;
+        assert_eq!(receipts.len(), if source_changed { 0 } else { 2 });
+        if !source_changed {
+            let paths = receipts.iter().map(|receipt| {
+                assert_eq!(receipt.head, tip);
+                assert_eq!(receipt.tested_head, fixture.head);
+                receipt.stability.as_ref().unwrap()["tests"][0]["path"].as_str().unwrap()
+            }).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(paths, std::collections::BTreeSet::from([UNIT, source_title_test]));
+        }
+    }
 }

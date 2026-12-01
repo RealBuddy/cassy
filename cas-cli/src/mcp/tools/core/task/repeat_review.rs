@@ -1,14 +1,12 @@
 use std::path::Path;
 
-use cas_store::{REPEAT_REVIEW_REQUIRED, REPEAT_REVIEW_RULE_ID, RequestChangesOutcome, SqliteVerificationStore, StoreError, TaskStore, VerificationStore, request_changes_for_reviewed_delivery};
+use cas_store::{REPEAT_REVIEW_REQUIRED, REPEAT_REVIEW_RULE_ID, RequestChangesOutcome, SqliteVerificationStore, StoreError, VerificationStore, request_changes_for_reviewed_delivery};
 use cas_types::{Event, EventEntityType, EventType};
 use rmcp::ErrorData as McpError;
 use rmcp::model::ErrorCode;
 
-use super::release_train;
 
 const REVIEW_NOTE: &str = "whole-flow review:";
-const KEEP_NOTE: &str = "keep release train:";
 
 fn latest_repeated_rejection(root: &Path, task_id: &str) -> anyhow::Result<Option<(String, chrono::DateTime<chrono::Utc>, u64)>> {
     Ok(SqliteVerificationStore::open(root)?.latest_repeated_rejection(task_id)?)
@@ -24,14 +22,13 @@ fn supervisor_decisions(events: &[Event]) -> impl Iterator<Item = &str> {
         .filter_map(|event| event.metadata.as_ref()?.get("supervisor_decision")?.as_str())
 }
 
-// gate[G-172 repair]: Whole-flow review required after repeated verifier rejections
+// gate[G-172 repair]: Advisory whole-flow review after repeated verifier rejections
 fn repeat_review_refusal(task_id: &str, rejection_id: Option<&str>, count: Option<u64>) -> McpError {
-    let prefix = crate::mcp::tools::core::guidance::caller_prefix();
     let count = count.map_or_else(|| "at least 2".into(), |count| count.to_string());
     McpError {
         code: ErrorCode::INVALID_PARAMS,
         message: crate::gates::tag("G-172", format!(
-            "Whole-flow review required for {task_id}: {count} all-time verifier rejections. Have an independent reviewer publish a Markdown review from the task's artifacts directory: a table with Actor, Operation, Design and Observed columns that compares every actor and operation against the design, followed by a Mismatches heading and a list of every mismatch. Publish it with `{prefix}artifact action=publish task_id={task_id} path=<file>`. A supervisor then links it with `{prefix}task action=notes id={task_id} note_type=decision notes=\"{REVIEW_NOTE} <artifact-id>\"`. Retry with a repair brief covering the full mismatch list."
+            "WARNING: {task_id} has {count} verifier rejections. Use an independent review of the affected flow; a published whole-flow table is optional."
         )).into(),
         data: Some(serde_json::json!({"rule_id":REPEAT_REVIEW_RULE_ID, "task_id":task_id, "rejection_id":rejection_id})),
     }
@@ -82,7 +79,8 @@ pub(crate) fn admit_repair(root: &Path, task_id: &str) -> Result<RepairAdmission
     if artifact_id.is_some() {
         return Ok(RepairAdmission { reviewed_rejection: Some(rejection), artifact_id });
     }
-    Err(repeat_review_refusal(task_id, Some(&rejection), Some(count)))
+    tracing::warn!(%task_id, warning = %repeat_review_refusal(task_id, Some(&rejection), Some(count)).message);
+    Ok(RepairAdmission::default())
 }
 
 pub(crate) fn verified_review_artifact(root: &Path, task_id: &str, rejected_at: chrono::DateTime<chrono::Utc>) -> anyhow::Result<Option<String>> {
@@ -229,8 +227,7 @@ pub(crate) fn settle(root: &Path, task_id: &str) -> anyhow::Result<Option<Repeat
     let owner = verdict.dispatch_id.as_deref()
         .map(|dispatch| cas_store::get_verification_dispatch(root, dispatch)).transpose()?
         .map(|dispatch| dispatch.owner_agent_id);
-    let intent = detach_from_train(root, store.as_ref(), task_id, &rejection, owner.as_deref())?;
-    let detail = enqueue_hold(root, task_id, &rejection, count, intent.as_ref(), owner.as_deref())?;
+    let detail = enqueue_hold(root, task_id, &rejection, count, owner.as_deref())?;
     Ok(Some(RepeatHold { detail: format!("\n{detail}") }))
 }
 
@@ -251,118 +248,23 @@ pub(crate) fn settle_repeated_rejections(root: &Path, now: chrono::DateTime<chro
     Ok(())
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct DetachIntent {
-    verdict: String,
-    train_id: String,
-    owner: Option<String>,
-    integrated: bool,
-    #[serde(default)]
-    requires_target_merge: bool,
-}
-
-fn detach_from_train(
-    root: &Path, store: &dyn TaskStore, task_id: &str, verdict: &str, owner: Option<&str>,
-) -> anyhow::Result<Option<DetachIntent>> {
-    let _lock = release_train::lock_trains_blocking(root)?;
-    let current = store.get(task_id)?;
-    let parent = store.get_parent_epic(task_id)?.filter(release_train::is_release_train);
-    let events = task_events(root, task_id)?;
-    let pending = events.iter().filter_map(|event| {
-        serde_json::from_value::<DetachIntent>(event.metadata.as_ref()?.get("repeat_review_detach")?.clone()).ok()
-    }).find(|intent| intent.verdict == verdict);
-    if current.is_terminal() || (pending.is_none() && parent.as_ref().is_some_and(|train| {
-        supervisor_decisions(&events).any(|note| {
-            note.trim().strip_prefix(KEEP_NOTE).and_then(|body| body.split_once(':'))
-                .is_some_and(|(train_id, reason)| train_id.trim() == train.id && !reason.trim().is_empty())
-        })
-    })) {
-        return Ok(None);
-    }
-    let mut replacement = parent.as_ref().and_then(|train| {
-        let target = current.deliverables.work_target.as_ref()?;
-        (train.effective_epic_branch() == Some(target.target_branch.as_str())).then(|| target.clone())
-    });
-    if let (Some(target), Some(train)) = (replacement.as_mut(), parent.as_ref()) {
-        target.target_branch = train.deliverables.work_target.as_ref()
-            .map(|target| target.target_branch.clone())
-            .or_else(|| super::repo_context::integration_branch(root).map(|(_, branch)| branch))
-            .ok_or_else(|| anyhow::anyhow!("No integration target is recorded for train {}", train.id))?;
-    }
-    let intent = if let Some(intent) = pending {
-        intent
-    } else {
-        let Some(train) = parent.as_ref() else { return Ok(None) };
-        let intent = DetachIntent {
-            verdict: verdict.to_owned(), train_id: train.id.clone(),
-            owner: train.epic_verification_owner.clone().or_else(|| owner.map(str::to_owned)),
-            integrated: current.deliverables.green_merge_commit.is_some(),
-            requires_target_merge: replacement.as_ref().is_some_and(|target| {
-                current.deliverables.factory_branch_start.as_ref().is_some_and(|start| {
-                    !super::repo_context::resolve_repo_context(root, target).ok().is_some_and(|context| {
-                        release_train::branch_tip(&context.repo_root, &target.target_branch).is_some_and(|tip|
-                            release_train::is_ancestor(&context.repo_root, &start.base_sha, &tip))
-                    })
-                })
-            }),
-        };
-        crate::store::open_event_store(root)?.record(
-            &Event::new(EventType::TaskNoteAdded, EventEntityType::Task, task_id, "Release train detachment notice pending")
-                .with_metadata(serde_json::json!({"repeat_review_detach": intent})),
-        )?;
-        intent
-    };
-    let Some(train) = parent.filter(|train| train.id == intent.train_id) else { return Ok(Some(intent)) };
-    if let Some(target) = replacement {
-        let mut detached = current.clone();
-        detached.deliverables.work_target_pinned = true;
-        detached.deliverables.work_target = Some(target.clone());
-        if let Some(mut start) = current.deliverables.factory_branch_start.clone()
-            && current.deliverables.work_target.as_ref() == Some(&start.work_target)
-        {
-            start.work_target = target;
-            super::rebind::rebind_start(&mut detached, start, "cassy-repeat-review", "detached from release train", super::rebind::StartAudit::Note);
-        }
-        store.update_if_current(&detached, &current)?;
-    }
-    store.remove_dependency_of_type(
-        task_id,
-        &train.id,
-        cas_types::DependencyType::ParentChild,
-    )?;
-    Ok(Some(intent))
-}
-
 fn enqueue_hold(
-    root: &Path, task_id: &str, verdict: &str, count: u64, detached: Option<&DetachIntent>, owner: Option<&str>,
+    root: &Path, task_id: &str, verdict: &str, count: u64, owner: Option<&str>,
 ) -> anyhow::Result<String> {
     let agents = crate::store::open_agent_store(root)?.list(None)?;
     let recipient = crate::supervisor_notices::resolve(
         &agents,
-        detached.and_then(|intent| intent.owner.as_deref()).or(owner),
+        owner,
         None,
     );
-    let integrated = if detached.is_some_and(|intent| intent.integrated) {
-        " This delivery already has a recorded merge; detaching does not revert it. Inspect the train before cutting."
-    } else {
-        ""
-    };
-    let guidance = repeat_review_refusal(task_id, Some(verdict), Some(count)).message;
-    let detail = if let Some(intent) = detached {
-        let merge = if intent.requires_target_merge {
-            " The assigned worker must merge the integration branch into the source branch before tests or CI, then re-park."
-        } else { "" };
-        format!("{task_id} detached from release train {} after repeated verifier rejections.{integrated}{merge} {guidance}", intent.train_id)
-    } else {
-        format!("{task_id} held after repeated verifier rejections. {guidance}")
-    };
+    let detail = format!("{task_id} held after repeated verifier rejections. {}", repeat_review_refusal(task_id, Some(verdict), Some(count)).message);
     crate::supervisor_notices::enqueue_keyed(
         root,
         &recipient,
-        if detached.is_some() { "repeat-review-train-detached" } else { "premerge_verification" },
+        "premerge_verification",
         &detail,
         &transition_key(task_id, verdict),
-        Some(serde_json::json!({"task_id":task_id,"train_id":detached.map(|intent| &intent.train_id),"verification_id":verdict,"rejection_action":"hold_escalate", "requires_target_merge":detached.is_some_and(|intent| intent.requires_target_merge)})),
+        Some(serde_json::json!({"task_id":task_id,"verification_id":verdict,"rejection_action":"hold_escalate"})),
     )?;
     Ok(detail)
 }

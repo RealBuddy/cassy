@@ -964,9 +964,22 @@ impl FindingTriage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewImpact {
+    Correctness,
+    Safety,
+    Signal,
+    UserExperience,
+    Improvement,
+}
+
 /// An issue found during verification
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerificationIssue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<ReviewImpact>,
+
     #[serde(default)]
     pub triage: FindingTriage,
 
@@ -1000,6 +1013,7 @@ impl VerificationIssue {
     /// Create a new verification issue
     pub fn new(file: String, category: String, problem: String) -> Self {
         Self {
+            impact: None,
             triage: FindingTriage::default(),
             file,
             line: None,
@@ -1021,6 +1035,7 @@ impl VerificationIssue {
         suggestion: Option<String>,
     ) -> Self {
         Self {
+            impact: None,
             triage: FindingTriage::default(),
             file,
             line,
@@ -1035,6 +1050,7 @@ impl VerificationIssue {
     /// Create a warning issue
     pub fn warning(file: String, category: String, problem: String) -> Self {
         Self {
+            impact: None,
             triage: FindingTriage::default(),
             file,
             line: None,

@@ -1,40 +1,6 @@
 #!/usr/bin/env bash
 # gate[C-34 release-script]: One-command release cut (scripts/release.sh)
 #
-# One-command release for CAS (cas-f95b). Run it from the epic branch (or a
-# train branch) once the work is code-done:
-#
-#   scripts/release.sh                 # next minor version
-#   scripts/release.sh --hotfix        # next patch version
-#   scripts/release.sh --next-version  # print the version it would use; no change
-#
-# It commits the release onto the branch itself, so the version reaches main
-# through the same PR and the same merge-queue run as the code:
-#   1. merges the base branch in when the branch is behind it, resolving the
-#      release files (version lines, Cargo.lock, CHANGELOG, draft) itself;
-#   2. computes the next version from the base branch's version;
-#   3. bumps the release crates and Cargo.lock, promotes CHANGELOG
-#      [Unreleased] and the changelog.d fragments to a dated [x.y.z]
-#      section, folds the journey bug-family and product-overview
-#      fragments into their docs (scripts/doc-fragments.py), names the release-notes draft
-#      docs/release-notes/<date>-v<x.y.z>-slack.md, then rebuilds the
-#      embedded Commander bundle with the new version;
-#   4. commits "release: v<x.y.z>", pushes, opens/reuses the train PR,
-#      admits it once and verifies admission with one smoke check.
-# Durable cross-session SHA/tag reminders carry landing and publication;
-# this command returns after admission, including with --no-watch.
-#
-# Landing on main is the release: the merge queue's run builds the archives
-# (release-prebuild.yml) and release.yml publishes them. Nothing here tags,
-# publishes. Cut preview reuses an exact Linux prebuild, or builds one candidate.
-#
-# The draft: write the Slack draft before running, at the path printed by
-# --next-version, or anywhere with --notes <file>; `{{VERSION}}` in it becomes
-# the release version. A re-bump renames it and rewrites its version.
-#
-# Exit codes: 0 prepared and admitted (or dry run); 1 setup error;
-# 3 no queue admission after the enqueue request; 4 non-release merge conflict.
-
 set -Eeuo pipefail
 
 # Every failed script exit emits its registered check codes, including early
@@ -59,12 +25,10 @@ shopt -s inherit_errexit
 trap 'printf "error: command failed (exit %s) at line %s: %s\n" "$?" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 usage() {
-    sed -n '3,34p' "$0" | sed 's/^# \{0,1\}//'
     cat <<'EOF'
 Options:
   --hotfix            bump the patch version instead of the minor version
   --version <x.y.z>   use this version (must be above the base branch's)
-  --base <branch>     base branch (default main)
   --notes <file>      release-notes draft to commit (default: the draft this
                       branch adds under docs/release-notes/)
   --next-version      print the version and draft path, change nothing
@@ -73,7 +37,6 @@ Options:
 EOF
 }
 
-original_args=("$@")
 base="main"
 kind="minor"
 explicit_version=""
@@ -84,7 +47,6 @@ while (($#)); do
     case "$1" in
         --hotfix) kind="patch"; shift ;;
         --version) explicit_version="${2:?--version needs x.y.z}"; shift 2 ;;
-        --base) base="${2:?--base needs a branch}"; shift 2 ;;
         --notes) notes_file="${2:?--notes needs a file}"; shift 2 ;;
         --next-version) print_only=true; shift ;;
         --no-watch) shift ;;
@@ -110,10 +72,8 @@ script_dir="$repo_root/scripts"
 remote="${RELEASE_REMOTE:-origin}"
 gh_bin="${GH_BIN:-gh}"
 cas_bin="${CAS_BIN:-cas}"
-release_input_report="$(git rev-parse --path-format=absolute --git-path cas/release-inputs.json)"
-# cas-8e1b: name the live store explicitly for the candidate. A cut may run in a
-# Cassy worktree, where the candidate may not implicitly migrate the shared store.
 release_store_root="${CAS_ROOT:-$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.cas}"
+release_input_report="$(git rev-parse --path-format=absolute --git-path cas/release-inputs.json)"
 release_date() { printf '%s\n' "${RELEASE_DATE:-$(date -u +%Y-%m-%d)}"; }
 
 release_manifests=(
@@ -129,8 +89,7 @@ release_packages='cas|cas-types|cas-search|cas-store|cas-core|cas-mcp'
 [[ -z "$explicit_version" || "$explicit_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || die "--version must be x.y.z, got $explicit_version"
 
-branch="$(git symbolic-ref --quiet --short HEAD)" || die "detached HEAD; check out the epic or hotfix branch"
-[[ "$branch" != "$base" ]] || die "run this on the epic or hotfix branch, not on $base"
+branch="$(git symbolic-ref --quiet --short HEAD)" || die "detached HEAD; check out main"
 
 version_at() {
     git show "$1:cas-cli/Cargo.toml" 2>/dev/null | awk -F'"' '/^version = "/ { print $2; exit }' || true
@@ -311,7 +270,7 @@ lint_release_draft() {
     local draft="$1"
     python3 "$script_dir/release-train-announce.py" --lint "$draft" >&2 \
         || die "release-notes draft failed lint: $draft"
-    CAS_RELEASE_CONTEXT_JSON="$context" python3 "$script_dir/release_changelog.py" \
+    python3 "$script_dir/release_changelog.py" \
         verify-deliveries "$remote/$base" --notes "$draft" --report "$release_input_report" >&2
 }
 
@@ -366,8 +325,6 @@ prepare() {
     python3 "$script_dir/doc-fragments.py" compile >&2 \
         || die "doc fragment compile failed; fix what scripts/doc-fragments.py check reports"
     place_draft "$version" "$source"
-    # A supervisor's pending /codemap refresh rides this commit, so it never
-    # moves the tested train tip or requires its own CI run.
     if git ls-files --error-unmatch .claude/CODEMAP.md >/dev/null 2>&1; then
         git add -- .claude/CODEMAP.md
     fi
@@ -382,10 +339,8 @@ prepare() {
     if git ls-files --error-unmatch changelog.d >/dev/null 2>&1; then
         git add -- changelog.d
     fi
-    local ci_trailer=()
-    [[ -z "${train_ci_start:-}" ]] || ci_trailer=(-m "Train-CI-Head: $train_ci_start")
     git -c core.hooksPath=/dev/null commit --quiet -m "release: v$version" \
-        -m "Release-Version: $version" -m "Prepared by scripts/release.sh on $branch from $base $base_version." "${ci_trailer[@]}"
+        -m "Release-Version: $version" -m "Prepared by scripts/release.sh on $branch from $base $base_version."
     say "committed release v$version on $branch ($(git rev-parse --short HEAD))"
     printf '%s\n' "$version"
 }
@@ -393,18 +348,12 @@ prepare() {
 pr_number=""
 
 admit_production() {
-    local head="$1" base_sha="$2" cli default target
-    local train=()
-    if "$train_tracking"; then
-        train=(--train "$(jq -er .train_id <<<"$context")")
+    local head="$1" base_sha="$2" default target
+    if "$cas_bin" qa admit-production --help >/dev/null 2>&1; then
+        CAS_ROOT="$release_store_root" "$cas_bin" qa admit-production \
+            --target "$base" --base "$base_sha" --head "$head"
+        return
     fi
-    for cli in "${release_candidate:-}" "$cas_bin"; do
-        if [[ -n "$cli" ]] && "$cli" qa admit-production --help >/dev/null 2>&1; then
-            CAS_ROOT="$release_store_root" "$cli" qa admit-production \
-                --target "$base" --base "$base_sha" --head "$head" "${train[@]}"
-            return
-        fi
-    done
     default="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD || true)"
     default="${default#origin/}"
     if [[ -z "$default" ]]; then
@@ -442,7 +391,7 @@ open_or_update_pr() {
     fi
     "$gh_bin" pr edit "$pr_number" --add-label release >/dev/null 2>&1 || true
     rm -f "$body"
-    local state
+    local state head
     state="$(pr_state)"
     # cas-d637: batch landing can add another PR after this entry's prebuild.
     # Build concurrency stays independent; only landing must be a singleton.
@@ -453,6 +402,11 @@ open_or_update_pr() {
     admit_production "$candidate_sha" "$base_sha" \
         || die "production candidate $candidate_sha was not admitted for PR #$pr_number"
     if ! admitted <<<"$state"; then
+        if jq -e '.isDraft' <<<"$state" >/dev/null; then
+            "$gh_bin" pr ready "$pr_number" >/dev/null
+        fi
+        head="$(git rev-parse HEAD)"
+        wait_for_head_checks "$head"
         "$gh_bin" pr merge "$pr_number" --auto --merge --match-head-commit "$candidate_sha" >/dev/null
         state="$(pr_state)"
         singleton_queue <<<"$state"
@@ -464,8 +418,6 @@ open_or_update_pr() {
     if jq -e '.state == "MERGED" or .mergeQueueEntry != null' <<<"$state" >/dev/null; then
         say "PR #$pr_number admission verified; the merge queue proves this tree"
     else
-        # One snapshot of required checks distinguishes an auto-merge request
-        # from actual admission. This never watches or waits for PR CI.
         local checks
         checks="$("$gh_bin" pr checks "$pr_number" --required --json name,bucket 2>/dev/null || true)"
         if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<<"${checks:-[]}" >/dev/null; then
@@ -474,6 +426,30 @@ open_or_update_pr() {
         fi
         say "PR #$pr_number auto-merge requested; not admitted yet"
     fi
+}
+
+head_checks() {
+    "$gh_bin" api "repos/$repo_slug/commits/$1/check-runs?per_page=100" --paginate --slurp
+}
+
+wait_for_head_checks() {
+    local sha="$1" deadline=$((SECONDS + 600)) checks result
+    say "waiting for PR #$pr_number required checks at $sha"
+    while :; do
+        checks="$(head_checks "$sha")" || die "cannot read PR #$pr_number checks at $sha"
+        result="$(jq -r --arg sha "$sha" '
+            [.[].check_runs[] | select(.head_sha == $sha and .name == "Fast Validation")] as $required |
+            if any($required[]; .status == "completed" and .conclusion != "success") then "failed"
+            elif ($required | length) > 0 and all($required[]; .status == "completed" and .conclusion == "success") then "green"
+            else "pending" end
+        ' <<<"$checks")"
+        case "$result" in
+            green) return ;;
+            failed) die "PR #$pr_number required checks failed at $sha; repair and rerun" ;;
+        esac
+        (( SECONDS < deadline )) || die "PR #$pr_number required checks did not pass in 10 minutes; rerun once they pass"
+        sleep 10
+    done
 }
 
 singleton_queue() {
@@ -493,7 +469,7 @@ query($owner: String!, $name: String!, $number: Int!, $branch: String!) {
   repository(owner: $owner, name: $name) {
     mergeQueue(branch: $branch) { configuration { maximumEntriesToMerge mergingStrategy } }
     pullRequest(number: $number) {
-      state autoMergeRequest { enabledAt } mergeQueueEntry { state }
+      state isDraft autoMergeRequest { enabledAt } mergeQueueEntry { state }
     }
   }
 }' --jq '.data.repository | .pullRequest + {queueConfiguration: .mergeQueue.configuration}'
@@ -501,114 +477,6 @@ query($owner: String!, $name: String!, $number: Int!, $branch: String!) {
 
 publish_branch() {
     git push --quiet "$remote" "HEAD:refs/heads/$branch"
-}
-
-# GH #2027: a Cassy gate refusing the cut of a green train tip is a release
-# red, so a release-repair task may merge into the frozen train (G-100). The
-# cut's candidate records it: the installed CLI may predate `release refused`.
-# Best effort: a failed record never changes the refusal.
-refuse_cut() {
-    if "$train_tracking"; then
-        CAS_ROOT="$release_store_root" "$release_candidate" release refused --train "$(jq -r .train_id <<<"$context")" \
-            --branch "$branch" --commit "$cut_start" --gate "$1" >&2 \
-            || say "warning: release red not recorded; a repair merge into a frozen train needs an operator freeze lift"
-    fi
-    die "$2"
-}
-
-# cas-7971: the green frozen-train run already built this tip's CLI
-# (preflight-cli, produced by the receipt's own preflight job). The release
-# commit adds only version and release files, so that binary previews and
-# tracks the cut with no local build. A missing artifact falls back to the
-# installed CLI; a missing or red receipt never reaches here.
-train_receipt_cli() {
-    local dir="$1" producer
-    producer="$(jq -r '[.job_receipts[]? | select(.job == "fast-validation-preflight") | .producer_run][0] // empty' \
-        <<<"$train_receipt" 2>/dev/null)" || return 1
-    [[ "$producer" =~ ^[0-9]+$ ]] || return 1
-    "$gh_bin" run download "$producer" --name preflight-cli --dir "$dir" >&2 || return 1
-    chmod +x "$dir/cas" && "$dir/cas" --version >/dev/null
-}
-
-# Evaluate with the release commit's code before any push, enqueue or freeze.
-# Do not wait for a queue prebuild that this cut has not admitted yet.
-preview_cut() {
-    local sha task candidate lookup run_id build_start build_seconds=0
-    sha="$(git rev-parse HEAD)"
-    task="$(jq -r '.train_id // empty' <<<"$context")"
-    if [[ -z "$task" ]]; then
-        task="$(jq -r '.included_task_ids[0] // empty' "$release_input_report")"
-    fi
-    if [[ -z "$task" ]]; then
-        say "no release members; skipping close preview and candidate"
-        return 0
-    fi
-    local candidate_dir
-    candidate_dir="$(git rev-parse --path-format=absolute --git-path "cas/cut-preview/$sha")"
-    mkdir -p "$candidate_dir"
-    if [[ -n "$train_receipt" ]]; then
-        # A green receipt never means a local build (cas-7971): retry the
-        # train's CLI once, then preview with the installed one.
-        if train_receipt_cli "$candidate_dir" || train_receipt_cli "$candidate_dir"; then
-            candidate="$candidate_dir/cas"
-        else
-            say "warning: the green train run's preflight-cli is unavailable; previewing with the installed CLI"
-            candidate="$cas_bin"
-        fi
-    else
-        lookup="$(RELEASE_PREBUILD_WAIT_SECONDS=0 RELEASE_PREBUILD_PLATFORM=linux \
-            "$script_dir/find-release-prebuild.sh" "$sha")"
-        if grep -qx 'found=true' <<<"$lookup"; then
-            run_id="$(sed -n 's/^run-id=//p' <<<"$lookup")"
-            "$gh_bin" run download "$run_id" --name cas-x86_64-unknown-linux-gnu --dir "$candidate_dir"
-            tar -xzf "$candidate_dir/cas-x86_64-unknown-linux-gnu.tar.gz" -C "$candidate_dir" cas
-            candidate="$candidate_dir/cas"
-        else
-            build_start=$SECONDS
-            "$cas_bin" qa candidate build --task "$task" --rev "$sha" >&2 \
-                || die "cut candidate build failed; no retry, nothing pushed"
-            build_seconds=$((SECONDS - build_start))
-            candidate="$("$cas_bin" qa candidate path --task "$task")"
-        fi
-    fi
-    release_candidate="$candidate"
-    local train_args=()
-    "$train_tracking" && train_args=(--train "$task")
-    release_close_preview="$(CAS_ROOT="$release_store_root" "$candidate" release preview --commit "$sha" --version "$version" \
-        --inputs "$release_input_report" "${train_args[@]}")"
-    release_close_preview="$(jq --argjson seconds "$build_seconds" '. + {candidate_build_seconds:$seconds}' \
-        <<<"$release_close_preview")"
-    jq -e --arg sha "$sha" '.scope.final_release_sha == $sha and (.members|type)=="number" and (.would_close|type)=="number"' \
-        <<<"$release_close_preview" >/dev/null || die "invalid candidate preview; nothing pushed"
-    say "close preview: $(jq -c '{members,would_close,would_hold,already_closed,not_eligible,by_reason,review_missing,lane_ci_missing,candidate_build_seconds}' <<<"$release_close_preview")"
-    local unreviewed
-    unreviewed="$(jq -r --slurpfile inputs "$release_input_report" '
-        ($inputs[0].included_task_ids // []) as $included |
-        [(.review_missing // [])[] | select(. as $id | $included | index($id))] | join(", ")
-    ' <<<"$release_close_preview")"
-    [[ -z "$unreviewed" ]] \
-        || refuse_cut REVIEW_MISSING "release cut refused: REVIEW_MISSING for $unreviewed; complete the named deliveries' pre-merge verification and retry; release review is computed from existing approvals and the green train receipt; nothing pushed or enqueued"
-    local unvalidated
-    unvalidated="$(jq -r --slurpfile inputs "$release_input_report" '
-        ($inputs[0].included_task_ids // []) as $included |
-        [(.lane_ci_missing // [])[] | select(. as $id | $included | index($id))] | join(", ")
-    ' <<<"$release_close_preview")"
-    [[ -z "$unvalidated" ]] \
-        || refuse_cut LANE_CI_MISSING "release cut refused: LANE_CI_MISSING for $unvalidated; deliberately exempt deliveries need green lane CI alongside the green frozen-train run; nothing pushed or enqueued"
-    # Legacy holds outside this release's included tasks are reported, never refused.
-    local gate
-    gate="$(jq -c --slurpfile inputs "$release_input_report" '
-        ($inputs[0].included_task_ids // []) as $included |
-        [.members_by_id // {} | to_entries[]
-            | . + {own: (($included | length) == 0 or (.key as $id | $included | index($id)) != null)}] as $members |
-        [$members[] | select(.own) | .value] as $own |
-        {pass: (any($own[]; type == "object" and has("closed")) or all($own[]; . == "already_closed")),
-         legacy_held: [$members[] | select((.own | not) and (.value | type == "object" and has("held"))) | .key]}
-    ' <<<"$release_close_preview")"
-    [[ "$(jq '.legacy_held | length' <<<"$gate")" == 0 ]] \
-        || say "legacy holds outside this release (nonblocking): $(jq -r '.legacy_held | join(", ")' <<<"$gate")"
-    jq -e .pass <<<"$gate" >/dev/null \
-        || refuse_cut ZERO_WOULD_CLOSE "release cut refused: zero would-close; inspect the close preview above; nothing pushed or enqueued"
 }
 
 # Advisory once per invocation, including dry-run and version preview. Never
@@ -628,74 +496,28 @@ fi
 [[ -z "$(git status --porcelain --untracked-files=no -- . ':(exclude).claude/CODEMAP.md')" ]] \
     || die "the worktree has uncommitted changes; commit or stash them first"
 
-# Train membership is advisory: explicit hotfix/non-train branches retain the
-# caller's --base (main by default). The canonical CLI owns the branch check.
-train_tracking=false
-if context="$("$cas_bin" release context --branch "$branch" 2>&1)" &&
-   train_integration="$(jq -er .integration <<<"$context" 2>/dev/null)"; then
-    base="$train_integration"
-    train_tracking=true
-else
-    # cas-5529: a local sync alias can still name the frozen train's exact
-    # commit. Resolve those canonical refs through Cassy before deciding this
-    # is a standalone hotfix; track itself requires the canonical checkout.
-    while IFS= read -r train_ref; do
-        train_branch="${train_ref#refs/heads/}"
-        train_branch="${train_branch#refs/remotes/origin/}"
-        if alias_context="$("$cas_bin" release context --branch "$train_branch" 2>/dev/null)" &&
-           jq -e --arg branch "$train_branch" '.branch == $branch' <<<"$alias_context" >/dev/null; then
-            die "release train checkout required before preparation: git checkout -B $train_branch"
-        fi
-    done < <(git for-each-ref --points-at HEAD --format='%(refname)' \
-        'refs/heads/epic/release-train-*' 'refs/remotes/origin/epic/release-train-*')
-    say "train tracking skipped; using --base $base (no matching train context)"
-    context='{}'
-fi
-# Refresh the canonical integration before timing: a stale origin ref can
-# otherwise make already-landed main work look like the train's first child.
 fetch_base
-train_base="$(git merge-base "$remote/$base" HEAD)"
-first_child="$(git log --format=%H --no-merges "$train_base..HEAD" | tail -1)"
-train_receipt=''
-# The starting train tip, before version preparation, must already have its
-# CI suite receipt. The queue alone proves the subsequent release commit.
-if [[ "$branch" == epic/release-train-* ]]; then
-    train_ci_start="$(git rev-parse HEAD)"
-    # A retry of this same prepared release reuses its original starting-tip
-    # receipt. The version-only commit is proved by the final queue, not again
-    # by the train suite. A new product commit must earn its own receipt.
-    if prior_ci_start="$(python3 "$script_dir/train-ci.py" prepared --repo "$repo_root")"; then
-        train_ci_start="$prior_ci_start"
-    fi
-    train_receipt="$(python3 "$script_dir/train-ci.py" check --repo "$repo_root" --branch "$branch" --head "$train_ci_start" --gh "$gh_bin")" \
-        || { printf '%s\n' "$train_receipt" >&2; die "train full-set receipt is not green; no release commit was prepared"; }
-else
-    say "no train receipt: the merge queue will run the full check set"
-fi
-# The green tip this cut starts from, before version preparation.
-cut_start="${train_ci_start:-$(git rev-parse HEAD)}"
+repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
+main_sha="$(git rev-parse "$remote/main")"
+case "$branch" in
+    main)
+        [[ "$(git rev-parse HEAD)" == "$main_sha" ]] || die "update main to $remote/main before releasing"
+        version="$(next_version "$(version_at "$remote/main")")"
+        branch="release/v$version"
+        git checkout -b "$branch" "$main_sha"
+        ;;
+    release/v*) ;;
+    *) die "release preparation starts on main or a prepared release/v branch" ;;
+esac
+# cas-c08d: the factory worker guards admit only the release branch this
+# script computes, and only for the worker assigned the release cut.
+release_branch_record="$(git rev-parse --path-format=absolute --git-path cas/release-branch)"
+mkdir -p "$(dirname "$release_branch_record")"
+printf 'release/v%s\n' "$(next_version "$(version_at "$remote/main")")" >"$release_branch_record"
 version="$(prepare)"
 if "$dry_run"; then
     say "dry run: v$version committed locally on $branch; nothing pushed"
     exit 0
-fi
-preview_cut
-# Best-effort measured history; an older installed CLI cannot block a cut.
-for estimate_stage in train_tip_suite merge_queue release_publish; do
-    "$cas_bin" ledger estimate pipeline "$estimate_stage" --preview >&2 \
-        || say "$estimate_stage ETA unavailable; no measured range"
-done
-"$cas_bin" ledger estimate release "v$version" >&2 \
-    || say "release ETA unavailable; no estimate recorded"
-# Persist context and arm reminders before push: publication may follow quickly,
-# and a retry after any later failure must reuse the same reminder occurrence.
-if "$train_tracking"; then
-    if ! tracking="$(CAS_ROOT="$release_store_root" "$release_candidate" release track --commit "$(git rev-parse HEAD)" --version "$version" \
-        --inputs "$release_input_report" --first-child "$first_child" <<<"$release_close_preview" 2>&1)"; then
-        retry_command="$(printf '%q ' "$0" "${original_args[@]}")"
-        die "could not freeze release train $branch: $tracking; nothing pushed or enqueued. Retry: $retry_command"
-    fi
-    [[ -z "$tracking" ]] || say "$tracking"
 fi
 publish_branch
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"

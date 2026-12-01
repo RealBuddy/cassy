@@ -946,7 +946,7 @@ impl CasCore {
         let agent_store = self.open_agent_store()?;
 
         // Get ready tasks (open, not blocked)
-        let ready_tasks = task_store.list_ready().map_err(|e| McpError {
+        let ready_tasks = super::super::task::list_ready_tasks(&self.cas_root, task_store.as_ref()).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to list tasks: {e}")),
             data: None,
@@ -1308,34 +1308,9 @@ impl CasCore {
                 .record_handoff_branch(&format!("factory/{prior}"));
         }
         if let Some(adoption) = &adoption {
-            task.deliverables.record_handoff_branch(&adoption.source_branch);
-            task.deliverables.parked_branch = Some(adoption.branch.clone());
-            task.deliverables.mint_or_append(&adoption.tip);
-            task.notes.push_str(&format!(
-                "\n[{timestamp}] BRANCH ADOPTED: {} -> {} at {} by {agent_id}",
-                adoption.source_branch, adoption.branch, adoption.tip,
-            ));
-            // cas-faa9 (GH #1437, #2334): the start record names the lane
-            // that now carries the delivery and its receiver, so start,
-            // rebind and close measure that lane instead of the old owner's.
-            if let (Some(work_target), Some(base_sha)) =
-                (task.deliverables.work_target.clone().or_else(|| {
-                    task.deliverables.factory_branch_start.as_ref().map(|start| start.work_target.clone())
-                }), adoption.base.clone())
-            {
-                crate::mcp::tools::core::task::rebind::rebind_start(
-                    &mut task,
-                    cas_types::FactoryBranchStart {
-                        work_target,
-                        assignee: target_agent.name.clone(),
-                        branch: adoption.branch.clone(),
-                        base_sha,
-                    },
-                    &agent_id,
-                    "transfer adopt_branch",
-                    crate::mcp::tools::core::task::rebind::StartAudit::Note,
-                );
-            }
+            super::branch_adoption::record_adoption(
+                &mut task, adoption, &target_agent.name, &agent_id, "transfer adopt_branch",
+            );
         }
         // Update assignee to the target agent
         task.assignee = Some(target_name);
@@ -1399,15 +1374,26 @@ impl CasCore {
             ""
         };
 
-        let adoption_note = adoption.as_ref().map(|adoption| format!(
-            "\nBranch adopted on {} at {} in the receiver's registered worktree.",
-            adoption.branch, adoption.tip,
-        )).unwrap_or_default();
+        let adoption_note = adoption.as_ref().map(|adoption| match adoption {
+            super::branch_adoption::Adoption::Adopted(adoption) => format!(
+                "\nBranch adopted on {} at {} in the receiver's registered worktree.",
+                adoption.branch, adoption.tip,
+            ),
+            super::branch_adoption::Adoption::Landed { target, delivery } => format!(
+                "\nDelivery {delivery} is already in {target}; no branch was adopted.",
+            ),
+        }).unwrap_or_default();
         let adoption_note = format!("{adoption_note}{}", source_admission.notice);
+        let launch_refresh = if task.status == TaskStatus::InProgress {
+            crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, &target_agent, &task.id)
+                .map(|notice| format!("\n{notice}")).unwrap_or_default()
+        } else {
+            String::new()
+        };
 
         let forced_transfer = supervisor_override_requested && (prior_lease_holder.is_some() || transferred_without_lease);
         let response = format!(
-            "Transferred task {} from {} to {}\n{}\nNote: {}{}{}{review_brief}",
+            "Transferred task {} from {} to {}\n{}\nNote: {}{}{}{review_brief}{launch_refresh}",
             req.task_id,
             previous_holder,
             target_label,

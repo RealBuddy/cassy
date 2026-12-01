@@ -672,7 +672,7 @@ impl CasService {
     }
 
     #[tool(
-        description = "Factory: workers, queues, epics, worktrees, servers. train_freeze reason=\"release-freeze: <reason>\"; the train supervisor's decision=lift with a reason is audited and sent to the operator; never CI hold. train_merge id=<epic> queues task_ids; holds single merges. Workers: own servers; Neon/Slack claims: supervisor. Identity/messages: coordination."
+        description = "Factory: workers, queues, epics, worktrees, servers. Workers: own servers; Neon/Slack claims: supervisor. Identity/messages: coordination."
     )]
     pub async fn factory(
         &self,
@@ -823,6 +823,10 @@ impl CasService {
             crate::ui::factory::record_supervisor_mcp_call();
             let action = req.action.clone();
             let result = match req.action.as_str() {
+                "self_review" => {
+                    let task_id = req.task_id.as_deref().ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "task_id required for self_review"))?;
+                    this.inner.worker_self_review(task_id, req.head_sha.as_deref(), req.summary.as_deref())
+                }
                 "shadow" => this.inner.shadow_review(req.review.as_deref()).await,
                 "add" => this.verification_add(req).await,
                 "show" => this.verification_show(req).await,
@@ -839,7 +843,7 @@ impl CasService {
                 _ => Err(Self::error(
                     ErrorCode::INVALID_PARAMS,
                     format!(
-                        "Unknown verification action: {}. Valid: shadow, add, show, list, latest, batch_receipt, qa_record, qa_waive, qa_request, qa_status, qa_reconcile{}",
+                        "Unknown verification action: {}. Valid: self_review, shadow, add, show, list, latest, batch_receipt, qa_record, qa_waive, qa_request, qa_status, qa_reconcile{}",
                         req.action,
                         if cfg!(feature = "mcp-proxy") {
                             ", external_verify"
@@ -1308,12 +1312,8 @@ impl CasService {
                 }
                 "worktree_merge" => {
                     // `task_id` binds a delivery merge to its immutable task
-                    // receipt and is consumed by target resolution. It is not
-                    // an incidental task-domain field. cas-4150: the red-CI
-                    // refusal tells a supervisor to retry with
-                    // `supervisor_override` and `reason`; worktree_merge
-                    // consumes both (live-supervisor check, required reason,
-                    // decision note on `task_id`), so they belong here.
+                    // receipt. Legacy override fields are accepted so old
+                    // clients get the usual CI refusal and recovery guidance.
                     Some(&[
                         "action",
                         "id",
@@ -1325,8 +1325,6 @@ impl CasService {
                         "reason",
                     ])
                 }
-                "train_merge" => Some(&["action", "id", "task_ids", "supervisor_override", "reason"]),
-                "train_freeze" => Some(&["action", "id", "reason", "decision"]),
                 "claim" => Some(&["action", "external_ref", "request_id"]),
                 "claim_status" => Some(&["action", "request_id"]),
                 "release_claim" => Some(&["action", "resource_id", "expected_generation", "request_id"]),
@@ -1426,33 +1424,6 @@ impl CasService {
                 "peers" => heap_future(|| this.coordination_peers(req)).await,
                 "peer_transcript" => heap_future(|| this.coordination_peer_transcript(req)).await,
 
-                "train_merge" => {
-                    let train = req.id.ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "train_merge requires id=<epic>"))?;
-                    let inner = this.inner.clone();
-                    tokio::task::spawn_blocking(move || inner.train_merge(&train, req.task_ids.as_deref(), req.supervisor_override.unwrap_or(false), req.reason.as_deref()))
-                        .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
-                        .map(Self::success)
-                        .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))
-                }
-
-                // train_freeze requires reason="release-freeze: <reason>";
-                // decision=lift (cas-444b) is the train supervisor's audited
-                // lift. Neither is a temporary CI hold.
-                "train_freeze" => {
-                    let train = req.id.ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "train_freeze requires id=<release-train epic>"))?;
-                    if req.decision.as_deref().is_some_and(|decision| !matches!(decision, "lift" | "promote")) {
-                        return Err(Self::error(ErrorCode::INVALID_PARAMS, "train_freeze decision must be lift, promote or omitted"));
-                    }
-                    let inner = this.inner.clone();
-                    tokio::task::spawn_blocking(move || match req.decision.as_deref() {
-                        Some("lift") => inner.train_lift(&train, req.reason.as_deref()),
-                        decision => inner.train_freeze(&train, req.reason.as_deref(), decision.is_some()),
-                    })
-                        .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
-                        .map(Self::success)
-                        .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))
-                }
-
                 // cas-72d3: journaled external Slack-thread authority.
                 "claim" | "claim_status" | "release_claim" | "transfer_claim" | "accept_claim"
                 | "renew_claim" | "reply_intent" => heap_future(|| this.external_work(req)).await,
@@ -1483,7 +1454,17 @@ impl CasService {
                         ErrorCode::INVALID_PARAMS, "record_test_receipt requires task_id"))?;
                     let payload = req.payload.as_deref().ok_or_else(|| Self::error(
                         ErrorCode::INVALID_PARAMS, "record_test_receipt requires payload"))?;
-                    crate::factory_worker_check::record_supervisor_test(&this.inner, task_id, payload)
+                    // cas-c475 (GH #2323): Git and Cargo work that can outlast the response
+                    // budget runs on the blocking pool, so the deadline answers on time and
+                    // the write it committed is recorded on this request's receipt.
+                    let recording = this.clone();
+                    let (task_id, payload) = (task_id.to_string(), payload.to_string());
+                    mutation_receipt::spawn_blocking(move || {
+                        let receipt = crate::factory_worker_check::record_supervisor_test(&recording.inner, &task_id, &payload)?;
+                        mutation_receipt::test_receipt_recorded(&task_id);
+                        Ok::<_, anyhow::Error>(receipt)
+                    })
+                        .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, format!("test receipt recording worker failed: {error}")))?
                         .map(Self::success)
                         .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))
                 }

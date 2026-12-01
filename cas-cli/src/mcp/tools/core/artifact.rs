@@ -133,7 +133,11 @@ impl CasCore {
 
         let mut rendered = render_publish(&outcome);
         if let Some(note) = req.notes {
-            if !outcome.disposition.is_committed() {
+            // Cloud answering task_not_found (host-only or no-code task it never
+            // synced) keeps the note on this machine; any other uncommitted
+            // outcome still refuses, since no peer could fetch the log.
+            let local_only = !outcome.disposition.is_committed();
+            if local_only && !outcome.cloud_task_missing {
                 return Err(Self::error(
                     ErrorCode::INVALID_PARAMS,
                     format!(
@@ -141,7 +145,11 @@ impl CasCore {
                     ),
                 ));
             }
-            let receipt = format!("{note} {}", outcome.artifact.id);
+            let receipt = if local_only {
+                format!("{note} {} (local-only)", outcome.artifact.id)
+            } else {
+                format!("{note} {}", outcome.artifact.id)
+            };
             self.cas_task_notes(Parameters(crate::mcp::tools::TaskNotesRequest {
                 id: task_id,
                 note: receipt,
@@ -154,12 +162,16 @@ impl CasCore {
                 Self::error(
                     error.code,
                     format!(
-                        "Published {}; proof note was not attached: {}",
+                        "Recorded {}; proof note was not attached: {}",
                         outcome.artifact.id, error.message
                     ),
                 )
             })?;
-            rendered.push_str("\nProof note attached with portable artifact reference.\n");
+            rendered.push_str(if local_only {
+                "\nProof note attached locally only: Cloud has no copy of this task, so another machine cannot fetch the log.\n"
+            } else {
+                "\nProof note attached with portable artifact reference.\n"
+            });
         }
         Ok(Self::success(rendered))
     }
@@ -436,6 +448,7 @@ mod tests {
             artifact: artifact(),
             disposition: PublishDisposition::NotLoggedIn,
             source: PathBuf::from("/tmp/brief.pdf"),
+            cloud_task_missing: false,
         };
         let rendered = render_publish(&outcome);
         assert!(rendered.contains(&outcome.artifact.id), "{rendered}");
@@ -451,6 +464,7 @@ mod tests {
                 reason: "artifact upload failed: the object store answered 403".to_string(),
             },
             source: PathBuf::from("/tmp/brief.pdf"),
+            cloud_task_missing: false,
         };
         let rendered = render_publish(&outcome);
         assert!(rendered.contains("art-7f3a9c21"), "{rendered}");

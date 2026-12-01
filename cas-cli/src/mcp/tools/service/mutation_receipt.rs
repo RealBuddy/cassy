@@ -13,6 +13,7 @@ pub(crate) struct Receipt {
     action: String,
     task_id: Option<String>,
     pub commit: OnceLock<Commit>,
+    pub spawn_request_id: OnceLock<i64>,
     /// cas-b1dd: when the request's own terminal mutation committed (a
     /// task's Closed write, a note append). An intermediate write (a gate
     /// note, a parked anchor) sets `commit` but never this, so an early
@@ -38,6 +39,7 @@ impl Receipt {
             action: action.into(),
             task_id: task_id.map(str::to_string),
             commit: OnceLock::new(),
+            spawn_request_id: OnceLock::new(),
             terminal: OnceLock::new(),
             close_gate_deadline: OnceLock::new(),
             close_gate_timeout: OnceLock::new(),
@@ -126,6 +128,15 @@ where
     })
 }
 
+pub(crate) fn spawn_queued(request_id: i64) {
+    if let Some(receipt) = current()
+        && receipt.tool == "factory" && receipt.action == "spawn_workers"
+    {
+        let _ = receipt.spawn_request_id.set(request_id);
+        let _ = receipt.terminal.set(std::time::Instant::now());
+    }
+}
+
 pub(crate) fn message_committed(id: i64) {
     if let Some(receipt) = current() {
         let _ = receipt.commit.set(Commit {
@@ -145,6 +156,20 @@ pub(crate) fn message_ref_committed(reference: &str) {
     {
         let _ = receipt.commit.set(Commit {
             description: format!("message {reference} committed; do not resend"),
+            notification_id: None,
+        });
+    }
+}
+
+/// cas-c475 (GH #2323): the supervisor's test receipt was recorded: its task
+/// note and its check receipt are both written.
+pub(crate) fn test_receipt_recorded(task_id: &str) {
+    if let Some(receipt) = current()
+        && receipt.tool == "factory"
+        && receipt.action == "record_test_receipt"
+    {
+        let _ = receipt.commit.set(Commit {
+            description: format!("test receipt for task `{task_id}` recorded"),
             notification_id: None,
         });
     }

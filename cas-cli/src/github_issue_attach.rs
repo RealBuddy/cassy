@@ -251,6 +251,28 @@ impl GhIssueSource {
     }
 }
 
+impl GhIssueSource {
+    /// `total_count` of a GitHub issue/PR search, e.g.
+    /// `repo:o/r is:pr is:merged merged:>=2026-12-01T05:00:00Z` (cas-0098b).
+    pub fn search_count(&self, query: &str) -> Result<u64, String> {
+        let encoded: String = query
+            .bytes()
+            .map(|byte| match byte {
+                b' ' => "+".to_string(),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' | b':' => {
+                    (byte as char).to_string()
+                }
+                other => format!("%{other:02X}"),
+            })
+            .collect();
+        let found = self.api(Deadline::after(PER_CALL_CAP), &format!("search/issues?per_page=1&q={encoded}"), false)?;
+        found
+            .get("total_count")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("gh search for {query:?} returned no total_count"))
+    }
+}
+
 impl IssueSource for GhIssueSource {
     fn fetch(&self, issue: &IssueRef) -> Result<String, String> {
         let deadline = Deadline::after(FETCH_BUDGET);

@@ -32,7 +32,13 @@ if pathlib.Path(sys.argv[0]).name == 'cargo':
     report.parent.mkdir(parents=True, exist_ok=True)
     suite = ET.Element('testsuite', name='fixture::lib')
     test = ET.SubElement(suite, 'testcase', name=name, classname='fixture::lib')
-    if failed: ET.SubElement(test, 'failure').text = 'fixture assertion failed'
+    retried = args[args.index('--retries')+1] == '1'
+    if failed and retried and os.environ.get('FIXTURE_FLAKY'):
+        ET.SubElement(test, 'flakyFailure').text = 'fixture assertion failed'
+        failed = False
+    elif failed:
+        ET.SubElement(test, 'failure').text = 'fixture assertion failed'
+        if retried: ET.SubElement(test, 'rerunFailure').text = 'fixture assertion failed again'
     ET.ElementTree(suite).write(report)
     print(f'Summary [0.00s] 1 tests run: {0 if failed else 1} passed, {1 if failed else 0} failed')
 else:
@@ -140,14 +146,24 @@ class QueueRecovery(unittest.TestCase):
     def test_first_failure_runs_once_and_preserves_the_tree(self):
         for engine in ('rust','playwright'):
             for event in ('merge_group','push','workflow_dispatch'):
-                for case in ({}, {'FIXTURE_PASS':'1','FIXTURE_EXIT':'2'}, {'FIXTURE_MISSING_REPORT':'1'}, {'FIXTURE_PASS':'1'}):
+                for case in ({}, {'FIXTURE_PASS':'1','FIXTURE_EXIT':'2'}, {'FIXTURE_MISSING_REPORT':'1'}, {'FIXTURE_PASS':'1'}, {'FIXTURE_FLAKY':'1'}):
                     with self.subTest(engine=engine,event=event,case=case):
                         (self.repo/'attempts.jsonl').unlink(missing_ok=True)
                         before = self.git('rev-parse','HEAD^{tree}')
                         self.env.update(case)
                         result = self.run_queue(engine,event=event)
                         receipt = json.loads((self.repo/'receipts/receipt.json').read_text())
-                        passed = case=={'FIXTURE_PASS':'1'}
+                        # cas-503b: only merge-queue Rust shards retry a failing test, once.
+                        retried = engine=='rust' and event=='merge_group'
+                        flaky = retried and case=={'FIXTURE_FLAKY':'1'}
+                        passed = case=={'FIXTURE_PASS':'1'} or flaky
+                        if engine=='rust':
+                            args = self.calls()[0]
+                            self.assertEqual(args[args.index('--retries')+1],'1' if retried else '0')
+                        record = self.repo/'receipts/retry-passed.json'
+                        self.assertEqual(record.exists(),flaky)
+                        if flaky:
+                            self.assertEqual(len(json.loads(record.read_text())['tests']),1)
                         self.assertEqual(result.returncode,0 if passed else int(case.get('FIXTURE_EXIT',2 if 'FIXTURE_MISSING_REPORT' in case else 1)),result.stdout+result.stderr)
                         self.assertEqual(receipt['outcome'],'PASS' if passed else 'FAIL')
                         self.assertEqual(receipt['tree'],before)
@@ -181,10 +197,14 @@ class QueueRecovery(unittest.TestCase):
         scope = runpy.run_path(str(SCRIPT))
         for today,deadline in [('2026-11-12','2026-11-13'),('2026-11-13','2026-11-16'),('2026-11-14','2026-11-16')]:
             self.assertEqual(scope['next_working_day'](date.fromisoformat(today)),deadline)
-        for engine in ('rust','playwright'):
-            with self.subTest(engine=engine):
+        for engine,event,ref,full_set in (
+                ('rust','merge_group','refs/heads/gh-readonly-queue/main/pr-1','false'),
+                ('playwright','merge_group','refs/heads/gh-readonly-queue/main/pr-1','false'),
+                ('playwright','workflow_dispatch','refs/heads/epic/promoted-fixture','true')):
+            with self.subTest(engine=engine,event=event,ref=ref):
+                self.env.update(GITHUB_EVENT_NAME=event,GITHUB_REF=ref,FULL_SET=full_set)
                 (self.repo/'attempts.jsonl').unlink(missing_ok=True)
-                self.assertEqual(self.run_queue(engine).returncode,1)
+                self.assertEqual(self.run_queue(engine,test=event+ref,event=event).returncode,1)
                 self.lose_create_response = True
                 first = self.workflow_reconcile()
                 self.assertEqual(first.returncode,0,first.stdout+first.stderr)
@@ -200,7 +220,7 @@ class QueueRecovery(unittest.TestCase):
                 self.assertEqual(again.returncode,0,again.stdout+again.stderr)
                 self.env['GITHUB_RUN_ID'] = str(int(self.env['GITHUB_RUN_ID'])+1)
                 (self.repo/'attempts.jsonl').unlink()
-                self.assertEqual(self.run_queue(engine).returncode,1)
+                self.assertEqual(self.run_queue(engine,test=event+ref,event=event).returncode,1)
                 second = self.reconcile()
                 self.assertEqual(second.returncode,0,second.stdout+second.stderr)
                 self.assertEqual(len(self.issues),count)
@@ -214,6 +234,16 @@ class QueueRecovery(unittest.TestCase):
         self.assertEqual(self.run_queue('rust').returncode,1)
         path = self.repo/'receipts/receipt.json'
         receipt = json.loads(path.read_text())
+        for event,ref,full_set in (
+                ('workflow_dispatch','refs/heads/epic/promoted-fixture','false'),
+                ('workflow_dispatch','refs/heads/epic/release-train-fixture','false'),
+                ('push','refs/heads/epic/promoted-fixture','true')):
+            with self.subTest(event=event,full_set=full_set):
+                result = subprocess.run([sys.executable,str(SCRIPT),'reconcile','--issues-repo','fixture/repo',
+                    '--receipts',str(self.repo/'receipts')], env={**self.env,'GITHUB_EVENT_NAME':event,
+                    'GITHUB_REF':ref,'FULL_SET':full_set}, capture_output=True,text=True)
+                self.assertNotEqual(result.returncode,0,result.stdout)
+                self.assertEqual(self.issues,[])
         for problem in ('wrong run','foreign lock','missing receipt'):
             with self.subTest(problem=problem):
                 if problem == 'wrong run': path.write_text(json.dumps({**receipt,'run_id':'999'}))

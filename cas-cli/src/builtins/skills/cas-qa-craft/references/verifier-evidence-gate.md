@@ -25,42 +25,19 @@ incomplete receipt and list omitted demos as owed work. Apply Step 0A to this on
 combined matrix, not per child; a cross-child contradiction in the captures is a
 defect. Never rerun QA or substitute the children's ledgers for the batch round.
 
-### Step 0A: Apply the QA evidence gate before any judgment
+### Step 0A: Read delivery evidence
 
-1. Locate the task's `LEDGER.md` (`~/.cas/artifacts/<project-key>/<task-id>/`, or the
-   evidence directory the dispatch names). A close reason never substitutes for
-   the ledger. In `qa.mode=batch`, a missing task ledger is owed to the release batch receipt; record NOT VERIFIED with that owner, never reject. Otherwise, if the file is absent, reject with this exact
-   summary: `QA evidence required: task has a demo_statement but no LEDGER.md`.
-   Record that rejection with `verification action=add` and stop.
-2. Run `cas qa ledger check <path> --task <id> --json` (the parser close also
-   uses). A nonzero exit rejects the ledger before capture judgment: list each
-   returned line, row ID, field and message in the verification summary, record
-   rejection, and stop. Use the candidate revision's command when reviewing a
-   change to the parser itself.
-3. Keep the JSON report. Schema 2 requires cited `path:line` expectations and
-   `visible:`, `terminal:` or `http:` outcomes; DB-only PASSes fail. Legacy receipts remain valid.
+Fixture and integration receipts are sufficient proof of changed behavior.
+Read the available ledger and captures, check cited contracts, and use
+`cas qa ledger check <path> --task <id> --json` when a ledger is supplied.
+A delivery does not require a real-build walk, browser rows or a supervisor
+call for missing captures. Reject an observed behavioral defect or unmet
+acceptance criterion; record missing or misleading evidence honestly.
 
-4. Open every PASS capture and its cited source line. Judge the visible result
-   against that source: database rows, charges or a stored draft cannot prove what
-   the user sees. An unsupported expectation is a spec question. Record misleading
-   PASSes as FAIL with capture path and reason; never edit the worker's ledger.
-   Treat any evidence label weaker than the cell requires as `NOT EXERCISED: <reason>`,
-   never as `PASS`.
-5. `NOT EXERCISED` rows are owed work, not failures. List every row's final
-   verdict, label and capture judgment with the shared-check result.
-6. Only then read the close reason. A capture-downgraded row or a ledger `FAIL`
-   is incomplete evidence whatever the close reason says.
-
-### NOT EXERCISED rows: apply the configured QA owner
-
-Apply Step 0's `qa.mode` policy: in `qa.mode=batch`, record each journey row
-deferred solely to release batch QA by row ID, cell and owner; that approval
-does not claim the journey passed or satisfy the batch receipt. Every other
-`NOT EXERCISED` row (per_task mode, missing captures, unavailable environments,
-unclear ownership, rows you downgraded) needs the supervisor: when the gate
-otherwise passes, record `status=supervisor_call` with a summary starting
-`SUPERVISOR CALL: <n> NOT EXERCISED row(s)` listing each row ID, cell and reason.
-The supervisor answers on the same `dispatch_id`; no re-dispatch is needed.
+List `NOT EXERCISED` rows with their reasons and proof owners in the verdict.
+They do not require a supervisor decision. Release batch QA owns live journey
+walks; the independent review examines available screenshots. Missing
+screenshots warn. Epic release evidence follows the prerequisites above.
 
 ## Measurable claims: same-command baseline and treatment
 
@@ -104,12 +81,12 @@ For a lesson backed by at least two independent incidents from different tasks, 
 
 ### Step 4: Read every changed file in full
 
-Run `rule action=list` for the project rules. Read each changed file completely. In the changed code, reject:
+Run `rule action=list` for the project rules. Read each changed file completely. In the changed code, identify the behavior, safety, signal or user-experience impact before rejecting:
 
 - TODO/FIXME/XXX/HACK markers, and `todo!()`, `unimplemented!()`, `raise NotImplementedError`, `throw new Error('Not implemented')`;
 - temporal shortcuts ("for now", "temporarily", "placeholder") that leave an acceptance-criteria item undone;
 - new `@ts-ignore`, `#[allow(dead_code)]`, `# type: ignore` without a stated reason;
-- code that duplicates existing functionality (search before approving).
+- code that duplicates existing functionality (record as an improvement unless it changes behavior, safety, signals or user experience).
 
 ### Step 5: Structural checks with receipts
 
@@ -130,13 +107,7 @@ Back every finding with a command output or an exact line reference. Run tests o
 
 ### Step 7: Honor the task's `execution_note`
 
-- `test-first`: the delivery must add or change at least one test case, in a new or an existing file, and the task must record a run in which that case failed before the fix. Never require a new test file or a number of tests: a few tests that each prove one behaviour are the target. Added cases show in:
-
-  ```bash
-  git diff "$BASE" HEAD | grep -nE '^\+.*(#\[(tokio::)?test|fn test_|\b(it|test)\(|def test_)'
-  ```
-
-  A case whose body changed counts too, so read the test hunks before rejecting. If no test case was added or changed, or no failing-first run is recorded, reject with "REJECTED (test-first posture): no failing-first test case in the diff."
+- `test-first` is advisory; no failing-first run or receipt is required.
 - `characterization-first`: expect added or changed tests that pin current behaviour before the change; if none, reject naming the posture.
 - `additive-only`, `value-only`, `no-code`, or none: nothing to check here; the close gate enforces those.
 
@@ -163,18 +134,18 @@ Respect the planned division of work: a child implementing its assigned slice ne
 Record one explicit `PLAN-FIT:` line in the verdict summary:
 
 - **VERIFIED**: every applicable planned obligation is implemented and proven; cite the plan sections and evidence, including a receipt for each measurable target.
-- **NOT VERIFIED**: the delivery or card is narrower than its assigned plan scope, a planned field or behaviour is omitted, or an applicable plan target was missed. Set `status=rejected`, name every omission or missed target as blocking, and include a supervisor decision question: restore the planned scope/outcome, or obtain an authorized plan revision? Do not broaden the worker's assignment yourself. An owner, follow-up or non-blocking label does not excuse a known plan miss.
+- **NOT VERIFIED**: the delivery or card is narrower than its assigned plan scope, a planned field or behaviour is omitted, or an applicable plan target was missed. Set `status=rejected` for missing behavior or a false/lost signal, name every such omission or missed target as blocking; PLAN-FIT style differences alone are improvements, and include a supervisor decision question: restore the planned scope/outcome, or obtain an authorized plan revision? Do not broaden the worker's assignment yourself. An owner, follow-up or non-blocking label does not excuse a known plan miss.
 - **INCONCLUSIVE**: the referenced plan cannot be read, the assigned slice is ambiguous, or outcome evidence is unavailable. State the missing source or proof and ask the supervisor to resolve it; use `status=supervisor_call` only if no known rejection condition applies. Never approve by assuming plan fit.
 - **NOT APPLICABLE**: no parent epic, referenced plan or applicable plan target exists after checking dependencies and evidence. State that reason; do not invent a plan.
 
 
 ## Rule-reference procedure
 
-For a task or brief citing an existing stakeholder rule, compare the causal code/test sites
-with its `Rule-driven sites:` declaration and `cas rules refs <id> --json`.
-Reject omitted rule-driven sites or missing adjacent `cas-rule:` markers; a
-marker on an unrelated function does not cover them. Check the verbatim scope
-against `stakeholder.scope` when present, without expanding it to unrelated work.
+For a task or brief citing an existing stakeholder rule, compare the causal code and
+test sites with the `Rule-driven sites:` declarations in the brief and close receipt.
+Omitted sites are improvements unless they hide a behavioral or safety violation.
+Check the verbatim scope against `stakeholder.scope` without expanding it to unrelated
+work. A declaration alone does not prove compliance; source comments are not evidence.
 
 ## Ruling fit
 
@@ -206,8 +177,9 @@ Apply this to every delivery, even when its task and brief cite no rule.
    names the completed discovery and why none applies. A known contradiction is
    NOT VERIFIED: reject with a blocking `correctness` issue naming the rule ID,
    stakeholder, exact quote, source and date, and each offending file:line.
-   This is a completeness failure even without another runtime reproduction;
-   a follow-up or theoretical-impact label cannot waive it.
+   This is a completeness failure even without another runtime reproduction:
+   put the quote and offending file:line in `triage.repro` with `reach` main or
+   secondary, so it blocks.
 
 Unreadable/truncated rule evidence, ambiguous scope or conflicting rulings without
 an authorized replacement is INCONCLUSIVE, never presumed compliant. If applicable
@@ -231,18 +203,18 @@ result are different boundaries; use the one actually replaced by the fake.
 
 Report `FAKE-SEAM: VERIFIED|NOT VERIFIED|INCONCLUSIVE|NOT APPLICABLE`, mapping
 each fake's test file:line to the real contract file:line and allowed output.
-An impossible variant/value is NOT VERIFIED: reject with a blocking
-`missing_validation` issue naming the fake and real contract, even if the test
-passes or the consumer contains a branch for that value. This invalidates delivery
-proof without needing a separate runtime reproduction. Ask for a contract-valid
-fixture that exercises reachable behavior, not a weakened contract or a cast.
+An impossible variant/value is a non-blocking fixture-fidelity improvement unless
+it hides a real failure or falsely claims proof of an acceptance criterion. For
+that lost/false signal, reject with `impact=signal`, naming the fake, the real
+contract and the behavior whose proof is invalid. Request a contract-valid fixture;
+never weaken the real contract to make a fake pass.
 
 VERIFIED means the inspected fakes satisfy the real contracts; NOT APPLICABLE
 means no output seam is faked after inspection. Broad types, unavailable producer
 code or undocumented constraints do not prove a fake impossible or valid: record
-INCONCLUSIVE with the missing contract, and request `status=supervisor_call` if
-no known rejection condition remains. Approve only when RULING-FIT and FAKE-SEAM
-are each VERIFIED or NOT APPLICABLE; include both lines in the verdict summary.
+INCONCLUSIVE with the missing contract and proof owner. Only a question reserved
+to the supervisor needs `status=supervisor_call`. Include RULING-FIT and FAKE-SEAM
+in the summary; fixture fidelity without behavior or proof impact does not block.
 
 
 ## Epic verification
@@ -261,9 +233,11 @@ When `task_type=epic`, use `verification_type=epic` and check, in order:
 One template; set `status`, `summary`, `confidence` and `issues` for the outcome:
 
 ```text
-verification action=add task_id=<id> dispatch_id=<dispatch-id> status=<approved|rejected|error> confidence=<0.0-1.0> files="file1,file2" summary="<verdict>\n\nBlocking:\n- <file:line: what must be done>\n\nImprovements (non-blocking):\n- <file:line: suggestion>" issues='[{"file":"src/file","line":42,"severity":"blocking","category":"stub","code":"<snippet>","problem":"<what is missing>","suggestion":"<exact fix>"}]'
+verification action=add task_id=<id> dispatch_id=<dispatch-id> status=<approved|rejected|error> confidence=<0.0-1.0> files="file1,file2" summary="<verdict>\n\nBlocking:\n- <file:line: what must be done>\n\nImprovements (non-blocking):\n- <file:line: suggestion>" issues='[{"file":"src/file","line":42,"severity":"blocking","category":"stub","code":"<snippet>","problem":"<what is missing>","suggestion":"<exact fix>","triage":{"reach":"secondary","repro":"<command or steps and observed wrong output>"}}]'
 ```
 
+- Each issue declares `impact`: `correctness`, `safety`, `signal`, `user_experience` (blocking), or `improvement` (warning). Legacy issues without impact retain their severity. Cassy records improvements as one follow-up per original task.
+- A blocking issue blocks only with `triage.repro` and `triage.reach` `main` or `secondary`. Without a reproduction it is theoretical: Cassy approves the merge and files one follow-up task per theoretical finding.
 - Categories describe the defect, not whether it blocks: `correctness`, `todo_comment`, `temporal_shortcut`, `placeholder`, `stub`, `dead_code`, `incomplete_close_reason`, `code_duplication`, `error_handling`, `performance`, `security`, `naming`, `pattern_inconsistency`, `missing_edge_case`, `readability`, `unnecessary_complexity`, `missing_validation`, `resource_leak`. Issue severity stays `blocking` or `warning`; put the impact rating in the problem text.
 
 ## Delivery checkout

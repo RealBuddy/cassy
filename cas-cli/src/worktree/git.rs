@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use thiserror::Error;
 
 use crate::hooks::handlers::session_hygiene::{PorcelainEntry, porcelain_status};
@@ -36,6 +37,13 @@ pub enum GitError {
 
     #[error("Failed to execute git command: {0}")]
     CommandFailed(String),
+
+    /// GH #1724: a fetch hit its wall-clock bound. Distinct from a refused or
+    /// failed connection: a remote that merely answers slowly (idle NAS disks,
+    /// a sleeping host) times out the same way a dead one does, so callers must
+    /// not report this as "unreachable".
+    #[error("git fetch origin {branch} timed out after {waited:?}")]
+    FetchTimedOut { branch: String, waited: Duration },
 
     #[error("Worktree already exists at {0}")]
     WorktreeExists(PathBuf),
@@ -749,47 +757,6 @@ impl GitOperations {
         Ok(())
     }
 
-    /// Roll `branch` back from `expected_tip` to `new_tip`, atomically and
-    /// without leaving the shared checkout dirty (cas-0a21).
-    ///
-    /// Used to undo a delivery merge that Git completed but that turned out
-    /// not to be rooted at the reviewed target. The ref move is a
-    /// compare-and-swap, so a third writer that moved the ref again is never
-    /// clobbered — the rollback simply declines.
-    ///
-    /// When HEAD is attached to `branch` (it is, right after the merge
-    /// checkout), moving the ref alone would leave the index and working tree
-    /// describing the discarded merge and poison the *next* merge's
-    /// dirty-tree gate. The index/worktree are therefore realigned to the
-    /// rolled-back HEAD.
-    pub fn rollback_branch_to(
-        &self,
-        branch: &str,
-        new_tip: &str,
-        expected_tip: &str,
-    ) -> Result<()> {
-        self.compare_and_swap_ref(branch, new_tip, expected_tip)?;
-
-        let head_ref = self.full_ref_name("HEAD");
-        let branch_ref = self.full_ref_name(branch);
-        let head_is_on_branch = matches!(
-            (head_ref.as_deref(), branch_ref.as_deref()),
-            (Some(head), Some(target)) if head == target
-        );
-        if head_is_on_branch {
-            let output = Command::new("git")
-                .args(["reset", "--hard", "HEAD"])
-                .current_dir(&self.repo_root)
-                .output()?;
-            if !output.status.success() {
-                return Err(GitError::CommandFailed(
-                    String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Check if the repository has any commits
     pub fn has_commits(&self) -> Result<bool> {
         let output = Command::new("git")
@@ -1284,6 +1251,41 @@ impl GitOperations {
             return Err(GitError::CommandFailed(combined.trim().to_string()));
         }
         Ok(paths)
+    }
+
+    /// Record the clean merge of `source` into `target` as a commit (parents:
+    /// `target`, `source`) and return its id. No ref, index or working tree is
+    /// touched, so the commit is reachable only by the id until a branch is
+    /// cut from it. A conflicting merge is an error.
+    pub fn commit_merge_without_ref(
+        &self,
+        target: &str,
+        source: &str,
+        message: &str,
+    ) -> Result<String> {
+        ensure_merge_drivers(&self.repo_root, &[target, source]);
+        let run = |args: &[&str]| -> Result<String> {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&self.repo_root)
+                .output()?;
+            if !output.status.success() {
+                return Err(GitError::CommandFailed(format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        let merged = run(&["merge-tree", "--write-tree", target, source])?;
+        let tree = merged.lines().next().unwrap_or_default();
+        let target = run(&["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
+        let source = run(&["rev-parse", "--verify", &format!("{source}^{{commit}}")])?;
+        run(&[
+            "-c", "user.name=Cassy", "-c", "user.email=cassy@localhost",
+            "commit-tree", tree, "-p", &target, "-p", &source, "-m", message,
+        ])
     }
 
     /// Merge `source_branch` into `target_branch` in the main checkout.

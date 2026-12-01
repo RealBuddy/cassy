@@ -770,28 +770,60 @@ fn test_is_branch_merged() {
 }
 
 #[test]
-fn test_attempt_remove_worker_clean_removes_tree_and_branch() {
+#[cfg(unix)]
+fn worker_cleanup_preserves_live_shared_server_stand_cas_daa1() {
+    use crate::ui::factory::server_registry::{self, ServerLiveness, ServerSpec};
+
+    let _env = crate::test_support::TestEnvGuard::temp_home();
     let (_temp, repo_path) = create_test_repo();
-    let config = WorktreeConfig::default();
+    std::fs::write(repo_path.join(".git/info/exclude"), ".cas/\n").unwrap();
+    let cas_root = repo_path.join(".cas");
+    let mut manager = WorktreeManager::new(&repo_path, WorktreeConfig::default()).unwrap();
+    let owner = "clean-wolf-stand";
+    let path = manager.ensure_worker_worktree(owner).unwrap().path.clone();
+    let sibling = "clean-wolf";
+    let sibling_path = manager.ensure_worker_worktree(sibling).unwrap().path.clone();
+    let branch = manager.branch_name_for_worker(owner);
+    let stand = path.join(".cas/stand");
+    std::fs::create_dir_all(&stand).unwrap();
+    let data = stand.join("state");
+    std::fs::write(&data, b"stand state").unwrap();
+    assert_eq!(manager.git.uncommitted_file_count(&path).unwrap(), 0);
+    let record = server_registry::start(
+        &cas_root,
+        &ServerSpec {
+            name: "stand".into(),
+            command: "exec sleep 120".into(),
+            cwd: stand,
+            expected_port: None,
+            owner_task: None,
+            owner_worker: Some(owner.into()),
+            owner_agent_id: None,
+            factory_session: None,
+            shared: true,
+        },
+    )
+    .unwrap();
 
-    let mut manager = WorktreeManager::new(&repo_path, config).unwrap();
+    let sibling_cleanup = manager.attempt_remove_worker(sibling);
+    let held_cleanup = manager.attempt_remove_worker(owner);
+    let preserved_data = std::fs::read(&data);
+    let liveness = server_registry::liveness(&record);
+    server_registry::stop(&cas_root, &record).unwrap();
 
-    let path = manager
-        .ensure_worker_worktree("clean-wolf")
-        .unwrap()
-        .path
-        .clone();
-    let branch = manager.branch_name_for_worker("clean-wolf");
-
-    assert!(path.exists());
+    assert_eq!(sibling_cleanup.unwrap(), RemoveOutcome::Removed);
+    assert!(!sibling_path.exists());
+    assert!(held_cleanup.is_err());
+    assert_eq!(preserved_data.unwrap().as_slice(), b"stand state");
+    assert_eq!(liveness, ServerLiveness::Live);
     assert!(manager.git.branch_exists(&branch).unwrap());
-
-    let outcome = manager.attempt_remove_worker("clean-wolf").unwrap();
-
-    assert_eq!(outcome, RemoveOutcome::Removed);
+    assert_eq!(
+        manager.attempt_remove_worker(owner).unwrap(),
+        RemoveOutcome::Removed,
+    );
     assert!(!path.exists());
     assert!(!manager.git.branch_exists(&branch).unwrap());
-    assert!(manager.get_worker("clean-wolf").is_none());
+    assert!(manager.get_worker(owner).is_none());
 }
 
 /// cas-2879 (QA cas-881f): a clean worktree whose branch holds a commit on
@@ -1831,9 +1863,8 @@ fn merge_and_cleanup_detects_pre_existing_dirty_target_index() {
     assert!(!manager.git().merge_in_progress());
 }
 
-/// cas-10ad: sync residue has a runnable recovery, mixed project work does not.
 #[test]
-fn managed_sync_residue_names_clearing_command_cas_10ad() {
+fn merge_preserves_managed_and_mixed_staged_residue_cas_10ad() {
     let _env = crate::test_support::TestEnvGuard::temp_home();
     let (_temp, repo_path) = create_test_repo();
     let mut config = WorktreeConfig::default();
@@ -1852,10 +1883,13 @@ fn managed_sync_residue_names_clearing_command_cas_10ad() {
         std::fs::write(repo_path.join(".gitignore"), format!("{prefix}\n{block}")).unwrap();
         assert!(Command::new("git").args(["add", ".gitignore"]).current_dir(&repo_path).status().unwrap().success());
         let before = manager.git().ref_sha("HEAD").unwrap();
+        let worker_head = manager.git().ref_sha(&worker.branch).unwrap();
+        let index = std::fs::read(repo_path.join(".git/index")).unwrap();
         let error = manager.merge_and_cleanup(&mut worker, false, false).unwrap_err();
-        let WorktreeError::Git(GitError::MergeCheckoutDirty(details)) = error else { panic!("{error:?}") };
-        assert_eq!(details.contains("cas update --sync"), !mixed, "{details}");
+        assert!(matches!(error, WorktreeError::Git(GitError::MergeCheckoutDirty(_))), "{error:?}");
+        assert_eq!(std::fs::read(repo_path.join(".git/index")).unwrap(), index);
         assert_eq!(manager.git().ref_sha("HEAD").unwrap(), before);
+        assert_eq!(manager.git().ref_sha(&worker.branch).unwrap(), worker_head);
         assert!(!manager.git().merge_in_progress());
     }
 }

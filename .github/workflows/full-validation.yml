@@ -1,9 +1,5 @@
 name: CI
 
-# cas-0fc56: a merge into a release train starts no train suite; lane CI
-# already proved that delivery. Cassy dispatches this workflow once per frozen
-# train tip (train_ci::observe), and a frozen train accepts no merges that could
-# supersede the run, so there is no cancellation group.
 on:
   workflow_dispatch:
   merge_group:
@@ -14,14 +10,16 @@ permissions:
 
 jobs:
   validation:
-    name: Shared train and queue graph
+    name: Merge queue proof
     uses: ./.github/workflows/ci.yml
     with:
       full-set: true
+    # actions: write is the ceiling for ci.yml's fail-fast jobs (cas-e722),
+    # which cancel a queue run after its first red lane.
     permissions:
       contents: write
       issues: write
-      actions: read
+      actions: write
       statuses: write
       pull-requests: read
   fast-validation:
@@ -29,7 +27,113 @@ jobs:
     if: always()
     needs: validation
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - env:
           RESULT: ${{ needs.validation.result }}
         run: test "$RESULT" = success
+
+  # cas-dab7: the queue's suite archive builds on a soundwave heavy slot,
+  # whose persistent target directory is the warm cache. Fast Validation does
+  # not need this job, so a slot that is offline, slow or red never holds the
+  # required check: ci.yml's hosted archive job adopts this upload or builds
+  # the archive itself (scripts/heavy-suite-archive.sh).
+  suite-archive-heavy:
+    name: Fast Validation — suite archive build (heavy slot)
+    if: >-
+      github.event_name == 'merge_group'
+      && github.repository == 'Richards-LLC/cassy'
+      && github.event.repository.fork == false
+      && vars.CI_RUNNER_ROUTE == 'local'
+    runs-on: [self-hosted, Linux, X64, cas-ci-32core]
+    timeout-minutes: 10
+    continue-on-error: true
+    # Same archive inputs as ci.yml's fast-validation-suite-build profile.
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      ZIG: ${{ github.workspace }}/.context/zig/zig
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+      CARGO_PROFILE_TEST_STRIP: debuginfo
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Verify self-hosted archive trust boundary
+        env:
+          SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = local ;;
+            *) echo "self-hosted route received an untrusted run: $GITHUB_EVENT_NAME $GITHUB_REF" >&2; exit 1 ;;
+          esac
+          ./scripts/check-cassy-actions-runner-isolation.sh
+
+      # A pickup after the hosted job's takeover deadline does no work.
+      - name: Skip a late heavy-slot pickup
+        id: late
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/heavy-suite-archive.sh late
+
+      - name: Set up shared self-hosted Rust toolchain
+        if: steps.late.outputs.skip != 'true'
+        run: ./scripts/setup-cassy-actions-rust.sh
+
+      - name: Install Zig on the isolated merge-queue runner
+        if: steps.late.outputs.skip != 'true'
+        run: ./scripts/bootstrap-zig.sh
+
+      - name: Install nextest
+        if: steps.late.outputs.skip != 'true'
+        run: bash scripts/install-cassy-actions-nextest.sh
+
+      - name: Verify private self-hosted sccache
+        if: steps.late.outputs.skip != 'true'
+        # cas-065a: cache isolation stays observable, but its TCP failure must
+        # not block the merge queue while the server defect is investigated.
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sccache rustc -vV
+          sccache --show-stats
+
+      - name: Disable sccache for the self-hosted suite archive
+        if: steps.late.outputs.skip != 'true'
+        # cas-065a: the cache is an optimization, not a merge-queue prerequisite.
+        run: echo 'RUSTC_WRAPPER=' >> "$GITHUB_ENV"
+
+      - name: Build full suite archive
+        if: steps.late.outputs.skip != 'true'
+        run: |
+          if [[ -f scripts/cas-test-targets.py ]]; then
+            python3 scripts/cas-test-targets.py cas-cli --check
+          fi
+          mkdir -p target/suite-build
+          set -o pipefail
+          cargo nextest archive --workspace --archive-file fast-validation-suite.tar.zst 2>&1 | tee target/suite-build/build.log
+
+      - name: Package CLI runner
+        if: steps.late.outputs.skip != 'true'
+        run: |
+          tar -C "${CARGO_TARGET_DIR:-target}/debug" \
+            --transform='s,^cas$,target/debug/cas,' \
+            -czf fast-validation-suite-runner.tar.gz cas
+
+      - name: Upload full suite archive and CLI runner
+        if: steps.late.outputs.skip != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: fast-validation-suite-archive
+          path: |
+            fast-validation-suite.tar.zst
+            fast-validation-suite-runner.tar.gz
+          retention-days: 1
+          compression-level: 0

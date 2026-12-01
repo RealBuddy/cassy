@@ -33,6 +33,7 @@ final-status-level = "slow"
 
 # Queue reports preserve first failures for P0 repair issues.
 # Reporting alone is added here; workers and lane CI never select this profile.
+# scripts/ci-queue-flakes.py passes --retries 1 in merge_group runs (cas-503b).
 [profile.queue]
 retries = 0
 slow-timeout = { period = "60s", terminate-after = 10 }

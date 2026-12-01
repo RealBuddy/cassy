@@ -184,7 +184,7 @@ pub(crate) fn launch(
     launch_with(root, session, dispatch_id, super::automatic::launch_local)
 }
 
-pub(super) fn launch_with(
+pub(crate) fn launch_with(
     root: &Path,
     session: &str,
     dispatch_id: &str,
@@ -195,9 +195,14 @@ pub(super) fn launch_with(
         .map_err(|e| e.to_string())?
         .get(&dispatch.owner_agent_id)
         .map_err(|e| store_refusal(&e))?;
+    let self_review = super::self_review::is_dispatch(root, &dispatch.id)?;
+    let latest = if self_review {
+        cas_store::get_latest_verification_dispatch_including_self_review(root, &dispatch.task_id)
+    } else {
+        cas_store::get_latest_verification_dispatch(root, &dispatch.task_id)
+    }.map_err(|e| e.to_string())?;
     if owner.factory_session.as_deref() != Some(session)
-        || cas_store::get_latest_verification_dispatch(root, &dispatch.task_id)
-            .map_err(|e| e.to_string())?
+        || latest
             .as_ref()
             .map(|latest| latest.id.as_str())
             != Some(dispatch_id)
@@ -213,9 +218,12 @@ pub(super) fn launch_with(
             ..Default::default()
         });
     let core = CasCore::with_daemon(root.to_path_buf(), None, Some(std::sync::Arc::new(daemon)));
-    core.bind_agent_identity(owner.id, crate::mcp::AgentIdentitySource::ServerInternal)
+    core.bind_agent_identity(owner.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal)
         .map_err(|e| e.to_string())?;
-    owner_authority(&core)?;
+    if !(self_review && owner.role == cas_types::AgentRole::Worker
+        && owner.id == dispatch.requester_agent_id && owner.is_alive()) {
+        owner_authority(&core)?;
+    }
     let task = core
         .open_task_store()
         .map_err(|e| e.to_string())?
@@ -223,6 +231,13 @@ pub(super) fn launch_with(
         .map_err(|e| e.to_string())?;
     if task.is_terminal() {
         return Err("verifier_factory_task_terminal".into());
+    }
+    if self_review {
+        let worker = core.open_agent_store().map_err(|e| e.to_string())?
+            .get(&dispatch.requester_agent_id).map_err(|e| e.to_string())?;
+        if task.status != cas_types::TaskStatus::InProgress || worker.role != cas_types::AgentRole::Worker
+            || !worker.is_alive() || ![Some(worker.name.as_str()), Some(worker.id.as_str())].contains(&task.assignee.as_deref())
+        { return Err("worker_self_review_not_assigned".into()); }
     }
     // Claim stays synchronous and exact; provider probes and the review run off-loop.
     start(&core, &task, &dispatch)

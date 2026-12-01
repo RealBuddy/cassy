@@ -223,7 +223,13 @@ fn first_task_id_token(text: &str) -> Option<String> {
             else {
                 return false;
             };
-            suffix.len() >= 4 && suffix.chars().all(|c| c.is_ascii_alphanumeric())
+            // `<cas-blocker ...>` and `</cas-blocker>` are CAS envelope tags
+            // appended after the caller's words, never task ids.
+            let before = &text[..token.as_ptr() as usize - text.as_ptr() as usize];
+            !before.ends_with('<')
+                && !before.ends_with("</")
+                && suffix.len() >= 4
+                && suffix.chars().all(|c| c.is_ascii_alphanumeric())
         })
         .map(|token| format!("cas-{}", &token[4..]))
 }
@@ -1691,7 +1697,7 @@ fn revalidate_lifecycle_prompt_with_anchor(
 mod cas_8aee_assignment_delivery_tests {
     use super::{
         assignment_solicited_task_id, assignment_stale_task, assignment_targets_started_task,
-        assignment_targets_terminal_task, urgent_assignment_task_id,
+        assignment_targets_terminal_task, attach_blocker_envelope, urgent_assignment_task_id,
     };
     use cas_types::TaskStatus;
 
@@ -1824,6 +1830,15 @@ mod cas_8aee_assignment_delivery_tests {
             Some("cas-cafe")
         );
         assert!(urgent_assignment_task_id("STOP — wrong file; report cas-b269").is_none());
+        assert!(
+            urgent_assignment_task_id(&attach_blocker_envelope(
+                "Your task is assigned to the wrong lane.",
+                "supervisor",
+                None,
+            ))
+            .is_none(),
+            "a CAS envelope tag name is not a task id"
+        );
     }
 }
 

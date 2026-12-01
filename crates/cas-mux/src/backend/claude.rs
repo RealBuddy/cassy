@@ -151,7 +151,9 @@ fn apply_worker_sandbox(config: &mut PtyConfig, cwd: &Path) {
             tracing::warn!(path = %dir.display(), %error, "worker sandbox: could not pre-create git dir");
         }
     }
-    worker_sandbox::apply_worktree(sandbox, cwd, git.as_ref(), &launch.checkout_scratch(cwd));
+    if let Some(dir) = worker_sandbox::apply_worktree(sandbox, cwd, git.as_ref(), &launch) {
+        config.env.push((worker_sandbox::SCCACHE_DIR_ENV.into(), dir.display().to_string()));
+    }
     config.args[flag + 1] = serde_json::Value::Object(settings).to_string();
     config.env.push((worker_sandbox::SANDBOX_ENV.into(), worker_sandbox::SHADOW.into()));
     if let Some(tasks) = &launch.tasks {

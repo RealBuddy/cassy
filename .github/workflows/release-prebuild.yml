@@ -82,7 +82,7 @@ jobs:
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          git fetch --quiet --depth=1 origin "$BASE_SHA"
+          bash scripts/ci-retry.sh git fetch --quiet --depth=1 origin "$BASE_SHA"
           base_version="$(git show "$BASE_SHA:cas-cli/Cargo.toml" \
             | sed -n 's/^version = "\([^"]*\)"/\1/p' | head -n 1)"
           ./scripts/detect-pending-release.sh --base-version "$base_version" | tee -a "$GITHUB_OUTPUT"
@@ -318,7 +318,7 @@ jobs:
           }
           hosted='["macos-26"]'
           case "$EVENT_NAME:$REF:$PLATFORM" in
-            merge_group:refs/heads/gh-readonly-queue/main/*: | push:refs/heads/main:) ;;
+            merge_group:refs/heads/gh-readonly-queue/main/*:* | push:refs/heads/main:* | workflow_dispatch:refs/heads/main:macos | workflow_dispatch:refs/heads/main:all) ;;
             *) route "$hosted" hosted ;;
           esac
           if ! run_id="$(gh api -X POST "repos/$REPO/actions/workflows/release-prebuild.yml/dispatches" \
@@ -391,7 +391,7 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
         run: |
           case "$GITHUB_REPOSITORY:$EVENT_NAME:$REF:$PLATFORM" in
-            Richards-LLC/cassy:merge_group:refs/heads/gh-readonly-queue/main/*: | Richards-LLC/cassy:push:refs/heads/main:) ;;
+            Richards-LLC/cassy:merge_group:refs/heads/gh-readonly-queue/main/*:* | Richards-LLC/cassy:push:refs/heads/main:* | Richards-LLC/cassy:workflow_dispatch:refs/heads/main:macos | Richards-LLC/cassy:workflow_dispatch:refs/heads/main:all) ;;
             *) echo "self-hosted Mac route received an untrusted run: $EVENT_NAME $REF" >&2; exit 1 ;;
           esac
           test "$(id -u)" -ne 0

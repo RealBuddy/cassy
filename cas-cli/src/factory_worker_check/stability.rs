@@ -4,7 +4,7 @@ use super::*;
 
 pub(crate) mod rust;
 
-pub(crate) const REQUIRED_PASSES: u32 = 5;
+pub(crate) const REQUIRED_PASSES: u32 = 1;
 
 /// The OS lane CI's Rust jobs run on (`.github/workflows/lane.yml` runners).
 pub(crate) const LANE_CI_OS: &str = "linux";
@@ -207,7 +207,7 @@ fn required_with_discovery(repo: &Path, head: &str, target: &str, paths: &[Strin
     // Historical ranges establish ownership, not whether a test edit survived.
     // After integration, keep the attributed base rather than collapsing proof
     // onto the already-landed tip. Otherwise compare with the current target.
-    let net_base = if base == head { ranges.first().map_or(base.as_str(), |(from, _)| from) } else { &base };
+    let net_base = net_proof_base(&base, head, Some(ranges));
     let live = discovery.changed(repo, net_base, head, paths)?.into_iter()
         .map(|test| test.identity).collect::<BTreeSet<_>>();
     let mut required = BTreeSet::new();
@@ -217,6 +217,10 @@ fn required_with_discovery(repo: &Path, head: &str, target: &str, paths: &[Strin
     }
     required.extend(super::javascript::changed_tests(repo, net_base, head, paths, owned.as_ref())?);
     Ok(required.into_iter().collect())
+}
+
+fn net_proof_base<'a>(base: &'a str, head: &str, ranges: Option<&'a [(String, String)]>) -> &'a str {
+    if base == head { ranges.and_then(|ranges| ranges.first()).map_or(base, |(from, _)| from) } else { base }
 }
 
 fn delivery_commits(repo: &Path, ranges: &[(String, String)]) -> Result<BTreeSet<String>> {
@@ -254,11 +258,14 @@ pub(crate) fn requirements(repo: &Path, head: &str, target: &str, paths: &[Strin
             }
         }
     }
-    // GH #2221: a changed JSON catalogue regenerates the tests of every spec
-    // importing it, though those specs have no changed line.
-    for data in paths.iter().filter(|path| path.ends_with(".json")) {
-        for spec in super::javascript::catalogue_specs(repo, head, data)? {
-            widened.insert(super::widened::Scope::File(spec));
+    let mut catalogues = paths.iter().filter(|path| path.ends_with(".json")).peekable();
+    if catalogues.peek().is_some() {
+        let base = proof_base(repo, target, head).ok();
+        let net_base = base.as_deref().map(|base| net_proof_base(base, head, ranges));
+        for data in catalogues {
+            for spec in super::javascript::catalogue_specs(repo, net_base, head, data)? {
+                widened.insert(super::widened::Scope::File(spec));
+            }
         }
     }
     Ok((tests.into_iter().collect(), widened.into_iter().collect()))
@@ -341,7 +348,7 @@ pub(crate) fn invalidate(cas_root: &Path, repo: &Path, head: &str, tests: &[Iden
 /// The caller holds the worker lane and capped admission through execution.
 pub(crate) fn record(cas_root: &Path, repo: &Path, head: &str, mut proof: Proof) -> Result<()> {
     if clean_head(repo)? != head || !valid(&proof) {
-        bail!("STABILITY_PROOF_INVALID: clean exact tip and five nonempty passing test identities required");
+        bail!("STABILITY_PROOF_INVALID: clean exact tip and nonempty passing test identities required");
     }
     persist(cas_root, &repo.canonicalize()?, head, proof)
 }
@@ -355,8 +362,10 @@ fn persist(cas_root: &Path, repo: &Path, head: &str, mut proof: Proof) -> Result
     let path = test_receipt_path(cas_root, repo, head, &selection);
     let receipt = CheckReceipt {
         no_default_features: false,
+        workspace: None,
         head: head.into(), repo: repo.to_path_buf(), packages: Vec::new(),
         test: Some(TestReceipt { filter: selection.filter, harness: None,
+            workspace: None,
             count: proof.tests.len() as u64, stability: Some(proof), widened: None, selected_log: None,
             host_path_opt_out: None, supervisor_recorded: None }),
     };

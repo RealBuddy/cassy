@@ -18,20 +18,29 @@ when present.
 <!-- cas-src:else -->
 A configured pre-push hook gives early feedback; CI owns that proof.
 <!-- cas-src:end -->
-Park reads exact-tip test receipts and never runs checks.
+Green lane CI on the exact tip plus named tests is the proof; missing local receipts warn. Park never runs checks.
+
+After pushing a code delivery, you can optionally run
+`verification action=self_review task_id=<id> head_sha=<tip> summary="<planned close reason>"`.
+For `local_merge`, use the committed local tip. Read the result with
+`verification action=self_review task_id=<id>`. This uses the same prompt, model and
+candidate as pre-merge review and returns findings before park. Park records a current
+passing receipt; missing, pending, stale or failing results produce an advisory and
+an allowed G-170 fact. Self-review never refuses park. The supervisor still requests
+its independent verifier after park; self-review grants no merge approval.
 
 ## Rule-driven sites
 
-For an existing stakeholder rule cited in the task or newest supervisor brief, put a
-`cas-rule: <id> scope: <JSON-quoted verbatim scope>` comment beside each causal
-code/test site, and declare the sites in the brief or close reason as one JSON line:
+For an existing stakeholder rule cited in the task or newest supervisor brief,
+declare each causal code and test site in the brief or close reason as one JSON line:
 
 ```text
-Rule-driven sites: [{"rule_id":"<id>","path":"src/file.rs","anchor":"<exact trimmed source line>"}]
+Rule-driven sites: [{"rule_id":"<id>","path":"src/file.rs","anchor":"<exact trimmed source line>","scope":"<verbatim scope>"}]
 ```
 
-Use `stakeholder.scope` verbatim and check `cas rules refs <id> --json`. A
-process-rule citation needs no marker.
+Use `stakeholder.scope` verbatim. If a brief already lists anchors without scope,
+repeat those entries with scope in the close reason. Do not add source comments.
+A process-rule citation alone needs no declaration.
 
 ## Pre-park pass
 
@@ -39,7 +48,7 @@ Run these on your delivery diff only, never the whole repository. The principles
 
 - **Comments:** run [cas-no-comments](../../cas-no-comments/SKILL.md). Its output is deletions or a reshape flag; you never add a comment.
 - **Subtract before you add:** remove any branch no caller reaches and any struct that duplicates an existing one; a smaller diff that fully works wins.
-- **Same-surface proof:** a bug fix shows red on the incident's real entry point with the tool the incident used, then green on the same surface.
+- **Same-surface proof:** a bug fix exercises the incident's real entry point; a failing-first run is optional.
 
 ## Clean-tree receipt
 
@@ -87,10 +96,8 @@ one.
 Never edit `.claude/CODEMAP.md` or `docs/PRODUCT_OVERVIEW.md`; release prep
 regenerates them. Add a bug case as its own `docs/qa/bug-families/<slug>.yaml`
 and, where `docs/product-overview.d/` exists, product changes as
-`docs/product-overview.d/<task-id>.md`. Park refuses a product delivery
-without its overview fragment (G-167) and a bug fix on a live journey's owned
-files without a bug family naming the task (G-168); escape each with a decision
-note `no overview: <reason>` or `no bug family: <reason>`.
+`docs/product-overview.d/<task-id>.md`. Missing overview fragments (G-167) or bug families (G-168) warn.
+Release prep generates shared docs and reports missing upkeep.
 
 ## Changelog at park
 
@@ -106,14 +113,14 @@ example `### Fixed — Commander` with `- **Title** — description`), as its ow
 alone. Test-only, docs-only or internal QA deliveries record a decision note
 `no changelog: <reason>`.
 
+The one independent review looks at screenshots of changed screens (phone/desktop,
+light/dark). Missing screenshots warn.
+
 ## Conditional evidence
 
-- [Batch QA](details.md#batch-qa) (the default) owns the walk; per-task QA
-  evidence applies only in qa.mode=per_task. There, for a demo, configured
-  user-facing path or a journey the impact names, use `cas-qa-craft` before parking and cite its commit-bound bundle or real-build ledger, run on an
-  exact-tip candidate from `factory action=candidate_request`. Terminal paths
-  also need `cas-cli-craft`'s `terminal-qa: PASS`. Docs/test/CI-only deliveries
-  need no visual QA.
+- [Batch QA](details.md#batch-qa) (the default) owns the walk; delivery evidence is advisory at close. Fixture and integration receipts
+  prove changed behavior; missing live walks and batch receipts warn.
+  Independent review owns available screenshots.
 - Human-facing output: put the `design:` line from
   [DESIGN.md first](../../design-spec/references/design-md-first.md#5-record-it)
   in the close reason.

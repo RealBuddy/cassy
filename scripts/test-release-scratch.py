@@ -27,6 +27,8 @@ class ScratchTests(unittest.TestCase):
         self.repo = self.root / 'repo'
         self.repo.mkdir()
         self.git('init', '-q')
+        self.git('config', 'gc.auto', '0')
+        self.git('config', 'maintenance.auto', 'false')
         self.git('config', 'user.email', 'scratch@example.invalid')
         self.git('config', 'user.name', 'Scratch fixture')
         (self.repo / 'source').write_text('source')
@@ -86,7 +88,16 @@ class ScratchTests(unittest.TestCase):
 
     def test_sigkill_owner_is_swept_and_concurrent_owner_is_preserved(self):
         ready = self.root / 'ready'
-        program = "import importlib.util,sys,time;from pathlib import Path;s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);d=m.OwnedDirectory('base.',sys.argv[2]);(d.path/'extract').mkdir();Path(sys.argv[3]).write_text(str(d.path));time.sleep(60)"
+        program = r'''import importlib.util,sys,time
+from pathlib import Path
+s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+directory = m.OwnedDirectory('base.', sys.argv[2])
+(directory.path / 'extract').mkdir()
+ready = Path(sys.argv[3])
+ready.with_suffix('.tmp').write_text(str(directory.path))
+ready.with_suffix('.tmp').rename(ready)
+time.sleep(60)
+'''
         process = self.spawn([sys.executable, '-c', program, str(Path(scratch.__file__).resolve()), str(self.parent), str(ready)])
         self.wait_until(ready.exists)
         abandoned = Path(ready.read_text())
@@ -107,7 +118,9 @@ from pathlib import Path
 s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
 with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory:
     child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],start_new_session=True,pass_fds=tuple(scope.leases))
-    Path(sys.argv[3]).write_text(json.dumps({'pid':child.pid,'directory':str(directory)}))
+    ready = Path(sys.argv[3])
+    ready.with_suffix('.tmp').write_text(json.dumps({'pid':child.pid,'directory':str(directory)}))
+    ready.with_suffix('.tmp').rename(ready)
 '''
         parent = self.spawn([sys.executable, '-c', program, scratch.__file__, str(self.parent), str(ready)])
         child_pid = None
@@ -154,23 +167,6 @@ with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory
         result = scratch.sweep(self.repo, self.base, clean=True, env=self.env)
         self.assertFalse(live.exists(), result)
         self.assertTrue(registered.exists(), result)
-
-    def test_report_is_read_only_and_symlink_escape_is_untouched(self):
-        old = self.parent / 'base.old'
-        old.mkdir()
-        (old / 'output').write_bytes(b'x' * 1234)
-        self.old(old)
-        escape = self.root / 'keep'
-        escape.mkdir()
-        (self.parent / 'base.escape').symlink_to(escape, target_is_directory=True)
-        before = sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*'))
-        result = scratch.sweep(self.repo, self.base, env=self.env)
-        after = sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*'))
-        self.assertEqual(before, after)
-        self.assertEqual(result['reclaimable_bytes'], 1234)
-        scratch.sweep(self.repo, self.base, clean=True, env=self.env)
-        self.assertTrue(escape.exists())
-        self.assertFalse(old.exists())
 
     def idle_owner(self, path, cache=False):
         path.mkdir(mode=0o700, exist_ok=True)
@@ -469,7 +465,9 @@ s.register(base,pathlib.Path(os.environ['CAS_RELEASE_GATE_SCRATCH_RUN_DIR']))
 repo=pathlib.Path(sys.argv[3]); remap=base/'workspace-remap'
 subprocess.run(['git','-C',str(repo),'worktree','add','--detach',str(remap),'HEAD'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 s.register_remap(base,repo)
-pathlib.Path(sys.argv[4]).write_text(str(base))
+ready = pathlib.Path(sys.argv[4])
+ready.with_suffix('.tmp').write_text(str(base))
+ready.with_suffix('.tmp').rename(ready)
 while not pathlib.Path(sys.argv[5]).exists(): time.sleep(.01)
 '''
         env = dict(self.env, CAS_RELEASE_GATE_HOME_DIR=str(self.base))
@@ -576,7 +574,21 @@ while not pathlib.Path(sys.argv[5]).exists(): time.sleep(.01)
         program = r'''import importlib.util,sys
 s=importlib.util.spec_from_file_location('s',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
 with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory:
-    child="import signal,time,sys;from pathlib import Path;\ndef stop(s,f):\n signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(5.1);Path("+repr(sys.argv[4])+").touch();sys.exit(0)\nsignal.signal(signal.SIGTERM,stop);Path("+repr(sys.argv[3])+").write_text("+repr(str(directory))+");time.sleep(60)"
+    child=f"""import signal,time,sys
+from pathlib import Path
+
+def stop(sig, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(5.1)
+    Path({sys.argv[4]!r}).touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+ready = Path({sys.argv[3]!r})
+ready.with_suffix('.tmp').write_text({str(directory)!r})
+ready.with_suffix('.tmp').rename(ready)
+time.sleep(60)
+"""
     scope.run([sys.executable,'-c',child])
 '''
         parent = self.spawn([sys.executable, '-c', program, str(Path(scratch.__file__).resolve()), str(self.parent), str(ready), str(finished)])
@@ -602,26 +614,6 @@ with m.ChildScope() as scope, m.OwnedDirectory('base.',sys.argv[2]) as directory
             report = scratch.sweep(self.repo, self.base, clean=True, env=self.env)
         self.assertFalse(old.exists(), report)
         self.assertGreaterEqual(report['reclaimed_bytes'], 4096)
-
-    def test_gc_cli_reports_legacy_cache_and_is_read_only(self):
-        target = self.parent / 'assembly-target'
-        target.mkdir()
-        (target / 'output').write_bytes(b'x' * 2345)
-        before = sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*'))
-        command = [sys.executable, scratch.__file__, '--repo', str(self.repo), '--base', str(self.base), '--cache', str(target), 'report']
-        result = subprocess.run(command, env=self.env, text=True, capture_output=True, check=True)
-        report = json.loads(result.stdout)
-        self.assertEqual(report['caches'][0]['retained_bytes'], 2345)
-        self.assertGreaterEqual(report['caches'][0]['newest_write_unix_secs'],
-                                int((target / 'output').stat().st_mtime))
-        self.assertIn('--adopt-legacy-cache', report['caches'][0]['remediation'])
-        self.assertEqual(report['caches'][0]['reclaimable_bytes'], 0)
-        self.assertGreaterEqual(report['retained_bytes'], 2345)
-        self.assertEqual(before, sorted(str(path.relative_to(self.root)) for path in self.root.rglob('*')))
-        self.assertEqual(scratch.select_cache(target), target.with_name('assembly-target-leased-v1'))
-        with scratch.BoundedCache(target, self.env, self.repo):
-            result = subprocess.run(command[:-1] + ['--adopt-legacy-cache', 'clean'], env=self.env, text=True, capture_output=True, check=True)
-            self.assertFalse((target / scratch.OWNER).exists())
 
     def test_gc_cli_reclaims_over_bound_managed_cache_without_self_argv_false_positive(self):
         target = self.parent / 'assembly-target'

@@ -378,7 +378,7 @@ fn acquire_scanned(
     let lane = crate::factory_worker_check::try_lock_lane(cas_root, worktree)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "worker build owns lane lock"))?;
     #[cfg(unix)]
-    let lease = if cache.join(owner::MARKER).exists() {
+    let lease = if owner::slot_key(cache).is_some() || cache.join(owner::MARKER).exists() {
         Some(
             owner::for_gc(cas_root, worktree, cache)?
                 .ok_or_else(|| io::Error::other("missing target lease"))?,
