@@ -90,6 +90,8 @@ pub(crate) struct WorkerMcpActivityState {
     /// A registered, server-authenticated Supervisor or Director.
     /// Standard can reconcile to Worker; misses and inactive workers aren't cached.
     pub(crate) not_worker: bool,
+    /// Last time a call from this caller refreshed its own heartbeat.
+    pub(crate) last_heartbeat_at: Option<std::time::Instant>,
 }
 
 impl CasCore {
