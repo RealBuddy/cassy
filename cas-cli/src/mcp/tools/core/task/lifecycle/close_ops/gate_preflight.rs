@@ -134,7 +134,7 @@ impl CasCore {
         {
             let ids = crate::rule_refs::task_rule_ids(task, &rules);
             if !ids.is_empty() {
-                lines.push(format!("Rule references: {} need marked code/test sites. Declare Rule-driven sites in the brief or close receipt; each anchor needs its adjacent marker and verbatim scope. Inspect with `cas rules refs <id>`.", ids.into_iter().collect::<Vec<_>>().join(", ")));
+                lines.push(format!("Rule references: declare causal code and test sites for {} in the brief or close receipt. Each Rule-driven sites row needs the rule ID, path, exact anchor and verbatim scope.", ids.into_iter().collect::<Vec<_>>().join(", ")));
             }
         }
         lines.extend(super::ac_checklist::requirement(&self.cas_root, task));

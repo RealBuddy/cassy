@@ -1966,7 +1966,7 @@ impl SqlitePromptQueueStore {
         tx: &ImmediateTx<'_>,
         prompts: Vec<QueuedPrompt>,
     ) -> Result<Vec<QueuedPrompt>> {
-        const LIFECYCLE_DELIVERY_WINDOW_SECS: i64 = 9 * 60;
+        const LIFECYCLE_DELIVERY_WINDOW_SECS: i64 = 60;
         if !prompts.iter().any(|prompt| prompt.source.starts_with("lifecycle-wake:") || prompt.source.starts_with("lifecycle:") || prompt.source.starts_with("verification-dispatch:")) {
             return Ok(prompts);
         }
@@ -2012,9 +2012,27 @@ impl SqlitePromptQueueStore {
                     && let Some(envelope) = cas_types::parse_lifecycle_envelope(&prompt.prompt)
                 {
                     // A reconciled occurrence may predate its newly created queue row.
-                    let age_secs = (now - envelope.occurrence.min(prompt.created_at)).num_seconds().max(0);
-                    if age_secs >= LIFECYCLE_DELIVERY_WINDOW_SECS {
+                    let occurrence = envelope.occurrence.min(prompt.created_at);
+                    if (now - occurrence).num_seconds() >= LIFECYCLE_DELIVERY_WINDOW_SECS {
+                        let (selected, delivered): (Option<String>, Option<String>) = tx.query_row(
+                            "SELECT selected_at, transport_delivered_at FROM prompt_queue WHERE id = ?",
+                            [prompt.id], |row| Ok((row.get(0)?, row.get(1)?)),
+                        )?;
+                        let handoff = Self::optional_datetime(delivered.as_deref(), "transport_delivered_at", prompt.id)?
+                            .unwrap_or(now);
+                        let age_secs = (handoff - occurrence).num_seconds();
+                        if age_secs < LIFECYCLE_DELIVERY_WINDOW_SECS {
+                            current.push(prompt);
+                            continue;
+                        }
                         let holding = Self::holding_detail_on_conn(tx, prompt.id)?;
+                        let waiting = if selected.is_none() {
+                            "not selected for daemon delivery"
+                        } else if delivered.is_none() {
+                            "selected but not handed off by the daemon"
+                        } else {
+                            "handoff delayed after daemon selection"
+                        };
                         // cas-acb6e (GH #2231): a hold recorded late explains
                         // only the time after it began, not the whole delay.
                         // GH #1731 §2: a row queued long after its occurrence
@@ -2034,17 +2052,17 @@ impl SqlitePromptQueueStore {
                             let mut bounded = text.chars().take(160).collect::<String>();
                             if text.chars().count() > 160 { bounded.push('…'); }
                             if unrecorded_secs >= LIFECYCLE_DELIVERY_WINDOW_SECS {
-                                format!("cause unrecorded for {}m, then held: {bounded}", unrecorded_secs / 60)
+                                format!("{}m before the first recorded hold, then held: {bounded}", unrecorded_secs / 60)
                             } else {
                                 format!("held: {bounded}")
                             }
                         });
-                        let queued_wait_secs = (now - prompt.created_at).num_seconds().max(0);
+                        let queued_wait_secs = (handoff - prompt.created_at).num_seconds().max(0);
                         let cause = match (enqueued_late, held) {
-                            (false, held) => held.unwrap_or_else(|| "cause unrecorded".into()),
+                            (false, held) => held.unwrap_or_else(|| waiting.into()),
                             (true, Some(held)) => format!("queued {}m after it happened; {held}", enqueue_lag_secs / 60),
                             (true, None) if queued_wait_secs >= LIFECYCLE_DELIVERY_WINDOW_SECS => format!(
-                                "queued {}m after it happened; then cause unrecorded for {}m",
+                                "queued {}m after it happened; then {waiting} for {}m",
                                 enqueue_lag_secs / 60, queued_wait_secs / 60,
                             ),
                             (true, None) => format!("queued {}m after it happened", enqueue_lag_secs / 60),
@@ -2882,8 +2900,8 @@ pub trait PromptQueueStore: Send + Sync {
     }
 
     /// Queue a prompt with structured sender attribution persisted on the same
-    /// durable row. Existing MCP senders pass `None`; Commander messages pass
-    /// their explicit device/operator wire object.
+    /// durable row. Commander messages pass their explicit device/operator wire
+    /// object; MCP senders can persist message intent without changing the body.
     fn enqueue_attributed_urgent_with_outcome(
         &self,
         source: &str,
@@ -5983,8 +6001,18 @@ fn recipient_action_satisfies_alarm_on_conn(conn: &Connection, prompt_id: i64) -
             "OR (q.transport_delivered_at IS NOT NULL AND EXISTS (
             SELECT 1 FROM agents recipient
              WHERE recipient.factory_session = q.factory_session
-               AND recipient.role = 'worker' AND recipient.name = q.target
-               AND ({})))",
+               AND ((recipient.role = 'worker' AND recipient.name = q.target
+                     AND ({}))
+                 OR (recipient.role = 'supervisor'
+                     AND (recipient.name = q.target OR q.target = 'supervisor')
+                     AND EXISTS (SELECT 1 FROM prompt_queue outbound
+                         WHERE outbound.origin_kind = 'registered_agent'
+                           AND outbound.origin_agent_id = recipient.id
+                           AND outbound.factory_session = q.factory_session
+                           AND outbound.target = q.source
+                           AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
+                               THEN outbound.attribution_json ELSE '{{}}' END, '$.message_kind') = 'answer'
+                           AND julianday(outbound.created_at) > julianday(q.transport_delivered_at))))))",
             evidence.join(" OR ")
         );
     }
@@ -22391,8 +22419,7 @@ mod cas_bf890_notice_digest_tests {
         register(&store, "lead-sup", "supervisor", "active", SESSION);
         let at = chrono::DateTime::UNIX_EPOCH.to_rfc3339();
         let fixtures = [
-            ("lifecycle:1", format!("<task-lifecycle transition=\"task_started\" task_id=\"cas-fixture\" old=\"open\" new=\"in_progress\" actor=\"w\" notification_id=\"1\" occurrence=\"{at}\">started, no action</task-lifecycle>")),
-            ("lifecycle:2", format!("<task-lifecycle transition=\"task_closed\" task_id=\"cas-fixture\" old=\"in_progress\" new=\"closed\" actor=\"w\" notification_id=\"2\" occurrence=\"{at}\">closed</task-lifecycle>")),
+            ("lifecycle:1", format!("<task-lifecycle transition=\"task_ready\" task_id=\"cas-fixture\" old=\"blocked\" new=\"open\" actor=\"w\" notification_id=\"1\" occurrence=\"{at}\">ready to resume</task-lifecycle>")),
             ("lifecycle-wake:worker-attention:3", "<worker-attention kind=\"worker_idle\" worker=\"w\" notification_id=\"3\">idle</worker-attention>".into()),
             ("lifecycle-wake:worker-attention:4", "<worker-attention kind=\"progress_close_refused\" worker=\"supervisor\" notification_id=\"4\">held close</worker-attention>".into()),
         ];

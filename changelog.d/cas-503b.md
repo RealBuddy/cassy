@@ -1,0 +1,3 @@
+### Changed — CI
+
+- **A merge-queue Rust test that passes on its one retry no longer ejects the entry** — Was: queue test shards ran each test once, so one flaky failure ejected the entry and rebuilt every entry behind it. Now: in merge-queue runs, each Rust suite shard retries a failing test once. A pass on the retry passes the shard, and the shard publishes a `retry-passed-rust-<shard>` record with the test id and its failed attempt's log. The factory daemon files one P0 chore, "Delete flaky test <id>", per test; an open task for that test, or one filed after the run, covers later sightings. A test that fails twice fails the shard as before. Lane CI, push and full-set runs still run each test once.

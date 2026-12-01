@@ -49,11 +49,12 @@ jobs:
     permissions:
       # Reusable-workflow ceiling: GitHub validates even skipped queue jobs.
       # ci.yml defaults to read-only; its hosted rollup requests write access
-      # for repair publication on merge-group and frozen-train runs. Non-slim
-      # lanes inherit that ceiling even when publication steps are skipped.
+      # for repair publication on merge-group and frozen-train runs, and its
+      # merge-queue fail-fast jobs cancel a red queue run (cas-e722). Non-slim
+      # lanes inherit that ceiling even when those jobs are skipped.
       contents: write
       issues: write
-      actions: read
+      actions: write
       pull-requests: read
       statuses: write
     uses: ./.github/workflows/ci.yml

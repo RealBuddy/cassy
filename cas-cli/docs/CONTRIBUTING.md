@@ -3509,8 +3509,9 @@ inside the unchanged forty-five-minute job. Interrupted or failed preparation
 leaves explicit unresolved identities and keeps the lane red. Lane receipts are
 published as `lane-impact-*`, outside the selector's failure history.
 The merge queue calls `full-validation.yml` and its reusable `ci.yml` graph:
-preflight, script/CI tiers, Commander web, changed-web journeys, doctests and the
-Rust archive with six disjoint shards. Every selected producer, the default-feature
+preflight, one job for script/CI tiers, Commander web and the Slack bridge,
+changed-web journeys in two shards, doctests and the Rust archive with three
+disjoint shards (cas-9037: a run fits GitHub Free's 20 concurrent hosted jobs). Every selected producer, the default-feature
 queue check and repair-publication step must pass. The outer `Fast Validation`
 context passes only when the graph succeeds. Complete native logs and repair
 issues preserve the first failure without retries or test exclusions.
@@ -4380,12 +4381,11 @@ Build profiles must use `panic = "unwind"`. The MCP tool-dispatch panic catcher 
 
 ## Skill & Rule Sync
 
-Rule-driven code and tests carry a `cas-rule:` comment with the rule id and
-JSON-quoted verbatim scope. The brief or close receipt declares each causal
-site; close checks adjacent markers at the delivered tip and verifier review
-checks omissions. `cas rules refs <id> --json` lists tracked sites. See
-[Rule references](../../docs/RULE_REFERENCES.md) for syntax, legacy behavior and
-the optional stakeholder provenance seam.
+The brief or close receipt records each rule-driven code and test site, with the
+rule ID, path, exact source anchor and verbatim scope. Close checks the anchor
+at the delivered tip and the scope against the stored rule; review checks for
+omissions. `cas rules refs <id> --json` lists legacy source markers but does not
+affect close. See [Rule references](../../docs/RULE_REFERENCES.md) for syntax.
 
 Cassy auto-syncs rules to `.claude/rules/` and skills to `.claude/skills/` as SKILL.md files with YAML frontmatter. The sync logic lives in `cas-cli/src/sync/`. Rule promotion uses configurable outcome evidence: `sync.promotion_threshold` defaults to 2 and `sync.promotion_evidence` accepts `helpful` and/or `retrieval`; one `mcp__cas__rule action=helpful` call never promotes. A reviewer's explicit decision uses `mcp__cas__rule action=promote id=<id> change_note="<why>"` instead of voting. Judgement-call decisions require two distinct `source_ids`; `rule action=update source_ids="<all contributing IDs>"` preserves merged evidence. An observed mechanical constraint tagged `enforceable:lint`, `enforceable:test`, `enforceable:hook`, `enforceable:gate`, or `enforceable:type` can be promoted after its first verified occurrence. Only an operator-authorised write from the registered non-factory operator session files its idempotent encode chore, even while draft. Agent and supervisor writes create no encode chore and name the operator command (`rule action=update id=<id> tags="<current tags>"`); previous rule authority does not grant a later writer permission to file one. Retired or harmful rules do not file chores. `factory action=epic_status` includes pending encode chores from the project backlog. Retrieval promotion requires useful outcomes across at least two distinct privacy-preserving sessions. Harmful feedback and negative retrieval outcomes require `sync.demotion_threshold` (default 2) before demoting Proven rules to Stale and removing their synced files. Existing Proven rules are grandfathered until new evidence crosses the configured threshold.
 

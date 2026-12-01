@@ -3121,6 +3121,59 @@ fn cloud_project_set_across_differing_stores_refuses_and_writes_nothing() {
     );
 }
 
+#[test]
+fn cloud_project_set_here_refuses_without_a_local_store() {
+    let temp = TempDir::new().unwrap();
+    let inherited = temp.path().join("inherited/.cas");
+    let working = temp.path().join("working");
+    std::fs::create_dir_all(&inherited).unwrap();
+    std::fs::create_dir(&working).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&working)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = inherited.join("config.toml");
+    let original = "[project]\ncanonical_id = \"inherited-project\"\n";
+    std::fs::write(&config, original).unwrap();
+    cas::cloud::CloudConfig {
+        endpoint: "http://127.0.0.1:1".into(),
+        token: Some("fixture-token".into()),
+        ..Default::default()
+    }
+    .save_to(&inherited.join("cloud.json"))
+    .unwrap();
+
+    let set_project = |store| {
+        let mut command = cas_cmd(temp.path());
+        command
+            .current_dir(&working)
+            .env("CAS_ROOT", &inherited)
+            .args([
+                "cloud",
+                "project",
+                "set",
+                "working-project",
+                "--store",
+                store,
+            ]);
+        command
+    };
+    set_project("here").assert().failure();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    assert!(!working.join(".cas").exists());
+
+    set_project("cas-root").assert().success();
+    let updated: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(
+        updated["project"]["canonical_id"].as_str(),
+        Some("working-project")
+    );
+}
+
 /// The other half of the honesty contract: when there is nothing to
 /// disambiguate — CAS_ROOT pointing at the very store the working directory
 /// would have resolved on its own — there must be no notice at all. A banner

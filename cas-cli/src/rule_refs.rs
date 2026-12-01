@@ -1,9 +1,10 @@
-//! Source references to rules. Git limits scans to tracked, regular text files;
-//! immutable close checks and the working-tree CLI use the same comment parser.
+//! Rule attribution and legacy tracked source markers.
 use std::{collections::BTreeSet, path::Path, process::Command};
 
 use anyhow::{Context, bail};
 use serde::Serialize;
+
+pub(crate) const RULE_DRIVEN_SITES_EXAMPLE: &str = r#"Rule-driven sites: [{"rule_id":"<id>","path":"src/file.rs","anchor":"<exact source line>","scope":"<verbatim scope>"}]"#;
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RuleReference {
@@ -170,7 +171,7 @@ pub(crate) fn task_brief(task: &cas_types::Task) -> &str {
 
 /// Stakeholder rules the task cites. A citation of a process rule (one
 /// without stakeholder provenance) explains the work; it does not make code
-/// rule-driven, so it needs no marker.
+/// rule-driven.
 pub(crate) fn task_rule_ids(task: &cas_types::Task, rules: &[cas_types::Rule]) -> BTreeSet<String> {
     let text = task_context(task);
     let words: BTreeSet<_> = text

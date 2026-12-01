@@ -504,6 +504,12 @@ pub(crate) fn shown_whole(row: &cas_store::QueuedPrompt) -> bool {
 /// cas-7aca: the one-line wake (at most 120 chars) that replaces a row's body
 /// in a supervisor pane; the body stays readable by its handle.
 pub(crate) fn wake_line(row: &cas_store::QueuedPrompt) -> String {
+    if row.origin == Some(cas_store::QueueOrigin::Daemon)
+        && let Some(event) = cas_types::parse_lifecycle_envelope(&row.prompt)
+        && let Some(kind @ ("task_started" | "task_closed")) = event.transition.as_deref()
+    {
+        return format!("wake: {kind} for {} (msg {}) · state below", short(&event.task_id, 35), row.id);
+    }
     let worker_action = crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt);
     let kind = match row.kind.as_deref() {
         Some(kind) => kind.split_once(":[").map_or(kind, |(kind, _)| kind),

@@ -101,6 +101,8 @@ def read_owner(path):
 
 
 def owner_live(owner):
+    if (owner.get("pid"), owner.get("start")) == (0, "idle"):
+        return False
     try:
         return process_identity(owner["pid"]) == owner["start"]
     except (FileNotFoundError, ProcessLookupError, subprocess.CalledProcessError):

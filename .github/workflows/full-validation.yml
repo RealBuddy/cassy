@@ -14,10 +14,12 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       full-set: true
+    # actions: write is the ceiling for ci.yml's fail-fast jobs (cas-e722),
+    # which cancel a queue run after its first red lane.
     permissions:
       contents: write
       issues: write
-      actions: read
+      actions: write
       statuses: write
       pull-requests: read
   fast-validation:
@@ -25,6 +27,7 @@ jobs:
     if: always()
     needs: validation
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - env:
           RESULT: ${{ needs.validation.result }}
