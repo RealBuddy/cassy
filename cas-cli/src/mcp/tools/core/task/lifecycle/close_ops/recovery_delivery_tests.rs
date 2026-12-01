@@ -3349,7 +3349,9 @@ async fn published_child_delivery_resolves_when_epic_target_is_gone_gh2307() {
         commit_receipt: Some(f.final_tip.clone()), supervisor_override: None,
         no_delivery: None, stranded_branch_override: None, search_manifest: None,
     })).await.map(text);
+    // The deleted epic ref no longer stops close at G-42: it reaches G-70.
     let message = closed.unwrap_or_else(|error| error.message.to_string());
-    assert!(!message.contains("lane history"), "{message}");
-    assert!(!message.contains("is not an ancestor of epic/"), "{message}");
+    let codes = crate::gates::codes_in(&message);
+    assert!(codes.contains(&"G-70") && !codes.contains(&"G-42"), "{message}");
+    assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge, "{message}");
 }
