@@ -1148,6 +1148,23 @@ fn batch_offer_evidence(root: &Path, task: &Task) -> Result<Option<(String, Stri
     }
 }
 
+/// Task and dispatch a premerge notice reports. Notices sent before they
+/// carried context hold the dispatch id in their key; it names the task. A
+/// notice naming neither is held with this reason, never assumed current.
+fn premerge_notice_scope(root: &Path, payload: &serde_json::Value, key: Option<&str>) -> Result<(String, Option<String>)> {
+    let context = &payload["context"];
+    let dispatch = context["dispatch_id"].as_str().map(str::to_owned).or_else(|| {
+        key?.split(':').find(|part| part.starts_with("vdispatch-")).map(str::to_owned)
+    });
+    let task = match (context["task_id"].as_str(), dispatch.as_deref()) {
+        (Some(task), _) => task.to_owned(),
+        (None, Some(dispatch)) => cas_store::get_verification_dispatch(root, dispatch)
+            .with_context(|| format!("premerge notice dispatch {dispatch} unresolvable"))?.task_id,
+        (None, None) => anyhow::bail!("premerge notice names no task or dispatch"),
+    };
+    Ok((task, dispatch))
+}
+
 /// Recheck CAS-authored batch notices at each read/transport boundary. Old
 /// hourly overdue notices are obsolete; current offers need both current
 /// ownership and outstanding evidence. Unknown state holds rather than routes.
@@ -1205,17 +1222,14 @@ pub(crate) fn batch_notice_deliverable(root: &Path, queue: &dyn cas_store::Promp
         task.status == cas_types::TaskStatus::AwaitingMerge
             && task.deliverables.factory_branch_anchor.as_deref() == payload["context"]["delivery"].as_str()
     } else if payload["kind"] == "premerge_verification" {
-        // GH #2485: never a closed task or a superseded dispatch. Notices
-        // sent before this carried no scope and stay deliverable.
-        match payload["context"]["task_id"].as_str() {
-            None => true,
-            Some(id) if crate::store::open_task_store_local(root)?.get(id)?.is_terminal() => false,
-            Some(id) => match payload["context"]["dispatch_id"].as_str() {
-                Some(dispatch) => cas_store::get_latest_verification_dispatch(root, id)?
+        // GH #2485: never a closed task or a superseded dispatch.
+        let (task, dispatch) = premerge_notice_scope(root, &payload, notice.transition_key.as_deref())?;
+        !crate::store::open_task_store_local(root)?.get(&task)?.is_terminal()
+            && match dispatch {
+                Some(dispatch) => cas_store::get_latest_verification_dispatch(root, &task)?
                     .is_none_or(|latest| latest.id == dispatch),
                 None => true,
-            },
-        }
+            }
     } else if payload["kind"] == "batch_close_hold" {
         let tasks = crate::store::open_task_store_local(root)?;
         let mut context = payload["context"].clone();
@@ -1595,13 +1609,19 @@ fn closed_or_superseded_recovery_notices_retire_before_transport_gh2485() {
     send("post_merge_close_recovery", "recovery", serde_json::json!({"task_id": landed.id, "delivery": anchor}));
     send("premerge_verification", "current", serde_json::json!({"task_id": review.id, "dispatch_id": dispatch.id}));
     send("premerge_verification", "superseded", serde_json::json!({"task_id": review.id, "dispatch_id": "vdispatch-old"}));
+    // Notices sent before they carried context name their dispatch only in the key.
+    for (detail, dispatch) in [("legacy-open", dispatch.id.as_str()), ("legacy-lost", "vdispatch-unknown")] {
+        crate::supervisor_notices::enqueue(&root, &to, "premerge_verification", detail, &format!("{dispatch}:rejected")).unwrap();
+    }
     let queue = crate::store::open_prompt_queue_store(&root).unwrap();
     let rows = queue.peek_all(10).unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 5);
     let row = |detail: &str| rows.iter().find(|row| row.prompt.contains(detail)).unwrap();
     let deliverable = |detail: &str| batch_notice_deliverable(&root, queue.as_ref(), row(detail)).unwrap();
     assert!(deliverable("recovery"));
     assert!(deliverable("current"));
+    assert!(deliverable("legacy-open"));
+    assert!(batch_notice_deliverable(&root, queue.as_ref(), row("legacy-lost")).is_err(), "an unresolvable notice is held, not retired");
     assert!(!deliverable("superseded"));
     assert!(queue.queued_prompt(row("superseded").id).unwrap().unwrap().processed_at.is_some());
     for task in [&mut landed, &mut review] {
@@ -1610,4 +1630,5 @@ fn closed_or_superseded_recovery_notices_retire_before_transport_gh2485() {
     }
     assert!(!deliverable("recovery"));
     assert!(!deliverable("current"));
+    assert!(!deliverable("legacy-open"));
 }
