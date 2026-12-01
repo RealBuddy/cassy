@@ -1236,8 +1236,8 @@ impl GhCiTransport {
         for artifact in self.run_artifacts(run_id)?.into_iter().filter(|artifact| {
             !artifact.expired && artifact.size_in_bytes <= 64 * 1024 * 1024
                 && artifact.name.strip_prefix(prefix.as_str()).is_some_and(|suffix|
-                    suffix == "own" || suffix.strip_prefix("ring-")
-                        .is_some_and(|shard| shard.parse::<u32>().is_ok()))
+                    suffix == "own" || ["ring-", "shard-"].iter().any(|kind| suffix.strip_prefix(kind)
+                        .is_some_and(|shard| shard.parse::<u32>().is_ok())))
         }).take(8) {
             // Artifact IDs are immutable; repeated red polls reuse the bytes.
             let bytes = crate::gh_budget::shared_read(

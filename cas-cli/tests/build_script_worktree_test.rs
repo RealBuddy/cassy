@@ -172,9 +172,16 @@ fn create_fixture() -> (TempDir, PathBuf, PathBuf) {
         "resolve production build script from runtime current_dir(): {}",
         production_build_script.display()
     );
-    fs::create_dir_all(source.join("hub")).expect("fixture hub module");
-    fs::copy(production_build_script.parent().unwrap().join("src/hub/chunk_assets.rs"), source.join("hub/chunk_assets.rs"))
-        .expect("copy shared Commander filename validator");
+    // build.rs compiles `#[path = "src/..."]` modules from the package; copy
+    // every one, so a module the build script gains cannot break the fixture.
+    // pin: reads build.rs only to list the module files to copy; no assertion reads its text.
+    let build_source = fs::read_to_string(&production_build_script).expect("read production build script");
+    for module in build_source.lines().filter_map(|line| line.trim().strip_prefix("#[path = \"")?.strip_suffix("\"]")) {
+        let destination = package.join(module);
+        fs::create_dir_all(destination.parent().unwrap()).expect("fixture build-script module directory");
+        fs::copy(production_build_script.parent().unwrap().join(module), destination)
+            .expect("copy build-script module");
+    }
     fs::copy(production_build_script, package.join("build.rs"))
         .expect("copy production build script");
     fs::write(

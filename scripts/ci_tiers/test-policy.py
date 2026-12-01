@@ -76,7 +76,7 @@ class PolicyTests(unittest.TestCase):
                     wired[(name, job_id)] = count
         self.assertEqual(wired, {('ci', 'scoped-validation-fast'): 1, ('ci', 'scoped-validation'): 1,
                                  ('ci', 'fast-validation-suite-shards'): 1,
-                                 ('lane', 'lane-impact'): 1, ('lane', 'lane-impact-ring'): 1})
+                                 ('lane', 'lane-impact-tests'): 1})
 
     def test_hosted_precheck_selects_queue_jobs_without_advisory_builds(self):
         jobs = self.ci()['jobs']
@@ -539,16 +539,17 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         self.assertEqual(
             {job['name'] for job in slim_jobs.values()},
             {'Classify CI diff', 'Docs Lint', 'Scoped Validation (fast)', 'Scoped Validation (factory/PR)',
-             'Scoped Validation — impact own tests', 'Scoped Validation — impact overrun',
-             'Scoped Validation — impact ring ${{ matrix.shard }}/${{ needs.lane-impact.outputs.ring-total }}',
+             'Scoped Validation — impact build', 'Scoped Validation — impact overrun',
+             'Scoped Validation — impact tests ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}',
              'Scoped Validation — Commander journeys ${{ matrix.shard }}/${{ needs.ci-diff.outputs.journey-shard-total }}'},
             'merge admission and the CI watchers read these exact check names')
-        # Own builds use the trusted local lane slots; ring shards, overrun
-        # reporting and browser jobs retain their hosted placement.
-        impact = {name: slim_jobs.pop(name) for name in ('lane-impact', 'lane-impact-overrun', 'lane-impact-ring', 'lane-journeys')}
-        self.assertEqual(impact['lane-impact-ring']['needs'], 'lane-impact')
-        self.assertEqual(impact['lane-impact']['runs-on'], local)
-        self.assertEqual({job['runs-on'] for name, job in impact.items() if name != 'lane-impact'}, {'ubuntu-latest'})
+        # The impact build and its test shards use the trusted local lane
+        # slots (cas-260e); overrun reporting and browser jobs stay hosted.
+        impact = {name: slim_jobs.pop(name) for name in ('lane-impact', 'lane-impact-overrun', 'lane-impact-tests', 'lane-journeys')}
+        self.assertEqual(impact['lane-impact-tests']['needs'], 'lane-impact')
+        local_jobs = ('lane-impact', 'lane-impact-tests')
+        self.assertEqual([impact[name]['runs-on'] for name in local_jobs], [local, local])
+        self.assertEqual({job['runs-on'] for name, job in impact.items() if name not in local_jobs}, {'ubuntu-latest'})
         for slim, unaffected in itertools.product(('true', ''), ('true', 'false')):
             ctx = {'vars.CAS_LANE_SLIM': slim, 'needs.ci-diff.outputs.rust-unaffected': unaffected}
             self.assertEqual(self.gh_expr(impact['lane-impact']['if'], ctx), slim == 'true' and unaffected == 'false')
@@ -567,9 +568,9 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         for name, job in ci['jobs'].items():
             self.assertNotIn('cas-ci-32core', json.dumps(job.get('runs-on', '')), name)
 
-    def test_lane_own_step_retains_both_streams_without_masking_failure(self):
+    def test_lane_build_step_retains_both_streams_without_masking_failure(self):
         job = policy.load(self.root / '.github/workflows/lane.yml')['jobs']['lane-impact']
-        step = next(step for step in job['steps'] if step.get('id') == 'own')
+        step = next(step for step in job['steps'] if step.get('id') == 'build')
         self.assertEqual(step.get('shell'), 'bash')
         body = step['run']
         commands = self.root / 'bin'
@@ -587,7 +588,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
                 GITHUB_OUTPUT=str(self.root / 'outputs'), FIXTURE_EXIT=str(status), CALLS=str(calls)))
             self.assertEqual(result.returncode, status, result.stdout + result.stderr)
             self.assertEqual(calls.read_text().splitlines(), ['own'])
-            log = self.root / 'target/ci-impact/own-build.log'
+            log = self.root / 'target/ci-impact/build.log'
             self.assertEqual(log.read_text().splitlines(),
                 ['{"phase":"compile","seconds":7}', '{"phase":"tests","count":3}'])
             uploads = [step['with']['path'] for step in job['steps']

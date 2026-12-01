@@ -3481,10 +3481,13 @@ target commit already contained in the delivery, including train merges after
 task start. The recorded start base in `refs/cas/delivery-base/<branch>` is a
 fallback only when the target cannot be resolved and the record is an ancestor
 of HEAD. The plan logs selection and attribution bases separately.
-`Scoped Validation — impact own tests` builds the selection and runs the changed
-modules' unit tests, edited integration suites, directly changed crates and
-explicit file-reading contracts first; up to three `impact ring` shards run the
-rest from its archive after own tests pass. The plan's `own` expression is lane
+`Scoped Validation — impact build` compiles the selection once into a nextest
+archive on a lane slot (cas-260e). Up to four `impact tests` shards, one per
+500 tests, then run on the lane slots in parallel from that archive. Each shard
+runs its partition of own tests and the rest of the selection together. Own
+tests are the changed modules' unit tests, edited integration suites, directly
+changed crates and explicit file-reading contracts. A workspace plan's shards
+run own tests only; the train's full set owns the rest. The plan's `own` expression is lane
 CI's (regex and `or` included); the plan also logs `Worker proof`, one admitted
 named-filter `worker-check` command per package and harness covering each own
 part, and `lane CI only` for parts no named filter can express, such as a whole
@@ -3495,7 +3498,7 @@ functions with matching file literals, including local helper/constant reads.
 Cargo manifests/lockfiles, nextest configuration, `.cargo/`, `vendor/` and
 unmapped code retain conservative workspace/crate selection. No Rust match
 produces an explicit empty selection and invokes no Cargo. A failed test fails the lane only when it passes (or
-does not exist) at the delivery's base. The same job first looks for explicit
+does not exist) at the delivery's base. The failing shard first looks for explicit
 failure receipts from existing CI runs at that exact SHA, matching package,
 binary, test, compiler, nextest, runner image and profile/configuration. A prior
 lane's explicit base replay can supply this proof even when its own head differs.

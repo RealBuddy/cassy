@@ -536,7 +536,7 @@ async fn request_changes_accepts_missing_class_audit_cas_09b9() {
         ("runs.json", runs),
         ("branch.json", serde_json::json!({"commit":{"sha":f.final_tip}})),
         ("artifacts.json", serde_json::json!({"artifacts":[{
-            "id":901,"name":"lane-impact-91-own","size_in_bytes":4096,"expired":false
+            "id":901,"name":"lane-impact-91-shard-1","size_in_bytes":4096,"expired":false
         }]})),
     ] { std::fs::write(root.join(name), serde_json::to_vec(&value).unwrap()).unwrap(); }
     let script = format!(r#"#!/bin/sh
@@ -544,7 +544,7 @@ case "$*" in
   'repo view example/class-audit '*) printf '%s' '{{"nameWithOwner":"example/class-audit"}}' ;;
   *'/actions/runs/91/artifacts'*) cat '{root}/artifacts.json' ;;
   *'/actions/artifacts/'*'/zip'*) cat '{root}/receipt.zip' ;;
-  *'/actions/runs/91/jobs'*) printf '%s' '{{"jobs":[{{"name":"Scoped Validation — impact own tests","conclusion":"failure"}}]}}' ;;
+  *'/actions/runs/91/jobs'*) printf '%s' '{{"jobs":[{{"name":"Scoped Validation — impact tests 1/1","conclusion":"failure"}}]}}' ;;
   *'/branches/'*) cat '{root}/branch.json' ;;
   *'/actions/runs'*) cat '{root}/runs.json' ;;
   'api graphql '*'pr0: pullRequests'*) printf '%s' '{{"data":{{"repository":{{"pr0":{{"nodes":[]}}}}}}}}' ;;
@@ -572,7 +572,7 @@ esac
     assert_eq!(lane["plan"]["head"], f.final_tip);
     let write_receipt = |head: &str, caused: bool, artifact_id: u64| {
         std::fs::write(root.join("artifacts.json"), serde_json::to_vec(&serde_json::json!({"artifacts":[{
-            "id":artifact_id,"name":"lane-impact-91-own","size_in_bytes":4096,"expired":false
+            "id":artifact_id,"name":"lane-impact-91-shard-1","size_in_bytes":4096,"expired":false
         }]})).unwrap()).unwrap();
         let file = std::fs::File::create(root.join("receipt.zip")).unwrap();
         let mut zip = zip::ZipWriter::new(file);
@@ -582,7 +582,7 @@ esac
         }
         for (name, data) in [
             ("lane.json", lane),
-            ("own-attribution.json", serde_json::json!({
+            ("shard-attribution.json", serde_json::json!({
                 "base":"base","status":if caused {"caused"} else {"inherited"},
                 "caused":if caused {serde_json::json!([
                     {"binary":"cas","test":"ui::list::sorts"},

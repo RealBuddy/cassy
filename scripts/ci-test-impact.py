@@ -379,11 +379,13 @@ def plan(root, base, zero, history, delivery=False):
 
 # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
 def lane_split(root, selection):
-    """Order the unchanged selection for lane CI, fail-fast (cas-2e1b).
+    """Split the unchanged selection for lane CI (cas-2e1b, cas-260e).
 
-    Own tests come first: unit tests of the directly changed top-level modules,
-    edited integration suites, and directly changed crates. The ring follows:
-    everything else the plan selected, including a whole workspace plan.
+    Own tests: unit tests of the directly changed top-level modules, edited
+    integration suites, and directly changed crates. Lane CI runs `lane`, the
+    union of own and everything else a scoped plan selected, in parallel
+    shards of one build. A whole-workspace plan runs its own tests only; the
+    train's full set owns the rest (cas-3a12).
     """
     paths = selection["paths"]
     if selection["mode"] != "scoped":
@@ -440,8 +442,8 @@ def lane_split(root, selection):
                     prove("cas", target, f"{stem}::")
         if parts:
             own.append("(package(cas) and (" + " or ".join(parts) + "))")
-    # Existing whole-tree refusal audits belong before the ring for production
-    # Rust changes, even when their module has no import edge to the edit.
+    # Existing whole-tree refusal audits belong in own for production Rust
+    # changes, even when their module has no import edge to the edit.
     # Test fixtures cannot introduce a shipped refusal and keep their scope.
     if any(path.endswith(".rs") and "/tests/" not in path for path in paths):
         audit = "(package(cas) and binary(cas) and test(gates::registry_tests::))"
@@ -462,8 +464,9 @@ def lane_split(root, selection):
                 "-E", " | ".join(sorted(set(filters)))]
         commands.append({"args": args, "command": "cas factory worker-check --cas-root \"$CAS_ROOT\" -- "
                          + " ".join(shlex.quote(arg) for arg in args)})
-    return {"build": build, "selected": selected, "own": own, "ring": f"({selected}) and not ({own})" if own else selected,
-            "worker": commands, "ci_only": ci_only}
+    parts = [own, selected if selection["mode"] == "scoped" else None]
+    lane = " or ".join(f"({part})" for part in parts if part) or None
+    return {"build": build, "selected": selected, "own": own, "lane": lane, "worker": commands, "ci_only": ci_only}
 
 # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
 def lane_count(root, source, expression):
@@ -888,30 +891,33 @@ def lane_base(root, recorded_ref, inferred):
 
 
 # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
-OWN_JOB = "Scoped Validation — impact own tests"
+IMPACT_JOBS = ("Scoped Validation — impact build", "Scoped Validation — impact tests")
+# cas-260e: the four cas-lane-light slots (soundwave lanes 3-6) run the shards;
+# a shard of fewer tests costs more in setup than it saves.
+LANE_SLOTS, SHARD_TESTS = 4, 500
 
 
 def lane_overrun(root, args):
-    """Name the plan and elapsed time of an own-tests job that ended without a
-    verdict (cas-3a12). A hosted runner that stops responding uploads no log
-    and runs no always() step, so its timeout reads only as "cancelled"."""
+    """Name the plan and elapsed time of an impact job that ended without a
+    verdict (cas-3a12). A runner that stops responding uploads no log and runs
+    no always() step, so its timeout reads only as "cancelled"."""
     selection = plan(root, args.base_sha, args.zero_base_ref, args.history, delivery=True)
     split = lane_split(root, selection)
     _, fetch = github_fetcher()
     run, attempt = os.environ["GITHUB_RUN_ID"], os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     jobs = json.loads(fetch(f"/actions/runs/{int(run)}/attempts/{int(attempt)}/jobs?per_page=100"))["jobs"]
-    job = next(job for job in jobs if job["name"].endswith(OWN_JOB))
+    job = next(job for job in jobs if job["name"].startswith(IMPACT_JOBS) and job["conclusion"] in (None, "cancelled"))
     stamp = lambda value: datetime.datetime.fromisoformat(value.replace("Z", "+00:00")) if value else datetime.datetime.now(datetime.timezone.utc)
     minutes = (stamp(job["completed_at"]) - stamp(job["started_at"])).total_seconds() / 60
-    print(f"::error title=Lane impact overrun::{OWN_JOB} ended {job['conclusion'] or 'unfinished'} after {minutes:.1f} min "
-          f"(budget {args.budget_minutes} min) with a {selection['mode']} plan "
-          f"({'; '.join(selection['reasons']) or 'delivery range'}); own: {split['own']}")
+    print(f"::error title=Lane impact overrun::{job['name']} ended {job['conclusion'] or 'unfinished'} after {minutes:.1f} min "
+          f"with a {selection['mode']} plan ({'; '.join(selection['reasons']) or 'delivery range'}); own: {split['own']}")
     return 1
 
 
 def lane(root, args):
-    """Lane CI phases: plan, own (builds and runs own tests), ring shards,
-    attribute (rerun a phase's failures at the base) and overrun."""
+    """Lane CI phases: plan, build (one archive of the selection), shard (a
+    partition of the lane tests), attribute (rerun a shard's failures at the
+    base) and overrun."""
     out = Path(args.out)
     outputs = {}
     if args.phase == "overrun":
@@ -931,8 +937,8 @@ def lane(root, args):
         selection["configuration"] = proof_configuration(root)
         split = lane_split(root, selection)
         write(out, {"plan": selection, "split": split})
-        outputs = {"mode": selection["mode"], "build-args": " ".join(split["build"]), "base-source": selection["base_source"]}
-        print(f"Lane impact: {selection['mode']} ({'; '.join(selection['reasons']) or 'delivery range'}); own: {split['own']}; ring: {split['ring']}")
+        outputs = {"mode": selection["mode"], "base-source": selection["base_source"]}
+        print(f"Lane impact: {selection['mode']} ({'; '.join(selection['reasons']) or 'delivery range'}); own: {split['own']}; lane: {split['lane']}")
         # GH #2140: the own expression above is lane CI's; these are the worker's.
         print("Worker proof: " + ("; ".join(row["command"] for row in split["worker"]) or "none")
               + "; lane CI only: " + (", ".join(split["ci_only"]) or "none"))
@@ -942,31 +948,34 @@ def lane(root, args):
         saved = json.loads(out.read_text())
         selection, split = saved["plan"], saved["split"]
         if args.phase == "attribute":
-            receipt = json.loads(out.with_name(f"{args.receipt}-receipt.json").read_text())
-            return lane_attribute(root, selection.get("attribution_base", selection.get("base", "")), receipt["failures"], out.with_name(f"{args.receipt}-attribution.json"),
+            receipt = json.loads(out.with_name("shard-receipt.json").read_text())
+            return lane_attribute(root, selection.get("attribution_base", selection.get("base", "")), receipt["failures"], out.with_name("shard-attribution.json"),
                                   receipt.get("configuration"), selection.get("attribution_base_source", "no attribution base"),
                                   invocation=receipt.get("invocation"))
-        source = ["--archive-file", args.archive, "--workspace-remap", str(root)] if args.phase == "ring" else split["build"]
-        receipt = out.with_name(f"{args.phase}-receipt.json")
-        status, failed = 0, False
-        if args.phase == "ring":
-            status, failed = lane_run(root, selection, source, split["ring"], ["--partition", f"count:{args.shard}"], receipt, "lane-ring")
-        elif split["own"] and lane_count(root, source, split["own"]):
-            status, failed = lane_run(root, selection, source, split["own"], [], receipt, "lane-own")
+        # cas-260e: unpack (~2.7 GB) on disk; four parallel shards filled the
+        # lane host's tmpfs /tmp, and the attribution rerun reuses the directory.
+        extract = root / "target/lane-extract"
+        extract.mkdir(parents=True, exist_ok=True)
+        source = ["--archive-file", args.archive, "--workspace-remap", str(root),
+                  "--extract-to", str(extract), "--extract-overwrite"]
+        if args.phase == "build":
+            # cas-260e: compile once; every shard runs from this archive.
+            status, tests = 0, 0
+            if split["lane"]:
+                cargo = os.environ.get("CARGO", "cargo")
+                status = subprocess.run([cargo, "nextest", "archive", *split["build"], "--archive-file", args.archive], cwd=root).returncode
+                tests = 0 if status else lane_count(root, source, split["lane"])
+            if selection["mode"] != "scoped":
+                print(f"Lane impact: whole-workspace plan ({'; '.join(selection['reasons'])}); own tests only, the train full set owns the rest")
+            shards = min(LANE_SLOTS, -(-tests // SHARD_TESTS))
+            print(f"Lane impact: {tests} tests in {shards} shard(s)")
+            outputs = {"shards": json.dumps(list(range(1, shards + 1))), "shard-total": str(shards), "tests": str(tests)}
         else:
-            print("Lane impact: no own tests; the ring follows")
-        outputs = {"failed": str(failed).lower()}
-        if args.phase == "own" and (status == 0 or failed) and selection["mode"] != "scoped":
-            # A whole-workspace ring would rerun the full suite in a slim lane;
-            # the train's full set owns it (cas-3a12).
-            print(f"Lane impact: whole-workspace plan ({'; '.join(selection['reasons'])}); the ring is left to the train full set")
-            outputs.update({"ring-shards": "[]", "ring-total": "0", "ring-tests": "0"})
-        elif args.phase == "own" and (status == 0 or failed):
-            ring = lane_count(root, source, split["ring"])
-            shards = min(3, -(-ring // 1500))
-            outputs.update({"ring-shards": json.dumps(list(range(1, shards + 1))), "ring-total": str(shards), "ring-tests": str(ring)})
-        if failed:
-            status = 0
+            status, failed = lane_run(root, selection, source, split["lane"], ["--partition", f"count:{args.shard}"],
+                                      out.with_name("shard-receipt.json"), "lane-shard")
+            outputs = {"failed": str(failed).lower()}
+            if failed:
+                status = 0
     if args.github_output:
         with open(args.github_output, "a") as handle:
             handle.writelines(f"{key}={value}\n" for key, value in outputs.items())
@@ -1063,9 +1072,7 @@ def main():
     parser.add_argument("mode", choices=["plan", "run", "history", "record", "summarize", "lane", "web-attribute"])
     parser.add_argument("--web-report")
     parser.add_argument("--web-run")
-    parser.add_argument("--phase", choices=["plan", "own", "ring", "attribute", "overrun"], default="plan")
-    parser.add_argument("--budget-minutes", type=int, default=45)
-    parser.add_argument("--receipt", choices=["own", "ring"], default="own")
+    parser.add_argument("--phase", choices=["plan", "build", "shard", "attribute", "overrun"], default="plan")
     parser.add_argument("--archive", default="lane-impact.tar.zst")
     parser.add_argument("--shard", default="1/1")
     parser.add_argument("--github-output", default="")
