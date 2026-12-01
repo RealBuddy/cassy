@@ -127,6 +127,11 @@ mod tests {
                     .up
                     .iter(),
             )
+            .chain(
+                super::super::m306_prompt_queue_recipient_seen_wake_line_only::MIGRATION
+                    .up
+                    .iter(),
+            )
         {
             migrated.execute(sql, []).unwrap();
         }
