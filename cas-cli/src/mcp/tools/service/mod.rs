@@ -1450,7 +1450,17 @@ impl CasService {
                         ErrorCode::INVALID_PARAMS, "record_test_receipt requires task_id"))?;
                     let payload = req.payload.as_deref().ok_or_else(|| Self::error(
                         ErrorCode::INVALID_PARAMS, "record_test_receipt requires payload"))?;
-                    crate::factory_worker_check::record_supervisor_test(&this.inner, task_id, payload)
+                    // cas-c475 (GH #2323): Git and Cargo work that can outlast the response
+                    // budget runs on the blocking pool, so the deadline answers on time and
+                    // the write it committed is recorded on this request's receipt.
+                    let recording = this.clone();
+                    let (task_id, payload) = (task_id.to_string(), payload.to_string());
+                    mutation_receipt::spawn_blocking(move || {
+                        let receipt = crate::factory_worker_check::record_supervisor_test(&recording.inner, &task_id, &payload)?;
+                        mutation_receipt::test_receipt_recorded(&task_id);
+                        Ok::<_, anyhow::Error>(receipt)
+                    })
+                        .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, format!("test receipt recording worker failed: {error}")))?
                         .map(Self::success)
                         .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))
                 }

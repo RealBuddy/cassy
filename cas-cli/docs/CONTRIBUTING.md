@@ -3130,6 +3130,10 @@ count is required. Each supplied log must be a distinct passing run of the
 owned tests. Short, failed, reused or mismatched logs are refused.
 A failed recorded retry removes
 that exact command's previous receipt. An active worker run refuses recording.
+A record that outlasts the response budget answers `IN_PROGRESS` with the path of
+a receipt file under `.cas/test-receipt-records/`; read it for `state: completed`
+and `mutation_outcome` (`COMMITTED` or `NOT_COMMITTED`). An identical retry returns
+that receipt rather than recording again.
 The action writes the normal worker-check receipt key and adds
 `supervisor-recorded` provenance to both its displayed receipt and task audit
 note, including the issuer, tested checkout, command and log SHA-256. Park reads

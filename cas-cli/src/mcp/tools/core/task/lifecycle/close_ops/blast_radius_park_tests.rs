@@ -399,6 +399,52 @@ async fn recovered_close_counts_supervisor_module_receipts_cas_231c() {
     assert_eq!(f.task().proof_targets, ["unrelated"], "receipts must not rewrite the declaration");
 }
 
+/// GH #2323: a record that outlives its response budget answered a bare
+/// "mutation UNKNOWN", and its retry could write the receipt again. It now
+/// answers a durable receipt, and an identical retry gets that receipt.
+#[tokio::test(flavor = "multi_thread")]
+async fn delayed_test_receipt_record_answers_a_durable_receipt_cas_c475() {
+    use std::time::Duration;
+
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env);
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let tip = git(&f.worker_path, &["rev-parse", "HEAD"]);
+    let log = f.dir.path().join("gear.log");
+    std::fs::write(&log, "Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n").unwrap();
+    let proof = serde_json::json!({
+        "head": tip, "repo": f.worker_path, "log_path": log, "exit_code": 0,
+        "cargo_args": ["nextest", "run", "-p", "widget", "--lib", "-E", "test(gear)"],
+    });
+    let request = || serde_json::from_value::<cas_mcp::types::CoordinationRequest>(serde_json::json!({
+        "action": "record_test_receipt", "task_id": ID, "payload": proof.to_string(),
+    })).unwrap();
+    let record = async |budget| f.supervisor
+        .factory_with_budget_for_testing(request(), budget, Duration::ZERO).await
+        .expect("a record past its budget answers a receipt, not an error").structured_content.unwrap();
+
+    // A zero budget always loses to the record's Git work.
+    let answer = record(Duration::ZERO).await;
+    assert_eq!(answer["mutation_outcome"], "IN_PROGRESS");
+    let retry = record(Duration::from_secs(30)).await;
+    assert_eq!(retry["receipt_id"], answer["receipt_id"], "a retry finds the record, it does not repeat it");
+
+    let path = PathBuf::from(answer["receipt_path"].as_str().unwrap());
+    let settled = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let outcome: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if outcome["state"] == "completed" { break outcome; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the receipt reaches its final state");
+    assert_eq!(settled["mutation_outcome"], "COMMITTED", "{settled}");
+    assert_eq!(crate::factory_worker_check::passing_test_receipts(&f.cas_dir(), &f.worker_path, &tip).len(), 1);
+    let late = record(Duration::from_secs(30)).await;
+    assert_eq!((late["mutation_outcome"].as_str(), &late["receipt_id"]), (Some("COMMITTED"), &answer["receipt_id"]));
+    let notes = f.task().notes;
+    assert_eq!(notes.matches("SUPERVISOR-RECORDED TEST").count(), 1, "{notes}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::{body_partial_json, method, path}};
