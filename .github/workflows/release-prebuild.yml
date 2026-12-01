@@ -318,7 +318,7 @@ jobs:
           }
           hosted='["macos-26"]'
           case "$EVENT_NAME:$REF:$PLATFORM" in
-            merge_group:refs/heads/gh-readonly-queue/main/*: | push:refs/heads/main:) ;;
+            merge_group:refs/heads/gh-readonly-queue/main/*:* | push:refs/heads/main:* | workflow_dispatch:refs/heads/main:macos | workflow_dispatch:refs/heads/main:all) ;;
             *) route "$hosted" hosted ;;
           esac
           if ! run_id="$(gh api -X POST "repos/$REPO/actions/workflows/release-prebuild.yml/dispatches" \
