@@ -1591,9 +1591,13 @@ done
     def test_mac_release_runner_takes_only_trusted_refs_cas_195e(self):
         workflow = policy.load(self.root / '.github/workflows/release-prebuild.yml')
         guard = next(s for s in workflow['jobs']['build-macos']['steps'] if s.get('id') == 'mac-trust')
-        trusted = {('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1-abc', ''), ('push', 'refs/heads/main', '')}
+        trusted = {
+            (event, ref, platform)
+            for event, ref in [('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1-abc'), ('push', 'refs/heads/main')]
+            for platform in ['', 'macos', 'all']
+        } | {('workflow_dispatch', 'refs/heads/main', 'macos'), ('workflow_dispatch', 'refs/heads/main', 'all')}
         refs = ['refs/heads/main', 'refs/heads/gh-readonly-queue/main/pr-1-abc', 'refs/heads/feature', 'refs/pull/1/merge', 'refs/tags/v1.0.0']
-        for event, ref, platform in itertools.product(['merge_group', 'push', 'pull_request', 'workflow_dispatch'], refs, ['', 'macos']):
+        for event, ref, platform in itertools.product(['merge_group', 'push', 'pull_request', 'workflow_dispatch'], refs, ['', 'macos', 'all']):
             with self.subTest(event=event, ref=ref, platform=platform):
                 values = dict(EVENT_NAME=event, REF=ref, PLATFORM=platform, PROBE='in_progress:null')
                 mode, runner, calls = self.mac_route(values)
