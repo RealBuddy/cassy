@@ -1074,6 +1074,44 @@ pub fn get_latest_verification_dispatch(
     get_latest_verification_dispatch_with_conn(&conn, task_id)
 }
 
+/// cas-e54c: whether a live registered supervisor recorded a DECISION note on
+/// this task after the rejected review closed. The notes tool stamps
+/// `supervisor_decision` only for that authority, so a worker cannot author
+/// one. The unchanged rejected tip then earns a review of the amended
+/// requirements; without such a note the same tip stays refused.
+fn premerge_repair_amended_with_conn(
+    conn: &Connection,
+    task_id: &str,
+    repair: &cas_types::PremergeRepair,
+) -> Result<bool> {
+    let has_events: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events')",
+        [], |row| row.get(0),
+    )?;
+    if !has_events { return Ok(false); }
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM verification_dispatches d JOIN events e
+              ON e.entity_type = 'task' AND e.entity_id = d.task_id AND e.event_type = 'task_note_added'
+            WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
+              AND json_extract(CASE WHEN json_valid(e.metadata) THEN e.metadata ELSE '{}' END,
+                               '$.supervisor_decision') IS NOT NULL
+              AND julianday(e.created_at) > julianday(d.resolved_at))",
+        params![repair.dispatch_id, task_id], |row| row.get(0),
+    )?)
+}
+
+/// See [`premerge_repair_amended_with_conn`].
+pub fn premerge_repair_amended(
+    cas_dir: &Path,
+    task_id: &str,
+    repair: &cas_types::PremergeRepair,
+) -> Result<bool> {
+    let store = SqliteVerificationStore::open(cas_dir)?;
+    let conn = crate::shared_db::lock_connection(&store.conn)?;
+    premerge_repair_amended_with_conn(&conn, task_id, repair)
+}
+
 /// Whether any proof cycle still owns live verification work for this task.
 /// Do not infer this from the latest row: older claimed work can still exist.
 pub fn has_active_verification_dispatch(cas_dir: &Path, task_id: &str) -> Result<bool> {
@@ -1335,10 +1373,10 @@ fn create_verification_dispatch_bound_in_transaction(
                     params![receipt_id, transaction_id, task_id], |row| row.get::<_, String>(0),
                 ).optional()?
             } else { deliverables.factory_branch_anchor.clone() };
-            if source.as_deref().is_none_or(|source|
-                !matches!(source.len(), 40 | 64) || !source.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    || source.eq_ignore_ascii_case(&repair.rejected_anchor))
-            {
+            let unprovable = source.as_deref().is_none_or(|source|
+                !matches!(source.len(), 40 | 64) || !source.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            let same_tip = source.as_deref().is_some_and(|source| source.eq_ignore_ascii_case(&repair.rejected_anchor));
+            if unprovable || (same_tip && !premerge_repair_amended_with_conn(conn, task_id, repair)?) {
                 return Err(StoreError::PremergeRepairRequiresNewCommit { dispatch_id: repair.dispatch_id.clone() });
             }
         }

@@ -1,0 +1,3 @@
+### Fixed — Factory
+
+- **A supervisor's acceptance amendment unlocks the unchanged tip for one more review** — Was: after a non-behavioural rejection returned a delivery for its single automatic repair, a supervisor DECISION note amending the acceptance criteria still left the same tip refused with "needs a new source commit", so the supervisor had to have a changelog-only commit made. Now: a DECISION note from a live registered supervisor recorded after the rejection lets that unchanged tip be reviewed again against the amended criteria; with no such note the same tip is still refused, and a worker cannot author one.

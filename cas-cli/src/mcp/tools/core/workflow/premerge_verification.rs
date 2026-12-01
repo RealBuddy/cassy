@@ -1504,8 +1504,9 @@ impl CasCore {
         if let Some(receipt) = &current.deliverables.premerge_repair
             && receipt.repair_cycle == current.deliverables.delivery_cycle
             && git(repo, &["rev-parse", source]).map_err(fail)? == receipt.rejected_anchor
+            && !cas_store::premerge_repair_amended(&self.cas_root, &task.id, receipt).map_err(fail)?
         {
-            let mut error = fail("the automatic repair needs a new source commit before another review");
+            let mut error = fail("the automatic repair needs a new source commit, or a supervisor decision note recorded after the rejection, before another review");
             error.data = Some(serde_json::json!({"reason": "premerge_repair_requires_new_commit", "dispatch_id": receipt.dispatch_id}));
             return Err(error);
         }
@@ -2782,6 +2783,13 @@ mod tests {
                 task.deliverables.work_target = task.deliverables.factory_branch_start.as_ref().map(|start| start.work_target.clone());
             }
             core.open_task_store().unwrap().add(&task).unwrap();
+            let decide = |note: &str| core.cas_task_notes(rmcp::handler::server::wrapper::Parameters(
+                crate::mcp::tools::TaskNotesRequest {
+                    id: task.id.clone(), note_type: "decision".into(), note: note.into(), reason: None, supervisor_override: None,
+                }
+            ));
+            // A ruling the reviewer already had does not amend anything afterwards.
+            if name == "documentation" { decide("AC1 reads by its outcome").await.unwrap(); }
             if name == "failing_tests" {
                 crate::mcp::tools::core::task::repair_class::record_failing_tests(&root, &task.id, &["ui::list::sorts".into()]);
             }
@@ -2855,6 +2863,15 @@ mod tests {
                 let stale = restarted.prepare_premerge_verification(&task, repo, "factory/w", "main").unwrap_err();
                 assert_eq!(stale.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit");
                 assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id);
+                if name == "documentation" {
+                    // cas-e54c: a live supervisor's decision recorded after the rejection
+                    // amends the criteria, so the unchanged tip is reviewed once more.
+                    decide("AC2 amended after the rejection").await.unwrap();
+                    let held = restarted.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
+                    assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")));
+                    let amended = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+                    assert_ne!(amended.id, dispatch.id);
+                }
                 if name != "cas-2f46" { continue; }
                 // A corrected delivery in this repair cycle gets review, but
                 // another rejection consumes no new automatic repair budget.
