@@ -125,15 +125,22 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
             _ => format!("notice:{notice}"),
         }
     } else if daemon && let Some(id) = crate::parse_reminder_delivery_id(prompt) {
-        let trigger: Option<(String, Option<String>, Option<String>)> = if table_exists(conn, "reminders")? {
-            conn.query_row("SELECT trigger_type, trigger_event, fired_event FROM reminders WHERE id=?1", [id], |row|
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?
+        // cas-3a1c: a worker's reminder to itself is the wake it asked for.
+        // Only a reminder fired at someone else is routine completion state.
+        let worker_self = if agents_table_exists(conn)? {
+            "EXISTS(SELECT 1 FROM agents a WHERE a.id=r.supervisor_id AND a.role='worker')
+               AND r.supervisor_id=COALESCE(r.target_id, r.supervisor_id)"
+        } else { "0" };
+        let trigger: Option<(String, Option<String>, Option<String>, bool)> = if table_exists(conn, "reminders")? {
+            conn.query_row(&format!("SELECT r.trigger_type, r.trigger_event, r.fired_event, {worker_self} FROM reminders r WHERE r.id=?1"),
+                [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?
         } else { None };
         match trigger {
-            Some((trigger, event, fired)) if trigger == "event" => {
+            Some((trigger, event, fired, worker_self)) if trigger == "event" => {
                 let fired: serde_json::Value = fired.as_deref().and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
                 let event = fired["event_type"].as_str().or(event.as_deref()).unwrap_or("unknown");
-                if matches!(event, "task_completed" | "epic_completed" | "ci_completed" | "branch_contained_in" | "tag_exists")
+                if !worker_self
+                    && matches!(event, "task_completed" | "epic_completed" | "ci_completed" | "branch_contained_in" | "tag_exists")
                     && !matches!(fired["data"]["outcome"].as_str(), Some("failure" | "red"))
                     && !fired["data"]["runs"].as_array().is_some_and(|runs| runs.iter().any(|run|
                         matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")))) {
@@ -209,6 +216,12 @@ mod tests {
         notices.init().unwrap();
         let reminders = SqliteReminderStore::open(dir.path()).unwrap();
         reminders.init().unwrap();
+        use crate::AgentStore;
+        let agents = crate::SqliteAgentStore::open(dir.path()).unwrap();
+        agents.init().unwrap();
+        agents.register(&cas_types::Agent::new_with_role(
+            "supervisor".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
+        )).unwrap();
         let time = reminders.create("supervisor", Some("supervisor"), "watchdog", crate::ReminderTriggerType::Time,
             Some(Utc::now()), None, None, 3600, None).unwrap();
         let event = reminders.create("supervisor", Some("supervisor"), "completion", crate::ReminderTriggerType::Event,
