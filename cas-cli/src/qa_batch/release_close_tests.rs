@@ -32,7 +32,15 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
     let mut anchors = BTreeMap::new();
     let mut foreign = None;
     let mut removals = BTreeMap::new();
-    for id in ["cas-reverted", "cas-partial", "cas-ledger", "cas-compact", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only", "cas-superseded", "cas-wrong-review"] {
+    // GH #2410 (v4.53.0): members unlinked from their train and linked again
+    // around the merge, with a sync-queue marker written while unlinked.
+    let mut train = Task::new("cas-train".into(), "train".into());
+    train.task_type = cas_types::TaskType::Epic;
+    train.origin_project = Some("reverted".into());
+    tasks.add(&train).unwrap();
+    let queue = crate::cloud::SyncQueue::open(&root).unwrap();
+    queue.init().unwrap();
+    for id in ["cas-reverted", "cas-partial", "cas-ledger", "cas-compact", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only", "cas-superseded", "cas-wrong-review", "cas-merged-revert", "cas-relinked", "cas-held"] {
         if id == "cas-undone" {
             std::fs::write(repo.join("shared.rs"), "fn shared() { baseline() }\n").unwrap();
             git(&["add", "shared.rs"]);
@@ -83,6 +91,20 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             // so the loss still reads as a revert.
             git(&["rm", "-q", &source]);
             git(&["commit", "-qm", "fix(cas-9f1e): drop the helper"]);
+        }
+        if id == "cas-merged-revert" {
+            // GH #2410 (v4.53.0 cas-faa9): a train sibling's red control and
+            // its revert reach the lane through a merge, off its own
+            // first-parent work. They sit inside the delivered range, so the
+            // anchor already carries their net effect; they revert nothing
+            // the release shipped.
+            let experiment = format!("{id}-experiment");
+            git(&["checkout", "-qb", &experiment]);
+            std::fs::write(repo.join(&source), "fn delivered() {}\nfn red_control() {}\n").unwrap();
+            git(&["commit", "-qam", "test: red control"]);
+            git(&["revert", "--no-edit", "HEAD"]);
+            git(&["checkout", "-q", id]);
+            git(&["merge", "--no-ff", "-qm", "merge train sibling work", &experiment]);
         }
         if id == "cas-resynced" {
             // cas-2430 (the cas-aeb3 shape): the delivery lands, main reverts
@@ -159,10 +181,10 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             git(&["revert", "-m", "1", "--no-edit", &merge]);
         } else if id == "cas-partial" {
             git(&["revert", "--no-edit", &first]);
-        } else if id == "cas-evolved" {
+        } else if id == "cas-evolved" || id == "cas-merged-revert" {
             // GH #2026: a train sibling's merge resolution rewrites the
             // delivered line after it landed. That is evolution, not a revert.
-            git(&["checkout", "-qb", "sibling", &base]);
+            git(&["checkout", "-qb", &format!("{id}-sibling"), &base]);
             std::fs::write(repo.join(&source), "fn delivered() { sibling() }\n").unwrap();
             git(&["add", &source]);
             git(&["commit", "-qm", "sibling delivery"]);
@@ -171,7 +193,7 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             git(&["add", &source]);
             git(&["commit", "-qm", "sync train into sibling"]);
             git(&["checkout", "-q", "main"]);
-            git(&["merge", "--no-ff", "-qm", "merge sibling", "sibling"]);
+            git(&["merge", "--no-ff", "-qm", "merge sibling", &format!("{id}-sibling")]);
         } else if id == "cas-undone" {
             // An unlabeled edit restoring the pre-delivery line is a revert.
             std::fs::write(repo.join("shared.rs"), "fn shared() { baseline() }\n").unwrap();
@@ -186,7 +208,7 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
         }
         let mut task = Task::new(id.into(), id.into());
         task.origin_project = Some("reverted".into());
-        task.status = TaskStatus::AwaitingMerge;
+        task.status = if id == "cas-relinked" { TaskStatus::Closed } else { TaskStatus::AwaitingMerge };
         task.depth = cas_types::TaskDepth::Light;
         task.deliverables.factory_branch_anchor = Some(anchor.clone());
         task.deliverables.factory_branch_start = Some(FactoryBranchStart {
@@ -194,6 +216,13 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
             branch: id.into(), assignee: "worker".into(), base_sha: base,
         });
         tasks.add(&task).unwrap();
+        if id == "cas-relinked" || id == "cas-held" {
+            let link = cas_types::Dependency::new(id.into(), train.id.clone(), cas_types::DependencyType::ParentChild);
+            tasks.add_dependency(&link).unwrap();
+            tasks.remove_dependency(id, &train.id).unwrap();
+            queue.quarantine_row(crate::cloud::QUARANTINE_TASK, id, "unlinked from its train").unwrap();
+            tasks.add_dependency(&link).unwrap();
+        }
         tasks.record_merge_admission(id, &merge, cas_types::MergeCiAdmission::Green).unwrap();
         anchors.insert(id.to_string(), anchor);
     }
@@ -274,14 +303,20 @@ fn reverted_delivery_is_held_at_release_closeout_cas_aeb3() {
     assert_eq!(tasks.get("cas-doc-only").unwrap().status, TaskStatus::AwaitingMerge);
     assert!(matches!(result.members.get("cas-doc-only"), Some(CassyMergeClose::Held(reason))
         if reason == "RELEASE_CONTENT_UNPROVEN"), "{:?}", result.members.get("cas-doc-only"));
-    for id in ["cas-retained", "cas-redrafted", "cas-evolved", "cas-doc-evolved", "cas-superseded"] {
+    for id in ["cas-retained", "cas-redrafted", "cas-evolved", "cas-merged-revert", "cas-doc-evolved", "cas-superseded"] {
         assert_eq!(tasks.get(id).unwrap().status, TaskStatus::Closed, "{id}: {:?}", result.members.get(id));
     }
-    for id in ["cas-reverted", "cas-partial", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only"] {
+    // GH #2410: a sync marker holds a member the release would still close,
+    // never one that already shipped closed. Unlinking and relinking is no loss.
+    let quarantined = |id: &str| inventory.exceptions.iter()
+        .any(|e| e.task_id == id && serde_json::to_value(&e.code).unwrap() == "quarantined");
+    assert!(!quarantined("cas-relinked") && inventory.deliveries.iter().any(|d| d.task_id == "cas-relinked"), "{:?}", inventory.exceptions);
+    assert!(quarantined("cas-held") && tasks.get("cas-held").unwrap().status == TaskStatus::AwaitingMerge);
+    for id in ["cas-reverted", "cas-partial", "cas-unfolded", "cas-retained", "cas-redrafted", "cas-resynced", "cas-foreign-cut", "cas-evolved", "cas-merged-revert", "cas-undone", "cas-doc-evolved", "cas-doc-reverted", "cas-doc-only"] {
         let task = tasks.get(id).unwrap();
         assert_eq!(release_tag_ships_delivery(&root, &repo, &task,
             task.deliverables.factory_branch_anchor.as_deref().unwrap(), &scope.final_release_sha),
-            ["cas-retained", "cas-redrafted", "cas-evolved", "cas-doc-evolved"].contains(&id), "{id}");
+            ["cas-retained", "cas-redrafted", "cas-evolved", "cas-merged-revert", "cas-doc-evolved"].contains(&id), "{id}");
     }
     // cas-8f6f: the published tag consumes the same reviewed drop as closeout.
     for id in ["cas-retained", "cas-superseded"] {
