@@ -1362,33 +1362,63 @@ fn epic_reconcile_command(repo: &std::path::Path, epic: &str, parent: &str) -> R
     Ok(format!("{switch} && {merge}"))
 }
 
-/// An epic that is only behind its parent (each side has its own commits,
-/// and they merge cleanly) is cut as-is: no ref moves, and the worker merges
-/// the parent on its task branch when it needs it. A real conflict refuses,
+/// A diverged epic and parent that conflict cannot seed a worker: refuse,
 /// naming a route a worker can finish on a task branch (H-39 forbids epic
-/// commits) beside the manual reconcile command.
-fn diverged_epic_spawn(
+/// commits) beside the manual reconcile command. A clean divergence passes;
+/// [`merge_parent_into_spawn_base`] cuts it current.
+fn refuse_conflicting_divergence(
     repo: &std::path::Path,
     epic: &str,
     parent_ref: &str,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let git = crate::worktree::GitOperations::new(repo.to_path_buf());
     let conflicts = git
         .preflight_merge_conflicts(epic, parent_ref)
         .map_err(|error| format!("could not test merging '{parent_ref}' into epic base '{epic}': {error}"))?;
-    let (epic_sha, parent_sha) = (short_sha(repo, epic), short_sha(repo, parent_ref));
     if conflicts.is_empty() {
-        let behind = commits_behind(repo, epic, parent_ref).unwrap_or(0);
-        return Ok(format!(
-            "EPIC BEHIND PARENT (CLEAN MERGE): epic base '{epic}' ({epic_sha}) lacks {behind} commit(s) from '{parent_ref}' ({parent_sha}) and merges with it cleanly; the worker is cut from the epic tip unchanged. Merge '{parent_ref}' on the task branch if the task needs those commits."
-        ));
+        return Ok(());
     }
+    let (epic_sha, parent_sha) = (short_sha(repo, epic), short_sha(repo, parent_ref));
     Err(format!(
         "epic base '{epic}' ({epic_sha}) and recorded parent '{parent_ref}' ({parent_sha}) have diverged and conflict in {}; refusing to cut a worker from an unreconciled base. Worker route: on a task branch cut from '{epic}', run `git merge {parent_ref}`, resolve those paths and deliver the task to '{epic}'. Reconcile: `{}`{}",
         conflicts.join(", "),
         epic_reconcile_command(repo, epic, parent_ref)?,
         git.reconcile_commit_cause(parent_ref, epic),
     ))
+}
+
+/// A spawn base that is diverged from its parent but merges with it cleanly is
+/// replaced by the merge commit of the two, so the task branch starts with the
+/// parent's commits. Only a commit object is written: no ref, including the
+/// epic's, moves. Returns the notice and the new base, `None` when the base
+/// already contains or is contained in the parent.
+fn merge_parent_into_spawn_base(
+    repo: &std::path::Path,
+    base: &str,
+    parent_ref: &str,
+) -> Option<(String, Option<String>)> {
+    let behind = commits_behind(repo, base, parent_ref).filter(|n| *n > 0)?;
+    commits_behind(repo, parent_ref, base).filter(|n| *n > 0)?;
+    let (base_sha, parent_sha) = (short_sha(repo, base), short_sha(repo, parent_ref));
+    let merged = crate::worktree::GitOperations::new(repo.to_path_buf()).commit_merge_without_ref(
+        base,
+        parent_ref,
+        &format!("Merge '{parent_ref}' into the spawn base '{base}'"),
+    );
+    Some(match merged {
+        Ok(commit) => (
+            format!(
+                "EPIC BEHIND PARENT (MERGED): spawn base '{base}' ({base_sha}) lacked {behind} commit(s) from '{parent_ref}' ({parent_sha}); the worker is cut from their merge. No ref moved."
+            ),
+            Some(commit),
+        ),
+        Err(error) => (
+            format!(
+                "EPIC BEHIND PARENT (NOT MERGED): spawn base '{base}' ({base_sha}) lacks {behind} commit(s) from '{parent_ref}' ({parent_sha}) and the merge could not be made ({error}); the worker is cut from the base unchanged."
+            ),
+            None,
+        ),
+    })
 }
 
 /// Fast-forward an epic's local base ref from the parent branch it recorded
@@ -1470,7 +1500,8 @@ fn refresh_epic_base_from_parent(
             }
         }
         if reset_reason.is_none() {
-            return diverged_epic_spawn(repo_root, epic_branch, parent_ref).map(Some);
+            refuse_conflicting_divergence(repo_root, epic_branch, parent_ref)?;
+            return Ok(None);
         }
     }
 
@@ -2890,6 +2921,7 @@ impl WorkerSpawnContext {
                 refuse_stale_epic_target(&self.cas_dir, &repo_root, task_id, &parent_branch, &configured_trunk)
                     .map_err(anyhow::Error::msg)?;
                 let mut notices: Vec<String> = Vec::new();
+                let mut merge_parent_ref: Option<String> = None;
                 let recorded_epic = open_task_store_cached(&self.cas_dir)?.epic_for_branch(&parent_branch)?;
                 let managed_epic = parent_branch.starts_with("epic/") && recorded_epic.is_some();
                 if let Some(epic) = &recorded_epic
@@ -2944,16 +2976,15 @@ impl WorkerSpawnContext {
                             .shared_parent_ref(parent)
                             .map_err(|error| anyhow::anyhow!("{}", epic_base_refresh_refusal(&error)))?
                         {
+                            merge_parent_ref = Some(parent_ref.clone());
                             if preserve {
                                 // Remote divergence forbids moving either side, but local
                                 // ancestry validation still uses the fetched/cached parent.
                                 let ahead = spawn_git.commits_behind(&parent_ref, &parent_branch)?;
                                 let behind = spawn_git.commits_behind(&parent_branch, &parent_ref)?;
                                 if ahead > 0 && behind > 0 {
-                                    notices.push(
-                                        diverged_epic_spawn(&repo_root, &parent_branch, &parent_ref)
-                                            .map_err(|error| anyhow::anyhow!("{}", epic_base_refresh_refusal(&error)))?,
-                                    );
+                                    refuse_conflicting_divergence(&repo_root, &parent_branch, &parent_ref)
+                                        .map_err(|error| anyhow::anyhow!("{}", epic_base_refresh_refusal(&error)))?;
                                 }
                             } else {
                                 let publication = if existing_remote {
@@ -3004,11 +3035,26 @@ impl WorkerSpawnContext {
                 {
                     notices.push(notice);
                 }
-                let (base_ref, freshness_notice, checkout_ref) =
+                let (mut base_ref, freshness_notice, mut checkout_ref) =
                     checkout_ref_for_spawn_base_observed(&repo_root, &parent_branch, &base_source, !managed_epic)
                         .map_err(anyhow::Error::msg)?;
                 if let Some(notice) = freshness_notice {
                     notices.push(notice);
+                }
+                // A base behind its recorded parent that merges cleanly is cut
+                // from the merge, so the worker starts current.
+                if let Some(parent_ref) = &merge_parent_ref
+                    && let Some((notice, merged)) = merge_parent_into_spawn_base(
+                        &repo_root,
+                        base_ref.as_deref().unwrap_or(&parent_branch),
+                        parent_ref,
+                    )
+                {
+                    notices.push(notice);
+                    if let Some(commit) = merged {
+                        base_ref = Some(commit);
+                        checkout_ref = format!("{checkout_ref} + {parent_ref}");
+                    }
                 }
                 // `parent_branch` remains the local merge-back target, but a
                 // refreshed spawn is actually cut from `base_ref`. Warnings

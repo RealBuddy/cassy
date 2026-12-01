@@ -617,14 +617,15 @@ fn spawn_unpublished_diverged_epic_resets_only_without_unique_delivery_cas_dab9(
                 );
             } else {
                 // Unique deliveries or unverified publication forbid the reset;
-                // a clean divergence is cut from the epic tip unchanged.
+                // a clean divergence is cut from the merge of epic and parent.
                 let work = result
                     .expect("a cleanly mergeable epic spawns without a reset")
                     .worktree_info
                     .unwrap();
                 assert_eq!(git(&f.repo, &["rev-parse", "epic/round2"]), tip);
                 let base = work.base_ref.as_deref().unwrap_or(&work.parent_branch);
-                assert_eq!(git(&f.repo, &["rev-parse", base]), tip);
+                git(&f.repo, &["merge-base", "--is-ancestor", &tip, base]);
+                git(&f.repo, &["merge-base", "--is-ancestor", &parent, base]);
             }
         });
     }
@@ -656,12 +657,12 @@ fn spawn_onto_published_epic_behind_parent_cas_7b3d1() {
             assert_eq!(git(&f.repo, &["rev-parse", "epic/round2"]), tip);
             assert_eq!(git(&f.origin, &["rev-parse", "epic/round2"]), tip);
             if !conflict {
-                let work = result
-                    .expect("an epic merely behind its parent spawns")
-                    .worktree_info
-                    .unwrap();
-                let base = work.base_ref.as_deref().unwrap_or(&work.parent_branch);
-                assert_eq!(git(&f.repo, &["rev-parse", base]), tip);
+                let prep = result.expect("an epic merely behind its parent spawns");
+                super::spawn_base_tests::without_spawn_disk_floor(&f.repo);
+                let spawned = prep.run().expect("the clean divergence provisions");
+                // The task branch starts with the parent and the epic's work.
+                git(&spawned.cwd, &["merge-base", "--is-ancestor", &f.base, "HEAD"]);
+                git(&spawned.cwd, &["merge-base", "--is-ancestor", &tip, "HEAD"]);
                 return;
             }
             let error = result

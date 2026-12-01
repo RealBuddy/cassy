@@ -1253,6 +1253,41 @@ impl GitOperations {
         Ok(paths)
     }
 
+    /// Record the clean merge of `source` into `target` as a commit (parents:
+    /// `target`, `source`) and return its id. No ref, index or working tree is
+    /// touched, so the commit is reachable only by the id until a branch is
+    /// cut from it. A conflicting merge is an error.
+    pub fn commit_merge_without_ref(
+        &self,
+        target: &str,
+        source: &str,
+        message: &str,
+    ) -> Result<String> {
+        ensure_merge_drivers(&self.repo_root, &[target, source]);
+        let run = |args: &[&str]| -> Result<String> {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&self.repo_root)
+                .output()?;
+            if !output.status.success() {
+                return Err(GitError::CommandFailed(format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        let merged = run(&["merge-tree", "--write-tree", target, source])?;
+        let tree = merged.lines().next().unwrap_or_default();
+        let target = run(&["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
+        let source = run(&["rev-parse", "--verify", &format!("{source}^{{commit}}")])?;
+        run(&[
+            "-c", "user.name=Cassy", "-c", "user.email=cassy@localhost",
+            "commit-tree", tree, "-p", &target, "-p", &source, "-m", message,
+        ])
+    }
+
     /// Merge `source_branch` into `target_branch` in the main checkout.
     ///
     /// Git's merge command always writes implicit HEAD. Validate the live
