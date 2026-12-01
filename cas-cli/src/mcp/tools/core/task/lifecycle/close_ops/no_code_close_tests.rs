@@ -3940,6 +3940,52 @@ async fn artifact_only_close_after_released_trunk_sync_gh1983() {
     }
 }
 
+/// GH #2406: a no-code task anchored to its train epic starts on a worker lane
+/// already merged there, so start resets the lane to the epic tip. The lane
+/// has no commit of its own and no origin ref, and an artifact-only close must
+/// finish without publishing it: a branch push meets the pre-push fast-rows
+/// gate, which judged main's SHA instead of the lane.
+#[tokio::test]
+async fn artifact_only_close_on_a_reset_reused_lane_never_pushes_gh2406() {
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "epic/train");
+    let repo = f.dir.path();
+    let worker_path = f.cas_dir().join("worktrees").join(WORKER);
+    git(repo, &["checkout", "-q", "epic/train"]);
+    git(repo, &["merge", "-q", "--ff-only", LANE]);
+    git(repo, &["push", "-q", "origin", "epic/train"]);
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["push", "-q", "origin", "--delete", LANE]);
+    let agents = open_agent_store(&f.cas_dir()).unwrap();
+    let mut worker = agents.get("nocode-worker-session").unwrap();
+    worker.metadata.insert("clone_path".into(), worker_path.display().to_string());
+    agents.update(&worker).unwrap();
+
+    let id = "cas-a2406";
+    let mut task = assigned(id, TaskType::Task, "epic/train");
+    task.status = TaskStatus::Open;
+    task.execution_note = Some("no-code".into());
+    task.external_ref = Some("artifact:art-2406".into());
+    f.put(&task);
+    let started = call(&f.worker, serde_json::json!({"action":"start", "id":id, "full":true})).await;
+    assert!(started.contains("REUSED FACTORY BRANCH RESET"), "{started}");
+    assert_eq!(git(&worker_path, &["rev-parse", "HEAD"]), git(repo, &["rev-parse", "epic/train"]));
+    assert!(git(repo, &["ls-remote", "--heads", "origin", LANE]).is_empty());
+
+    // Any push from here meets the pre-push gate and is refused.
+    let hook = repo.join(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\necho refused >> \"$(dirname \"$0\")/pre-push.ran\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let origin_refs = git(repo, &["ls-remote", "origin"]);
+
+    let response = call(&f.worker, serde_json::json!({
+        "action":"close", "id":id, "reason":"Report published with portable artifact proof",
+    })).await;
+    assert_closed_without_lane(&f, id, &response);
+    assert_eq!(git(repo, &["ls-remote", "origin"]), origin_refs, "{response}");
+    assert!(!repo.join(".git/hooks/pre-push.ran").exists(), "{response}");
+}
+
 /// GH #2022: read-only work in artifacts does not own the shared checkout.
 /// Starting it must preserve another worker's branch and uncommitted edits.
 #[tokio::test]
