@@ -396,8 +396,22 @@ pub(super) fn recover_expired_claim_with_probes(
         || !matches!(dispatch.state, cas_types::VerificationDispatchState::Claimed | cas_types::VerificationDispatchState::TimedOut)
     { return Ok(dispatch.clone()); }
     let agents = core.open_agent_store().map_err(|e| e.to_string())?;
-    let owner = agents.get(&core.get_agent_id().map_err(|e| e.to_string())?).map_err(|e| store_refusal(&e))?;
-    if owner.id != dispatch.owner_agent_id || owner.role != cas_types::AgentRole::Supervisor {
+    let caller = agents.get(&core.get_agent_id().map_err(|e| e.to_string())?).map_err(|e| store_refusal(&e))?;
+    let Ok(owner) = agents.get(&dispatch.owner_agent_id) else {
+        return Ok(dispatch.clone());
+    };
+    // GH #2405: one supervisor's session can hold several live identities. The
+    // owner stays the dispatch's owner; a live sibling of the same factory
+    // session on this machine may retry it, so the retry is not stranded behind
+    // an identity that never answers.
+    let sibling = caller.is_alive()
+        && caller.machine_id == owner.machine_id
+        && caller.factory_session.is_some()
+        && caller.factory_session == owner.factory_session;
+    if caller.role != cas_types::AgentRole::Supervisor
+        || owner.role != cas_types::AgentRole::Supervisor
+        || (caller.id != owner.id && !sibling)
+    {
         return Ok(dispatch.clone());
     }
     let Some(child) = dispatch.verifier_agent_id.as_deref().and_then(|id| agents.get(id).ok()) else {
