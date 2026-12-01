@@ -884,7 +884,8 @@ mod tests {
     #[test]
     fn scope_lock_offers_the_answer_command_only_for_an_unanswered_supervisor_call_gh2405() {
         let root = TempDir::new().unwrap();
-        let task = Task::new("cas-asked".into(), "verifier asked".into());
+        let mut task = Task::new("cas-asked".into(), "verifier asked".into());
+        task.external_ref = Some("artifact:reports/original.html".into());
         cas_store::create_verification_dispatch_bound(
             root.path(),
             &task.id,
