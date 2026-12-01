@@ -322,6 +322,14 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await conversationList(page).getByRole("button", { name: "Reload Cassy", exact: true }).click();
         await expect(conversationList(page).getByRole("button", { name: "Restart and reload", exact: true })).toBeVisible();
         expect(mutations()).toHaveLength(0);
+        // The question reads above its actions, and the confirming action is the primary one.
+        const control = page.locator(".conversation-reload.confirming");
+        const question = (await control.locator(".conversation-reload-receipt").boundingBox())!;
+        const cancel = (await control.getByRole("button", { name: "Cancel", exact: true }).boundingBox())!;
+        const restart = (await control.getByRole("button", { name: "Restart and reload", exact: true }).boundingBox())!;
+        expect(question.y + question.height).toBeLessThanOrEqual(Math.min(cancel.y, restart.y));
+        expect(restart.x).toBeGreaterThan(cancel.x);
+        await expect(control.getByRole("button", { name: "Restart and reload", exact: true })).toHaveClass(/\bprimary\b/);
         await captureReload(page, "codex-confirm", viewport.width);
       });
       await journey.stage("Confirming sends one confirmed reload and shows the wait, then a mismatch names the next step", async () => {

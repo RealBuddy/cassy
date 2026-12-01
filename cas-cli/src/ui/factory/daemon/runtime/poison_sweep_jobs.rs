@@ -294,7 +294,7 @@ pub(crate) fn write_bounce(
         candidate.row.id,
         &context.session_name,
         &candidate.notice,
-        "delivery stalled — recipient unread",
+        "delivery confirmation missing",
     ) {
         Ok(Some(bounce_id)) => {
             tracing::warn!(target: "cas::coordination", stage = "delivery_stalled_bounced",
@@ -324,7 +324,7 @@ pub(crate) fn page_operator_for_stalled_message(
     if row.target.eq_ignore_ascii_case("operator") {
         return;
     }
-    let summary = format!("Message from {} to {} unread", row.source, row.target);
+    let summary = format!("Delivery confirmation missing: {} to {}", row.source, row.target);
     let message = format!(
         // cas-c1598: claim only what Cassy observed. A missing read receipt
         // is not proof that the recipient never started a turn.

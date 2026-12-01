@@ -1187,11 +1187,7 @@ pub fn renew_agent_claims(cas_root: &Path, agent_id: &str) -> RenewReport {
         .filter(|focus| !focus.trim().is_empty())
         && !targets.iter().any(|(id, _)| id == focus)
     {
-        if owns_train_focus(cas_root, focus, agent_id) {
-            targets.push((focus.clone(), false));
-        } else {
-            release_epic_focus(cas_root, agent_id);
-        }
+        targets.push((focus.clone(), false));
     }
     if let Some(keys) = me.as_ref().and_then(|agent| agent.metadata.get(META_SOURCE_CLAIMS))
         .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
@@ -1215,7 +1211,18 @@ pub fn renew_agent_claims(cas_root: &Path, agent_id: &str) -> RenewReport {
         // share the existing per-claim fence. Never revive a closed ask from a
         // heartbeat snapshot taken before its close committed.
         let mut source_task = None;
-        let _source_fence = if task_id.starts_with("ask-") {
+        let _claim_fence = if lease_backed {
+            let Ok(fence) = lock_task_claim_release(cas_root, &task_id) else {
+                report.failed += 1;
+                continue;
+            };
+            if !agents.get_lease(&task_id).is_ok_and(|lease| {
+                lease.is_some_and(|lease| lease.agent_id == agent_id && lease.is_valid())
+            }) {
+                continue;
+            }
+            Some(fence)
+        } else if task_id.starts_with("ask-") {
             let Ok(fence) = lock_task_claim_release(cas_root, &task_id) else { report.failed += 1; continue; };
             // A handoff may have removed this registration after the heartbeat
             // snapshot. Re-check under the same fence before renewing/reclaiming.
@@ -1646,6 +1653,35 @@ pub async fn release_task_claim_off_runtime(cas_root: &Path, task_id: &str) {
     let _ = tokio::task::spawn_blocking(move || release_task_claim(&root, &id)).await;
 }
 
+pub(crate) fn release_retired_worker_claims(cas_root: &Path, retired: &[(String, Vec<String>)]) {
+    if retired.is_empty() {
+        return;
+    }
+    let Some(claims) = PeerClaims::for_project(cas_root) else { return };
+    let Ok(agents) = crate::store::open_agent_store(cas_root) else { return };
+    for (agent_id, task_ids) in retired {
+        for task_id in task_ids.iter().collect::<std::collections::BTreeSet<_>>() {
+            let Ok(_fence) = lock_task_claim_release(cas_root, task_id) else { continue };
+            if !agents.get_lease(task_id).is_ok_and(|lease| !lease.is_some_and(|lease| lease.is_valid())) {
+                continue;
+            }
+            let claims = claims.clone().with_budget(PeerBudget::new(CLAIM_RELEASE_BUDGET));
+            if let Err(error) = claims.release_own(task_id, agent_id) {
+                tracing::warn!(task = %task_id, agent = %agent_id, %error, "could not release retired worker's Cloud task claim");
+            }
+        }
+    }
+}
+
+pub(crate) async fn release_retired_worker_claims_off_runtime(
+    cas_root: &Path, retired: Vec<(String, Vec<String>)>,
+) {
+    if !retired.is_empty() {
+        let root = cas_root.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || release_retired_worker_claims(&root, &retired)).await;
+    }
+}
+
 /// What a spawn learns about peers before it queues anything (cas-0078).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpawnPeerCheck {
@@ -1694,11 +1730,6 @@ pub fn spawn_peer_check(
 /// answer says whether a peer already works the epic; the focus is never
 /// refused. `None` when the project is not logged in.
 pub fn claim_epic_focus(cas_root: &Path, epic_id: &str, agent_id: &str) -> Option<Acquire> {
-    // A peer's local train pin never grants the owner's renewable Cloud claim.
-    if !owns_train_focus(cas_root, epic_id, agent_id) {
-        release_epic_focus(cas_root, agent_id);
-        return None;
-    }
     let claims = PeerClaims::for_project(cas_root)?;
     let Ok(agents) = crate::store::open_agent_store(cas_root) else {
         return Some(Acquire::Unavailable("the agent registry could not be opened".into()));
@@ -1730,12 +1761,6 @@ pub fn claim_epic_focus(cas_root: &Path, epic_id: &str, agent_id: &str) -> Optio
     Some(answer)
 }
 
-fn owns_train_focus(root: &Path, epic_id: &str, agent_id: &str) -> bool {
-    let Some(epic) = crate::store::open_task_store(root).ok().and_then(|tasks| tasks.get(epic_id).ok()) else { return true };
-    if !crate::mcp::tools::core::task::release_train::is_release_train(&epic) { return true }
-    let Some(agent) = crate::store::open_agent_store(root).ok().and_then(|agents| agents.get(agent_id).ok()) else { return false };
-    epic.epic_verification_owner.as_deref().is_some_and(|owner| owner == agent.id || owner == agent.name)
-}
 
 /// Forget `agent_id`'s focus claim and release it in the cloud. Returns the
 /// epic it was on, if any.

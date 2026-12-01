@@ -1369,11 +1369,6 @@ impl FactoryDaemon {
             return false;
         }
         let channel = choose_channel(self.app.harness_for(pane_target), self.teams.is_some());
-        // A refreshed supersession notice has no merge demand. Preserve its
-        // direct PTY fallback even when the external lane is shutting down.
-        if channel == DeliveryChannel::Pty && prompt.text.starts_with("Superseded delivery ") {
-            return false;
-        }
         let teams = (channel == DeliveryChannel::TeamsInbox)
             .then(|| self.teams.as_ref().expect("Teams channel requires teams").snapshot());
         let request = self.app.deliverability_request();
@@ -2823,10 +2818,10 @@ mod tests {
             .unwrap();
         let mut peer = queue.queued_prompt(ids.supervisor_copy_id).unwrap().unwrap();
         peer.id = 4196667;
-        let peer_card = compact_routine_supervisor_body(&peer).unwrap();
-        assert!(peer_card.contains(&peer.id.to_string()));
-        assert!(peer_card.contains(peer.summary.as_deref().unwrap()));
-        assert!(peer_card.lines().count() <= 4);
+        assert!(compact_routine_supervisor_body(&peer).is_none());
+        let named = queue.poll_named_for_recipient("true-leopard-45", Some("factory-1"), &[ids.supervisor_copy_id]).unwrap();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].prompt, copy);
     }
 
     /// cas-8cbe: decisions, operator turns and anything CAS cannot prove

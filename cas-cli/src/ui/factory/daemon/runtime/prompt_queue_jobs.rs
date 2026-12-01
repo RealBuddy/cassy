@@ -341,6 +341,8 @@ pub(crate) struct QueueSelectRequest {
     pub(crate) cas_dir: PathBuf,
     pub(crate) session_name: String,
     pub(crate) supervisor_name: String,
+    /// cas-7aca: a Codex supervisor's wakes carry the state snapshot.
+    pub(crate) supervisor_cli: cas_mux::SupervisorCli,
     pub(crate) worker_names: Vec<String>,
     pub(crate) dead_workers: HashSet<String>,
     /// Same-name replacements queued, provisioning or awaiting registration.
@@ -380,6 +382,9 @@ pub(crate) struct QueueSelection {
     /// Operator replies to forward to Commander clients, read and stamped
     /// `Selected` in the selecting job (cas-786a6).
     pub(crate) operator_replies: Vec<super::queue_and_events::OperatorReplyRead>,
+    /// cas-7aca: the Codex supervisor's state snapshot, rendered once per
+    /// selection holding supervisor rows.
+    pub(crate) supervisor_state: Option<String>,
 }
 
 /// What a `ClaimForInject` job found (cas-786a6, H3).
@@ -1911,9 +1916,14 @@ impl QueueJobs {
         &mut self,
         owns: impl Fn(&str) -> bool,
     ) -> Vec<JobResult<ExternalOutcome>> {
-        let (taken, kept) = std::mem::take(&mut self.external)
-            .into_iter()
-            .partition(|result| owns(result.kind));
+        self.take_external_completions_matching(|result| owns(result.kind))
+    }
+
+    pub(super) fn take_external_completions_matching(
+        &mut self,
+        owns: impl Fn(&JobResult<ExternalOutcome>) -> bool,
+    ) -> Vec<JobResult<ExternalOutcome>> {
+        let (taken, kept) = std::mem::take(&mut self.external).into_iter().partition(owns);
         self.external = kept;
         taken
     }

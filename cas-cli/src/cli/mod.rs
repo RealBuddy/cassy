@@ -93,7 +93,6 @@ mod sync;
 mod update;
 pub mod update_transaction;
 mod violet_cmd;
-mod wait;
 pub(crate) use violet_cmd::hub as violet_hub;
 pub(crate) use violet_cmd::channels::session_start_summary as session_start_channels;
 
@@ -477,17 +476,12 @@ pub enum Commands {
     /// Capture and replay memory-retrieval baselines
     #[command(name = "retrieval-parity", subcommand, hide = true)]
     RetrievalParity(retrieval_parity::RetrievalParityCommands),
-
-    /// Wait until a process exits or a log line appears (never matches itself)
-    Wait(wait::WaitArgs),
 }
 
 #[derive(Subcommand)]
 pub enum ReleaseCommands {
-    /// Resolve the canonical train, or read a previous cut receipt
-    Context(release_automation::ContextArgs),
-    /// Arm durable release landing and publication reminders
-    Track(release_automation::TrackArgs),
+    /// Migrate open legacy train children to main once; run after retirement lands
+    RetireTrains,
     /// Resolve shipped deliveries and portable proof references at an exact SHA
     Inventory(release_automation::InventoryArgs),
     /// Preview per-member close decisions without changing existing release-store data
@@ -500,8 +494,6 @@ pub enum ReleaseCommands {
     Installed(release_automation::InstalledArgs),
     /// Backfill shipped release trains from their published tags
     Backfill(release_automation::BackfillArgs),
-    /// Record a cut refused on a green train tip, so a release-repair may merge
-    Refused(release_automation::RefusedArgs),
     /// Validate any commit with the merge queue job set on hosted CI
     Precheck(release_precheck::ReleasePrecheckArgs),
     /// Assemble a Markdown, standalone HTML, and optional PDF release report
@@ -581,8 +573,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Worktree(_)
         | Commands::SweepAll(_)
         | Commands::Sync(_)
-        | Commands::RetrievalParity(_)
-        | Commands::Wait(_) => AuthRequirement::NotRequired,
+        | Commands::RetrievalParity(_) => AuthRequirement::NotRequired,
 
         Commands::Serve(_) => AuthRequirement::NotRequired,
 
@@ -778,19 +769,13 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 
     initialize_telemetry();
 
-    // Machine-scoped config follows HOME and does not require an initialized
-    // project. Project telemetry/tracing retain their own discovery paths.
-    let cas_root: Option<PathBuf> = match &cli.command {
-        Some(Commands::Config(cmd)) => config::host_root_for_command(cmd)
-            .or_else(|| find_cas_root().ok()),
+    let cas_root = match (&cli.command, command_store_guard(&cli.command)) {
+        (_, Some((command, choice))) => store_choice::write_root(command, choice)?,
+        (Some(Commands::Config(cmd)), None) => {
+            config::host_root_for_command(cmd).or_else(|| find_cas_root().ok())
+        }
         _ => find_cas_root().ok(),
     };
-
-    // cas-e1c7: a command that would rewrite another store's identity or
-    // config is refused before anything else runs (sign-in included).
-    if let (Some(guard), Some(root)) = (command_store_guard(&cli.command), cas_root.as_deref()) {
-        guarded_write_root(Some(guard), root)?;
-    }
 
     if auth_requirement(&cli.command) == AuthRequirement::Required {
         ensure_authenticated()?;
@@ -940,7 +925,6 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Worktree(_) => "worktree".to_string(),
         Commands::SweepAll(_) => "sweep-all".to_string(),
         Commands::RetrievalParity(_) => "retrieval-parity".to_string(),
-        Commands::Wait(_) => "wait".to_string(),
     }
 }
 
@@ -995,18 +979,6 @@ pub fn silence_notice_for_explicit_store(command: &Option<Commands>) {
     }
 }
 
-fn guarded_write_root(guard: StoreGuard, resolved: &Path) -> anyhow::Result<PathBuf> {
-    match guard {
-        Some((command, choice)) => store_choice::write_root(
-            command,
-            resolved,
-            choice,
-            crate::store::detect::root_conflict(),
-        ),
-        None => Ok(resolved.to_path_buf()),
-    }
-}
-
 fn require_cas_root(cas_root: Option<&Path>) -> anyhow::Result<&Path> {
     cas_root.ok_or_else(|| anyhow::anyhow!("no Cassy store here; run `cas init`"))
 }
@@ -1055,10 +1027,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Serve(args) => serve_execute(args),
         Commands::Doctor(args) => doctor::execute(args, cli, cas_root),
         Commands::Violet(args) => violet_cmd::execute(args, cli, cas_root),
-        Commands::Config(cmd) => {
-            let root = guarded_write_root(config_store_guard(cmd), require_cas_root(cas_root)?)?;
-            config::execute_subcommand(cmd, cli, &root)
-        }
+        Commands::Config(cmd) => config::execute_subcommand(cmd, cli, require_cas_root(cas_root)?),
         Commands::Status(args) => status::execute(args, cli, require_cas_root(cas_root)?),
         Commands::Peers(args) => peers::execute(args, cli, require_cas_root(cas_root)?),
         Commands::Coordination(command) => coordination::execute(command, cli, require_cas_root(cas_root)?),
@@ -1077,15 +1046,19 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Whoami => auth::execute(&AuthCommands::Whoami, cli),
         Commands::Update(args) => update::execute(args, cli, cas_root),
         Commands::Changelog(args) => changelog::execute(args, cli),
-        Commands::Release(ReleaseCommands::Context(args)) => release_automation::context(args, require_cas_root(cas_root)?),
+        Commands::Release(ReleaseCommands::RetireTrains) => {
+            let root = require_cas_root(cas_root)?;
+            let core = crate::mcp::CasCore::for_cli(root.to_path_buf());
+            let actor = core.resolve_live_supervisor_authority().map_err(|e| anyhow::anyhow!("retiring trains requires a live registered supervisor: {e:?}"))?;
+            println!("{}", crate::mcp::tools::core::task::retired_trains::retire(root, &actor.id)?);
+            Ok(())
+        }
         Commands::Release(ReleaseCommands::Inventory(args)) => release_automation::inventory(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Preview(args)) => release_automation::preview(args, require_cas_root(cas_root)?),
-        Commands::Release(ReleaseCommands::Track(args)) => release_automation::track(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Published(args)) => release_adapters::published(args, cas_root),
         Commands::Release(ReleaseCommands::Promoted(args)) => release_adapters::promoted(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Installed(args)) => release_automation::installed(args, cas_root),
         Commands::Release(ReleaseCommands::Backfill(args)) => release_automation::backfill(args, require_cas_root(cas_root)?),
-        Commands::Release(ReleaseCommands::Refused(args)) => release_automation::refused(args, require_cas_root(cas_root)?),
         Commands::Release(ReleaseCommands::Precheck(args)) => release_precheck::execute(args, cli),
         Commands::Release(ReleaseCommands::Report(args)) => release_report::execute(args, cli),
         Commands::ReleaseReport(args) => release_report::execute(args, cli),
@@ -1094,10 +1067,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Deliverable(cmd) => deliverable::execute(cmd, cli),
         Commands::Mcp(cmd) => mcp_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Queue(cmd) => queue::execute(cmd, cli),
-        Commands::Cloud(cmd) => {
-            let root = guarded_write_root(cloud_store_guard(cmd), require_cas_root(cas_root)?)?;
-            cloud::execute(cmd, cli, &root)
-        }
+        Commands::Cloud(cmd) => cloud::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Device(cmd) => device::execute(cmd, cli),
         Commands::Sync(cmd) => sync::execute(cmd, cli),
         Commands::ClaudeMd(args) => claude_md::execute(args, cli),
@@ -1122,7 +1092,6 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Worktree(cmd) => worktree::execute(cmd),
         Commands::SweepAll(args) => sweep::execute_sweep_all(args),
         Commands::RetrievalParity(cmd) => retrieval_parity::execute(cmd, cas_root),
-        Commands::Wait(args) => wait::execute(args),
     }
 }
 

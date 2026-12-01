@@ -529,6 +529,8 @@ async fn watch_updates(
 #[cfg(unix)]
 pub(super) async fn run() -> Result<()> {
     let root = super::runtime::resolve_mcp_serve_root()?;
+    let harness_pid = std::os::unix::process::parent_id();
+    let harness_starttime = crate::mcp::daemon::read_pid_starttime(harness_pid);
     let watchdog = super::parent_watchdog::spawn();
     let input = super::pre_initialize_guard::spawn(tokio::io::stdin(), tokio::io::stdout());
     let program = std::env::args_os().next().map(std::path::PathBuf::from)
@@ -567,7 +569,7 @@ pub(super) async fn run() -> Result<()> {
                     if let Ok(mut image) = image.lock() { *image = serving_image; }
                     eprintln!("[Cassy] MCP serving backend {version} (PID {backend_pid}); stable front {} (PID {pid})", env!("CARGO_PKG_VERSION"));
                     state = Some(ServingState { front_pid: pid,
-                        harness_pid: std::os::unix::process::parent_id(), backend_pid,
+                        harness_pid, backend_pid,
                         front_version: env!("CARGO_PKG_VERSION").into(), backend_version: version, deferred: None,
                         front_starttime: crate::mcp::daemon::read_pid_starttime(pid).unwrap_or(0),
                         backend_starttime: crate::mcp::daemon::read_pid_starttime(backend_pid).unwrap_or(0) });
@@ -596,13 +598,11 @@ pub(super) async fn run() -> Result<()> {
         () = watchdog.tripped() => Ok(()),
     };
     watcher.abort();
-    // Drain the serving report before deciding whether this front ever owned
-    // the session. Only the front releases leases on a real client shutdown;
-    // failed candidates and retired children must never do so.
-    if reporter.await.unwrap_or(false) {
-        if let Ok(id) = crate::agent_id::read_session_for_mcp(&root) {
-            super::runtime::release_agent_tasks(&root, &id, "front_transport_closed")?;
-        }
+    if reporter.await.unwrap_or(false)
+        && !super::runtime::live_factory_worker_harness(harness_pid, harness_starttime)
+        && let Ok(id) = crate::agent_id::read_session_for_mcp(&root)
+    {
+        super::runtime::release_agent_tasks(&root, &id, "front_transport_closed")?;
     }
     let _ = std::fs::remove_file(path);
     result

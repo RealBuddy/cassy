@@ -90,6 +90,8 @@ pub(crate) struct WorkerMcpActivityState {
     /// A registered, server-authenticated Supervisor or Director.
     /// Standard can reconcile to Worker; misses and inactive workers aren't cached.
     pub(crate) not_worker: bool,
+    /// Last time a call from this caller refreshed its own heartbeat.
+    pub(crate) last_heartbeat_at: Option<std::time::Instant>,
 }
 
 impl CasCore {
@@ -1142,7 +1144,7 @@ pub(crate) use front::serving_state;
 #[cfg(feature = "mcp-proxy")]
 pub(crate) use runtime::{install_proxy_policy, load_proxy_config_for_process, worker_proxy_policy};
 pub use runtime::run_server;
-pub(crate) use runtime::QA_SANDBOX_ENV;
+pub(crate) use runtime::{QA_SANDBOX_ENV, enforce_qa_sandbox, qa_sandbox};
 #[cfg(feature = "mcp-proxy")]
 pub use runtime::{
     ProxySnapshotCache, ProxySnapshotFailure, ProxySnapshotReadError, ProxySnapshotReadErrorKind,

@@ -67,15 +67,27 @@ fn profile_for(
         tmp_root: Some(crate::factory_scratch::test_tmp_root(cas_root)),
         scratch_root: crate::factory_scratch::configured_scratch_root(cas_root),
     };
-    Some((
-        claude_sandbox_block(&ProfileRoots { write_roots: &roots, cas_root }),
-        serde_json::to_value(launch).ok()?,
-    ))
+    let mut block = claude_sandbox_block(&ProfileRoots { write_roots: &roots, cas_root });
+    if holds_qa_walk(cas_root, launch.tasks.as_deref().unwrap_or_default()) {
+        block["network"]["allowLocalBinding"] = true.into();
+    }
+    Some((block, serde_json::to_value(launch).ok()?))
+}
+
+/// GH #2387: a live QA walk starts its build and a second harness on loopback,
+/// which the sandbox denies by default. Only a worker whose current tasks
+/// include a QA walk gets loopback; the next task's relaunch drops it. The
+/// real harness account homes stay read-only: a walk keeps a second harness's
+/// state under its own artifact directory, which the profile already grants.
+fn holds_qa_walk(cas_root: &Path, tasks: &[String]) -> bool {
+    crate::store::open_task_store(cas_root).is_ok_and(|store| {
+        tasks.iter().any(|id| store.get(id).is_ok_and(|task| crate::qa_walk_progress::is_qa_walk_task(&task)))
+    })
 }
 
 /// The worker's current tasks: running or held work assigned to it by name
 /// or agent id, plus a queue successor it is being relaunched to start.
-fn worker_tasks(cas_root: &Path, session: Option<&str>, worker: &str) -> anyhow::Result<Vec<String>> {
+pub(crate) fn worker_tasks(cas_root: &Path, session: Option<&str>, worker: &str) -> anyhow::Result<Vec<String>> {
     let mut owners = vec![worker.to_string()];
     owners.extend(
         crate::store::open_agent_store(cas_root)?
@@ -129,31 +141,54 @@ pub(crate) fn record_launched_tasks(agent: &mut Agent) {
     }
 }
 
-/// cas-f157: after `worker` starts `task_id`, relaunch it when its running
-/// profile does not grant that task, so the profile always matches its
-/// current assignment. Uses the daemon's recycle request, which keeps the
-/// worktree and task bindings and sends the resume brief. Returns whether a
-/// relaunch is pending.
 pub(crate) fn relaunch_for_started_task(cas_root: &Path, worker: &Agent, task_id: &str) -> anyhow::Result<bool> {
-    let Some(granted) = worker.metadata.get(SANDBOX_TASKS_METADATA) else {
-        return Ok(false);
-    };
-    if granted.split(',').any(|id| id == task_id) {
-        return Ok(false);
-    }
     let Some(session) = worker.factory_session.as_deref() else {
         return Ok(false);
     };
+    let needs_grant = worker.metadata.get(SANDBOX_TASKS_METADATA)
+        .is_some_and(|granted| !granted.split(',').any(|id| id == task_id));
+    #[cfg(unix)]
+    let needs_slot = match worker.metadata.get("clone_path") {
+        Some(path) => match crate::factory_target_cache::owner::bind_task(cas_root, Path::new(path), task_id) {
+            Ok(needs_slot) => needs_slot,
+            Err(error) if needs_grant => {
+                tracing::warn!(%error, %task_id, "could not bind task to worker build slot");
+                false
+            }
+            Err(error) => return Err(error.into()),
+        },
+        None => false,
+    };
+    #[cfg(not(unix))]
+    let needs_slot = false;
+    if !needs_grant && !needs_slot {
+        return Ok(false);
+    }
     let spawns = crate::store::open_spawn_queue_store(cas_root)?;
     if spawns.has_pending_spawn(&worker.name, Some(session))? {
         return Ok(true);
     }
-    let spec = crate::mcp::tools::service::factory_ops::worker_spec_from_agent(worker);
-    cas_factory::validate_explicit(&spec, &cas_factory::CapabilitySnapshot::default())
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let spec = crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(worker)?;
     spawns.enqueue_recycle(&worker.name, Some(&serde_json::to_string(&spec)?), Some(session))?;
     let _ = cas_factory::notify_daemon(cas_root);
     Ok(true)
+}
+
+pub(crate) fn refresh_worker_launch(cas_root: &Path, worker: &Agent, task_id: &str) -> Option<String> {
+    if worker.role != cas_types::AgentRole::Worker || !worker.is_alive() {
+        return None;
+    }
+    match relaunch_for_started_task(cas_root, worker, task_id) {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
+            "Worker relaunch queued for {} to refresh its Cargo target and sandbox grants for {task_id}. The worker should end its turn and resume after relaunch.",
+            worker.name,
+        )),
+        Err(error) => Some(format!(
+            "Could not refresh the Cargo target or sandbox grants for {} on {task_id}: {error}. Check the worker before continuing.",
+            worker.name,
+        )),
+    }
 }
 
 #[cfg(test)]

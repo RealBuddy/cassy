@@ -260,7 +260,12 @@ fn orphans(repo: &Path, base: &str, head: &str) -> Result<Vec<Orphan>, String> {
     }
     let mut args = vec!["archive", "--format=tar", head, "--"];
     args.extend(PATHSPEC);
-    let mut child = Command::new("git")
+    let mut archive_git = Command::new("git");
+    #[cfg(test)]
+    if let Some(test_archive_git) = std::env::var_os("CAS_TEST_PADDED_GIT_ARCHIVE") {
+        archive_git = Command::new(test_archive_git);
+    }
+    let mut child = archive_git
         .args(&args)
         .current_dir(repo)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -297,6 +302,8 @@ fn orphans(repo: &Path, base: &str, head: &str) -> Result<Vec<Orphan>, String> {
             }
         }
     }
+    std::io::copy(&mut archive.into_inner(), &mut std::io::sink())
+        .map_err(|error| format!("git archive: {error}"))?;
     let status = child.wait().map_err(|error| format!("git archive: {error}"))?;
     if !status.success() {
         return Err(format!("git archive {head} failed"));

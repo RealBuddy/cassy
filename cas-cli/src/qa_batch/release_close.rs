@@ -546,8 +546,18 @@ impl ReleaseClose {
         }
         let leaves: Vec<_> = descendants.iter().filter(|c| c.task_type != cas_types::TaskType::Epic && c.status != cas_types::TaskStatus::Cancelled).collect();
         if leaves.is_empty() { return Err("RELEASE_EMPTY_PARENT: no delivered descendants; operator disposition required".into()); }
+        let verification_on = crate::config::Config::load(&self.root).unwrap_or_default().verification_enabled();
+        let conn = read_connection(&self.root)?;
+        // A closed no-code report or evidence-only child has no code delivery,
+        // and the immutable inventory binds proof only for members still open
+        // at cut. It counts when its own current report holds an approved
+        // independent verdict; the inventory itself stays untouched.
+        let accounted = |child: &Task| self.delivery(&child.id).is_some()
+            || ((crate::qa_pass::is_no_code(child) || child.deliverables.evidence_only.is_some())
+                && crate::mcp::tools::core::task::lifecycle::report_proof::read_report_verdict(&conn, verification_on, child, child)
+                    .is_ok_and(|report| !report.covered() || report.approval().is_some()));
         for child in &leaves {
-            if child.status != cas_types::TaskStatus::Closed || self.delivery(&child.id).is_none() || self.member_error(&child.id).is_some() {
+            if child.status != cas_types::TaskStatus::Closed || !accounted(child) || self.member_error(&child.id).is_some() {
                 return Err(format!("RELEASE_PARENT_MEMBER_HELD: {}", child.id));
             }
         }
@@ -584,12 +594,17 @@ impl ReleaseClose {
         let integration = self.clone().scope(async {
             let mut proofs = std::collections::BTreeSet::new();
             for child in &leaves {
-                let anchor = self.delivery(&child.id).and_then(|d| d.anchor.as_deref());
+                let delivery = self.delivery(&child.id);
+                // Artifact-only children shipped no tree to QA; their report
+                // review was checked above.
+                if delivery.is_none_or(|d| d.membership == ReleaseMembership::ExplicitNoCode) { continue; }
+                let anchor = delivery.and_then(|d| d.anchor.as_deref());
                 let Some(anchor) = anchor else { return Ok::<_, String>(None); };
                 let qa = satisfying_receipt(&self.root, child, &self.repo, &self.inventory.scope.final_release_sha, anchor)?;
                 let Some(qa) = qa else { return Ok(None); };
                 proofs.insert(qa.ledger_artifact_id);
             }
+            if proofs.is_empty() { return Ok(None); }
             Ok(Some(format!("Release QA of the mapped tree: {}", proofs.into_iter().collect::<Vec<_>>().join(", "))))
         }).await?;
         self.parent = Some(ParentReleaseEvidence {
@@ -695,6 +710,23 @@ pub(crate) fn read_artifact(root: &Path, id: &str) -> Result<cas_store::Publishe
     found.ok_or_else(|| "ARTIFACT_METADATA_MISSING".into())
 }
 
+pub(super) fn no_local_review(conn: &rusqlite::Connection, task_id: &str) -> Result<bool, String> {
+    let mut no_review = true;
+    for table in ["verification_dispatches", "verifications"] {
+        if conn.table_exists(None, table).map_err(|error| error.to_string())? {
+            no_review &= !conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE task_id=?)"),
+                [task_id], |row| row.get::<_, bool>(0)).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(no_review)
+}
+
+pub(super) fn carried_approval(task: &Task, anchor: &str) -> bool {
+    task.deliverables.premerge_approval.as_ref().is_some_and(|approval| {
+        approval.approved_anchor == anchor && approval.delivery_cycle == task.deliverables.delivery_cycle
+    })
+}
+
 /// Preview and apply share every decision; only the guarded close write differs.
 pub(crate) fn reconcile_members(
     root: &Path, repo: &Path, inventory: &ReleaseInventory, write: bool,
@@ -745,8 +777,8 @@ pub(crate) fn reconcile_members(
                 if task.deliverables.factory_branch_anchor.as_deref().is_some_and(|current| current != anchor) {
                     return Err("RELEASE_GENERATION_CHANGED".into());
                 }
-                release_delivery_effect_reviewed(repo, delivery.base_sha.as_deref(), anchor,
-                    &inventory.scope.final_release_sha, &id, review.reviewed_drop(&id, Some(anchor)).as_deref())
+                release_delivery_effect_for_task(root, repo, &task, delivery.base_sha.as_deref(), anchor,
+                    &inventory.scope.final_release_sha, review.reviewed_drop(&id, Some(anchor)).as_deref())
                     .map_err(|code| code.close_gate())?;
                 anchors.push(anchor);
             }
@@ -756,13 +788,7 @@ pub(crate) fn reconcile_members(
                         || review_tier::tier_for_delivery(&task, repo).is_some_and(|d| d.tier == VerificationTier::Mechanical))
             });
             let conn = read_connection(root)?;
-            let mut no_review = true;
-            for table in ["verification_dispatches", "verifications"] {
-                if conn.table_exists(None, table).map_err(|e| e.to_string())? {
-                    no_review &= !conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE task_id=?)"),
-                        [&task.id], |row| row.get::<_, bool>(0)).map_err(|e| e.to_string())?;
-                }
-            }
+            let no_review = no_local_review(&conn, &task.id)?;
             let report = report_proof::read_report_verdict(&conn, verification_on, &task, &task)
                 .map_err(|_| "REVIEW_MISSING".to_string())?;
             if report.covered() && report.approval().is_none() {
@@ -802,11 +828,7 @@ pub(crate) fn reconcile_members(
                 // cas-c8ae: verdict rows are machine-local. With none here, an
                 // approval of this exact delivery carried on the task row from
                 // the machine that reviewed it admits the member.
-                let carried = dispatch_approval.is_none() && no_review
-                    && task.deliverables.premerge_approval.as_ref().is_some_and(|approval| {
-                        approval.approved_anchor == anchor
-                            && approval.delivery_cycle == task.deliverables.delivery_cycle
-                    });
+                let carried = dispatch_approval.is_none() && no_review && carried_approval(&task, anchor);
                 approved &= exempt || dispatch_approval.is_some() || carried || (delivery.membership == ReleaseMembership::ExplicitNoCode && receipts.iter().any(|receipt| {
                     matches!(receipt.schema_version, cas_store::QA_BATCH_RECEIPT_SCHEMA | cas_store::RELEASE_VERDICT_SCHEMA)
                         && receipt.task_heads.get(&task.id).is_some_and(|head| head == anchor)

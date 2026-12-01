@@ -29,7 +29,8 @@
       Refuse missing claims and late code on declared constituent epics; print
       task_ids ready for batch_receipt. Inputs come from CAS_RELEASE_CONTEXT_JSON
       or a draft comment: <!-- CAS_RELEASE_INPUTS {"epic_refs":["origin/epic/name"],
-      "deferred_tasks":{"cas-xxxx":"reason for excluding this delivery"}} -->.
+      "deferred_tasks":{"cas-xxxx":"reason for excluding this delivery"},
+      "retired_commits":{"<full sha>":"why this unlanded task commit is not needed"}} -->.
 """
 import argparse
 import json
@@ -217,6 +218,24 @@ def verify_deliveries(base_ref, notes=None):
 
     def owner(subject):
         return suffix_owner.search(subject) or prefix_owner.match(subject)
+    context = json.loads(os.environ.get('CAS_RELEASE_CONTEXT_JSON') or '{}')
+    if not isinstance(context, dict) or not isinstance(context.get('release_inputs') or {}, dict):
+        raise ChangelogError('release context and release_inputs must be JSON objects')
+    inputs = dict(context.get('release_inputs') or {})
+    if notes:
+        blocks = re.findall(r'<!--\s*CAS_RELEASE_INPUTS\s+(.*?)-->', Path(notes).read_text(), re.S)
+        if len(blocks) > 1:
+            raise ChangelogError('declare release inputs once in the draft')
+        if blocks:
+            declared = json.loads(blocks[0])
+            if not isinstance(declared, dict) or set(declared) - {'epic_refs', 'deferred_tasks', 'retired_commits'}:
+                raise ChangelogError('draft inputs accept only epic_refs, deferred_tasks and retired_commits')
+            inputs.update(declared)
+    # An unlanded claim stops blocking only when the release names it, with why.
+    retired = inputs.get('retired_commits', {})
+    if not isinstance(retired, dict) or not all(re.fullmatch(r'[0-9a-f]{40}', commit)
+            and isinstance(reason, str) and reason.strip() for commit, reason in retired.items()):
+        raise ChangelogError('each retired commit needs a full SHA and a non-empty reason')
     paths = [str(path) for path in fragment_paths('CHANGELOG.md')]
     for commit in git('log', f'{base_ref}..HEAD', '--no-merges', '--format=%H',
                       '--grep=^release: v[0-9]').splitlines():
@@ -230,6 +249,8 @@ def verify_deliveries(base_ref, notes=None):
     deliveries, prefix_deliveries, red = {}, {}, set()
     for line in (git('log', '--all', '--no-merges', '--format=%H%x09%s').splitlines() if tasks else []):
         commit, _, subject = line.partition('\t')
+        if commit in retired:
+            continue
         if match := owner(subject):
             if match[2]:
                 red.add(commit)
@@ -244,7 +265,7 @@ def verify_deliveries(base_ref, notes=None):
             '--diff-filter=A', '--format=%H', '--', f'changelog.d/{task}.md').splitlines()
         # Prefix owners add proof without hiding historical fragment-owned fixes.
         commits += prefix_deliveries.get(task, [])
-        commits = [commit for commit in commits if commit not in red]
+        commits = [commit for commit in commits if commit not in red and commit not in retired]
         if contained.intersection(commits):
             continue
         if any(f'- {commit}' in git('cherry', 'HEAD', commit).splitlines() for commit in commits):
@@ -253,19 +274,6 @@ def verify_deliveries(base_ref, notes=None):
     if missing:
         raise ChangelogError('release is missing task deliveries:\n' + '\n'.join(missing))
 
-    context = json.loads(os.environ.get('CAS_RELEASE_CONTEXT_JSON') or '{}')
-    if not isinstance(context, dict) or not isinstance(context.get('release_inputs') or {}, dict):
-        raise ChangelogError('release context and release_inputs must be JSON objects')
-    inputs = dict(context.get('release_inputs') or {})
-    if notes:
-        blocks = re.findall(r'<!--\s*CAS_RELEASE_INPUTS\s+(.*?)-->', Path(notes).read_text(), re.S)
-        if len(blocks) > 1:
-            raise ChangelogError('declare release inputs once in the draft')
-        if blocks:
-            declared = json.loads(blocks[0])
-            if not isinstance(declared, dict) or set(declared) - {'epic_refs', 'deferred_tasks'}:
-                raise ChangelogError('draft inputs accept only epic_refs and deferred_tasks')
-            inputs.update(declared)
     refs = inputs.get('epic_refs', [])
     deferred = inputs.get('deferred_tasks', {})
     if not isinstance(refs, list) or not all(isinstance(ref, str) and ref.strip() for ref in refs):
@@ -348,7 +356,8 @@ def verify_deliveries(base_ref, notes=None):
     if missing:
         raise ChangelogError('release omits declared constituent deliveries:\n' + '\n'.join(sorted(missing)))
     return {'checked_sha': git('rev-parse', 'HEAD'), 'inventory_base': git('rev-parse', floor),
-            'epic_refs': refs, 'deferred_tasks': deferred, 'included_task_ids': sorted(included)}
+            'epic_refs': refs, 'deferred_tasks': deferred, 'retired_commits': retired,
+            'included_task_ids': sorted(included)}
 
 
 def main(argv):

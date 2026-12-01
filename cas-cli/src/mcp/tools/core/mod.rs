@@ -1,4 +1,5 @@
 mod agent_coordination;
+pub(crate) use agent_coordination::{Adoption, adopt_delivery_at_spawn};
 mod artifact;
 pub(crate) mod guidance;
 mod imports;

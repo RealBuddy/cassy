@@ -346,29 +346,13 @@ pub struct ReleaseConfig {
     /// case-insensitively against the probed `email` field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_account_allowlist: Vec<String>,
-    /// Automatic cuts of a green release train allowed in any 24 hours
-    /// (cas-e060). Zero turns auto-cut off.
-    #[serde(default = "default_auto_cut_max_per_day")]
-    pub auto_cut_max_per_day: u32,
-    /// Minimum hours between one release freeze and the next automatic cut.
-    #[serde(default = "default_auto_cut_min_interval_hours")]
-    pub auto_cut_min_interval_hours: u32,
-    /// The operator's grant (cas-444b): the train's supervisor may lift a
-    /// freeze the operator applied in Commander. Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub supervisor_lifts_operator_freeze: bool,
-}
 
-fn default_auto_cut_max_per_day() -> u32 { 4 }
-fn default_auto_cut_min_interval_hours() -> u32 { 2 }
+}
 
 impl Default for ReleaseConfig {
     fn default() -> Self {
         Self {
             claude_account_allowlist: Vec::new(),
-            auto_cut_max_per_day: default_auto_cut_max_per_day(),
-            auto_cut_min_interval_hours: default_auto_cut_min_interval_hours(),
-            supervisor_lifts_operator_freeze: false,
         }
     }
 }
@@ -803,7 +787,7 @@ pub struct BuildGuardConfig {
     pub max_load_ratio: f64,
     /// Maximum Linux CPU PSI `some avg10` or macOS measured CPU busy percentage.
     pub max_cpu_pressure_percent: f64,
-    /// Maximum memory `some avg10` stall time, as a percentage.
+    /// Maximum Linux memory PSI stall percentage across the admission windows.
     pub max_memory_pressure_percent: f64,
     /// Minimum MemAvailable; zero disables only this memory floor.
     pub min_available_memory_gib: u32,
@@ -846,6 +830,44 @@ impl BuildGuardConfig {
             limits.min_available_memory_gib = defaults.min_available_memory_gib;
         }
         limits
+    }
+}
+
+/// Operator-approved staffing policy the factory daemon carries out itself
+/// while the operator is away (cas-0098b). Disabled by default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AutostaffConfig {
+    pub enabled: bool,
+    /// Live plus booting workers this session keeps busy.
+    pub max_workers: usize,
+    /// Highest priority number staffed (0 = P0 only, 1 = P0 and P1).
+    pub max_priority: u8,
+    /// Only tasks whose brief cites a GitHub issue.
+    pub require_github_issue: bool,
+    /// Only Bug tasks; features, epics and spikes wait for the operator.
+    pub bugs_only: bool,
+    /// The work-target branch a task must name.
+    pub target: String,
+    /// Worker recipe; empty uses the session default.
+    pub cli: String,
+    pub model: String,
+    pub effort: String,
+}
+
+impl Default for AutostaffConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_workers: 6,
+            max_priority: 1,
+            require_github_issue: true,
+            bugs_only: true,
+            target: "main".into(),
+            cli: String::new(),
+            model: String::new(),
+            effort: String::new(),
+        }
     }
 }
 
@@ -942,8 +964,6 @@ pub struct FactoryConfig {
     pub design_review_window_hours: u32,
     /// cas-dcc9: hours after a release train's first child merge before the
     /// supervisor gets one "train ready to cut" notice regardless of work in flight.
-    #[serde(default = "default_release_train_max_age_hours")]
-    pub release_train_max_age_hours: u32,
 
     /// Seconds to collect directed supervisor messages into one submitted turn.
     #[serde(default = "default_supervisor_message_debounce_secs")]
@@ -1035,6 +1055,10 @@ pub struct FactoryConfig {
     /// Host pressure and load fallback thresholds for build admission.
     #[serde(default)]
     pub build_guard: BuildGuardConfig,
+
+    /// Daemon-run staffing policy (cas-0098b).
+    #[serde(default)]
+    pub autostaff: AutostaffConfig,
 
     /// Per-build systemd MemoryHigh in GiB. 0 reserves half of host RAM
     /// across max_concurrent_builders (bounded to 256 MiB..16 GiB per build).
@@ -1145,12 +1169,8 @@ pub struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_base_branch: Option<String>,
 
-    /// One integration per release: a task created with no epic and no
-    /// explicit target joins the repository's open release-train epic, cut
-    /// from the integration branch, instead of targeting it directly. Opt-in
-    /// (Cassy's own repository sets it); off keeps per-task integration
-    /// targets and retires trains the old default opened (GH #1613).
     #[serde(default)]
+    #[serde(skip_deserializing)]
     pub release_train: bool,
 
     /// Operator intent inherited by worker and reviewer briefs.
@@ -1317,7 +1337,6 @@ pub(crate) fn default_supervisor_queue_retention_days() -> u32 {
 
 fn default_design_review_bug_threshold() -> u32 { 5 }
 fn default_design_review_window_hours() -> u32 { 48 }
-fn default_release_train_max_age_hours() -> u32 { 3 }
 
 fn default_supervisor_message_debounce_secs() -> u64 { 20 }
 
@@ -1407,7 +1426,6 @@ impl Default for FactoryConfig {
             commander_mirror_enabled: true,
             design_review_bug_threshold: default_design_review_bug_threshold(),
             design_review_window_hours: default_design_review_window_hours(),
-            release_train_max_age_hours: default_release_train_max_age_hours(),
             write_roots: Vec::new(),
             supervisor_message_debounce_secs: default_supervisor_message_debounce_secs(),
             supervisor_message_wakes_per_hour: default_supervisor_message_wakes_per_hour(),
@@ -1424,6 +1442,7 @@ impl Default for FactoryConfig {
             max_workers: None,
             auto_route_builds: true,
             build_guard: BuildGuardConfig::default(),
+            autostaff: AutostaffConfig::default(),
             worker_memory_high_gib: 0,
             render_max_fps: default_render_max_fps(),
             render_unfocused_fps: default_render_unfocused_fps(),

@@ -155,8 +155,6 @@ pub const FACTORY_ACTIONS: &[&str] = &[
     "worktree_show",
     "worktree_cleanup",
     "worktree_merge",
-    "train_merge",
-    "train_freeze",
     "worktree_status",
     // Loops and queues
     "loop_start",
@@ -238,6 +236,7 @@ pub const SYSTEM_PROXY_ACTIONS: &[&str] =
     &["proxy_add", "proxy_remove", "proxy_list", "proxy_health"];
 
 pub const VERIFICATION_ACTIONS: &[&str] = &[
+    "self_review",
     "batch_receipt",
     "shadow",
     "add",

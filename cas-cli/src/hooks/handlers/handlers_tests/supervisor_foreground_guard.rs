@@ -81,38 +81,3 @@ fn cas_803f_supervisor_short_bash_is_allowed() {
         assert!(!refusal_codes(tool_input).unwrap_or_default().contains(&"H-49"), "{command}");
     }
 }
-
-// cas-5495: the Nov 29 wait loop matched its own shell and hid a finished build
-// for 90 minutes. A `while pgrep -f` loop warns and points at `cas wait`.
-#[test]
-fn cas_5495_self_matching_pgrep_wait_loop_is_flagged() {
-    let _env = TestEnvGuard::temp_home();
-    for command in [
-        "while pgrep -f 'cargo build --release' >/dev/null; do sleep 5; done; echo built",
-        "nohup bash -c 'until ! pgrep -af target/release/cas; do sleep 2; done' > wait.log 2>&1 &",
-        "while [ -n \"$(pgrep -f cargo)\" ]; do sleep 5; done",
-    ] {
-        for tool_input in [
-            serde_json::json!({"command": command, "run_in_background": true}),
-            serde_json::json!({"command": command}),
-        ] {
-            let codes = refusal_codes(tool_input);
-            assert!(codes.as_deref().is_some_and(|codes| codes.contains(&"H-51")), "{command}: {codes:?}");
-        }
-    }
-}
-
-#[test]
-fn cas_5495_pid_waits_and_one_off_process_searches_are_allowed() {
-    let _env = TestEnvGuard::temp_home();
-    for command in [
-        "pgrep -f cargo",
-        "while pgrep cargo; do sleep 5; done",
-        "while kill -0 12345 2>/dev/null; do sleep 5; done",
-        "cas wait --log build.log --until 'Finished'",
-        "git commit -m 'stop the while pgrep -f loop: do done'",
-    ] {
-        let tool_input = serde_json::json!({"command": command, "run_in_background": true});
-        assert!(!refusal_codes(tool_input).unwrap_or_default().contains(&"H-51"), "{command}");
-    }
-}

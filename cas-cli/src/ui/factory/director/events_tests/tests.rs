@@ -1787,8 +1787,6 @@ fn cas_521d_open_gate_blocking_epic_suppresses_epic_close_prompt() {
                 Some(&epic.id),
                 "supervisor",
                 &HashSet::new(),
-                chrono::Utc::now(),
-                600,
                 |_| None,
             )
             .is_none(),

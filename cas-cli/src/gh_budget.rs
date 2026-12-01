@@ -18,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// GitHub asks secondary-limit clients to wait at least a minute.
 pub(crate) const BACKOFF: Duration = Duration::from_secs(120);
 const STAMP: &str = "gh-backoff";
+/// Beside the stamp, so an older binary still reads the stamp as one number.
+const CAUSE: &str = "gh-backoff.cause";
 const LOG_PREFIX: &str = "gh-calls-";
 const LOG_RETENTION_DAYS: i64 = 7;
 
@@ -75,8 +77,10 @@ impl GhCall {
         let outcome = match result {
             Ok(output) if output.status.success() => "ok".to_string(),
             Ok(output) => {
-                if rate_limited(output) {
-                    set_backoff(BACKOFF);
+                // Only a call that reached GitHub arrives here; a held call
+                // returns from `backoff_output` and never arms (cas-86d6).
+                if let Some(limit) = rate_limit_kind(output) {
+                    arm(BACKOFF, Some((limit, &self.class, &self.caller)));
                     "rate-limited".to_string()
                 } else {
                     format!("exit {}", output.status.code().unwrap_or(-1))
@@ -103,10 +107,49 @@ pub(crate) fn output(command: &mut Command, timeout: Duration) -> std::io::Resul
 pub(crate) const BACKOFF_EXIT: i32 = 75;
 
 fn refusal(remaining: Duration) -> String {
+    let origin = backoff_cause().map_or_else(
+        || "after a rate-limit response on this machine".to_string(),
+        |cause| {
+            format!(
+                "armed {}s ago by GitHub's {} rate limit on `{}` from {}; held calls do not extend it",
+                now_secs().saturating_sub(cause.armed_at),
+                cause.limit.name(),
+                cause.class,
+                cause.caller
+            )
+        },
+    );
     format!(
-        "GitHub rate-limit backoff: not sent; Cassy retries GitHub in {}s (after a rate-limit response on this machine)",
+        "GitHub rate-limit backoff: not sent; Cassy retries GitHub in {}s ({origin})",
         remaining.as_secs().max(1)
     )
+}
+
+/// Which of GitHub's limits answered a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Limit {
+    Core,
+    GraphQl,
+    Secondary,
+}
+
+impl Limit {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::GraphQl => "GraphQL",
+            Self::Secondary => "secondary",
+        }
+    }
+}
+
+/// The GitHub response that armed the standing backoff (cas-86d6).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Cause {
+    pub limit: Limit,
+    pub class: String,
+    pub caller: String,
+    pub armed_at: u64,
 }
 
 /// The backoff refusal for a failed `gh` output, so callers that hide
@@ -131,14 +174,21 @@ fn failed_output(stderr: String) -> Output {
     Output { status, stdout: Vec::new(), stderr: stderr.into_bytes() }
 }
 
-/// GitHub's own refusal phrases on `gh`'s stderr: primary ("API rate limit
-/// exceeded" / "already exceeded"), secondary ("secondary rate limit") and
-/// GraphQL (`RATE_LIMITED`). Response bodies on stdout are never read.
-fn rate_limited(output: &Output) -> bool {
+/// GitHub's own refusal phrases on `gh`'s stderr: core ("API rate limit
+/// exceeded"), secondary ("secondary rate limit") and GraphQL ("already
+/// exceeded", `RATE_LIMITED`). Response bodies on stdout are never read.
+fn rate_limit_kind(output: &Output) -> Option<Limit> {
     let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-    ["api rate limit exceeded", "api rate limit already exceeded", "secondary rate limit", "rate_limited"]
-        .iter()
-        .any(|phrase| text.contains(phrase))
+    let has = |phrase: &str| text.contains(phrase);
+    if has("secondary rate limit") {
+        Some(Limit::Secondary)
+    } else if has("api rate limit already exceeded") || has("rate_limited") {
+        Some(Limit::GraphQl)
+    } else if has("api rate limit exceeded") {
+        Some(Limit::Core)
+    } else {
+        None
+    }
 }
 
 /// A failure message that carries GitHub's rate-limit refusal or this
@@ -320,19 +370,56 @@ fn mask_path(path: &str) -> String {
     out.join("/")
 }
 
+fn read_stamp() -> Option<u64> {
+    std::fs::read_to_string(cas_home()?.join(STAMP)).ok()?.trim().parse().ok()
+}
+
 pub(crate) fn backoff_remaining() -> Option<Duration> {
-    let until: u64 = std::fs::read_to_string(cas_home()?.join(STAMP)).ok()?.trim().parse().ok()?;
+    let until = read_stamp()?;
     let now = now_secs();
     (until > now).then(|| Duration::from_secs(until - now))
 }
 
+/// What armed the standing backoff, or `None` when none stands or its stamp
+/// was written without a cause (an older binary, or [`set_backoff`]).
+pub(crate) fn backoff_cause() -> Option<Cause> {
+    let until = read_stamp().filter(|until| *until > now_secs())?;
+    let text = std::fs::read_to_string(cas_home()?.join(CAUSE)).ok()?;
+    let mut fields = text.trim_end().splitn(5, '\t');
+    let (cause_until, armed_at, limit, class, caller) =
+        (fields.next()?, fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+    let limit = [Limit::Core, Limit::GraphQl, Limit::Secondary].into_iter().find(|l| l.name() == limit)?;
+    let armed_at = armed_at.parse().ok()?;
+    // A cause names its own stamp: a later stamp without one is not blamed on it.
+    (cause_until.parse::<u64>().ok()? == until).then(|| Cause {
+        limit,
+        class: class.to_string(),
+        caller: caller.to_string(),
+        armed_at,
+    })
+}
+
 pub(crate) fn set_backoff(duration: Duration) {
+    arm(duration, None);
+}
+
+/// Write the stamp, after the cause that names it so no reader sees a stamp
+/// whose cause is still the previous arm's.
+fn arm(duration: Duration, cause: Option<(Limit, &str, &str)>) {
     let Some(home) = cas_home() else { return };
     let _ = std::fs::create_dir_all(&home);
-    let staging = home.join(format!("{STAMP}.{}", std::process::id()));
-    if std::fs::write(&staging, (now_secs() + duration.as_secs()).to_string()).is_ok() {
-        let _ = std::fs::rename(&staging, home.join(STAMP));
+    let now = now_secs();
+    let until = now + duration.as_secs();
+    let write = |name: &str, text: String| {
+        let staging = home.join(format!("{name}.{}", std::process::id()));
+        if std::fs::write(&staging, text).is_ok() {
+            let _ = std::fs::rename(&staging, home.join(name));
+        }
+    };
+    if let Some((limit, class, caller)) = cause {
+        write(CAUSE, format!("{until}\t{now}\t{}\t{class}\t{caller}", limit.name()));
     }
+    write(STAMP, until.to_string());
 }
 
 fn log_path(date: chrono::NaiveDate) -> Option<PathBuf> {

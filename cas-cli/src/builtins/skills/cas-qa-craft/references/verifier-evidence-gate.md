@@ -141,11 +141,11 @@ Record one explicit `PLAN-FIT:` line in the verdict summary:
 
 ## Rule-reference procedure
 
-For a task or brief citing an existing stakeholder rule, compare the causal code/test sites
-with its `Rule-driven sites:` declaration and `cas rules refs <id> --json`.
-Missing rule-driven sites or adjacent `cas-rule:` markers are improvements unless
-they hide a behavioral or safety violation; a marker alone does not prove compliance. Check the verbatim scope
-against `stakeholder.scope` when present, without expanding it to unrelated work.
+For a task or brief citing an existing stakeholder rule, compare the causal code and
+test sites with the `Rule-driven sites:` declarations in the brief and close receipt.
+Omitted sites are improvements unless they hide a behavioral or safety violation.
+Check the verbatim scope against `stakeholder.scope` without expanding it to unrelated
+work. A declaration alone does not prove compliance; source comments are not evidence.
 
 ## Ruling fit
 
@@ -177,8 +177,9 @@ Apply this to every delivery, even when its task and brief cite no rule.
    names the completed discovery and why none applies. A known contradiction is
    NOT VERIFIED: reject with a blocking `correctness` issue naming the rule ID,
    stakeholder, exact quote, source and date, and each offending file:line.
-   This is a completeness failure even without another runtime reproduction;
-   a follow-up or theoretical-impact label cannot waive it.
+   This is a completeness failure even without another runtime reproduction:
+   put the quote and offending file:line in `triage.repro` with `reach` main or
+   secondary, so it blocks.
 
 Unreadable/truncated rule evidence, ambiguous scope or conflicting rulings without
 an authorized replacement is INCONCLUSIVE, never presumed compliant. If applicable
@@ -232,10 +233,11 @@ When `task_type=epic`, use `verification_type=epic` and check, in order:
 One template; set `status`, `summary`, `confidence` and `issues` for the outcome:
 
 ```text
-verification action=add task_id=<id> dispatch_id=<dispatch-id> status=<approved|rejected|error> confidence=<0.0-1.0> files="file1,file2" summary="<verdict>\n\nBlocking:\n- <file:line: what must be done>\n\nImprovements (non-blocking):\n- <file:line: suggestion>" issues='[{"file":"src/file","line":42,"severity":"blocking","category":"stub","code":"<snippet>","problem":"<what is missing>","suggestion":"<exact fix>"}]'
+verification action=add task_id=<id> dispatch_id=<dispatch-id> status=<approved|rejected|error> confidence=<0.0-1.0> files="file1,file2" summary="<verdict>\n\nBlocking:\n- <file:line: what must be done>\n\nImprovements (non-blocking):\n- <file:line: suggestion>" issues='[{"file":"src/file","line":42,"severity":"blocking","category":"stub","code":"<snippet>","problem":"<what is missing>","suggestion":"<exact fix>","triage":{"reach":"secondary","repro":"<command or steps and observed wrong output>"}}]'
 ```
 
 - Each issue declares `impact`: `correctness`, `safety`, `signal`, `user_experience` (blocking), or `improvement` (warning). Legacy issues without impact retain their severity. Cassy records improvements as one follow-up per original task.
+- A blocking issue blocks only with `triage.repro` and `triage.reach` `main` or `secondary`. Without a reproduction it is theoretical: Cassy approves the merge and files one follow-up task per theoretical finding.
 - Categories describe the defect, not whether it blocks: `correctness`, `todo_comment`, `temporal_shortcut`, `placeholder`, `stub`, `dead_code`, `incomplete_close_reason`, `code_duplication`, `error_handling`, `performance`, `security`, `naming`, `pattern_inconsistency`, `missing_edge_case`, `readability`, `unnecessary_complexity`, `missing_validation`, `resource_leak`. Issue severity stays `blocking` or `warning`; put the impact rating in the problem text.
 
 ## Delivery checkout

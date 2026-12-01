@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use thiserror::Error;
 
 use crate::hooks::handlers::session_hygiene::{PorcelainEntry, porcelain_status};
@@ -36,6 +37,13 @@ pub enum GitError {
 
     #[error("Failed to execute git command: {0}")]
     CommandFailed(String),
+
+    /// GH #1724: a fetch hit its wall-clock bound. Distinct from a refused or
+    /// failed connection: a remote that merely answers slowly (idle NAS disks,
+    /// a sleeping host) times out the same way a dead one does, so callers must
+    /// not report this as "unreachable".
+    #[error("git fetch origin {branch} timed out after {waited:?}")]
+    FetchTimedOut { branch: String, waited: Duration },
 
     #[error("Worktree already exists at {0}")]
     WorktreeExists(PathBuf),
@@ -1243,6 +1251,41 @@ impl GitOperations {
             return Err(GitError::CommandFailed(combined.trim().to_string()));
         }
         Ok(paths)
+    }
+
+    /// Record the clean merge of `source` into `target` as a commit (parents:
+    /// `target`, `source`) and return its id. No ref, index or working tree is
+    /// touched, so the commit is reachable only by the id until a branch is
+    /// cut from it. A conflicting merge is an error.
+    pub fn commit_merge_without_ref(
+        &self,
+        target: &str,
+        source: &str,
+        message: &str,
+    ) -> Result<String> {
+        ensure_merge_drivers(&self.repo_root, &[target, source]);
+        let run = |args: &[&str]| -> Result<String> {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&self.repo_root)
+                .output()?;
+            if !output.status.success() {
+                return Err(GitError::CommandFailed(format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        let merged = run(&["merge-tree", "--write-tree", target, source])?;
+        let tree = merged.lines().next().unwrap_or_default();
+        let target = run(&["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
+        let source = run(&["rev-parse", "--verify", &format!("{source}^{{commit}}")])?;
+        run(&[
+            "-c", "user.name=Cassy", "-c", "user.email=cassy@localhost",
+            "commit-tree", tree, "-p", &target, "-p", &source, "-m", message,
+        ])
     }
 
     /// Merge `source_branch` into `target_branch` in the main checkout.

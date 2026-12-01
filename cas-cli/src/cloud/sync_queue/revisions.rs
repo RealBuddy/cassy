@@ -173,6 +173,26 @@ impl SyncQueue {
             .optional()?;
         Ok(revision)
     }
+
+    /// When this client last saw Cassy Cloud hold the row (an accepted push
+    /// or a pull), if ever.
+    pub fn revision_observed_at(
+        &self,
+        entity_type: EntityType,
+        entity_id: &str,
+    ) -> Result<Option<chrono::DateTime<Utc>>, CasError> {
+        let conn = self.conn.lock().unwrap();
+        let observed: Option<String> = conn
+            .query_row(
+                "SELECT updated_at FROM sync_revisions WHERE entity_type = ?1 AND entity_id = ?2",
+                params![entity_type.as_str(), entity_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(observed
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+            .map(|at| at.with_timezone(&Utc)))
+    }
 }
 
 #[cfg(test)]

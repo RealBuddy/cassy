@@ -1,0 +1,4 @@
+title: Concurrent spawns agree on an account's login and report each reading's age
+statement: Spawns that overlap on one account share a single login observation instead of racing provider probes, and the spawn receipt lists each account once with the time and age of the login answer or usage snapshot it relied on.
+tasks: [cas-22d8]
+journeys: [FACTORY-SPAWN]

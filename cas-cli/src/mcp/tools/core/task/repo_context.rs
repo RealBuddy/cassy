@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use cas_store::{KnownRepoBinding, KnownRepoStore};
@@ -49,16 +49,44 @@ impl BoundedRepoProbe {
         self
     }
 
-    pub(crate) fn output(&self, path: &Path, args: &[&str]) -> Result<String, BoundedRepoError> {
-        let output = run_command(
+    fn run(&self, path: &Path, args: &[&str]) -> Result<Output, BoundedCommandError> {
+        run_command(
             Command::new(&self.git_program)
                 .arg("-C")
                 .arg(path)
-                .args(args),
+                .args(args)
+                .env("GIT_TERMINAL_PROMPT", "0"),
             self.deadline,
             self.per_command_cap,
         )
-        .map_err(|error| match error {
+    }
+
+    pub(crate) fn fetch_origin(&self, path: &Path, refspecs: &[&str]) -> anyhow::Result<()> {
+        let mut args = vec![
+            "fetch",
+            "--atomic",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-prune",
+            "--no-write-fetch-head",
+            "--no-auto-maintenance",
+            "--refmap=",
+            "origin",
+        ];
+        args.extend_from_slice(refspecs);
+        let output = self
+            .run(path, &args)
+            .map_err(|error| anyhow::anyhow!("git fetch could not complete ({error:?})"))?;
+        anyhow::ensure!(
+            output.status.success(),
+            "git fetch failed ({})",
+            output.status
+        );
+        Ok(())
+    }
+
+    pub(crate) fn output(&self, path: &Path, args: &[&str]) -> Result<String, BoundedRepoError> {
+        let output = self.run(path, args).map_err(|error| match error {
             BoundedCommandError::TimedOut => BoundedRepoError::TimedOut,
             BoundedCommandError::Io => BoundedRepoError::Unavailable,
         })?;
@@ -544,6 +572,21 @@ pub(crate) fn standalone_work_target(
         )
     });
     Ok((target, warning))
+}
+
+/// `local_merge` when the repository a task targets is a Git checkout with no
+/// `origin`, where the `push_branch` default can only fail at the worker's
+/// push (GH #2507). `None` leaves the default alone, including whenever Git
+/// cannot answer.
+pub(crate) fn remote_less_delivery_default(
+    cas_root: &Path,
+    target_repo: Option<&str>,
+) -> Option<cas_types::DeliveryMode> {
+    let input = target_repo.map(PathBuf::from).unwrap_or_else(|| cas_root.to_path_buf());
+    git_layout(&input).ok()?;
+    git_output(&input, &["remote", "get-url", "origin"])
+        .is_err()
+        .then_some(cas_types::DeliveryMode::LocalMerge)
 }
 
 /// Factory lane names retain the immutable epic id across title changes.

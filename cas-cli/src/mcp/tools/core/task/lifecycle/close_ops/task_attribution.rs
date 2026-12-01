@@ -162,9 +162,20 @@ pub(super) fn validated_started_delivery(
         }
     });
     let Some(branch) = branch else { return Ok(None); };
-    let tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
+    let mut tip = resolve_branch_sha(repo, &format!("{branch}^{{commit}}"))
         .ok_or_else(|| refuse("the delivery tip cannot be read"))?;
-    let target = preferred_diff_target_ref_for_delivery(
+    // GH #1442: once parked, the worker's next task may reuse the lane. The
+    // immutable park anchor ends this delivery; in-progress anchors never
+    // truncate WIP, and an anchor off this start or tip keeps the live tip.
+    if matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Closed)
+        && let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref()
+        && git_commit_is_ancestor(repo, &start.base_sha, anchor)
+        && git_commit_is_ancestor(repo, anchor, &tip)
+    {
+        tip = resolve_branch_sha(repo, &format!("{anchor}^{{commit}}"))
+            .ok_or_else(|| refuse("the parked delivery cannot be read"))?;
+    }
+    let mut target = preferred_diff_target_ref_for_delivery(
         repo,
         &current_target.target_branch,
         task.delivery_mode,
@@ -173,10 +184,18 @@ pub(super) fn validated_started_delivery(
     // in other tasks' already-released commits. They are upstream, not foreign.
     // cas-faa9: so is history from an earlier epic/train target of this task.
     if !git_ref_exists(repo, &target) {
-        return Err(refuse(&format!(
-            "its target `{}` no longer exists; retarget the task or restore that branch",
-            current_target.target_branch,
-        )));
+        // GH #2307: a retired target whose delivered tip already sits on the
+        // released trunk is measured there; otherwise name the way out.
+        let trunk = (task.delivery_mode != cas_types::DeliveryMode::LocalMerge)
+            .then(|| published_trunk_for_gone_target(repo, &current_target.target_branch, &[tip.as_str()]))
+            .flatten()
+            .ok_or_else(|| refuse(&format!(
+                "its target `{}` no longer exists and the delivery is not on the released trunk. \
+                 Restore that branch, or a supervisor retargets with `task action=update id={} \
+                 proof_scope_fix=true target_branch=<trunk> reason=\"<approval>\"`",
+                current_target.target_branch, task.id,
+            )))?;
+        target = preferred_diff_target_ref_for_delivery(repo, &trunk, task.delivery_mode);
     }
     let base = if git_commit_is_ancestor(repo, &start.base_sha, &tip) {
         start.base_sha.clone()
@@ -188,6 +207,10 @@ pub(super) fn validated_started_delivery(
         .chain(gated_prior_target_refs(repo, &target, task))
         .map(|reference| format!("^{reference}"))
         .collect();
+    let is_upstream = |sha: &str| {
+        git_commit_is_ancestor(repo, sha, &target)
+            || upstream.iter().any(|reference| git_commit_is_ancestor(repo, sha, &reference[1..]))
+    };
     let mut identity = task_commit_identity(task, None);
     include_superseded_commits(repo, task, &mut identity)?;
     include_cycle_anchors(repo, task, &mut identity);
@@ -227,6 +250,7 @@ pub(super) fn validated_started_delivery(
     }
     sides.sort_unstable();
     sides.dedup();
+    sides.retain(|parent| !is_upstream(parent));
     let side_history = if sides.is_empty() {
         String::new()
     } else {
@@ -260,14 +284,13 @@ pub(super) fn validated_started_delivery(
         if seen.len() > 200 {
             return Err(refuse("the start-to-delivery range exceeds 200 commits"));
         }
+        if is_upstream(sha) {
+            continue;
+        }
         let parents: Vec<String> = metadata.map(str::to_owned).collect();
         let merged = parents.get(1..).unwrap_or_default();
         let approved_import = merged.iter().any(|parent| identity.approved_merge_parents.contains(parent));
-        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| {
-            git_commit_is_ancestor(repo, parent, &target)
-                || upstream.iter().any(|reference|
-                    git_commit_is_ancestor(repo, parent, &reference[1..]))
-        })
+        if !approved_import && !merged.is_empty() && merged.iter().all(|parent| is_upstream(parent))
         {
             continue;
         }
@@ -680,6 +703,25 @@ pub(super) fn authorized_merge_parents(task: &Task) -> Vec<String> {
             && matches!(source.commit.len(), 40 | 64)
             && source.commit.bytes().all(|byte| byte.is_ascii_hexdigit())
     }).map(|source| source.commit.to_ascii_lowercase()).collect()
+}
+
+/// GH #2307: the trunk branch that stands in for `target` once it is gone
+/// locally and on origin and every `proof` commit already sits on the released
+/// trunk. A missing branch alone is never evidence (cas-04c6).
+pub(crate) fn published_trunk_for_gone_target(repo: &Path, target: &str, proof: &[&str]) -> Option<String> {
+    let target = target.strip_prefix("origin/").unwrap_or(target);
+    if proof.is_empty()
+        || !is_safe_git_refname(target)
+        || git_ref_exists(repo, &format!("refs/heads/{target}"))
+        || git_ref_exists(repo, &format!("refs/remotes/origin/{target}"))
+    {
+        return None;
+    }
+    let released = released_trunk_ref(repo, target)?;
+    proof.iter().all(|commit| git_commit_is_ancestor(repo, commit, &released)).then(|| {
+        released.strip_prefix("refs/remotes/origin/").or_else(|| released.strip_prefix("refs/heads/"))
+            .unwrap_or(&released).to_string()
+    })
 }
 
 /// The ref whose history counts as released upstream for a lane bound to

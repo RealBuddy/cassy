@@ -52,11 +52,17 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     let tasks = crate::store::open_task_store(&root).unwrap();
     running(tasks.as_ref(), "cas-own", "w");
     running(tasks.as_ref(), "cas-sibling", "v");
+    let mut sibling = tasks.get("cas-sibling").unwrap();
+    sibling.labels = vec!["qa-walk".into()];
+    tasks.update(&sibling).unwrap();
 
     let profile = |worker: &str| {
         let (mut sandbox, launch) = profile_for(&root, Some("s"), worker).expect("macOS profile");
         let launch: LaunchInputs = serde_json::from_value(launch).unwrap();
-        cas_mux::worker_sandbox::apply_worktree(&mut sandbox, &checkout, None, &launch.checkout_scratch(&checkout));
+        let cache = cas_mux::worker_sandbox::apply_worktree(&mut sandbox, &checkout, None, &launch);
+        let expected = canonical_spelling(&crate::factory_scratch::test_tmp_dir(&root, &checkout)).join("sc");
+        assert_eq!(cache.as_ref(), Some(&expected));
+        assert_eq!(sandbox["network"]["allowUnixSockets"], serde_json::json!([expected]));
         (sandbox, launch)
     };
     let tmp_root = canonical_spelling(&crate::factory_scratch::test_tmp_root(&root));
@@ -72,6 +78,8 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     ] {
         assert_eq!(writable(&sandbox, &path), expected, "{}", path.display());
     }
+    // GH #2387: loopback binding follows a held QA walk, never the code task.
+    assert_eq!(sandbox["network"].get("allowLocalBinding"), None);
 
     // Reassignment: the own task parks, the sibling moves to this worker.
     let mut own = tasks.get("cas-own").unwrap();
@@ -84,6 +92,7 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     assert_eq!(launch.tasks.as_deref(), Some(&["cas-sibling".to_string()][..]));
     assert!(writable(&sandbox, &artifacts.join("cas-sibling/EVIDENCE.md")));
     assert!(!writable(&sandbox, &artifacts.join("cas-own/EVIDENCE.md")));
+    assert_eq!(sandbox["network"]["allowLocalBinding"], true);
     drop(env);
 }
 
@@ -96,25 +105,68 @@ fn starting_an_ungranted_task_relaunches_the_sandboxed_worker() {
     let root = crate::store::init_cas_dir(temp.path()).unwrap();
     let mut worker = Agent::new_with_role("w-id".into(), "w".into(), AgentRole::Worker);
     worker.factory_session = Some("s".into());
-    let recycles = || {
-        crate::store::open_spawn_queue_store(&root)
-            .unwrap()
-            .peek(100)
-            .unwrap()
-            .into_iter()
-            .filter(|request| request.action == cas_store::SpawnAction::Recycle)
-            .count()
-    };
+    let queue = crate::store::open_spawn_queue_store(&root).unwrap();
 
     record_launched_tasks(&mut worker);
     assert!(!relaunch_for_started_task(&root, &worker, "cas-b").unwrap(), "unsandboxed");
 
     env.set(cas_mux::worker_sandbox::SANDBOX_ENV, cas_mux::worker_sandbox::SHADOW);
     env.set(cas_mux::worker_sandbox::TASKS_ENV, "cas-a");
-    record_launched_tasks(&mut worker);
+    let mut spawned: cas_mux::WorkerSpec = serde_json::from_str(
+        &crate::mcp::tools::service::factory_ops::build_spawn_spec_json(Some("claude"), None, None)
+            .unwrap(),
+    )
+    .unwrap();
+    spawned.name = Some(worker.name.clone());
+    assert_eq!(spawned.effort, Some(cas_mux::Effort::High));
+    let effort = spawned.effort.map(|effort| effort.to_string());
+    let pane = cas_pty::PtyConfig::claude(
+        &worker.name,
+        "worker",
+        temp.path().into(),
+        None,
+        None,
+        None,
+        spawned.model.as_deref(),
+        effort.as_deref(),
+        None,
+    );
+    env.remove("CAS_FACTORY_WORKER_ACCOUNT_DIR");
+    for (key, value) in pane.env {
+        if key.starts_with("CAS_FACTORY_WORKER_") {
+            env.set(&key, &value);
+        }
+    }
+    crate::mcp::daemon::apply_factory_worker_metadata(&mut worker, None);
+    let agents = crate::store::open_agent_store(&root).unwrap();
+    crate::mcp::daemon::register_with_role_reconciliation(
+        agents.as_ref(),
+        &worker,
+        Some(AgentRole::Worker),
+    )
+    .unwrap();
+    let hook = serde_json::from_value(serde_json::json!({
+        "session_id": worker.id,
+        "hook_event_name": "SessionStart",
+        "cwd": temp.path(),
+        "model": "claude-opus-5-5",
+        "effort": {"level": "medium"},
+    }))
+    .unwrap();
+    crate::agent_model::record_hook(&root, "SessionStart", &hook);
+    let worker = agents.get(&worker.id).unwrap();
+    assert_eq!(
+        crate::agent_model::AgentModel::from_agent(&worker).effort.as_deref(),
+        Some("medium"),
+    );
     assert!(!relaunch_for_started_task(&root, &worker, "cas-a").unwrap(), "granted");
-    assert_eq!(recycles(), 0);
+    assert!(queue.peek(100).unwrap().is_empty());
     assert!(relaunch_for_started_task(&root, &worker, "cas-b").unwrap());
     assert!(relaunch_for_started_task(&root, &worker, "cas-b").unwrap());
-    assert_eq!(recycles(), 1);
+    let requests = queue.peek(100).unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].action, cas_store::SpawnAction::Recycle);
+    let relaunched: cas_mux::WorkerSpec =
+        serde_json::from_str(requests[0].worker_spec.as_deref().unwrap()).unwrap();
+    assert_eq!(relaunched, spawned);
 }

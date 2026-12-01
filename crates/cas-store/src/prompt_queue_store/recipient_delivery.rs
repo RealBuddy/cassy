@@ -139,10 +139,16 @@ impl SqlitePromptQueueStore {
                     first_reply &= !answered;
                 }
                 if first_reply {
+                    let reply = Self::queued_prompt_on_conn(&tx, reply_id)?
+                        .ok_or_else(|| StoreError::Other("reply has not been durably queued".into()))?;
+                    let kind = supervisor_delivery_kind(&tx, &reply.source, &reply.target,
+                        &format!("{}{suffix}", reply.prompt), reply.factory_session.as_deref(),
+                        reply.urgent, reply.origin.as_ref())?;
                     tx.execute(
-                        "UPDATE prompt_queue SET prompt=prompt || ?2, next_attempt_at=NULL WHERE id=?1",
-                        params![reply_id, suffix],
+                        "UPDATE prompt_queue SET prompt=prompt || ?2, kind=?3, next_attempt_at=NULL WHERE id=?1",
+                        params![reply_id, suffix, kind],
                     )?;
+                    delivery_classification::record_default_wake(&tx, reply_id, &reply.source, kind.as_deref())?;
                 }
             }
             let now = Utc::now().to_rfc3339();

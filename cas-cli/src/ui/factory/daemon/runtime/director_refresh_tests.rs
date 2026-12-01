@@ -339,9 +339,7 @@ async fn r1_verification_wait_wakes(release: &str) {
     let rows = queue.peek_all(20).unwrap();
     // pin: dispatch handoff is the only waking source during this owned episode.
     assert_eq!(
-        rows.iter()
-            .filter(|row| !crate::supervisor_message_wakes::quiet(&row.prompt))
-            .count(),
+        queue.peek_for_targets(&[&lead.name, "supervisor"], lead.factory_session.as_deref(), 20).unwrap().len(),
         1,
         "the dispatch handoff is the sole wake while verification owns the next step"
     );
@@ -397,10 +395,7 @@ async fn r1_verification_wait_wakes(release: &str) {
     }
     let rows = queue.peek_all(20).unwrap();
     assert_eq!(
-        rows.iter()
-            .filter(|row| row.target != "merge-w"
-                && !crate::supervisor_message_wakes::quiet(&row.prompt))
-            .count(),
+        queue.peek_for_targets(&[&lead.name, "supervisor"], lead.factory_session.as_deref(), 20).unwrap().len(),
         2,
         "after the dispatch handoff, expiry or supervisor close recovery needs one wake: {rows:?}"
     );
@@ -418,8 +413,7 @@ async fn r1_verification_wait_wakes(release: &str) {
             );
         }
         let rows = queue.peek_all(20).unwrap();
-        assert_eq!(rows.iter().filter(|row| row.target != "merge-w"
-            && !crate::supervisor_message_wakes::quiet(&row.prompt)).count(), 3,
+        assert_eq!(queue.peek_for_targets(&[&lead.name, "supervisor"], lead.factory_session.as_deref(), 20).unwrap().len(), 3,
             "an unfinished supervisor recovery must escalate exactly once after its grace period: {rows:?}");
     }
 }
@@ -521,11 +515,14 @@ async fn b8916_owned_verification_block_is_a_non_waking_receipt() {
             !owned,
             "{cause}: lifecycle routing must use the same sole-blocker classification"
         );
-        // pin: an owned dispatch keeps its generic receipt quiet even after expiry.
-        assert_eq!(
-            crate::supervisor_message_wakes::quiet(&rows[0].prompt),
-            owned
-        );
+        let transport = queue.peek_for_targets(&[&supervisor.name], None, 10).unwrap();
+        assert_eq!(transport.iter().any(|row| row.id == rows[0].id), !owned, "{cause}");
+        if owned {
+            assert!(queue.surface_for_recipient_within_budget(&supervisor.name, None,
+                cas_store::HookDrain::Unseen, 10, 10000).unwrap().rows.is_empty());
+            assert!(queue.surface_for_recipient_within_budget(&supervisor.name, None,
+                cas_store::HookDrain::NoticeDigest, 10, 10000).unwrap().rows.is_empty());
+        }
         use crate::mcp::tools::core::task::lifecycle::supervisor_push::reconcile_blocked_task_alert;
         for _ in 0..3 {
             reconcile_blocked_task_alert(&cas_dir, "cas-9efb-test", chrono::Utc::now()).unwrap();
@@ -548,6 +545,8 @@ async fn b8916_owned_verification_block_is_a_non_waking_receipt() {
             }
             assert_eq!(queue.peek_all(10).unwrap().len(), 2,
                 "{cause}: verification outside the expiry relay window gets one deadline alert");
+            assert_eq!(queue.poll_named_for_recipient(&supervisor.name, None, &[rows[0].id])
+                .unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), vec![rows[0].id]);
         }
     }
 }
@@ -744,13 +743,10 @@ async fn answered_blocker_stays_quiet_across_verifier_reject_and_reblock_cas_4e8
             assert!(report.pending_detail.is_some());
         }
     }
-    // 29da493b3 / 5092b8d5f: routine worker_idle rows bypass daemon delivery
-    // entirely. Prove the digest and its full-read escape instead of expecting
-    // a parking stamp on a row QueueSelect intentionally never selects.
     let digest = queue.surface_for_recipient_within_budget(
         fixture.app.supervisor_name(), None, cas_store::HookDrain::NoticeDigest, 30, 0,
     ).unwrap().rows;
-    assert_eq!(digest.iter().map(|row| row.id).collect::<Vec<_>>(), vec![idle_id]);
+    assert!(digest.is_empty());
     let explicit = queue.poll_named_for_recipient(fixture.app.supervisor_name(), None, &[idle_id]).unwrap();
     assert_eq!(explicit.len(), 1);
     assert_eq!(explicit[0].prompt, idle_row.prompt);
@@ -797,8 +793,10 @@ async fn answered_blocker_stays_quiet_across_verifier_reject_and_reblock_cas_4e8
             "merge-w", None, LifecycleTransition::Blocked, &chrono::Utc::now().to_rfc3339()).unwrap();
         let rows = queue.peek_all(30).unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(!is_lifecycle_wake_source(&rows[0].source));
-        assert!(crate::supervisor_message_wakes::quiet(&rows[0].prompt));
+        assert!(is_lifecycle_wake_source(&rows[0].source));
+        assert!(super::super::queue_and_events::read_row_facts(
+            &root, queue.as_ref(), Some(tasks.as_ref()), &agents.list(None).unwrap(), &rows[0],
+        ).answered_blocker);
     }
     let asked = worker_service.coordination(Parameters(serde_json::from_value(serde_json::json!({
         "action": "message", "target": "supervisor", "task_id": task.id, "blocker": true,
@@ -908,6 +906,8 @@ async fn cas_91bab_merge_after_batch_check_never_reaches_teammate_inbox() {
             let id = rows[0].id;
             assert!(rows[0].prompt.contains(&expected_text));
             assert!(teams_messages(&daemon).is_empty(), "green readiness uses the queue");
+            // cas-7aca: the live demand is typed as its one-line wake.
+            let wake = format!("(msg {id})");
 
             let completed = tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
@@ -915,7 +915,7 @@ async fn cas_91bab_merge_after_batch_check_never_reaches_teammate_inbox() {
                     let report = queue.message_delivery_report(id).unwrap().unwrap();
                     let written = std::fs::read_to_string(root.join("input")).unwrap();
                     if outcome == "live" {
-                        if report.delivered_at.is_some() && written.contains(&expected_text)
+                        if report.delivered_at.is_some() && written.contains(&wake)
                             && written.ends_with('\r') && !daemon.app.mux.has_pending_injects()
                         {
                             break (report, written);
@@ -929,7 +929,7 @@ async fn cas_91bab_merge_after_batch_check_never_reaches_teammate_inbox() {
                 queue.message_delivery_report(id).unwrap()));
             let (report, written) = completed;
             assert_eq!(report.delivered_at.is_some(), outcome == "live", "{cli:?}/{outcome}: {report:?}");
-            assert_eq!(written.matches(&expected_text).count(), usize::from(outcome == "live"),
+            assert_eq!(written.matches(&wake).count(), usize::from(outcome == "live"),
                 "only the live merge demand may reach the actual supervisor consumer: {cli:?}/{outcome}: {written:?}");
             assert!(report.confirmed_at.is_none(), "transport is not an observed model turn");
             assert!(teams_messages(&daemon).is_empty(), "no duplicate teammate body");
@@ -950,13 +950,12 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         return;
     }
     for scenario in [
-        "superseded",
         "superseded_queued",
         "missing",
         "shutdown",
         "merged_fallback",
-        "superseded_refused",
-        "superseded_unreported",
+        "refused",
+        "unreported",
     ] {
         let mut fixture = crate::ui::factory::app::merge_alert_tests::Fixture::new();
         fixture.ci(Some("failure"));
@@ -966,7 +965,7 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         attach_supervisor_pty(
             &mut daemon,
             cas_dir.parent().unwrap(),
-            if matches!(scenario, "superseded_refused" | "superseded_unreported") {
+            if matches!(scenario, "refused" | "unreported") {
                 cas_mux::SupervisorCli::Codex
             } else {
                 cas_mux::SupervisorCli::Claude
@@ -989,16 +988,9 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         assert!(!prompts[0].is_merge_ready());
         assert!(prompts[0].text.contains("CI failed"));
         let original_tip = prompts[0].merge_alert.as_ref().unwrap().factory_tip.clone();
-        if scenario.starts_with("superseded") && scenario != "superseded_queued" {
-            let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
-            let mut task = tasks.get("cas-9efb-test").unwrap();
-            task.deliverables.decline_factory_branch_anchor();
-            task.status = cas_types::TaskStatus::Open;
-            tasks.update(&task).unwrap();
-        }
         let mut refresh = DirectorRefresh::new();
         let worker = super::super::store_worker::global();
-        if scenario == "superseded_refused" {
+        if scenario == "refused" {
             daemon.queue_jobs.close_lanes_for_test();
             daemon
                 .deliver_director_events(
@@ -1012,7 +1004,7 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
                 )
                 .await;
         } else {
-            let gate = (scenario == "superseded_unreported").then(|| Arc::new(ReadGate::default()));
+            let gate = (scenario == "unreported").then(|| Arc::new(ReadGate::default()));
             if let Some(gate) = &gate {
                 refresh = DirectorRefresh::new().with_read_gate(Arc::clone(gate));
             }
@@ -1090,12 +1082,6 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         assert_eq!(prompt.retract_task.as_deref(), Some("cas-9efb-test"));
         assert_eq!(prompt.merge_alert.as_ref().unwrap().factory_tip, original_tip,
             "the original delivery identity must survive the queue handoff");
-        if scenario.starts_with("superseded") && scenario != "superseded_queued" {
-            // pin: a withdrawn delivery must be labelled superseded and must never ask for a merge.
-            assert!(prompt.text.contains("Superseded delivery"));
-            // pin: a withdrawn delivery must never instruct a supervisor to merge it.
-            assert!(!prompt.text.contains("MERGE REQUIRED"));
-        }
         if scenario == "superseded_queued" {
             let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
             let mut task = tasks.get("cas-9efb-test").unwrap();
@@ -1106,7 +1092,7 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         if scenario == "merged_fallback" {
             fixture.advance_target(true);
         }
-        if scenario == "superseded_refused" {
+        if scenario == "refused" {
             // Resume the same durable row after the unavailable lanes restart.
             daemon.queue_jobs = super::super::prompt_queue_jobs::QueueJobs::start(
                 cas_dir.clone(),
@@ -1137,7 +1123,8 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
         });
         let report = queue.message_delivery_report(row.id).unwrap().unwrap();
         let capture = cas_dir.parent().unwrap().join("input");
-        if scenario == "merged_fallback" {
+        // cas-3e412: a delivery superseded while queued is withdrawn, not relabelled.
+        if matches!(scenario, "merged_fallback" | "superseded_queued") {
             assert_eq!(
                 report.pending_reason,
                 Some(cas_store::PendingReason::SupersededStale)
@@ -1153,12 +1140,9 @@ async fn cas_91bab_non_green_direct_delivery_fallbacks() {
                 loop {
                     let written = std::fs::read_to_string(&capture).unwrap();
                     // pin: delayed request_changes must render the informational superseded label.
-                    let expected = if scenario == "superseded_queued" { "Superseded delivery" } else { &prompt.text };
-                    if written.contains(expected) && written.ends_with('\r') {
-                        if scenario.starts_with("superseded") {
-                            // pin: a delivery withdrawn during queue delay must not ask for a merge.
-                            assert!(!written.contains("MERGE REQUIRED"));
-                        }
+                    // cas-7aca: re-rendered there, it stays whole; an unchanged body is its one-line wake.
+                    let wake = format!("(msg {})", row.id);
+                    if written.contains(&wake) && written.ends_with('\r') {
                         assert_eq!(written.matches('\r').count(), 1, "one submitted wake");
                         break;
                     }
@@ -1248,13 +1232,10 @@ async fn cas_91bab_non_green_native_transport_fallbacks() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
         if scenario == "superseded" {
-            // pin: this failure identifies the missing superseded-body batch handoff.
-            assert!(
-                batch.prompts[0].1,
-                "superseded prompt must survive the batch handoff"
-            );
+            // cas-3e412: a superseded delivery is withheld at the batch check.
+            assert!(!batch.prompts[0].1, "a superseded prompt is not delivered");
+            continue;
         }
-        let expected_task = prompts[0].retract_task.clone();
         let expected_text = prompts[0].text.lines().next().unwrap().to_string();
         let capture = cas_dir.parent().unwrap().join("input");
         if matches!(scenario, "missing" | "shutdown" | "merged_fallback") {
@@ -1314,18 +1295,7 @@ async fn cas_91bab_non_green_native_transport_fallbacks() {
         let rows: Vec<super::super::teams::InboxMessage> =
             serde_json::from_str(&std::fs::read_to_string(inbox).unwrap_or_else(|_| "[]".into()))
                 .unwrap();
-        if scenario == "superseded" {
-            assert_eq!(
-                rows.len(),
-                1,
-                "a superseded delivery must reach the teammate inbox"
-            );
-            assert_eq!(rows[0].retract_task, expected_task);
-            // pin: request_changes must reach the supervisor as superseded, without a merge instruction.
-            assert!(rows[0].text.contains("Superseded delivery"));
-            // pin: this heading asks the supervisor to merge a superseded tip.
-            assert!(!rows[0].text.contains("MERGE REQUIRED"));
-        } else if scenario == "merged_fallback" {
+        if scenario == "merged_fallback" {
             // A later marker on the same PTY proves all earlier queued payloads
             // have reached cat before absence of the stale body is judged.
             let name = daemon.app.supervisor_name().to_string();

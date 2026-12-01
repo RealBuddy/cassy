@@ -3022,12 +3022,18 @@ fn cas_root_override_of_a_differing_cwd_root_is_announced_on_stderr() {
     for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("NEXTEST_")) {
         worker_check.env_remove(key);
     }
-    let output = worker_check
+    let mut config = cas::config::Config::load(&copy_root).unwrap();
+    config.set("factory.build_guard.min_available_memory_gib", "65536").unwrap();
+    config.save(&copy_root).unwrap();
+    worker_check
         .current_dir(&worktree)
         .env("CAS_ROOT", &live_root)
         .args(["factory", "worker-check", "--cas-root"])
         .arg(&copy_root)
-        .args(["--", "nextest", "run", "-p", "fixture", "--lib", "-E", "test(named_case)"])
+        .args(["--", "nextest", "run", "-p", "fixture", "--lib", "-E", "test(named_case)"]);
+    worker_check.env("CAS_FACTORY_BUILD_GUARD", "on").assert().failure();
+    let output = worker_check
+        .env("CAS_FACTORY_BUILD_GUARD", "off")
         .output()
         .expect("cas factory worker-check must run");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -3118,6 +3124,59 @@ fn cloud_project_set_across_differing_stores_refuses_and_writes_nothing() {
         std::fs::read_to_string(violet_root.join("config.toml")).unwrap(),
         before_violet,
         "the working-directory store is untouched"
+    );
+}
+
+#[test]
+fn cloud_project_set_here_refuses_without_a_local_store() {
+    let temp = TempDir::new().unwrap();
+    let inherited = temp.path().join("inherited/.cas");
+    let working = temp.path().join("working");
+    std::fs::create_dir_all(&inherited).unwrap();
+    std::fs::create_dir(&working).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&working)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = inherited.join("config.toml");
+    let original = "[project]\ncanonical_id = \"inherited-project\"\n";
+    std::fs::write(&config, original).unwrap();
+    cas::cloud::CloudConfig {
+        endpoint: "http://127.0.0.1:1".into(),
+        token: Some("fixture-token".into()),
+        ..Default::default()
+    }
+    .save_to(&inherited.join("cloud.json"))
+    .unwrap();
+
+    let set_project = |store| {
+        let mut command = cas_cmd(temp.path());
+        command
+            .current_dir(&working)
+            .env("CAS_ROOT", &inherited)
+            .args([
+                "cloud",
+                "project",
+                "set",
+                "working-project",
+                "--store",
+                store,
+            ]);
+        command
+    };
+    set_project("here").assert().failure();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    assert!(!working.join(".cas").exists());
+
+    set_project("cas-root").assert().success();
+    let updated: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(
+        updated["project"]["canonical_id"].as_str(),
+        Some("working-project")
     );
 }
 
@@ -3735,7 +3794,10 @@ mod factory_message_tests {
                 .env("CAS_ROOT", self.a.join(".cas"))
                 .env("CAS_FACTORY_SESSION", "project-a")
                 .env("CAS_CLONE_PATH", &self.a)
-                .args(["factory", "message", "--from", "notifier", "--message", "fixture message"]);
+                .args([
+                    "factory", "message", "--from", "supervisor-a", "--message",
+                    "Begin the next phase.",
+                ]);
             cmd
         }
     }
@@ -3745,35 +3807,61 @@ mod factory_message_tests {
         let fixture = Fixture::new();
         // Session and project selectors work independently, and both enqueue
         // paths report the session that a destination daemon can consume.
-        for (session, project, operator, json) in [
-            (true, true, false, false),
-            (true, false, false, true),
-            (false, true, false, true),
-            (true, true, true, true),
+        for (session, project, target, json, wait_ack) in [
+            (true, true, "supervisor", false, true),
+            (true, false, "supervisor-b", true, true),
+            (false, true, "supervisor", true, false),
+            (true, true, "operator", true, false),
         ] {
             let mut cmd = fixture.command();
             if session { cmd.args(["--session", "project-b"]); }
             if project { cmd.arg("--project-dir").arg(&fixture.b); }
+            let operator = target == "operator";
+            cmd.args(["--target", target]);
             if operator {
-                cmd.args(["--target", "operator", "--kind", "status"]);
-            } else {
-                cmd.args(["--target", "supervisor"]);
+                cmd.args(["--kind", "status"]);
             }
             if json { cmd.arg("--json"); }
+            if wait_ack {
+                cmd.args(["--wait-ack", "--timeout-ms", "0"]);
+            }
             let output = cmd.assert().success().get_output().stdout.clone();
             let queue = cas::store::open_prompt_queue_store(&fixture.b.join(".cas")).unwrap();
             let row = queue.peek_all(20).unwrap().into_iter().max_by_key(|row| row.id)
                 .expect("explicit destination must receive the message");
             assert_eq!(row.factory_session.as_deref(), Some("project-b"));
             assert_eq!(row.target, if operator { "operator" } else { "supervisor-b" });
+            if !operator {
+                assert_eq!(row.source, "supervisor-a");
+                assert!(row.origin.is_none());
+                assert!(!row.urgent);
+            }
             if json {
                 let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(report["enqueued"], true);
                 assert_eq!(report["session"], row.factory_session.unwrap());
                 assert_eq!(report["message_id"], row.id);
                 assert_eq!(report["target"], row.target);
+                if operator {
+                    assert!(report.get("delivery_mode").is_none());
+                    assert!(report.get("wake_route").is_none());
+                } else {
+                    assert_eq!(report["delivery_mode"], "inbox_only");
+                    assert_eq!(report["wake_route"], "authenticated_coordination");
+                }
+                if wait_ack {
+                    assert_eq!(report["transport_observed"], false);
+                    assert!(report.get("ack_event_id").is_none());
+                    let delivery = queue.message_delivery_report(row.id).unwrap().unwrap();
+                    assert!(delivery.delivered_at.is_none());
+                    assert!(delivery.confirmed_at.is_none());
+                } else {
+                    assert!(report.get("transport_observed").is_none());
+                }
             } else {
                 let text = String::from_utf8(output).unwrap();
-                assert!(text.contains(&format!("Enqueued message {} for {} (session: project-b)", row.id, row.target)), "{text}");
+                assert!(text.contains(&row.target), "{text}");
+                assert!(text.contains("project-b"), "{text}");
             }
         }
         assert!(cas::store::open_prompt_queue_store(&fixture.a.join(".cas"))
@@ -3823,61 +3911,4 @@ fn ledger_backfill_preserves_attested_manual_interventions() {
     assert_eq!(interventions[0].release_version.as_deref(), Some("v9.99.0"));
     assert_eq!(interventions[0].occurred_at.to_rfc3339(), "2026-11-11T17:54:00+00:00");
     assert_eq!(interventions[0].local_note.as_deref(), Some("supervisor-attested: message 4238980"));
-}
-
-/// cas-5495: `pgrep -f` matched the supervisor's own wait loop, so a finished
-/// build looked live. `cas wait` must return on the exit or the line even
-/// though its own command line names the pid and the pattern.
-#[test]
-fn wait_returns_on_pid_exit_and_log_line_not_its_own_command_line_cas_5495() {
-    let root = TempDir::new().unwrap();
-    let home = root.path().join(".test-home");
-    std::fs::create_dir_all(&home).unwrap();
-    let wait = |args: &[&str]| {
-        let mut cmd = std::process::Command::new(cas::test_paths::cas_binary());
-        cmd.arg("wait").args(args).current_dir(root.path())
-            .env("HOME", &home).env("XDG_CONFIG_HOME", &home)
-            .env("CAS_SKIP_FACTORY_TOOLING", "1")
-            .env_remove("CAS_ROOT").env_remove("CLAUDE_CONFIG_DIR");
-        if let Some(host_home) = std::env::var_os("HOME") {
-            cmd.env("CAS_TEST_PROTECTED_HOME", host_home);
-        }
-        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-            .spawn().unwrap()
-    };
-    let finished = |waiter: &mut std::process::Child, within: std::time::Duration| {
-        let deadline = std::time::Instant::now() + within;
-        while std::time::Instant::now() < deadline {
-            if let Some(status) = waiter.try_wait().unwrap() {
-                return Some(status);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        None
-    };
-    let quiet = std::time::Duration::from_millis(1000);
-    let settle = std::time::Duration::from_secs(20);
-
-    // The watched process is left unreaped on exit: a zombie has exited too.
-    let mut watched = std::process::Command::new("sleep").arg("600").spawn().unwrap();
-    let mut by_pid = wait(&["--pid", &watched.id().to_string()]);
-    assert!(finished(&mut by_pid, quiet).is_none(), "returned while the process ran");
-    watched.kill().unwrap();
-    assert!(finished(&mut by_pid, settle).is_some_and(|status| status.success()), "no return after exit");
-    watched.wait().unwrap();
-
-    let log = root.path().join("build.log");
-    std::fs::write(&log, "Compiling cas\nFinished unrelated\n").unwrap();
-    let pattern = "Finished `release` profile in [0-9]+s";
-    let mut by_line = wait(&["--log", log.to_str().unwrap(), "--until", pattern]);
-    assert!(finished(&mut by_line, quiet).is_none(), "matched its own --until argument");
-    let mut appended = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
-    // The pattern already matches the unfinished line; the whole line is printed.
-    std::io::Write::write_all(&mut appended, b"Finished `release` profile in 42s").unwrap();
-    assert!(finished(&mut by_line, quiet).is_none(), "matched an unfinished line");
-    std::io::Write::write_all(&mut appended, b" [unoptimized]\n").unwrap();
-    assert!(finished(&mut by_line, settle).is_some_and(|status| status.success()), "no return on the line");
-    let mut printed = String::new();
-    std::io::Read::read_to_string(&mut by_line.stdout.take().unwrap(), &mut printed).unwrap();
-    assert_eq!(printed.trim(), "Finished `release` profile in 42s [unoptimized]");
 }

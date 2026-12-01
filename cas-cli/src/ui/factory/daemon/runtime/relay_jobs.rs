@@ -125,15 +125,19 @@ pub(crate) enum RelayOutput {
         rows: Vec<super::poison_sweep_jobs::BounceCandidate>,
     },
     ProbeWritten,
-    /// Each candidate worker's usage-limit evidence: `(agent id, name,
-    /// evidence)`.
-    UsageLimitRead(
-        Vec<(
+    WorkerAvailabilityRead {
+        usage_limits: Vec<(
             String,
             String,
             crate::mcp::tools::service::factory_ops::UsageLimitEvidence,
         )>,
-    ),
+        disconnected: Vec<(String, String, u32, Option<u64>)>,
+    },
+    McpDisconnectWritten {
+        key: String,
+        occurrence: String,
+        persisted: bool,
+    },
     UsageLimitWritten {
         agent_id: String,
         worker: String,
@@ -569,6 +573,16 @@ impl RelayJobs {
     #[cfg(test)]
     pub(crate) fn write_records(&self) -> usize {
         self.written_at.len()
+    }
+
+    pub(super) fn take_crash_completions(&mut self, jobs: &mut QueueJobs) -> Vec<RelayDone> {
+        jobs.apply_completions();
+        jobs.take_external_completions_matching(|result| {
+            result.kind == RELAY_WRITE
+                && result.key.strip_prefix(RELAY_WRITE)
+                    .and_then(|key| key.strip_prefix(':'))
+                    .is_some_and(|key| self.crash_cleanups.contains_key(key))
+        }).into_iter().filter_map(|result| self.accept(result)).collect()
     }
 
     fn accept(&mut self, result: JobResult<ExternalOutcome>) -> Option<RelayDone> {

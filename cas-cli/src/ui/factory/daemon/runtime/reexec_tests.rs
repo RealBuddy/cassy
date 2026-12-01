@@ -64,13 +64,26 @@ async fn refused_reexec_preflight_leaves_live_session_untouched() {
 #[tokio::test(flavor = "current_thread")]
 async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     use crate::ui::factory::app::render_and_ops::epic_workers::{
-        CrashCleanupOutcome, WorkerCleanupJob, WORKER_CLEANUP_WARN_AFTER,
+        CrashCleanupOutcome, WorkerCleanupJob, WORKER_CLEANUP_WARN_AFTER, crash_cleanup_io,
     };
     use super::super::PendingSpawn;
-    use std::time::Instant;
+    use super::relay_jobs::{PendingCrashCleanup, RelayOutput};
+    use std::time::{Duration, Instant};
 
     let env = crate::test_env_guard::TestEnvGuard::temp_home();
     let root = crate::store::init_cas_dir(&env.home().join("project")).unwrap();
+    let repo = root.parent().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args).current_dir(repo).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--allow-empty", "-qm", "fixture"]);
+    for worker in ["held-worker", "completed-crash"] {
+        git(&["worktree", "add", "-qb", &format!("factory/{worker}"), worker]);
+    }
     let mut daemon = daemon(&root);
     daemon.app.set_factory_session("held-session".into());
     let candidate = root.join("candidate");
@@ -90,15 +103,20 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     assert!(error.contains("4242"), "{error}");
     assert!(daemon.spawn_task.is_some());
 
+    let lock_path = root.join("mutator.lock");
+    let held_lock = std::fs::File::create(&lock_path).unwrap();
+    fs2::FileExt::lock_exclusive(&held_lock).unwrap();
+    let lock_probe = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
     let (finish_cleanup, wait_cleanup) = std::sync::mpsc::channel::<()>();
     let mut job = WorkerCleanupJob::new("held-worker".into(), std::thread::spawn(move || {
         let _ = wait_cleanup.recv();
+        drop(held_lock);
         CrashCleanupOutcome { worktree: None }
     }));
     let occurrence = job.occurrence.clone();
     job.started = Instant::now() - WORKER_CLEANUP_WARN_AFTER;
     daemon.app.register_worker_cleanup(job);
-    daemon.app.warn_worker_cleanups_at(Instant::now(), |_, _, _| true);
+    daemon.app.warn_worker_cleanups_at(Instant::now());
     daemon.app.mark_worker_crashed_in_memory("crashed-worker");
     daemon.pending_spawns.push_back(PendingSpawn::Named {
         request_id: Some(4343), name: "queued-worker".into(), isolate: true,
@@ -107,13 +125,16 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
 
     let error = daemon.reexec(&candidate, "next", None, "mixed").await.unwrap_err().to_string();
     // These are caller identities, independent of the diagnostic wording.
-    for identity in ["booting-worker", "4242", "held-worker", occurrence.as_str(), "crashed-worker", "queued-worker", "4343"] {
+    for identity in ["booting-worker", "4242", "held-worker", occurrence.as_str(), "queued-worker", "4343"] {
         assert!(error.contains(identity), "missing blocker {identity}: {error}");
     }
+    // GH #2356: a reservation no job carries cannot finish, so it neither
+    // blocks nor stays held.
+    assert!(!error.contains("crashed-worker"), "{error}");
+    assert!(!daemon.app.crash_cleanup_pending("crashed-worker"));
     assert!(!daemon.spawn_task.as_ref().unwrap().4.is_finished());
     assert!(daemon.app.worker_worktree_cleanups_pending());
     assert!(daemon.app.crash_cleanup_pending("held-worker"));
-    assert!(daemon.app.crash_cleanup_pending("crashed-worker"));
     assert_eq!(daemon.app.pending_workers.len(), 1);
     assert_eq!(daemon.pending_spawns.len(), 1);
 
@@ -123,10 +144,54 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     daemon.app.pending_workers.clear();
     let error = daemon.app.prepare_handoff().await.err().unwrap().to_string();
     assert!(error.contains(&occurrence), "{error}");
+    for worker in ["held-worker", "completed-crash"] {
+        git(&["worktree", "remove", worker]);
+        git(&["branch", "-d", &format!("factory/{worker}")]);
+        assert!(!repo.join(worker).exists());
+    }
+    let crash = daemon.app.mark_worker_crashed_in_memory("completed-crash");
+    let crash_key = super::queue_and_events::worker_crash_cleanup_key("completed-crash", chrono::Utc::now());
+    daemon.relay_jobs.crash_cleanups.insert(crash_key.clone(), PendingCrashCleanup {
+        worker: "completed-crash".into(), at: None, record_key: None, cleanup: crash.clone(), attempts: 1,
+    });
+    let error = daemon.reexec(&candidate, "next", None, "manual-removal").await.unwrap_err().to_string();
+    assert!(error.contains(&occurrence), "{error}");
+    assert!(error.contains(&crash_key), "{error}");
+    assert!(daemon.app.crash_cleanup_pending("held-worker"));
+    assert!(daemon.app.crash_cleanup_pending("completed-crash"));
+    assert_eq!(
+        fs2::FileExt::try_lock_exclusive(&lock_probe).unwrap_err().kind(),
+        fs2::lock_contended_error().kind(),
+    );
+
+    let cleanup_key = crash_key.clone();
+    assert!(daemon.relay_jobs.submit_blocking_write(&mut daemon.queue_jobs, &crash_key, move || {
+        RelayOutput::WorkerCrashCleaned { cleanup_key, outcome: crash_cleanup_io(&crash) }
+    }));
     drop(finish_cleanup);
-    daemon.app.join_worker_worktree_cleanups();
-    daemon.app.abandon_crash_cleanup("crashed-worker");
-    assert!(daemon.app.prepare_handoff().await.is_ok());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while daemon.app.worker_cleanup_threads_running() {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    daemon.pending_spawns.push_back(PendingSpawn::Named {
+        request_id: Some(4343), name: "queued-worker".into(), isolate: true,
+        spec: None, task_id: None,
+    });
+    let error = daemon.reexec(&candidate, "next", None, "completed").await.unwrap_err().to_string();
+    assert!(error.contains("queued-worker"), "{error}");
+    assert!(!error.contains(&occurrence), "{error}");
+    assert!(!error.contains(&crash_key), "{error}");
+    daemon.pending_spawns.clear();
+    assert!(!daemon.app.worker_worktree_cleanups_pending());
+    assert!(!daemon.app.crash_cleanup_pending("held-worker"));
+    assert!(!daemon.app.crash_cleanup_pending("completed-crash"));
+    assert!(!daemon.relay_jobs.crash_cleanups.contains_key(&crash_key));
+    fs2::FileExt::try_lock_exclusive(&lock_probe).unwrap();
+    // With nothing live left, an unowned reservation does not stop the handoff.
+    daemon.app.mark_worker_crashed_in_memory("leaked-worker");
+    daemon.app.prepare_handoff().await.unwrap();
+    assert!(!daemon.app.crash_cleanup_pending("leaked-worker"));
 }
 
 const EXEC_TEST: &str = "ui::factory::daemon::runtime::reexec_tests::reexec_adopts_two_panes_and_rolls_back_failed_candidate";

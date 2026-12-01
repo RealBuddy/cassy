@@ -64,6 +64,10 @@ pub use app::provisioning::run_internal_provisioner;
 #[doc(hidden)]
 pub use app::provisioning::launch_provisioner_for_test;
 pub(crate) use app::render_and_ops::epic_workers::{enqueue_context_resume_brief, preflight_spawn_base, spawn_worktree_repo_root};
+#[cfg(test)]
+pub(crate) use app::render_and_ops::epic_workers::{
+    WorkerRetirement, assign_task_to_new_worker_with_review, settle_retired_worker_bindings,
+};
 mod boot;
 mod buffer_backend;
 mod client;
@@ -72,6 +76,7 @@ mod director;
 #[cfg(test)]
 pub(crate) use director::{run_worker_health_probe, WorkerHealthRequest};
 pub(crate) use director::effective_stall_threshold_secs;
+pub(crate) use director::DirectorData;
 #[cfg(test)]
 pub(crate) use director::delivery_marked_ready;
 pub(crate) use director::{enqueue_external_message, enqueue_external_message_for_session, external_response_hint};

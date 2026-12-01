@@ -104,7 +104,7 @@ assert '--package' not in ' '.join(sys.argv), 'browser install must use the lock
 assert sys.argv[1:] in (['exec', '--', 'playwright', 'install', '--no-shell', 'chromium'],
                         ['exec', '--', 'playwright', 'install', '--with-deps', '--no-shell', 'chromium'],
                         ['ci'], ['run', 'visual-qa'],
-                        ['run', 'journeys', '--', '--workers=2', '--retries=0', '--shard=1/6']), sys.argv
+                        ['run', 'journeys', '--', '--workers=2', '--retries=0', '--shard=1/2']), sys.argv
 if 'journeys' in sys.argv:
     report = Path(os.environ['JOURNEY_OUTPUT'])/'report.json'
     report.parent.mkdir(parents=True,exist_ok=True)
@@ -248,7 +248,7 @@ if os.environ.get('EXTRA_OUTPUT') == 'true':
         self.commit()
         seed = self.git('rev-parse', 'HEAD').stdout.strip()
         workflow = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
-        build = next(step for step in workflow['jobs']['fast-validation-web']['steps']
+        build = next(step for step in workflow['jobs']['fast-validation-light']['steps']
                      if step.get('id') == 'build')
         action = yaml.safe_load((ROOT / '.github/actions/classify-required-diff/action.yml').read_text())
         self.assertEqual(action['outputs']['web-dist-check-needed']['value'],

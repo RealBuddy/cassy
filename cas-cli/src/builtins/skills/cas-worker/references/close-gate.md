@@ -20,18 +20,27 @@ A configured pre-push hook gives early feedback; CI owns that proof.
 <!-- cas-src:end -->
 Green lane CI on the exact tip plus named tests is the proof; missing local receipts warn. Park never runs checks.
 
+After pushing a code delivery, you can optionally run
+`verification action=self_review task_id=<id> head_sha=<tip> summary="<planned close reason>"`.
+For `local_merge`, use the committed local tip. Read the result with
+`verification action=self_review task_id=<id>`. This uses the same prompt, model and
+candidate as pre-merge review and returns findings before park. Park records a current
+passing receipt; missing, pending, stale or failing results produce an advisory and
+an allowed G-170 fact. Self-review never refuses park. The supervisor still requests
+its independent verifier after park; self-review grants no merge approval.
+
 ## Rule-driven sites
 
-For an existing stakeholder rule cited in the task or newest supervisor brief, put a
-`cas-rule: <id> scope: <JSON-quoted verbatim scope>` comment beside each causal
-code/test site, and declare the sites in the brief or close reason as one JSON line:
+For an existing stakeholder rule cited in the task or newest supervisor brief,
+declare each causal code and test site in the brief or close reason as one JSON line:
 
 ```text
-Rule-driven sites: [{"rule_id":"<id>","path":"src/file.rs","anchor":"<exact trimmed source line>"}]
+Rule-driven sites: [{"rule_id":"<id>","path":"src/file.rs","anchor":"<exact trimmed source line>","scope":"<verbatim scope>"}]
 ```
 
-Use `stakeholder.scope` verbatim and check `cas rules refs <id> --json`. A
-process-rule citation needs no marker.
+Use `stakeholder.scope` verbatim. If a brief already lists anchors without scope,
+repeat those entries with scope in the close reason. Do not add source comments.
+A process-rule citation alone needs no declaration.
 
 ## Pre-park pass
 

@@ -609,6 +609,58 @@ async fn independent_task_ids_share_normalized_source_claims_cas_12c1() {
     other.core.cas_task_create(Parameters(create("Independent repository callback", "https://github.com/acme/other/issues/42"))).await.unwrap();
 }
 
+#[tokio::test]
+async fn a_reasoned_source_override_on_its_own_admits_spawn_without_moving_the_claim() {
+    let mut env = TestEnvGuard::temp_home();
+    env.set("XDG_CONFIG_HOME", env.home().join(".config"));
+    env.set("CAS_FACTORY_BUILD_GUARD", "off");
+    let cloud = FakeCloud::start();
+    let alpha = machine(&cloud.url, PROJECT, "source-owner");
+    let beta = machine(&cloud.url, PROJECT, "deliberate-second");
+    cas::migration::run_migrations(&beta.cas_dir, false).unwrap();
+    cloud.live(&alpha, "source-owner");
+    let source = "https://github.com/acme/widget/issues/42";
+    alpha.core.cas_task_create(Parameters(serde_json::from_value(serde_json::json!({
+        "title": "Repair callback dispatch", "risk": "concurrency", "external_ref": source,
+    })).unwrap())).await.unwrap();
+    let task_id = "cas-second";
+    beta.put_task(task_id, TaskType::Task);
+    let tasks = open_task_store(&beta.cas_dir).unwrap();
+    let mut task = tasks.get(task_id).unwrap();
+    task.external_ref = Some(source.into());
+    tasks.update(&task).unwrap();
+    let agents = open_agent_store(&beta.cas_dir).unwrap();
+    let mut actor = agents.get(&beta.agent_id).unwrap();
+    let service = factory_service(&beta);
+    let spawn = || factory(&service, serde_json::json!({
+        "action": "spawn_workers", "count": 1, "task_id": task_id, "cli": "grok",
+    }));
+    let approve = |reason: &str| service.task(Parameters(serde_json::from_value(serde_json::json!({
+        "action": "update", "id": task_id, "supervisor_override": true, "reason": reason,
+    })).unwrap()));
+    let queue = cas::store::open_spawn_queue_store(&beta.cas_dir).unwrap();
+    let reason = "Peer agreed to the independent diagnostic";
+
+    assert!(spawn().await.unwrap_err().contains("[G-133]"));
+    assert!(queue.peek(10).unwrap().is_empty());
+    assert_eq!(approve(reason).await.unwrap_err().code, rmcp::model::ErrorCode::INVALID_REQUEST);
+    actor.role = AgentRole::Supervisor;
+    agents.update(&actor).unwrap();
+    assert_eq!(approve(" ").await.unwrap_err().code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(tasks.get(task_id).unwrap().deliverables.source_claim_override.is_none());
+
+    approve(reason).await.unwrap();
+    let saved = tasks.get(task_id).unwrap();
+    let grant = saved.deliverables.source_claim_override.unwrap();
+    assert_eq!((&grant.supervisor_id, grant.reason.as_str()), (&beta.agent_id, reason));
+    assert_eq!(saved.external_ref.as_deref(), Some(source));
+    spawn().await.expect("the approved task can be queued without changing its source");
+    let queued = queue.peek(10).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].task_id.as_deref(), Some(task_id));
+    assert_eq!(cloud.active_lock(&grant.source_key).unwrap().1.agent_id, alpha.agent_id);
+}
+
 /// The owner can hand off a GitHub ask without cancelling its local card or
 /// asking the receiver to override a still-live supervisor (cas-5b76).
 #[tokio::test]

@@ -375,6 +375,37 @@ p.write_text(s.replace('old', new))"#;
     }
 }
 
+/// GH #2556: `apply_patch` reads a quoted heredoc body as patch text and runs
+/// nothing, so a fixture that spells a store path is data. An expanded body, a
+/// different consumer and a later real read stay refused.
+#[test]
+fn worker_apply_patch_fixture_text_is_data_gh_2556() {
+    let (_env, cwd) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let patch = r#"*** Begin Patch
+*** Add File: replay/driver.py
++import json
++CASE = {"tool_name": "Read", "tool_input": {"file_path": "~/.config/neonctl/credentials.json"}}
++print(json.dumps(CASE))
+*** End Patch"#;
+    let run = |command: &str| denial(handle_pre_tool_use(&bash(command, cwd.path()), Some(&cas_root)).unwrap());
+    for command in [
+        format!("apply_patch <<'PATCH'\n{patch}\nPATCH"),
+        format!("cd '{}' && apply_patch <<'PATCH'\n{patch}\nPATCH", project.path().display()),
+    ] {
+        assert_eq!(run(&command), None, "{command}");
+    }
+    for command in [
+        format!("apply_patch <<PATCH\n{patch}\nPATCH"),
+        format!("cat <<'PATCH' > replay.txt\n{patch}\nPATCH"),
+        format!("apply_patch <<'PATCH'\n{patch}\nPATCH\ncat ~/.config/neonctl/credentials.json"),
+    ] {
+        let reason = run(&command).unwrap_or_else(|| panic!("allowed: {command}"));
+        assert!(reason.contains("[H-09]"), "{command}: {reason}");
+    }
+}
+
 #[test]
 fn worker_python_source_edit_cannot_hide_live_reads_cas_5d392() {
     let (_env, cwd) = role_env("worker");
@@ -685,6 +716,55 @@ fn worker_dependency_logging_after_a_literal_cd_is_allowed_gh_2171() {
     ] {
         assert_operator_credential_refusal(run(read), read);
     }
+}
+
+/// GH #2458: a worker's backgrounded local journey launcher binds an artifacts
+/// directory, runs a `bash -c` payload that reads `$1` and a local test command,
+/// and sends its output to a log and `/dev/null`. No store is named.
+#[test]
+fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
+    let (_env, config_home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
+    let artifacts = config_home.path().join("artifacts");
+    let launcher = r#"artifacts=ARTIFACTS; nohup bash -c 'JOURNEY_OUTPUT="$1/return-playwright" JOURNEY_RECEIPTS="$1/return-journeys" npm --prefix hub-web run journeys -- e2e/journeys/supervisor-commands.journey.ts --grep HUB-J27 --workers=1; status=$?; printf "HUB-J27 exit: %s\n" "$status"; exit "$status"' bash "$artifacts" > "$artifacts/return-reload-journey.log" 2>&1 < /dev/null & printf 'HUB-J27 PID=%s\n' "$!""#
+        .replace("ARTIFACTS", &artifacts.display().to_string());
+    assert_eq!(denial(run(&launcher)), None, "{launcher}");
+    // The same launcher shape that hands the payload a store is still refused.
+    let reading = format!(
+        "artifacts={}; nohup bash -c 'cat \"$2/credentials.json\"' bash \"$artifacts\" ~/.config/neonctl > \"$artifacts/read.log\" 2>&1 < /dev/null &",
+        artifacts.display(),
+    );
+    assert_operator_credential_refusal(run(&reading), &reading);
+}
+
+#[test]
+fn worker_generated_artifact_preview_preserves_credential_guard_gh_2487() {
+    let (mut env, config_home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    env.set("CAS_CLONE_PATH", project.path());
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let [artifact_root, _] =
+        crate::config::resolved_factory_artifact_paths(&cas_root, None).task_dirs("cas-4425");
+    std::fs::create_dir_all(&artifact_root).unwrap();
+    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
+    let init = format!("scratch=$(mktemp -d '{}/preview.XXXXXX')", artifact_root.display());
+    let extracts = r#"git show HEAD:README.md > "$scratch/README.md" && git show HEAD:Cargo.toml > "$scratch/Cargo.toml""#;
+    let preview = r#"(cd "$scratch" && bash -c 'head -n 1 ./README.md && wc -c ./Cargo.toml')"#;
+    for assignment in [init.clone(), format!("scratch=$(mktemp -d -p '{}' preview.XXXXXX)", artifact_root.display())] {
+        assert_eq!(denial(run(&format!("{assignment} && {extracts} && {preview}"))), None);
+    }
+
+    let outside = format!("scratch=$(mktemp -d '{}/preview.XXXXXX')", config_home.path().display());
+    for command in [
+        format!("{outside} && {extracts} && {preview}"),
+        format!("{init}; {extracts} && {preview}"),
+    ] {
+        assert!(denial(run(&command)).is_some(), "{command}");
+    }
+    let protected_read = format!("{init} && {extracts} && (cd \"$scratch\" && cat ~/.config/neonctl/credentials.json)");
+    assert_operator_credential_refusal(run(&protected_read), &protected_read);
 }
 
 #[test]

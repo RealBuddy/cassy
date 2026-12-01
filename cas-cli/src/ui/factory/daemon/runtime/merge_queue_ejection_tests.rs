@@ -9,19 +9,21 @@ use crate::ui::factory::daemon::runtime::ci_watch::{
 /// A transport whose failed run has `job` (and optionally `step`), or whose
 /// job lookup errors when `job` is `None`. `ahead` names run 2's job.
 #[derive(Default)]
-struct Fake {
+struct Fake<'log> {
     job: Option<&'static str>,
     step: Option<&'static str>,
-    log: Option<&'static str>,
+    log: Option<&'log str>,
     ahead: Option<&'static str>,
     log_reads: std::cell::Cell<u32>,
+    annotations: &'static [&'static str],
+    flakes: &'static [&'static str],
 }
 
-fn failing_job(transport: &Fake, run_id: Option<u64>) -> Option<String> {
+fn failing_job(transport: &Fake<'_>, run_id: Option<u64>) -> Option<String> {
     FailedRunLookups::default().failing_job(transport, run_id)
 }
 
-impl CiTransport for Fake {
+impl CiTransport for Fake<'_> {
     fn completed_runs(&self) -> Result<Vec<CiRun>, CiWatchError> {
         Ok(Vec::new())
     }
@@ -40,6 +42,12 @@ impl CiTransport for Fake {
     fn failed_log(&self, _: u64) -> Result<Option<String>, CiWatchError> {
         self.log_reads.set(self.log_reads.get() + 1);
         Ok(self.log.map(str::to_string))
+    }
+    fn failed_job_annotations(&self, _: u64) -> Result<Vec<String>, CiWatchError> {
+        Ok(self.annotations.iter().map(|a| a.to_string()).collect())
+    }
+    fn known_flaky_tests(&self, _: u64, _: u64, tests: &[String]) -> Result<Vec<String>, CiWatchError> {
+        Ok(tests.iter().filter(|test| self.flakes.contains(&test.as_str())).cloned().collect())
     }
     fn merge_queue_pull_requests(&self) -> Result<Vec<MergeQueuePullRequest>, CiWatchError> {
         Ok(Vec::new())
@@ -101,6 +109,32 @@ fn failing_job_names_the_job_and_its_failed_step() {
         failing_job(&job_only, Some(1)).as_deref(),
         Some("macOS Check")
     );
+}
+
+/// cas-503b: with one queue retry, a test that fails twice still fails its
+/// shard and is named, by its libtest line or by nextest's `TRY 2 FAIL`
+/// alone. A test that passed on its retry printed its first failure too; it
+/// is not named.
+#[test]
+fn queue_retry_names_only_tests_that_failed_twice_cas_503b() {
+    const RED: &str = "gates::registry_tests::every_registered_refusal_site_emits_its_code";
+    const LOG: &str = "  TRY 1 FAIL [   0.473s] ( 587/2079) cas hub_clean_home_test::keeps_its_pid
+--- TRY 1 STDOUT:        cas hub_clean_home_test::keeps_its_pid ---
+test hub_clean_home_test::keeps_its_pid ... FAILED
+  TRY 1 FAIL [  26.806s] ( 224/2079) cas gates::registry_tests::every_registered_refusal_site_emits_its_code
+test gates::registry_tests::every_registered_refusal_site_emits_its_code ... FAILED
+  TRY 2 PASS [   0.401s] ( 587/2079) cas hub_clean_home_test::keeps_its_pid
+  TRY 2 FAIL [  27.001s] ( 224/2079) cas gates::registry_tests::every_registered_refusal_site_emits_its_code
+     Summary [ 300.000s] 2079 tests run: 2078 passed (1 flaky), 1 failed, 0 skipped
+   FLAKY 2/2 [   0.401s] ( 587/2079) cas hub_clean_home_test::keeps_its_pid
+  TRY 2 FAIL [  27.001s] ( 224/2079) cas gates::registry_tests::every_registered_refusal_site_emits_its_code
+";
+    let shard = Fake { job: Some("Fast Validation — suite shard 2/3"), log: Some(LOG), ..Fake::default() };
+    let lookups = FailedRunLookups::default();
+    lookups.failing_job(&shard, Some(9));
+    assert_eq!(lookups.failing_test_names(Some(9)), [RED]);
+    let status_only: String = LOG.lines().filter(|line| !line.starts_with("test ")).map(|line| format!("{line}\n")).collect();
+    assert_eq!(crate::ui::factory::daemon::runtime::ci_watch::failing_tests(&status_only).collect::<Vec<_>>(), [RED]);
 }
 
 #[test]
@@ -216,4 +250,92 @@ fn deliveries_skip_a_parked_task_whose_pr_merge_is_recorded_cas_c24e() {
     let mut polled: Vec<_> = awaiting_merge_deliveries(&cas_dir).into_iter().map(|d| d.task_id).collect();
     polled.sort();
     assert_eq!(polled, vec!["cas-develop-pr".to_string(), "cas-open-pr".to_string()], "a landed PR is not polled again");
+}
+
+/// cas-dab7: Nov 30's ejections. Run 46458709259 lost its hosted runner and
+/// PR #2673 was removed for `checks_timed_out`; each goes back in the queue
+/// once per head without waking anyone. A red test never does, and a second
+/// exit on the same head, or a requeue GitHub refuses, is relayed.
+#[test]
+fn infra_only_queue_exit_requeues_once_per_head_cas_dab7() {
+    use crate::ui::factory::daemon::runtime::ci_watch::{AheadEntry, MergeQueueEjection};
+    const LOST: &str = "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.";
+    let temp = tempfile::TempDir::new().unwrap();
+    let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+    let store = crate::store::open_task_store_cached(&cas_dir).unwrap();
+    store.add(&cas_types::Task::new("cas-pr".to_string(), "parked".to_string())).unwrap();
+    let exit = |run: Option<u64>, reason: Option<&str>, at: &str| MergeQueueEjection {
+        task_id: "cas-pr".to_string(),
+        worker: "w".to_string(),
+        pr_number: 2667,
+        failed_run_id: run,
+        occurrence: format!("queue-exit:{at}"),
+        head_sha: "b151f79b1".to_string(),
+        ahead: AheadEntry::Clear,
+        removal_reason: reason.map(str::to_string),
+        infra_cause: None,
+    };
+    let lost = Fake { job: Some("suite archive build"), annotations: &[LOST], ..Fake::default() };
+    let lookups = FailedRunLookups::default();
+    let mut runner_lost = exit(Some(46458709259), Some("failed_checks"), "17:06:56Z");
+    runner_lost.infra_cause = lookups.infra_cause(&lost, &runner_lost);
+    assert!(runner_lost.infra_cause.is_some());
+
+    const DOWNLOAD_LOG: &str = include_str!("fixtures/gh-log-failed-46538880750.txt");
+    let download = Fake { job: Some("Merge queue proof / Fast Validation — doctests"), log: Some(DOWNLOAD_LOG), ..Fake::default() };
+    let mut download_failed = exit(Some(46538880750), Some("failed_checks"), "23:45:42Z");
+    lookups.failing_job(&download, download_failed.failed_run_id);
+    download_failed.infra_cause = lookups.infra_cause(&download, &download_failed);
+    assert!(download_failed.infra_cause.is_some());
+    assert_eq!(download.log_reads.get(), 1);
+
+    // A red test is the PR's own failure, whatever else the run reports.
+    const LOG: &str = include_str!("fixtures/gh-log-failed-44882742591.txt");
+    let red = Fake { job: Some("Rust Suite"), log: Some(LOG), annotations: &[LOST], ..Fake::default() };
+    let red_lookups = FailedRunLookups::default();
+    red_lookups.failing_job(&red, Some(7));
+    assert_eq!(red_lookups.infra_cause(&red, &exit(Some(7), Some("failed_checks"), "1")), None);
+    for log in [format!("{DOWNLOAD_LOG}\n{LOG}"), DOWNLOAD_LOG.replace("618", "404"), DOWNLOAD_LOG.replace("exit code 22", "exit code 1")] {
+        let other = Fake { log: Some(&log), ..Fake::default() };
+        assert_eq!(FailedRunLookups::default().infra_cause(&other, &download_failed), None);
+    }
+    // cas-e722: unless every red test is a known flake seen failing elsewhere.
+    const FLAKES: [&str; 2] = [
+        "gates::registry_tests::every_registered_refusal_site_emits_its_code",
+        "mcp::tools::core::task::lifecycle::close_ops::merge_state_gate_tests::retargeted_remote_only_epic_parks_unmerged_delivery_cas_1cc7",
+    ];
+    let flaky = |flakes: &'static [&'static str]| {
+        let transport = Fake { job: Some("Rust Suite"), log: Some(LOG), flakes, ..Fake::default() };
+        let lookups = FailedRunLookups::default();
+        lookups.failing_job(&transport, Some(7));
+        lookups.infra_cause(&transport, &exit(Some(7), Some("failed_checks"), "1"))
+    };
+    assert!(flaky(&FLAKES).is_some(), "every red test is a known flake");
+    assert_eq!(flaky(&FLAKES[..1]), None, "one red test that is not a known flake is the PR's");
+    let plain = Fake { job: Some("Rust Suite"), annotations: &["Process completed with exit code 100."], ..Fake::default() };
+    assert_eq!(FailedRunLookups::default().infra_cause(&plain, &exit(Some(8), Some("failed_checks"), "1")), None);
+
+    let requeued = std::cell::RefCell::new(Vec::new());
+    let run = |ejections: Vec<MergeQueueEjection>, refuse: bool| {
+        let tagged = ejections.into_iter().map(|e| (e, None, false)).collect();
+        requeue_infra_exits(&cas_dir, tagged, |pr, head| {
+            requeued.borrow_mut().push((pr, head.to_string()));
+            if refuse { Err(CiWatchError::Unavailable("refused".to_string())) } else { Ok(()) }
+        }).len()
+    };
+    assert_eq!(run(vec![download_failed.clone()], false), 0, "requeued, not relayed");
+    assert_eq!(run(vec![download_failed], false), 0, "a repeat poll of that exit stays quiet");
+    let mut again = exit(Some(46482927938), Some("failed_checks"), "18:40:00Z");
+    again.infra_cause = runner_lost.infra_cause.clone();
+    assert_eq!(run(vec![again], false), 1, "a second exit on the head is relayed");
+    assert_eq!(*requeued.borrow(), vec![(2667, "b151f79b1".to_string())]);
+
+    // PR #2673: the check timed out and no run failed.
+    let mut timed_out = exit(None, Some("checks_timed_out"), "17:40:55Z");
+    timed_out.pr_number = 2673;
+    timed_out.infra_cause = FailedRunLookups::default().infra_cause(&plain, &timed_out);
+    assert!(timed_out.infra_cause.is_some());
+    assert_eq!(run(vec![timed_out.clone()], true), 1, "a refused requeue is relayed");
+    assert_eq!(run(vec![timed_out], false), 0);
+    assert_eq!(requeued.borrow().len(), 3);
 }

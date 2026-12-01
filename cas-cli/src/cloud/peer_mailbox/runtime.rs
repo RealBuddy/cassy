@@ -188,6 +188,7 @@ impl PeerMailboxRuntime {
                     }
                     let outcome = if let Some(outcome) = train_parks::ingest(&self.cas_dir, recipient, message)? { Some(outcome) }
                     else if let Some(outcome) = verification_answers::ingest(&self.cas_dir, recipient, message)? { Some(outcome) }
+                    else if let Some(outcome) = build_routes::ingest(&self.cas_dir, &self.factory_session, recipient, message)? { Some(outcome) }
                     else { transcript::serve(&self.cas_dir, &mailbox, recipient, message)? };
                     if matches!(outcome, Some(PeerAckOutcome::Delivered)) {
                         crate::efficiency_facts::peer_admitted(&self.cas_dir, message, chrono::Utc::now());

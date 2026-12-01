@@ -45,6 +45,14 @@ impl Front {
         pid_alive(self.pid) && self.starttime.is_none_or(|starttime|
             crate::mcp::daemon::pid_matches_fingerprint(self.pid, starttime))
     }
+
+    fn is_gone(&self) -> bool {
+        use crate::mcp::daemon::{pid_alive, read_pid_starttime};
+        !pid_alive(self.pid)
+            || self.starttime.is_some_and(|expected| {
+                read_pid_starttime(self.pid).is_some_and(|actual| actual != expected)
+            })
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -189,6 +197,23 @@ pub(crate) fn tools_listed(cas_root: &Path, session: &str, worker: &str, pid_ali
     let mut value = String::new();
     let read = File::open(path).and_then(|file| file.take(32).read_to_string(&mut value));
     read.is_err() || value.trim().parse::<u32>().is_ok_and(pid_alive)
+}
+
+/// A launch that actually listed tools and now has no surviving listed front.
+/// The last front's incarnation identifies this outage across daemon restarts.
+pub(crate) fn disconnected_front(
+    cas_root: &Path,
+    session: &str,
+    worker: &str,
+    launch_id: &str,
+) -> Option<(u32, Option<u64>)> {
+    let launch = Launch::read(&marker(cas_root, session, worker)?).ok().flatten()?;
+    if launch.session_id != launch_id {
+        return None;
+    }
+    let last = launch.fronts.last()?;
+    launch.fronts.iter().all(Front::is_gone)
+        .then_some((last.pid, last.starttime))
 }
 
 /// A backend that is not the front's own process lists tools: `backend_pid` is that

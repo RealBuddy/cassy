@@ -161,6 +161,7 @@ fn request(cas_dir: &Path) -> QueueSelectRequest {
         cas_dir: cas_dir.to_path_buf(),
         session_name: "s".into(),
         supervisor_name: "lead".into(),
+        supervisor_cli: cas_mux::SupervisorCli::Claude,
         worker_names: vec!["worker-a".into()],
         dead_workers: Default::default(),
         replacement_workers: Default::default(),
@@ -169,6 +170,22 @@ fn request(cas_dir: &Path) -> QueueSelectRequest {
         deferred_operator_replies: Default::default(),
         adopt_operator_notices: false,
     }
+}
+
+#[test]
+fn codex_snapshot_renders_only_for_rows_that_become_wakes_cas_7a05() {
+    let (_root, cas_dir) = project();
+    let codex = QueueSelectRequest { supervisor_cli: cas_mux::SupervisorCli::Codex, ..request(&cas_dir) };
+    enqueue(&cas_dir, "lead", "unattributed mail stays whole");
+    let whole = super::super::queue_and_events::run_queue_select(&codex, 1).unwrap();
+    assert_eq!(whole.rows.len(), 1);
+    assert!(whole.supervisor_state.is_none());
+    crate::store::open_prompt_queue_store(&cas_dir).unwrap().enqueue_urgent_with_outcome(
+        "director", "lead", "a daemon notice becomes a wake line", Some("s"), None, None, false,
+        Some(&cas_store::QueueOrigin::Daemon),
+    ).unwrap();
+    let wake = super::super::queue_and_events::run_queue_select(&codex, 2).unwrap();
+    assert!(wake.supervisor_state.is_some());
 }
 
 #[test]

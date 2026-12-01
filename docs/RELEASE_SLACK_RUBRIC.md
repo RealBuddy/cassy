@@ -108,7 +108,7 @@ must state the measured time and whether it exceeded the recorded budget.
    Markdown, brief, standalone HTML, PDF and QA evidence under
    `docs/release-reports/`. Verify source fidelity and PDF pagination before
    either top-level message is sent. These local artifacts precede the later
-   upload/link receipt, which needs existing parent messages.
+   upload receipt, which needs existing parent messages.
 2. Post the four messages through Violet in order: the reviewed User top-level,
    User logical reply, Dev top-level, Dev logical reply. A logical reply is one
    body submitted once; Violet may split it into multiple Slack messages under
@@ -117,14 +117,16 @@ must state the measured time and whether it exceeded the recorded budget.
 3. After the four messages (including all returned parts), run
    `CAS_RELEASE_TRAIN_REPORT_RECEIPT=<run-dir>/release-report.receipt
    scripts/release-report-post.py vX.Y.Z <pdf> <html> <user-parent-id> <dev-parent-id>`.
-   It attaches the PDF to the existing User thread through Violet with
-   `kind: file` and links the HTML from the existing Dev thread. Require uploaded-PDF
-   download, decode, page-count and source-hash checks before accepting delivery.
-   Preserve the returned file permalink, User/Dev thread receipts, local PDF
-   SHA-256/size, verified remote PDF SHA-256/size/page count, the HTML SHA-256,
-   both file IDs, the PDF upload's message ID and message permalink, and the
-   local page count in `release-report.receipt` in the run
-   directory. The adapter must download the returned explicit `download_url`, or
+   Through Violet `kind: file`, it attaches the PDF to the existing User thread
+   and, once the PDF is verified, the HTML to the existing Dev thread; the HTML
+   needs no published ref, so a report not yet on `main` or the tag is still
+   delivered. Require uploaded-PDF download, decode, page-count and source-hash
+   checks, and an uploaded-HTML read-back that equals the local bytes, before
+   accepting delivery. Preserve the returned file permalinks, User/Dev thread
+   receipts, local PDF SHA-256/size, verified remote PDF SHA-256/size/page
+   count, local and verified remote HTML SHA-256/size, both file IDs, both
+   upload message IDs and message permalinks, and the local page count in
+   `release-report.receipt` in the run directory. The adapter must download the returned explicit `download_url`, or
    re-read the uploaded file by its returned ID through authenticated `violet_read`
    when the current hub receipt omits a download URL, and compare the bytes and
    decoded page count before writing that receipt. Bound that fallback read
@@ -343,11 +345,11 @@ compatibility snapshot. Neither includes factory plumbing or ticket IDs.
 - [ ] `cas release report <version> --pdf` produced the Markdown, brief, HTML,
   PDF and QA receipt under `docs/release-reports/`; A4/Letter pagination and
   source fidelity passed.
-- [ ] The PDF is attached to the User thread, the HTML is linked from the Dev
-  thread, and `release-report.receipt` records both paths, local PDF
-  SHA-256/size, verified remote PDF SHA-256/size/page count, HTML SHA-256, both
-  file ids, PDF upload message ID/permalink, the User/Dev thread timestamps,
-  file permalink and local PDF page count.
+- [ ] The PDF is attached to the User thread and the HTML to the Dev thread, and
+  `release-report.receipt` records both paths, local PDF SHA-256/size, verified
+  remote PDF SHA-256/size/page count, local and verified remote HTML
+  SHA-256/size, both file ids, both upload message IDs/permalinks, the User/Dev
+  thread timestamps, file permalinks and local PDF page count.
 - [ ] Post 1 (user): punch (was→now) + plain-language details
 - [ ] Post 2 (dev): punch (was→now) + technical details
 - [ ] Both: zero ticket numbers, zero internal-agent narration

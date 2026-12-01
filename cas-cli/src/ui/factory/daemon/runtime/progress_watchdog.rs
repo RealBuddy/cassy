@@ -21,13 +21,6 @@ const QUIET_SECS: i64 = 45 * 60;
 /// the last wake cadence and whether this episode paged the operator.
 static EPISODES: Mutex<Option<HashMap<String, (String, DateTime<Utc>, Option<i64>, bool)>>> = Mutex::new(None);
 
-/// Freeze notices already relayed by this daemon; the relay key also
-/// dedupes them durably across restarts.
-static HELD_REPORTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-/// Parked deliveries held by a train freeze, by train: when the freeze
-/// started and since when it holds, then the held task ids.
-type FreezeHeld = BTreeMap<String, (i64, String, Vec<String>)>;
 type CloseHeld = BTreeMap<String, crate::mcp::tools::core::task::close_refusal::Refusal>;
 
 /// cas-e37f: one sample's reads, gathered off the store writer; only
@@ -36,9 +29,7 @@ pub(crate) struct Observation {
     fingerprint: String,
     waiting: Vec<String>,
     supervisor: crate::supervisor_notices::Recipient,
-    freeze_held: FreezeHeld,
     close_held: CloseHeld,
-    cut_ready: Vec<(cas_types::Task, String)>,
     /// A parked delivery is among the waiting work.
     parked: bool,
     /// Completion edges for parked deliveries a recorded hold explains,
@@ -100,18 +91,11 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
     let peer_branches: HashSet<_> = peer_tasks.iter().filter_map(|id| store.get(id).ok())
         .filter(|task| task.task_type == cas_types::TaskType::Epic)
         .filter_map(|task| task.effective_epic_branch().map(str::to_string)).collect();
-    let mut all_tasks = None;
-    let mut freeze_held = FreezeHeld::new();
     let mut close_held = CloseHeld::new();
     let parked: Vec<_> = tasks.iter().filter(|task| task.status == TaskStatus::AwaitingMerge
         && task.deliverables.factory_branch_anchor.as_deref()
             .is_some_and(crate::factory_delivery_wake::full_sha)).cloned().collect();
     tasks.retain(|task| {
-        if task.task_type == cas_types::TaskType::Epic
-            && crate::mcp::tools::core::workflow::release_freeze::recorded(task).is_some()
-        { return false; }
-        // Like a frozen-train park, these intentional waits have no local
-        // next step. Removing them also resets any previous stall episode.
         if dependency_held.contains(&task.id)
             || task.assignee.as_ref().is_some_and(|who| held_assignees.contains(who))
         {
@@ -122,7 +106,9 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
         if let Some(refusal) = refusals.get(&task.id)
             && !refusal.operator_action_required
         {
-            close_held.insert(task.id.clone(), refusal.clone());
+            if !cas_store::has_active_verification_dispatch(cas_dir, &task.id).unwrap_or(false) {
+                close_held.insert(task.id.clone(), refusal.clone());
+            }
             return false;
         }
         // cas-e239: a blocked operator check is not locally actionable.
@@ -158,19 +144,7 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
         if peer_branches.contains(target) || cas_dir.parent().is_some_and(|repo| delivery_is_contained(repo, task, target)) {
             return false;
         }
-        // cas-1f65: lifting a release freeze is an explicit decision; a repair may
-        // still merge under a red, so it stays actionable here.
-        use crate::mcp::tools::core::workflow::release_freeze;
-        if task.labels.iter().any(|label| label == release_freeze::REPAIR_LABEL) {
-            return true;
-        }
-        let trains = all_tasks.get_or_insert_with(|| store.list(None).unwrap_or_default());
-        let target = crate::mcp::tools::core::task::repo_context::effective_epic_ref(cas_dir, target);
-        let Some((train, freeze)) = release_freeze::frozen_target(cas_dir, trains, &target) else { return true };
-        freeze_held.entry(train.id.clone())
-            .or_insert_with(|| (freeze.at.timestamp(), release_freeze::frozen_since(&train, &freeze), Vec::new()))
-            .2.push(task.id.clone());
-        false
+        true
     });
     // Recorded holds already explain these deliveries. Decide their
     // completion edges here, git included; `apply` only persists them.
@@ -179,35 +153,6 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
             .inspect_err(|error| tracing::warn!(task_id=%held.id, %error, "held delivery completion wake unavailable"))
             .ok().flatten())
         .collect();
-    // A train belongs to its verification owner, even when no task assignee
-    // remains after its last child merges. Older explicitly owned trains have
-    // only the release-train branch, without the newer label.
-    let mut ready_trains = HashSet::new();
-    let mut cut_ready = Vec::new();
-    for train in store.list(None).ok()? {
-        if train.task_type != cas_types::TaskType::Epic
-            || !matches!(train.status, TaskStatus::Open | TaskStatus::InProgress)
-            || !(crate::mcp::tools::core::task::release_train::is_release_train(&train)
-                || train.effective_epic_branch().is_some_and(|lane| lane.starts_with("epic/release-train-")))
-            || !train.epic_verification_owner.as_ref().is_some_and(|owner| owner == &supervisor.id || owner == &supervisor.name)
-            || peer_tasks.contains(&train.id)
-            || is_held(&train.notes)
-            || close_held.contains_key(&train.id)
-            || crate::mcp::tools::core::workflow::release_freeze::recorded(&train).is_some()
-        { continue; }
-        let children = store.get_subtasks(&train.id).ok()?;
-        if !children.iter().any(|child| child.status == TaskStatus::Closed)
-            || children.iter().any(|child| matches!(child.status, TaskStatus::InProgress | TaskStatus::AwaitingMerge))
-        { continue; }
-        ready_trains.insert(train.id.clone());
-        if let Some(tip) = crate::train_guardrails::train_repo_root(cas_dir, &train).ok()
-            .and_then(|repo| crate::git_evidence::resolve_ref_commit_sha(&repo, train.effective_epic_branch()?))
-        {
-            cut_ready.push((train.clone(), tip));
-        }
-        tasks.retain(|task| task.id != train.id);
-        tasks.push(train);
-    }
     let unwatched = match find_unwatched(cas_dir, &tasks, now) {
         Ok(unwatched) => unwatched,
         Err(error) => { tracing::warn!(%error, "delivery wake coverage unavailable"); return None; }
@@ -218,9 +163,6 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
     let mut fingerprint: Vec<String> = tasks.iter()
         .map(|task| format!("{} {} {}", task.id, task.status, task.updated_at.to_rfc3339())).collect();
     let waiting = tasks.iter().map(|task| {
-        if ready_trains.contains(&task.id) {
-            return format!("- Train {} has merged work and no children in flight: run tip CI and freeze; resolve any remaining open rows before the cut.", task.id);
-        }
         let title: String = task.title.chars().take(70).collect();
         let gate = refusals.get(&task.id).map(|refusal| format!(
             "\n  operator action required; code={}; next_action={}",
@@ -253,8 +195,8 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
         fingerprint.push(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     Some(Observation {
-        fingerprint: fingerprint.join("\n"), waiting, supervisor, freeze_held, close_held,
-        cut_ready, held, unwatched,
+        fingerprint: fingerprint.join("\n"), waiting, supervisor, close_held,
+        held, unwatched,
         parked: tasks.iter().any(|task| task.status == TaskStatus::AwaitingMerge),
     })
 }
@@ -272,31 +214,6 @@ fn report_close_held(cas_dir: &Path, held: CloseHeld) {
     }
 }
 
-/// Tell the supervisor once per freeze which deliveries it holds and who
-/// lifts it, so a frozen train is never reported as a stall.
-// gate[N-01 notice]: Train-freeze held
-fn report_freeze_held(cas_dir: &Path, held: FreezeHeld) {
-    let mut reported = HELD_REPORTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let reported = reported.get_or_insert_with(HashSet::new);
-    for (train, (at, since, mut ids)) in held {
-        let key = format!("train-freeze-held:{train}:{at}");
-        if reported.contains(&key) {
-            continue;
-        }
-        ids.sort();
-        let detail = format!(
-            "Parked for a frozen release train, so not a stall: {}. {since}. The operator lifts it with Lift freeze on the {train} train card in Commander, or the train's supervisor with train_freeze decision=lift and a reason; publishing the release also ends it. The progress watchdog will not chase these deliveries or page the operator for them.",
-            ids.join(", ")
-        );
-        if matches!(
-            super::lifecycle::enqueue_worker_attention_relay_detail_with_key(cas_dir, "progress_operator_held", "supervisor",
-                None, None, |_| detail.clone(), &key, Some(&key)),
-            super::lifecycle::WorkerAttentionRelayOutcome::Persisted { .. }
-        ) {
-            reported.insert(key);
-        }
-    }
-}
 
 /// Whether the newest decision in `notes` is a `DECISION HOLD`; any later
 /// decision lifts it. Entries start at a `[YYYY-MM-DD HH:MM] ` line.
@@ -343,7 +260,7 @@ pub(crate) fn sweep(cas_dir: &Path, session: &str, now: DateTime<Utc>) {
 
 /// The sample's writes, on the store writer: wake edges, notices and pages.
 pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observation: Observation) {
-    let Observation { fingerprint, waiting, supervisor, freeze_held, close_held, cut_ready, parked, held, unwatched } = observation;
+    let Observation { fingerprint, waiting, supervisor, close_held, parked, held, unwatched } = observation;
     // Preserve held deliveries' own notices, and leave durable completion
     // edges ready for the hold's lift.
     for plan in &held {
@@ -355,22 +272,11 @@ pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observati
         tracing::warn!(%error, "delivery wake coverage unavailable");
         return;
     }
-    report_freeze_held(cas_dir, freeze_held);
     report_close_held(cas_dir, close_held);
     let mut episodes = EPISODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let episodes = episodes.get_or_insert_with(HashMap::new);
     // A project hold is the operator's own stop, not a stall.
     let open = !waiting.is_empty() && !cas_store::project_hold::is_held(cas_dir);
-    if open {
-        for (train, tip) in cut_ready {
-            if let Err(error) = crate::supervisor_notices::release_action(cas_dir, &train,
-                crate::supervisor_notices::ReleaseNoticePhase::CutReady, &tip,
-                &format!("Train {} has merged work and no children in flight: run tip CI and freeze; resolve any remaining open rows before the cut.", train.id))
-            {
-                tracing::warn!(train_id=%train.id, %error, "train readiness notice unavailable");
-            }
-        }
-    }
     let episode = episodes.entry(session.to_string()).or_insert_with(|| (fingerprint.clone(), now, None, false));
     if !open || episode.0 != fingerprint {
         *episode = (fingerprint, now, None, false);
@@ -444,68 +350,6 @@ fn report_unwatched(cas_dir: &Path, unwatched: &[(String, String, cas_types::Age
 mod tests {
     use cas_types::{Agent, AgentRole, AgentStatus, Task, TaskStatus};
 
-    #[test]
-    fn final_child_merge_keeps_owned_train_waking_and_paging_cas_2ba4() {
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        for labelled in [false, true] {
-            let session = format!("last-child-2ba4-{labelled}");
-            env.set("CAS_FACTORY_SESSION", &session);
-            let project = env.home().join(&session);
-            std::fs::create_dir_all(&project).unwrap();
-            for args in [
-                vec!["init", "-q", "-b", "epic/release-train-overnight-2ba4"],
-                vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed", "--allow-empty"],
-            ] {
-                let output = std::process::Command::new("git").current_dir(&project).args(args).output().unwrap();
-                assert!(output.status.success(), "{output:?}");
-            }
-            let root = crate::store::init_cas_dir(&project).unwrap();
-            let agents = crate::store::open_agent_store(&root).unwrap();
-            for (id, role) in [("owner-2ba4", AgentRole::Supervisor), ("worker-2ba4", AgentRole::Worker)] {
-                let mut agent = Agent::new_with_role(id.into(), id.into(), role);
-                agent.factory_session = Some(session.clone());
-                agents.register(&agent).unwrap();
-            }
-            let tasks = crate::store::open_task_store_local(&root).unwrap();
-            let mut train = Task::new("cas-train-2ba4".into(), "Overnight train".into());
-            train.task_type = cas_types::TaskType::Epic;
-            train.epic_verification_owner = Some("owner-2ba4".into());
-            train.branch = Some("epic/release-train-overnight-2ba4".into());
-            if labelled {
-                train.labels.push("release-train".into());
-                train.assignee = Some("owner-2ba4".into());
-            }
-            tasks.add(&train).unwrap();
-            let mut child = Task::new("cas-child-2ba4".into(), "Last delivery".into());
-            child.assignee = Some("worker-2ba4".into());
-            child.status = TaskStatus::AwaitingMerge;
-            tasks.add(&child).unwrap();
-            tasks.add_dependency(&cas_types::Dependency::new(child.id.clone(), train.id.clone(), cas_types::DependencyType::ParentChild)).unwrap();
-            let queue = crate::store::open_prompt_queue_store(&root).unwrap();
-            let now = chrono::Utc::now();
-            let sweep = |minutes| super::sweep(&root, &session, now + chrono::Duration::minutes(minutes));
-            sweep(0);
-            sweep(45);
-            child.status = TaskStatus::Closed;
-            tasks.update(&child).unwrap();
-            for minutes in [50, 95, 140, 141] { sweep(minutes); }
-            let rows = queue.peek_all(50).unwrap();
-            let ready: Vec<_> = rows.iter().filter(|row| row.prompt.contains("kind=\"release_cut_ready\"")).collect();
-            assert_eq!(ready.len(), 1, "{rows:?}");
-            assert_eq!(rows.iter().filter(|row| row.target == "owner-2ba4").count(), 4, "{rows:?}");
-            assert!(ready.iter().all(|row| row.target == "owner-2ba4" && row.prompt.contains(&train.id)));
-            assert_eq!(rows.iter().filter(|row| row.target == "operator").count(), 1);
-            // A recorded freeze or a foreign owner ends local chasing.
-            train.labels.push(format!("release-train-frozen:{}:{}", now.timestamp(), "a".repeat(40)));
-            tasks.update(&train).unwrap();
-            sweep(185);
-            train.labels.retain(|label| !label.starts_with("release-train-frozen:"));
-            train.epic_verification_owner = Some("peer-owner".into());
-            tasks.update(&train).unwrap();
-            sweep(230);
-            assert_eq!(queue.peek_all(50).unwrap().len(), rows.len());
-        }
-    }
 
     #[test]
     fn unreadable_refusal_does_not_hide_other_work_cas_6583() {
@@ -1048,75 +892,6 @@ mod tests {
         }
     }
 
-    /// cas-1f65: the Nov 9 overnight. A train frozen for release (lift is
-    /// operator-only) holds two parked children. The supervisor hears once
-    /// that the freeze holds them and who lifts it; nothing is chased as a
-    /// stall or paged. After the lift they are local work again.
-    #[test]
-    fn deliveries_held_by_a_train_freeze_are_reported_once_not_paged_cas_1f65() {
-        use crate::mcp::tools::core::workflow::release_freeze;
-        const SESSION: &str = "frozen-train-1f65";
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        env.set("CAS_FACTORY_SESSION", SESSION);
-        let repo = env.home().join("project");
-        std::fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git").current_dir(&repo)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
-        let lane = "epic/release-train-vnext-cas-db63";
-        git(&["branch", lane]);
-        git(&["checkout", "-q", "-b", "factory/delivery"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "delivery"]);
-        let anchor = git(&["rev-parse", "HEAD"]);
-        let cas_dir = crate::store::init_cas_dir(&repo).unwrap();
-        let agents = crate::store::open_agent_store(&cas_dir).unwrap();
-        for (name, role) in [("ready-cobra-72", AgentRole::Supervisor), ("bright-hound-47", AgentRole::Worker)] {
-            let mut agent = Agent::new(format!("{name}-id"), name.into());
-            (agent.role, agent.factory_session) = (role, Some(SESSION.into()));
-            agents.register(&agent).unwrap();
-        }
-        let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
-        let mut train = Task::new("cas-db63".into(), "Release train vNEXT".into());
-        (train.task_type, train.labels, train.branch) =
-            (cas_types::TaskType::Epic, vec!["release-train".into()], Some(lane.into()));
-        tasks.add(&train).unwrap();
-        for id in ["cas-0f47", "cas-1d99"] {
-            let mut task = Task::new(id.into(), "Parked train child".into());
-            (task.status, task.assignee) = (TaskStatus::AwaitingMerge, Some("bright-hound-47".into()));
-            task.deliverables.factory_branch_anchor = Some(anchor.clone());
-            task.deliverables.work_target = Some(cas_types::WorkTarget {
-                repo_selector: "project:fixture".into(), target_branch: lane.into(),
-            });
-            tasks.add(&task).unwrap();
-        }
-        release_freeze::freeze(&cas_dir, "cas-db63", "operator", None).unwrap();
-        let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
-        let now = chrono::Utc::now();
-        for minutes in [0, 45, 90, 135, 180] {
-            super::sweep(&cas_dir, SESSION, now + chrono::Duration::minutes(minutes));
-        }
-        let rows = queue.peek_all(50).unwrap();
-        assert!(rows.iter().all(|row| row.target != "operator" && !row.prompt.contains("progress_stalled")),
-            "a frozen train is not a stall: {rows:?}");
-        let held: Vec<_> = rows.iter().filter(|row| row.prompt.contains("kind=\"progress_operator_held\"")).collect();
-        assert_eq!(held.len(), 1, "one notice per freeze: {rows:?}");
-        assert_eq!(held[0].target, "ready-cobra-72");
-        assert!(["cas-0f47", "cas-1d99", "cas-db63"].iter().all(|id| held[0].prompt.contains(id)), "{}", held[0].prompt);
-
-        // The lift makes them mergeable here again: an ordinary stall.
-        release_freeze::lift(&cas_dir, "cas-db63", "operator").unwrap();
-        for minutes in [181, 226, 271] {
-            super::sweep(&cas_dir, SESSION, now + chrono::Duration::minutes(minutes));
-        }
-        let rows = queue.peek_all(50).unwrap();
-        assert_eq!(rows.iter().filter(|row| row.prompt.contains("progress_stalled")).count(), 2, "{rows:?}");
-        assert_eq!(rows.iter().filter(|row| row.target == "operator").count(), 1, "{rows:?}");
-    }
 
     /// GH #1500 / #1302: an overnight with a live, heartbeating but silent
     /// peer and an idle supervisor whose only wake is event-based. The
