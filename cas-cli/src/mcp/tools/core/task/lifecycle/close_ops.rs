@@ -16,6 +16,7 @@ pub(crate) use task_attribution::squash_receipt_qa_anchor;
 mod evidence_only;
 mod delivery_evolution;
 mod delivery_git;
+mod gate_allocations;
 mod snapshot_approval;
 mod rule_references;
 mod dead_code;
@@ -8487,6 +8488,15 @@ impl CasCore {
                     });
                     let tip_is_pushed = unpushed_refusal.is_none();
                     gate_refusals.extend(unpushed_refusal);
+                    if tip_is_pushed
+                        && let Some(tip) = anchor.as_deref()
+                        && let Err(error) = gate_allocations::check(
+                            &close_project_root, task_store.as_ref(), &task,
+                            &resolved_parent_branch, tip,
+                        )
+                    {
+                        gate_refusals.push(crate::gates::tag("G-160", error));
+                    }
                     let mut parking = task.clone();
                     let park_anchor = anchor.clone();
 

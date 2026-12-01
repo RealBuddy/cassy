@@ -1286,7 +1286,7 @@ impl GitOperations {
                 };
             }
         };
-        // gate[G-160 merge-admission integrity]: Combined-tree gate registry validity before merge publication
+        // gate[G-160 merge-admission integrity]: Gate registry collisions before park or merge publication
         // A moved target can add the same id in a different file without a
         // Git conflict or a change to the delivery's approved patch. Check
         // the exact combined tree, including any peer-publication retry,
