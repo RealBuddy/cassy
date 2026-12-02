@@ -431,6 +431,7 @@ impl BuildImage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SupervisorBuildState {
     Current,
@@ -438,7 +439,8 @@ pub enum SupervisorBuildState {
     Unverified,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SupervisorBuildBadge {
     state: SupervisorBuildState,
     #[serde(skip_serializing_if = "Option::is_none")]
