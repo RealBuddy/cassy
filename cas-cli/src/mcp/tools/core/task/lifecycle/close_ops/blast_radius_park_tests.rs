@@ -807,7 +807,8 @@ async fn rendered_fast_lane_batch_park_requires_visual_evidence() {
     let refusal = call(&f.worker, serde_json::json!({
         "action": "close", "id": ID, "reason": "Localization delivered", "commit_receipt": head,
     })).await;
-    assert!(crate::gates::codes_in(&refusal).contains(&"G-171"));
+    assert!(crate::gates::codes_in(&refusal).contains(&"G-171"), "{refusal}");
+    assert_eq!(f.task().status, TaskStatus::InProgress, "{refusal}");
 }
 
 /// cas-5ea7, through the real close: an eligible hotfix parks with its QA
