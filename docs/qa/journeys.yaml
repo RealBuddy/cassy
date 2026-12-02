@@ -3289,6 +3289,17 @@ bug_families:
     tasks: [cas-2cfb]
     journeys: [FACTORY-MERGE]
     invariants: []
+  release-merge-without-queue:
+    title: Release pull requests can merge without a queue
+    statement: When main has no merge queue, the release script merges the prepared PR at its exact head after required checks pass, without waiting if no checks are required.
+    tasks: [cas-3c9b]
+    journeys: [CLI-RELEASE]
+    invariants: []
+  supervisor-build-badge:
+    title: Supervisor badge misreports when MCP needs a restart
+    tasks: [cas-e5923]
+    invariants: [HUB-J3-SUPERVISOR-VERSIONS]
+    journeys: [HUB-J3]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

@@ -1356,6 +1356,12 @@ Workers can request `verification action=self_review` for their own delivery bef
 
 A peer's parked delivery can merge from its recorded origin commit even if the merging machine has a stale record for a checkout that no longer exists. Live worktrees keep their existing ownership and checkout protections; the normal source, review, and CI checks still apply.
 
+Factory supervisors record the launch brief they start with. An in-place Cassy
+update compares it with the installed brief and schedules a restart only when
+it changed. The supervisor waits for a clean, idle boundary, resumes its
+handoff, and leaves existing workers, tasks, and leases in place. A supervisor
+launched before digest support keeps running until its next normal restart.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1604,6 +1610,8 @@ Host-wide disk cleanup can read projects created before task review dispatch tra
 - The config editor's `--modified` view omits the built-in QA path list unless the project changes it.
 
 Factory merge receipts and their supervisor notices distinguish held or refused attempts from completed merges. Only a recorded merge commit is reported as completed.
+
+Commander supervisor cards and headers mark a restart only when MCP deferred its upgrade. A compatible older MCP relay can keep serving the current backend without a restart, and an older launch build alone does not change the badge. `coordination action=whoami` lists the installed build and the builds for the factory daemon, MCP front end, MCP backend, and supervisor launch prompt.
 
 ## Authoritative Sources
 

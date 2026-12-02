@@ -7,6 +7,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.69.0] - 2026-12-02
+
+### Fixed — Releases
+
+- **Release cuts without a merge queue** — `scripts/release.sh` merges the release PR directly after its required checks pass, or immediately when none are configured.
+
+### Fixed — Factory
+
+- **Supervisor notices wake an idle supervisor** — Was: a landed or refused merge's outcome and several other notices waited, sometimes over an hour, until something else woke the supervisor. Now: every Cassy supervisor notice wakes it when it arrives.
+- **Main CI red is seen on the next poll** — Was: the CI watcher read GitHub's status-filtered run list, which left a red main run out for 55 minutes. Now: it reads the plain run list and relays the red run on the next poll.
+
+### Added — Factory
+
+- **Automatic supervisor instruction reloads** — After an in-place update,
+  supervisors with a changed launch brief restart at an idle boundary, without
+  restarting their workers. Unchanged briefs leave the supervisor running.
+  Detection starts after the supervisor's first launch with digest support.
+
+### Fixed — Commander
+
+- **Supervisor badge compilation** — Derive the equality and test schema traits required by Hub sessions.
+- **Supervisor restart badge** — The card and header flag a deferred MCP upgrade without asking for a restart just because the launch build is older. `coordination action=whoami` reports each running piece separately.
+
 ## [4.68.1] - 2026-12-02
 
 ### Changed — Factory
