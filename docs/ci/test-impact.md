@@ -4,11 +4,11 @@ Factory pushes and epic-targeted PRs run import/dependency-selected nextest test
 in the existing Scoped Validation lanes. Default-branch PRs run the required
 Fast Validation admission lane and an advisory macOS notice. macOS Check does
 not run on merge-group events; Release Prebuild proves macOS before publication. The fast-admission gate decides
-which factory lane executes; it does not change the test selector. The queue and
-frozen-train full set still build one complete workspace archive and run it unfiltered
-across three `count:N/3` shards. Doctests, non-queue Darwin checks, snapshot-input routing
-and protected main-push receipt reuse retain their existing gates. Scheduled/manual and
-unvalidated direct-main safety runs also keep exhaustive validation.
+which factory lane executes; it does not change the test selector. Main pushes and
+merge-queue entries also select their suite tests (see "Main suite selection" below).
+Doctests, non-queue Darwin checks, snapshot-input routing and protected main-push
+receipt reuse retain their existing gates. The weekly schedule and manual dispatches
+run the whole workspace suite.
 
 `python3 scripts/ci-test-impact.py plan --base-sha <base> --out plan.json`
 inspects the committed merge-base diff without invoking Cargo. It selects changed
@@ -63,3 +63,34 @@ factory/PR sample windows to evaluate the CI-time acceptance criterion; fixture
 runtime or fewer selected modules alone is not evidence of a faster CI median.
 Run `python3 scripts/test-ci-test-impact.py` and `scripts/test-ci-test-tiers.sh`
 for Git/transport/execution fixtures without compiling Rust.
+
+## Main suite selection
+
+On a main push or merge-queue entry, the Fast Validation suite build runs
+`python3 scripts/ci-test-impact.py lane --phase suite`. The base is the push's own
+`github.event.before`, or `merge_group.base_sha` in the queue, and it is trusted on
+main. The job builds one archive of only the selected test targets. It runs those
+tests in one shard per 500 tests, with at most three shards. The Test Compile Guard
+job runs `cargo check --workspace --tests` on every non-docs main push and queue
+entry, whatever its diff class (a version bump included), and Fast Validation
+requires it. When nothing is selected, no shard runs. The job summary and a notice
+state the scope, the reason, the base, the test count and the nextest filter.
+
+The plan ignores two kinds of change:
+
+- A `Cargo.lock` or `Cargo.toml` change that only alters workspace package versions.
+  So a release's version bump neither forces the workspace nor selects the bumped crates.
+- Changes under `hub-web/dist/`, like other contract paths. A Rust test that names one
+  is still selected.
+
+A workspace plan keeps the full archive and three shards. So does a non-empty
+selection that counts zero tests, or one that cannot be counted. It never becomes
+an empty passing run. A selected run does not save a reusable full-gate receipt and
+skips the MCP store-untouched guard. Its recall receipts record `role=selected`.
+
+`scripts/release.sh` waits for the `Fast Validation` check at the exact release SHA.
+The per-push gate (workspace compile plus affected tests) satisfies it. The weekly
+schedule and `workflow_dispatch` run the full workspace suite, and nothing requires
+that run. When it fails, the fan-in opens one `ci-full-suite` issue, or comments on
+the open one, instead of blocking. A manual `full-validation.yml` run reports as
+`Manual full suite`; only a queue entry answers the required `Fast Validation` check.

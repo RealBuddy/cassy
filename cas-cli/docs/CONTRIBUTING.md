@@ -4407,10 +4407,12 @@ on Darwin. Release Prebuild's `build-macos` remains the pre-publish macOS proof;
 its queue builds are non-required and publication still requires packaged-asset
 audits (see the [release-flow map](../../docs/ci/release-fast-publication.md)).
 Direct pushes, bypass merges, receipt lookup failures, and changed trees still
-run every lane. The non-required full/heavy tier (Clippy, Test Compile Guard, Build
-Benchmark, and both Panic Isolation profiles) belongs only to
-supervisor-controlled main pushes, schedules, or manual dispatches—never
-factory/*, epic/*, tags, or pull requests. Keep this policy pinned by
+run every lane. The non-required full/heavy tier (Clippy, Build Benchmark, and
+both Panic Isolation profiles) belongs only to supervisor-controlled main pushes,
+schedules, or manual dispatches—never factory/*, epic/*, tags, or pull requests.
+Test Compile Guard is the one workspace compile check: it also runs on queue
+entries, and Fast Validation requires it on main pushes and queue entries,
+whose suites run only the affected tests. Keep this policy pinned by
 `scripts/test-ci-test-tiers.sh`, rather than relying on convention.
 [Change-scoped CI](../../docs/ci/test-impact.md) describes selection, additive
 failure history, count/time receipts and full-suite recall measurements. Docs-only

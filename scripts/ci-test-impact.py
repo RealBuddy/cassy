@@ -119,6 +119,22 @@ def modules(root):
     return edges
 
 
+def version_only(root, base, path):
+    """True when a manifest or Cargo.lock differs only in workspace versions."""
+    def load(revision):
+        data = tomllib.loads(git(root, "show", f"{revision}:{path}"))
+        rows = data.get("package")
+        # A lockfile's workspace members are its packages without a source.
+        for row in rows if isinstance(rows, list) else [rows, data.get("workspace", {}).get("package")]:
+            if isinstance(row, dict) and "source" not in row:
+                row.pop("version", None)
+        return data
+    try:
+        return load(base) == load("HEAD")
+    except (subprocess.CalledProcessError, tomllib.TOMLDecodeError):
+        return False
+
+
 def full(plan, reason):
     plan.update(mode="workspace", reasons=plan["reasons"] + [reason], commands=[{"package": "*", "args": ["--workspace"], "stems": None}])
     return plan
@@ -238,6 +254,12 @@ def plan(root, base, zero, history, delivery=False):
             result["base"] = git(root, "merge-base", base, "HEAD")
         output = subprocess.check_output(["git", "diff", "--name-only", "-z", result["base"], "HEAD"], cwd=root)
         result["paths"] = output.decode().split("\0")[:-1]
+        # cas-9b47: a release bumps only `version = "..."` in Cargo.lock and the
+        # member manifests. That is no build-policy change, so it neither forces
+        # the workspace nor selects the bumped crates.
+        result["version_bumps"] = [path for path in result["paths"] if (path == "Cargo.lock" or path.endswith("Cargo.toml"))
+                                   and version_only(root, result["base"], path)]
+        result["paths"] = [path for path in result["paths"] if path not in result["version_bumps"]]
         crates, edges = workspace(root)
         mapping = inventory(root, crates["cas"][1])
         sources = {stem: integration_sources(root, stem) for stem in mapping}
@@ -255,7 +277,10 @@ def plan(root, base, zero, history, delivery=False):
             # Commander e2e specs, helpers and the hub double never compile into
             # Rust; lane-journeys runs them. Only a Rust test naming one is
             # selected, so a journey-only diff runs no Rust (cas-a658).
-            if path.startswith(("scripts/", ".github/", "hub-web/e2e/")):
+            # hub-web/dist is the committed Commander bundle a release rebuilds;
+            # classify-ci-diff.sh already treats hub-web-only diffs as Rust-
+            # unaffected, so only a Rust test naming the bundle is selected.
+            if path.startswith(("scripts/", ".github/", "hub-web/e2e/", "hub-web/dist/")):
                 contract_paths.append(path)
                 continue
             if path in {"Cargo.toml", "Cargo.lock", ".config/nextest.toml"} or path.startswith((".cargo/", "vendor/")):
@@ -914,14 +939,60 @@ def lane_overrun(root, args):
     return 1
 
 
+# cas-9b47: the main suite keeps its three hosted shards at most.
+SUITE_SHARDS = 3
+
+
+def suite(root, args):
+    """Main-push and merge-queue suite selection (cas-9b47): archive and
+    shard only the tests the push base selects. A whole-workspace plan, or a
+    selection that counts zero tests, leaves the full archive to the job."""
+    selection = plan(root, args.base_sha, args.zero_base_ref, args.history, delivery=True)
+    split = lane_split(root, selection)
+    scope, tests, shards, expression = "full", 0, SUITE_SHARDS, ""
+    if selection["mode"] == "scoped" and not split["lane"]:
+        scope, shards, why = "selected", 0, "no affected test"
+    elif selection["mode"] == "scoped":
+        status = subprocess.run([os.environ.get("CARGO", "cargo"), "nextest", "archive", *split["build"],
+                                 "--archive-file", args.archive], cwd=root).returncode
+        if status:
+            return status
+        try:
+            tests, why = lane_count(root, split["build"], split["lane"]), "the selection counts zero tests"
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            why = f"the selection could not be counted: {error}"
+        if tests:
+            scope, shards, expression = "selected", min(SUITE_SHARDS, -(-tests // SHARD_TESTS)), split["lane"]
+            why = f"{tests} affected tests"
+    else:
+        why = "; ".join(selection["reasons"]) or "workspace plan"
+    base = "merge-queue base" if os.environ.get("GITHUB_EVENT_NAME") == "merge_group" else "push before"
+    print(f"::notice title=Suite selection::{scope}: {why}; {shards} shard(s); base {args.base_sha or 'none'} ({base})")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as handle:
+            handle.write(f"\n### Suite selection\n\n- Scope: **{scope}** ({why}); {tests} tests in {shards} shard(s)\n"
+                         f"- Base: `{args.base_sha or 'none'}` ({base}); merge-base `{selection.get('base', 'unresolved')}`\n"
+                         f"- Plan: {selection['mode']} ({'; '.join(selection['reasons']) or 'delivery range'}); "
+                         f"{len(selection['paths'])} changed paths; version bumps ignored: {len(selection.get('version_bumps', []))}\n"
+                         f"- Filter: `{expression or 'all()'}`\n")
+    if args.github_output:
+        values = {"scope": scope, "shards": json.dumps(list(range(1, shards + 1))), "filter": expression, "tests": str(tests)}
+        with open(args.github_output, "a") as handle:
+            handle.writelines(f"{key}={value}\n" for key, value in values.items())
+    return 0
+
+
 def lane(root, args):
     """Lane CI phases: plan, build (one archive of the selection), shard (a
     partition of the lane tests), attribute (rerun a shard's failures at the
-    base) and overrun."""
+    base), overrun and suite (the main suite's selection)."""
     out = Path(args.out)
     outputs = {}
     if args.phase == "overrun":
         return lane_overrun(root, args)
+    if args.phase == "suite":
+        return suite(root, args)
     if args.phase == "plan":
         selection = plan(root, args.base_sha, args.zero_base_ref, args.history, delivery=True)
         # cas-0e97: infer from the resolved merge-base, never the raw BASE_SHA,
@@ -1072,7 +1143,7 @@ def main():
     parser.add_argument("mode", choices=["plan", "run", "history", "record", "summarize", "lane", "web-attribute"])
     parser.add_argument("--web-report")
     parser.add_argument("--web-run")
-    parser.add_argument("--phase", choices=["plan", "build", "shard", "attribute", "overrun"], default="plan")
+    parser.add_argument("--phase", choices=["plan", "build", "shard", "attribute", "overrun", "suite"], default="plan")
     parser.add_argument("--archive", default="lane-impact.tar.zst")
     parser.add_argument("--shard", default="1/1")
     parser.add_argument("--github-output", default="")
@@ -1084,6 +1155,7 @@ def main():
     parser.add_argument("--log", action="append", default=[])
     parser.add_argument("--status", type=int, default=0)
     parser.add_argument("--elapsed", type=float, default=0)
+    parser.add_argument("--role", choices=["full", "selected"], default="full")
     args = parser.parse_args()
     if args.mode == "summarize":
         receipts = [json.loads(Path(path).read_text()) for path in args.log]
@@ -1115,7 +1187,7 @@ def main():
     if args.mode == "record":
         # An externally executed archive/profile needs its own producer identity;
         # legacy recall-only receipts cannot safely stand in for base proof.
-        record(selection, args.log, args.status, args.elapsed, args.out, "full")
+        record(selection, args.log, args.status, args.elapsed, args.out, args.role)
         return 0
     selection["configuration"] = proof_configuration(root)
     started = time.monotonic()

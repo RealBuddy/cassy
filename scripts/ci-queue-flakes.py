@@ -193,7 +193,7 @@ def run(args):
                    '--archive-file',str(repo/'fast-validation-suite.tar.zst'),
                    '--workspace-remap',str(repo),'--no-fail-fast','--profile','queue',
                    '--retries','1' if os.environ.get('GITHUB_EVENT_NAME')=='merge_group' else '0',
-                   '--partition',f'count:{args.shard}']
+                   '--partition',f'count:{args.shard}',*(['-E',args.filter] if args.filter else [])]
         native = repo/'target/nextest/queue/junit.xml'
         native.unlink(missing_ok=True)
     else:
@@ -327,6 +327,8 @@ def main():
     command.add_argument('--repo',type=Path,default=HERE.parent)
     command.add_argument('--shard',required=True)
     command.add_argument('--out',type=Path,required=True)
+    # cas-9b47: a selected main suite runs only the tests ci-test-impact.py chose.
+    command.add_argument('--filter',default='')
     command = commands.add_parser('reconcile')
     command.add_argument('--issues-repo',required=True)
     command.add_argument('--receipts',type=Path,required=True)
