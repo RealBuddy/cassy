@@ -1202,11 +1202,11 @@ jobs:
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
-    # cas-dab7/cas-e722: a hosted build is 15 min (p99 14.8). The heavy-slot
-    # route adds at most 10 min awaiting the slot before a takeover. A hung
-    # build stops with GitHub's "exceeded the maximum execution time"
-    # annotation, which the daemon requeues.
-    timeout-minutes: ${{ needs.ci-diff.outputs.archive-mode == 'self-hosted' && 25 || 15 }}
+    # Both routes allow 25 min: hosted p99 was 14.8 min, and 2 of 31 main
+    # builds hit the old 15 min limit. The heavy-slot route can spend up to
+    # 10 min waiting for a slot before takeover. The daemon requeues builds
+    # stopped by GitHub's "exceeded the maximum execution time" annotation.
+    timeout-minutes: 25
     # Profile inputs must be visible when rust-cache computes its key, not
     # only at compile time. The advisory main producer reuses this mapping.
     env: &suite-archive-profile
