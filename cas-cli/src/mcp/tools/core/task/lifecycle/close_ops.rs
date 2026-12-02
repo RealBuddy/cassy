@@ -8413,7 +8413,8 @@ impl CasCore {
                     }
                 }
                 Err(message) if task.task_type != TaskType::Epic
-                    && crate::gates::codes_in(&message).contains(&"G-53") => {
+                    && crate::gates::codes_in(&message).contains(&"G-53")
+                    && !crate::gates::codes_in(&message).contains(&"G-171") => {
                     close_notes.record(&mut task, &format!("Advisory: {message}"));
                     registry_upkeep_notices.push(message);
                 }
