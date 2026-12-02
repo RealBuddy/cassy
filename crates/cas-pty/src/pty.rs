@@ -22,7 +22,7 @@ const WORKER_STARTUP_BRIEF_ARG: &str = "CAS_INTERNAL_WORKER_STARTUP_BRIEF_FILE";
 /// launch contract carries it; a macro so the OpenCode constants can `concat!` it.
 macro_rules! simplest_complete {
     () => {
-        "Build the simplest complete thing. Hit every mark the task names, then stop: no step, check, flag, file or test the outcome doesn't need. Delete before you add; a smaller change that fully works beats a bigger one that also works. Speed is part of done, so add a wait, rerun or review only when it catches a real failure. When a tool enforces a rule, trust its refusal; never force past one over someone's unsaved work."
+        "Build the simplest complete thing. Hit every mark the task names, then stop: no step, check, flag, file or test the outcome doesn't need. Delete before you add; a smaller change that fully works beats a bigger one that also works. Before you claim, staff or hand anything over, read the real state: main, the file, a run of the script. Speed is part of done, so add a wait or rerun only when it catches a real failure. When a tool enforces a rule, trust its refusal; never force past one over someone's unsaved work."
     };
 }
 
