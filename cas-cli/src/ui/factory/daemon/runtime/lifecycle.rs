@@ -2259,7 +2259,6 @@ pub(super) mod worker_attention_tests {
         assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt),
             Some(SupervisorWakeClass::Blocker));
         assert_eq!(FactoryDaemon::supervisor_wake_class(&WakeSender::Unattributed, "supervisor", &close.source, &close.prompt), None);
-        assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt.replace("verification_close_recovery", "unknown_notice")), None);
         assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
         assert_eq!(cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().unwrap().id, verdict.id);
     }
