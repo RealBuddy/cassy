@@ -70,10 +70,11 @@ On a main push or merge-queue entry, the Fast Validation suite build runs
 `python3 scripts/ci-test-impact.py lane --phase suite`. The base is the push's own
 `github.event.before`, or `merge_group.base_sha` in the queue, and it is trusted on
 main. The job builds one archive of only the selected test targets. It runs those
-tests in one shard per 500 tests, with at most three shards. A separate
-`cargo check --workspace --tests` step still compiles every test target. When nothing
-is selected, no shard runs. The job summary and a notice state the scope, the reason,
-the base, the test count and the nextest filter.
+tests in one shard per 500 tests, with at most three shards. The Test Compile Guard
+job runs `cargo check --workspace --tests` on every non-docs main push and queue
+entry, whatever its diff class (a version bump included), and Fast Validation
+requires it. When nothing is selected, no shard runs. The job summary and a notice
+state the scope, the reason, the base, the test count and the nextest filter.
 
 The plan ignores two kinds of change:
 
@@ -91,4 +92,5 @@ skips the MCP store-untouched guard. Its recall receipts record `role=selected`.
 The per-push gate (workspace compile plus affected tests) satisfies it. The weekly
 schedule and `workflow_dispatch` run the full workspace suite, and nothing requires
 that run. When it fails, the fan-in opens one `ci-full-suite` issue, or comments on
-the open one, instead of blocking.
+the open one, instead of blocking. A manual `full-validation.yml` run reports as
+`Manual full suite`; only a queue entry answers the required `Fast Validation` check.

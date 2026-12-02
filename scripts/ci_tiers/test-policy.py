@@ -99,7 +99,9 @@ class PolicyTests(unittest.TestCase):
         queue = selected('merge_group','refs/heads/gh-readonly-queue/main/pr-1')
         precheck = selected('workflow_dispatch','refs/heads/precheck/'+'a'*40)
         # Publication writes queue-only flake evidence; precheck runs every producer.
-        self.assertEqual(precheck-{'macos-check'},queue)
+        # cas-9b47: a queue entry selects its suite tests, so it adds the
+        # workspace compile check that precheck's whole archive makes redundant.
+        self.assertEqual(precheck-{'macos-check'},queue-{'test-compile-guard'})
         self.assertIn('fast-validation-suite-shards',precheck)
         self.assertIn('fast-validation-journeys',precheck)
         action = policy.load(policy.ROOT/'.github/actions/classify-required-diff/action.yml')
@@ -121,6 +123,10 @@ class PolicyTests(unittest.TestCase):
         full_set = caller['jobs']['validation']['with']['full-set']
         self.assertIs(self.gh_value(full_set, {'github.event_name': 'workflow_dispatch'}), True)
         self.assertIs(self.gh_value(full_set, {'github.event_name': 'merge_group'}), False)
+        # Only a queue entry answers the required check; a red manual full suite never does.
+        wrapper = caller['jobs']['fast-validation']['name']
+        self.assertEqual(self.gh_value(wrapper, {'github.event_name': 'merge_group'}), 'Fast Validation')
+        self.assertNotEqual(self.gh_value(wrapper, {'github.event_name': 'workflow_dispatch'}), 'Fast Validation')
         jobs = self.ci()['jobs']
         common = {'vars.CAS_LANE_SLIM': 'true',
                   'needs.ci-diff.outputs.class': 'rust-touched',
@@ -138,7 +144,8 @@ class PolicyTests(unittest.TestCase):
             return {name for name, job in jobs.items() if self.gh_expr(job.get('if', 'true'), context)}
         dispatch = selected('workflow_dispatch', 'refs/heads/main')
         queue = selected('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1')
-        self.assertEqual(dispatch, queue)
+        # The selecting queue entry adds the workspace compile check; a full set compiles it all.
+        self.assertEqual(dispatch, queue - {'test-compile-guard'})
         self.assertTrue({'fast-validation-preflight', 'fast-validation-light',
                          'fast-validation-journeys',
                          'fast-validation-suite-build', 'fast-validation-suite-shards',
@@ -149,7 +156,6 @@ class PolicyTests(unittest.TestCase):
         jobs = self.ci()['jobs']
         build, shards = jobs['fast-validation-suite-build'], jobs['fast-validation-suite-shards']
         select = next(s for s in build['steps'] if s.get('id') == 'suite-select')
-        check = next(s for s in build['steps'] if 'cargo check --workspace --tests' in s.get('run', ''))
         archive = next(s for s in build['steps'] if s.get('name') == 'Build full suite archive')
         base = {'steps.job-receipt.outputs.reused': 'false', 'steps.classify-diff.outputs.rust-unaffected': 'false',
                 'steps.heavy.outputs.adopted': 'false'}
@@ -163,10 +169,27 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(self.gh_expr(select['if'], context), selects)
         # A main push selects against its own before SHA.
         self.assertEqual(self.gh_value(select['env']['BASE_SHA'], {'github.event.before': 'b' * 40}), 'b' * 40)
-        # A selected run compiles the workspace once; anything else archives it whole.
-        for scope, compiles, archives in [('selected', True, False), ('full', False, True), ('', False, True)]:
-            context = {**base, 'steps.suite-select.outputs.scope': scope}
-            self.assertEqual((self.gh_expr(check['if'], context), self.gh_expr(archive['if'], context)), (compiles, archives), scope)
+        # A selected run archives only its selection; anything else archives the workspace.
+        for scope, archives in [('selected', False), ('full', True), ('', True)]:
+            self.assertEqual(self.gh_expr(archive['if'], {**base, 'steps.suite-select.outputs.scope': scope}), archives, scope)
+        # One workspace compile check, the Test Compile Guard, gates every
+        # non-docs main push and queue entry, a version bump included.
+        compiles = [name for name, job in jobs.items() for step in job.get('steps', [])
+                    if 'cargo check --workspace --tests' in step.get('run', '')]
+        self.assertEqual(compiles, ['test-compile-guard'])
+        guard, gate = jobs['test-compile-guard'], jobs['fast-validation']
+        self.assertIn('test-compile-guard', gate['needs'])
+        required = next(s for s in gate['steps'] if 'test "$PREFLIGHT" = success' in s.get('run', ''))['env']['SELECTED_SUITE_EVENT']
+        for event, ref, full_set, diff_class, runs in [('push', 'refs/heads/main', False, 'version-bump', True),
+                                                       ('merge_group', queue, False, 'rust-touched', True),
+                                                       ('merge_group', queue, True, 'rust-touched', False),
+                                                       ('push', 'refs/tags/v1', False, 'rust-touched', False)]:
+            with self.subTest(event=event, ref=ref, full_set=full_set, diff_class=diff_class):
+                context = {'github.event_name': event, 'github.ref': ref, 'inputs.full-set': full_set,
+                           'needs.ci-diff.outputs.class': diff_class}
+                self.assertEqual((self.gh_expr(guard['if'], context), self.gh_value(required, context)), (runs, runs))
+        self.assertFalse(self.gh_expr(guard['if'], {'github.event_name': 'push', 'github.ref': 'refs/heads/main',
+                                                    'needs.ci-diff.outputs.class': 'docs-only'}))
         self.assertEqual((self.gh_value(build['outputs']['suite-scope'], {}), self.gh_value(build['outputs']['shards'], {})),
                          ('full', '[1, 2, 3]'))
         push = {'needs.ci-diff.outputs.class': 'rust-touched', 'needs.ci-diff.outputs.run-fast-validation': 'true',
@@ -219,8 +242,8 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self.gh_value(gate['name'], {'inputs.full-set':True}), 'Full-set gate')
         self.assertTrue({'ci-diff','fast-validation-suite-build',
             'fast-validation-suite-shards'}.issubset(gate['needs']))
-        self.assertEqual(policy.load(self.root/'.github/workflows/full-validation.yml')['jobs']['fast-validation']['name'],
-            'Fast Validation')
+        self.assertEqual(self.gh_value(policy.load(self.root/'.github/workflows/full-validation.yml')['jobs']['fast-validation']['name'],
+            {'github.event_name':'merge_group'}), 'Fast Validation')
         for name,job in jobs.items():
             dependencies=job.get('needs',[])
             if isinstance(dependencies,str): dependencies=[dependencies]
@@ -1203,7 +1226,8 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
         results = {key: match[1] for key, value in step['env'].items()
                    if (match := re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', value))}
         self.assertEqual(set(results.values()) | {'ci-diff', 'scoped-validation-fast'}, set(job['needs']))
-        healthy = {**dict.fromkeys(results, 'success'), 'SUITE_SHARDS': '[1, 2, 3]', 'FULL_SUITE_EVENT': 'false'}
+        healthy = {**dict.fromkeys(results, 'success'), 'SUITE_SHARDS': '[1, 2, 3]', 'FULL_SUITE_EVENT': 'false',
+                   'SELECTED_SUITE_EVENT': 'true'}
         self.assertEqual(self.run_body(step['run'], healthy).returncode, 0)
         for key, value in itertools.product(results, ['failure', 'cancelled']):
             with self.subTest(dependency=key, verdict=value):
@@ -1212,7 +1236,7 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
         for key in ['LIGHT', 'JOURNEYS']:
             with self.subTest(skipped=key):
                 self.assertEqual(self.run_body(step['run'], {**healthy, key: 'skipped'}).returncode, 0)
-        for key in ['PREFLIGHT', 'SUITE_BUILD', 'SHARDS', 'DOCS']:
+        for key in ['PREFLIGHT', 'SUITE_BUILD', 'SHARDS', 'DOCS', 'TEST_COMPILE']:
             with self.subTest(skipped=key):
                 self.assertNotEqual(self.run_body(step['run'], {**healthy, key: 'skipped'}).returncode, 0)
         # cas-9b47: a selection with no affected test skips its shards; the
@@ -1220,7 +1244,9 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
         for values, passes in [({'SHARDS': 'skipped', 'SUITE_SHARDS': '[]'}, True),
                                ({'SHARDS': 'skipped', 'SUITE_SHARDS': '[1]'}, False),
                                ({'FULL_SUITE_EVENT': 'true', 'SHARDS': 'failure', 'SUITE_BUILD': 'cancelled'}, True),
-                               ({'FULL_SUITE_EVENT': 'true', 'PREFLIGHT': 'failure'}, False)]:
+                               ({'FULL_SUITE_EVENT': 'true', 'PREFLIGHT': 'failure'}, False),
+                               # A tag push or full-set run archives the whole workspace instead.
+                               ({'SELECTED_SUITE_EVENT': 'false', 'TEST_COMPILE': 'skipped'}, True)]:
             with self.subTest(**values):
                 self.assertEqual(self.run_body(step['run'], {**healthy, **values}).returncode == 0, passes)
         self.assertIs(self.gh_value(step['env']['FULL_SUITE_EVENT'], {'github.event_name': 'schedule'}), True)

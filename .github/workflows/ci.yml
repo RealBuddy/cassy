@@ -1284,7 +1284,8 @@ jobs:
       # archives only the tests scripts/ci-test-impact.py selects against its
       # own base, trusted on main. A workspace plan, or a selection that counts
       # zero tests, keeps the full archive below. Schedule, dispatch and
-      # full-set runs never select.
+      # full-set runs never select. The Test Compile Guard compiles every
+      # workspace test target for the same runs.
       - name: Select affected suite tests
         id: suite-select
         if: >-
@@ -1303,11 +1304,6 @@ jobs:
           python3 scripts/ci-test-impact.py history
           python3 scripts/ci-test-impact.py lane --phase suite --archive fast-validation-suite.tar.zst \
             --github-output "$GITHUB_OUTPUT" 2>&1 | tee target/suite-build/build.log
-
-      # A selected run still compiles every workspace test target once.
-      - name: Compile the workspace and its tests (check only, executes nothing)
-        if: steps.suite-select.outputs.scope == 'selected'
-        run: cargo check --workspace --tests
 
       # Debug info is stripped from the archived test binaries (cas-59d3).
       # Every shard downloads this whole artifact, so its size is multiplied by
@@ -1747,6 +1743,7 @@ jobs:
       - fast-validation-suite-build
       - fast-validation-suite-shards
       - fast-validation-docs
+      - test-compile-guard
     # cas-59d3: key on the PULL REQUEST (falling back to the branch ref for
     # push events) and cancel superseded runs. Keying on the head SHA put every
     # push in its own group, so a rapid second push left the first run's full
@@ -1850,10 +1847,19 @@ jobs:
           DOCS: ${{ needs.fast-validation-docs.result }}
           LIGHT: ${{ needs.fast-validation-light.result }}
           JOURNEYS: ${{ needs.fast-validation-journeys.result }}
+          TEST_COMPILE: ${{ needs.test-compile-guard.result }}
           SUITE_SHARDS: ${{ needs.fast-validation-suite-build.outputs.shards }}
           FULL_SUITE_EVENT: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          SELECTED_SUITE_EVENT: >-
+            ${{ !inputs.full-set && (github.event_name == 'merge_group'
+            || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         run: |
           test "$PREFLIGHT" = success
+          # cas-9b47: a main push or queue entry runs only its affected tests, so
+          # it needs the workspace compile check, whatever its diff class.
+          if [[ "$SELECTED_SUITE_EVENT" == true ]]; then
+            test "$TEST_COMPILE" = success
+          fi
           # cas-9b47: the scheduled and dispatched full suite gates nothing; a
           # red run files one issue below. A selection with no affected test
           # runs no shard.
@@ -2034,6 +2040,15 @@ jobs:
   fail-fast-docs:
     name: Fail fast — docs
     needs: fast-validation-docs
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
+
+  fail-fast-test-compile:
+    name: Fail fast — test compile
+    needs: test-compile-guard
     if: *fail-fast-when
     permissions: *fail-fast-permissions
     runs-on: ubuntu-latest
@@ -2271,12 +2286,18 @@ jobs:
   # `Fast Validation` is the ONLY job that executes the suite.
   #
   # If you add a step here that DOES execute tests, rename this job to match.
+  #
+  # cas-9b47: Fast Validation requires this job on every non-docs main push and
+  # queue entry, whatever the diff class, because their suite runs only the
+  # affected tests. It is the one workspace compile check; a full-set run's
+  # whole archive compiles everything instead.
   test-compile-guard:
     name: Test Compile Guard (compile-only, executes nothing)
     if: >-
       !startsWith(github.ref, 'refs/heads/precheck/') && !inputs.full-set && (
       needs.ci-diff.outputs.class != 'docs-only'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || github.ref == 'refs/heads/staging')))
@@ -2288,6 +2309,7 @@ jobs:
       group: heavy-tier-test-compile-guard-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
@@ -2310,13 +2332,14 @@ jobs:
         with:
           cache-key: test-compile-guard
 
-      # --no-run COMPILES the test binaries and executes nothing. A green here
-      # says the tests still build; it says nothing about whether they pass.
-      - name: Compile tests only (--no-run, executes nothing)
+      # A check COMPILES every workspace test target and executes nothing. A
+      # green here says the tests still build; it says nothing about whether
+      # they pass.
+      - name: Compile workspace tests only (check, executes nothing)
         if: steps.tree-dedupe.outputs.run-heavy != 'false'
         env:
           ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: cargo test -p cas --no-run
+        run: cargo check --workspace --tests
 
       - name: Report sccache stats
         if: always() && steps.tree-dedupe.outputs.run-heavy != 'false'

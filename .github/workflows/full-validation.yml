@@ -25,8 +25,11 @@ jobs:
       actions: write
       statuses: write
       pull-requests: read
+  # cas-9b47: only a queue entry answers the required check. A manual full
+  # suite reports under its own name, so its failure never reads as a red
+  # Fast Validation at a release SHA (scripts/release.sh).
   fast-validation:
-    name: Fast Validation
+    name: ${{ github.event_name == 'merge_group' && 'Fast Validation' || 'Manual full suite' }}
     if: always()
     needs: validation
     runs-on: ubuntu-latest

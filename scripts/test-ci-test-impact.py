@@ -264,16 +264,17 @@ pub fn run() { nested::launch(); }
         (self.root / "output").mkdir()
         output = self.root / "output/suite.txt"
         args = Namespace(base_sha=self.base, zero_base_ref="", history=None, archive="suite.tar.zst", github_output=str(output))
-        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
-                patch.object(impact.subprocess, "run", side_effect=AssertionError("Cargo must not run")):
+        # Neither case may reach Cargo: an archive call to the missing CARGO raises.
+        quiet = {"GITHUB_STEP_SUMMARY": "", "CARGO": str(self.root / "no-cargo")}
+        with patch.dict(os.environ, quiet):
             self.assertEqual(impact.suite(self.root, args), 0)
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual((values["scope"], values["shards"]), ("selected", "[]"))
         # A registry dependency version is a build input: the whole suite runs.
-        self.put("Cargo.lock", lock.replace('version = "1.0.0"', 'version = "1.0.1"'))
+        self.put("Cargo.lock", lock.replace('version = "0.1.0"', 'version = "0.2.0"').replace('version = "1.0.0"', 'version = "1.0.1"'))
         self.commit()
         output.unlink()
-        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+        with patch.dict(os.environ, quiet):
             self.assertEqual(impact.suite(self.root, args), 0)
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual((values["scope"], values["shards"]), ("full", "[1, 2, 3]"))
