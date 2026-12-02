@@ -443,6 +443,7 @@ impl DaemonInitPhase {
             self.factory_config.cwd.clone(),
             worker_host,
         )?;
+        app.queue_initial_supervisor_intro();
         app.set_factory_session(self.session_name.clone());
 
         // Defer cloud phone-home client start to daemon.run() where a Tokio

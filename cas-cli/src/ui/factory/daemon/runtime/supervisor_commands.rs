@@ -451,13 +451,17 @@ fn finish_turn_handled(rows: &[serde_json::Value], cli: cas_mux::SupervisorCli, 
     false
 }
 
-pub(super) fn supervisor_transcript(cas_dir: &std::path::Path, session: &str, supervisor: &str, cli: cas_mux::SupervisorCli) -> Option<std::path::PathBuf> {
+fn registered_supervisor(cas_dir: &std::path::Path, session: &str, supervisor: &str) -> Option<cas_types::Agent> {
     let store = crate::store::open_agent_store(cas_dir).ok()?;
-    let agent = store.list(None).ok()?.into_iter().filter(|agent|
+    store.list(None).ok()?.into_iter().filter(|agent|
         (agent.name == supervisor || agent.id == supervisor)
             && agent.role == cas_types::AgentRole::Supervisor
             && agent.factory_session.as_deref() == Some(session))
-        .max_by_key(|agent| (agent.status == cas_types::AgentStatus::Active, agent.registered_at))?;
+        .max_by_key(|agent| (agent.status == cas_types::AgentStatus::Active, agent.registered_at))
+}
+
+pub(super) fn supervisor_transcript(cas_dir: &std::path::Path, session: &str, supervisor: &str, cli: cas_mux::SupervisorCli) -> Option<std::path::PathBuf> {
+    let agent = registered_supervisor(cas_dir, session, supervisor)?;
     if cli == cas_mux::SupervisorCli::Codex {
         if let Some(native) = agent.cc_session_id.as_deref().filter(|id| !id.starts_with("codex-")) {
             let path = crate::mcp::tools::service::factory_ops::resolve_codex_mirror_transcript(
@@ -537,6 +541,23 @@ fn codex_turn_open(path: &std::path::Path) -> Option<bool> {
 /// Positive native completion may release an idle prompt even while a shell
 /// repaints the footer. A newer user turn keeps Finish queued (cas-88ca).
 pub(super) fn command_turn_idle(root: &std::path::Path, session: &str, supervisor: &str, cli: cas_mux::SupervisorCli) -> Option<bool> {
+    if cli == cas_mux::SupervisorCli::OpenCode {
+        use crate::mcp::tools::service::opencode_liveness;
+        use cas_mux::{OpenCodeLiveness, OpenCodeLivenessVerdict};
+
+        let agent = registered_supervisor(root, session, supervisor)?;
+        let id = agent.cc_session_id.as_deref().unwrap_or(&agent.id);
+        let projection = opencode_liveness::observe(
+            root, id, Utc::now().timestamp_millis().max(0) as u64, true,
+        )?;
+        return match projection.verdict {
+            OpenCodeLivenessVerdict::Signal(OpenCodeLiveness::Idle) => {
+                Some(!opencode_liveness::active_tool(&projection))
+            }
+            OpenCodeLivenessVerdict::Signal(OpenCodeLiveness::Busy) => Some(false),
+            _ => None,
+        };
+    }
     let path = supervisor_transcript(root, session, supervisor, cli)?;
     native_turn_idle(&path, cli)
 }
@@ -985,6 +1006,33 @@ impl FactoryDaemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_supervisor_idle_boundary_uses_its_projected_session() {
+        use cas_mux::{OpenCodeLiveness, OpenCodeSessionState, SupervisorCli};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let mut agent = cas_types::Agent::new_with_role(
+            "opencode-lead".into(), "lead".into(), cas_types::AgentRole::Supervisor,
+        );
+        agent.factory_session = Some("factory-a".into());
+        crate::store::open_agent_store(&root).unwrap().register(&agent).unwrap();
+        let idle = |session| command_turn_idle(&root, session, "lead", SupervisorCli::OpenCode);
+        assert_eq!(idle("factory-a"), None);
+
+        let path = cas_mux::opencode_session_state_path(&root, &agent.id);
+        let mut state = OpenCodeSessionState::new(&agent.id, dir.path().to_string_lossy());
+        state.opencode_session_id = Some("ses_lead".into());
+        for (liveness, expected) in [(OpenCodeLiveness::Busy, false), (OpenCodeLiveness::Idle, true)] {
+            state.liveness = liveness;
+            state.last_event_at = Utc::now().timestamp_millis() as u64;
+            cas_mux::persist_opencode_session_state(&path, &state).unwrap();
+            assert_eq!(idle("factory-a"), Some(expected));
+        }
+        assert_eq!(idle("factory-b"), None);
+    }
+
     /// The daemon's poll loop samples PTY silence; these fixtures do not run it.
     fn quiet_for(daemon: &mut FactoryDaemon, name: &str, quiet: Duration) {
         let bytes = daemon.app.mux.pane_bytes_received(name).unwrap();

@@ -24,6 +24,8 @@ pub(crate) struct AppHandoff {
     record_enabled: bool,
     recording_session_id: Option<String>,
     lead_session_id: Option<String>,
+    #[serde(default)]
+    supervisor_boot_brief_digest: Option<[u8; 32]>,
     session_to_pane: HashMap<String, String>,
     operator_draft_hold: bool,
 }
@@ -131,6 +133,7 @@ impl FactoryApp {
             record_enabled: self.record_enabled,
             recording_session_id: self.recording_session_id.clone(),
             lead_session_id: self.lead_session_id.clone(),
+            supervisor_boot_brief_digest: self.supervisor_boot_brief_digest,
             session_to_pane: self.session_to_pane.clone(),
             operator_draft_hold: self.operator_draft_hold,
         })
@@ -177,6 +180,7 @@ impl FactoryApp {
             state.worker_host,
         )?;
         app.set_factory_session(state.session.clone());
+        app.supervisor_boot_brief_digest = state.supervisor_boot_brief_digest;
         app.session_to_pane = state.session_to_pane.clone();
         app.operator_draft_hold = state.operator_draft_hold;
         Ok(app)
