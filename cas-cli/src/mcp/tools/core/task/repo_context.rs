@@ -129,6 +129,32 @@ fn git_output(path: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+pub(crate) fn landed_task_warning(context: &RepoContext, task_id: &str) -> Option<String> {
+    let branch = crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch(
+        &context.target_branch,
+    );
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&context.repo_root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "log",
+            "-1",
+            "--format=%h %s",
+            "--fixed-strings",
+            &format!("--grep={task_id}"),
+            &format!("refs/remotes/origin/{branch}"),
+            "--",
+        ])
+        .output()
+        .ok()?;
+    let matched = String::from_utf8_lossy(&output.stdout);
+    let matched = matched.trim();
+    (output.status.success() && !matched.is_empty()).then(|| {
+        format!("Warning: {task_id}: {matched} — this task may already be fixed on {branch}; check before staffing")
+    })
+}
+
 fn canonical(path: PathBuf) -> PathBuf {
     path.canonicalize().unwrap_or(path)
 }

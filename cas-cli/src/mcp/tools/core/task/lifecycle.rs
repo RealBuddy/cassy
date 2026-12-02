@@ -4172,6 +4172,11 @@ impl CasCore {
                 prefix = crate::mcp::tools::core::guidance::supervisor_prefix(),
             ));
         }
+        if let Some(warning) = declared_repo_context.as_ref()
+            .and_then(|context| super::repo_context::landed_task_warning(context, &task.id))
+        {
+            source_readback.push_str(&format!("\n{warning}\n"));
+        }
 
         let repair_brief = repair_review.as_deref().map(super::repeat_review::mismatch_brief).unwrap_or_default();
         if brief {
