@@ -3762,7 +3762,7 @@ impl CasService {
             crate::github_issue_attach::spawn_attach_cited_issues(&self.inner.cas_root, &task);
         }
 
-        let task_id_note = req
+        let mut task_id_note = req
             .task_id
             .as_ref()
             .map(|id| {
@@ -3770,7 +3770,16 @@ impl CasService {
             })
             .unwrap_or_default();
         // cas-0078: peer findings, measured before the queue row existed.
-        let task_id_note = format!("{task_id_note}{peer_notice}");
+        task_id_note.push_str(&peer_notice);
+        if let Some(warning) = preassigned_task.as_ref().and_then(|task| {
+            use crate::mcp::tools::core::task::repo_context;
+            let epic = task_store.get_parent_epic(&task.id).ok().flatten();
+            let target = repo_context::effective_task_work_target(task, epic.as_ref())?;
+            let context = repo_context::resolve_repo_context(&self.inner.cas_root, &target).ok()?;
+            repo_context::landed_task_warning(&context, &task.id)
+        }) {
+            task_id_note.push_str(&format!("\n{warning}"));
+        }
         let request_id_text = request_id.to_string();
         let count_text = count.to_string();
         let worker_names_text = worker_names.join(",");
