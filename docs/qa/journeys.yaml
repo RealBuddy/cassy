@@ -3283,6 +3283,12 @@ bug_families:
     statement: Spawns that overlap on one account share a single login observation instead of racing provider probes, and the spawn receipt lists each account once with the time and age of the login answer or usage snapshot it relied on.
     tasks: [cas-22d8]
     journeys: [FACTORY-SPAWN]
+  merge-receipt-uncommitted-state:
+    title: Uncommitted merge receipts do not report completion
+    statement: A pre-merge or retryable hold produces a held receipt, and other uncommitted attempts produce a refused receipt. Only a committed merge produces a completed receipt. The supervisor notice reports the same state.
+    tasks: [cas-2cfb]
+    journeys: [FACTORY-MERGE]
+    invariants: []
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

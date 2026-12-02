@@ -1,5 +1,0 @@
-title: Uncommitted merge receipts do not report completion
-statement: A pre-merge or retryable hold produces a held receipt, and other uncommitted attempts produce a refused receipt. Only a committed merge produces a completed receipt. The supervisor notice reports the same state.
-tasks: [cas-2cfb]
-journeys: [FACTORY-MERGE]
-invariants: []
