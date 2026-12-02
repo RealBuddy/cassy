@@ -147,7 +147,7 @@ impl MutationResponseReceipt {
         persist_json(&self.path, &value)
     }
 
-    pub(super) fn finish(&self, joined: &Joined, receipt: &Receipt, task_status: Option<&str>) -> std::io::Result<()> {
+    pub(super) fn finish(&self, joined: &Joined, receipt: &Receipt, task_status: Option<&str>) -> io::Result<&'static str> {
         let result = match joined {
             Ok(Ok(result)) => json!({"ok":result}),
             Ok(Err(error)) => json!({"error":error}),
@@ -160,13 +160,21 @@ impl MutationResponseReceipt {
                 (None, Ok(Err(error))) if matches!(error.code, ErrorCode::INVALID_PARAMS | ErrorCode::INVALID_REQUEST) => "NOT_ADMITTED",
                 (None, _) => "UNKNOWN",
             };
-            return self.save(json!({"state":"completed", "result":result,
-                "mutation_outcome":outcome, "request_id":request_id}));
+            self.save(json!({"state":"completed", "result":result,
+                "mutation_outcome":outcome, "request_id":request_id}))?;
+            return Ok("completed");
         }
-        self.save(json!({"state":"completed", "result":result, "task_status":task_status,
-            "mutation_outcome":if receipt.commit.get().is_some() { "COMMITTED" } else { "NOT_COMMITTED" },
-            "commit":receipt.commit.get().map(|commit| &commit.description),
-            "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())}))
+        let commit = receipt.commit.get();
+        let (state, outcome) = match commit {
+            Some(_) => ("completed", "COMMITTED"),
+            None if self.kind == Kind::Record => ("completed", "NOT_COMMITTED"),
+            None if merge_is_held(joined) => ("held", "NOT_COMMITTED"),
+            None => ("refused", "NOT_COMMITTED"),
+        };
+        self.save(json!({"state":state, "result":result, "task_status":task_status,
+            "mutation_outcome":outcome, "commit":commit.map(|commit| &commit.description),
+            "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())}))?;
+        Ok(state)
     }
 
     pub(super) fn answer(&self, receipt: &Receipt) -> CallToolResult {
@@ -240,7 +248,7 @@ impl MutationResponseReceipt {
                     service.inner.open_task_store().ok()?.get(task).ok()
                 });
                 let status = current.as_ref().map(|task| task.status.to_string());
-                self.finish(&joined, &receipt, status.as_deref()).map_err(|error| error.to_string())?;
+                let state = self.finish(&joined, &receipt, status.as_deref()).map_err(|error| error.to_string())?;
                 let close = receipt.followup.lock().ok().and_then(|followup| followup.clone());
                 let failed = !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true));
                 let outcome = match close {
@@ -248,7 +256,7 @@ impl MutationResponseReceipt {
                     Some(close) => close,
                     None => summary,
                 };
-                let detail = format!("Merge outcome for {} (receipt {}); task status now `{}`. Close outcome: {outcome}. Full result: {}",
+                let detail = format!("Merge {state} for {} (receipt {}); task status now `{}`. Close outcome: {outcome}. Full result: {}",
                     self.source.as_deref().unwrap_or("<unknown>"), self.id,
                     status.as_deref().unwrap_or("unknown"), self.path.display());
                 if let Some(task) = &self.task {
@@ -277,6 +285,22 @@ impl MutationResponseReceipt {
                 tracing::warn!(?recorded, "MCP merge outcome could not be recorded");
             }
         });
+    }
+}
+
+fn merge_is_held(joined: &Joined) -> bool {
+    use crate::factory_ci_retry::{CI_PENDING, CI_PENDING_RETRY_ARMED, PR_MERGE_QUEUED};
+
+    match joined {
+        Ok(Err(error)) => {
+            matches!(error.data.as_ref().and_then(|data| data["reason"].as_str()),
+                Some(CI_PENDING | CI_PENDING_RETRY_ARMED))
+                || crate::gates::codes_in(&error.message).into_iter().any(|code|
+                    matches!(code, "G-92" | "G-94" | "G-95" | "G-104" | "G-172"))
+        }
+        Ok(Ok(result)) => result.structured_content.as_ref().is_some_and(|data|
+            data["reason"] == PR_MERGE_QUEUED),
+        Err(_) => false,
     }
 }
 

@@ -5115,7 +5115,8 @@ impl CasCore {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
-                data,
+                data: data.or_else(|| matches!(branch_ci_state, BranchCiState::CodePending { .. })
+                    .then(|| serde_json::json!({"reason": crate::factory_ci_retry::CI_PENDING}))),
             });
         }
         let ci_policy_notice = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
@@ -5379,11 +5380,9 @@ impl CasCore {
                         "{ci_prefix}PR queued: {} (source {} at {source}, target {}). Auto-merge enabled for this exact head; no local merge or default-branch push was attempted. Source worktree retained. The merge queue owns landing; Cassy reconciles the task after publication.",
                         pr.url, worktree.branch, worktree.parent_branch,
                     ));
-                    if expected_delivery.is_some() {
-                        result.structured_content = Some(serde_json::json!({
-                            "reason": crate::factory_ci_retry::PR_MERGE_QUEUED,
-                        }));
-                    }
+                    result.structured_content = Some(serde_json::json!({
+                        "reason": crate::factory_ci_retry::PR_MERGE_QUEUED,
+                    }));
                     return Ok(result);
                 }
             }

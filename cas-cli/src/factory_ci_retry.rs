@@ -41,6 +41,7 @@ pub(crate) struct Retry {
 
 pub(crate) const CI_CANCELLED_STOP: &str =
     "CI was cancelled and no replacement check is running; inspect CI and request the merge again";
+pub(crate) const CI_PENDING: &str = "ci_pending";
 pub(crate) const CI_PENDING_RETRY_ARMED: &str = "ci_pending_retry_armed";
 pub(crate) const PR_MERGE_QUEUED: &str = "delivery_pr_merge_queued";
 
