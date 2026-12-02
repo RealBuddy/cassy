@@ -1404,22 +1404,17 @@ impl GhCiTransport {
 }
 
 impl CiTransport for GhCiTransport {
+    /// cas-5a84: filtered here, not by `status=completed`, which GitHub
+    /// documents as a search parameter. With that listing as its only input,
+    /// the watcher first acted on main's red run 55 min after it finished.
     fn completed_runs(&self) -> Result<Vec<CiRun>, CiWatchError> {
         if let Some(runs) = self.completed.get() {
             return Ok(runs.clone());
         }
-        let response: RunsResponse = self.gh_json(&[
-            "api".to_string(),
-            "-X".to_string(),
-            "GET".to_string(),
-            format!("repos/{}/actions/runs", self.repo),
-            "-f".to_string(),
-            "status=completed".to_string(),
-            "-f".to_string(),
-            "per_page=100".to_string(),
-        ])?;
-        let _ = self.completed.set(response.workflow_runs.clone());
-        Ok(response.workflow_runs)
+        let runs: Vec<CiRun> = self.recent_runs()?.into_iter()
+            .filter(|run| run.status == "completed").collect();
+        let _ = self.completed.set(runs.clone());
+        Ok(runs)
     }
 
     fn failing_job(&self, run_id: u64) -> Result<Option<String>, CiWatchError> {
@@ -3006,6 +3001,37 @@ mod tests {
         let transport = GhCiTransport::from_project(temp.path()).unwrap();
         assert_eq!(transport.repo, "Richards-LLC/cassy");
         assert!(transport.completed_runs().unwrap().is_empty());
+    }
+
+    /// cas-5a84: main's run 46933146451 went red at 17:33:51Z and was first
+    /// acted on 55 min later. A status-filtered listing that still shows only
+    /// the green run before it must not hide the red one.
+    #[cfg(unix)]
+    #[test]
+    fn main_red_is_seen_on_the_first_poll_cas_5a84() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let run = |id: u64, sha: &str, conclusion: &str| serde_json::json!({"id": id, "name": "CI",
+            "head_branch": "main", "head_sha": sha, "html_url": format!("https://github.test/runs/{id}"),
+            "status": "completed", "conclusion": conclusion, "event": "push"});
+        let red_sha = "dda5d3c1c1".repeat(4);
+        let green = run(46932542324, &"b772d99e96".repeat(4), "success");
+        let red = run(46933146451, &red_sha, "failure");
+        let write = |name: &str, body: serde_json::Value| std::fs::write(temp.path().join(name), body.to_string()).unwrap();
+        write("searched.json", serde_json::json!({"workflow_runs": [green.clone()]}));
+        write("runs.json", serde_json::json!({"workflow_runs": [red, green]}));
+        write("branch.json", serde_json::json!({"commit": {"sha": red_sha}}));
+        write("jobs.json", serde_json::json!({"jobs": [{"name": "Fast Validation", "conclusion": "failure"}]}));
+        let gh = temp.path().join("gh");
+        crate::test_paths::warm_stub(&gh, &format!(
+            "#!/bin/sh\ncase \"$4\" in\nrepos/org/repo/actions/runs) case \"$*\" in *status=completed*) cat '{dir}/searched.json' ;; *) cat '{dir}/runs.json' ;; esac ;;\nrepos/org/repo/branches/main) cat '{dir}/branch.json' ;;\nrepos/org/repo/actions/runs/46933146451/jobs) cat '{dir}/jobs.json' ;;\n*) exit 97 ;;\nesac\n",
+            dir = temp.path().display(),
+        ));
+        let transport = GhCiTransport {
+            repo: "org/repo".to_string(), cwd: temp.path().to_path_buf(), gh_binary: gh,
+            completed: Default::default(), recent: Default::default(),
+        };
+        let failures = collect_failures(&transport, &BTreeSet::from(["main".to_string()])).unwrap();
+        assert_eq!(failures.iter().map(|failure| failure.run_id).collect::<Vec<_>>(), [46933146451]);
     }
 
     #[test]
