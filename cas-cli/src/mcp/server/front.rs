@@ -429,6 +429,8 @@ pub(crate) struct ServingState {
     pub harness_pid: u32,
     pub backend_pid: u32,
     pub front_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_build: Option<String>,
     pub backend_version: String,
     pub deferred: Option<String>,
     pub front_starttime: u64,
@@ -569,6 +571,7 @@ pub(super) async fn run() -> Result<()> {
                     if let Ok(mut image) = image.lock() { *image = serving_image; }
                     eprintln!("[Cassy] MCP serving backend {version} (PID {backend_pid}); stable front {} (PID {pid})", env!("CARGO_PKG_VERSION"));
                     state = Some(ServingState { front_pid: pid,
+                        front_build: option_env!("CAS_GIT_HASH").map(str::to_owned),
                         harness_pid, backend_pid,
                         front_version: env!("CARGO_PKG_VERSION").into(), backend_version: version, deferred: None,
                         front_starttime: crate::mcp::daemon::read_pid_starttime(pid).unwrap_or(0),

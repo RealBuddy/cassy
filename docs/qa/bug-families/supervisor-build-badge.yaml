@@ -1,0 +1,4 @@
+title: Current MCP backend hides a stale supervisor launch
+tasks: [cas-e5923]
+invariants: [HUB-J3-SUPERVISOR-VERSIONS]
+journeys: [HUB-J3]
