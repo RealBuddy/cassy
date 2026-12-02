@@ -117,9 +117,12 @@ class PolicyTests(unittest.TestCase):
         caller = policy.load(self.root/'.github/workflows/full-validation.yml')
         self.assertEqual(set(caller['on']), {'workflow_dispatch', 'merge_group'})
         self.assertEqual(caller['jobs']['validation']['uses'], './.github/workflows/ci.yml')
-        self.assertIs(caller['jobs']['validation']['with']['full-set'], True)
+        # cas-9b47: only a manual run forces the full set; a queue entry selects.
+        full_set = caller['jobs']['validation']['with']['full-set']
+        self.assertIs(self.gh_value(full_set, {'github.event_name': 'workflow_dispatch'}), True)
+        self.assertIs(self.gh_value(full_set, {'github.event_name': 'merge_group'}), False)
         jobs = self.ci()['jobs']
-        common = {'inputs.full-set': True, 'vars.CAS_LANE_SLIM': 'true',
+        common = {'vars.CAS_LANE_SLIM': 'true',
                   'needs.ci-diff.outputs.class': 'rust-touched',
                   'needs.ci-diff.outputs.rust-unaffected': 'false',
                   'needs.ci-diff.outputs.web-check-needed': 'true',
@@ -130,7 +133,8 @@ class PolicyTests(unittest.TestCase):
                   'needs.ci-diff.outputs.mode': 'hosted',
                   'needs.fast-validation-suite-shards.result': 'success'}
         def selected(event, ref):
-            context = {**common, 'github.event_name': event, 'github.ref': ref}
+            context = {**common, 'github.event_name': event, 'github.ref': ref,
+                       'inputs.full-set': self.gh_value(full_set, {'github.event_name': event})}
             return {name for name, job in jobs.items() if self.gh_expr(job.get('if', 'true'), context)}
         dispatch = selected('workflow_dispatch', 'refs/heads/main')
         queue = selected('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1')
@@ -140,6 +144,39 @@ class PolicyTests(unittest.TestCase):
                          'fast-validation-suite-build', 'fast-validation-suite-shards',
                          'fast-validation-docs', 'fast-validation'}.issubset(dispatch))
         self.assertNotIn('scoped-validation-fast', dispatch)
+
+    def test_main_push_and_queue_run_selected_tests_while_schedule_and_dispatch_run_the_whole_suite_cas_9b47(self):
+        jobs = self.ci()['jobs']
+        build, shards = jobs['fast-validation-suite-build'], jobs['fast-validation-suite-shards']
+        select = next(s for s in build['steps'] if s.get('id') == 'suite-select')
+        check = next(s for s in build['steps'] if 'cargo check --workspace --tests' in s.get('run', ''))
+        archive = next(s for s in build['steps'] if s.get('name') == 'Build full suite archive')
+        base = {'steps.job-receipt.outputs.reused': 'false', 'steps.classify-diff.outputs.rust-unaffected': 'false',
+                'steps.heavy.outputs.adopted': 'false'}
+        queue = 'refs/heads/gh-readonly-queue/main/pr-1'
+        for event, ref, full_set, selects in [('push', 'refs/heads/main', False, True), ('merge_group', queue, False, True),
+                                              ('merge_group', queue, True, False), ('workflow_dispatch', 'refs/heads/main', True, False),
+                                              ('workflow_dispatch', 'refs/heads/main', False, False), ('schedule', 'refs/heads/main', False, False),
+                                              ('push', 'refs/tags/v1', False, False), ('push', 'refs/heads/factory/x', False, False)]:
+            with self.subTest(event=event, ref=ref, full_set=full_set):
+                context = {**base, 'github.event_name': event, 'github.ref': ref, 'inputs.full-set': full_set}
+                self.assertEqual(self.gh_expr(select['if'], context), selects)
+        # A main push selects against its own before SHA.
+        self.assertEqual(self.gh_value(select['env']['BASE_SHA'], {'github.event.before': 'b' * 40}), 'b' * 40)
+        # A selected run compiles the workspace once; anything else archives it whole.
+        for scope, compiles, archives in [('selected', True, False), ('full', False, True), ('', False, True)]:
+            context = {**base, 'steps.suite-select.outputs.scope': scope}
+            self.assertEqual((self.gh_expr(check['if'], context), self.gh_expr(archive['if'], context)), (compiles, archives), scope)
+        self.assertEqual((self.gh_value(build['outputs']['suite-scope'], {}), self.gh_value(build['outputs']['shards'], {})),
+                         ('full', '[1, 2, 3]'))
+        push = {'needs.ci-diff.outputs.class': 'rust-touched', 'needs.ci-diff.outputs.run-fast-validation': 'true',
+                'github.event_name': 'push', 'github.ref': 'refs/heads/main'}
+        self.assertTrue(self.gh_expr(shards['if'], {**push, 'needs.fast-validation-suite-build.outputs.shards': '[1]'}))
+        self.assertFalse(self.gh_expr(shards['if'], {**push, 'needs.fast-validation-suite-build.outputs.shards': '[]'}))
+        # Releases gate only on Fast Validation, which a queue entry proves with the selected graph.
+        ruleset = json.loads((self.root / 'docs/branch-protection/main-ruleset.json').read_text())
+        self.assertEqual([row['context'] for rule in ruleset['rules'] if rule['type'] == 'required_status_checks'
+                          for row in rule['parameters']['required_status_checks']], ['Fast Validation'])
 
     def test_light_job_keeps_each_folded_lane_gate_and_red_lanes_do_not_hide_later_ones_cas_9037(self):
         """CI tiers, Commander web and Slack bridge share one hosted job; each still
@@ -189,7 +226,10 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue({'archive-mode','run-fast-validation',
             'reuse-source'}.issubset(jobs['ci-diff']['outputs']))
         shards=jobs['fast-validation-suite-shards']
-        self.assertEqual(shards['strategy']['matrix']['shard'],list(range(1,4)))
+        matrix=shards['strategy']['matrix']['shard']
+        # An unselected build (reused, adopted, scheduled, full-set) keeps three shards.
+        self.assertEqual(self.gh_value(matrix,{}),list(range(1,4)))
+        self.assertEqual(self.gh_value(matrix,{'needs.fast-validation-suite-build.outputs.shards':'[1]'}),[1])
         body=next(s['run'] for s in shards['steps'] if 'SHARD' in s.get('env',{}) and 'INSTA_WORKSPACE_ROOT' in s.get('env',{}))
         bin_dir=self.root/'bin';bin_dir.mkdir()
         python=bin_dir/'python3'
@@ -202,12 +242,24 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(slot=slot,native=native):
                 calls.write_text('')
                 result=self.run_body(body,{'PATH':f'{bin_dir}:{os.environ["PATH"]}', 'CALLS':str(calls),
-                    'NATIVE_STATUS':str(native),'SHARD':str(slot),'GITHUB_EVENT_NAME':'merge_group',
+                    'NATIVE_STATUS':str(native),'SHARD':str(slot),'SHARD_TOTAL':'3','GITHUB_EVENT_NAME':'merge_group',
                     'GITHUB_REF':'refs/heads/gh-readonly-queue/main/pr-1','IMPACT_BASE_SHA':''})
                 self.assertEqual(result.returncode,native,result.stderr)
                 argv=[json.loads(line) for line in calls.read_text().splitlines()]
                 self.assertEqual(len(argv),1)
                 self.assertEqual(argv[0][argv[0].index('--shard')+1],f'{slot}/3')
+                self.assertNotIn('--filter',argv[0])
+        # cas-9b47: a selected suite shard runs the selection's filter and
+        # records a selected, not a full-suite, receipt.
+        calls.write_text('')
+        recorder=self.root/'scripts/ci-test-impact.py';recorder.write_text('');recorder.chmod(0o755)
+        result=self.run_body(body,{'PATH':f'{bin_dir}:{os.environ["PATH"]}','CALLS':str(calls),'NATIVE_STATUS':'0',
+            'SHARD':'1','SHARD_TOTAL':'1','SUITE_SCOPE':'selected','SUITE_FILTER':'package(cas)',
+            'GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/heads/main','IMPACT_BASE_SHA':''})
+        self.assertEqual(result.returncode,0,result.stderr)
+        run,record=[json.loads(line) for line in calls.read_text().splitlines()]
+        self.assertEqual((run[run.index('--shard')+1],run[run.index('--filter')+1]),('1/1','package(cas)'))
+        self.assertEqual(record[record.index('--role')+1],'selected')
 
 
     def test_parser_dependency_absence_is_a_hard_failure(self):
@@ -1145,12 +1197,12 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
             self.assertEqual(self.run_body(classifier['run'], {'CI_DIFF': state}).returncode == 0,
                              state == 'success')
         step = next(s for s in job['steps'] if 'test "$PREFLIGHT" = success' in s.get('run', ''))
-        dependencies = {re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', value)[1]
-                        for value in step['env'].values()}
-        self.assertEqual(dependencies | {'ci-diff', 'scoped-validation-fast'}, set(job['needs']))
-        healthy = dict.fromkeys(step['env'], 'success')
+        results = {key: match[1] for key, value in step['env'].items()
+                   if (match := re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', value))}
+        self.assertEqual(set(results.values()) | {'ci-diff', 'scoped-validation-fast'}, set(job['needs']))
+        healthy = {**dict.fromkeys(results, 'success'), 'SUITE_SHARDS': '[1, 2, 3]', 'FULL_SUITE_EVENT': 'false'}
         self.assertEqual(self.run_body(step['run'], healthy).returncode, 0)
-        for key, value in itertools.product(healthy, ['failure', 'cancelled']):
+        for key, value in itertools.product(results, ['failure', 'cancelled']):
             with self.subTest(dependency=key, verdict=value):
                 self.assertNotEqual(self.run_body(step['run'], {**healthy, key:value}).returncode, 0)
         # Input-gated lanes may be skipped; the always-on lanes may not.
@@ -1160,6 +1212,16 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
         for key in ['PREFLIGHT', 'SUITE_BUILD', 'SHARDS', 'DOCS']:
             with self.subTest(skipped=key):
                 self.assertNotEqual(self.run_body(step['run'], {**healthy, key: 'skipped'}).returncode, 0)
+        # cas-9b47: a selection with no affected test skips its shards; the
+        # weekly or dispatched full suite gates nothing, but other lanes still do.
+        for values, passes in [({'SHARDS': 'skipped', 'SUITE_SHARDS': '[]'}, True),
+                               ({'SHARDS': 'skipped', 'SUITE_SHARDS': '[1]'}, False),
+                               ({'FULL_SUITE_EVENT': 'true', 'SHARDS': 'failure', 'SUITE_BUILD': 'cancelled'}, True),
+                               ({'FULL_SUITE_EVENT': 'true', 'PREFLIGHT': 'failure'}, False)]:
+            with self.subTest(**values):
+                self.assertEqual(self.run_body(step['run'], {**healthy, **values}).returncode == 0, passes)
+        self.assertIs(self.gh_value(step['env']['FULL_SUITE_EVENT'], {'github.event_name': 'schedule'}), True)
+        self.assertIs(self.gh_value(step['env']['FULL_SUITE_EVENT'], {'github.event_name': 'merge_group'}), False)
         # Every red input-gated lane is reported in the same run, not just the first.
         result = self.run_body(step['run'], {**healthy, 'LIGHT': 'failure', 'JOURNEYS': 'failure'})
         self.assertIn('LIGHT', result.stdout)
@@ -1432,9 +1494,13 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
         after = archive['steps'][archive['steps'].index(adopt) + 1:]
         work = [s for s in after if s.get('with', {}).get('phase') != 'save']
         self.assertTrue(work)
+        # cas-9b47: each step runs for some suite selection; an adoption runs none.
+        selections = [{}, {'steps.suite-select.outputs.scope': 'full', 'steps.suite-select.outputs.shards': '[1, 2, 3]'},
+                      {'steps.suite-select.outputs.scope': 'selected', 'steps.suite-select.outputs.shards': '[1]'}]
         for step in work:
             label = step.get('name', step.get('uses'))
-            self.assertTrue(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'false'}), label)
+            self.assertTrue(any(self.gh_expr(step.get('if', 'true'), {**base, **selection, 'steps.heavy.outputs.adopted': 'false'})
+                                for selection in selections), label)
             self.assertFalse(self.gh_expr(step.get('if', 'true'), {**base, 'steps.heavy.outputs.adopted': 'true'}), label)
 
     @unittest.skipUnless(sys.platform == 'linux', 'installer only runs on Linux')

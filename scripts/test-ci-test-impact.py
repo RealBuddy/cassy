@@ -247,6 +247,37 @@ pub fn run() { nested::launch(); }
                 self.assertEqual(impact.plan(self.root, self.base, "", None)["mode"], "workspace")
                 self.base = self.git("rev-parse", "HEAD")
 
+    def test_release_cut_selects_no_suite_but_a_dependency_change_runs_it_whole_cas_9b47(self):
+        """The v4.68.0 release diff: member versions in the manifests and lock,
+        the rebuilt Commander bundle and the changelog."""
+        lock = '[[package]]\nname = "cas"\nversion = "0.1.0"\n\n[[package]]\nname = "dep"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        self.put("Cargo.lock", lock)
+        self.commit()
+        self.base = self.git("rev-parse", "HEAD")
+        for path in ["cas-cli/Cargo.toml", "crates/shared/Cargo.toml"]:
+            self.put(path, (self.root / path).read_text().replace('version="0.1.0"', 'version="0.2.0"'))
+        self.put("Cargo.lock", lock.replace('version = "0.1.0"', 'version = "0.2.0"'))
+        self.put("hub-web/dist/app.js", "bundle\n")
+        self.put("CHANGELOG.md", "# 0.2.0\n")
+        self.commit()
+        from argparse import Namespace
+        (self.root / "output").mkdir()
+        output = self.root / "output/suite.txt"
+        args = Namespace(base_sha=self.base, zero_base_ref="", history=None, archive="suite.tar.zst", github_output=str(output))
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
+                patch.object(impact.subprocess, "run", side_effect=AssertionError("Cargo must not run")):
+            self.assertEqual(impact.suite(self.root, args), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual((values["scope"], values["shards"]), ("selected", "[]"))
+        # A registry dependency version is a build input: the whole suite runs.
+        self.put("Cargo.lock", lock.replace('version = "1.0.0"', 'version = "1.0.1"'))
+        self.commit()
+        output.unlink()
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(impact.suite(self.root, args), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual((values["scope"], values["shards"]), ("full", "[1, 2, 3]"))
+
     # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
     def test_script_paths_select_only_referencing_rust_contracts(self):
         self.put("scripts/tool.py", "fixture\n")

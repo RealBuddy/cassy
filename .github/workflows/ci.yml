@@ -1217,6 +1217,11 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: debuginfo
     outputs:
       producer-run: ${{ steps.job-receipt.outputs.producer_run || github.run_id }}
+      # cas-9b47: an unselected run (reused, adopted, scheduled, dispatched or
+      # full-set) keeps the whole archive and three shards.
+      suite-scope: ${{ steps.suite-select.outputs.scope || 'full' }}
+      suite-filter: ${{ steps.suite-select.outputs.filter }}
+      shards: ${{ steps.suite-select.outputs.shards || '[1, 2, 3]' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1275,6 +1280,35 @@ jobs:
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         uses: taiki-e/install-action@nextest
 
+      # cas-9b47: a main push or merge-queue entry (a release cut included)
+      # archives only the tests scripts/ci-test-impact.py selects against its
+      # own base, trusted on main. A workspace plan, or a selection that counts
+      # zero tests, keeps the full archive below. Schedule, dispatch and
+      # full-set runs never select.
+      - name: Select affected suite tests
+        id: suite-select
+        if: >-
+          ${{ steps.job-receipt.outputs.reused != 'true' && steps.classify-diff.outputs.rust-unaffected != 'true'
+          && steps.heavy.outputs.adopted != 'true' && !inputs.full-set
+          && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f scripts/cas-test-targets.py ]]; then
+            python3 scripts/cas-test-targets.py --check cas-cli
+          fi
+          mkdir -p target/suite-build
+          set -o pipefail
+          python3 scripts/ci-test-impact.py history
+          python3 scripts/ci-test-impact.py lane --phase suite --archive fast-validation-suite.tar.zst \
+            --github-output "$GITHUB_OUTPUT" 2>&1 | tee target/suite-build/build.log
+
+      # A selected run still compiles every workspace test target once.
+      - name: Compile the workspace and its tests (check only, executes nothing)
+        if: steps.suite-select.outputs.scope == 'selected'
+        run: cargo check --workspace --tests
+
       # Debug info is stripped from the archived test binaries (cas-59d3).
       # Every shard downloads this whole artifact, so its size is multiplied by
       # the shard count and lands directly on the PR critical path: measured at
@@ -1290,7 +1324,7 @@ jobs:
       # (debug = 1) still applies. Only archive production and its advisory
       # main cache producer share this profile.
       - name: Build full suite archive
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') && steps.suite-select.outputs.scope != 'selected' }}"
         run: &suite-archive-command |
           if [[ -f scripts/cas-test-targets.py ]]; then
             python3 scripts/cas-test-targets.py cas-cli --check
@@ -1303,14 +1337,21 @@ jobs:
       # `cas` resolve it from target/debug/. Package that runner separately:
       # upload-artifact intentionally does not preserve executable mode bits.
       - name: Package CLI runner
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') && steps.suite-select.outputs.shards != '[]' }}"
+        env:
+          SUITE_SCOPE: ${{ steps.suite-select.outputs.scope }}
         run: |
+          # A selection of library tests alone builds no cas binary.
+          if [[ "$SUITE_SCOPE" == selected && ! -f "${CARGO_TARGET_DIR:-target}/debug/cas" ]]; then
+            echo "The selected archive needs no CLI runner."
+            exit 0
+          fi
           tar -C "${CARGO_TARGET_DIR:-target}/debug" \
             --transform='s,^cas$,target/debug/cas,' \
             -czf fast-validation-suite-runner.tar.gz cas
 
       - name: Upload full suite archive and CLI runner
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') && steps.suite-select.outputs.shards != '[]' }}"
         uses: actions/upload-artifact@v6
         with:
           name: fast-validation-suite-archive
@@ -1336,8 +1377,10 @@ jobs:
             echo "::notice title=sccache stats::scripts/ci-sccache-summary.sh is absent at this checkout; skipping cache reporting."
           fi
 
+      # A selected archive is never reused: a requeue reading this receipt
+      # would treat it as the full archive.
       - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
+        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group') && steps.suite-select.outputs.scope != 'selected'
         uses: ./.github/actions/full-gate-job
         with:
           phase: save
@@ -1404,7 +1447,7 @@ jobs:
           fi
 
   fast-validation-suite-shards:
-    name: Fast Validation — suite shard ${{ matrix.shard }}/3
+    name: Fast Validation — suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
       && needs.ci-diff.outputs.run-fast-validation == 'true'
@@ -1413,19 +1456,24 @@ jobs:
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/tags/'))))
+      && needs.fast-validation-suite-build.outputs.shards != '[]'
     needs: [ci-diff, fast-validation-suite-build]
     # cas-9037: three shards, not six, so a queue run fits GitHub Free's 20
     # concurrent hosted jobs; each pays one archive download for twice the tests.
+    # cas-9b47: a selected suite runs one shard per 500 tests, at most three.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(needs.fast-validation-suite-build.outputs.shards || '[1, 2, 3]') }}
     permissions:
       contents: read
       issues: read
       actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      SUITE_SCOPE: ${{ needs.fast-validation-suite-build.outputs.suite-scope }}
+      SUITE_FILTER: ${{ needs.fast-validation-suite-build.outputs.suite-filter }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1439,7 +1487,7 @@ jobs:
         with:
           phase: restore
           job: fast-validation-suite-shards-${{ matrix.shard }}
-          job-name: Fast Validation — suite shard ${{ matrix.shard }}/3
+          job-name: Fast Validation — suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1476,6 +1524,10 @@ jobs:
       - name: Restore executable CLI runner
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         run: |
+          if [[ "$SUITE_SCOPE" == selected && ! -f fast-validation-suite-runner.tar.gz ]]; then
+            echo "The selected archive ships no CLI runner."
+            exit 0
+          fi
           tar -xzf fast-validation-suite-runner.tar.gz
           test -x target/debug/cas
 
@@ -1487,20 +1539,29 @@ jobs:
       # pin its workspace root to this hosted checkout. In merge_group runs a
       # failing test retries once (cas-503b): a pass on retry passes the shard
       # and writes the record the Cassy daemon files a deletion task from.
-      - name: Test full suite shard ${{ matrix.shard }}/3
+      # cas-9b47: a selected suite passes the selection's filter, and its
+      # recall receipt is not a full-suite observation.
+      - name: Test suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         env:
           INSTA_WORKSPACE_ROOT: ${{ github.workspace }}
           SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
           GH_TOKEN: ${{ github.token }}
           IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           mkdir -p target/ci-impact
           start_seconds=$SECONDS
           export VERIFIED_TEST_LOG="target/ci-impact/full-shard-$SHARD.log"
+          selection=()
+          role=()
+          if [[ "${SUITE_SCOPE:-}" == selected ]]; then
+            selection=(--filter "$SUITE_FILTER")
+            role=(--role selected)
+          fi
           set +e
-          python3 scripts/ci-queue-flakes.py run rust --shard "$SHARD/3" \
-            --out "target/queue-flakes/rust-$SHARD"
+          python3 scripts/ci-queue-flakes.py run rust --shard "$SHARD/$SHARD_TOTAL" \
+            --out "target/queue-flakes/rust-$SHARD" "${selection[@]}"
           suite_status=$?
           set -e
           initial_status="$suite_status"
@@ -1508,7 +1569,7 @@ jobs:
             initial_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["initial_status"])' "target/queue-flakes/rust-$SHARD/receipt.json")"
           fi
           if [[ -x scripts/ci-test-impact.py ]]; then
-            python3 scripts/ci-test-impact.py record \
+            python3 scripts/ci-test-impact.py record "${role[@]}" \
               --base-sha "$IMPACT_BASE_SHA" \
               --log "$VERIFIED_TEST_LOG" --status "$initial_status" \
               --elapsed "$((SECONDS - start_seconds))"
@@ -1527,7 +1588,7 @@ jobs:
       # Running the protocol binary again through the real-store guard catches
       # a future test that forgets to replace its inherited CAS_ROOT.
       - name: Prove MCP protocol tests leave the ambient store untouched
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && matrix.shard == 1) }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && matrix.shard == 1) && env.SUITE_SCOPE != 'selected' }}"
         run: |
           set -euo pipefail
           guard_dir="$(mktemp -d)"
@@ -1561,12 +1622,12 @@ jobs:
           retention-days: 14
 
       - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
+        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group') && env.SUITE_SCOPE != 'selected'
         uses: ./.github/actions/full-gate-job
         with:
           phase: save
           job: fast-validation-suite-shards-${{ matrix.shard }}
-          job-name: Fast Validation — suite shard ${{ matrix.shard }}/3
+          job-name: Fast Validation — suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1789,10 +1850,17 @@ jobs:
           DOCS: ${{ needs.fast-validation-docs.result }}
           LIGHT: ${{ needs.fast-validation-light.result }}
           JOURNEYS: ${{ needs.fast-validation-journeys.result }}
+          SUITE_SHARDS: ${{ needs.fast-validation-suite-build.outputs.shards }}
+          FULL_SUITE_EVENT: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
           test "$PREFLIGHT" = success
-          test "$SUITE_BUILD" = success
-          test "$SHARDS" = success
+          # cas-9b47: the scheduled and dispatched full suite gates nothing; a
+          # red run files one issue below. A selection with no affected test
+          # runs no shard.
+          if [[ "$FULL_SUITE_EVENT" != true ]]; then
+            test "$SUITE_BUILD" = success
+            [[ "$SHARDS" == success || ( "$SHARDS" == skipped && "$SUITE_SHARDS" == "[]" ) ]]
+          fi
           test "$DOCS" = success
           # Input-gated lanes: skipped when their inputs did not change, never
           # failed or cancelled. Report every red lane, not just the first.
@@ -1804,6 +1872,32 @@ jobs:
             esac
           done
           exit "$failed"
+
+      # cas-9b47: a red weekly or dispatched full suite files or updates one
+      # open issue instead of blocking anything.
+      - name: File the failed full suite
+        if: >-
+          !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && (needs.fast-validation-suite-build.result == 'failure' || needs.fast-validation-suite-build.result == 'cancelled'
+          || needs.fast-validation-suite-shards.result == 'failure' || needs.fast-validation-suite-shards.result == 'cancelled')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE_BUILD: ${{ needs.fast-validation-suite-build.result }}
+          SHARDS: ${{ needs.fast-validation-suite-shards.result }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="Full suite at $GITHUB_SHA: archive build $SUITE_BUILD, shards $SHARDS. Run: $run_url"
+          gh label create ci-full-suite --repo "$GITHUB_REPOSITORY" --color B60205 \
+            --description "Weekly or manual full test suite failed" --force
+          issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --label ci-full-suite --state open \
+            --json number --jq '.[0].number // empty')"
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label ci-full-suite \
+              --title "Full test suite failed on main" --body "$body"
+          fi
+          echo "::warning title=Full suite::$body"
 
       - name: Report successful merge-queue validation reused by this main push
         if: >-
