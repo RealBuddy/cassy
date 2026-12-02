@@ -3568,6 +3568,7 @@ pub(crate) mod tests {
         let source = commit_file(repo, "work.txt", "delivery\n", "delivery");
         run(repo, &["checkout", "-q", "main"]);
         let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='fixture'\n[qa]\nmode='batch'\n[verification]\nenabled=true\n").unwrap();
         env.set("CAS_ROOT", &root);
         let core = CasCore::with_daemon(root.clone(), None, None);
         core.set_agent_id_for_testing("merge-owner".into());
@@ -3575,8 +3576,13 @@ pub(crate) mod tests {
             "merge-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
         )).unwrap();
         let mut task = Task::new("cas-f39e".into(), "Slow merge candidate".into());
+        task.origin_project = Some("fixture".into());
         task.status = cas_types::TaskStatus::AwaitingMerge;
         task.deliverables.factory_branch_anchor = Some(source.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() },
+            branch: "factory/w".into(), assignee: "worker".into(), base_sha: target.clone(),
+        });
         core.open_task_store().unwrap().add(&task).unwrap();
         let digest = context_digest(&root, &task).unwrap();
         let key = bound_candidate_key(&task.id, &repo.canonicalize().unwrap(),
@@ -3592,10 +3598,8 @@ pub(crate) mod tests {
         let (done, finished) = tokio::sync::oneshot::channel();
         let future = async move {
             crate::mcp::tools::service::mutation_receipt::run_on_blocking_pool(async move {
-                let result = worker.build_verification_candidate_sync(&task, &build_repo,
-                    "factory/w", "main", digest, None).map(|candidate| {
-                    rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(candidate.source_sha)])
-                });
+                let result = worker.prepare_premerge_verification(&task, &build_repo, "factory/w", "main")
+                    .map(|_| rmcp::model::CallToolResult::success(vec![]));
                 let _ = done.send(());
                 result
             }).await.unwrap()
@@ -3618,8 +3622,10 @@ pub(crate) mod tests {
         assert_eq!(pending["receipt_id"], data["receipt_id"]);
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(
             data["receipt_path"].as_str().unwrap()).unwrap()).unwrap();
-        assert_eq!(stored["state"], "completed");
-        assert_eq!(stored["result"]["ok"]["content"][0]["text"], source);
+        assert_eq!(stored["state"], "held");
+        assert_eq!(stored["mutation_outcome"], "NOT_COMMITTED");
+        let hold = stored["result"]["error"]["message"].as_str().unwrap();
+        assert!(crate::gates::codes_in(hold).contains(&"G-104"));
         let rows = crate::store::open_supervisor_queue_store(&root).unwrap().poll("merge-owner", 10).unwrap();
         let notices: Vec<serde_json::Value> = rows.iter().map(|row| serde_json::from_str(&row.payload).unwrap()).collect();
         assert!(notices.iter().any(|notice| notice["kind"] == "merge_outcome"
