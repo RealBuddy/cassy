@@ -7,6 +7,64 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.68.0] - 2026-12-02
+
+### Fixed — Developer Tooling
+
+- **Rendered deliveries require visual evidence before parking** — Batch QA requires a strict visual sweep and a changed-state screenshot in the task ledger before park. The release still owns the journey walk, and API-only and demo-only deliveries are unchanged.
+- **Config editor skips untouched QA paths** — `cas config edit --modified` no longer prompts for the built-in QA path list, so responses apply to the settings that actually differ from their defaults.
+
+### Fixed — Delivery pull requests
+
+- **Merged deliveries close the GitHub issues their task cites** — Was: a delivery PR body never named the task's cited issues, so an issue such as #2182 stayed open after its fix merged to main and someone had to close it by hand. Now: `cas worktree pr-body` and the factory's merge-queue PR add one `Closes owner/repo#N` line per GitHub issue the task cites, and GitHub closes each issue, linked to the PR, when it merges into the default branch. A cancelled or unmerged delivery leaves the issue open.
+
+### Fixed — Factory
+
+- **Consistent account evidence across concurrent spawns** — Concurrent spawn requests previously ran separate login probes, so one could select an account while another reported it unavailable and listed its alias again (GH #2590). Requests now share one login observation per account folder, reuse definite answers for up to 30 seconds, and refresh when local login files change. Spawn notices show each account once with the source, timestamp and age of the login or quota evidence. Account-selection policy is unchanged.
+- **Quiet pending close verification** — The progress watchdog waits for a task's active verification dispatch before relaying its held close to the supervisor. Other tasks' close gates still relay.
+- **Rendered fast-lane evidence refusal** — Missing visual evidence keeps a rendered fast-lane delivery with its worker instead of being downgraded to an advisory at park.
+- **Active supervisor stays live between calls** — Was: a supervisor making only MCP calls could read as not live, so merge and train actions refused and armed merge retries stopped. Now: any MCP call from the registered caller refreshes its heartbeat.
+- **A supervisor's acceptance amendment unlocks the unchanged tip for one more review** — Was: after a non-behavioural rejection returned a delivery for its single automatic repair, a supervisor DECISION note amending the acceptance criteria still left the same tip refused with "needs a new source commit", so the supervisor had to have a changelog-only commit made. Now: when the task's acceptance criteria differ from those the rejected review judged, and a live registered supervisor recorded a DECISION note after the rejection on exactly the current criteria, that unchanged tip is reviewed again against them. A decision on unchanged criteria, however it is worded, criteria amended with no decision made on them, and criteria restored to the rejected ones all leave the same tip refused; a worker cannot author the decision.
+- **Peer merges ignore stale worktree records** — A parked delivery that exists only on origin can merge at its recorded commit even when the merge machine still has a worktree record for a missing checkout. Live checkout, source, review, and CI checks still apply.
+
+### Fixed — CI
+
+- **CAS_ROOT CLI test ignores host build pressure** — The named-check fixture uses the existing build-guard override, so a busy runner cannot fail the store-routing assertion. The test first forces memory admission to refuse, then verifies the same check succeeds with host admission isolated.
+
+### Fixed — Worker checks
+
+- **A repository root that holds other packages is never the package G-61 asks a worker to run** — Was: a delivery of fixtures, docs or tooling scripts that G-61 could not classify (a `scripts/` module, a fixture under `scripts/visual-qa-fixtures/`) widened to `Package("")`, the repository root, and park prescribed `node --test` or `jest`, `vitest` and `playwright` runs there that walk into hub-web and slack-bridge and cannot pass. Now: a package with no runner of its own that holds other packages has no whole-package run, so such an input proves through the tests that read it or owes none; a nested package with its own runner keeps its own run, and a single-package repository still runs its root.
+
+### Added — Scorecard
+
+- **Scorecard tallies supervisor slips per project per week** — Was: a verifier rejection after a supervisor moved a delivery to merge, an override later proved wrong, and repeated asks cost time the scorecard never counted. Now: `cas scorecard` lists weekly counts and minutes per project. A rejection needs a recorded pre-merge dispatch. An override needs stored CI results showing the same check failed at the refused tip and passed after a code change in the same delivery cycle. Supervisor repeats match the whole request in its session and task context, including quoted choices without a question mark. Unproven correlations show as unknown; slips without a duration show as unmeasured.
+- **Fuller nightly time sinks** — Was: the date-window scorecard showed coarse task phases. Now: it shows where each merged delivery spent time between its final park and `main`, including lane CI, verifier, PR opening and merge queue wait and run. It also breaks down the full task lifecycle, worker states, reminders, CI reruns and queue saturation, review findings, peer latency and model spend. Missing evidence stays unknown.
+
+### Added — Supervisors
+
+- **`cas wait` waits on a process or a log line without matching itself** — Was: supervisors hand-rolled `while pgrep -f X; do sleep 5; done`, and `pgrep -f` matched the loop's own shell, so a build that finished at 11:47 AM was reported "still compiling" for 90 minutes. Now: `cas wait --pid <pid>` returns when that exact process has exited (a PID reused by another process counts as exited), and `cas wait --log <path> --until <regex>` prints the first log line that matches and returns. Neither searches the process table. A Bash call that runs a `while` or `until` loop around `pgrep -f` now warns (H-51) and names `cas wait`; the supervisor skill points at it.
+
+### Added — Factory
+
+- **Optional worker review before park** — Workers can run the existing pre-merge verifier on their own pushed delivery and read its findings in-session. Park records a passing self-verdict or logs and counts missing, pending, stale and failing results while proceeding. The supervisor still runs an independent pre-merge review.
+
+### Fixed — Releases
+
+- **Release admission with older CLIs** — When the installed CLI lacks production batch admission, release preparation only requires an upgraded CLI for Commander product input changes since the inventory base. Backend, tooling and version-only rebuilt bundles can proceed through the fallback.
+
+### Added — Release safety
+
+- **Browser QA before direct production merges** — A frozen candidate containing deferred rendered work needs a browser PASS on its exact build before Cassy proposes or enqueues it. A receipt from before the production base moved does not count. Staged, API-only, and demo-only deliveries keep their existing workflow.
+- **Keep browser debt when screenshots are missing** — Advisory screenshot warnings preserve the recorded batch obligation. Browser evidence supports one loaded classic entry script while retaining module selection, asset digests and document continuity checks.
+
+### Fixed — Developer testing
+
+- **Portable macOS fixtures** — The relay rotation test resolves temporary-directory aliases before checking secure state. The GC test verifies reclamation on Linux and preservation when native process evidence is unavailable on macOS. Removed three load-sensitive tests that required bounded Git inventory and supervisor recovery to finish before their production deadlines.
+
+### Added — Tasks
+
+- **Compact oversized task notes** — Was: a task's notes could only grow, and a machine holding the old copy brought trimmed text back when it synced. Now: a supervisor runs `task action=notes note_type=compact_notes` to archive older notes to a checksummed file; every machine keeps them archived and keeps notes written meanwhile.
+
 ## [4.67.0] - 2026-12-01
 
 ### Added — Factory staffing

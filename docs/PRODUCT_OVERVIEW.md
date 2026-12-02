@@ -1340,6 +1340,22 @@ When a delivery implements a stakeholder rule, the task brief or close receipt r
 
 Before merging a factory delivery, Cassy fast-forwards a local target that only lags origin. It keeps local edits and untracked files safe and distinguishes checkout conflicts from diverged history.
 
+Concurrent spawn requests share one login observation per account folder and process. Definite answers are reused for up to 30 seconds unless local credential or account metadata files change; unavailable answers are retried. Spawn notices list each canonical account once, naming the source, timestamp and age of the login or quota evidence used to select or exclude it. Native quota snapshots are reread for each request.
+
+The factory progress watchdog waits for active task verification before notifying the supervisor about that task's refused close. Close refusals without active verification continue to notify the supervisor.
+
+- **Supervisor slips are measured, not felt** — `cas scorecard` reports weekly counts and minutes per project: independent verifier rejections after a pre-merge dispatch, red-CI overrides later proved wrong, repeated operator prompts, and repeated supervisor decision requests. An override counts only when stored CI results show the same check failed at the refused tip and passed on a later tip with a code change in the same delivery cycle; minutes end at that pass. Quoted-choice requests can count without a question mark, but sharing answer choices does not make distinct questions repeats. Supervisor repeats match within their session and task context. Missing evidence is unknown, and a missing duration is unmeasured.
+
+- **Wait on a PID or a log line with `cas wait`** — `cas wait --pid <pid>` returns when that process has exited, and `cas wait --log <path> --until <regex>` prints the first matching log line and returns. Neither searches command lines, so a wait cannot match its own shell the way `while pgrep -f` loops did. A `while`/`until` loop around `pgrep -f` warns at the Bash hook (H-51) and points at `cas wait`; the supervisor skill names the helper.
+
+- **Scorecard delivery detail** - The date-window scorecard shows time from park to `main` for each merged factory PR, with lane CI, verifier, PR and merge queue timestamps and median/p90 by phase. Add `--capture` to refresh GitHub measurements; omit it to replay local data. The scorecard also reports the task lifecycle, worker states, reminder outcomes, CI reruns and queue saturation, review findings, peer action latency and model spend. Missing evidence stays unknown.
+
+Workers can request `verification action=self_review` for their own delivery before parking. The existing verifier reviews the exact candidate and returns findings to the worker. Park records a current passing receipt; missing, pending, stale or failing self-review is logged and counted without refusing park. The train owner's independent review remains the merge gate.
+
+- With an installed CLI that lacks production batch admission, the release script checks Commander product inputs across the release inventory interval. Backend, tooling and generated bundle changes alone can proceed; Commander input changes require a CLI with production admission support.
+
+A peer's parked delivery can merge from its recorded origin commit even if the merging machine has a stale record for a checkout that no longer exists. Live worktrees keep their existing ownership and checkout protections; the normal source, review, and CI checks still apply.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1575,6 +1591,17 @@ When a review's verifier asks the supervisor a question and exits, the review's 
 When a task still targets a retired, deleted, or excessively stale epic branch, Cassy refuses the spawn and tells the supervisor which trunk to retarget to. The actionable-idle notice reports the project-wide ready total separately from the work in the current staffing scope. Both surfaces omit deliveries already reachable from an integration branch. An unanswered operator ask suppresses actionable-idle notices.
 
 Host-wide disk cleanup can read projects created before task review dispatch tracking. Cleanup preserves cross-project task references and does not upgrade the older database.
+
+- Batch QA requires a strict visual sweep and changed-state screenshot before a rendered delivery parks, while the release QA round owns the full journey walk.
+
+- Rendered fast-lane deliveries require visual evidence before parking. The general QA advisory path preserves the G-171 refusal; authenticated supervisor waivers still apply.
+
+- When releases go directly to production, a supervisor records a browser QA PASS for the frozen candidate before proposing or merging deferred rendered deliveries. The receipt names both the delivery and production revisions and the tree they assemble.
+- A delivery with missing screenshots still records its batch QA obligation. The browser evidence producer can bind one loaded classic script to the served build receipt, with the same asset and document checks used for module pages.
+
+- When a task's notes grow oversized, a supervisor compacts them: older ordinary notes move to a checksummed archive in the task's artifact directory and one retained record fingerprints them. A machine still holding the old copy does not bring them back when it syncs, and notes written meanwhile are kept.
+
+- The config editor's `--modified` view omits the built-in QA path list unless the project changes it.
 
 ## Authoritative Sources
 

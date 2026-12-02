@@ -1,3 +1,0 @@
-### Fixed — Worker checks
-
-- **A repository root that holds other packages is never the package G-61 asks a worker to run** — Was: a delivery of fixtures, docs or tooling scripts that G-61 could not classify (a `scripts/` module, a fixture under `scripts/visual-qa-fixtures/`) widened to `Package("")`, the repository root, and park prescribed `node --test` or `jest`, `vitest` and `playwright` runs there that walk into hub-web and slack-bridge and cannot pass. Now: a package with no runner of its own that holds other packages has no whole-package run, so such an input proves through the tests that read it or owes none; a nested package with its own runner keeps its own run, and a single-package repository still runs its root.

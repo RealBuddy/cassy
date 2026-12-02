@@ -3257,6 +3257,32 @@ bug_families:
     statement: An isolated Linux memory PSI spike can clear on a bounded recheck. Sustained stalls and low available memory still block admission.
     tasks: [cas-a22a]
     journeys: [FACTORY-SPAWN]
+  fast-lane-visual-refusal:
+    title: Rendered fast-lane visual evidence refusal survives advisory handling
+    statement: A rendered fast-lane delivery without visual evidence remains InProgress and reports G-171 when its worker attempts to park.
+    found: The close handler downgraded the nested G-171 refusal to an advisory because it also carried the general G-53 evidence code.
+    tasks: [cas-8326]
+    fixed_by: [cas-8326]
+    journeys: []
+  pending-close-verification-relay:
+    title: Pending close verification generates unnecessary supervisor relays
+    statement: A task with pending or claimed verification remains excluded from close-refusal relays and stall paging; unrelated close gates still relay, and the relay resumes after its dispatch stops being active.
+    found: The progress watchdog relayed no-code close refusals while their own automatic verification dispatches were pending.
+    tasks: [cas-31d9d]
+    fixed_by: [cas-31d9d]
+    journeys: [FACTORY-CLOSE, FACTORY-SUPERVISE]
+  production-commander-scope:
+    title: Older-CLI release fallback refuses unrelated backend deliveries
+    statement: When the installed CLI lacks production admission support, release preparation permits backend and tooling deliveries and version-only rebuilt assets while refusing Commander product input changes before publication.
+    found: The older-CLI release fallback required a production admission CLI for every inventoried delivery, even when the release interval changed no Commander product inputs.
+    tasks: [cas-8c68]
+    fixed_by: [cas-8c68]
+    journeys: [CLI-RELEASE]
+  spawn-account-login-observation:
+    title: Concurrent spawns agree on an account's login and report each reading's age
+    statement: Spawns that overlap on one account share a single login observation instead of racing provider probes, and the spawn receipt lists each account once with the time and age of the login answer or usage snapshot it relied on.
+    tasks: [cas-22d8]
+    journeys: [FACTORY-SPAWN]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts
