@@ -1,6 +1,0 @@
-title: Pending close verification generates unnecessary supervisor relays
-statement: A task with pending or claimed verification remains excluded from close-refusal relays and stall paging; unrelated close gates still relay, and the relay resumes after its dispatch stops being active.
-found: The progress watchdog relayed no-code close refusals while their own automatic verification dispatches were pending.
-tasks: [cas-31d9d]
-fixed_by: [cas-31d9d]
-journeys: [FACTORY-CLOSE, FACTORY-SUPERVISE]

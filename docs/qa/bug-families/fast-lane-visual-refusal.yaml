@@ -1,6 +1,0 @@
-title: Rendered fast-lane visual evidence refusal survives advisory handling
-statement: A rendered fast-lane delivery without visual evidence remains InProgress and reports G-171 when its worker attempts to park.
-found: The close handler downgraded the nested G-171 refusal to an advisory because it also carried the general G-53 evidence code.
-tasks: [cas-8326]
-fixed_by: [cas-8326]
-journeys: []
