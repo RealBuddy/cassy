@@ -1,5 +1,0 @@
-title: Release pull requests can merge without a queue
-statement: When main has no merge queue, the release script merges the prepared PR at its exact head after required checks pass, without waiting if no checks are required.
-tasks: [cas-3c9b]
-journeys: [CLI-RELEASE]
-invariants: []
