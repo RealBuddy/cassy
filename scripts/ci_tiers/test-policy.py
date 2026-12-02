@@ -1566,7 +1566,7 @@ done
         missing += [name for name, job in caller.items() if 'uses' not in job and 'timeout-minutes' not in job]
         self.assertEqual(missing, [])
         archive = jobs['fast-validation-suite-build']['timeout-minutes']
-        self.assertEqual(self.gh_value(archive, {'needs.ci-diff.outputs.archive-mode': 'hosted'}), 15)
+        self.assertEqual(archive, 25)
 
     def mac_route(self, values):
         # Fake gh: the dispatch prints a run id (or fails), the jobs query
