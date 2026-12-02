@@ -586,6 +586,14 @@ fn resume(fd: String, fallback: bool, adopted: &std::cell::Cell<bool>) -> Result
         daemon.app.mux.resume_after_handoff()?;
         Result::<()>::Ok(())
     })?;
+    if !fallback
+        && let Err(error) = daemon.app.queue_supervisor_brief_reload(
+            &manifest.session,
+            daemon.app.installed_supervisor_brief_digest(),
+        )
+    {
+        tracing::warn!(%error, session = %manifest.session, "could not queue supervisor brief reload");
+    }
     let _ = std::fs::remove_file(&manifest.rollback);
     let receipt = ReexecReceipt {
         session: manifest.session.clone(),

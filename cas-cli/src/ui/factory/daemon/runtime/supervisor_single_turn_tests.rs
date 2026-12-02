@@ -300,10 +300,21 @@ async fn automatic_context_reset_preserves_drafts_and_newer_turns() {
         std::fs::write(&transcript, &idle).unwrap();
         let restart = crate::factory_daemon_health::supervisor_restart_path(&cas, &daemon.session_name);
         let pid = daemon.app.mux.pane_process_group_id(&name);
+        if cli == cas_mux::SupervisorCli::Codex {
+            let installed = daemon.app.installed_supervisor_brief_digest();
+            daemon.app.queue_supervisor_brief_reload(&daemon.session_name, installed).unwrap();
+            assert!(!restart.exists());
+            daemon.app.queue_initial_supervisor_intro();
+            daemon.app.queue_supervisor_brief_reload(&daemon.session_name, installed).unwrap();
+            assert!(!restart.exists());
+            let mut changed = installed;
+            changed[0] ^= 1;
+            daemon.app.queue_supervisor_brief_reload(&daemon.session_name, changed).unwrap();
+            assert!(restart.is_file());
+        }
         let draft = b"unsent operator draft";
         daemon.app.mux.get(&name).unwrap().deliver_user_input(draft, cas_mux::UserInputKind::KeyStream).await.unwrap();
         if cli == cas_mux::SupervisorCli::Codex {
-            crate::factory_daemon_health::request_supervisor_restart(&cas, &daemon.session_name, crate::supervisor_auto_clear::SOURCE).unwrap();
             daemon.take_supervisor_restart_request();
             assert!(restart.is_file());
         } else {

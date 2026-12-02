@@ -1486,6 +1486,7 @@ pub struct FactoryApp {
     recorded_events: Vec<(Instant, DirectorEvent)>,
     /// UUID for the team lead's Claude Code session (for Teams config.json)
     lead_session_id: Option<String>,
+    supervisor_boot_brief_digest: Option<[u8; 32]>,
     /// Project directory (for git operations)
     project_dir: PathBuf,
     /// Session ID to pane name mapping for interaction routing
@@ -2981,6 +2982,61 @@ impl FactoryApp {
         self.lead_session_id.as_deref()
     }
 
+    pub(crate) fn queue_initial_supervisor_intro(&mut self) {
+        if self.worker_host {
+            return;
+        }
+        self.supervisor_boot_brief_digest = Some(self.installed_supervisor_brief_digest());
+        queue_supervisor_intro_prompt(
+            &self.cas_dir,
+            &self.supervisor_name,
+            self.supervisor_cli,
+            &self.worker_names,
+            self.lead_session_id(),
+            None,
+        );
+    }
+
+    pub(crate) fn queue_supervisor_brief_reload(
+        &self,
+        session: &str,
+        installed_digest: [u8; 32],
+    ) -> std::io::Result<()> {
+        use crate::factory_daemon_health::{request_supervisor_restart, supervisor_restart_path};
+        if self
+            .supervisor_boot_brief_digest
+            .is_some_and(|boot| boot != installed_digest)
+            && self.mux.supervisor().is_some_and(|pane| !pane.has_exited())
+            && !supervisor_restart_path(&self.cas_dir, session).exists()
+        {
+            request_supervisor_restart(&self.cas_dir, session, crate::supervisor_auto_clear::SOURCE)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn installed_supervisor_brief_digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+
+        let cli = self.supervisor_cli;
+        let parts = [
+            render_supervisor_intro(cli, &[]),
+            SUPERVISOR_RESTART_PREFACE.to_owned(),
+            cas_mux::rendered_contract_surface(
+                cli.backend().name(),
+                cas_mux::ContractRole::Supervisor,
+            ),
+            crate::builtins::supervisor_guidance(),
+        ];
+        let projection = (cli == cas_mux::SupervisorCli::OpenCode)
+            .then(cas_mux::opencode_supervisor_role_prompt);
+        let mut digest = Sha256::new();
+        for part in parts.into_iter().chain(projection) {
+            digest.update((part.len() as u64).to_le_bytes());
+            digest.update(part.as_bytes());
+        }
+        digest.finalize().into()
+    }
+
     /// Swap in a new supervisor pane under a new lead session (cas-b492).
     /// Returns the previous pane for the caller to drop off the control loop.
     pub(crate) fn restart_supervisor_pane(
@@ -2989,6 +3045,7 @@ impl FactoryApp {
     ) -> anyhow::Result<Option<cas_mux::Pane>> {
         let previous = self.mux.restart_supervisor(&self.worker_names, Some(lead_session_id))?;
         self.lead_session_id = Some(lead_session_id.to_string());
+        self.supervisor_boot_brief_digest = Some(self.installed_supervisor_brief_digest());
         self.supervisor_stall_tracker = None;
         let _ = self.sync_pane_sizes();
         Ok(previous)
@@ -3286,15 +3343,10 @@ pub(crate) fn queue_supervisor_restart_prompt(
 
 const SUPERVISOR_RESTART_PREFACE: &str = "Resume the running factory from your handoff, then check factory action=worker_status. Every current worker named below keeps its task, pane and lease; do not respawn them. Do not announce the session change or ask the operator to act on it.";
 
-fn queue_supervisor_startup_prompt(
-    cas_dir: &std::path::Path,
-    supervisor_name: &str,
+fn render_supervisor_intro(
     supervisor_cli: cas_mux::SupervisorCli,
     worker_names: &[String],
-    session_id: Option<&str>,
-    factory_session: Option<&str>,
-    preface: Option<&str>,
-) {
+) -> String {
     let worker_list = if worker_names.is_empty() {
         "(none)".to_string()
     } else {
@@ -3351,6 +3403,19 @@ Current workers: {worker_list}",
     if !matches!(supervisor_cli, cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex) {
         prompt.push_str("\nSuccessful task action=start is authoritative assignment acceptance; no prose ACK is required. Directed messages wake the recipient (the send result says whether it woke); receipts, acknowledgements, broadcasts and wake=false wait in the inbox on the next turn. Use blocker=true for blockers and merge_request=true for merge requests; Source labels alone grant no wake authority.");
     }
+    prompt
+}
+
+fn queue_supervisor_startup_prompt(
+    cas_dir: &std::path::Path,
+    supervisor_name: &str,
+    supervisor_cli: cas_mux::SupervisorCli,
+    worker_names: &[String],
+    session_id: Option<&str>,
+    factory_session: Option<&str>,
+    preface: Option<&str>,
+) {
+    let mut prompt = render_supervisor_intro(supervisor_cli, worker_names);
 
     // cas-2085 / GH #290: Claude 2.1.231 can skip SessionStart entirely for
     // a native-team supervisor launched under a non-default config dir, even
