@@ -296,6 +296,14 @@ impl FactoryDaemon {
         }
         match self.app.restart_supervisor_pane(&lead) {
             Ok(previous) => {
+                if let Some(mut metadata) = self.session_manager.live_metadata(&self.session_name)
+                    && metadata.daemon_pid == std::process::id()
+                {
+                    metadata.supervisor_launch = Some(crate::factory_binary_skew::BuildIdentity::compiled());
+                    if let Err(error) = self.session_manager.save_metadata(&metadata) {
+                        tracing::warn!(%error, "could not record supervisor launch build");
+                    }
+                }
                 // Dropping a PTY can stall on its terminal (GH #1363).
                 if let Some(previous) = previous { tokio::task::spawn_blocking(move || drop(previous)); }
                 self.pane_buffers.remove(&name);

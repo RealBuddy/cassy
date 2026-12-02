@@ -46,6 +46,20 @@ impl CasCore {
         if let Some(parent) = &agent.parent_id {
             output.push_str(&format!("\nParent: {parent}"));
         }
+        if agent.role == cas_types::AgentRole::Supervisor && let Some(session) = agent.factory_session {
+            let root = self.cas_root.clone();
+            let builds = tokio::task::spawn_blocking(move || {
+                use crate::factory_binary_skew::{snapshot_with_installed, supervisor_runtime};
+                let metadata = crate::ui::factory::SessionManager::new().live_metadata(&session)
+                    .filter(|metadata| metadata.supervisor.name == agent.name)?;
+                let snapshot = snapshot_with_installed(&root, "unknown", chrono::Utc::now()).ok();
+                let matches = snapshot.as_ref().map_or_else(Vec::new, |snapshot| snapshot.supervisor_servers(&session, &agent.name));
+                let server = match matches.as_slice() { [server] => Some(*server), _ => None };
+                Some(supervisor_runtime(&root, &metadata, server).render())
+            }).await.ok().flatten();
+            output.push_str("\n\n");
+            output.push_str(builds.as_deref().unwrap_or("Supervisor build: unverified (no live factory session)"));
+        }
         if self.agent_id.get().and_then(Option::as_deref) == Some(req.id.as_str()) {
             output.push_str("\n\nCaller scope: this MCP connection. Native Codex children share its caller; a native role does not grant independent verifier authority. A verifier must have its own registered sub_agent identity and exact dispatch handoff. Otherwise return review evidence to the supervisor without submitting a verdict, including status=error.");
         }

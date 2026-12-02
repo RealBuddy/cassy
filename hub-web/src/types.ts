@@ -85,6 +85,12 @@ export interface HubSession {
   /** The Cassy binary installed on this supervisor's machine. */
   installed_version?: string;
   mcp_reload_needed?: boolean;
+  supervisor_build?: SupervisorBuildBadge;
+}
+
+export interface SupervisorBuildBadge {
+  state: "current" | "restart_needed" | "unverified";
+  version?: string;
 }
 
 export interface PaneInfo {

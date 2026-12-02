@@ -49,6 +49,14 @@ pub(crate) struct Snapshot {
     pub servers: Vec<ServerVersion>,
 }
 
+impl Snapshot {
+    pub(crate) fn supervisor_servers(&self, session: &str, name: &str) -> Vec<&ServerVersion> {
+        self.servers.iter().filter(|server| {
+            server.role == AgentRole::Supervisor && server.session.as_deref() == Some(session) && server.name == name
+        }).collect()
+    }
+}
+
 fn version_triplet(value: &str) -> Option<(u32, u32, u32)> {
     let mut parts = value.trim_start_matches('v').splitn(4, ['.', '-', '+']);
     Some((
@@ -318,18 +326,22 @@ fn installed_identity_of(program: &std::ffi::OsStr) -> Option<(String, Option<St
     {
         return identity.clone();
     }
-    let identity = crate::bounded_process::run_command(
+    let identity = probe_identity(program);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (Instant::now(), identity.clone()));
+    }
+    identity
+}
+
+fn probe_identity(program: &std::ffi::OsStr) -> Option<(String, Option<String>)> {
+    crate::bounded_process::run_command(
         Command::new(program).arg("--version"),
         crate::bounded_process::Deadline::after(Duration::from_millis(500)),
         Duration::from_millis(500),
     )
     .ok()
     .filter(|output| output.status.success())
-    .and_then(|output| version_identity(&String::from_utf8_lossy(&output.stdout)));
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, (Instant::now(), identity.clone()));
-    }
-    identity
+    .and_then(|output| version_identity(&String::from_utf8_lossy(&output.stdout)))
 }
 
 fn version_identity(output: &str) -> Option<(String, Option<String>)> {
@@ -340,6 +352,184 @@ fn version_identity(output: &str) -> Option<(String, Option<String>)> {
         .map(|word| word.trim_end_matches(')').to_string())
         .filter(|build| !build.is_empty());
     Some((version.trim_start_matches('v').to_string(), build))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BuildIdentity {
+    version: String,
+    hash: Option<String>,
+}
+
+impl BuildIdentity {
+    pub(crate) fn compiled() -> Self {
+        Self::from((env!("CARGO_PKG_VERSION").into(), option_env!("CAS_GIT_HASH").map(str::to_owned)))
+    }
+}
+
+impl From<(String, Option<String>)> for BuildIdentity {
+    fn from((version, hash): (String, Option<String>)) -> Self {
+        Self { version, hash: hash.filter(|hash| hash != "unknown") }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct BuildImage {
+    file: std::fs::File,
+    inode: (u64, u64),
+    changed: (i64, i64),
+}
+
+#[cfg(target_os = "linux")]
+impl BuildImage {
+    fn open(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        Some(Self { file, inode: (meta.dev(), meta.ino()), changed: (meta.ctime(), meta.ctime_nsec()) })
+    }
+
+    fn installed() -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        std::env::split_paths(&std::env::var_os("PATH")?).find_map(|dir| {
+            let path = dir.join("cas");
+            let meta = path.metadata().ok()?;
+            (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then(|| Self::open(&path)).flatten()
+        })
+    }
+
+    fn build(&self) -> Option<BuildIdentity> {
+        use std::os::fd::AsRawFd;
+        type ImageCache = BTreeMap<((u64, u64), (i64, i64)), (Instant, Option<BuildIdentity>)>;
+        static CACHE: OnceLock<Mutex<ImageCache>> = OnceLock::new();
+        let mut cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new())).lock().ok()?;
+        let key = (self.inode, self.changed);
+        if let Some((checked, build)) = cache.get(&key)
+            && (build.is_some() || checked.elapsed() < Duration::from_secs(10))
+        {
+            return build.clone();
+        }
+        let pinned = format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd());
+        let build = probe_identity(std::ffi::OsStr::new(&pinned)).map(BuildIdentity::from);
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, (Instant::now(), build.clone()));
+        build
+    }
+
+    fn running(pid: u32, fingerprint: u64, installed: Option<(&Self, &BuildIdentity)>) -> Option<BuildIdentity> {
+        let path = format!("/proc/{pid}/exe");
+        let image = Self::open(Path::new(&path))?;
+        if !crate::mcp::daemon::pid_matches_fingerprint(pid, fingerprint) {
+            return None;
+        }
+        if let Some((_, build)) = installed.filter(|(installed, _)| image.inode == installed.inode) {
+            return Some(build.clone());
+        }
+        image.build()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisorBuildState {
+    Current,
+    RestartNeeded,
+    Unverified,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SupervisorBuildBadge {
+    state: SupervisorBuildState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+}
+
+pub(crate) struct SupervisorRuntime {
+    installed: Option<BuildIdentity>,
+    daemon: Option<BuildIdentity>,
+    front: Option<BuildIdentity>,
+    backend: Option<BuildIdentity>,
+    launch: Option<BuildIdentity>,
+    deferred: bool,
+}
+
+impl SupervisorRuntime {
+    pub(crate) fn badge(&self) -> SupervisorBuildBadge {
+        let state = if self.deferred {
+            SupervisorBuildState::RestartNeeded
+        } else if self.installed.is_some() && self.backend == self.installed && self.front.is_some() {
+            SupervisorBuildState::Current
+        } else {
+            SupervisorBuildState::Unverified
+        };
+        let version = match state {
+            SupervisorBuildState::RestartNeeded => [&self.launch, &self.front, &self.backend].into_iter()
+                .filter_map(Option::as_ref).filter(|build| version_triplet(&build.version).is_some())
+                .min_by_key(|build| version_triplet(&build.version)).map(|build| build.version.clone()),
+            SupervisorBuildState::Current => self.backend.as_ref().map(|build| build.version.clone()),
+            SupervisorBuildState::Unverified => None,
+        };
+        SupervisorBuildBadge { state, version }
+    }
+
+    pub(crate) fn render(&self) -> String {
+        let state = match self.badge().state {
+            SupervisorBuildState::Current => "current",
+            SupervisorBuildState::RestartNeeded => "stale — restart needed",
+            SupervisorBuildState::Unverified => "unverified",
+        };
+        let mut lines = vec![format!("Supervisor build: {state}")];
+        for (name, build) in [
+            ("Installed", &self.installed), ("Factory daemon", &self.daemon),
+            ("MCP front end", &self.front), ("MCP backend", &self.backend), ("Launch prompt", &self.launch),
+        ] {
+            let build = match build {
+                Some(build) => format!("{} ({})", build.version, build.hash.as_deref().unwrap_or("build hash unavailable")),
+                None => "unverified".into(),
+            };
+            lines.push(format!("  {name}: {build}"));
+        }
+        lines.join("\n")
+    }
+}
+
+pub(crate) fn supervisor_runtime(
+    root: &Path,
+    metadata: &crate::ui::factory::SessionMetadata,
+    server: Option<&ServerVersion>,
+) -> SupervisorRuntime {
+    let front = server.and_then(|server| {
+        let pid = crate::agent_id::get_parent_of_pid(server.pid)?;
+        crate::mcp::serving_state(root, pid).filter(|state| state.backend_pid == server.pid)
+    });
+    let deferred = front.as_ref().is_some_and(|state| state.deferred.is_some());
+    #[cfg(target_os = "linux")]
+    let (installed, daemon_image, front_image, backend_image) = {
+        let image = BuildImage::installed();
+        let installed = image.as_ref().and_then(BuildImage::build);
+        let running = |pid, stamp| BuildImage::running(pid, stamp, image.as_ref().zip(installed.as_ref()));
+        let daemon = metadata.daemon_pid_starttime
+            .and_then(|stamp| running(metadata.daemon_pid, stamp));
+        let front_image = front.as_ref().and_then(|state| running(state.front_pid, state.front_starttime));
+        let backend = front.as_ref().and_then(|state| running(state.backend_pid, state.backend_starttime));
+        (installed, daemon, front_image, backend)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (installed, daemon_image, front_image, backend_image) = (installed_identity().map(BuildIdentity::from), None, None, None);
+    let daemon = daemon_image.or_else(|| {
+        let hash = metadata.daemon_build_hash.as_ref().filter(|hash| *hash != "unknown")?;
+        Some(BuildIdentity::from((
+            installed.as_ref().filter(|build| build.hash.as_ref() == Some(hash))
+                .map_or_else(|| "unknown version".into(), |build| build.version.clone()), Some(hash.clone()),
+        )))
+    });
+    let backend = backend_image.or_else(|| {
+        let server = server?;
+        Some(BuildIdentity::from((server.version.clone()?, server.build.clone())))
+    });
+    let front = front_image.or_else(|| front.map(|state| BuildIdentity::from((state.front_version, state.front_build))));
+    SupervisorRuntime { installed, daemon, front, backend, launch: metadata.supervisor_launch.clone(), deferred }
 }
 
 pub(crate) fn snapshot(cas_root: &Path) -> Result<Snapshot, String> {
@@ -477,6 +667,54 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervisor_build_verdict_flags_only_deferred_mcp_after_reexec() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::Stdio;
+
+        let old = BuildIdentity::from(("9.99.1".into(), Some("old".into())));
+        let current = BuildIdentity::from(("9.99.2".into(), Some("current".into())));
+        let installed = BuildImage::open(Path::new("/bin/sleep")).unwrap();
+        let mut daemon = DaemonChild(Command::new("sh")
+            .args(["-c", "echo ready; read barrier; exec /bin/sleep 120"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        let mut ready = BufReader::new(daemon.0.stdout.take().unwrap());
+        assert!(ready.read_line(&mut String::new()).unwrap() > 0);
+        let pid = daemon.0.id();
+        let start = crate::mcp::daemon::read_pid_starttime(pid).unwrap();
+        let image_path = format!("/proc/{pid}/exe");
+        assert_ne!(BuildImage::open(Path::new(&image_path)).unwrap().inode, installed.inode);
+        daemon.0.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while BuildImage::open(Path::new(&image_path)).is_none_or(|image| image.inode != installed.inode) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(crate::mcp::daemon::read_pid_starttime(pid), Some(start));
+        let mut runtime = SupervisorRuntime {
+            daemon: BuildImage::running(pid, start, Some((&installed, &current))),
+            installed: Some(current.clone()),
+            front: Some(old.clone()),
+            backend: Some(current.clone()),
+            launch: Some(current.clone()),
+            deferred: false,
+        };
+        assert_eq!(runtime.daemon.as_ref(), Some(&current));
+        assert_eq!(runtime.badge().state, SupervisorBuildState::Current);
+        runtime.deferred = true;
+        assert_eq!(runtime.badge().state, SupervisorBuildState::RestartNeeded);
+        assert_eq!(runtime.badge().version.as_deref(), Some(old.version.as_str()));
+
+        runtime.deferred = false;
+        runtime.front = Some(current.clone());
+        for launch in [Some(old), None] {
+            runtime.launch = launch;
+            assert_eq!(runtime.badge().state, SupervisorBuildState::Current);
+            assert_eq!(runtime.badge().version.as_deref(), Some(current.version.as_str()));
         }
     }
 

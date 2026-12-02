@@ -3524,6 +3524,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
    the name's 1000 because even a sub-pixel loss shows the name's ellipsis. The
    open row's machine name clips too: the one-line card cannot wrap it. */
 .project-card .supervisor-version { display: block; flex: 0 10000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.project-card .supervisor-version.runtime-warning { flex-shrink: 1; }
 .project-card .conversation-row:is(:focus-visible, [aria-current="true"]) .conversation-machine-name { overflow: hidden; text-overflow: ellipsis; }
 .project-card .conversation-supervisor-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-soft); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-mono); }
 .project-card .conversation-when { font-family: var(--font-mono); }

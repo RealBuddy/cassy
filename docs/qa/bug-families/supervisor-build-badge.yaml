@@ -1,0 +1,4 @@
+title: Supervisor badge misreports when MCP needs a restart
+tasks: [cas-e5923]
+invariants: [HUB-J3-SUPERVISOR-VERSIONS]
+journeys: [HUB-J3]

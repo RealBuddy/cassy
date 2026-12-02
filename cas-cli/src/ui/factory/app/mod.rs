@@ -5217,6 +5217,7 @@ mod tests {
                 created_at: created_at.to_string(),
                 daemon_pid: 1,
                 daemon_build_hash: None,
+                supervisor_launch: None,
                 daemon_pid_starttime: None,
                 socket_path: "socket".to_string(),
                 ws_port: None,

@@ -450,6 +450,12 @@ impl SessionManager {
         Ok(metadata)
     }
 
+    pub(crate) fn live_metadata(&self, name: &str) -> Option<SessionMetadata> {
+        if !valid_session_name(name) { return None; }
+        let metadata = self.load_metadata(&self.sessions_dir.join(format!("{name}.json"))).ok()?;
+        (metadata.name == name && daemon_identity_is_live(&metadata)).then_some(metadata)
+    }
+
     /// Separate from active discovery, so a receipt never becomes a daemon candidate.
     pub(crate) fn record_ended(&self, name: &str, ended: SessionEndOutcome) -> std::io::Result<()> {
         if !valid_session_name(name) {
@@ -863,6 +869,7 @@ pub fn create_metadata(
         created_at: Local::now().to_rfc3339(),
         daemon_pid,
         daemon_build_hash: Some(option_env!("CAS_GIT_HASH").unwrap_or("unknown").to_string()),
+        supervisor_launch: Some(crate::factory_binary_skew::BuildIdentity::compiled()),
         daemon_pid_starttime: crate::mcp::daemon::read_pid_starttime(daemon_pid),
         socket_path: socket_path(session_name).to_string_lossy().to_string(),
         ws_port,

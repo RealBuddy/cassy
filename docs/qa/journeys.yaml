@@ -3614,8 +3614,8 @@ invariants:
     check: 'Run the named machine versions part of find-conversation.journey.ts against committed dist, including its cas-d786 stale-hub stage, the cas-d786 machine-version and reconnect cases in project-navigation.test.ts and connection-lifecycle.test.ts, and hub::tests::h5_machine_identity_advertises_transport_and_untrusted_cloud_suggestions. Verify old, current, stale and unknown runtimes, cards and chips, phone and desktop light/dark, a cached hourly release check and retained last-known release after a failed check.'
     bug: {task: cas-d786}
   HUB-J3-SUPERVISOR-VERSIONS:
-    statement: Each online supervisor shows its observed MCP version; an older version than its machine has installed is marked with an upgrade arrow and reconnect guidance, while unknown versions show nothing.
-    check: 'Run the cas-8125 stage in the existing machine versions HUB-J3 journey for Linux/Claude and macOS/Codex observations, the badge-state conversations unit test and the real-store catalog projection test; capture both real candidate builds and retain platform proof.'
+    statement: Each online supervisor card and header agree on its loaded Cassy build. Only a deferred MCP upgrade requires a restart; older launch and compatible relay builds are informational.
+    check: 'Run the supervisor_build_verdict_flags_only_deferred_mcp_after_reexec regression and the existing HUB-J3 machine-versions journey. Compare the card, header and coordination whoami after a compatible update and after a deferred MCP upgrade; restart the deferred supervisor and confirm the installed version and Eastern load time.'
   HUB-J4-GOAL:
     statement: I can read what was said before, back to the start
     check: 'Run the render-before-scroll regression in conversation-view.test.ts with a pending tail pin;

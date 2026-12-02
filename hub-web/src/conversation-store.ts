@@ -378,6 +378,12 @@ export function validCachedSession(raw: unknown): HubSession | undefined {
   if (typeof row.ws_port === "number" && Number.isInteger(row.ws_port)) session.ws_port = row.ws_port;
   if (row.dormant === true) session.dormant = true;
   if (row.standby === true) session.standby = true;
+  if (row.supervisor_build && typeof row.supervisor_build === "object") {
+    const { state, version } = row.supervisor_build as Record<string, unknown>;
+    if (state === "current" || state === "restart_needed" || state === "unverified") {
+      session.supervisor_build = { state, ...(typeof version === "string" ? { version } : {}) };
+    }
+  }
   return session;
 }
 
