@@ -43,7 +43,7 @@ case "$1 $2" in
         rm "$state/pending"
         result=pending
       else
-        result=success
+        result="${FAKE_CANDIDATE_CHECK:-success}"
       fi
       jq -cn --arg sha "$sha" --arg result "$result" \
         '[{check_runs:[{name:"Fast Validation",head_sha:$sha,status:(if $result == "pending" then "in_progress" else "completed" end),conclusion:(if $result == "pending" then null elif $result == "green" then "success" else $result end)}]}]'
@@ -61,12 +61,19 @@ case "$1 $2" in
     exit "${FAKE_MERGE_EXIT:-0}" ;;
   "pr checks") cat "${FAKE_PR_CHECKS_JSON:?}" ;;
   "api graphql")
-    if [[ -n "${FAKE_PR_STATE_JSON:-}" ]]; then cat "$FAKE_PR_STATE_JSON"
-    elif [[ -f "$state/admitted" ]]; then echo '{"state":"OPEN","autoMergeRequest":null,"mergeQueueEntry":{"state":"QUEUED"}}'
-    else echo '{"state":"OPEN","autoMergeRequest":null,"mergeQueueEntry":null}'; fi |
-      jq --argjson draft "$(test -f "$state/draft" && echo true || echo false)" \
-        --argjson config "${FAKE_QUEUE_CONFIG:-$(printf '%s' '{"maximumEntriesToMerge":1,"mergingStrategy":"ALLGREEN"}')}" \
-        '. + {isDraft: $draft, queueConfiguration: $config}' ;;
+    [[ "${*: -2:1}" == --jq ]] || exit 1
+    jq -n --argjson draft "$(test -f "$state/draft" && echo true || echo false)" \
+      --argjson admitted "$(test -f "$state/admitted" && echo true || echo false)" \
+      --argjson queue "${FAKE_QUEUE_ENABLED:-true}" \
+      --argjson required "${FAKE_REQUIRED_CHECKS:-[\"Fast Validation\"]}" '
+        {data: {repository: {pullRequest: {
+          state: (if $admitted and ($queue | not) then "MERGED" else "OPEN" end),
+          isDraft: $draft, isMergeQueueEnabled: $queue, autoMergeRequest: null,
+          mergeQueueEntry: (if $admitted and $queue then {state: "QUEUED"} else null end),
+          baseRef: {refUpdateRule: null, rules: {pageInfo: {hasNextPage: false}, nodes:
+            (if $required == [] then [{parameters: null}] else
+              [{parameters: {requiredStatusChecks: ($required | map({context: .}))}}] end)}}
+        }}}}' | jq -c "${!#}" ;;
   *) echo "unexpected fake gh invocation: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -211,9 +218,10 @@ for surface in backend commander; do
     git -C "$tmp/$surface" commit --quiet -m "fix(cas-beef): release delivery"
     git -C "$tmp/$surface" push --quiet origin main
     status=0
-    run "$tmp/$surface" --hotfix --notes "$tmp/notes.md" >"$tmp/$surface.log" 2>&1 || status=$?
+    FAKE_QUEUE_ENABLED=false FAKE_REQUIRED_CHECKS='[]' run "$tmp/$surface" --hotfix --notes "$tmp/notes.md" >"$tmp/$surface.log" 2>&1 || status=$?
     if [[ "$surface" == backend ]]; then
-        check '[[ "$status" == 0 ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'backend release with inventory and rebuilt dist needs no batch-QA CLI'
+        backend_head="$(git -C "$tmp/$surface" rev-parse HEAD)"
+        check '[[ "$status" == 0 && -f "$FAKE_GH_STATE/pr" && "$(grep "^pr merge " "$FAKE_GH_LOG")" == "pr merge 77 --merge --match-head-commit $backend_head" ]] && ! grep -Fq "api repos/example/repo/commits/$backend_head/" "$FAKE_GH_LOG"' 'backend release opens and merges a PR without waiting when no checks are required'
     else
         check '[[ "$status" != 0 ]] && ! git -C "$tmp/$surface-origin.git" show-ref --verify --quiet refs/heads/release/v9.99.1 && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' 'Commander release still requires batch-QA admission before publication'
     fi
@@ -270,11 +278,18 @@ echo 77 >"$FAKE_GH_STATE/pr"
 touch "$FAKE_GH_STATE/draft" "$FAKE_GH_STATE/pending"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/sleep"
 chmod +x "$tmp/bin/sleep"
-PATH="$tmp/bin:$PATH" run "$tmp/draft" --version 9.99.3 --notes "$tmp/notes.md" >"$tmp/draft.log" 2>&1 || { cat "$tmp/draft.log"; exit 1; }
+status=0
+FAKE_QUEUE_ENABLED=false PATH="$tmp/bin:$PATH" run "$tmp/draft" --version 9.99.3 --notes "$tmp/notes.md" >"$tmp/draft.log" 2>&1 || status=$?
 draft_head="$(git -C "$tmp/draft" rev-parse HEAD)"
 head_checks="api repos/example/repo/commits/$draft_head/check-runs?per_page=100 --paginate --slurp"
-admission="$(grep -E "^pr (create|ready|merge) |^api repos/example/repo/commits/$draft_head/" "$FAKE_GH_LOG")"
-check '[[ "$admission" == "$(printf "%s\n" "pr ready 77" "$head_checks" "$head_checks" "pr merge 77 --auto --merge --match-head-commit $draft_head")" && -f "$FAKE_GH_STATE/admitted" ]]' 'reused draft becomes ready, waits for green on its exact head, and queues once'
+admission="$(grep -E "^pr (create|ready|merge) |^api repos/example/repo/commits/$draft_head/" "$FAKE_GH_LOG" || true)"
+check '[[ "$status" == 0 && "$admission" == "$(printf "%s\n" "pr ready 77" "$head_checks" "$head_checks" "pr merge 77 --merge --match-head-commit $draft_head")" ]]' 'reused draft waits for a green required check on its exact head before merging directly'
+
+fixture "$tmp/required-check-failure"
+status=0
+FAKE_QUEUE_ENABLED=false FAKE_CANDIDATE_CHECK=failure run "$tmp/required-check-failure" --version 9.99.4 --notes "$tmp/notes.md" >"$tmp/required-check-failure.log" 2>&1 || status=$?
+failed_head="$(git -C "$tmp/required-check-failure" rev-parse HEAD)"
+check '[[ "$status" == 1 && -f "$FAKE_GH_STATE/pr" ]] && grep -Fq "api repos/example/repo/commits/$failed_head/" "$FAKE_GH_LOG" && ! grep -q "^pr merge " "$FAKE_GH_LOG"' 'failed required check prevents a direct merge'
 
 git -C "$tmp/release" checkout --quiet main
 git -C "$tmp/release" merge --quiet --no-ff -m 'queue landing' release/v9.99.1

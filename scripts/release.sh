@@ -383,7 +383,7 @@ open_or_update_pr() {
     body="$(mktemp)"
     {
         printf 'Release v%s, prepared by `scripts/release.sh`.\n\n' "$version"
-        printf 'The version bump, CHANGELOG promotion and release-notes draft ride in this PR, so the merge queue proves the tree that ships. The queue run builds both release archives (Release Prebuild); landing on %s publishes them (Release). No release PR follows.\n\n' "$base"
+        printf 'The version bump, CHANGELOG promotion and release-notes draft ride in this PR. Landing on %s triggers the Release workflow.\n\n' "$base"
         printf '## Changelog\n\n'
         python3 "$script_dir/release_changelog.py" section CHANGELOG.md "$version"
     } >"$body"
@@ -399,11 +399,8 @@ open_or_update_pr() {
     fi
     "$gh_bin" pr edit "$pr_number" --add-label release >/dev/null 2>&1 || true
     rm -f "$body"
-    local state head
+    local state required_checks
     state="$(pr_state)"
-    # cas-d637: batch landing can add another PR after this entry's prebuild.
-    # Build concurrency stays independent; only landing must be a singleton.
-    singleton_queue <<<"$state"
     fetch_base
     candidate_sha="$(git rev-parse HEAD)"
     base_sha="$(git rev-parse "$remote/$base")"
@@ -413,11 +410,18 @@ open_or_update_pr() {
         if jq -e '.isDraft' <<<"$state" >/dev/null; then
             "$gh_bin" pr ready "$pr_number" >/dev/null
         fi
-        head="$(git rev-parse HEAD)"
-        wait_for_head_checks "$head"
+        required_checks="$(jq -ce '.requiredChecks | arrays' <<<"$state")" \
+            || die "cannot determine required checks for PR #$pr_number"
+        if [[ "$required_checks" != '[]' ]]; then
+            wait_for_head_checks "$candidate_sha" "$required_checks"
+        fi
+        if ! jq -e '.isMergeQueueEnabled' <<<"$state" >/dev/null; then
+            "$gh_bin" pr merge "$pr_number" --merge --match-head-commit "$candidate_sha" >/dev/null
+            say "PR #$pr_number merged"
+            return
+        fi
         "$gh_bin" pr merge "$pr_number" --auto --merge --match-head-commit "$candidate_sha" >/dev/null
         state="$(pr_state)"
-        singleton_queue <<<"$state"
     fi
     admitted <<<"$state" || {
         printf 'error: PR #%s has no auto-merge and no merge-queue entry after enqueue; repair admission and rerun.\n' "$pr_number" >&2
@@ -441,14 +445,14 @@ head_checks() {
 }
 
 wait_for_head_checks() {
-    local sha="$1" deadline=$((SECONDS + 600)) checks result
+    local sha="$1" contexts="$2" deadline=$((SECONDS + 600)) checks result
     say "waiting for PR #$pr_number required checks at $sha"
     while :; do
         checks="$(head_checks "$sha")" || die "cannot read PR #$pr_number checks at $sha"
-        result="$(jq -r --arg sha "$sha" '
-            [.[].check_runs[] | select(.head_sha == $sha and .name == "Fast Validation")] as $required |
+        result="$(jq -r --arg sha "$sha" --argjson contexts "$contexts" '
+            [.[].check_runs[] | select(.head_sha == $sha and (.name as $name | $contexts | index($name) != null))] as $required |
             if any($required[]; .status == "completed" and .conclusion != "success") then "failed"
-            elif ($required | length) > 0 and all($required[]; .status == "completed" and .conclusion == "success") then "green"
+            elif ([$required[].name] | unique) == $contexts and all($required[]; .status == "completed" and .conclusion == "success") then "green"
             else "pending" end
         ' <<<"$checks")"
         case "$result" in
@@ -460,27 +464,29 @@ wait_for_head_checks() {
     done
 }
 
-singleton_queue() {
-    jq -e '.queueConfiguration.maximumEntriesToMerge == 1 and .queueConfiguration.mergingStrategy == "ALLGREEN"' >/dev/null || {
-        printf 'error: release requires a singleton merge queue (maximumEntriesToMerge=1, ALLGREEN); keep parallel builds enabled, repair the queue configuration and rerun.\n' >&2
-        exit 3
-    }
-}
-
 # One enqueue smoke check, never a watch or CI polling loop.
 admitted() {
     jq -e '.state == "MERGED" or .autoMergeRequest != null or .mergeQueueEntry != null' >/dev/null
 }
 pr_state() {
-    "$gh_bin" api graphql -F owner="${repo_slug%%/*}" -F name="${repo_slug#*/}" -F number="$pr_number" -f branch="$base" -f query='
-query($owner: String!, $name: String!, $number: Int!, $branch: String!) {
+    "$gh_bin" api graphql -F owner="${repo_slug%%/*}" -F name="${repo_slug#*/}" -F number="$pr_number" -f query='
+query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    mergeQueue(branch: $branch) { configuration { maximumEntriesToMerge mergingStrategy } }
     pullRequest(number: $number) {
-      state isDraft autoMergeRequest { enabledAt } mergeQueueEntry { state }
+      state isDraft isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state }
+      baseRef {
+        refUpdateRule { requiredStatusCheckContexts }
+        rules(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } }
+        }
+      }
     }
   }
-}' --jq '.data.repository | .pullRequest + {queueConfiguration: .mergeQueue.configuration}'
+}' --jq '.data.repository.pullRequest | . + {requiredChecks: (.baseRef |
+    if .rules.pageInfo.hasNextPage == false then
+      ((.refUpdateRule.requiredStatusCheckContexts // []) + [.rules.nodes[].parameters.requiredStatusChecks[]?.context] | unique)
+    else null end)}'
 }
 
 publish_branch() {

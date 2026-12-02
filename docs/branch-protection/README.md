@@ -32,8 +32,8 @@ or away from `ALLGREEN`. Origin identity and queue health share one GitHub reque
 Projects with no active merge-queue rule do not receive a drift warning. The release preflight uses
 the same GraphQL document and prints one warning on drift or unavailable access
 (including rate limits); it never fails a release for this advisory check.
-The existing PR admission read also verifies the target queue uses singleton landing and `ALLGREEN`; release
-admission refuses missing or unsafe settings before enabling auto-merge.
+Release admission waits for the base branch's required checks. It merges directly when
+no queue rule applies and uses GitHub's queue otherwise.
 Diagnostics only print a repair command. That command reads the full ruleset,
 changes only the queue limits/grouping and preserves higher build limits and other rules.
 Neither setup, doctor nor release preflight writes the ruleset automatically.
