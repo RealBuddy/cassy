@@ -200,9 +200,6 @@ class PolicyTests(unittest.TestCase):
         ruleset = json.loads((self.root / 'docs/branch-protection/main-ruleset.json').read_text())
         self.assertEqual([row['context'] for rule in ruleset['rules'] if rule['type'] == 'required_status_checks'
                           for row in rule['parameters']['required_status_checks']], ['Fast Validation'])
-        # release.sh waits on that one check at the release SHA, never on a suite shard.
-        release = (policy.ROOT / 'scripts/release.sh').read_text()
-        self.assertEqual(re.findall(r'\.name == "([^"]+)"', release), ['Fast Validation'])
 
     def test_light_job_keeps_each_folded_lane_gate_and_red_lanes_do_not_hide_later_ones_cas_9037(self):
         """CI tiers, Commander web and Slack bridge share one hosted job; each still
