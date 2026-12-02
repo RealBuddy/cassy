@@ -14,18 +14,15 @@ pub fn delivery_class(kind: &str) -> DeliveryClass {
 pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
     use DeliveryClass::*;
     Some(match kind {
-        "wake" | "ask" | "answer" | "blocker" | "secret" | "operator_commander_msg" | "notice:blocker" | "worker_status:blocked"
+        "wake" | "ask" | "answer" | "blocker" | "secret" | "operator_commander_msg" | "worker_status:blocked"
         | "lifecycle_relay:task_blocked" | "worker_attention:progress_stalled"
-        | "supervisor_unread" | "director_ci_failed" | "notice:train_ci_red"
-        | "notice:premerge_verification:rejected" | "notice:premerge_verification:supervisor_call"
-        | "notice:premerge_verification:decision" | "notice:premerge_candidate_failed"
+        | "supervisor_unread" | "director_ci_failed"
         | "premerge_candidate_ready" | "director_ready_to_merge" | "task_awaiting_merge"
         | "task_started" | "task_closed"
-        | "release_cut_ready" | "train_ready" | "capacity_wait:decision"
         | "reminder_fired:time" | "peer_message:ask" | "peer_message:answer" | "peer_message:blocker" | "peer_message:secret"
-        | "agent_msg:ask" | "agent_msg:answer" | "notice:factory_binary_skew"
+        | "agent_msg:ask" | "agent_msg:answer"
         | "task_assignment" | "lifecycle:reopened" | "worker_stall_nudge"
-        | "supervisor_mail" | "supervisor-handoff" | "train_main_sync:rebase" | "delivery_stalled_operator" => Wake,
+        | "supervisor_mail" | "supervisor-handoff" | "delivery_stalled_operator" => Wake,
         "auto_clear_skipped_digest" | "lifecycle:closed" | "context_reset_notice" | "delete" => Delete,
         "merge_outcome" | "task_ready" | "train_merge"
         | "director_liveness" | "worker_status:in_progress" | "worker_status:partial"
@@ -33,14 +30,14 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "release_closeout" | "progress_close_refused" | "supervisor_digest:quiet"
         | "delivery_stalled_notice" | "batch_close_hold" | "repeat-review-train-detached"
         | "auto_clear_done" | "supervisor_boot_prompt"
-        | "release_train_cut" | "train_main_sync" | "worker_boot_prompt"
-        | "notice:premerge_verification:approved" | "capacity_wait"
+        | "release_train_cut" | "worker_boot_prompt"
         | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
-        | "notice:merge_outcome" | "notice:train_merge" | "notice:release_closeout"
-        | "notice:repeat-review-train-detached" | "notice:send_outcome" | "notice:registration_outcome"
-        | "notice:reminder_cancelled" | "notice:batch_close_hold" | "notice:batch_receipt_offer" | "supervisor-wake-cap"
+        | "supervisor-wake-cap"
         | "state" | "notice_digest" | "supervisor_digest" | "worker_peer_copy" => State,
-        _ if kind.starts_with("merge_ready:") || kind.starts_with("cut_ready:")
+        // cas-5a84: one rule for every CAS supervisor notice: it wakes. A
+        // per-kind list here stored merge_outcome as state, so an idle
+        // supervisor learned of a landed merge 64 min late.
+        _ if kind.starts_with("notice:") || kind.starts_with("merge_ready:") || kind.starts_with("cut_ready:")
             || kind.starts_with("reminder_fired:event:") => Wake,
         _ => return None,
     })
@@ -105,6 +102,10 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
     } else if daemon && prompt.starts_with("<cas-supervisor-notice ") {
         let tag = prompt.lines().next().unwrap_or_default();
         let notice = attribute(tag, "kind").unwrap_or_default();
+        if notice != "premerge_candidate_ready" {
+            return Ok(Event { kind: format!("notice:{notice}"), boundary });
+        }
+        // The merge-ready boundary folds a repeat candidate into the one wake.
         let id = attribute(tag, "notification_id").and_then(|id| id.parse::<i64>().ok());
         let payload: Option<String> = if let Some(id) = id
             && table_exists(conn, "supervisor_queue")? {
@@ -112,18 +113,9 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
         } else { None };
         let payload: serde_json::Value = payload.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
         let context = &payload["context"];
-        if notice == "premerge_candidate_ready" {
-            boundary = context["task_id"].as_str().zip(context["branch_tip"].as_str())
-                .map(|(task, tip)| (task.into(), tip.into()));
-        }
-        match notice {
-            "premerge_verification" => format!("notice:{notice}:{}", context["delivery_status"].as_str().unwrap_or("decision")),
-            "premerge_candidate_ready" => notice.into(),
-            "capacity_wait" if context["decision_required"] == true => "capacity_wait:decision".into(),
-            "train_main_sync" if context["rebase_required"] == true => "train_main_sync:rebase".into(),
-            "release_cut_ready" | "train_ready" | "capacity_wait" | "train_main_sync" => notice.into(),
-            _ => format!("notice:{notice}"),
-        }
+        boundary = context["task_id"].as_str().zip(context["branch_tip"].as_str())
+            .map(|(task, tip)| (task.into(), tip.into()));
+        notice.into()
     } else if daemon && let Some(id) = crate::parse_reminder_delivery_id(prompt) {
         // cas-3866: a fired reminder is the wake its owner armed, so a green
         // ci_completed wakes as surely as a red one.
@@ -234,9 +226,12 @@ mod tests {
             ("context_reset_notice", "reset".into(), None, DeliveryClass::Delete),
             ("director", "restart".into(), Some(("factory_binary_skew", serde_json::json!({}))), DeliveryClass::Wake),
             ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({"decision_required":true}))), DeliveryClass::Wake),
-            ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({}))), DeliveryClass::State),
-            ("director", "batch hold".into(), Some(("batch_close_hold", serde_json::json!({}))), DeliveryClass::State),
-            ("director", "batch receipt".into(), Some(("batch_receipt_offer", serde_json::json!({}))), DeliveryClass::State),
+            // cas-5a84: every notice kind wakes; merge_outcome is the refused merge
+            // an idle supervisor heard of 47 min late.
+            ("director", "capacity".into(), Some(("capacity_wait", serde_json::json!({}))), DeliveryClass::Wake),
+            ("director", "batch hold".into(), Some(("batch_close_hold", serde_json::json!({}))), DeliveryClass::Wake),
+            ("director", "batch receipt".into(), Some(("batch_receipt_offer", serde_json::json!({}))), DeliveryClass::Wake),
+            ("director", "merge refused".into(), Some(("merge_outcome", serde_json::json!({"task_status":"awaiting_merge"}))), DeliveryClass::Wake),
             ("director", "sync".into(), Some(("train_main_sync", serde_json::json!({"rebase_required":true}))), DeliveryClass::Wake),
         ];
         for (kind, class) in [
@@ -302,18 +297,12 @@ mod tests {
         defaults.push(("lifecycle-wake:worker-attention:2", "<worker-attention kind=\"worker_stalled\" worker=\"w\" task_id=\"cas-x\" notification_id=\"2\">Escalated stall.</worker-attention>".into(), "worker_stalled:decision"));
         defaults.push(("lifecycle-wake:worker-attention:3", "<worker-attention kind=\"worker_delivery_stalled\" worker=\"w\" task_id=\"cas-x\" notification_id=\"3\">Reconcile the merged PR approval.</worker-attention>".into(), "worker_delivery_stalled"));
         defaults.push(("merge-queue-ejection", "Start the returned task now.".into(), "merge-queue-ejection"));
-        for (kind, expected) in [
-            ("verification_close_recovery", "notice:verification_close_recovery"),
-            ("post_merge_close_recovery", "notice:post_merge_close_recovery"),
-            ("release_post_publish", "notice:release_post_publish"),
-            ("release_post_publish_failed", "notice:release_post_publish_failed"),
-            ("train_drop", "notice:train_drop"), ("epic_orphaned", "notice:epic_orphaned"),
-            ("integration_conflict", "notice:integration_conflict"), ("epic_ready", "notice:epic_ready"),
-            ("reminder_expiring", "notice:reminder_expiring"),
-        ] {
-            defaults.push(("supervisor-notice:1", format!(
+        for kind in ["verification_close_recovery", "post_merge_close_recovery", "release_post_publish",
+            "release_post_publish_failed", "train_drop", "epic_orphaned", "integration_conflict", "epic_ready",
+            "reminder_expiring", "train_merge", "send_outcome", "registration_outcome", "reminder_cancelled"] {
+            cases.push(("supervisor-notice:1", format!(
                 "<cas-supervisor-notice kind=\"{kind}\" notification_id=\"999999\">\nRecovery is required.\n</cas-supervisor-notice>"
-            ), expected));
+            ), None, DeliveryClass::Wake));
         }
         let mut default_facts = std::collections::HashMap::new();
         for (source, body, kind) in defaults {
@@ -362,7 +351,7 @@ mod tests {
             let id = match queue.enqueue_idempotent("director", "supervisor", &body, Some("session"), None, None, &format!("verdict-{index}"), Some(&QueueOrigin::Daemon)).unwrap() {
                 EnqueueIdempotentResult::Created(id) | EnqueueIdempotentResult::AlreadyExists(id) => id,
             };
-            if *status == "approved" { state.push(id); } else { wakes.push(id); }
+            wakes.push(id);
         }
         let operator = queue.enqueue_operator_message("commander", "supervisor", "operator instruction", Some("session"), None, None, false,
             None, &OperatorStamp { operator:"Operator".into(), device_id:"paired".into(), device_label:"phone".into(),

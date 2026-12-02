@@ -995,7 +995,7 @@ pub(super) fn attention(
     notice(core, dispatch, detail, &format!("{}:{detail}", dispatch.id), "decision")
 }
 
-/// `delivery_status` "approved" is state; "decision" wakes once per `occurrence`.
+/// Wakes the owner once per `occurrence`, whatever the `delivery_status`.
 fn notice(
     core: &CasCore,
     dispatch: &VerificationDispatch,

@@ -395,18 +395,24 @@ pub(crate) fn release_action_with_context(
 }
 
 /// Only CAS-authored rows use this envelope; the daemon checks origin too.
+/// cas-5a84: every notice kind wakes. A kind allowlist here left merge_outcome
+/// out, so an idle supervisor heard of merges only when something else woke it.
 pub(crate) fn is_action_envelope(body: &str) -> bool {
     let Some((tag, _)) = body.split_once('\n') else {
         return false;
     };
-    let valid_kind = ["blocker", "premerge_verification", "verification_close_recovery", "repeat-review-train-detached", "premerge_candidate_ready", "premerge_candidate_failed", "train_ready", "batch_close_hold", "epic_orphaned", "retired_epic_target", "integration_conflict", "capacity_wait", "epic_ready", "reminder_expiring", "reminder_cancelled", "release_cut_ready", "release_post_publish", "release_post_publish_failed", "release_closeout", "factory_binary_skew", "train_ci_red", "train_main_sync", "registration_outcome", "send_outcome"]
-        .iter()
-        .any(|kind| {
-            tag.starts_with(&format!(
-                "<cas-supervisor-notice kind=\"{kind}\" notification_id=\""
-            ))
-        });
-    valid_kind
+    let Some(kind) = tag
+        .strip_prefix("<cas-supervisor-notice kind=\"")
+        .and_then(|rest| rest.split_once("\" notification_id=\""))
+        .map(|(kind, _)| kind)
+    else {
+        return false;
+    };
+    // Obsolete: one QA round per release, so a queued hourly row left by an
+    // older daemon must not start another.
+    kind != "qa_batch_overdue"
+        && !kind.is_empty()
+        && kind.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
         && tag
             .rsplit_once("notification_id=\"")
             .and_then(|(_, id)| id.strip_suffix("\">"))

@@ -458,19 +458,32 @@ fn enqueue(daemon: &FactoryDaemon, source: &str, body: &str, origin: cas_store::
 #[tokio::test(flavor = "current_thread")]
 async fn candidate_completion_reaches_idle_supervisor_without_another_event_cas_2ba4() {
     if !fixture_child("candidate_completion_reaches_idle_supervisor_without_another_event_cas_2ba4") { return; }
+    notice_reaches_idle_supervisor("premerge_candidate_ready", 2733).await;
+}
+
+/// cas-5a84: a merge_outcome was stored as state, so the idle supervisor read
+/// it 47-64 min later, only when an unrelated event woke it.
+#[tokio::test(flavor = "current_thread")]
+async fn merge_outcome_reaches_idle_supervisor_without_another_event_cas_5a84() {
+    if !fixture_child("merge_outcome_reaches_idle_supervisor_without_another_event_cas_5a84") { return; }
+    notice_reaches_idle_supervisor("merge_outcome", 0).await;
+}
+
+/// The production notice producer, an idle pane and nothing else: the row is
+/// typed within the test's 5 s bound.
+async fn notice_reaches_idle_supervisor(kind: &str, age_secs: i64) {
     let _env = crate::test_support::TestEnvGuard::temp_home();
     let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
     daemon.teams = None;
     let cas = daemon.app.cas_dir().to_path_buf();
     let agent = crate::store::open_agent_store(&cas).unwrap().get("single-sup").unwrap();
-    let detail = "resume-merge-2108";
     crate::supervisor_notices::enqueue(&cas, &crate::supervisor_notices::Recipient::agent(&agent),
-        "premerge_candidate_ready", detail, "overnight-2108").unwrap();
+        kind, "resume-merge-2108", "overnight-2108").unwrap();
     let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
-    let id = queue.peek_all(10).unwrap().into_iter().find(|row| row.summary.as_deref() == Some("premerge_candidate_ready")).unwrap().id;
+    let id = queue.peek_all(10).unwrap().into_iter().find(|row| row.summary.as_deref() == Some(kind)).unwrap().id;
     let conn = rusqlite::Connection::open(cas.join("cas.db")).unwrap();
     conn.execute("UPDATE prompt_queue SET created_at=?1 WHERE id=?2", rusqlite::params![
-        (chrono::Utc::now() - chrono::Duration::seconds(2733)).to_rfc3339(), id,
+        (chrono::Utc::now() - chrono::Duration::seconds(age_secs)).to_rfc3339(), id,
     ]).unwrap();
     let delivered = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
