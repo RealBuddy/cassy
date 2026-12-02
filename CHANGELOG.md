@@ -7,6 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.68.1] - 2026-12-02
+
+### Changed — Factory
+
+- **Verify current state before acting** — Launch guidance tells agents to check the source of truth before making claims, staffing tasks, or handing over work.
+
+### Tests — Suite archive CI
+
+- **Raise the hosted archive build timeout** — Allow 25 minutes on both routes so hosted builds have more headroom than the former 15-minute limit.
+
+### Fixed — Factory
+
+- **Merge receipts distinguish holds from completed merges** — Receipts and supervisor notices report a merge as completed only when it committed; attempts without a commit are held or refused.
+- **Staffing warns about previously landed work** — Was: a task could be staffed again without any sign that its fix had landed. Now: spawning or starting a task reports the latest matching commit from the locally recorded origin target without blocking the request.
+
+### Tests — CI
+
+- **Pushes and releases run only affected tests; full suite weekly** — Was: every main push and queue entry built and ran the whole workspace test suite, and a cold cache pushed it past the time limit. Now: each push compiles every test target but builds and runs only the tests its change affects. A release version bump selects nothing extra, and an undecided selection still runs the full suite. The full suite runs weekly and on manual dispatch, gates nothing, and opens or updates one issue when it fails.
+
 ## [4.68.0] - 2026-12-02
 
 ### Fixed — Developer Tooling

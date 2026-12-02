@@ -1603,6 +1603,8 @@ Host-wide disk cleanup can read projects created before task review dispatch tra
 
 - The config editor's `--modified` view omits the built-in QA path list unless the project changes it.
 
+Factory merge receipts and their supervisor notices distinguish held or refused attempts from completed merges. Only a recorded merge commit is reported as completed.
+
 ## Authoritative Sources
 
 Delivery checks use observable behavior and stable error or rule identifiers.
