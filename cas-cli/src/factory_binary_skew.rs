@@ -456,15 +456,9 @@ pub(crate) struct SupervisorRuntime {
 
 impl SupervisorRuntime {
     pub(crate) fn badge(&self) -> SupervisorBuildBadge {
-        let stale_launch = self.launch.as_ref().zip(self.installed.as_ref()).is_some_and(|(launch, installed)| {
-            version_triplet(&launch.version).zip(version_triplet(&installed.version)).is_some_and(|(loaded, on_disk)| {
-                loaded < on_disk || (loaded == on_disk
-                    && launch.hash.as_ref().zip(installed.hash.as_ref()).is_some_and(|(loaded, on_disk)| loaded != on_disk))
-            })
-        });
-        let state = if self.deferred || stale_launch {
+        let state = if self.deferred {
             SupervisorBuildState::RestartNeeded
-        } else if self.installed.is_some() && self.backend == self.installed && self.launch == self.installed && self.front.is_some() {
+        } else if self.installed.is_some() && self.backend == self.installed && self.front.is_some() {
             SupervisorBuildState::Current
         } else {
             SupervisorBuildState::Unverified
@@ -678,7 +672,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn supervisor_build_verdict_distinguishes_compatible_relay_stale_launch_and_reexec() {
+    fn supervisor_build_verdict_flags_only_deferred_mcp_after_reexec() {
         use std::io::{BufRead, BufReader, Write};
         use std::process::Stdio;
 
@@ -717,14 +711,11 @@ mod tests {
 
         runtime.deferred = false;
         runtime.front = Some(current.clone());
-        runtime.launch = Some(old.clone());
-        assert_eq!(runtime.badge().state, SupervisorBuildState::RestartNeeded);
-        assert_eq!(runtime.badge().version.as_deref(), Some(old.version.as_str()));
-        runtime.launch = None;
-        assert_eq!(runtime.badge().state, SupervisorBuildState::Unverified);
-        runtime.launch = Some(current.clone());
-        assert_eq!(runtime.badge().state, SupervisorBuildState::Current);
-        assert_eq!(runtime.badge().version.as_deref(), Some(current.version.as_str()));
+        for launch in [Some(old), None] {
+            runtime.launch = launch;
+            assert_eq!(runtime.badge().state, SupervisorBuildState::Current);
+            assert_eq!(runtime.badge().version.as_deref(), Some(current.version.as_str()));
+        }
     }
 
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf, Agent, DaemonChild) {
