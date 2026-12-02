@@ -1572,7 +1572,7 @@ done
         and cancels its run at once; no companion runs tree code."""
         jobs = self.ci()['jobs']
         gate = next(s for s in jobs['fast-validation']['steps'] if 'test "$PREFLIGHT" = success' in s.get('run', ''))
-        lanes = {re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', value)[1] for value in gate['env'].values()}
+        lanes = {match[1] for value in gate['env'].values() if (match := re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', value))}
         queue = {'github.event_name': 'merge_group', 'github.ref': 'refs/heads/gh-readonly-queue/main/pr-1'}
         companions = {}
         for lane in sorted(lanes):

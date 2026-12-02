@@ -248,7 +248,7 @@ pub fn run() { nested::launch(); }
                 self.base = self.git("rev-parse", "HEAD")
 
     def test_release_cut_selects_no_suite_but_a_dependency_change_runs_it_whole_cas_9b47(self):
-        """The v4.68.0 release diff: member versions in the manifests and lock,
+        """A release diff: member versions in the manifests and lock,
         the rebuilt Commander bundle and the changelog."""
         lock = '[[package]]\nname = "cas"\nversion = "0.1.0"\n\n[[package]]\nname = "dep"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
         self.put("Cargo.lock", lock)
