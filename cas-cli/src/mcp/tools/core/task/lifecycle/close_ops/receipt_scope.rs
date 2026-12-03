@@ -270,7 +270,7 @@ fn listed_park_refusals(
                 }
             }).collect::<String>();
             refusals.push(crate::gates::tag("G-61", format!(
-                "CHANGED_TEST_STABILITY_REQUIRED: task {} needs a named passing test at {short} for: {}.{voided} Fix or delete a failing test; never retry-wrap it. Run only these changed tests through the capped runner: {}. Lane CI on the exact tip is the proof; park continues.",
+                "CHANGED_TEST_STABILITY_REQUIRED: task {} needs a named passing test at {short} for: {}.{voided} Fix or delete a failing test; never retry-wrap it. A worker runs no tests locally: push, and lane CI on the exact tip is the proof; park continues. A supervisor reruns only these changed tests through the capped runner: {}.",
                 task.id, missing.iter().map(|test| format!("{}::{}", test.path, test.name)).collect::<Vec<_>>().join(", "),
                 stability::rerun_commands(cas_root, proof_repo, head, &missing).join("; "),
             )));
@@ -313,7 +313,7 @@ fn listed_park_refusals(
     // one cannot be judged yet; running its tests may already cover the module.
     if !untested.is_empty() {
         refusals.push(crate::gates::tag("G-61", format!(
-            "⚠️ FOCUSED PROOF REQUIRED (cas-eac2): task {id} changes Rust in crates that have no passing worker test receipt at {short}: {crates}. Lane CI no longer runs broad Rust tests for factory pushes, so the targeted fallback is yours.\n\nNext: At {short}, run a capped targeted test for the changed behaviour in each crate (`cargo nextest run -p <crate> --lib -E 'test(<name>)'`, or `--test <harness>`), CI on the exact tip is the proof; park continues. A receipt from another crate does not count.",
+            "⚠️ FOCUSED PROOF REQUIRED (cas-eac2): task {id} changes Rust in crates that have no passing worker test receipt at {short}: {crates}.\n\nNext: a worker runs no tests locally. Push, and lane CI on the exact tip {short} is the proof for each changed crate; park continues.",
             id = task.id,
             crates = untested.join(", "),
         )));
@@ -929,6 +929,7 @@ mod tests {
             None,
             None,
             super::super::BuildProofs::DeferredToAssembly,
+            "macOS",
             &mut cache,
         )
     }
@@ -1271,6 +1272,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn park_recommends_imported_runners_not_embedded_fixtures_cas_83d8() {
+        use crate::factory_worker_check::javascript::invocation;
+
+        let repo = changelog_fixture();
+        let root = tempfile::tempdir().unwrap();
+        let node_path = "e2e/serve.test.mjs";
+        let playwright_path = "e2e/browser.spec.ts";
+        std::fs::create_dir(repo.path().join("e2e")).unwrap();
+        std::fs::write(repo.path().join("playwright.config.ts"), "export default {};\n").unwrap();
+        std::fs::write(repo.path().join(node_path), r#"
+import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import test from 'node:test';
+test('launches a journey', async () => {
+    await writeFile('e2e/fixture.spec.ts', `
+        import { test } from '@playwright/test';
+        test('fixture', async () => {});
+    `);
+    spawn(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', 'e2e/fixture.spec.ts']);
+});
+"#).unwrap();
+        std::fs::write(repo.path().join(playwright_path), r#"
+import { test } from '@playwright/test';
+test('renders an example', async ({ page }) => {
+    await page.setContent(`<pre>import test from 'node:test';</pre>`);
+});
+"#).unwrap();
+        let head = commit_changelog_fixture(repo.path(), "add startup test and browser spec");
+        let task = Task::new("cas-83d8".into(), "stability runner fixture".into());
+        let paths = [node_path.into(), playwright_path.into()];
+        let refusals = park_refusals(root.path(), repo.path(), &task, &paths, &head, "main", None);
+        let refusal = refusals.iter().find(|item| item.contains("CHANGED_TEST_STABILITY_REQUIRED"))
+            .expect("missing stability proof");
+        let mut runs: Vec<_> = refusal.split('`').skip(1).step_by(2).map(|command| {
+            let (_, args) = command.split_once(" -- ").unwrap();
+            let args = args.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let invocation = invocation(&args).unwrap();
+            (invocation.runner, invocation.files)
+        }).collect();
+        runs.sort();
+        assert_eq!(runs, [
+            ("node", vec![node_path.to_owned()]),
+            ("playwright", vec![playwright_path.to_owned()]),
+        ]);
+    }
+
     /// GH #2320 (cas-2e53 at 6e0b5d82ed): park demanded five local capped
     /// passes for a changed `#[cfg(target_os = "linux")]` test on a macOS
     /// worker, where the capped runner selects 0 tests. Replayed for that
@@ -1321,7 +1369,7 @@ mod tests {
                     .into_iter().filter(|code| refusal.contains(code)))
                 .collect::<Vec<_>>();
 
-            let rust_job = "Scoped Validation — impact own tests";
+            let rust_job = "Scoped Validation — impact tests 1/2";
             lane(rust_job, "in_progress", None);
             assert_eq!(codes(park_refusals(root.path(), repo.path(), &task, &paths, &head, "main", None)),
                 ["PLATFORM_TEST_PROOF_REQUIRED"], "no local run is owed, and pending lane CI proves nothing");

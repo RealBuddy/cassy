@@ -304,12 +304,26 @@ pub(super) fn escalate_expired_verification_dispatches(
         .into_iter()
         .take(RELAYS_PER_SWEEP)
         .filter(|dispatch| {
-            let detail = format!(
-                "Verification dispatch {} for {} passed its deadline {} with no verdict. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
-                dispatch.id,
-                dispatch.task_id,
-                dispatch.deadline_at.to_rfc3339()
-            );
+            // GH #2405: a verifier that asked a question left a supervisor_call,
+            // not silence; the retry reclaims its expired claim on this dispatch.
+            let asked = cas_store::get_verification_for_dispatch(cas_dir, &dispatch.id)
+                .ok().flatten().is_some_and(|verdict| verdict.status == cas_types::VerificationStatus::SupervisorCall);
+            let detail = if asked {
+                format!(
+                    "Verification dispatch {} for {} passed its deadline {} with its verifier's question unanswered. Retry the close or merge that opened it to restart Cassy's daemon-owned verifier on this exact dispatch, or answer it directly. {}",
+                    dispatch.id,
+                    dispatch.task_id,
+                    dispatch.deadline_at.to_rfc3339(),
+                    crate::mcp::tools::core::workflow::premerge_verification::direct_verdict(dispatch),
+                )
+            } else {
+                format!(
+                    "Verification dispatch {} for {} passed its deadline {} with no verdict. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
+                    dispatch.id,
+                    dispatch.task_id,
+                    dispatch.deadline_at.to_rfc3339()
+                )
+            };
             let overdue = (now - dispatch.deadline_at).num_seconds().max(0) as u64;
             matches!(
                 enqueue_worker_attention_relay_detail(
@@ -327,59 +341,6 @@ pub(super) fn escalate_expired_verification_dispatches(
         .count()
 }
 
-/// cas-f65c: the supervisor left repeated ready-work wakes unanswered, so the
-/// daemon queues one fresh worker per top ready task itself, within `slots`.
-/// Each task is re-read: only open, unassigned, start-eligible work is
-/// staffed, highest priority first. Returns the staffed task ids.
-pub(super) fn staff_ready_work(
-    cas_dir: &std::path::Path,
-    task_ids: &[String],
-    slots: usize,
-) -> Vec<String> {
-    let session = std::env::var("CAS_FACTORY_SESSION").ok();
-    let (Ok(tasks), Ok(queue)) = (
-        cas_store::SqliteTaskStore::open(cas_dir),
-        crate::store::open_spawn_queue_store(cas_dir),
-    ) else {
-        return Vec::new();
-    };
-    if slots == 0 {
-        return Vec::new();
-    }
-    let Ok((heads, _, start_gated)) = tasks.list_heads_with_parent_deps_and_start_gates() else {
-        return Vec::new();
-    };
-    let mut ready = heads
-        .into_iter()
-        .filter(|task| {
-            task_ids.contains(&task.id)
-                && task.status == cas_types::TaskStatus::Open
-                && task.assignee.is_none()
-                && task.task_type != cas_types::TaskType::Gate
-                && !start_gated.contains(&task.id)
-        })
-        .collect::<Vec<_>>();
-    ready.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.id.cmp(&right.id)));
-    let ready = ready.into_iter().map(|task| task.id).collect::<Vec<_>>();
-    let staffed = match queue.enqueue_ready_workers(&ready, slots, session.as_deref(), None) {
-        Ok(staffed) => staffed,
-        Err(error) => {
-            tracing::warn!(%error, "daemon staffing spawn enqueue failed");
-            return Vec::new();
-        }
-    };
-    for (task_id, request_id) in &staffed {
-        let request_id = request_id.to_string();
-        let _ = crate::hooks::handlers::session_hygiene::append_factory_session_event(
-            cas_dir,
-            "workers_spawn_queued",
-            &[("request_id", &request_id), ("count", "1"), ("task_id", task_id),
-                ("isolate", "true"), ("origin", "daemon_unanswered_stall")],
-        );
-    }
-    staffed.into_iter().map(|(task_id, _)| task_id).collect()
-}
-
 fn enqueue_worker_attention_relay_for_episode(
     cas_dir: &std::path::Path,
     event: &crate::ui::factory::director::DirectorEvent,
@@ -390,26 +351,11 @@ fn enqueue_worker_attention_relay_for_episode(
         occurrence,
         actionable_idle_secs,
         operator_page_episode,
-        daemon_staff,
     } = event
     {
         if cas_store::project_hold::is_held(cas_dir) {
             return WorkerAttentionRelayOutcome::NotApplicable;
         }
-        // cas-f65c: ready work with no idle worker needs a spawn, which only
-        // free worker capacity can satisfy. A full machine is not a stall.
-        let spawn_work = match next_step {
-            crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                task_ids, idle_workers,
-            } if *daemon_staff || idle_workers.is_empty() => {
-                let slots = crate::factory_build_routing::free_worker_slots(cas_dir);
-                if slots == 0 && idle_workers.is_empty() {
-                    return WorkerAttentionRelayOutcome::NotApplicable;
-                }
-                Some((task_ids, slots))
-            }
-            _ => None,
-        };
         if let Some(episode) = operator_page_episode {
             page_operator_for_idle_supervisor(cas_dir, next_step, *episode);
         }
@@ -474,7 +420,7 @@ fn enqueue_worker_attention_relay_for_episode(
             actionable_idle_secs / 60,
             next_step.next_step_text()
         );
-        let outcome = enqueue_worker_attention_relay_detail(
+        return enqueue_worker_attention_relay_detail(
             cas_dir,
             "supervisor_stalled",
             "supervisor",
@@ -483,10 +429,6 @@ fn enqueue_worker_attention_relay_for_episode(
             &detail,
             occurrence,
         );
-        if *daemon_staff && let Some((task_ids, slots)) = spawn_work {
-            staff_ready_work(cas_dir, task_ids, slots);
-        }
-        return outcome;
     }
     let (kind, worker, task_id, elapsed_secs) = match event {
         crate::ui::factory::director::DirectorEvent::WorkerIdle {
@@ -542,14 +484,18 @@ fn enqueue_worker_attention_relay_for_episode(
             None,
         );
     }
-    enqueue_worker_attention_relay_detail(
+    // cas-3e412: one stall alarm per (worker, task); a later stall episode on
+    // the same task is the same unanswered alarm, not a new one.
+    let stable_key = (kind == "worker_stalled").then_some(subject.as_str());
+    enqueue_worker_attention_relay_detail_with_key(
         cas_dir,
         kind,
         worker,
         task_id,
         elapsed_secs,
-        &detail,
+        |_| detail.clone(),
         &episode_key,
+        stable_key,
     )
 }
 
@@ -1051,7 +997,10 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
     // cas-d511: a worker that can only wait for the supervisor gets its copy
     // on the next turn. cas-25ce: a returned task is the worker's to start.
     let worker_body = match repair_outcome {
-        MergeQueueRepairOutcome::Returned(brief) => Some(format!("{brief}\nCassy returned {task_id} to you. Start it now.")),
+        MergeQueueRepairOutcome::Returned(brief) => {
+            relaunch_returned_task_owner(cas_dir, &task);
+            Some(format!("{brief}\nCassy returned {task_id} to you. Start it now."))
+        }
         MergeQueueRepairOutcome::Held(_) => None,
         _ => Some(format!("{}\n{detail}\nWait for the supervisor's merge recovery instructions before starting other work.",
             cas_store::QUIET_MESSAGE_MARKER)),
@@ -1076,6 +1025,17 @@ pub(super) fn enqueue_merge_queue_ejection_relay(
     }
     super::delivery::wake_daemon_after_enqueue(cas_dir);
     WorkerAttentionRelayOutcome::Persisted { notification_id }
+}
+
+/// cas-1909: a returned task's prompt reaches only a live owner. A dead or
+/// retired one is relaunched under its own name, so the finding starts work
+/// without the supervisor.
+fn relaunch_returned_task_owner(cas_dir: &std::path::Path, task: &cas_types::Task) {
+    match crate::mcp::tools::core::task::lifecycle::supervisor_push::relaunch_dead_task_owner(cas_dir, task) {
+        Ok(true) => tracing::warn!(task_id = %task.id, "queued relaunch of the dead owner of a returned task"),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(task_id = %task.id, %error, "owner relaunch for a returned task failed"),
+    }
 }
 
 /// cas-25ce: what the CI watcher knows about one queue exit beyond the run.
@@ -1249,6 +1209,88 @@ impl MergeQueueRepair {
     }
 }
 
+enum PrLaneReturn {
+    /// Not Cassy's to return: the supervisor decides.
+    Left,
+    Returned,
+    /// A store write failed; the next poll repeats the whole relay.
+    Pending,
+}
+
+/// cas-1909: a red required lane on a parked delivery returns the task Open to
+/// its own worker, which is woken with the failing run (a dead owner is
+/// relaunched first). Once per failed head, so a corrected delivery that goes
+/// red returns again; a repeat of a returned head, a repeat-review hold or a
+/// stale head stays with the supervisor. A replay after the return only
+/// repeats the idempotent worker wake.
+fn return_pr_lane_failure_to_worker(
+    cas_dir: &std::path::Path,
+    failure: &super::ci_watch::PrLaneFailure,
+) -> PrLaneReturn {
+    use crate::mcp::tools::core::task::lifecycle::supervisor_push::resolve_notice_recipient;
+    use crate::mcp::tools::core::task::repeat_review::{is_repair_hold, repair_parked};
+    use cas_types::TaskStatus;
+    const MARKER: &str = "pr-lane-repair head=";
+    if failure.worker.is_empty() {
+        return PrLaneReturn::Left;
+    }
+    let (Ok(agents), Ok(tasks)) = (crate::store::open_agent_store(cas_dir), crate::store::open_task_store_cached(cas_dir)) else {
+        return PrLaneReturn::Left;
+    };
+    let (Ok(Some(session)), Ok(task)) = (
+        delivery_relay_factory_session(agents.as_ref(), &failure.worker),
+        tasks.get(&failure.task_id),
+    ) else {
+        return PrLaneReturn::Left;
+    };
+    if task.assignee.as_deref() != Some(failure.worker.as_str()) {
+        return PrLaneReturn::Left;
+    }
+    let head = &failure.head_sha;
+    let reason = format!(
+        "pr_lane_failed: Delivery PR #{} for {} failed required check {} in run {} at {} ({MARKER}{head}). Reproduce it locally in the runner's environment, fix every failure in one batch, then re-deliver. Cassy returns each failed head once; after that the supervisor decides.",
+        failure.pr_number, failure.task_id, failure.check_name, failure.run_id, failure.run_url,
+    );
+    let head_returned = task.notes.contains(&format!("{MARKER}{head}"));
+    let brief = if task.status == TaskStatus::Open && head_returned {
+        reason
+    } else {
+        let current_tip = task.deliverables.factory_branch_anchor.as_deref()
+            .is_none_or(|anchor| anchor.starts_with(head.as_str()) || head.starts_with(anchor));
+        if task.status != TaskStatus::AwaitingMerge || !current_tip || head_returned {
+            return PrLaneReturn::Left;
+        }
+        let actor = resolve_notice_recipient(agents.as_ref(), Some(&session)).id;
+        match repair_parked(cas_dir, &task.id, &actor, &reason) {
+            Ok((_, brief)) => {
+                let _ = crate::store::publish_direct_task_write(cas_dir, &task.id);
+                brief
+            }
+            Err(error) if is_repair_hold(&error) => return PrLaneReturn::Left,
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, %error, "cas-1909: PR-lane failure did not return the delivery");
+                return PrLaneReturn::Left;
+            }
+        }
+    };
+    relaunch_returned_task_owner(cas_dir, &task);
+    let queued = crate::store::open_prompt_queue_store(cas_dir).is_ok_and(|queue| queue.enqueue_idempotent(
+        "pr-lane-failed",
+        &failure.worker,
+        &format!("{brief}\nCassy returned {} to you. Start it now.", task.id),
+        Some(&session),
+        Some(&format!("PR lane failed: {}", task.id)),
+        Some(cas_store::NotificationPriority::High),
+        &format!("pr-lane-failed-worker:{}", failure.dedupe_key()),
+        Some(&cas_store::QueueOrigin::Daemon),
+    ).is_ok());
+    if !queued {
+        return PrLaneReturn::Pending;
+    }
+    super::delivery::wake_daemon_after_enqueue(cas_dir);
+    PrLaneReturn::Returned
+}
+
 /// Surface a failed required PR-lane check through the same durable
 /// supervisor-facing worker-attention channel as merge-queue ejections.
 /// `PrLaneFailure::dedupe_key` binds retries to the PR head, so a plain CI
@@ -1257,7 +1299,7 @@ pub(super) fn enqueue_pr_lane_failure_relay(
     cas_dir: &std::path::Path,
     failure: &super::ci_watch::PrLaneFailure,
 ) -> WorkerAttentionRelayOutcome {
-    let detail = format!(
+    let mut detail = format!(
         "Delivery PR #{} for {} failed required check {} in run {} at {} (head {}).",
         failure.pr_number,
         failure.task_id,
@@ -1266,6 +1308,11 @@ pub(super) fn enqueue_pr_lane_failure_relay(
         failure.run_url,
         failure.head_sha,
     );
+    match return_pr_lane_failure_to_worker(cas_dir, failure) {
+        PrLaneReturn::Left => {}
+        PrLaneReturn::Returned => detail.push_str("\nCassy returned the task Open to its worker; no request_changes is needed."),
+        PrLaneReturn::Pending => return WorkerAttentionRelayOutcome::Pending,
+    }
     let key = failure.dedupe_key();
     enqueue_worker_attention_relay_detail_with_key(
         cas_dir,
@@ -1943,8 +1990,8 @@ fn enqueue_worker_attention_relay_inner(
     let mut body = format!(
         "<worker-attention kind=\"{kind}\" worker=\"{worker}\"{task_attr} notification_id=\"{notification_id}\">\n{detail}{recovery}\n</worker-attention>"
     );
-    // cas-207e: ready tasks or merges waiting on an actionable-idle
-    // supervisor are a blocker, not routine: idle workers burn wall clock.
+    // cas-207e: merges or assembly waiting on an actionable-idle supervisor
+    // are a blocker, not routine: parked deliveries burn wall clock.
     if kind == "supervisor_stalled" {
         body = crate::prompt_revalidation::attach_blocker_envelope(&body, "ready work", task_id);
     } else if kind == "progress_stalled" {
@@ -2120,15 +2167,16 @@ pub(super) mod worker_attention_tests {
     }
 
     #[test]
-    fn ct2_p2_second_stall_episode_relays() {
+    fn ct2_p2_stall_episodes_relay_once_per_worker_task_cas_3e412() {
         let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "ct2-stall")]);
         let temp = tempfile::TempDir::new().unwrap();
         let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
         register_supervisor(&cas_dir, "ct2-stall");
         let start = chrono::Utc::now();
-        let event = crate::ui::factory::director::DirectorEvent::WorkerStalled {
-            worker: "gold-fox".into(), task_id: "cas-same-task".into(), elapsed_secs: 600, escalate: true,
+        let stalled = |task_id: &str| crate::ui::factory::director::DirectorEvent::WorkerStalled {
+            worker: "gold-fox".into(), task_id: task_id.into(), elapsed_secs: 600, escalate: true,
         };
+        let event = stalled("cas-same-task");
         for epoch in [start, start + chrono::Duration::minutes(10)] {
             let sent = enqueue_worker_attention_relay_for_episode(&cas_dir, &event, Some(epoch));
             let retry = enqueue_worker_attention_relay_for_episode(&cas_dir, &event, Some(epoch));
@@ -2136,8 +2184,11 @@ pub(super) mod worker_attention_tests {
             assert_eq!(sent, retry);
         }
         let queue = crate::store::open_supervisor_queue_store(&cas_dir).unwrap();
-        assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 2);
+        // cas-3e412 row 9: a second stall episode on the same task is the same alarm.
+        assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 1);
         assert_eq!(enqueue_worker_attention_relay_for_episode(&cas_dir, &event, None), WorkerAttentionRelayOutcome::Pending);
+        let next = enqueue_worker_attention_relay_for_episode(&cas_dir, &stalled("cas-next-task"), Some(start));
+        assert!(matches!(next, WorkerAttentionRelayOutcome::Persisted { .. }));
         assert_eq!(queue.peek("supervisor-id", 10).unwrap().len(), 2);
         assert_ne!(attention_episode_key("a:b", "c", start), attention_episode_key("a", "b:c", start));
     }
@@ -2210,7 +2261,6 @@ pub(super) mod worker_attention_tests {
         assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt),
             Some(SupervisorWakeClass::Blocker));
         assert_eq!(FactoryDaemon::supervisor_wake_class(&WakeSender::Unattributed, "supervisor", &close.source, &close.prompt), None);
-        assert_eq!(FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &close.source, &close.prompt.replace("verification_close_recovery", "unknown_notice")), None);
         assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
         assert_eq!(cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().unwrap().id, verdict.id);
     }
@@ -2397,69 +2447,10 @@ pub(super) mod worker_attention_tests {
         );
     }
 
-    /// cas-f65c: after unanswered ready-work wakes the daemon staffs the work
-    /// itself: one fresh worker per task, highest priority first, only work
-    /// `task start` would accept, never past the free slots or a queued spawn.
+    /// cas-207e: a ready merge waiting on an actionable-idle supervisor wakes
+    /// it as a blocker (Daemon-stamped cas-blocker envelope), not as routine.
     #[test]
-    fn unanswered_stall_staffs_top_ready_tasks_one_worker_each_within_slots_cas_f65c() {
-        use super::super::queue_and_events::append_spawn_audit;
-        use cas_store::TaskStore;
-        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "overnight")]);
-        let temp = tempfile::TempDir::new().unwrap();
-        let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
-        let tasks = cas_store::SqliteTaskStore::open(&cas_dir).unwrap();
-        tasks.init().unwrap();
-        for (id, priority, assignee, status) in [
-            ("cas-low", 3, None, cas_types::TaskStatus::Open),
-            ("cas-high", 0, None, cas_types::TaskStatus::Open),
-            ("cas-mid", 1, None, cas_types::TaskStatus::Open),
-            ("cas-taken", 0, Some("gold-fox"), cas_types::TaskStatus::Open),
-            ("cas-gated", 0, None, cas_types::TaskStatus::Open),
-            ("cas-prereq", 4, None, cas_types::TaskStatus::InProgress),
-            ("cas-done", 0, None, cas_types::TaskStatus::Closed),
-        ] {
-            let mut task = cas_types::Task::new(id.into(), id.into());
-            task.priority = cas_types::Priority(priority);
-            task.assignee = assignee.map(str::to_string);
-            task.status = status;
-            tasks.add(&task).unwrap();
-        }
-        tasks.add_dependency(&cas_types::Dependency::new(
-            "cas-gated".into(), "cas-prereq".into(), cas_types::DependencyType::RequiresStart,
-        )).unwrap();
-        let named: Vec<String> = ["cas-done", "cas-gated", "cas-high", "cas-low", "cas-mid", "cas-taken"]
-            .map(String::from).to_vec();
-
-        let queue = crate::store::open_spawn_queue_store(&cas_dir).unwrap();
-        let bulk = queue.enqueue_spawn(2, &[], true, None, Some("overnight"), None).unwrap();
-        assert_eq!(staff_ready_work(&cas_dir, &named, 0), Vec::<String>::new());
-        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
-        assert_eq!(queue.poll("overnight", 10).unwrap()[0].id, bulk);
-        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
-        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "launch", "started", "");
-        assert!(staff_ready_work(&cas_dir, &named, 2).is_empty());
-        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "register", "accepted", "");
-        append_spawn_audit(&cas_dir, "overnight", Some(bulk), Some("bulk-worker"), "register", "accepted", "");
-        assert!(staff_ready_work(&cas_dir, &named, 1).is_empty());
-        append_spawn_audit(&cas_dir, "overnight", Some(bulk), None, "prepare", "failed", "");
-
-        assert_eq!(staff_ready_work(&cas_dir, &named, 2), vec!["cas-high", "cas-mid"]);
-        let queued = queue.peek(10).unwrap();
-        assert_eq!(
-            queued.iter().map(|row| (row.count, row.task_id.as_deref(), row.factory_session.as_deref()))
-                .collect::<Vec<_>>(),
-            vec![(Some(1), Some("cas-high"), Some("overnight")), (Some(1), Some("cas-mid"), Some("overnight"))],
-        );
-        assert_eq!(staff_ready_work(&cas_dir, &named, 3), vec!["cas-low"]);
-        assert!(staff_ready_work(&cas_dir, &named, 5).is_empty());
-        assert_eq!(queue.poll("overnight", 10).unwrap().len(), 3);
-        assert!(staff_ready_work(&cas_dir, &named, 5).is_empty());
-    }
-
-    /// cas-207e: ready work waiting on an actionable-idle supervisor wakes it
-    /// as a blocker (Daemon-stamped cas-blocker envelope), not as routine.
-    #[test]
-    fn ready_work_with_idle_workers_wakes_the_supervisor_as_a_blocker_cas_207e() {
+    fn ready_merge_wakes_the_supervisor_as_a_blocker_cas_207e() {
         let _env = crate::test_support::TestEnvGuard::with_vars(&[(
             "CAS_FACTORY_SESSION",
             "ready-work-blocker-test",
@@ -2472,11 +2463,10 @@ pub(super) mod worker_attention_tests {
         std::fs::write(&hold_path, r#"{"active":{"reason":"Review plan","operator":"fixture","set_at":"2026-11-03T14:00:00Z"},"history":[]}"#).unwrap();
         let held = enqueue_worker_attention_relay(&cas_dir,
             &crate::ui::factory::director::DirectorEvent::SupervisorStalled {
-                next_step: crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                    task_ids: vec!["cas-ready".into()], idle_workers: vec!["calm-owl".into()],
+                next_step: crate::ui::factory::director::SupervisorActionableState::MergeBranches {
+                    branches: vec![("cas-ready".into(), "factory/calm-owl".into(), "tip".into())],
                 }, occurrence: "held-episode".into(), actionable_idle_secs: 600,
                 operator_page_episode: Some(chrono::Utc::now()),
-                daemon_staff: false,
             });
         assert!(matches!(held, WorkerAttentionRelayOutcome::NotApplicable));
         assert!(crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap().is_empty());
@@ -2484,15 +2474,12 @@ pub(super) mod worker_attention_tests {
         let outcome = enqueue_worker_attention_relay(
             &cas_dir,
             &crate::ui::factory::director::DirectorEvent::SupervisorStalled {
-                next_step:
-                    crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                        task_ids: vec!["cas-ready".into()],
-                        idle_workers: vec!["calm-owl".into()],
-                    },
+                next_step: crate::ui::factory::director::SupervisorActionableState::MergeBranches {
+                    branches: vec![("cas-ready".into(), "factory/calm-owl".into(), "tip".into())],
+                },
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
-                daemon_staff: false,
             },
         );
         assert!(matches!(
@@ -2738,14 +2725,12 @@ pub(super) mod worker_attention_tests {
         let episode = chrono::DateTime::parse_from_rfc3339("2026-10-20T01:05:00Z").unwrap().to_utc();
         for occurrence in ["2026-10-20T03:05:00Z", "2026-10-20T03:15:00Z"] {
             let event = crate::ui::factory::director::DirectorEvent::SupervisorStalled {
-                next_step: crate::ui::factory::director::SupervisorActionableState::AssignReadyWork {
-                    task_ids: vec!["cas-ready".into()],
-                    idle_workers: vec!["calm-owl".into()],
+                next_step: crate::ui::factory::director::SupervisorActionableState::MergeBranches {
+                    branches: vec![("cas-ready".into(), "factory/calm-owl".into(), "tip".into())],
                 },
                 occurrence: occurrence.into(),
                 actionable_idle_secs: 7200,
                 operator_page_episode: Some(episode),
-                daemon_staff: false,
             };
             enqueue_worker_attention_relay(&cas_dir, &event);
         }
@@ -3476,7 +3461,6 @@ pub(super) mod worker_attention_tests {
                 occurrence: "episode-1".into(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
-                daemon_staff: false,
             };
             if harness == "codex" {
                 // Replay a durable-only notification after the registered
@@ -3660,7 +3644,6 @@ pub(super) mod worker_attention_tests {
                 occurrence: "2026-09-11T02:40:00Z".to_string(),
                 actionable_idle_secs: 600,
                 operator_page_episode: None,
-                daemon_staff: false,
             },
         );
         let replay = enqueue_worker_attention_relay(
@@ -3670,7 +3653,6 @@ pub(super) mod worker_attention_tests {
                 occurrence: "2026-09-11T02:50:00Z".to_string(),
                 actionable_idle_secs: 1200,
                 operator_page_episode: None,
-                daemon_staff: false,
             },
         );
         assert!(matches!(
@@ -3713,7 +3695,6 @@ pub(super) mod worker_attention_tests {
         let event = |state, occurrence: &str| DirectorEvent::SupervisorStalled {
             next_step: state, occurrence: occurrence.into(), actionable_idle_secs: 600,
             operator_page_episode: None,
-            daemon_staff: false,
         };
         assert!(matches!(enqueue_worker_attention_relay(&cas_dir, &event(
             SupervisorActionableState::MergeCloseBlocked { tasks: vec![delivery.clone()] }, "first")),
@@ -3862,6 +3843,38 @@ pub(super) mod worker_attention_tests {
         let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
         assert!(rows.iter().any(|row| row.target == "supervisor"));
         assert!(rows.iter().any(|row| row.target == worker.name));
+    }
+
+    /// cas-1909: the ejection already returned the task and queued its prompt,
+    /// but a retired owner never read it. The same relay now relaunches it.
+    #[test]
+    fn merge_queue_ejection_relaunches_a_retired_owner_cas_1909() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", "retired-owner-ejection");
+        let root = crate::store::init_cas_dir(env.home()).unwrap();
+        register_supervisor(&root, "retired-owner-ejection");
+        let mut worker = Agent::new_with_role("worker-id".into(), "retired-worker".into(), AgentRole::Worker);
+        worker.factory_session = Some("retired-owner-ejection".into());
+        worker.status = AgentStatus::Shutdown;
+        crate::store::open_agent_store(&root).unwrap().register(&worker).unwrap();
+        let tasks = crate::store::open_task_store_cached(&root).unwrap();
+        let head = "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa";
+        let mut task = cas_types::Task::new("cas-retired-eject".into(), "Parked delivery".into());
+        (task.status, task.assignee) = (cas_types::TaskStatus::AwaitingMerge, Some(worker.name.clone()));
+        task.deliverables.factory_branch_anchor = Some(head.into());
+        tasks.add(&task).unwrap();
+
+        let outcome = enqueue_merge_queue_ejection_relay(
+            &root, &task.id, &worker.name, 556, Some(601),
+            "queue-exit:2026-11-05T23:30:00Z", Some("Fast Validation"),
+            MergeQueueExit { head_sha: head, group_mate_failed: false },
+        );
+        assert!(matches!(outcome, WorkerAttentionRelayOutcome::Persisted { .. }));
+        assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Open);
+        let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
+        assert_eq!(rows.iter().filter(|row| row.target == worker.name && row.prompt.contains("601")).count(), 1, "{rows:?}");
+        assert!(crate::store::open_spawn_queue_store(&root).unwrap()
+            .has_pending_spawn(&worker.name, Some("retired-owner-ejection")).unwrap());
     }
 
     #[test]
@@ -4113,6 +4126,69 @@ pub(super) mod worker_attention_tests {
             assert!(rows[0].prompt.contains(&failure.check_name));
             assert!(rows[0].prompt.contains("33436155392"));
             assert_recovery_class_requires_daemon(&rows[0]);
+        }
+    }
+
+    /// cas-1909: a red required lane returns the parked task to the worker that
+    /// delivered it with the failing run, no supervisor request_changes; a
+    /// retired owner is relaunched under its own name first.
+    #[test]
+    fn red_pr_lane_returns_the_task_to_a_live_or_retired_owner_cas_1909() {
+        let _env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_SESSION", "relay-watcher")]);
+        for retired in [false, true] {
+            let (_temp, cas_dir) = delivery_relay_fixture(false);
+            let mut worker = Agent::new_with_role("owner-id".into(), "delivery-worker".into(), AgentRole::Worker);
+            worker.factory_session = Some("delivery-owner".into());
+            if retired {
+                worker.status = AgentStatus::Shutdown;
+            }
+            crate::store::open_agent_store(&cas_dir).unwrap().register(&worker).unwrap();
+            let tasks = crate::store::open_task_store_cached(&cas_dir).unwrap();
+            let head = "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa";
+            let mut task = cas_types::Task::new("cas-lane-return".into(), "parked delivery".into());
+            (task.status, task.assignee) = (cas_types::TaskStatus::AwaitingMerge, Some(worker.name.clone()));
+            task.deliverables.factory_branch_anchor = Some(head.into());
+            tasks.add(&task).unwrap();
+            let failure = crate::ui::factory::daemon::runtime::ci_watch::PrLaneFailure {
+                task_id: task.id.clone(), worker: worker.name.clone(), pr_number: 659, head_sha: head.into(),
+                run_id: 33436155392, run_url: "https://github.test/runs/33436155392".into(),
+                check_name: crate::ui::factory::daemon::runtime::ci_watch::REQUIRED_PR_LANE_CHECK.into(),
+            };
+            for _ in 0..2 {
+                assert!(matches!(enqueue_pr_lane_failure_relay(&cas_dir, &failure), WorkerAttentionRelayOutcome::Persisted { .. }));
+            }
+
+            let returned = tasks.get(&task.id).unwrap();
+            assert_eq!(returned.status, cas_types::TaskStatus::Open, "retired={retired}");
+            assert_eq!(returned.assignee.as_deref(), Some("delivery-worker"));
+            let rows = crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap();
+            assert_eq!(rows.iter().filter(|row| row.target == worker.name && row.prompt.contains("33436155392")).count(), 1, "{rows:?}");
+            assert_eq!(rows.iter().filter(|row| row.target == "supervisor").count(), 1);
+            let relaunch = crate::store::open_spawn_queue_store(&cas_dir).unwrap()
+                .has_pending_spawn(&worker.name, Some("delivery-owner")).unwrap();
+            assert_eq!(relaunch, retired);
+
+            // A corrected head that goes red returns once more, once; the same
+            // head re-parked and red again stays with the supervisor.
+            let second = crate::ui::factory::daemon::runtime::ci_watch::PrLaneFailure {
+                head_sha: "2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb".into(), run_id: 44436155392, ..failure.clone()
+            };
+            let repark = || {
+                let mut parked = tasks.get(&task.id).unwrap();
+                (parked.status, parked.deliverables.factory_branch_anchor) =
+                    (cas_types::TaskStatus::AwaitingMerge, Some(second.head_sha.clone()));
+                tasks.update(&parked).unwrap();
+            };
+            repark();
+            for _ in 0..2 {
+                assert!(matches!(enqueue_pr_lane_failure_relay(&cas_dir, &second), WorkerAttentionRelayOutcome::Persisted { .. }));
+            }
+            assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Open, "retired={retired}");
+            let rows = crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(20).unwrap();
+            assert_eq!(rows.iter().filter(|row| row.target == worker.name && row.prompt.contains("44436155392")).count(), 1, "{rows:?}");
+            repark();
+            enqueue_pr_lane_failure_relay(&cas_dir, &second);
+            assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::AwaitingMerge, "retired={retired}");
         }
     }
 
@@ -4454,6 +4530,7 @@ impl FactoryDaemon {
             notify_rx,
             dead_workers: std::collections::HashSet::new(),
             recent_worker_exits: Vec::new(),
+            autostaff: Default::default(),
             reported_unavailable_workers: std::collections::HashMap::new(),
             last_usage_limit_scan: None,
             open_operator_notices: std::collections::HashMap::new(),
@@ -4928,6 +5005,7 @@ impl FactoryDaemon {
                             delivery_pr_observations,
                             ci_wakes,
                             ci_rearms,
+                            retry_flakes,
                         } = super::ci_watch::read_github(
                             &watch_cas_dir,
                             &project,
@@ -4938,6 +5016,15 @@ impl FactoryDaemon {
                             &previously_held,
                             &failed_run_lookups,
                         )?;
+                        // cas-dab7: runner-caused queue exits go back in the queue.
+                        let mut requeue_transport = None;
+                        let ejections = super::merge_queue_ejection::requeue_infra_exits(&watch_cas_dir, ejections, |pr, head| {
+                            if requeue_transport.is_none() {
+                                requeue_transport = Some(super::ci_watch::GhCiTransport::from_project(&project)?);
+                            }
+                            requeue_transport.as_ref().expect("set above").requeue(pr, head)
+                        });
+                        super::merge_queue_ejection::file_retry_flakes(&watch_cas_dir, &retry_flakes);
                         for (supervisor, task, filter) in ci_rearms {
                             if let Err(error) = crate::factory_delivery_wake::arm_event(
                                 &watch_cas_dir, &supervisor, &task, "ci_completed", &filter, true,
@@ -5995,6 +6082,19 @@ impl FactoryDaemon {
                     enqueue_worker_attention_relay_for_episode(&cas_dir, event, *episode_start);
                 }
             });
+        }
+
+        // cas-0098b: the operator's autostaff policy runs when the snapshot
+        // that decides staffing changed; the morning line once a local day.
+        if !self.app.is_worker_host() {
+            let staff = self.autostaff.changed(self.app.unfiltered_director_data());
+            let report = self.autostaff.report_due(chrono::Utc::now());
+            if staff || report {
+                let (cas_dir, session) = (self.app.cas_dir().to_path_buf(), self.session_name.clone());
+                store_worker.submit("autostaff", move || {
+                    crate::factory_autostaff::run_job(&cas_dir, &session, staff, report);
+                });
+            }
         }
 
         // Handle epic state transitions

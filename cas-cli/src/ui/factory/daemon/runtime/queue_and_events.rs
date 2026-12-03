@@ -753,9 +753,6 @@ pub(crate) fn teams_body_fallback_text(queued: &cas_store::QueuedPrompt) -> Stri
     )
 }
 
-/// Sender-visible details for a message whose recipient never read it. Keep
-/// this as one rendered envelope so a sender can switch channels without
-/// separately polling `message_status` during an incident.
 pub(crate) fn delivery_stalled_notice(
     queued: &cas_store::QueuedPrompt,
     recipient_harness: cas_mux::SupervisorCli,
@@ -782,7 +779,7 @@ pub(crate) fn delivery_stalled_notice(
         },
     );
     format!(
-        "<system-notice>Delivery stalled: notification_id={}; recipient='{}'; recipient_harness={}; age_secs={}; summary='{}'; delivery_state={}. The recipient has not acknowledged or read this message. Switch to another channel if this is time-critical.</system-notice>",
+        "<system-notice>Delivery confirmation missing: notification_id={}; recipient='{}'; recipient_harness={}; age_secs={}; summary='{}'; delivery_state={}. Cassy has no acknowledgement or observed rendering of this message. Check for a reply or completed action before resending. Use another channel only if the request is still pending and time-critical.</system-notice>",
         queued.id,
         queued.target,
         recipient_harness,
@@ -1109,7 +1106,7 @@ pub(crate) fn worker_spawn_prompt(
         {
             let ids = crate::rule_refs::task_rule_ids(&task, &rules);
             if !ids.is_empty() {
-                message.push_str(&format!("\n\nRule references required for {}: put `cas-rule: <id> scope: <JSON-quoted verbatim scope>` comments beside rule-driven code and tests. Declare `Rule-driven sites: [{{\"rule_id\":\"<id>\",\"path\":\"src/file.rs\",\"anchor\":\"<exact source line>\"}}]` in the brief or close receipt. Close checks each declared anchor and coverage of every cited rule; the verifier checks omitted sites. Use `cas rules refs <id>` to inspect references.", ids.into_iter().collect::<Vec<_>>().join(", ")));
+                message.push_str(&format!("\n\nRule references required for {}. Declare causal code and test sites in the brief or close receipt:\n{}\nClose checks each anchor and scope; the verifier checks for omitted sites.", ids.into_iter().collect::<Vec<_>>().join(", "), crate::rule_refs::RULE_DRIVEN_SITES_EXAMPLE));
             }
         }
     }
@@ -1567,46 +1564,24 @@ fn record_shutdown_outcome(
     if let Some(id) = request_id {
         record_terminal_spawn_state(cas_dir, id, state, None, &detail, false);
     }
-    // cas-b06f (spec-6194 P2.6): the supervisor asked for this, so it gets
-    // ONE receipt with every worker's outcome, never a Critical worker_died
-    // alarm per worker. A failure is still named, with what to do next.
-    // cas-73fa: a clean shutdown that released no task asks nothing of the
-    // supervisor, who asked for it; the spawn audit above records it.
-    let released: Vec<&String> = report.stopped.iter().flat_map(|(_, tasks)| tasks).collect();
-    if report.failed.is_empty() && released.is_empty() {
+    // cas-3e412: a completed shutdown stays in the spawn audit above. A
+    // failure may leave a worker running, so the supervisor is told once.
+    if report.failed.is_empty() {
         return;
     }
     let request = request_id
         .map(|id| format!("shutdown request {id}"))
         .unwrap_or_else(|| "direct shutdown request".to_string());
-    let (summary, headline) = if report.failed.is_empty() {
-        (
-            format!("Shut down {stopped} worker(s) as requested"),
-            format!("Factory {request}: shut down {stopped} worker(s) as requested."),
-        )
-    } else {
-        (
-            format!(
-                "Worker shutdown: {stopped} stopped, {} failed",
-                report.failed.len()
-            ),
-            format!(
-                "Factory {request}: {stopped} worker(s) stopped, {} failed. Workers that failed may still be running; retry shutdown_workers or check worker_status.",
-                report.failed.len()
-            ),
-        )
-    };
-    let mut body = if lines.is_empty() {
-        format!("{headline}\nNo live workers matched the request.")
-    } else {
-        format!("{headline}\n- {}", lines.join("\n- "))
-    };
+    let mut body = format!(
+        "Factory {request}: {stopped} worker(s) stopped, {} failed. Workers that failed may still be running; retry shutdown_workers or check worker_status.\n- {}",
+        report.failed.len(),
+        lines.join("\n- "),
+    );
+    let released: Vec<&str> = report.stopped.iter().flat_map(|(_, tasks)| tasks).map(String::as_str).collect();
     if !released.is_empty() {
-        body.push_str(&format!(
-            "\nNext action: reassign {}.",
-            released.iter().map(|task| task.as_str()).collect::<Vec<_>>().join(", ")
-        ));
+        body.push_str(&format!("\nNext action: reassign {}.", released.join(", ")));
     }
+    let summary = format!("Worker shutdown: {stopped} stopped, {} failed", report.failed.len());
     notify_supervisor_or_defer(cas_dir, supervisor_name, factory_session, summary, body, false);
 }
 
@@ -2249,6 +2224,7 @@ pub enum SupervisorWakeClass {
     /// A CAS-emitted `<task-lifecycle …>` / `<worker-died …>` / spawn / CI /
     /// worker-attention envelope (cas-f02b, cas-3dcb).
     Lifecycle,
+    LifecycleProgress,
     /// Another registered supervisor on this clone (cas-15f2).
     PeerSupervisor,
     /// An authenticated ordinary directed message; debounce and cap run in QueueSelect.
@@ -2971,7 +2947,7 @@ pub(crate) fn read_row_facts(
             if crate::ui::factory::director::refresh_ci_merge_signal(
                 &mut prompt, &data, cas_dir, &repo_root,
             ) {
-                return Ok((!prompt.text.starts_with("Superseded delivery ")).then_some(prompt));
+                return Ok(Some(prompt));
             }
             // A failed fetch is not evidence that the merge action went away.
             // Releasing its episode would leave the later digest copies with
@@ -2984,7 +2960,11 @@ pub(crate) fn read_row_facts(
                     crate::prompt_revalidation::revalidate_merge_request(&repo_root, &evidence.factory_tip, &target.target_branch),
                     crate::prompt_revalidation::MergeRequestDecision::AlreadyIntegrated { .. }
                 ));
-                if (!active && task.status != cas_types::TaskStatus::AwaitingMerge) || moved || integrated {
+                // cas-3e412: a declined or replaced tip is withdrawn, not retained.
+                let superseded = task.deliverables.declined_factory_anchors().contains(&evidence.factory_tip)
+                    || task.deliverables.factory_branch_anchor.as_ref().is_some_and(|anchor|
+                        task.status == cas_types::TaskStatus::AwaitingMerge && anchor != &evidence.factory_tip);
+                if (!active && task.status != cas_types::TaskStatus::AwaitingMerge) || moved || integrated || superseded {
                     return Ok(None);
                 }
             }
@@ -3100,6 +3080,16 @@ fn read_operator_replies(
                 continue;
             }
         };
+        // cas-948d7: an identical repeat of a secret request an earlier answer
+        // settled never reaches the rail, however long the session has run.
+        if payload.kind == crate::ui::factory::OperatorTurnKind::Secret && queued.acked_at.is_none() {
+            let released = crate::hub::secret_auto_delete::released_requests(cas_dir, session);
+            let open = queue.conversation_open_attention_released(session, "*", &released);
+            if open.is_ok_and(|open| !open.iter().any(|row| row.id == queued.id)) {
+                let _ = queue.mark_suppressed(queued.id, Some("repeat of a settled secret request"));
+                continue;
+            }
+        }
         let _ = queue.record_selected(queued.id);
         let notice = operator_notices(queue, session, std::slice::from_ref(&queued)).remove(&queued.id);
         reads.push(OperatorReplyRead {
@@ -7364,7 +7354,7 @@ impl FactoryDaemon {
     fn standby_wake_denied(sender: &WakeSender, supervisor_name: &str, source: &str, prompt: &str) -> bool {
         !matches!(
             Self::supervisor_wake_class(sender, supervisor_name, source, prompt),
-            Some(SupervisorWakeClass::Operator | SupervisorWakeClass::Lifecycle)
+            Some(SupervisorWakeClass::Operator | SupervisorWakeClass::Lifecycle | SupervisorWakeClass::LifecycleProgress)
         )
     }
 
@@ -7387,7 +7377,9 @@ impl FactoryDaemon {
         source: &str,
         prompt: &str,
     ) -> Option<SupervisorWakeClass> {
-        use crate::mcp::tools::core::task::lifecycle::supervisor_push::is_lifecycle_wake_source;
+        use crate::mcp::tools::core::task::lifecycle::supervisor_push::{
+            LIFECYCLE_SOURCE_PREFIX, is_lifecycle_wake_source,
+        };
         // cas-bf20: checked before the acknowledgement filter because the
         // operator's "ok" is usually an approval, not a receipt.
         if *sender == WakeSender::Operator { return Some(SupervisorWakeClass::Operator); }
@@ -7456,6 +7448,12 @@ impl FactoryDaemon {
                 }
                 if source == SUPERVISOR_STARTUP_SOURCE {
                     return Some(SupervisorWakeClass::Startup);
+                }
+                if source.starts_with(LIFECYCLE_SOURCE_PREFIX)
+                    && let Some(event) = cas_types::parse_lifecycle_envelope(prompt)
+                    && matches!(event.transition.as_deref(), Some("task_started" | "task_closed"))
+                {
+                    return Some(SupervisorWakeClass::LifecycleProgress);
                 }
                 (is_lifecycle_wake_source(source)
                     && crate::prompt_revalidation::is_supervisor_wake_envelope(prompt))
@@ -7677,11 +7675,14 @@ impl FactoryDaemon {
         // Verified human text is terminal input, including while the harness
         // is working. Its own input queue handles mid-turn submission. Only
         // an unsubmitted human draft or an unfinished input boundary holds it.
-        if class == SupervisorWakeClass::Operator {
+        if matches!(class, SupervisorWakeClass::Operator | SupervisorWakeClass::LifecycleProgress) {
             if let Some(reason) = pane.pane_typing_veto() {
                 return WakeDecision::deny(reason);
             }
-            return WakeDecision::allow("verified Commander text enters the supervisor's harness input");
+            return WakeDecision::allow(match class {
+                SupervisorWakeClass::Operator => "verified Commander text enters the supervisor's harness input",
+                _ => "task progress enters the supervisor's harness input without interrupting the turn",
+            });
         }
         if let Some(reason) = pane.veto_for_idle_recipient() {
             return WakeDecision::deny(reason);
@@ -7699,6 +7700,7 @@ impl FactoryDaemon {
             SupervisorWakeClass::Lifecycle => {
                 "supervisor pane is quiet and the row is a lifecycle wake from CAS"
             }
+            SupervisorWakeClass::LifecycleProgress => unreachable!(),
             SupervisorWakeClass::DirectedMessage => "supervisor pane is quiet and the row is an authenticated directed message",
             SupervisorWakeClass::PeerSupervisor => {
                 "supervisor pane is quiet and the row is from an authenticated peer supervisor"
@@ -8094,7 +8096,7 @@ impl FactoryDaemon {
     /// is not a composer: require its ruled input. Codex can queue operator
     /// text mid-tool; other harnesses retain their tool-call veto. Inspect the live
     /// screen even when a viewer is scrolled into history.
-    fn commander_native_input_ready(&self, pane_id: &str) -> bool {
+    fn native_input_ready(&self, pane_id: &str) -> bool {
         let cli = self.app.harness_for(pane_id);
         let Some(pane) = self.app.mux.get(pane_id) else { return false };
         let rows: Vec<_> = (0..pane.rows())
@@ -8247,7 +8249,8 @@ impl FactoryDaemon {
             }
         }
         let open_attention = if before.is_none() && !device_id.trim().is_empty() {
-            let mut decisions = queue.conversation_open_attention(&self.session_name, device_id)?;
+            let released = crate::hub::secret_auto_delete::released_requests(self.app.cas_dir(), &self.session_name);
+            let mut decisions = queue.conversation_open_attention_released(&self.session_name, device_id, &released)?;
             decisions.retain(|row| !is_operator_notice(row));
             Some(commander_history_turns(queue.as_ref(), decisions, &self.session_name, &std::collections::HashMap::new()).1)
         } else {
@@ -9773,6 +9776,9 @@ impl FactoryDaemon {
             // from this value, never from `queued.source`, which the caller
             // sets.
             let wake_sender = self.wake_sender_for(queued.origin.as_ref());
+            let lifecycle_progress = (queued.target == "supervisor" || queued.target == supervisor_name)
+                && Self::supervisor_wake_class(&wake_sender, &supervisor_name, &queued.source, &queued.prompt)
+                    == Some(SupervisorWakeClass::LifecycleProgress);
 
             // cas-dffe (GH #145): a context-reset control command is not a
             // message and must never enter message routing — that is precisely
@@ -10774,7 +10780,7 @@ impl FactoryDaemon {
                     &wake_sender, self.app.supervisor_name(), &queued.source, &queued.prompt,
                 )
             {
-                // FYI (including task_started) is read on the recipient's
+                // FYI is read on the recipient's
                 // next tool/turn boundary. Park it out of daemon selection so
                 // a full batch of quiet rows cannot starve later action rows.
                 self.queue_jobs.stamp(
@@ -10839,14 +10845,14 @@ impl FactoryDaemon {
                 // including in Teams mode and on the urgent path. Setup must
                 // receive neither the body nor the submit CR. Keep the original
                 // durable row pending without spending transport retries.
-                if wake_sender == WakeSender::Operator
-                    && !self.commander_native_input_ready(pane_target)
+                if (wake_sender == WakeSender::Operator || lifecycle_progress)
+                    && !self.native_input_ready(pane_target)
                 {
                     self.queue_jobs.stamp(
                         self.app.cas_dir(), queued.id, &queued.target,
                         super::prompt_queue_jobs::QueueStamp::PendingReason {
                             reason: cas_store::PendingReason::GatedNotReady,
-                            detail: Some("The harness is awaiting a safe input prompt; your message is kept".into()),
+                            detail: Some("harness has no safe native input boundary yet".into()),
                         },
                     );
                     continue;
@@ -12006,41 +12012,7 @@ impl FactoryDaemon {
     /// either: (a) check if the in-flight spawn finished, or (b) start a new one.
     pub(super) fn poll_worker_cleanup_jobs_at(&mut self, now: Instant) {
         self.app.poll_worker_worktree_cleanups();
-        let root = self.app.cas_dir().to_path_buf();
-        let supervisor = self.app.supervisor_name().to_string();
-        let session = self.session_name.clone();
-        let relays = &mut self.relay_jobs;
-        let jobs = &mut self.queue_jobs;
-        self.app.warn_worker_cleanups_at(now, |worker, occurrence, elapsed| {
-            let key = format!("worker-cleanup-warning:{session}:{occurrence}");
-            let root = root.clone();
-            let supervisor = supervisor.clone();
-            let session = session.clone();
-            let worker = worker.to_string();
-            let job_key = key.clone();
-            relays.submit_write(jobs, &job_key, None, move || {
-                let body = format!(
-                    "Cleanup for worker '{worker}' exceeded {}s and was still running when this notice was queued. \
-                     Its name stays reserved until completion is applied. Inspect its target or worktree cleanup \
-                     before reusing the worker; the daemon continues processing messages.", elapsed.as_secs(),
-                );
-                tracing::warn!(worker = %worker, elapsed_secs = elapsed.as_secs(), "worker cleanup still running");
-                let result = (|| -> anyhow::Result<()> {
-                    let queue = open_prompt_queue_store(&root)?;
-                    queue.enqueue_idempotent(
-                        "director", &supervisor,
-                        &body,
-                        Some(&session), Some(&format!("Worker cleanup still running: {worker}")),
-                        Some(cas_store::NotificationPriority::Normal), &key,
-                        Some(&cas_store::QueueOrigin::Daemon),
-                    )?;
-                    super::delivery::wake_daemon_after_enqueue(&root);
-                    Ok(())
-                })();
-                if let Err(error) = result { tracing::error!(%error, %worker, "worker cleanup warning could not be queued"); }
-                super::relay_jobs::RelayOutput::ProbeWritten
-            })
-        });
+        self.app.warn_worker_cleanups_at(now);
     }
 
     /// cas-3766: a dequeued request whose task-queue binding failed has no
@@ -12994,8 +12966,7 @@ impl FactoryDaemon {
                     released.sort();
                 }
                 // cas-00d5: the queue row was marked processed at dequeue; it
-                // must end in a terminal state. cas-b06f: the supervisor gets
-                // one receipt listing every worker's outcome.
+                // must end in a terminal state.
                 record_shutdown_outcome(
                     self.app.cas_dir(),
                     &self.session_name,
@@ -14439,7 +14410,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_warns_supervisor_once_after_bound_cas_af63() {
+    fn held_cleanup_logs_without_a_supervisor_prompt_cas_af63() {
         use crate::ui::factory::app::render_and_ops::epic_workers::{WorkerCleanupJob, CrashCleanupOutcome, WORKER_CLEANUP_WARN_AFTER};
         let _env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
@@ -14458,12 +14429,8 @@ mod tests {
         assert!(queue.peek_all(10).unwrap().is_empty());
         daemon.poll_worker_cleanup_jobs_at(started + WORKER_CLEANUP_WARN_AFTER);
         daemon.poll_worker_cleanup_jobs_at(started + WORKER_CLEANUP_WARN_AFTER * 2);
-        let rows = queue.peek_all(10).unwrap();
-        assert_eq!(rows.len(), 1, "a held cleanup needs one supervisor warning");
-        assert_eq!(rows[0].target, daemon.app.supervisor_name());
-        assert_eq!(rows[0].origin, Some(cas_store::QueueOrigin::Daemon));
-        assert!(crate::prompt_revalidation::parse_blocker_envelope(&rows[0].prompt).is_none());
-        assert_eq!(rows[0].priority, cas_store::NotificationPriority::Normal);
+        // cas-3e412 row 8: a slow cleanup is logged, never sent to the supervisor.
+        assert!(queue.peek_all(10).unwrap().is_empty());
         drop(held);
         daemon.app.join_worker_worktree_cleanups();
     }
@@ -15272,6 +15239,52 @@ mod tests {
         assert_eq!(replies.iter().filter(|reply| reply.notice.is_some()).count(), 1);
     }
 
+    /// cas-948d7: a secret request identical to one an earlier answer settled
+    /// never reaches the live rail, however long the session has run; a new
+    /// reason still does.
+    #[test]
+    fn cas_948d7_a_repeat_of_a_settled_secret_request_is_not_forwarded_live() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let request = |why: &str| {
+            let payload = format!(
+                r#"{{"schema_version":2,"reply_to":null,"message":"{why}","summary":"SOB_KEY","device_id":"*","kind":"secret","attachments":[]}}"#
+            );
+            queue.enqueue_with_session("supervisor", "operator", &payload, "factory-1").unwrap()
+        };
+        let forwarded = || -> Vec<i64> {
+            super::read_operator_replies(&root, queue.as_ref(), "factory-1", false, &Default::default())
+                .unwrap()
+                .into_iter()
+                .map(|read| read.queued.id)
+                .collect()
+        };
+        let first = request("Prod needs it.");
+        assert_eq!(forwarded(), [first]);
+        let attribution = crate::ui::factory::protocol::MessageAttribution {
+            device_id: Some("phone".into()),
+            credential_id: Some("phone-credential".into()),
+            device_label: Some("Ben's phone".into()),
+            operator_label: Some("Ben".into()),
+            controller_origin: None,
+            request_id: None,
+            scopes: vec!["message:send".into()],
+            operator_verified: true,
+        };
+        super::super::delivery::enqueue_commander_message(
+            &root, "factory-1", "supervisor", "Declined the secret SOB_KEY. Nothing was saved.",
+            Some("Secret SOB_KEY declined"), false, Some(first), &attribution,
+        )
+        .unwrap();
+        let repeat = request("Prod needs it.");
+        let new_reason = request("Staging needs it too.");
+        let rail = forwarded();
+        assert!(rail.contains(&new_reason), "a new reason is a new request: {rail:?}");
+        assert!(!rail.contains(&repeat), "the settled repeat never reaches the rail: {rail:?}");
+        assert!(queue.queued_prompt(repeat).unwrap().unwrap().processed_at.is_some(), "and is not retried");
+    }
+
     /// cas-55a4: an earlier-session row keeps the session it was written in,
     /// and a row with no session never borrows the session asking for history.
     #[test]
@@ -16060,7 +16073,6 @@ mod tests {
                 "{text}"
             );
             assert!(text.contains("stage=delivered"), "{text}");
-            assert!(text.contains("has not acknowledged or read"), "{text}");
         }
     }
 
@@ -16516,7 +16528,8 @@ mod tests {
         let rows = queue.peek_all(10).unwrap();
         let worker_rows = rows.iter().filter(|row| row.target == worker.name).collect::<Vec<_>>();
         assert_eq!(worker_rows.len(), 1, "worker assignment must be reused: {rows:?}");
-        assert!(rows.iter().any(|row| row.target == "supervisor" && row.source.starts_with(LIFECYCLE_SOURCE_PREFIX)), "{rows:?}");
+        // cas-3e412 row 1: a queued start no longer relays task_started.
+        assert!(!rows.iter().any(|row| row.target == "supervisor" && row.source.starts_with(LIFECYCLE_SOURCE_PREFIX)), "{rows:?}");
         let row = worker_rows[0];
         assert_eq!(row.id, assignment_id);
         assert!(row.prompt.contains(&review), "{}", row.prompt);
@@ -16540,10 +16553,6 @@ mod tests {
         assert!(!prompt.contains("Old brief"), "{prompt}");
         // pin: a note after the brief is not part of it.
         assert!(!prompt.contains("a later note"), "{prompt}");
-        // pin: the machine marker and declaration contract must reach a worker
-        // before it implements a task that cites an existing rule.
-        assert!(prompt.contains("Rule references required for rule-177"), "{prompt}");
-        // pin: Rule-driven sites: is the machine-readable receipt field name.
         assert!(prompt.contains("Rule-driven sites:"), "{prompt}");
         emit_verification_dispatch_handoff(
             &cas_dir, queue.as_ref(), "vd-focus", &task.id, "supervisor",
@@ -17852,7 +17861,6 @@ mod tests {
             "a caller-settable source must not by itself buy a PTY write into the supervisor pane"
         );
 
-        // Progress-FYI lifecycle row (task closed): durable, but not a wake.
         let fyi = lifecycle_prompt_source(LifecycleTransition::Closed, 42);
         assert!(
             !FactoryDaemon::delivery_should_nudge_pane(
@@ -23823,7 +23831,9 @@ mod supervisor_notice_wake_tests {
 
     #[test]
     fn owner_notices_wake_only_with_daemon_authority() {
-        for kind in ["epic_orphaned", "premerge_verification", "retired_epic_target"] {
+        // cas-5a84: merge_outcome and batch_receipt_offer reached an idle
+        // supervisor 47-64 min late because only listed kinds woke.
+        for kind in ["epic_orphaned", "premerge_verification", "retired_epic_target", "merge_outcome", "batch_receipt_offer"] {
             let body = format!("<cas-supervisor-notice kind=\"{kind}\" notification_id=\"42\">\nOwner action required.\n</cas-supervisor-notice>");
             let body = body.as_str();
             assert_eq!(

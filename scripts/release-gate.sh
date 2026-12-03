@@ -202,7 +202,7 @@ if [[ "${1:-}" == --fast-rows ]]; then
         fallback_ref="${ZERO_BASE_REF:-origin/main}"
         if ! git rev-parse --verify --quiet "$fallback_ref^{commit}" >/dev/null \
             && [[ "$fallback_ref" == origin/* ]]; then
-            GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags origin \
+            GIT_TERMINAL_PROMPT=0 bash scripts/ci-retry.sh git fetch --quiet --no-tags origin \
                 "+refs/heads/${fallback_ref#origin/}:refs/remotes/$fallback_ref" 2>/dev/null || true
         fi
         if fallback_base="$(git merge-base "$fast_head" "$fallback_ref" 2>/dev/null)"; then
@@ -272,11 +272,13 @@ case "$integration_proof" in
         ;;
 esac
 [[ "$no_reuse" == true ]] || integration_proof=''
-# Rows the merge queue's successful run executed on its exact tree: the CI
-# script tiers and Commander web checks (preflight), the workspace suite from
-# an archive in a plain checkout (shards), and doctests. macOS Check no longer
-# runs on merge_group; the standalone gate must prove macos-check itself.
-readonly merge_queue_rows=' ci-script-tests hub-web-tests hub-web-dist-drift hub-web-visual-qa fixture-paths nextest doctests archive-mode '
+# Rows the merge queue's successful run executed on its exact tree: the
+# Commander web checks (light lane) and the workspace suite from an archive in
+# a plain checkout (shards). macOS Check no longer runs on merge_group; the
+# standalone gate must prove macos-check itself. cas-4d76: CI deleted the
+# doctests job and made the CI-tier script suites advisory, so a green queue
+# run proves neither; the gate runs doctests and ci-script-tests itself.
+readonly merge_queue_rows=' hub-web-tests hub-web-dist-drift hub-web-visual-qa fixture-paths nextest archive-mode '
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
@@ -310,6 +312,11 @@ reference_history_script="${RELEASE_GATE_GEN_REFERENCE_HISTORY:-$repo_root/scrip
 # filesystem, else the platform default when it is on that filesystem, else
 # cas-release-gate beside the checkout. It is exported so every child
 # (release_scratch.py registration included) agrees on the same base.
+if [[ -z "${CAS_RELEASE_GATE_SCRATCH_RUN_DIR:-}" && "${CAS_WORKER_SANDBOX:-}" == shadow \
+    && ( "$fast_rows" == true || "$only_rows" == hub-web-dist-drift ) ]]; then
+    exec python3 "$repo_root/scripts/release_scratch.py" --repo "$repo_root" \
+        --private guard -- bash "$repo_root/scripts/release-gate.sh" "${gate_original_args[@]}"
+fi
 scratch_base_default="$(release_portable_default_scratch_base)"
 readonly scratch_base_default
 if [[ -n "${CAS_RELEASE_GATE_HOME_DIR:-}" ]]; then
@@ -2109,7 +2116,8 @@ check_ci_script_tests_changed() (
         exit 0
     fi
     if lane_touches .github scripts/ci_tiers docs/branch-protection \
-        scripts/setup-cassy-actions-rust.sh scripts/check-cassy-actions-runner-isolation.sh \
+        scripts/setup-cassy-actions-rust.sh scripts/install-cassy-actions-nextest.sh \
+        scripts/check-cassy-actions-runner-isolation.sh \
         scripts/ci-queue-flakes.py scripts/ci-script-tests-for-diff.py \
         cas-cli/Makefile scripts/release-gate.sh; then
         if ! python3 -c 'import yaml' 2>/dev/null; then

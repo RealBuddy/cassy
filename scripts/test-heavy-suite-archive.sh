@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Behavioral fixtures for scripts/heavy-suite-archive.sh: a fake gh serves
+# the heavy job's state, one fixture line per poll, and the archive listing.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script="$repo_root/scripts/heavy-suite-archive.sh"
+pass=0
+fail=0
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+    *'/attempts/2/jobs'*)
+        [[ -s "$FAKE_STATES" ]] || exit 1
+        state="$(head -n 1 "$FAKE_STATES")"
+        (( $(wc -l <"$FAKE_STATES") > 1 )) && sed -i 1d "$FAKE_STATES"
+        [[ "$state" == error ]] && exit 1
+        # <status> <conclusion|-> <seconds since queued> [<seconds queued before pickup>]
+        IFS=' ' read -r status conclusion age pickup <<<"$state"
+        [[ "$conclusion" == - ]] && conclusion=null || conclusion="\"$conclusion\""
+        now="$(date -u +%s)"
+        created="$(date -u -d "@$(( now - age ))" +%Y-%m-%dT%H:%M:%SZ)"
+        started="$(date -u -d "@$(( now - age + ${pickup:-0} ))" +%Y-%m-%dT%H:%M:%SZ)"
+        printf '{"jobs":[{"name":"Fast Validation — suite archive build","status":"completed","conclusion":"success","created_at":"2000-01-01T00:00:00Z"},'
+        printf '{"name":"%sFast Validation — suite archive build (heavy slot)","status":"%s","conclusion":%s,"created_at":"%s","started_at":"%s"}]}\n' \
+            "${FAKE_PREFIX:-}" "$status" "$conclusion" "$created" "$started"
+        ;;
+    *'/runs/77/artifacts?name=fast-validation-suite-archive'*) printf '{"total_count":%s}\n' "$FAKE_ARTIFACTS" ;;
+    *'actions/runs?event=push&status=in_progress'*)
+        [[ "${FAKE_RUNS:-}" == error ]] && exit 1
+        printf '{"workflow_runs":[{"id":77,"event":"push","head_branch":"main"}'
+        for run in ${FAKE_RUNS:-}; do printf ',{"id":%s,"event":"push","head_branch":"main"}' "${run%%:*}"; done
+        for run in ${FAKE_FACTORY_RUNS:-}; do printf ',{"id":%s,"event":"push","head_branch":"factory/x"}' "${run%%:*}"; done
+        printf ']}\n' ;;
+    *'actions/runs?event=merge_group&status=in_progress'*)
+        printf '{"workflow_runs":[{"id":9,"event":"merge_group","head_branch":"gh-readonly-queue/main/pr-1"}]}\n' ;;
+    *'/actions/runs/'*'/jobs?filter=latest'*)
+        args="$*"; id="${args#*actions/runs/}"; id="${id%%/*}"
+        heavy=queued
+        for run in ${FAKE_RUNS:-} ${FAKE_FACTORY_RUNS:-} ${FAKE_QUEUE_RUN:-}; do [[ "${run%%:*}" == "$id" ]] && heavy="${run#*:}"; done
+        [[ "$heavy" == error ]] && exit 1
+        printf '{"jobs":[{"name":"Classify CI diff","status":"in_progress"},{"name":"Merge queue proof / Fast Validation — suite archive build (heavy slot)","status":"%s"}]}\n' "$heavy" ;;
+    *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/bin/gh"
+
+# run <mode> <artifact count> <state lines...>; prints the GITHUB_OUTPUT value.
+run() {
+    local mode="$1" artifacts="$2"; shift 2
+    printf '%s\n' "$@" >"$tmp/states"
+    : >"$tmp/output"
+    # CI runs this suite inside a factory push; pin the ref so it is never inherited.
+    PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 GITHUB_REF="${REF:-refs/heads/main}" \
+        GITHUB_OUTPUT="$tmp/output" FAKE_STATES="$tmp/states" FAKE_ARTIFACTS="$artifacts" \
+        HEAVY_POLL_SECONDS="${HEAVY_POLL_SECONDS:-0}" "$script" "$mode" >"$tmp/log" 2>&1
+    cat "$tmp/output"
+}
+
+expect() {
+    local label="$1" expected="$2" actual="$3"
+    if [[ "$actual" == "$expected" ]]; then
+        printf 'ok   %s\n' "$label"; pass=$((pass + 1))
+    else
+        printf 'FAIL %s: expected %q, got %q\n' "$label" "$expected" "$actual" >&2
+        sed 's/^/     /' "$tmp/log" >&2
+        fail=$((fail + 1))
+    fi
+}
+
+expect 'adopts a successful heavy build that uploaded the archive' 'adopted=true' \
+    "$(run adopt 1 'queued - 10' 'in_progress - 60' 'completed success 200')"
+expect 'takes over when the heavy job succeeded without the archive' 'adopted=false' \
+    "$(run adopt 0 'completed success 280')"
+expect 'takes over when the heavy build failed' 'adopted=false' \
+    "$(run adopt 1 'completed failure 120')"
+expect 'takes over when the heavy job was skipped' 'adopted=false' \
+    "$(run adopt 0 'completed skipped 5')"
+expect 'waits for a slot inside the pickup grace' 'adopted=true' \
+    "$(run adopt 1 'queued - 10' 'completed success 400 5')"
+expect 'takes over at once from a busy or offline slot' 'adopted=false' \
+    "$(run adopt 1 'queued - 15')"
+expect 'takes over a job picked up after the grace (the slot skips it)' 'adopted=false' \
+    "$(run adopt 1 'in_progress - 40 20')"
+expect 'reads the heavy job under a merge-queue caller prefix' 'adopted=true' \
+    "$(FAKE_PREFIX='Merge queue proof / ' run adopt 1 'completed success 200 3')"
+expect 'takes over a job still running after the total budget' 'adopted=false' \
+    "$(run adopt 1 'in_progress - 600 3')"
+expect 'keeps polling through API errors, then takes over' 'adopted=false' \
+    "$(HEAVY_PICKUP_SECONDS=1 run adopt 1 error)"
+expect 'builds when picked up inside the grace' 'skip=false' "$(run late 0 'in_progress - 30 5')"
+expect 'skips a pickup after the grace' 'skip=true' "$(run late 0 'in_progress - 300 200')"
+expect 'skips when its own state is unreadable' 'skip=true' "$(run late 0 error)"
+expect 'routes to an idle slot (only its own and finished runs active)' 'archive-mode=self-hosted' \
+    "$(FAKE_RUNS='5:completed 6:completed' run route 0)"
+expect 'routes hosted while another main push builds on the slot' 'archive-mode=hosted' \
+    "$(FAKE_RUNS='5:completed 6:in_progress' run route 0)"
+expect 'routes hosted while another run waits for the slot' 'archive-mode=hosted' \
+    "$(FAKE_RUNS='6:queued' run route 0)"
+expect 'routes hosted while an opted-in queue run holds the slot' 'archive-mode=hosted' \
+    "$(SELF_HOSTED_ENABLED=local FAKE_QUEUE_RUN='9:in_progress' run route 0)"
+expect 'ignores queue runs unless the queue opted in' 'archive-mode=self-hosted' \
+    "$(FAKE_QUEUE_RUN='9:in_progress' run route 0)"
+expect 'routes hosted when the run list is unreadable' 'archive-mode=hosted' "$(FAKE_RUNS=error run route 0)"
+expect 'routes hosted when a run'"'"'s jobs are unreadable' 'archive-mode=hosted' "$(FAKE_RUNS='6:error' run route 0)"
+# cas-ceca: a main push keeps priority over factory builds on the one slot.
+expect 'a main push routes to a slot a factory build holds, with the yield grace' \
+    $'archive-mode=self-hosted\nheavy-pickup-seconds=60' "$(FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
+expect 'a factory push routes hosted while another factory build holds the slot' 'archive-mode=hosted' \
+    "$(REF=refs/heads/factory/y FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
+expect 'a factory build yields the slot to a waiting main heavy job' 'yielded=true' \
+    "$(REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_RUNS='6:queued' run build 0)"
+expect 'a main build runs to completion' '' "$(BUILD='true' FAKE_RUNS='6:queued' run build 0)"
+
+printf '%s passed, %s failed\n' "$pass" "$fail"
+(( fail == 0 ))

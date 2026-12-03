@@ -844,3 +844,11 @@ fn handoff_body_headings_are_demoted_below_section_level() {
     );
     assert!(!demoted.lines().any(|line| line.starts_with("## ")));
 }
+
+/// cas-b538: the session-start reminder must not send agents to a Grep tool
+/// they do not have.
+#[test]
+fn session_usage_reminder_does_not_recommend_a_grep_tool() {
+    let grep_tool = regex::Regex::new(r"\bGrep\b").unwrap();
+    assert!(!grep_tool.is_match(crate::hooks::context::USAGE_REMINDER));
+}

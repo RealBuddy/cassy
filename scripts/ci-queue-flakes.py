@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run native tests once and publish first-failure repair issues."""
+"""Run native tests and publish first-failure repair issues.
+
+Merge-queue Rust shards retry a failing test once (cas-503b). A pass on the
+retry passes the shard and writes retry-passed.json, from which the Cassy
+daemon files the test's deletion task. Every other run gets one attempt.
+"""
 from __future__ import annotations
 
 import argparse
@@ -140,8 +145,10 @@ def read_results(engine, report):
                 if case.find('skipped') is not None:
                     continue
                 failed = case.find('failure') is not None or case.find('error') is not None
+                # nextest records a pass on retry as a success with the failed attempt inside.
+                flaky = case.find('flakyFailure') is not None or case.find('flakyError') is not None
                 tests.append({'runner':'rust','binary':suite.attrib['name'], 'name':case.attrib['name'],
-                              'passed':not failed, 'output':'\n'.join(case.itertext()).strip()[:16000]})
+                              'passed':not failed, 'flaky':flaky, 'output':'\n'.join(case.itertext()).strip()[:16000]})
     else:
         data = json.loads(report.read_text())
         if data.get('errors'):
@@ -185,7 +192,8 @@ def run(args):
         command = [str(HERE/'run-verified-tests.sh'),'nextest','run',
                    '--archive-file',str(repo/'fast-validation-suite.tar.zst'),
                    '--workspace-remap',str(repo),'--no-fail-fast','--profile','queue',
-                   '--retries','0','--partition',f'count:{args.shard}']
+                   '--retries','1' if os.environ.get('GITHUB_EVENT_NAME')=='merge_group' else '0',
+                   '--partition',f'count:{args.shard}',*(['-E',args.filter] if args.filter else [])]
         native = repo/'target/nextest/queue/junit.xml'
         native.unlink(missing_ok=True)
     else:
@@ -217,6 +225,11 @@ def run(args):
                'attempts':[{'status':status,'seconds':time.monotonic()-started,'tests':tests}]}
     write_json(out/'receipt.json',receipt)
     print(f'{receipt["outcome"]}: {", ".join(label(t) for t in failed) or error or args.shard}; receipt {out/"receipt.json"}')
+    flaky = [test for test in tests if test.get('flaky')]
+    if flaky:
+        write_json(out/'retry-passed.json',{'schema':1,'run_id':receipt['run_id'],'head':head,'shard':args.shard,
+                                            'tests':[{'id':label(t),'log':t['output']} for t in flaky]})
+        print(f'PASSED ON RETRY: {", ".join(label(t) for t in flaky)}; record {out/"retry-passed.json"}')
     return 0 if success else (status if status>0 else 1)
 
 
@@ -314,6 +327,8 @@ def main():
     command.add_argument('--repo',type=Path,default=HERE.parent)
     command.add_argument('--shard',required=True)
     command.add_argument('--out',type=Path,required=True)
+    # cas-9b47: a selected main suite runs only the tests ci-test-impact.py chose.
+    command.add_argument('--filter',default='')
     command = commands.add_parser('reconcile')
     command.add_argument('--issues-repo',required=True)
     command.add_argument('--receipts',type=Path,required=True)

@@ -284,6 +284,8 @@ pub struct TurnSpend {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_windows_ms: Option<Vec<(u64, u64)>>,
 }
 
 /// Kind-specific metrics. Strings are slugs, versions or hex; never free text.
@@ -411,6 +413,15 @@ impl QualityPayload {
                     || actions.iter().collect::<std::collections::BTreeSet<_>>().len() != actions.len()
                     || minutes.is_some_and(|n| !n.is_finite() || n < 0.0) {
                     return Err("inconsistent turn metrics".into());
+                }
+                if let Some(windows) = spend.as_ref().and_then(|s| s.tool_windows_ms.as_ref())
+                    && (windows.len() > 4096 || minutes.is_none_or(|n| {
+                        let duration = (n * 60_000.0).round() as u64;
+                        windows.iter().any(|&(start, end)| start >= end || end > duration)
+                            || windows.windows(2).any(|pair| pair[0].1 >= pair[1].0)
+                    }))
+                {
+                    return Err("invalid turn tool windows".into());
                 }
             }
             Self::CheckRun { check_id, sha, review, .. } => {
@@ -1104,7 +1115,8 @@ mod tests {
             woken_by: WakeChannel::Worker, notice_kind: Some("merge_ready".into()), supersedes: None,
             actions: vec![], no_op: true, input_tokens: Some(10), output_tokens: Some(2), minutes: Some(0.5),
             spend: Some(TurnSpend { harness: Some("codex".into()), model: Some("gpt-6.1-sol".into()),
-                effort: Some("high".into()), cached_input_tokens: Some(4) }),
+                effort: Some("high".into()), cached_input_tokens: Some(4),
+                tool_windows_ms: Some(vec![(100, 200)]) }),
         });
         assert!(record_quality_event(root.path(), &turn).unwrap());
         let row = quality_events_after(root.path(), 0, 10).unwrap().pop().unwrap();

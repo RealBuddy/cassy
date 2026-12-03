@@ -76,6 +76,7 @@ mod director;
 #[cfg(test)]
 pub(crate) use director::{run_worker_health_probe, WorkerHealthRequest};
 pub(crate) use director::effective_stall_threshold_secs;
+pub(crate) use director::DirectorData;
 #[cfg(test)]
 pub(crate) use director::delivery_marked_ready;
 pub(crate) use director::{enqueue_external_message, enqueue_external_message_for_session, external_response_hint};

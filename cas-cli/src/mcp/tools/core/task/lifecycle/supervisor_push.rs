@@ -26,9 +26,7 @@ use crate::store::{open_prompt_queue_store, open_supervisor_queue_store};
 /// Named lifecycle transitions that must push to the owning supervisor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleTransition {
-    Started,
     Blocked,
-    ReadyReopened,
     CloseRejected,
     AwaitingMerge,
     Closed,
@@ -37,9 +35,7 @@ pub enum LifecycleTransition {
 impl LifecycleTransition {
     pub fn as_event_type(self) -> &'static str {
         match self {
-            Self::Started => "task_started",
             Self::Blocked => "task_blocked",
-            Self::ReadyReopened => "task_ready",
             Self::CloseRejected => "task_close_rejected",
             // gate[N-24 notice]: Park relay, MERGE REQUIRED (task_awaiting_merge)
             Self::AwaitingMerge => "task_awaiting_merge",
@@ -53,7 +49,7 @@ impl LifecycleTransition {
             | Self::Blocked
             | Self::AwaitingMerge
             => NotificationPriority::High,
-            Self::Started | Self::ReadyReopened | Self::Closed => NotificationPriority::Normal,
+            Self::Closed => NotificationPriority::Normal,
         }
     }
 
@@ -70,16 +66,15 @@ impl LifecycleTransition {
     /// parked in `awaiting_merge` idling silently until a cron sweep, with
     /// every drain discovered by poll and never by push.
     ///
-    /// `Started` / `ReadyReopened` / `Closed` stay false — they are progress
-    /// FYI, and waking a supervisor for them would re-create the noise the
-    /// idle-nudge exclusion (cas-dab2) was added to stop.
+    /// Closed notices use the ordinary lifecycle source and a separate
+    /// native-input path, not the action wake marker.
     pub fn wakes_idle_supervisor(self) -> bool {
         match self {
             Self::CloseRejected
             | Self::AwaitingMerge
             | Self::Blocked
             => true,
-            Self::Started | Self::ReadyReopened | Self::Closed => false,
+            Self::Closed => false,
         }
     }
 }
@@ -156,62 +151,6 @@ pub fn transition_key(
 /// Format occurrence id from a post-mutation timestamp (stable for that write).
 pub fn occurrence_from_updated_at(updated_at: DateTime<Utc>) -> String {
     updated_at.to_rfc3339()
-}
-
-/// Build the durable half of one lifecycle occurrence before a task mutation.
-///
-/// Closed-task reopen uses this value inside the same SQLite transaction as
-/// the task/proof/dependency changes. Prompt delivery remains the recoverable
-/// outbox step performed by [`emit_task_lifecycle_transition`] after commit.
-#[allow(clippy::too_many_arguments)]
-pub fn prepare_task_lifecycle_outbox(
-    agent_store: &dyn AgentStore,
-    task_id: &str,
-    task_title: &str,
-    old_status: TaskStatus,
-    new_status: TaskStatus,
-    actor: &str,
-    reason: Option<&str>,
-    kind: LifecycleTransition,
-    occurrence_id: &str,
-) -> Option<cas_store::TaskReopenLifecycleOutbox> {
-    let factory_session = resolve_lifecycle_factory_session(agent_store, actor);
-    let (supervisor, recipient) = lifecycle_notice_owner(agent_store, factory_session.as_deref())?;
-    let transition_key = transition_key(
-        task_id,
-        old_status,
-        new_status,
-        factory_session.as_deref(),
-        kind,
-        occurrence_id,
-    );
-    let now = Utc::now();
-    let payload = json!({
-        "task_id": task_id,
-        "title": task_title,
-        "old_status": old_status.to_string(),
-        "new_status": new_status.to_string(),
-        "actor": actor,
-        "reason": reason,
-        "transition": kind.as_event_type(),
-        "factory_session": factory_session,
-        "supervisor_id": supervisor.agent_id,
-        "supervisor_name": supervisor.name,
-        "recipient_target": recipient.name,
-        "recipient_factory_session": recipient.session,
-        "occurrence_id": occurrence_id,
-        "transition_key": transition_key,
-        "timestamp": now.to_rfc3339(),
-    })
-    .to_string();
-    let actor_is_owning_supervisor = actor == supervisor.agent_id || actor == supervisor.name;
-    Some(cas_store::TaskReopenLifecycleOutbox {
-        supervisor_id: supervisor.agent_id,
-        payload,
-        priority: kind.priority(),
-        transition_key,
-        prompt_delivered_at: actor_is_owning_supervisor.then_some(now),
-    })
 }
 
 /// Stable prompt_queue dedupe key for one durable lifecycle notification (cas-ecff).
@@ -532,17 +471,125 @@ pub(crate) fn queue_merged_lane_parked_notice(
     })
 }
 
-pub(crate) fn premerge_repair_worker_available(cas_root: &Path, task: &cas_types::Task) -> Result<bool, String> {
-    Ok(task.assignee.is_some() && matches!(auto_unblock_worker_target(cas_root, task)?, AutoUnblockWorkerTarget::Worker(_)))
+/// cas-1909: how a finding that returns a task reaches the task's owner.
+enum OwnerRoute {
+    /// Registered with a fresh heartbeat: the prompt wakes it.
+    Live(String),
+    /// A late heartbeat, but its process is proven running: the prompt wakes it
+    /// in its registered factory session, and its pane is never recycled.
+    Running(cas_types::Agent),
+    /// Dead or retired but still bound to the task: the prompt follows a
+    /// same-name relaunch of its recorded recipe.
+    Relaunch(cas_types::Agent, cas_mux::WorkerSpec),
+    /// No owner to wake or relaunch; the supervisor decides.
+    Unreachable,
+}
+
+fn owner_route(cas_root: &Path, task: &cas_types::Task) -> Result<OwnerRoute, String> {
+    if let AutoUnblockWorkerTarget::Worker(name) = auto_unblock_worker_target(cas_root, task)? {
+        return Ok(OwnerRoute::Live(name));
+    }
+    let Some(assignee) = task.assignee.as_deref() else {
+        return Ok(OwnerRoute::Unreachable);
+    };
+    let agents = crate::store::open_agent_store(cas_root)
+        .map_err(|error| format!("agent store open failed while resolving the task owner: {error}"))?;
+    let named = agents
+        .list(None)
+        .map_err(|error| format!("agent list failed while resolving the task owner: {error}"))?
+        .into_iter()
+        .filter(|agent| agent.role == AgentRole::Worker && (agent.name == assignee || agent.id == assignee))
+        .collect::<Vec<_>>();
+    // A late heartbeat or a same-name successor is not a dead owner: a running
+    // harness keeps its unsaved work, so it is woken, never relaunched.
+    let is_live = |agent: &cas_types::Agent| crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live();
+    if named.iter().any(is_live) {
+        return Ok(named
+            .iter()
+            .filter(|agent| is_live(*agent) && agent.factory_session.is_some())
+            .max_by_key(|agent| agent.registered_at)
+            .map_or(OwnerRoute::Unreachable, |agent| OwnerRoute::Running(agent.clone())));
+    }
+    let Some(owner) = named
+        .into_iter()
+        .filter(|agent| agent.factory_session.is_some())
+        .max_by_key(|agent| agent.registered_at)
+    else {
+        return Ok(OwnerRoute::Unreachable);
+    };
+    Ok(match crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(&owner) {
+        Ok(spec) => OwnerRoute::Relaunch(owner, spec),
+        Err(_) => OwnerRoute::Unreachable,
+    })
+}
+
+/// Queue the dead owner's same-name relaunch once; the daemon refuses it when a
+/// live pane already holds the name. A pending relaunch keeps prompts for the
+/// name from being withdrawn as sent to a retired worker.
+fn queue_owner_relaunch(
+    cas_root: &Path,
+    owner: &cas_types::Agent,
+    spec: &cas_mux::WorkerSpec,
+) -> Result<(), String> {
+    let session = owner.factory_session.as_deref();
+    let spawns = crate::store::open_spawn_queue_store(cas_root)
+        .map_err(|error| format!("spawn queue open failed: {error}"))?;
+    if spawns.has_pending_spawn(&owner.name, session).map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let mut recipe = serde_json::to_value(spec).map_err(|error| error.to_string())?;
+    recipe["dead_worker_recovery"] = serde_json::Value::Bool(true);
+    spawns
+        .enqueue_recycle(&owner.name, Some(&recipe.to_string()), session)
+        .map_err(|error| format!("owner relaunch enqueue failed: {error}"))?;
+    let _ = cas_factory::notify_daemon(cas_root);
+    Ok(())
+}
+
+/// cas-1909: relaunch a dead or retired owner of a task Cassy just returned.
+/// `false` means the owner is live or absent, so the caller's prompt already
+/// reaches it or the supervisor must decide.
+pub(crate) fn relaunch_dead_task_owner(cas_root: &Path, task: &cas_types::Task) -> Result<bool, String> {
+    let OwnerRoute::Relaunch(owner, spec) = owner_route(cas_root, task)? else {
+        return Ok(false);
+    };
+    queue_owner_relaunch(cas_root, &owner, &spec)?;
+    Ok(true)
+}
+
+/// Whether a task Cassy returns can reach its owner: live, running or relaunchable.
+pub(crate) fn returned_task_owner_reachable(cas_root: &Path, task: &cas_types::Task) -> Result<bool, String> {
+    Ok(task.assignee.is_some() && !matches!(owner_route(cas_root, task)?, OwnerRoute::Unreachable))
+}
+
+/// cas-1909: wake the owner of a returned task with the finding; a dead or
+/// retired owner is relaunched first so the prompt is delivered to its
+/// successor. `None` when nobody can be woken or relaunched.
+fn queue_returned_task_notice(
+    cas_root: &Path,
+    task: &cas_types::Task,
+    content: impl FnOnce(&str) -> (String, String, String),
+) -> Result<Option<i64>, String> {
+    match owner_route(cas_root, task)? {
+        OwnerRoute::Live(worker_name) => enqueue_worker_notice(cas_root, task, &worker_name, content).map(Some),
+        OwnerRoute::Running(owner) => {
+            enqueue_worker_notice_in(cas_root, task, &owner.name, owner.factory_session.as_deref(), content).map(Some)
+        }
+        OwnerRoute::Relaunch(owner, spec) => {
+            queue_owner_relaunch(cas_root, &owner, &spec)?;
+            enqueue_worker_notice_in(cas_root, task, &owner.name, owner.factory_session.as_deref(), content).map(Some)
+        }
+        OwnerRoute::Unreachable => Ok(None),
+    }
 }
 
 /// The dispatch is the repair receipt and queue identity, including after restart.
 pub(crate) fn queue_premerge_repair_notice(
     cas_root: &Path, task: &cas_types::Task, dispatch_id: &str, findings: &str,
 ) -> Result<Option<i64>, String> {
-    queue_assignee_notice(cas_root, task, |worker_name| (
+    queue_returned_task_notice(cas_root, task, |worker_name| (
         format!("cassy-premerge-repair:{dispatch_id}:worker:{worker_name}"),
-        format!("Task {} is Open again after a non-behavioural review rejection ({dispatch_id}). Findings: {findings}\nStart task {} again, apply the findings on your delivery branch, commit, push and close. A new source commit and independent approval are required. This is the single automatic repair round; another rejection holds for the supervisor.", task.id, task.id),
+        format!("Task {} is Open again after a review rejection ({dispatch_id}). Findings: {findings}\nStart task {} again, apply the findings on your delivery branch, commit, push and close. A new source commit and independent approval are required. This is the single automatic repair round; another rejection holds for the supervisor.", task.id, task.id),
         format!("Review repair returned to worker: {}", task.id),
     ))
 }
@@ -555,7 +602,7 @@ pub(crate) fn queue_rejected_merge_reopen_notice(
     verification_id: &str,
     findings: &str,
 ) -> Result<Option<i64>, String> {
-    queue_assignee_notice(cas_root, task, |worker_name| {
+    queue_returned_task_notice(cas_root, task, |worker_name| {
         (
             format!("cassy-merge-rejected:{verification_id}:worker:{worker_name}"),
             format!(
@@ -693,11 +740,23 @@ fn enqueue_worker_notice(
     worker_name: &str,
     content: impl FnOnce(&str) -> (String, String, String),
 ) -> Result<i64, String> {
-    let queue = crate::store::open_prompt_queue_store(cas_root)
-        .map_err(|error| format!("worker notice queue open failed: {error}"))?;
     let factory_session = std::env::var("CAS_FACTORY_SESSION")
         .ok()
         .filter(|session| !session.trim().is_empty());
+    enqueue_worker_notice_in(cas_root, task, worker_name, factory_session.as_deref(), content)
+}
+
+/// [`enqueue_worker_notice`] in an explicit factory session, for a worker whose
+/// registration names the session instead of this process's environment.
+fn enqueue_worker_notice_in(
+    cas_root: &Path,
+    task: &cas_types::Task,
+    worker_name: &str,
+    factory_session: Option<&str>,
+    content: impl FnOnce(&str) -> (String, String, String),
+) -> Result<i64, String> {
+    let queue = crate::store::open_prompt_queue_store(cas_root)
+        .map_err(|error| format!("worker notice queue open failed: {error}"))?;
     let (key, prompt, summary) = content(worker_name);
     if worker_name.contains('@') {
         return crate::cloud::peer_mailbox::worker_notice(cas_root, task, worker_name, &key, &prompt, &summary)?
@@ -707,7 +766,7 @@ fn enqueue_worker_notice(
         "supervisor",
         worker_name,
         &prompt,
-        factory_session.as_deref(),
+        factory_session,
         Some(&summary),
         Some(cas_store::NotificationPriority::Normal),
         &key,
@@ -1750,7 +1809,7 @@ fn deliver_prompt_for_notification(
 
 /// Required payload fields for truthful outbox recovery (cas-3a47).
 ///
-/// Missing/malformed fields **fail closed** — never fabricate Started / Open→InProgress.
+/// Missing/malformed fields **fail closed** — never fabricate a transition or status.
 fn require_payload_str<'a>(
     payload: &'a serde_json::Value,
     field: &str,
@@ -1773,15 +1832,13 @@ fn parse_lifecycle_kind(
     notification_id: i64,
 ) -> Result<LifecycleTransition, String> {
     match transition {
-        "task_started" => Ok(LifecycleTransition::Started),
         "task_blocked" => Ok(LifecycleTransition::Blocked),
-        "task_ready" => Ok(LifecycleTransition::ReadyReopened),
         "task_close_rejected" => Ok(LifecycleTransition::CloseRejected),
         "task_awaiting_merge" => Ok(LifecycleTransition::AwaitingMerge),
         "task_closed" => Ok(LifecycleTransition::Closed),
         other => Err(format!(
             "incomplete lifecycle payload id={notification_id}: unknown transition `{other}` \
-             (row left pending; will not fabricate Started)"
+             (row left pending; will not fabricate a transition)"
         )),
     }
 }
@@ -1837,6 +1894,19 @@ fn deliver_lifecycle_outbox_row_with_agents(
             notification.id
         )
     })?;
+    // cas-3e412: started/ready relays were retired; settle legacy pending rows
+    // without prompting the supervisor.
+    if matches!(
+        payload.get("transition").and_then(|v| v.as_str()),
+        Some("task_started" | "task_ready")
+    ) {
+        supervisor_queue
+            .mark_prompt_delivered(notification.id)
+            .map_err(|e| format!("settle retired lifecycle row id={}: {e}", notification.id))?;
+        return Ok(LifecyclePushResult::AlreadyComplete {
+            notification_id: notification.id,
+        });
+    }
 
     let task_id = require_payload_str(&payload, "task_id", notification.id)?;
     // title/actor may be empty string for legacy rows, but keys must be present as strings.
@@ -2174,18 +2244,18 @@ mod tests {
     fn transition_key_stable_for_same_occurrence() {
         let a = transition_key(
             "cas-1",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             Some("s"),
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "t1",
         );
         let b = transition_key(
             "cas-1",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             Some("s"),
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "t1",
         );
         assert_eq!(a, b);
@@ -2195,18 +2265,18 @@ mod tests {
     fn two_start_cycles_get_distinct_keys() {
         let start1 = transition_key(
             "cas-1",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             Some("s"),
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "t-start-1",
         );
         let start2 = transition_key(
             "cas-1",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             Some("s"),
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "t-start-2",
         );
         assert_ne!(start1, start2);
@@ -2214,12 +2284,7 @@ mod tests {
 
     #[test]
     fn event_types_are_stable_strings() {
-        assert_eq!(LifecycleTransition::Started.as_event_type(), "task_started");
         assert_eq!(LifecycleTransition::Blocked.as_event_type(), "task_blocked");
-        assert_eq!(
-            LifecycleTransition::ReadyReopened.as_event_type(),
-            "task_ready"
-        );
         assert_eq!(
             LifecycleTransition::CloseRejected.as_event_type(),
             "task_close_rejected"
@@ -2232,15 +2297,12 @@ mod tests {
     }
 
     /// cas-f02b (GH #101): the transitions that park a worker behind supervisor
-    /// action are exactly the ones allowed to wake an idle supervisor. Progress
-    /// FYI must not — that noise is what cas-dab2's exclusion stopped.
+    /// action are exactly the ones marked as action wakes by the producer.
     #[test]
-    fn only_parked_transitions_wake_an_idle_supervisor() {
+    fn only_parked_transitions_use_the_action_wake_marker() {
         assert!(LifecycleTransition::AwaitingMerge.wakes_idle_supervisor());
         assert!(LifecycleTransition::CloseRejected.wakes_idle_supervisor());
         assert!(LifecycleTransition::Blocked.wakes_idle_supervisor());
-        assert!(!LifecycleTransition::Started.wakes_idle_supervisor());
-        assert!(!LifecycleTransition::ReadyReopened.wakes_idle_supervisor());
         assert!(!LifecycleTransition::Closed.wakes_idle_supervisor());
     }
 
@@ -2634,7 +2696,7 @@ mod tests {
         let msg = lifecycle_push_failure_message(
             "cas-x",
             TaskStatus::InProgress,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "key",
             "prompt failed",
         );
@@ -2680,18 +2742,18 @@ mod tests {
             &agents,
             "cas-np",
             "NP",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             "w",
             None,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "occ-np",
         )
         .expect_err("must fail when prompt_queue missing with supervisor");
 
         assert!(err.contains("drain_lifecycle_outbox"), "{err}");
 
-        let key = "cas-np:open:in_progress:sess-no-pq:task_started:occ-np";
+        let key = "cas-np:in_progress:closed:sess-no-pq:task_closed:occ-np";
         let row = sq.get_by_transition_key(key).unwrap().expect("durable row");
         assert!(
             row.prompt_delivered_at.is_none(),
@@ -2746,12 +2808,12 @@ mod tests {
 
         // Durable insert only (simulate after enqueue-before-stamp crash by
         // enqueue_idempotent then leaving stamp unset).
-        let key = "cas-st:open:in_progress:sess-stamp:task_started:occ-st";
+        let key = "cas-st:in_progress:closed:sess-stamp:task_closed:occ-st";
         let id = match sq
             .notify_idempotent(
                 "sup-st",
                 "task_lifecycle",
-                r#"{"task_id":"cas-st","title":"ST","old_status":"open","new_status":"in_progress","actor":"w","transition":"task_started","factory_session":"sess-stamp","occurrence_id":"occ-st","transition_key":"cas-st:open:in_progress:sess-stamp:task_started:occ-st"}"#,
+                r#"{"task_id":"cas-st","title":"ST","old_status":"in_progress","new_status":"closed","actor":"w","transition":"task_closed","factory_session":"sess-stamp","occurrence_id":"occ-st","transition_key":"cas-st:in_progress:closed:sess-stamp:task_closed:occ-st"}"#,
                 NotificationPriority::Normal,
                 key,
             )
@@ -2801,11 +2863,11 @@ mod tests {
             &agents,
             "cas-st",
             "ST",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             "w",
             None,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "occ-st",
         )
         .unwrap();
@@ -2929,9 +2991,9 @@ mod tests {
             "task_id":"cas-good",
             "title":"Good",
             "old_status":"open",
-            "new_status":"in_progress",
+            "new_status":"blocked",
             "actor":"w",
-            "transition":"task_started",
+            "transition":"task_blocked",
             "factory_session":"s",
             "occurrence_id":"occ-g",
             "transition_key":"key-good"
@@ -2952,11 +3014,22 @@ mod tests {
             "key-bad",
         )
         .unwrap();
+        // cas-3e412: a legacy started relay left pending settles without a prompt.
+        sq.notify_idempotent(
+            "sup",
+            "task_lifecycle",
+            r#"{"task_id":"cas-old","title":"Old","old_status":"open","new_status":"in_progress","actor":"w","transition":"task_started","occurrence_id":"occ-old","transition_key":"key-old"}"#,
+            NotificationPriority::Normal,
+            "key-old",
+        )
+        .unwrap();
 
         let report = drain_lifecycle_outbox(&sq, &pq, 20).unwrap();
         assert_eq!(report.recovered, 1, "errors={:?}", report.errors);
         assert_eq!(report.failed, 1, "corrupt must fail closed");
+        assert_eq!(report.already_complete, 1, "legacy started row settles");
         assert_eq!(pq.pending_count().unwrap(), 1);
+        assert!(sq.get_by_transition_key("key-old").unwrap().unwrap().prompt_delivered_at.is_some());
         assert!(
             sq.get_by_transition_key("key-good")
                 .unwrap()
@@ -2983,10 +3056,10 @@ mod tests {
             r#"{
             "task_id":"cas-c2",
             "title":"C2",
-            "old_status":"blocked",
-            "new_status":"open",
+            "old_status":"in_progress",
+            "new_status":"closed",
             "actor":"w",
-            "transition":"task_ready",
+            "transition":"task_closed",
             "occurrence_id":"occ-c2",
             "transition_key":"key-c2"
         }"#,
@@ -3265,11 +3338,11 @@ mod tests {
             &agents,
             "cas-t1",
             "Title",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             "worker-1",
             None,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "occ-1",
         )
         .unwrap();
@@ -3279,11 +3352,11 @@ mod tests {
             &agents,
             "cas-t1",
             "Title",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             "worker-1",
             None,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "occ-1",
         )
         .unwrap();
@@ -3303,10 +3376,10 @@ mod tests {
         let pending = sq.peek("sup-emit", 10).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].event_type, "task_lifecycle");
-        assert!(pending[0].payload.contains("task_started"));
+        assert!(pending[0].payload.contains("task_closed"));
         assert_eq!(
             pending[0].transition_key.as_deref(),
-            Some("cas-t1:open:in_progress:sess-emit:task_started:occ-1")
+            Some("cas-t1:in_progress:closed:sess-emit:task_closed:occ-1")
         );
         assert!(pending[0].prompt_delivered_at.is_some());
         assert_eq!(pq.pending_count().unwrap(), 1);
@@ -3417,7 +3490,7 @@ mod tests {
     }
 
     #[test]
-    fn emit_two_start_cycles_create_two_events() {
+    fn emit_two_block_cycles_create_two_events() {
         // cas-acb4: one guard owns the shared env lock AND restores on
         // unwind. The previous save/restore pair leaked the variable to
         // every later test in this binary whenever an assertion panicked
@@ -3440,75 +3513,26 @@ mod tests {
         let pq = SqlitePromptQueueStore::open(temp.path()).unwrap();
         pq.init().unwrap();
 
-        // start₁
-        emit_task_lifecycle_transition(
-            &sq,
-            Some(&pq as &dyn PromptQueueStore),
-            &agents,
-            "cas-c",
-            "C",
-            TaskStatus::Open,
-            TaskStatus::InProgress,
-            "w",
-            None,
-            LifecycleTransition::Started,
-            "t1",
-        )
-        .unwrap();
-        // block
-        emit_task_lifecycle_transition(
-            &sq,
-            Some(&pq as &dyn PromptQueueStore),
-            &agents,
-            "cas-c",
-            "C",
-            TaskStatus::InProgress,
-            TaskStatus::Blocked,
-            "w",
-            None,
-            LifecycleTransition::Blocked,
-            "t2",
-        )
-        .unwrap();
-        // ready
-        emit_task_lifecycle_transition(
-            &sq,
-            Some(&pq as &dyn PromptQueueStore),
-            &agents,
-            "cas-c",
-            "C",
-            TaskStatus::Blocked,
-            TaskStatus::Open,
-            "w",
-            None,
-            LifecycleTransition::ReadyReopened,
-            "t3",
-        )
-        .unwrap();
-        // start₂ — same old/new/kind as start₁ but different occurrence
-        emit_task_lifecycle_transition(
-            &sq,
-            Some(&pq as &dyn PromptQueueStore),
-            &agents,
-            "cas-c",
-            "C",
-            TaskStatus::Open,
-            TaskStatus::InProgress,
-            "w",
-            None,
-            LifecycleTransition::Started,
-            "t4",
-        )
-        .unwrap();
+        // Two block cycles share old/new/kind but not the occurrence.
+        for occurrence in ["t1", "t2"] {
+            emit_task_lifecycle_transition(
+                &sq,
+                Some(&pq as &dyn PromptQueueStore),
+                &agents,
+                "cas-c",
+                "C",
+                TaskStatus::InProgress,
+                TaskStatus::Blocked,
+                "w",
+                None,
+                LifecycleTransition::Blocked,
+                occurrence,
+            )
+            .unwrap();
+        }
 
-        assert_eq!(sq.pending_count("sup-c").unwrap(), 4);
-        let pending = sq.peek("sup-c", 20).unwrap();
-        let started: Vec<_> = pending
-            .iter()
-            .filter(|n| n.payload.contains("task_started"))
-            .collect();
-        assert_eq!(started.len(), 2, "two legitimate starts must both emit");
-        assert_eq!(pq.pending_count().unwrap(), 4);
+        assert_eq!(sq.pending_count("sup-c").unwrap(), 2, "two legitimate blocks must both emit");
+        assert_eq!(pq.pending_count().unwrap(), 2);
     }
 
     #[test]
@@ -3613,11 +3637,11 @@ mod tests {
             &agents,
             "cas-gh734",
             "shared clone lifecycle",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             "worker-a",
             None,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "occ-gh734",
         )
         .unwrap();
@@ -3656,7 +3680,7 @@ mod tests {
         let pq = SqlitePromptQueueStore::open(temp.path()).unwrap();
         pq.init().unwrap();
 
-        let key = "cas-o:open:in_progress:sess-outbox:task_started:occ-outbox";
+        let key = "cas-o:in_progress:closed:sess-outbox:task_closed:occ-outbox";
         // Inject partial failure: durable row exists, prompt not stamped.
         let created = sq
             .notify_idempotent(
@@ -3686,11 +3710,11 @@ mod tests {
             &agents,
             "cas-o",
             "O",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             "w",
             None,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "occ-outbox",
         )
         .expect("replay must succeed");
@@ -3715,11 +3739,11 @@ mod tests {
             &agents,
             "cas-o",
             "O",
-            TaskStatus::Open,
             TaskStatus::InProgress,
+            TaskStatus::Closed,
             "w",
             None,
-            LifecycleTransition::Started,
+            LifecycleTransition::Closed,
             "occ-outbox",
         )
         .unwrap();

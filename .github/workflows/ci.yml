@@ -22,9 +22,9 @@ name: CI
 # is observability only — it always exits 0 and can never redden a lane.
 # `build-benchmark` is the cold-build deliberately uncached compiling job: it
 # measures a cold compiler, so it gets neither the backend nor a stats step.
-# The self-hosted suite archive is the separate, merge-queue-gated exception:
-# cas-065a clears its wrapper after the fail-open cache probe so an outage
-# cannot block the lane.
+# The heavy-slot suite archive (`suite-archive-heavy`, cas-dab7/cas-4d76) is
+# the separate exception: cas-065a clears its wrapper after the fail-open cache
+# probe, and its warm incremental target directory is its cache.
 # scripts/test-ci-test-tiers.sh pins all of this.
 
 on:
@@ -32,9 +32,9 @@ on:
   # The protected-default merge queue creates a synthetic merged-tree ref. Its
   # required contexts must report on that ref or queue entries time out rather
   # than proving the tree that will actually land.
-  # cas-32e9: factory/** pushes start in lane.yml. A slim lane runs there
-  # alone; with CAS_LANE_SLIM unset, lane.yml calls this workflow, so the
-  # factory conditions below still apply to those pushes.
+  # cas-32e9 / cas-ceca: factory/** pushes start in lane.yml, which calls this
+  # workflow, so a factory push runs the same Fast Validation family as a
+  # main push and the factory conditions below apply to it.
   workflow_call:
     inputs:
       full-set:
@@ -85,6 +85,11 @@ jobs:
   ci-diff:
     name: Classify CI diff
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # actions: write dispatches and cancels the Mac slot probe (mac-route).
+    permissions:
+      contents: read
+      actions: write
     outputs:
       comparison-base: ${{ steps.classify-diff.outputs.comparison-base }}
       class: ${{ steps.classify-diff.outputs.class }}
@@ -98,16 +103,15 @@ jobs:
       script-tests-needed: ${{ steps.script-tests.outputs.needed }}
       fast-admission: ${{ steps.classify-diff.outputs.fast-admission }}
       fast-admission-reason: ${{ steps.classify-diff.outputs.fast-admission-reason }}
-      runner: ${{ steps.route.outputs.runner }}
-      mode: ${{ steps.route.outputs.mode }}
-      archive-runner: ${{ steps.route.outputs.archive-runner }}
       archive-mode: ${{ steps.route.outputs.archive-mode }}
+      heavy-pickup-seconds: ${{ steps.route.outputs.heavy-pickup-seconds }}
       run-fast-validation: ${{ steps.tree-dedupe.outputs.run-fast-validation }}
       validating-run-id: ${{ steps.tree-dedupe.outputs.validating-run-id }}
       prior-run-url: ${{ steps.tree-dedupe.outputs.prior-run-url }}
       reuse-source: ${{ steps.tree-dedupe.outputs.reuse-source }}
       journeys-prior-url: ${{ steps.tree-dedupe.outputs.journeys-prior-url }}
       receipt-head: ${{ steps.tree-dedupe.outputs.receipt-head }}
+      mac-runner: ${{ steps.mac-route.outputs.mac-runner }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -138,21 +142,28 @@ jobs:
           || github.event_name == 'merge_group'
           || (github.event_name == 'push'
           && (github.ref == 'refs/heads/main'
+          || startsWith(github.ref, 'refs/heads/factory/')
           || startsWith(github.ref, 'refs/tags/'))))
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REPOSITORY: ${{ github.repository }}
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
+          SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
+          GH_TOKEN: ${{ github.token }}
+        # cas-dab7: only the suite archive may use the soundwave heavy slots;
+        # every other job, and the archive's takeover, is hosted. cas-4d76: a
+        # canonical main push routes there, a queue entry opts in, and either
+        # goes hosted at once while another run holds the slot. cas-ceca: a
+        # factory push routes there only while no run holds it, and a main
+        # push waits out a factory build, which yields to it.
         run: |
-          self_hosted='["self-hosted","Linux","X64","cas-ci-32core"]'
-          if [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == enabled ]]; then
-            printf 'runner=%s\nmode=self-hosted\n' "$self_hosted" >> "$GITHUB_OUTPUT"
-            printf 'archive-runner=%s\narchive-mode=self-hosted\n' "$self_hosted" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [[ ( "$EVENT_NAME:$REF" == push:refs/heads/main || "$EVENT_NAME:$REF" == push:refs/heads/factory/* ) \
+                && "$REPOSITORY" == Richards-LLC/cassy ]] \
+              || [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == local ]]; then
+            ./scripts/heavy-suite-archive.sh route
+          else
+            echo 'archive-mode=hosted' >> "$GITHUB_OUTPUT"
           fi
-          printf '%s\n' 'runner=["ubuntu-latest"]' 'mode=hosted' \
-            'archive-runner=["ubuntu-latest"]' 'archive-mode=hosted' >> "$GITHUB_OUTPUT"
 
       # A merge queue validates a synthetic tree, then GitHub pushes that exact
       # tree to main. Re-running the Fast Validation family on that push wastes
@@ -166,6 +177,7 @@ jobs:
           || github.event_name == 'merge_group'
           || (github.event_name == 'push'
           && (github.ref == 'refs/heads/main'
+          || startsWith(github.ref, 'refs/heads/factory/')
           || startsWith(github.ref, 'refs/tags/'))))
         name: Check for successful merge-queue validation of this tree
         env:
@@ -173,6 +185,33 @@ jobs:
           QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MAIN_BASELINE: ${{ steps.classify-diff.outputs.main-baseline }}
         run: scripts/check-ci-merge-queue-validation.sh
+
+      # cas-e870: the Commander journeys run on prowl's
+      # cas-mac-runner slots only when one starts a probe run within 60 s.
+      # The routing script comes from the base revision, not the checkout: a PR
+      # head may predate it or rewrite it. Absent at the base, the lanes run hosted.
+      # cas-4d76: with macOS Check gone, only a run that walks journeys probes.
+      - id: mac-route
+        if: >-
+          vars.CASSY_MAC_RUNNERS == 'enabled'
+          && steps.classify-diff.outputs.class != 'docs-only'
+          && steps.classify-diff.outputs.journeys-check-needed == 'true'
+          && steps.tree-dedupe.outputs.run-fast-validation == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          ROUTE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          route="$RUNNER_TEMP/mac-ci-route.sh"
+          if git show "$ROUTE_BASE_SHA:scripts/mac-ci-route.sh" > "$route"; then
+            bash "$route"
+          else
+            echo 'mac-runner=false' >> "$GITHUB_OUTPUT"
+            echo "::notice::scripts/mac-ci-route.sh is absent at $ROUTE_BASE_SHA; the lanes run hosted"
+          fi
 
   docs-lint:
     name: Docs Lint
@@ -183,6 +222,7 @@ jobs:
       || github.event_name == 'push')
     needs: ci-diff
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -190,7 +230,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Run no-build release gate rows
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/') && vars.CAS_LANE_SLIM != 'true'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/')
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
@@ -232,7 +272,6 @@ jobs:
           fi
 
       - name: Validate release-note drafts
-        if: vars.CAS_LANE_SLIM != 'true' || github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/factory/')
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
@@ -288,36 +327,15 @@ jobs:
           fi
           bin_dir="$RUNNER_TEMP/cas-bin"
           mkdir -p "$bin_dir" "$RUNNER_TEMP/cas-home"
-          gh release download --repo "$GITHUB_REPOSITORY" \
-            --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
+          bash scripts/ci-retry.sh gh release download --repo "$GITHUB_REPOSITORY" \
+            --clobber --pattern cas-x86_64-unknown-linux-gnu.tar.gz --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/cas-x86_64-unknown-linux-gnu.tar.gz" -C "$bin_dir"
           HOME="$RUNNER_TEMP/cas-home" "$bin_dir/cas" sync agents-md --check
 
-  # Factory pushes and PRs that do not target the protected default branch get
-  # one cheap target-scoped lane. Main PRs use the full required lanes below;
-  # do not spend an additional runner on this redundant subset there.
-  #
-  # MERGE-LATENCY CONTRACT (cas-3e14). This lane is not a required check, but it
-  # is the last check to report on a factory PR, so a merge that waits for all
-  # checks waits for this one. Measured on PR #479: the push-event copy of this
-  # job spent 4m39s in `cargo check` and 3m49s in the scoped test binary on a
-  # docs-only diff — 8m28s of Rust work the required lanes had already
-  # classified as unnecessary — and the PR merged 9 seconds after it finished.
-  # Two things keep that from recurring, both fail-closed:
-  #   1. the same shared diff classifier the required lanes use, so a
-  #      Rust-unaffected diff skips Rust work here too; and
-  #   2. a dedupe gate that stands down only when an open PR's head is exactly
-  #      this SHA, i.e. the PR event is validating the identical commit.
-  # The factory/** push trigger itself stays. Factory branches are integrated
-  # into epic branches by a supervisor `git merge --no-ff` with no PR, so this
-  # push lane is the only validation those commits ever get; removing it would
-  # create a merge path with no validation at all.
-  # cas-eac2 (operator D1, D2): repository variable CAS_LANE_SLIM, off by
-  # default. Off, lanes run as before. 'true' runs the no-build fast rows
-  # once in lane.yml and drops broad Rust tests from factory pushes. Park
-  # reads focused-test receipts; local fast-row receipts are only feedback.
-  # PRs are unaffected, and unsetting the variable is the one-setting rollback.
-
+  # Factory pushes get the no-build fast rows and the selected script suites
+  # here; PRs and non-main pushes get the script suites. cas-ceca: Rust, web
+  # and bridge checks for a factory push run in the Fast Validation family
+  # below, exactly as for a main push, so nothing here compiles.
   scoped-validation-fast:
     name: Scoped Validation (fast)
     if: >-
@@ -336,13 +354,9 @@ jobs:
       group: scoped-validation-fast-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    env:
-      LEGACY_SCOPED: ${{ needs.ci-diff.outputs.class != 'docs-only' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/') }}
     steps:
       - uses: actions/checkout@v5
         with:
-          # A slim factory push builds nothing that needs the submodules.
-          submodules: ${{ vars.CAS_LANE_SLIM == 'true' && 'false' || 'recursive' }}
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -351,12 +365,12 @@ jobs:
         with:
           base-sha: ${{ needs.ci-diff.outputs.comparison-base }}
 
-      # This cheap step runs even when builds route to the full tier or a PR.
       - name: Run no-build release gate rows
         if: >-
-          env.LEGACY_SCOPED == 'true' && (vars.CAS_LANE_SLIM != 'true')
+          needs.ci-diff.outputs.class != 'docs-only' && github.event_name == 'push'
+          && startsWith(github.ref, 'refs/heads/factory/')
         env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -368,188 +382,37 @@ jobs:
           fi
           ./scripts/release-gate.sh --fast-rows --base "$comparison_base"
 
-      - name: Detect runner lock fixture changes
-        if: >-
-          env.LEGACY_SCOPED == 'true'
-        id: runner-lock-diff
-        env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          runner_base="$BASE_SHA"
-          if [[ -z "$runner_base" || "$runner_base" =~ ^0+$ ]] \
-            || ! git rev-parse --verify --quiet "$runner_base^{commit}" >/dev/null; then
-            runner_base="$(git merge-base HEAD "origin/$DEFAULT_BRANCH")"
-          fi
-          changed=false
-          changed_paths="$(git diff --name-only "$runner_base" HEAD -- \
-            'scripts/cassy-actions-*' 'scripts/test-cassy-actions-*' \
-            'scripts/install-cassy-actions-runner.sh')"
-          if [[ -n "$changed_paths" ]]; then
-            changed=true
-          fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-
-      - name: Test runner cache job lock lifecycle
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (steps.runner-lock-diff.outputs.changed == 'true')
-        run: ./scripts/test-cassy-actions-cache-job-lock.sh
-
-      - name: Test runner repository registration arguments
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (steps.runner-lock-diff.outputs.changed == 'true')
-        run: ./scripts/test-cassy-actions-runner-registration.sh
-
-      - name: Report full-tier routing
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission != 'true')
-        env:
-          FAST_ADMISSION_REASON: ${{ needs.ci-diff.outputs.fast-admission-reason }}
-        run: >-
-          echo "Fast tier skipped: $FAST_ADMISSION_REASON;
-          Scoped Validation (factory/PR) owns this delta."
-
-      # Node test inputs can live outside the package (e.g. visual-qa.mjs).
-      # Both scoped tiers consume the path signal before accepting a lane.
-      - name: Typecheck and test Commander web assets
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.web-check-needed == 'true')
-        working-directory: hub-web
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
-
-      - name: Build and test the Slack bridge
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.bridge-check-needed == 'true')
-        working-directory: slack-bridge
-        run: |
-          npm ci
-          npm test
-          npm run build
-
-      - uses: ./.github/actions/setup-rust-linux
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-        with:
-          cache-key: scoped-validation-fast
-
-      - uses: ./.github/actions/setup-native-test-deps
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-
-      - name: Install nextest
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-        uses: taiki-e/install-action@nextest
-
-      - name: Run change-scoped tests with impact evidence
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-        env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.before }}
-          ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ github.token }}
-          ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: |
-          if [[ -f scripts/cas-test-targets.py ]]; then
-            python3 scripts/cas-test-targets.py cas-cli --check
-          fi
-          if [[ -x scripts/ci-test-impact.py ]]; then
-            python3 scripts/ci-test-impact.py history
-            python3 scripts/ci-test-impact.py run
-          else
-            scripts/run-verified-tests.sh nextest run --workspace --no-fail-fast
-          fi
-          mkdir -p target/ci-impact
-          cargo tree --workspace --locked --target x86_64-unknown-linux-gnu > target/ci-impact/aws-lc.log 2>&1
-          if grep -q 'aws-lc-rs v' target/ci-impact/aws-lc.log; then cat target/ci-impact/aws-lc.log; exit 1; fi
-
-      - name: Publish CI impact evidence
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (always())
-        uses: actions/upload-artifact@v6
-        with:
-          name: ci-test-impact-${{ github.run_id }}-scoped-fast
-          path: target/ci-impact/
-          if-no-files-found: ignore
-
-      - name: Report Rust test ownership
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (vars.CAS_LANE_SLIM == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true')
-        run: >-
-          echo "No Rust tests ran here: worker focused-test receipts at this
-          SHA (checked at park) and the merge-queue full suite own them."
-          >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Report sccache stats
-        # A slim factory push compiles nothing; there is no cache to report.
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (always() && vars.CAS_LANE_SLIM != 'true')
-        run: |
-          if [[ -x ./scripts/ci-sccache-summary.sh ]]; then
-            ./scripts/ci-sccache-summary.sh "Scoped Validation (fast)"
-          else
-            echo "::notice title=sccache stats::scripts/ci-sccache-summary.sh is absent at this checkout; skipping cache reporting."
-          fi
-
+  # PRs that do not target the protected default branch get one cheap
+  # target-scoped lane. Main PRs use the full required lanes below; do not
+  # spend an additional runner on this redundant subset there. Factory pushes
+  # stopped running it with cas-ceca: Fast Validation covers them.
   scoped-validation:
     name: Scoped Validation (factory/PR)
     if: >-
       !inputs.full-set && (needs.ci-diff.outputs.class != 'docs-only'
-      && ((github.event_name == 'pull_request'
+      && github.event_name == 'pull_request'
       && github.base_ref != github.event.repository.default_branch)
-      || (github.event_name == 'push'
-      && startsWith(github.ref, 'refs/heads/factory/'))))
     needs: ci-diff
     permissions:
       contents: read
       actions: read
-      # Read-only PR metadata for the dedupe gate below. Nothing writes.
-      pull-requests: read
-    # cas-59d3: key on the PULL REQUEST (falling back to the branch ref for
-    # push events) and cancel superseded runs. Keying on the head SHA put every
-    # push in its own group, so a rapid second push left the first run's full
-    # validation consuming runners for work that could never be merged —
-    # measured on PR #482, where macOS Check sat queued ~5min and the suite
-    # archive build ~8min behind superseded runs of the same PR. Cancelling is
-    # safe for required checks: merging requires the checks on the PR's CURRENT
-    # head, which the newest run supplies, and a cancelled run always belonged
-    # to a head that can no longer be merged. Keying by ref for pushes means a
-    # factory branch only ever cancels its own older commit, never another
-    # branch's.
+    # cas-59d3: key on the PULL REQUEST and cancel superseded runs. Keying on
+    # the head SHA put every push in its own group, so a rapid second push left
+    # the first run's validation consuming runners for work that could never
+    # be merged (PR #482). Merging requires the checks on the PR's CURRENT head,
+    # which the newest run supplies.
     concurrency:
-      group: scoped-validation-${{ github.event.pull_request.number || github.ref }}
+      group: scoped-validation-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
-          # A slim factory push builds nothing that needs the submodules.
-          submodules: ${{ (github.event_name == 'push' && vars.CAS_LANE_SLIM == 'true') && 'false' || 'recursive' }}
+          submodules: recursive
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      # Stand down only when the PR event is already validating this exact
-      # commit: for a default-branch PR that is the strictly stronger required
-      # Fast Validation tier, and for an epic-targeted PR it is this same lane.
-      # Anything else — no PR, a PR whose head has moved on, an unparseable
-      # answer, or an API failure — runs the lane. The guard absorbs those cases
-      # itself and always exits 0, so it deliberately does NOT fail open with
-      # `continue-on-error`: a guard that genuinely broke should redden this
-      # lane rather than quietly decide for itself.
-      - id: pr-dedupe
-        name: Skip when a pull request event validates this head SHA
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/check-ci-pr-event-coverage.sh
-
-      # Every factory push is already admitted in the fast job, independently
-      # of build routing and PR deduplication. This copy serves scoped PRs.
       - name: Run no-build release gate rows
-        if: github.event_name != 'push'
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
@@ -564,13 +427,9 @@ jobs:
           ./scripts/release-gate.sh --fast-rows --base "$comparison_base"
 
       - name: Test portable installer fixtures
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
         run: ./scripts/test-cas-install.sh
 
       - name: Test release and install script fixtures
-        if: steps.pr-dedupe.outputs.covered != 'true'
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base }}
         run: |
@@ -592,7 +451,6 @@ jobs:
 
       - name: Detect runner lock fixture changes
         id: runner-lock-diff
-        if: github.event_name != 'push' && steps.pr-dedupe.outputs.covered != 'true'
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -615,13 +473,8 @@ jobs:
         if: steps.runner-lock-diff.outputs.changed == 'true'
         run: ./scripts/test-cassy-actions-cache-job-lock.sh
 
-      # PRs and larger pushes own these checks here; small factory pushes
-      # already ran them in scoped-validation-fast.
       - name: Typecheck and test Commander web assets
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.web-check-needed == 'true'
+        if: needs.ci-diff.outputs.web-check-needed == 'true'
         working-directory: hub-web
         run: |
           npm ci
@@ -629,10 +482,7 @@ jobs:
           npm test
 
       - name: Build and test the Slack bridge
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.bridge-check-needed == 'true'
+        if: needs.ci-diff.outputs.bridge-check-needed == 'true'
         working-directory: slack-bridge
         run: |
           npm ci
@@ -640,37 +490,21 @@ jobs:
           npm run build
 
       - uses: ./.github/actions/setup-rust-linux
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
         with:
           cache-key: scoped-validation
 
       - uses: ./.github/actions/setup-native-test-deps
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
 
       - name: Install nextest
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
         uses: taiki-e/install-action@nextest
 
       - name: Run change-scoped tests with impact evidence
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
         env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
           ZIG: ${{ github.workspace }}/.context/zig/zig
@@ -697,26 +531,14 @@ jobs:
           if-no-files-found: ignore
 
       - name: Report why no Rust work ran
-        if: >-
-          steps.pr-dedupe.outputs.covered == 'true'
-          || needs.ci-diff.outputs.rust-unaffected == 'true'
-          || (github.event_name == 'push' && vars.CAS_LANE_SLIM == 'true')
+        if: needs.ci-diff.outputs.rust-unaffected == 'true'
         env:
-          PR_COVERED: ${{ steps.pr-dedupe.outputs.covered }}
           DIFF_CLASS: ${{ needs.ci-diff.outputs.class }}
-          LANE_SLIM: ${{ vars.CAS_LANE_SLIM }}
         run: |
-          if [[ "$PR_COVERED" == "true" ]]; then
-            echo "Skipped: a pull request event is validating this exact head SHA." >> "$GITHUB_STEP_SUMMARY"
-          elif [[ "$LANE_SLIM" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then
-            echo "Skipped: CAS_LANE_SLIM; worker focused-test receipts (checked at park) and the merge-queue full suite own Rust." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Skipped: diff class '$DIFF_CLASS' is Rust-unaffected." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "Skipped: diff class '$DIFF_CLASS' is Rust-unaffected." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report sccache stats
-        # A slim factory push compiles nothing; there is no cache to report.
-        if: always() && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: always()
         run: |
           # Version skew (cas-3e14): the workflow can come from a newer main
           # while the checkout is an older head that predates this script.
@@ -736,12 +558,15 @@ jobs:
   # the build), so the first failure hid every later one: #1198's missing linter
   # surfaced only in its fourth queue cycle. It is now independent jobs that
   # each report their own result in the same run:
-  #   fast-validation-preflight     installer fixtures + Rust compile checks
-  #   fast-validation-ci-tiers      release/CI machinery tests (make test-ci-tiers)
-  #   fast-validation-slack-bridge  Slack bridge build and tests (bridge inputs)
-  #   fast-validation-web           Commander typecheck, unit tests, build,
-  #                                 visual QA and dist drift (web inputs)
-  #   fast-validation-journeys      Commander journeys, 6 hosted shards (web inputs)
+  #   fast-validation-preflight     installer fixtures + Rust compile checks;
+  #                                 advisory (cas-4d76): outside the fan-in and
+  #                                 never on a main push, whose one cas compile
+  #                                 is the suite archive
+  #   fast-validation-light         release/CI machinery tests (make test-ci-tiers);
+  #                                 Commander typecheck, unit tests, build,
+  #                                 visual QA and dist drift (web inputs); Slack
+  #                                 bridge build and tests (bridge inputs)
+  #   fast-validation-journeys      Commander journeys, 2 hosted shards (web inputs)
   # Steps inside a job use `!cancelled()` where a later step does not depend on
   # an earlier one, so one red step does not hide the next.
   fast-validation-preflight:
@@ -752,15 +577,11 @@ jobs:
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-      && (needs.ci-diff.outputs.mode != 'self-hosted'
-      || (github.event_name == 'merge_group'
-      && github.repository == 'Richards-LLC/cassy'
-      && github.event.repository.fork == false
-      && vars.CASSY_MERGE_QUEUE_SELF_HOSTED == 'enabled'))
+      && startsWith(github.ref, 'refs/tags/')))
     needs: [ci-diff]
-    runs-on: ${{ fromJSON(needs.ci-diff.outputs.runner) }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -788,21 +609,6 @@ jobs:
           full-set: ${{ inputs.full-set }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
 
-      - name: Verify merge-queue self-hosted trust boundary
-        if: needs.ci-diff.outputs.mode == 'self-hosted'
-        env:
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = merge_group
-          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
-          test "$SELF_HOSTED_ENABLED" = enabled
-          case "$GITHUB_REF" in
-            refs/heads/gh-readonly-queue/*) ;;
-            *) echo "self-hosted route received a non-queue ref: $GITHUB_REF" >&2; exit 1 ;;
-          esac
-          ./scripts/check-cassy-actions-runner-isolation.sh
-
       - name: Restore the proven source-built CLI
         id: cli-restore
         env:
@@ -815,7 +621,7 @@ jobs:
           [[ "$producer" =~ ^[0-9]+$ ]] || exit 0
           download="$(mktemp -d "$RUNNER_TEMP/preflight-cli.XXXXXX")"
           trap 'rm -rf "$download"' EXIT
-          if gh run download "$producer" --repo "$GITHUB_REPOSITORY" \
+          if bash scripts/ci-retry.sh gh run download "$producer" --repo "$GITHUB_REPOSITORY" \
               --name preflight-cli --dir "$download" \
               && chmod +x "$download/cas" && "$download/cas" --version; then
             mkdir -p "$RUNNER_TEMP/preflight-cli"
@@ -835,36 +641,10 @@ jobs:
 
       - if: >-
           ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'hosted') }}
+          && steps.classify-diff.outputs.rust-unaffected != 'true') }}
         uses: ./.github/actions/setup-rust-linux
         with:
           cache-key: fast-validation
-
-      - name: Set up shared self-hosted Rust toolchain
-        if: >-
-          ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/setup-cassy-actions-rust.sh
-
-      - name: Install Zig on the isolated merge-queue runner
-        if: >-
-          ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/bootstrap-zig.sh
-
-      - name: Verify private self-hosted sccache
-        if: >-
-          ${{ steps.cli-restore.outputs.restored != 'true' && (!cancelled()
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          sccache rustc -vV
-          sccache --show-stats
 
       - name: Test portable x86_64 ISA audit
         if: >-
@@ -953,19 +733,31 @@ jobs:
 
   # The release, CI and factory machinery's own tests. They compile no Rust.
   # Visual-QA tool fixtures follow their registered inputs; full assembly
-  fast-validation-ci-tiers:
-    name: Fast Validation — CI tiers
+  # cas-9037: the CI tiers, Commander web and Slack bridge checks share one
+  # hosted job so a queue run fits GitHub Free's 20 concurrent hosted jobs.
+  # Each group keeps its own input gate and runs even when an earlier group
+  # failed; any red step fails the job, and the step name says which check.
+  fast-validation-light:
+    name: Fast Validation — CI tiers, Commander web and Slack bridge
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.rust-unaffected != 'true'
+      && (needs.ci-diff.outputs.rust-unaffected != 'true'
+      || needs.ci-diff.outputs.web-check-needed == 'true'
+      || needs.ci-diff.outputs.bridge-check-needed == 'true')
       && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI_TIERS_NEEDED: ${{ needs.ci-diff.outputs.rust-unaffected != 'true' }}
+      WEB_NEEDED: ${{ needs.ci-diff.outputs.web-check-needed == 'true' }}
+      BRIDGE_NEEDED: ${{ needs.ci-diff.outputs.bridge-check-needed == 'true' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -979,22 +771,29 @@ jobs:
         uses: ./.github/actions/full-gate-job
         with:
           phase: restore
-          job: fast-validation-ci-tiers
-          job-name: Fast Validation — CI tiers
+          job: fast-validation-light
+          job-name: Fast Validation — CI tiers, Commander web and Slack bridge
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
             "runner_mode": "${{ runner.environment }}"}
 
-      - uses: ./.github/actions/run-script-suite-tests
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+      # ── CI tiers ────────────────────────────────────────────────────────
+      # cas-4d76: advisory. A red step stays visible in the run but never
+      # fails this job, so it holds neither the fan-in nor a fail-fast.
+      - name: CI tiers — script suites
+        id: ci-tiers-scripts
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.CI_TIERS_NEEDED == 'true' }}"
+        continue-on-error: true
+        uses: ./.github/actions/run-script-suite-tests
         with:
           full-tier: 'true'
           base-sha: ${{ needs.ci-diff.outputs.comparison-base }}
           full-set: ${{ inputs.full-set }}
 
       - name: Test release publication guards
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.CI_TIERS_NEEDED == 'true' && !cancelled() && steps.ci-tiers-scripts.outcome == 'success' }}"
+        continue-on-error: true
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base }}
           FULL_SET: ${{ inputs.full-set }}
@@ -1011,118 +810,21 @@ jobs:
           if [[ "${FULL_SET:-false}" != true && -n "$BASE_SHA" ]]; then comparison+=(--scope-base "$BASE_SHA"); fi
           python3 scripts/ci-script-tests-for-diff.py "${comparison[@]}"
 
-      - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: save
-          job: fast-validation-ci-tiers
-          job-name: Fast Validation — CI tiers
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-          status: ${{ job.status }}
-
-  fast-validation-slack-bridge:
-    name: Fast Validation — Slack bridge
-    if: >-
-      needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.bridge-check-needed == 'true'
-      && needs.ci-diff.outputs.run-fast-validation == 'true'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || github.event_name == 'merge_group'
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-    needs: [ci-diff]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Restore exact-tree job receipt
-        id: job-receipt
-        if: (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: restore
-          job: fast-validation-slack-bridge
-          job-name: Fast Validation — Slack bridge
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-
-      - name: Build and test the Slack bridge
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
-        working-directory: slack-bridge
-        run: |
-          npm ci
-          npm test
-          npm run build
-
-      - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: save
-          job: fast-validation-slack-bridge
-          job-name: Fast Validation — Slack bridge
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-          status: ${{ job.status }}
-
-
-  fast-validation-web:
-    name: Fast Validation — Commander web
-    if: >-
-      needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.web-check-needed == 'true'
-      && needs.ci-diff.outputs.run-fast-validation == 'true'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || github.event_name == 'merge_group'
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-    needs: [ci-diff]
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: hub-web
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 1
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Restore exact-tree job receipt
-        id: job-receipt
-        if: (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: restore
-          job: fast-validation-web
-          job-name: Fast Validation — Commander web
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-
+      # ── Commander web ───────────────────────────────────────────────────
       - name: Install Commander dependencies
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+        id: web-install
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && !cancelled() }}"
+        working-directory: hub-web
         run: npm ci
 
       - name: Typecheck Commander
-        if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && !cancelled() && steps.web-install.outcome == 'success' }}"
+        working-directory: hub-web
         run: npm run typecheck
 
       - name: Test Commander units
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (!cancelled()) }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && (!cancelled()) }}"
+        working-directory: hub-web
         run: |
           npm test
           # cas-4ce5: the journeys' failure upload really matches files in the hidden .results dir.
@@ -1130,7 +832,8 @@ jobs:
 
       - name: Build Commander and check the committed bundle
         id: build
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (!cancelled()) }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && (!cancelled()) }}"
+        working-directory: hub-web
         env:
           CHECK_COMMITTED_DIST: ${{ needs.ci-diff.outputs.web-dist-check-needed }}
         run: |
@@ -1143,7 +846,8 @@ jobs:
           fi
 
       - name: Visual QA
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (!cancelled() && steps.build.outcome == 'success') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.WEB_NEEDED == 'true' && (!cancelled() && steps.build.outcome == 'success') }}"
+        working-directory: hub-web
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/playwright-browsers
           # The default report dir is tracked docs; the queue step needs a clean tree.
@@ -1153,7 +857,7 @@ jobs:
           browser="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           libraries="$(ldd "$browser")"
           if grep -q 'not found' <<< "$libraries"; then
-            npx playwright install-deps chromium
+            bash "$GITHUB_WORKSPACE/scripts/ci-retry.sh" npx playwright install-deps chromium
           else
             echo "Chromium libraries present; skipping apt dependencies"
           fi
@@ -1161,13 +865,22 @@ jobs:
           # Chrome or Playwright's default headless shell.
           CHROME_PATH="$(node -p 'require("@playwright/test").chromium.executablePath()')" npm run visual-qa
 
+      # ── Slack bridge ────────────────────────────────────────────────────
+      - name: Build and test the Slack bridge
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && env.BRIDGE_NEEDED == 'true' && !cancelled() }}"
+        working-directory: slack-bridge
+        run: |
+          npm ci
+          npm test
+          npm run build
+
       - name: Publish exact-tree job receipt
         if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
         uses: ./.github/actions/full-gate-job
         with:
           phase: save
-          job: fast-validation-web
-          job-name: Fast Validation — Commander web
+          job: fast-validation-light
+          job-name: Fast Validation — CI tiers, Commander web and Slack bridge
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1176,12 +889,14 @@ jobs:
 
 
   # User journeys (docs/qa/journeys.md) against the committed bundle, on the
-  # Chromium build pinned by @playwright/test, in six hosted shards of two
+  # Chromium build pinned by @playwright/test, in two hosted shards of two
   # workers each (one 141-journey job took 13.7-22 min, cas-a677; four workers
-  # on a 4-vCPU hosted runner timed out, run 38674369439). They run only
-  # when Commander inputs change (scripts/classify-web-inputs.py), and cas-9f70:
+  # on a 4-vCPU hosted runner timed out, run 38674369439). cas-9037: two, not
+  # six, so a queue run fits GitHub Free's 20 concurrent hosted jobs; each
+  # half stays shorter than the suite archive + shard critical path. They run
+  # only when Commander inputs change (scripts/classify-web-inputs.py).
   fast-validation-journeys:
-    name: Fast Validation — Commander journeys ${{ matrix.shard }}/6
+    name: Fast Validation — Commander journeys ${{ matrix.shard }}/2
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
       && needs.ci-diff.outputs.journeys-check-needed == 'true'
@@ -1190,17 +905,21 @@ jobs:
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     permissions:
       contents: read
       issues: read
       actions: read
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.ci-diff.outputs.mac-runner == 'true' && fromJSON('["self-hosted","macOS","ARM64","cas-mac-runner"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
     strategy:
-      fail-fast: false
+      # cas-e722: in the queue a red shard cancels its sibling, so the
+      # fail-fast job below sees the result at once.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1214,13 +933,13 @@ jobs:
         with:
           phase: restore
           job: fast-validation-journeys-${{ matrix.shard }}
-          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/6
+          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/2
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
             "runner_mode": "${{ runner.environment }}"}
 
-      - name: Run Commander journeys shard ${{ matrix.shard }}/6
+      - name: Run Commander journeys shard ${{ matrix.shard }}/2
         if: "${{ steps.job-receipt.outputs.reused != 'true' }}"
         working-directory: hub-web
         env:
@@ -1233,11 +952,11 @@ jobs:
           browser="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           libraries="$(ldd "$browser")"
           if grep -q 'not found' <<< "$libraries"; then
-            npx playwright install-deps chromium
+            bash "$GITHUB_WORKSPACE/scripts/ci-retry.sh" npx playwright install-deps chromium
           else
             echo "Chromium libraries present; skipping apt dependencies"
           fi
-          python3 ../scripts/ci-queue-flakes.py run playwright --shard "$SHARD/6" \
+          python3 ../scripts/ci-queue-flakes.py run playwright --shard "$SHARD/2" \
             --out "$GITHUB_WORKSPACE/target/queue-flakes/playwright-$SHARD"
 
       # One artifact serves the queue fan-in and diagnosis. Infrastructure
@@ -1261,7 +980,7 @@ jobs:
         with:
           phase: save
           job: fast-validation-journeys-${{ matrix.shard }}
-          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/6
+          job-name: Fast Validation — Commander journeys ${{ matrix.shard }}/2
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1281,24 +1000,33 @@ jobs:
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
-      && (needs.ci-diff.outputs.archive-mode != 'self-hosted'
-      || (github.repository == 'Richards-LLC/cassy'
-      && github.event.repository.fork == false
-      && ((github.event_name == 'merge_group' && vars.CASSY_MERGE_QUEUE_SELF_HOSTED == 'enabled')
-      )))
     needs: [ci-diff]
-    runs-on: ${{ fromJSON(needs.ci-diff.outputs.archive-runner) }}
+    runs-on: ubuntu-latest
+    # Both routes allow 25 min: hosted p99 was 14.8 min, and 2 of 31 main
+    # builds hit the old 15 min limit. The heavy-slot route can spend up to
+    # 10 min on its own slot build before takeover. The daemon requeues builds
+    # stopped by GitHub's "exceeded the maximum execution time" annotation.
+    timeout-minutes: 25
     # Profile inputs must be visible when rust-cache computes its key, not
-    # only at compile time. The advisory main producer reuses this mapping.
-    env: &suite-archive-profile
+    # only at compile time. suite-archive-heavy repeats this mapping.
+    env:
       ZIG: ${{ github.workspace }}/.context/zig/zig
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_STRIP: debuginfo
       CARGO_PROFILE_TEST_STRIP: debuginfo
+      # cas-bc38: the 16 GB hosted runner peaked at 13.85 GB RSS compiling the
+      # cas lib (test) and cas lib together (exit 143). One job at a time.
+      CARGO_BUILD_JOBS: "1"
     outputs:
       producer-run: ${{ steps.job-receipt.outputs.producer_run || github.run_id }}
+      # cas-9b47: an unselected run (reused, adopted, scheduled, dispatched or
+      # full-set) keeps the whole archive and six shards.
+      suite-scope: ${{ steps.suite-select.outputs.scope || 'full' }}
+      suite-filter: ${{ steps.suite-select.outputs.filter }}
+      shards: ${{ steps.suite-select.outputs.shards || '[1, 2, 3, 4, 5, 6]' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1326,68 +1054,76 @@ jobs:
           full-set: ${{ inputs.full-set }}
           base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
 
-      - name: Verify self-hosted archive trust boundary
-        if: needs.ci-diff.outputs.archive-mode == 'self-hosted'
-        env:
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
-          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
-            merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = enabled ;;
-            *) echo "self-hosted route received an untrusted run: $GITHUB_EVENT_NAME $GITHUB_REF" >&2; exit 1 ;;
-          esac
-          ./scripts/check-cassy-actions-runner-isolation.sh
-
       - name: Report Rust short-circuit
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected == 'true') }}"
         env:
           DIFF_CLASS: ${{ steps.classify-diff.outputs.class }}
         run: echo "Rust suite archive build skipped for $DIFF_CLASS diff."
 
+      # cas-dab7 / cas-4d76 / cas-ceca: a main, factory or merge-queue run
+      # routed to the heavy slot adopts its upload. A slot not picked up within 15 seconds
+      # (busy or offline), not done within 10 minutes, or ending without the
+      # archive is taken over here.
+      - name: Adopt the heavy-slot archive
+        id: heavy
+        if: >-
+          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
+          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAVY_PICKUP_SECONDS: ${{ needs.ci-diff.outputs.heavy-pickup-seconds }}
+        run: ./scripts/heavy-suite-archive.sh adopt
+
       - if: >-
           ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'hosted') }}
+          && steps.heavy.outputs.adopted != 'true') }}
         uses: ./.github/actions/setup-rust-linux
         with:
           cache-key: fast-validation-suite-archive
           shared-key: fast-validation-suite-build
           cache-save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
-      - name: Set up shared self-hosted Rust toolchain
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        run: ./scripts/setup-cassy-actions-rust.sh
-
-      - name: Install Zig on the isolated merge-queue runner
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        run: ./scripts/bootstrap-zig.sh
-
       - name: Install nextest
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         uses: taiki-e/install-action@nextest
 
-      - name: Verify private self-hosted sccache
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        # cas-065a: cache isolation stays observable, but its TCP failure must
-        # not block the merge queue while the server defect is investigated.
-        continue-on-error: true
+      # cas-da88: measure the archive build, both the selected one below and the
+      # full one. A `cargo` shim runs `nextest archive` under `time -v` with
+      # --timings and writes wall seconds, peak RSS and the slowest crates to
+      # the job summary. It returns the build's own status and never fails.
+      - name: Measure archive build
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         run: |
-          set -euo pipefail
-          sccache rustc -vV
-          sccache --show-stats
+          # Version skew (cas-3e14): the checkout may predate this script.
+          if [[ -f scripts/ci-archive-measure.py ]]; then
+            python3 scripts/ci-archive-measure.py install
+          fi
 
-      - name: Disable sccache for the self-hosted suite archive
+      # cas-9b47: a merge-queue entry (a release cut included) archives only
+      # the tests scripts/ci-test-impact.py selects against its own base,
+      # trusted on main. A workspace plan, or a selection that counts zero
+      # tests, keeps the full archive below. Schedule, dispatch and full-set
+      # runs never select. The Test Compile Guard compiles every workspace test
+      # target for the same runs. cas-4d76: a main push never selects; its one
+      # full archive compiles every test target, so it needs no guard.
+      - name: Select affected suite tests
+        id: suite-select
         if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
-        # cas-065a: the cache is an optimization, not a merge-queue prerequisite.
-        run: echo 'RUSTC_WRAPPER=' >> "$GITHUB_ENV"
+          ${{ steps.job-receipt.outputs.reused != 'true' && steps.classify-diff.outputs.rust-unaffected != 'true'
+          && steps.heavy.outputs.adopted != 'true' && !inputs.full-set
+          && github.event_name == 'merge_group' }}
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f scripts/cas-test-targets.py ]]; then
+            python3 scripts/cas-test-targets.py --check cas-cli
+          fi
+          mkdir -p target/suite-build
+          set -o pipefail
+          python3 scripts/ci-test-impact.py history
+          python3 scripts/ci-test-impact.py lane --phase suite --archive fast-validation-suite.tar.zst \
+            --github-output "$GITHUB_OUTPUT" 2>&1 | tee target/suite-build/build.log
 
       # Debug info is stripped from the archived test binaries (cas-59d3).
       # Every shard downloads this whole artifact, so its size is multiplied by
@@ -1404,7 +1140,7 @@ jobs:
       # (debug = 1) still applies. Only archive production and its advisory
       # main cache producer share this profile.
       - name: Build full suite archive
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') && steps.suite-select.outputs.scope != 'selected' }}"
         run: &suite-archive-command |
           if [[ -f scripts/cas-test-targets.py ]]; then
             python3 scripts/cas-test-targets.py cas-cli --check
@@ -1417,14 +1153,21 @@ jobs:
       # `cas` resolve it from target/debug/. Package that runner separately:
       # upload-artifact intentionally does not preserve executable mode bits.
       - name: Package CLI runner
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') && steps.suite-select.outputs.shards != '[]' }}"
+        env:
+          SUITE_SCOPE: ${{ steps.suite-select.outputs.scope }}
         run: |
+          # A selection of library tests alone builds no cas binary.
+          if [[ "$SUITE_SCOPE" == selected && ! -f "${CARGO_TARGET_DIR:-target}/debug/cas" ]]; then
+            echo "The selected archive needs no CLI runner."
+            exit 0
+          fi
           tar -C "${CARGO_TARGET_DIR:-target}/debug" \
             --transform='s,^cas$,target/debug/cas,' \
             -czf fast-validation-suite-runner.tar.gz cas
 
       - name: Upload full suite archive and CLI runner
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') && steps.suite-select.outputs.shards != '[]' }}"
         uses: actions/upload-artifact@v6
         with:
           name: fast-validation-suite-archive
@@ -1433,11 +1176,26 @@ jobs:
             fast-validation-suite-runner.tar.gz
           retention-days: 1
           compression-level: 0
+          # A takeover replaces any late heavy-slot upload of the same tree.
+          overwrite: true
+
+      - name: Upload archive build timings
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: suite-archive-build-timings
+          path: |
+            ${{ runner.temp }}/archive-measure/*.html
+            ${{ runner.temp }}/archive-measure/*.time
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
 
       # This lane compiles the whole workspace test graph, so its hit rate is
       # the single best predictor of the required critical path.
       - name: Report sccache stats
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true') }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         run: |
           # Version skew (cas-3e14): the workflow can come from a newer main
           # while the checkout is an older head that predates this script.
@@ -1448,8 +1206,10 @@ jobs:
             echo "::notice title=sccache stats::scripts/ci-sccache-summary.sh is absent at this checkout; skipping cache reporting."
           fi
 
+      # A selected archive is never reused: a requeue reading this receipt
+      # would treat it as the full archive.
       - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
+        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group') && steps.suite-select.outputs.scope != 'selected'
         uses: ./.github/actions/full-gate-job
         with:
           phase: save
@@ -1462,26 +1222,45 @@ jobs:
           status: ${{ job.status }}
 
 
-  # Cache maintenance is intentionally outside the archive -> shards ->
-  # required fan-in graph. A main tree already proven by the queue may prime
-  # dependency artifacts, but never re-runs the suite or uploads its archive.
-  fast-validation-suite-cache:
-    name: Rust archive dependency cache (main maintenance)
+  # cas-dab7 / cas-4d76: the suite archive builds on ONE soundwave heavy slot,
+  # whose persistent target directory is the warm cache, with incremental
+  # compilation on so a cas-cli/src edit recompiles only what changed. It is
+  # the single cas compile of a main or factory push. One build at a time
+  # (concurrency), Nice=10 from the runner unit, CARGO_BUILD_JOBS capped.
+  # ci-diff routes a run here only while no other run holds the slot, so it
+  # never queues a backlog; a burst's other pushes build hosted at once.
+  # cas-ceca: a main push ignores a factory holder, and the factory build
+  # yields the slot to it (scripts/heavy-suite-archive.sh build). Fast Validation
+  # does not need this job, so a slot that is busy, offline, slow or red never
+  # holds the required check: fast-validation-suite-build adopts this upload
+  # or builds the archive hosted itself (scripts/heavy-suite-archive.sh).
+  suite-archive-heavy:
+    name: Fast Validation — suite archive build (heavy slot)
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main'
-      && needs.ci-diff.outputs.class != 'docs-only'
+      needs.ci-diff.outputs.archive-mode == 'self-hosted'
       && needs.ci-diff.outputs.rust-unaffected != 'true'
-      && needs.ci-diff.outputs.run-fast-validation == 'false'
-      && needs.ci-diff.outputs.reuse-source == 'merge-queue'
-      && vars.CASSY_MERGE_QUEUE_SELF_HOSTED != 'enabled'
+      && needs.ci-diff.outputs.run-fast-validation == 'true'
+      && github.repository == 'Richards-LLC/cassy'
+      && github.event.repository.fork == false
     needs: [ci-diff]
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 20
+    runs-on: [self-hosted, Linux, X64, cas-ci-32core]
+    # cas-ceca: factory runs wait in their own group, so a pending factory
+    # build never replaces a pending main build (one pending job per group).
     concurrency:
-      group: main-suite-archive-cache
-      cancel-in-progress: true
-    env: *suite-archive-profile
+      group: ${{ startsWith(github.ref, 'refs/heads/factory/') && 'soundwave-suite-archive-branch' || 'soundwave-suite-archive' }}
+      cancel-in-progress: false
+    timeout-minutes: 10
+    continue-on-error: true
+    # Same archive inputs as fast-validation-suite-build's profile, plus the
+    # slot's incremental, capped compile.
+    env:
+      CARGO_INCREMENTAL: "1"
+      CARGO_BUILD_JOBS: "12"
+      ZIG: ${{ github.workspace }}/.context/zig/zig
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+      CARGO_PROFILE_TEST_STRIP: debuginfo
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1489,35 +1268,108 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
 
-      - id: rust-setup
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          cache-key: fast-validation-suite-archive
-          shared-key: fast-validation-suite-build
-          # Exact hits skip priming; cancelled work must never become one.
-          cache-on-failure: "false"
-          cache-save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Verify self-hosted archive trust boundary
+        env:
+          SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/heads/main | push:refs/heads/factory/*) ;;
+            merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = local ;;
+            *) echo "self-hosted route received an untrusted run: $GITHUB_EVENT_NAME $GITHUB_REF" >&2; exit 1 ;;
+          esac
+          ./scripts/check-cassy-actions-runner-isolation.sh
+
+      # A pickup after the hosted job's takeover deadline does no work.
+      - name: Skip a late heavy-slot pickup
+        id: late
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAVY_PICKUP_SECONDS: ${{ needs.ci-diff.outputs.heavy-pickup-seconds }}
+        run: ./scripts/heavy-suite-archive.sh late
+
+      - name: Set up shared self-hosted Rust toolchain
+        if: steps.late.outputs.skip != 'true'
+        run: ./scripts/setup-cassy-actions-rust.sh
+
+      - name: Install Zig on the isolated heavy slot
+        if: steps.late.outputs.skip != 'true'
+        run: ./scripts/bootstrap-zig.sh
 
       - name: Install nextest
-        if: steps.rust-setup.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@nextest
+        if: steps.late.outputs.skip != 'true'
+        run: bash scripts/install-cassy-actions-nextest.sh
 
-      - name: Prime full suite archive dependencies
-        if: steps.rust-setup.outputs.cache-hit != 'true'
-        run: *suite-archive-command
-
-      - name: Report archive cache maintenance
-        env:
-          CACHE_HIT: ${{ steps.rust-setup.outputs.cache-hit }}
+      - name: Verify private self-hosted sccache
+        if: steps.late.outputs.skip != 'true'
+        # cas-065a: cache isolation stays observable, but its TCP failure must
+        # not block the archive while the server defect is investigated.
+        continue-on-error: true
         run: |
-          if [[ "$CACHE_HIT" == true ]]; then
-            echo 'Exact main archive dependency cache restored; no priming compile needed.'
-          else
-            echo 'Main archive dependencies compiled for later queue restoration; no suite run or validation skipped.'
+          set -euo pipefail
+          sccache rustc -vV
+          sccache --show-stats
+
+      - name: Disable sccache for the self-hosted suite archive
+        if: steps.late.outputs.skip != 'true'
+        # cas-065a: the cache is an optimization, not a prerequisite. The warm
+        # incremental target directory is this slot's cache.
+        run: echo 'RUSTC_WRAPPER=' >> "$GITHUB_ENV"
+
+      # cas-da88: the same wall-time and peak-memory measurement as the hosted
+      # build, so the two routes compare in the job summary.
+      - name: Measure archive build
+        if: steps.late.outputs.skip != 'true'
+        run: |
+          if [[ -f scripts/ci-archive-measure.py ]]; then
+            python3 scripts/ci-archive-measure.py install
           fi
 
+      # cas-ceca: a factory build stops as soon as a main or queue heavy job
+      # waits for the slot; this run's hosted job then builds its archive.
+      - name: Build full suite archive
+        id: build
+        if: steps.late.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
+          BUILD: *suite-archive-command
+        run: ./scripts/heavy-suite-archive.sh build
+
+      - name: Package CLI runner
+        if: steps.late.outputs.skip != 'true' && steps.build.outputs.yielded != 'true'
+        run: |
+          tar -C "${CARGO_TARGET_DIR:-target}/debug" \
+            --transform='s,^cas$,target/debug/cas,' \
+            -czf fast-validation-suite-runner.tar.gz cas
+
+      - name: Upload full suite archive and CLI runner
+        if: steps.late.outputs.skip != 'true' && steps.build.outputs.yielded != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: fast-validation-suite-archive
+          path: |
+            fast-validation-suite.tar.zst
+            fast-validation-suite-runner.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload archive build timings
+        if: always() && steps.late.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: suite-archive-build-timings-heavy
+          path: |
+            ${{ runner.temp }}/archive-measure/*.html
+            ${{ runner.temp }}/archive-measure/*.time
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
   fast-validation-suite-shards:
-    name: Fast Validation — suite shard ${{ matrix.shard }}/6
+    name: Fast Validation — suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
     if: >-
       needs.ci-diff.outputs.class != 'docs-only'
       && needs.ci-diff.outputs.run-fast-validation == 'true'
@@ -1525,17 +1377,27 @@ jobs:
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
+      && needs.fast-validation-suite-build.outputs.shards != '[]'
     needs: [ci-diff, fast-validation-suite-build]
+    # cas-6758: six shards, up from three: at three the shards were the long pole
+    # of a main run (6.5-7.2 min against a 3.4 min archive build); each still
+    # pays one archive download.
+    # cas-9b47: a selected suite runs one shard per 500 tests, at most six.
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: ${{ fromJSON(needs.fast-validation-suite-build.outputs.shards || '[1, 2, 3, 4, 5, 6]') }}
     permissions:
       contents: read
       issues: read
       actions: read
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUITE_SCOPE: ${{ needs.fast-validation-suite-build.outputs.suite-scope }}
+      SUITE_FILTER: ${{ needs.fast-validation-suite-build.outputs.suite-filter }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1549,7 +1411,7 @@ jobs:
         with:
           phase: restore
           job: fast-validation-suite-shards-${{ matrix.shard }}
-          job-name: Fast Validation — suite shard ${{ matrix.shard }}/6
+          job-name: Fast Validation — suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1586,29 +1448,44 @@ jobs:
       - name: Restore executable CLI runner
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         run: |
+          if [[ "$SUITE_SCOPE" == selected && ! -f fast-validation-suite-runner.tar.gz ]]; then
+            echo "The selected archive ships no CLI runner."
+            exit 0
+          fi
           tar -xzf fast-validation-suite-runner.tar.gz
           test -x target/debug/cas
 
-      # count:1/6 through count:6/6 are disjoint and exhaustive. Keep
-      # --no-fail-fast so failures never mask later binaries; doctests stay in
-      # their own required lane because nextest cannot run them. Remap the
+      # count:1/N through count:N/N are disjoint and exhaustive. Keep
+      # --no-fail-fast so failures never mask later binaries (nextest cannot
+      # run doctests; the release gate does, cas-4d76). Remap the
       # self-hosted producer workspace to this hosted checkout (cas-c4a5).
       # Insta also resolves snapshots at runtime from its producer path, so
-      # pin its workspace root to this hosted checkout.
-      - name: Test full suite shard ${{ matrix.shard }}/6
+      # pin its workspace root to this hosted checkout. In merge_group runs a
+      # failing test retries once (cas-503b): a pass on retry passes the shard
+      # and writes the record the Cassy daemon files a deletion task from.
+      # cas-9b47: a selected suite passes the selection's filter, and its
+      # recall receipt is not a full-suite observation.
+      - name: Test suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
         env:
           INSTA_WORKSPACE_ROOT: ${{ github.workspace }}
           SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
           GH_TOKEN: ${{ github.token }}
           IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           mkdir -p target/ci-impact
           start_seconds=$SECONDS
           export VERIFIED_TEST_LOG="target/ci-impact/full-shard-$SHARD.log"
+          selection=()
+          role=()
+          if [[ "${SUITE_SCOPE:-}" == selected ]]; then
+            selection=(--filter "$SUITE_FILTER")
+            role=(--role selected)
+          fi
           set +e
-          python3 scripts/ci-queue-flakes.py run rust --shard "$SHARD/6" \
-            --out "target/queue-flakes/rust-$SHARD"
+          python3 scripts/ci-queue-flakes.py run rust --shard "$SHARD/$SHARD_TOTAL" \
+            --out "target/queue-flakes/rust-$SHARD" "${selection[@]}"
           suite_status=$?
           set -e
           initial_status="$suite_status"
@@ -1616,7 +1493,7 @@ jobs:
             initial_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["initial_status"])' "target/queue-flakes/rust-$SHARD/receipt.json")"
           fi
           if [[ -x scripts/ci-test-impact.py ]]; then
-            python3 scripts/ci-test-impact.py record \
+            python3 scripts/ci-test-impact.py record "${role[@]}" \
               --base-sha "$IMPACT_BASE_SHA" \
               --log "$VERIFIED_TEST_LOG" --status "$initial_status" \
               --elapsed "$((SECONDS - start_seconds))"
@@ -1635,7 +1512,7 @@ jobs:
       # Running the protocol binary again through the real-store guard catches
       # a future test that forgets to replace its inherited CAS_ROOT.
       - name: Prove MCP protocol tests leave the ambient store untouched
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && matrix.shard == 1) }}"
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && matrix.shard == 1) && env.SUITE_SCOPE != 'selected' }}"
         run: |
           set -euo pipefail
           guard_dir="$(mktemp -d)"
@@ -1657,13 +1534,24 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # cas-503b: tests that passed only on their retry. The name stays outside
+      # the reconcile job's queue-flakes-* pattern.
+      - name: Publish queue rust retry-passed record
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && github.event_name == 'merge_group') }}"
+        uses: actions/upload-artifact@v6
+        with:
+          name: retry-passed-rust-${{ matrix.shard }}
+          path: target/queue-flakes/rust-${{ matrix.shard }}/retry-passed.json
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
+        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group') && env.SUITE_SCOPE != 'selected'
         uses: ./.github/actions/full-gate-job
         with:
           phase: save
           job: fast-validation-suite-shards-${{ matrix.shard }}
-          job-name: Fast Validation — suite shard ${{ matrix.shard }}/6
+          job-name: Fast Validation — suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
           binding: >-
             {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
             "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
@@ -1672,137 +1560,13 @@ jobs:
 
 
   # Writable credentials live only in the hosted fan-in, never in test processes.
-  fast-validation-docs:
-    name: Fast Validation — doctests
-    if: >-
-      needs.ci-diff.outputs.class != 'docs-only'
-      && needs.ci-diff.outputs.run-fast-validation == 'true'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || github.event_name == 'merge_group'
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-      && (needs.ci-diff.outputs.mode != 'self-hosted'
-      || (github.event_name == 'merge_group'
-      && github.repository == 'Richards-LLC/cassy'
-      && github.event.repository.fork == false
-      && vars.CASSY_MERGE_QUEUE_SELF_HOSTED == 'enabled'))
-    needs: [ci-diff]
-    runs-on: ${{ fromJSON(needs.ci-diff.outputs.runner) }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Restore exact-tree job receipt
-        id: job-receipt
-        if: (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: restore
-          job: fast-validation-docs
-          job-name: Fast Validation — doctests
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-
-      - id: classify-diff
-        uses: ./.github/actions/classify-required-diff
-        with:
-          full-set: ${{ inputs.full-set }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-
-      - name: Verify merge-queue self-hosted trust boundary
-        if: needs.ci-diff.outputs.mode == 'self-hosted'
-        env:
-          SELF_HOSTED_ENABLED: ${{ vars.CASSY_MERGE_QUEUE_SELF_HOSTED }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = merge_group
-          test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
-          test "$SELF_HOSTED_ENABLED" = enabled
-          case "$GITHUB_REF" in
-            refs/heads/gh-readonly-queue/*) ;;
-            *) echo "self-hosted route received a non-queue ref: $GITHUB_REF" >&2; exit 1 ;;
-          esac
-          ./scripts/check-cassy-actions-runner-isolation.sh
-
-      - name: Report Rust short-circuit
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected == 'true') }}"
-        env:
-          DIFF_CLASS: ${{ steps.classify-diff.outputs.class }}
-        run: echo "Doctests skipped for $DIFF_CLASS diff."
-
-      - if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'hosted') }}
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          cache-key: fast-validation-docs
-
-      - name: Set up shared self-hosted Rust toolchain
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/setup-cassy-actions-rust.sh
-
-      - name: Install Zig on the isolated merge-queue runner
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        run: ./scripts/bootstrap-zig.sh
-
-      - name: Verify private self-hosted sccache
-        if: >-
-          ${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true'
-          && needs.ci-diff.outputs.mode == 'self-hosted') }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          sccache rustc -vV
-          sccache --show-stats
-
-      # nextest does not run doctests; keep this separate so it never waits
-      # behind the partitioned suite.
-      - name: Test doctests
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true') }}"
-        env:
-          ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: scripts/run-verified-tests.sh test -p cas --doc
-
-      - name: Report sccache stats
-        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true') }}"
-        run: |
-          # Version skew (cas-3e14): the workflow can come from a newer main
-          # while the checkout is an older head that predates this script.
-          # Observability must never fail a lane that compiled and tested fine.
-          if [[ -x ./scripts/ci-sccache-summary.sh ]]; then
-            ./scripts/ci-sccache-summary.sh "Fast Validation — doctests"
-          else
-            echo "::notice title=sccache stats::scripts/ci-sccache-summary.sh is absent at this checkout; skipping cache reporting."
-          fi
-
-      - name: Publish exact-tree job receipt
-        if: always() && !cancelled() && (inputs.full-set || github.event_name == 'merge_group')
-        uses: ./.github/actions/full-gate-job
-        with:
-          phase: save
-          job: fast-validation-docs
-          job-name: Fast Validation — doctests
-          binding: >-
-            {"full_set": "${{ inputs.full-set }}", "selection": ${{ inputs.full-set && 'null' || toJSON(needs.ci-diff.outputs) }},
-            "main_baseline": "${{ needs.ci-diff.outputs.main-baseline }}",
-            "runner_mode": "${{ runner.environment }}"}
-          status: ${{ job.status }}
-
-
   # The repository ruleset requires this exact check name. On merge_group it
-  # reports success only after preflight, all exhaustive nextest shards, and
-  # doctests pass. On a main PR it is a cheap hosted admission receipt; the
-  # canonical merged tree receives the exhaustive validation before it lands.
+  # reports success only after the suite archive build, its nextest shards,
+  # the light lane and the journeys pass. cas-4d76: preflight and the CI-tiers
+  # script suites are advisory; doctests, Clippy and macOS Check are gone
+  # (cas-3222 measured 0 unique catches). cas-3169: on a release PR it passes
+  # only when the main commit the PR was cut from has a green main-push run and
+  # the PR changes only release files; any other main PR is admitted unvalidated.
   fast-validation:
     name: ${{ inputs.full-set && 'Full-set gate' || 'Fast Validation' }}
     if: >-
@@ -1815,18 +1579,16 @@ jobs:
       && github.base_ref == github.event.repository.default_branch)
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
     needs:
       - ci-diff
       - scoped-validation-fast
-      - fast-validation-preflight
-      - fast-validation-ci-tiers
-      - fast-validation-slack-bridge
-      - fast-validation-web
+      - fast-validation-light
       - fast-validation-journeys
       - fast-validation-suite-build
       - fast-validation-suite-shards
-      - fast-validation-docs
+      - test-compile-guard
     # cas-59d3: key on the PULL REQUEST (falling back to the branch ref for
     # push events) and cancel superseded runs. Keying on the head SHA put every
     # push in its own group, so a rapid second push left the first run's full
@@ -1847,11 +1609,22 @@ jobs:
       actions: read
       statuses: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FACTORY_TREE_RECEIPT: >-
+        ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/')
+        && needs.ci-diff.outputs.class != 'docs-only' && needs.ci-diff.outputs.run-fast-validation == 'true' }}
+      # cas-3169: a release/v* PR from this repository into the default branch.
+      RELEASE_PR: >-
+        ${{ github.event_name == 'pull_request'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && github.base_ref == github.event.repository.default_branch
+        && startsWith(github.head_ref, 'release/v') }}
     steps:
       # Collection and repair publication share this hosted rollup. Writable
       # credentials never enter the shard/test jobs or checkout's Git config.
       - uses: actions/checkout@v5
-        if: inputs.full-set || github.event_name == 'merge_group'
+        if: inputs.full-set || github.event_name == 'merge_group' || env.FACTORY_TREE_RECEIPT == 'true'
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
@@ -1891,13 +1664,36 @@ jobs:
             *) echo "::error::Selected script suites did not pass: $SCOPED"; exit 1 ;;
           esac
 
-      - name: Admit protected PR to merge-queue validation
-        if: github.event_name == 'pull_request' || needs.ci-diff.result != 'success'
+      # cas-3169: no merge queue validates a pull request's tree, so nothing
+      # vouches for an ordinary PR before it lands; main's own run does after.
+      - name: Admit a pull request that is not a release PR
+        if: (github.event_name == 'pull_request' && env.RELEASE_PR != 'true') || needs.ci-diff.result != 'success'
         env:
           CI_DIFF: ${{ needs.ci-diff.result }}
         run: |
           test "$CI_DIFF" = success
-          echo "Fast Validation is deferred to the canonical merge-queue tree."
+          echo "Not a release PR: Fast Validation validates nothing here; main's run validates the merged tree."
+
+      # cas-3169: a release PR changes only release files, so its code is the
+      # main commit it was cut from. It passes only when that commit's own main
+      # push built and tested green; it never rebuilds the same code. The
+      # script comes from the base revision, not the PR head.
+      - name: Check out main for the release PR admission
+        if: env.RELEASE_PR == 'true' && needs.ci-diff.result == 'success'
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Admit a release PR whose main base is validated
+        if: env.RELEASE_PR == 'true' && needs.ci-diff.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # The full-history checkout fetched every branch, so the PR head is on
+        # release/v*; a head that moved on is not found and the check fails.
+        run: scripts/check-release-pr-admission.sh "$PR_BASE_SHA" "$PR_HEAD_SHA"
 
       - name: Reject failed docs-only dependencies
         if: >-
@@ -1923,29 +1719,64 @@ jobs:
           && needs.ci-diff.outputs.class != 'docs-only'
           && needs.ci-diff.outputs.run-fast-validation == 'true'
         env:
-          PREFLIGHT: ${{ needs.fast-validation-preflight.result }}
           SUITE_BUILD: ${{ needs.fast-validation-suite-build.result }}
           SHARDS: ${{ needs.fast-validation-suite-shards.result }}
-          DOCS: ${{ needs.fast-validation-docs.result }}
-          CI_TIERS: ${{ needs.fast-validation-ci-tiers.result }}
-          SLACK_BRIDGE: ${{ needs.fast-validation-slack-bridge.result }}
-          WEB: ${{ needs.fast-validation-web.result }}
+          LIGHT: ${{ needs.fast-validation-light.result }}
           JOURNEYS: ${{ needs.fast-validation-journeys.result }}
+          TEST_COMPILE: ${{ needs.test-compile-guard.result }}
+          SUITE_SHARDS: ${{ needs.fast-validation-suite-build.outputs.shards }}
+          FULL_SUITE_EVENT: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          SELECTED_SUITE_EVENT: ${{ !inputs.full-set && github.event_name == 'merge_group' }}
         run: |
-          test "$PREFLIGHT" = success
-          test "$SUITE_BUILD" = success
-          test "$SHARDS" = success
-          test "$DOCS" = success
+          # cas-9b47: a queue entry runs only its affected tests, so it needs the
+          # workspace compile check, whatever its diff class. cas-4d76: a main
+          # push archives the whole workspace, which compiles every test target.
+          if [[ "$SELECTED_SUITE_EVENT" == true ]]; then
+            test "$TEST_COMPILE" = success
+          fi
+          # cas-9b47: the scheduled and dispatched full suite gates nothing; a
+          # red run files one issue below. A selection with no affected test
+          # runs no shard.
+          if [[ "$FULL_SUITE_EVENT" != true ]]; then
+            test "$SUITE_BUILD" = success
+            [[ "$SHARDS" == success || ( "$SHARDS" == skipped && "$SUITE_SHARDS" == "[]" ) ]]
+          fi
           # Input-gated lanes: skipped when their inputs did not change, never
           # failed or cancelled. Report every red lane, not just the first.
           failed=0
-          for lane in CI_TIERS SLACK_BRIDGE WEB JOURNEYS; do
+          for lane in LIGHT JOURNEYS; do
             case "${!lane}" in
               success|skipped) ;;
               *) echo "::error title=Fast Validation::$lane lane is ${!lane}"; failed=1 ;;
             esac
           done
           exit "$failed"
+
+      # cas-9b47: a red weekly or dispatched full suite files or updates one
+      # open issue instead of blocking anything.
+      - name: File the failed full suite
+        if: >-
+          !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && (needs.fast-validation-suite-build.result == 'failure' || needs.fast-validation-suite-build.result == 'cancelled'
+          || needs.fast-validation-suite-shards.result == 'failure' || needs.fast-validation-suite-shards.result == 'cancelled')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE_BUILD: ${{ needs.fast-validation-suite-build.result }}
+          SHARDS: ${{ needs.fast-validation-suite-shards.result }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="Full suite at $GITHUB_SHA: archive build $SUITE_BUILD, shards $SHARDS. Run: $run_url"
+          gh label create ci-full-suite --repo "$GITHUB_REPOSITORY" --color B60205 \
+            --description "Weekly or manual full test suite failed" --force
+          issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --label ci-full-suite --state open \
+            --json number --jq '.[0].number // empty')"
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label ci-full-suite \
+              --title "Full test suite failed on main" --body "$body"
+          fi
+          echo "::warning title=Full suite::$body"
 
       - name: Report successful merge-queue validation reused by this main push
         if: >-
@@ -1955,13 +1786,17 @@ jobs:
         env:
           VALIDATING_RUN_ID: ${{ needs.ci-diff.outputs.validating-run-id }}
           PRIOR_RUN_URL: ${{ needs.ci-diff.outputs.prior-run-url }}
+          REUSE_SOURCE: ${{ needs.ci-diff.outputs.reuse-source }}
         run: |
-          echo "::notice title=Fast Validation deduplicated::Skipped the main-push suite because merge-queue run $VALIDATING_RUN_ID already validated this exact tree: $PRIOR_RUN_URL"
-          echo "Fast Validation reused successful merge-queue run [$VALIDATING_RUN_ID]($PRIOR_RUN_URL)." >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Fast Validation deduplicated::Skipped the main-push suite because $REUSE_SOURCE run $VALIDATING_RUN_ID already validated this exact tree: $PRIOR_RUN_URL"
+          echo "Fast Validation reused successful $REUSE_SOURCE run [$VALIDATING_RUN_ID]($PRIOR_RUN_URL)." >> "$GITHUB_STEP_SUMMARY"
 
+      # cas-ceca: a green factory push publishes the same exact-tree receipt,
+      # so the main push of an identical merged tree reuses it. The factory
+      # tree carries the workflow that validated it, as a queue tree does.
       - id: merge-queue-tree
         name: Compute successful merge-queue tree receipt
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || env.FACTORY_TREE_RECEIPT == 'true'
         run: |
           tree_hash="$(git rev-parse 'HEAD^{tree}')"
           echo "hash=$tree_hash" >> "$GITHUB_OUTPUT"
@@ -1971,7 +1806,7 @@ jobs:
             > merge-queue-validation-receipt.txt
 
       - name: Publish successful merge-queue tree receipt
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || env.FACTORY_TREE_RECEIPT == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: merge-queue-validated-tree-${{ steps.merge-queue-tree.outputs.hash }}
@@ -2006,235 +1841,78 @@ jobs:
           path: target/full-gate/
           if-no-files-found: error
           retention-days: 90
-  # Advisory lint, split out of Fast Validation so a lint pass never sits on the
-  # critical path of the job that answers "do the tests pass?" (GH #142).
-  # It compiles its own --all-targets artifacts; it executes no tests.
-  clippy:
-    name: Clippy (advisory, compiles only — no test suite)
-    if: >-
-      !startsWith(github.ref, 'refs/heads/precheck/') && !inputs.full-set && (
-      needs.ci-diff.outputs.class != 'docs-only'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || github.ref == 'refs/heads/staging')))
-      )
-    needs: ci-diff
-    # Keep each heavy lane separate, but collapse superseded commits on the
-    # same integration ref. Event type keeps scheduled/manual runs independent
-    # of a rapid main or staging push.
-    concurrency:
-      group: heavy-tier-clippy-${{ github.event_name }}-${{ github.ref }}
-      cancel-in-progress: true
+
+  # cas-e722: merge-queue fail-fast. The rollups above wait for every lane, so a
+  # queue entry whose first lane failed at minute 10 held the head until its
+  # slowest sibling finished (#2680: 52 min). Each lane gets one companion that
+  # runs only when that lane failed or hit its timeout (GitHub reports a
+  # timeout as cancelled). It sets the required `Fast Validation` context to
+  # failure on the queue commit, which ejects the entry now, then cancels the
+  # rest of the run. A run already cancelled skips every companion. Companions
+  # check out nothing and run no tree code, so the write token never reaches a
+  # test process; the daemon requeues an infra or known-flake exit.
+  fail-fast-light:
+    name: Fail fast — light
+    needs: fast-validation-light
+    if: &fail-fast-when >-
+      !cancelled() && github.event_name == 'merge_group'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions: &fail-fast-permissions
+      actions: write
+      statuses: write
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      # Queue suite compilation does not run Clippy. Keep this main-push
-      # lint pass even when an identical tree has a green queue receipt.
-      - uses: ./.github/actions/setup-rust-linux
-        with:
-          cache-key: clippy
-
-      - name: Clippy (report warnings)
+    timeout-minutes: 5
+    steps: &fail-fast-steps
+      - name: Fail Fast Validation and cancel the queue run
         env:
-          ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: cargo clippy -p cas --all-targets
-
-      - name: Report sccache stats
-        if: always()
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          # Version skew (cas-3e14): the workflow can come from a newer main
-          # while the checkout is an older head that predates this script.
-          # Observability must never fail a lane that compiled and tested fine.
-          if [[ -x ./scripts/ci-sccache-summary.sh ]]; then
-            ./scripts/ci-sccache-summary.sh "Clippy"
-          else
-            echo "::notice title=sccache stats::scripts/ci-sccache-summary.sh is absent at this checkout; skipping cache reporting."
-          fi
+          lane="$(jq -r 'to_entries[0] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "::error title=Fail fast::$lane; failing Fast Validation and cancelling the queue run"
+          status=0
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=failure -f context='Fast Validation' \
+            -f description="$lane (queue run cancelled)" -f target_url="$run_url" || status=1
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel" || status=1
+          exit "$status"
 
-  # Keep this compile-only: --all-targets catches Darwin-only type errors in
-  # production, test, example, and benchmark code without duplicating the full
-  # Linux test suite on a more expensive runner. This advisory lane does not
-  # run on merge_group (cas-04c3): hosted macOS runner non-acquisition must not
-  # delay queue admission. Release Prebuild/build-macos proves shipped macOS
-  # artifacts before publication; main PRs retain a cheap informational notice.
-  # Main retains a cache-maintenance lane: a queue-proven tree only looks
-  # up its exact Darwin dependency key. A hit needs no download or Cargo;
-  # a miss compiles once to seed the main-scope cache other refs can read.
-  # Release prebuild uses a different profile/key and is not warmed here.
-  macos-check:
-    name: macOS Check
-    if: >-
-      always() && !inputs.full-set && needs.ci-diff.outputs.class != 'docs-only'
-      && (github.event_name == 'pull_request'
-      || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-      || needs.ci-diff.outputs.run-fast-validation == 'true')
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'pull_request'
-      && github.base_ref == github.event.repository.default_branch)
-      || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || startsWith(github.ref, 'refs/tags/'))))
-    needs: [ci-diff]
-    # cas-59d3: key on the PULL REQUEST (falling back to the branch ref for
-    # push events) and cancel superseded runs. Keying on the head SHA put every
-    # push in its own group, so a rapid second push left the first run's full
-    # validation consuming runners for work that could never be merged —
-    # measured on PR #482, where macOS Check sat queued ~5min and the suite
-    # archive build ~8min behind superseded runs of the same PR. Cancelling is
-    # safe for required checks: merging requires the checks on the PR's CURRENT
-    # head, which the newest run supplies, and a cancelled run always belonged
-    # to a head that can no longer be merged. Keying by ref for pushes means a
-    # factory branch only ever cancels its own older commit, never another
-    # branch's.
-    concurrency:
-      group: macos-check-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
-    # Zig 0.15.2 cannot link its build runner with the Xcode 26.6 / macOS 26.5
-    # SDK that macos-latest selected in 2026-07. Keep the known-good Xcode 26.3
-    # / macOS 26.2 SDK explicit until Zig is upgraded and verified against it.
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-26' }}
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
-      - name: Report advisory macOS coverage
-        if: github.event_name == 'pull_request'
-        run: |
-          echo "macOS Check is advisory. Release Prebuild proves macOS release artifacts before publication."
+  fail-fast-journeys:
+    name: Fail fast — journeys
+    needs: fast-validation-journeys
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
 
-      - uses: actions/checkout@v5
-        if: github.event_name != 'pull_request'
-        with:
-          submodules: recursive
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+  fail-fast-suite-build:
+    name: Fail fast — suite-build
+    needs: fast-validation-suite-build
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
 
-      - id: classify-diff
-        if: github.event_name != 'pull_request'
-        uses: ./.github/actions/classify-required-diff
-        with:
-          full-set: ${{ inputs.full-set }}
-          base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+  fail-fast-suite-shards:
+    name: Fail fast — suite-shards
+    needs: fast-validation-suite-shards
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
 
-      - name: Report Rust short-circuit
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected == 'true'
-        env:
-          DIFF_CLASS: ${{ steps.classify-diff.outputs.class }}
-        run: echo "macOS Rust checks skipped for $DIFF_CLASS diff."
-
-      - name: Cache cargo
-        id: cargo-cache
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-diff.outputs.reuse-source == 'merge-queue' }}
-          # Lookup-only must not save an unrestored target. On an exact-key
-          # miss, the seed-cache step restores any partial key and saves it.
-          save-if: ${{ github.ref == 'refs/heads/main' && needs.ci-diff.outputs.reuse-source != 'merge-queue' }}
-
-      - name: Decide whether Darwin compilation is needed
-        id: cache-work
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-        env:
-          PRIOR_RUN_URL: ${{ needs.ci-diff.outputs.prior-run-url }}
-          CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$REUSE_SOURCE" == merge-queue && "$CACHE_HIT" == true ]]; then
-            echo 'run-check=false' >> "$GITHUB_OUTPUT"
-            echo "Skipping macOS compilation: this tree passed $PRIOR_RUN_URL and its exact main-scope Darwin dependency cache already exists."
-          else
-            echo 'run-check=true' >> "$GITHUB_OUTPUT"
-            echo "Running macOS compilation: validation is required or the main-scope dependency cache needs seeding."
-          fi
-
-      - name: Restore partial Darwin cache before seeding
-        id: seed-cache
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
-          && needs.ci-diff.outputs.reuse-source == 'merge-queue'
-          && steps.cache-work.outputs.run-check == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-
-      # ghostty_vt_sys builds its native library with Zig even for cargo check.
-      - name: Install Zig
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && steps.cache-work.outputs.run-check == 'true'
-        run: ./scripts/bootstrap-zig.sh
-
-      # Zig discovers Darwin SDKs through xcrun, which follows DEVELOPER_DIR.
-      # Keep this visible so runner-image/toolchain drift is diagnosable.
-      - name: Report Apple and Zig toolchains
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && steps.cache-work.outputs.run-check == 'true'
-        run: |
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR"
-          xcode-select --print-path
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-path
-          xcrun --sdk macosx --show-sdk-version
-          ./.context/zig/zig version
-          ./.context/zig/zig env
-
-      - name: Setup sccache
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && steps.cache-work.outputs.run-check == 'true'
-        id: setup-sccache
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@v0.0.11
-
-      - name: Probe sccache backend
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && steps.cache-work.outputs.run-check == 'true'
-        env:
-          SCCACHE_OUTCOME: ${{ steps.setup-sccache.outcome }}
-        shell: bash
-        run: |
-          if [[ "$SCCACHE_OUTCOME" != "success" ]] || ! sccache --start-server; then
-            echo "::warning::sccache backend unavailable — building uncached"
-            printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=false\nSCCACHE_PATH=%s/scripts/sccache-unavailable.sh\n' \
-              "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          fi
-
-      - name: Check workspace
-        if: >-
-          github.event_name != 'pull_request'
-          && steps.classify-diff.outputs.rust-unaffected != 'true'
-          && steps.cache-work.outputs.run-check == 'true'
-        env:
-          ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: cargo check --workspace --all-targets
-
-      - name: Report sccache stats
-        if: always() && steps.cache-work.outputs.run-check == 'true'
-        run: |
-          # Version skew (cas-3e14): the workflow can come from a newer main
-          # while the checkout is an older head that predates this script.
-          # Observability must never fail a lane that compiled and tested fine.
-          if [[ -x ./scripts/ci-sccache-summary.sh ]]; then
-            ./scripts/ci-sccache-summary.sh "macOS Check"
-          else
-            echo "::notice title=sccache stats::scripts/ci-sccache-summary.sh is absent at this checkout; skipping cache reporting."
-          fi
+  fail-fast-test-compile:
+    name: Fail fast — test compile
+    needs: test-compile-guard
+    if: *fail-fast-when
+    permissions: *fail-fast-permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *fail-fast-steps
 
   # ┌───────────────────────────────────────────────────────────────────────┐
   # │ THIS JOB RUNS NO TESTS. Its green means "the test binaries still      │
@@ -2247,23 +1925,30 @@ jobs:
   # `Fast Validation` is the ONLY job that executes the suite.
   #
   # If you add a step here that DOES execute tests, rename this job to match.
+  #
+  # cas-9b47: Fast Validation requires this job on every non-docs queue
+  # entry, whatever the diff class, because its suite runs only the affected
+  # tests. It is the one workspace compile check; a full-set run's whole
+  # archive compiles everything instead. cas-4d76: a main push archives the
+  # whole workspace too, so this job never runs on one.
   test-compile-guard:
     name: Test Compile Guard (compile-only, executes nothing)
     if: >-
       !startsWith(github.ref, 'refs/heads/precheck/') && !inputs.full-set && (
       needs.ci-diff.outputs.class != 'docs-only'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      || github.event_name == 'merge_group'
       || (github.event_name == 'push'
-      && (github.ref == 'refs/heads/main'
-      || github.ref == 'refs/heads/staging')))
+      && github.ref == 'refs/heads/staging'))
       )
     needs: ci-diff
-    # See clippy: a newer integration commit cancels only this lane's stale
-    # work, while scheduled/manual work uses an event-distinct group.
+    # A newer integration commit cancels only this lane's stale work, while
+    # scheduled/manual work uses an event-distinct group.
     concurrency:
       group: heavy-tier-test-compile-guard-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
@@ -2286,13 +1971,14 @@ jobs:
         with:
           cache-key: test-compile-guard
 
-      # --no-run COMPILES the test binaries and executes nothing. A green here
-      # says the tests still build; it says nothing about whether they pass.
-      - name: Compile tests only (--no-run, executes nothing)
+      # A check COMPILES every workspace test target and executes nothing. A
+      # green here says the tests still build; it says nothing about whether
+      # they pass.
+      - name: Compile workspace tests only (check, executes nothing)
         if: steps.tree-dedupe.outputs.run-heavy != 'false'
         env:
           ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: cargo test -p cas --no-run
+        run: cargo check --workspace --tests
 
       - name: Report sccache stats
         if: always() && steps.tree-dedupe.outputs.run-heavy != 'false'

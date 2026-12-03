@@ -129,6 +129,32 @@ fn git_output(path: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+pub(crate) fn landed_task_warning(context: &RepoContext, task_id: &str) -> Option<String> {
+    let branch = crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch(
+        &context.target_branch,
+    );
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&context.repo_root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "log",
+            "-1",
+            "--format=%h %s",
+            "--fixed-strings",
+            &format!("--grep={task_id}"),
+            &format!("refs/remotes/origin/{branch}"),
+            "--",
+        ])
+        .output()
+        .ok()?;
+    let matched = String::from_utf8_lossy(&output.stdout);
+    let matched = matched.trim();
+    (output.status.success() && !matched.is_empty()).then(|| {
+        format!("Warning: {task_id}: {matched} — this task may already be fixed on {branch}; check before staffing")
+    })
+}
+
 fn canonical(path: PathBuf) -> PathBuf {
     path.canonicalize().unwrap_or(path)
 }
@@ -572,6 +598,21 @@ pub(crate) fn standalone_work_target(
         )
     });
     Ok((target, warning))
+}
+
+/// `local_merge` when the repository a task targets is a Git checkout with no
+/// `origin`, where the `push_branch` default can only fail at the worker's
+/// push (GH #2507). `None` leaves the default alone, including whenever Git
+/// cannot answer.
+pub(crate) fn remote_less_delivery_default(
+    cas_root: &Path,
+    target_repo: Option<&str>,
+) -> Option<cas_types::DeliveryMode> {
+    let input = target_repo.map(PathBuf::from).unwrap_or_else(|| cas_root.to_path_buf());
+    git_layout(&input).ok()?;
+    git_output(&input, &["remote", "get-url", "origin"])
+        .is_err()
+        .then_some(cas_types::DeliveryMode::LocalMerge)
 }
 
 /// Factory lane names retain the immutable epic id across title changes.

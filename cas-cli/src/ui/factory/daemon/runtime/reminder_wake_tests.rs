@@ -166,3 +166,59 @@ fn a_fired_reminders_queue_record_is_consumed_once_its_prompt_is_queued_cas_5871
         "its supervisor_queue record does not stay unconsumed"
     );
 }
+
+/// cas-3a1c: an idle worker is woken by its own `ci_completed` reminder when
+/// CI goes green. On Nov 30 fair-shark-94's reminder #6154 fired for 1bff036e,
+/// but its prompt row was filed as state, so no wake was ever attempted.
+#[tokio::test]
+async fn an_idle_worker_is_woken_by_its_own_green_ci_reminder_cas_3a1c() {
+    const WORKER: &str = "fair-shark-94";
+    const SHA: &str = "1bff036e069fe2f4a56c503e7c6e425b9da30a66";
+    let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+    let root = tempfile::tempdir().unwrap();
+    let cas = crate::store::init_cas_dir(root.path()).unwrap();
+    let mut daemon = super::provisioning_tests::daemon(&cas);
+    let mut worker = cas_types::Agent::new_with_role("worker-id".into(), WORKER.into(), cas_types::AgentRole::Worker);
+    worker.factory_session = Some(daemon.session_name.clone());
+    crate::store::open_agent_store(&cas).unwrap().register(&worker).unwrap();
+    let pty = cas_mux::Pty::spawn(WORKER, cas_mux::PtyConfig {
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), "stty raw -echo; printf ready; exec cat > \"$1\"".into(),
+            "fixture".into(), root.path().join("input").to_str().unwrap().into()],
+        cwd: Some(root.path().into()), env: vec![], env_remove: vec![], rows: 24, cols: 80,
+    }).unwrap();
+    let mut pane = cas_mux::Pane::with_pty(WORKER, cas_mux::PaneKind::Worker, pty, 24, 80,
+        cas_mux::SupervisorCli::Claude).unwrap();
+    pane.backdate_spawn_for_test(std::time::Duration::from_secs(6));
+    daemon.app.adopt_worker_pane_for_test(pane);
+    let bytes = super::provisioning_tests::await_ready_fixture_pane(&mut daemon, WORKER).await;
+    daemon.last_pane_output_bytes.insert(WORKER.into(), bytes);
+    daemon.pane_silent_since.insert(WORKER.into(), std::time::Instant::now() - std::time::Duration::from_secs(600));
+    daemon.app.refresh_data().unwrap();
+
+    // The worker's own restart-safe reminder, as `coordination remind` stores it.
+    let reminders = crate::store::open_reminder_store(&cas).unwrap();
+    let filter = serde_json::json!({"sha": SHA, "workflow": "CI"});
+    reminders.create_with_scope("worker-id", None, "Lane CI finished; park cas-00c6.",
+        cas_store::ReminderTriggerType::Event, None, Some("ci_completed"), Some(&filter), 0,
+        Some(&daemon.session_name), Some("worker-id"), true, None).unwrap();
+    let reminder = reminders.list_pending("worker-id").unwrap().pop().unwrap();
+    let run = serde_json::from_value(serde_json::json!({"id": 46504885203u64, "name": "CI",
+        "head_branch": "factory/fair-shark-94", "head_sha": SHA, "html_url": "https://github.test/runs/46504885203",
+        "status": "completed", "conclusion": "success", "event": "push"})).unwrap();
+    daemon.pending_ci_wakes.push(super::ci_watch::CiWake {
+        reminder,
+        condition: super::ci_watch::parse_ci_completed(&filter).unwrap(),
+        runs: vec![run],
+    });
+    daemon.process_reminders(&[]);
+
+    let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+    let rows = queue.peek_all(10).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].target, WORKER);
+    daemon.process_prompt_queue().await.unwrap();
+    super::supervisor_single_turn_tests::settle_injected_writes(&mut daemon).await;
+    let report = queue.message_delivery_report(rows[0].id).unwrap().unwrap();
+    assert_eq!(report.wake_attempt, cas_store::WakeAttempt::Fired, "{report:?}");
+}

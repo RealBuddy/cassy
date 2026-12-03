@@ -68,7 +68,8 @@ runs:
           if command -v google-chrome >/dev/null 2>&1; then
             echo "CHROME_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
           else
-            npm exec --prefix hub-web -- playwright install --with-deps chromium
+            bash scripts/ci-retry.sh npm exec --prefix hub-web -- playwright install-deps chromium
+            npm exec --prefix hub-web -- playwright install chromium
           fi
         fi
 

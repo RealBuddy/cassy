@@ -116,7 +116,7 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
     let occurrence = job.occurrence.clone();
     job.started = Instant::now() - WORKER_CLEANUP_WARN_AFTER;
     daemon.app.register_worker_cleanup(job);
-    daemon.app.warn_worker_cleanups_at(Instant::now(), |_, _, _| true);
+    daemon.app.warn_worker_cleanups_at(Instant::now());
     daemon.app.mark_worker_crashed_in_memory("crashed-worker");
     daemon.pending_spawns.push_back(PendingSpawn::Named {
         request_id: Some(4343), name: "queued-worker".into(), isolate: true,
@@ -125,13 +125,16 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
 
     let error = daemon.reexec(&candidate, "next", None, "mixed").await.unwrap_err().to_string();
     // These are caller identities, independent of the diagnostic wording.
-    for identity in ["booting-worker", "4242", "held-worker", occurrence.as_str(), "crashed-worker", "queued-worker", "4343"] {
+    for identity in ["booting-worker", "4242", "held-worker", occurrence.as_str(), "queued-worker", "4343"] {
         assert!(error.contains(identity), "missing blocker {identity}: {error}");
     }
+    // GH #2356: a reservation no job carries cannot finish, so it neither
+    // blocks nor stays held.
+    assert!(!error.contains("crashed-worker"), "{error}");
+    assert!(!daemon.app.crash_cleanup_pending("crashed-worker"));
     assert!(!daemon.spawn_task.as_ref().unwrap().4.is_finished());
     assert!(daemon.app.worker_worktree_cleanups_pending());
     assert!(daemon.app.crash_cleanup_pending("held-worker"));
-    assert!(daemon.app.crash_cleanup_pending("crashed-worker"));
     assert_eq!(daemon.app.pending_workers.len(), 1);
     assert_eq!(daemon.pending_spawns.len(), 1);
 
@@ -171,17 +174,24 @@ async fn reexec_names_timed_out_cleanup_without_releasing_name_cas_624d2() {
             tokio::task::yield_now().await;
         }
     }).await.unwrap();
+    daemon.pending_spawns.push_back(PendingSpawn::Named {
+        request_id: Some(4343), name: "queued-worker".into(), isolate: true,
+        spec: None, task_id: None,
+    });
     let error = daemon.reexec(&candidate, "next", None, "completed").await.unwrap_err().to_string();
-    assert!(error.contains("crashed-worker"), "{error}");
+    assert!(error.contains("queued-worker"), "{error}");
     assert!(!error.contains(&occurrence), "{error}");
     assert!(!error.contains(&crash_key), "{error}");
+    daemon.pending_spawns.clear();
     assert!(!daemon.app.worker_worktree_cleanups_pending());
     assert!(!daemon.app.crash_cleanup_pending("held-worker"));
     assert!(!daemon.app.crash_cleanup_pending("completed-crash"));
     assert!(!daemon.relay_jobs.crash_cleanups.contains_key(&crash_key));
     fs2::FileExt::try_lock_exclusive(&lock_probe).unwrap();
-    daemon.app.abandon_crash_cleanup("crashed-worker");
-    assert!(daemon.app.prepare_handoff().await.is_ok());
+    // With nothing live left, an unowned reservation does not stop the handoff.
+    daemon.app.mark_worker_crashed_in_memory("leaked-worker");
+    daemon.app.prepare_handoff().await.unwrap();
+    assert!(!daemon.app.crash_cleanup_pending("leaked-worker"));
 }
 
 const EXEC_TEST: &str = "ui::factory::daemon::runtime::reexec_tests::reexec_adopts_two_panes_and_rolls_back_failed_candidate";

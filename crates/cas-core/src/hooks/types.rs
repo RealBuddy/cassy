@@ -828,14 +828,9 @@ impl HookOutput {
     }
 
     /// Replace the tool input of a PreToolUse response that does not deny,
-    /// in the shape the current harness applies (see
+    /// in the shape `harness` applies (see
     /// [`Self::with_pre_tool_updated_input_for_harness`]). A response without
     /// a PreToolUse body gets one. Returns false, changing nothing, for a deny.
-    pub fn rewrite_pre_tool_input(&mut self, updated_input: serde_json::Value) -> bool {
-        self.rewrite_pre_tool_input_for_harness(PreToolUseHarness::current(), updated_input)
-    }
-
-    /// [`Self::rewrite_pre_tool_input`] for an explicit harness.
     pub fn rewrite_pre_tool_input_for_harness(
         &mut self,
         harness: PreToolUseHarness,

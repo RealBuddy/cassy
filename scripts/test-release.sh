@@ -26,18 +26,24 @@ case "$1 $2" in
   "release view") exit 1 ;;
   "release create") ;;
   "api repos/"*)
-    if [[ "$2" == */pulls ]]; then echo '{}'
+    if [[ "$2" == "repos/example/repo/actions/runs?head_sha=$(git rev-parse origin/main)&per_page=100" ]]; then
+      if [[ -f "$state/main-runs" ]]; then cat "$state/main-runs"; else echo '[{"workflow_runs":[]}]'; fi
+    elif [[ "$2" == */pulls ]]; then echo '{}'
     elif [[ "${FAKE_MAIN_CI:-green}" == missing ]]; then echo '[{"check_runs":[]}]'
     else
       sha="${2#*/commits/}"
       sha="${sha%%/*}"
       if [[ "$sha" == "$(git rev-parse origin/main)" ]]; then
+        if [[ -f "$state/main-checks" ]]; then
+          if [[ "$2" == *'filter=all'* ]]; then cat "$state/main-checks"; else jq '.[0:1]' "$state/main-checks"; fi
+          exit
+        fi
         result="${FAKE_MAIN_CI:-success}"
       elif [[ -f "$state/pending" ]]; then
         rm "$state/pending"
         result=pending
       else
-        result=success
+        result="${FAKE_CANDIDATE_CHECK:-success}"
       fi
       jq -cn --arg sha "$sha" --arg result "$result" \
         '[{check_runs:[{name:"Fast Validation",head_sha:$sha,status:(if $result == "pending" then "in_progress" else "completed" end),conclusion:(if $result == "pending" then null elif $result == "green" then "success" else $result end)}]}]'
@@ -55,12 +61,19 @@ case "$1 $2" in
     exit "${FAKE_MERGE_EXIT:-0}" ;;
   "pr checks") cat "${FAKE_PR_CHECKS_JSON:?}" ;;
   "api graphql")
-    if [[ -n "${FAKE_PR_STATE_JSON:-}" ]]; then cat "$FAKE_PR_STATE_JSON"
-    elif [[ -f "$state/admitted" ]]; then echo '{"state":"OPEN","autoMergeRequest":null,"mergeQueueEntry":{"state":"QUEUED"}}'
-    else echo '{"state":"OPEN","autoMergeRequest":null,"mergeQueueEntry":null}'; fi |
-      jq --argjson draft "$(test -f "$state/draft" && echo true || echo false)" \
-        --argjson config "${FAKE_QUEUE_CONFIG:-$(printf '%s' '{"maximumEntriesToMerge":1,"mergingStrategy":"ALLGREEN"}')}" \
-        '. + {isDraft: $draft, queueConfiguration: $config}' ;;
+    [[ "${*: -2:1}" == --jq ]] || exit 1
+    jq -n --argjson draft "$(test -f "$state/draft" && echo true || echo false)" \
+      --argjson admitted "$(test -f "$state/admitted" && echo true || echo false)" \
+      --argjson queue "${FAKE_QUEUE_ENABLED:-true}" \
+      --argjson required "${FAKE_REQUIRED_CHECKS:-[\"Fast Validation\"]}" '
+        {data: {repository: {pullRequest: {
+          state: (if $admitted and ($queue | not) then "MERGED" else "OPEN" end),
+          isDraft: $draft, isMergeQueueEnabled: $queue, autoMergeRequest: null,
+          mergeQueueEntry: (if $admitted and $queue then {state: "QUEUED"} else null end),
+          baseRef: {refUpdateRule: null, rules: {pageInfo: {hasNextPage: false}, nodes:
+            (if $required == [] then [{parameters: null}] else
+              [{parameters: {requiredStatusChecks: ($required | map({context: .}))}}] end)}}
+        }}}}' | jq -c "${!#}" ;;
   *) echo "unexpected fake gh invocation: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -190,12 +203,62 @@ prepared="$(git -C "$tmp/release" rev-parse HEAD)"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/retry.log" 2>&1 || { cat "$tmp/retry.log"; exit 1; }
 check '[[ "$(git -C "$tmp/release" rev-parse HEAD)" == "$prepared" ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'prepared retry neither commits nor enqueues twice'
 
+for surface in backend commander; do
+    fixture "$tmp/$surface"
+    git init --quiet --bare -b main "$tmp/$surface-origin.git"
+    git -C "$tmp/$surface" remote set-url origin "$tmp/$surface-origin.git"
+    mkdir -p "$tmp/$surface/changelog.d" "$tmp/$surface/hub-web/src"
+    printf '### Fixed — Releases\n\n- **Delivery** — Release input.\n' >"$tmp/$surface/changelog.d/cas-beef.md"
+    if [[ "$surface" == backend ]]; then
+        printf 'backend change\n' >"$tmp/$surface/app.txt"
+    else
+        printf 'document.title = "Commander";\n' >"$tmp/$surface/hub-web/src/main.ts"
+    fi
+    git -C "$tmp/$surface" add -A
+    git -C "$tmp/$surface" commit --quiet -m "fix(cas-beef): release delivery"
+    git -C "$tmp/$surface" push --quiet origin main
+    status=0
+    FAKE_QUEUE_ENABLED=false FAKE_REQUIRED_CHECKS='[]' run "$tmp/$surface" --hotfix --notes "$tmp/notes.md" >"$tmp/$surface.log" 2>&1 || status=$?
+    if [[ "$surface" == backend ]]; then
+        backend_head="$(git -C "$tmp/$surface" rev-parse HEAD)"
+        check '[[ "$status" == 0 && -f "$FAKE_GH_STATE/pr" && "$(grep "^pr merge " "$FAKE_GH_LOG")" == "pr merge 77 --merge --match-head-commit $backend_head" ]] && ! grep -Fq "api repos/example/repo/commits/$backend_head/" "$FAKE_GH_LOG"' 'backend release opens and merges a PR without waiting when no checks are required'
+    else
+        check '[[ "$status" != 0 ]] && ! git -C "$tmp/$surface-origin.git" show-ref --verify --quiet refs/heads/release/v9.99.1 && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' 'Commander release still requires batch-QA admission before publication'
+    fi
+done
+
 for result in failure missing; do
     fixture "$tmp/$result"
     before="$(git -C "$tmp/$result" rev-parse HEAD)"
     status=0
-    FAKE_MAIN_CI="$result" run "$tmp/$result" --hotfix --notes "$tmp/notes.md" >"$tmp/$result.log" 2>&1 || status=$?
-    check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/$result" rev-parse HEAD)" == "$before" ]] && [[ "$(git -C "$tmp/$result" branch --show-current)" == main ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' "$result main CI refuses before branch, commit or PR mutation"
+    FAKE_MAIN_CI="$result" run "$tmp/$result" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$result.log" 2>&1 || status=$?
+    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$result" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$result" branch --show-current)" == release/v9.99.1 ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' "$result main CI allows local release preparation"
+done
+for scenario in queue-green queue-with-failure no-queue-proof; do
+    fixture "$tmp/$scenario"
+    before="$(git -C "$tmp/$scenario" rev-parse HEAD)"
+    jq -n --arg sha "$before" --arg scenario "$scenario" '
+      def check($suite; $name; $status; $conclusion):
+        {head_sha: $sha, check_suite: {id: $suite}, name: $name, status: $status, conclusion: $conclusion};
+      [{check_runs: [check(1; "Merge queue proof / Full-set gate"; "completed"; "success"),
+                    check(2; "Fast Validation"; "completed"; "cancelled"),
+                    check(3; "Fast Validation"; "in_progress"; null)]}]
+      + if $scenario == "queue-with-failure" then
+          [{check_runs: [check(3; "Fast Validation"; "completed"; "failure")]}]
+        else [] end
+    ' >"$FAKE_GH_STATE/main-checks"
+    jq -n --arg sha "$before" --arg scenario "$scenario" '
+      def run($suite; $path; $event; $status; $conclusion):
+        {head_sha: $sha, check_suite_id: $suite, path: $path, event: $event, status: $status, conclusion: $conclusion};
+      [{workflow_runs: [run(1; ".github/workflows/full-validation.yml";
+                            (if $scenario == "no-queue-proof" then "workflow_dispatch" else "merge_group" end);
+                            "completed"; "success"),
+                        run(2; ".github/workflows/ci.yml"; "push"; "completed"; "cancelled"),
+                        run(3; ".github/workflows/ci.yml"; "push"; "in_progress"; null)]}]
+    ' >"$FAKE_GH_STATE/main-runs"
+    status=0
+    run "$tmp/$scenario" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$scenario.log" 2>&1 || status=$?
+    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == release/v9.99.1 ]]' "$scenario allows local release preparation"
 done
 fixture "$tmp/source"
 git -C "$tmp/source" checkout --quiet -b factory/source
@@ -215,11 +278,18 @@ echo 77 >"$FAKE_GH_STATE/pr"
 touch "$FAKE_GH_STATE/draft" "$FAKE_GH_STATE/pending"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/sleep"
 chmod +x "$tmp/bin/sleep"
-PATH="$tmp/bin:$PATH" run "$tmp/draft" --version 9.99.3 --notes "$tmp/notes.md" >"$tmp/draft.log" 2>&1 || { cat "$tmp/draft.log"; exit 1; }
+status=0
+FAKE_QUEUE_ENABLED=false PATH="$tmp/bin:$PATH" run "$tmp/draft" --version 9.99.3 --notes "$tmp/notes.md" >"$tmp/draft.log" 2>&1 || status=$?
 draft_head="$(git -C "$tmp/draft" rev-parse HEAD)"
 head_checks="api repos/example/repo/commits/$draft_head/check-runs?per_page=100 --paginate --slurp"
-admission="$(grep -E "^pr (create|ready|merge) |^api repos/example/repo/commits/$draft_head/" "$FAKE_GH_LOG")"
-check '[[ "$admission" == "$(printf "%s\n" "pr ready 77" "$head_checks" "$head_checks" "pr merge 77 --auto --merge --match-head-commit $draft_head")" && -f "$FAKE_GH_STATE/admitted" ]]' 'reused draft becomes ready, waits for green on its exact head, and queues once'
+admission="$(grep -E "^pr (create|ready|merge) |^api repos/example/repo/commits/$draft_head/" "$FAKE_GH_LOG" || true)"
+check '[[ "$status" == 0 && "$admission" == "$(printf "%s\n" "pr ready 77" "$head_checks" "$head_checks" "pr merge 77 --merge --match-head-commit $draft_head")" ]]' 'reused draft waits for a green required check on its exact head before merging directly'
+
+fixture "$tmp/required-check-failure"
+status=0
+FAKE_QUEUE_ENABLED=false FAKE_CANDIDATE_CHECK=failure run "$tmp/required-check-failure" --version 9.99.4 --notes "$tmp/notes.md" >"$tmp/required-check-failure.log" 2>&1 || status=$?
+failed_head="$(git -C "$tmp/required-check-failure" rev-parse HEAD)"
+check '[[ "$status" == 1 && -f "$FAKE_GH_STATE/pr" ]] && grep -Fq "api repos/example/repo/commits/$failed_head/" "$FAKE_GH_LOG" && ! grep -q "^pr merge " "$FAKE_GH_LOG"' 'failed required check prevents a direct merge'
 
 git -C "$tmp/release" checkout --quiet main
 git -C "$tmp/release" merge --quiet --no-ff -m 'queue landing' release/v9.99.1

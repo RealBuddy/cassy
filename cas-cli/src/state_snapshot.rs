@@ -352,9 +352,7 @@ pub(crate) fn render(
                 .model_context_window
                 .or_else(|| crate::supervisor_auto_clear::harness_window(root, harness_session));
             let cap = config.factory().supervisor_wake_input_budget;
-            let threshold = window
-                .map(|window| window * 80 / 100)
-                .map_or(cap, |window| if cap == 0 { 0 } else { cap.min(window) });
+            let threshold = crate::supervisor_auto_clear::context_budget(cap, window);
             format!("{}K of {}K", usage.input_tokens / 1000, threshold / 1000)
         })
         .unwrap_or_else(|| "unknown".into());
@@ -506,6 +504,12 @@ pub(crate) fn shown_whole(row: &cas_store::QueuedPrompt) -> bool {
 /// cas-7aca: the one-line wake (at most 120 chars) that replaces a row's body
 /// in a supervisor pane; the body stays readable by its handle.
 pub(crate) fn wake_line(row: &cas_store::QueuedPrompt) -> String {
+    if row.origin == Some(cas_store::QueueOrigin::Daemon)
+        && let Some(event) = cas_types::parse_lifecycle_envelope(&row.prompt)
+        && let Some(kind @ ("task_started" | "task_closed")) = event.transition.as_deref()
+    {
+        return format!("wake: {kind} for {} (msg {}) · state below", short(&event.task_id, 35), row.id);
+    }
     let worker_action = crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt);
     let kind = match row.kind.as_deref() {
         Some(kind) => kind.split_once(":[").map_or(kind, |(kind, _)| kind),
@@ -1060,5 +1064,44 @@ mod tests {
                 .text
                 .contains(&format!("msg {id},"))
         );
+    }
+
+    /// cas-582dd: the daemon types only a wake line for a peer supervisor's
+    /// reply (untyped, daemon-admitted). The turn-start hook must still put
+    /// the reply's body in front of the supervisor; it used to treat the wake
+    /// line as the whole message, receipt the row, and drop the body.
+    #[test]
+    fn peer_answer_woken_by_its_wake_line_surfaces_its_body() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = env(temp.path());
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let body = "I set factory.supervisor_wake_input_budget = 500000 on soundwave";
+        let prompt = format!(
+            "<cas-peer-message v=\"1\" id=\"43a0bfeb\" from=\"agile-hawk-33\" from_agent=\"a1\" \
+             machine=\"soundwave\" repo=\"cas-src\" in_reply_to=\"db4ae45a\" kind=\"answer\" scope=\"user\"/>\n\
+             Supervisor agile-hawk-33@soundwave of another project of your account.\n\n{body}"
+        );
+        let id = match queue
+            .enqueue_idempotent(
+                "peer:agile-hawk-33@soundwave",
+                "snapshot-supervisor",
+                &prompt,
+                Some("snapshot-factory"),
+                Some("peer agile-hawk-33@soundwave: Done"),
+                None,
+                "peer:43a0bfeb",
+                Some(&QueueOrigin::Daemon),
+            )
+            .unwrap()
+        {
+            cas_store::EnqueueIdempotentResult::Created(id) => id,
+            other => panic!("{other:?}"),
+        };
+        let row = queue.peek_all(10).unwrap().into_iter().find(|row| row.id == id).unwrap();
+        let mut hook = input("UserPromptSubmit");
+        hook.user_prompt = Some(wake_line(&row));
+        let surfaced = surface_factory_inbox(Some(&root), &hook).unwrap_or_default();
+        assert!(surfaced.contains(body), "{surfaced}");
     }
 }

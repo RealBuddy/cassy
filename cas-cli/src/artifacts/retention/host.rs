@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, ensure};
-use cas_store::{AgentStore, KnownRepoStore, TaskStore};
+use cas_store::{AgentStore, KnownRepoStore};
 use chrono::{DateTime, Utc};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -138,7 +138,7 @@ fn load_projects(cas: &Path, deadline: Instant, include_recent: bool) -> Result<
         let conn = db.try_lock().map_err(|_| anyhow::anyhow!("host reference inventory busy"))?;
         let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks')", [], |row| row.get(0))?;
         drop(conn);
-        if exists { cas_store::SqliteTaskStore::open(&global)?.list(None)? } else { Vec::new() }
+        if exists { cas_store::SqliteTaskStore::open(&global)?.list_for_retention()? } else { Vec::new() }
     };
     for task in global_tasks.iter().filter(|task| !task.is_terminal() || (include_recent && task.updated_at >= Utc::now() - chrono::Duration::days(14))) { refs.add(task)?; }
     let mut seen = BTreeSet::new();
@@ -148,7 +148,7 @@ fn load_projects(cas: &Path, deadline: Instant, include_recent: bool) -> Result<
         no_symlink_ancestors(&root)?;
         if !seen.insert(root.clone()) { continue; }
         ensure!(root.join("cas.db").is_file(), "registered store has no database: {}", root.display());
-        let tasks = cas_store::SqliteTaskStore::open(&root)?.list(None)?;
+        let tasks = cas_store::SqliteTaskStore::open(&root)?.list_for_retention()?;
         for task in tasks.iter().filter(|task| !task.is_terminal() || (include_recent && task.updated_at >= Utc::now() - chrono::Duration::days(14))) { refs.add(task)?; }
         // Publication events and their task records carry portable references.
         let mut releases = BTreeSet::new();
@@ -558,6 +558,57 @@ fn persist(report: &SweepReport) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cas_store::TaskStore;
+
+    #[test]
+    fn host_retention_reclaims_with_pre_dispatch_schema() {
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        crate::store::known_repos::ensure_host_schema().unwrap();
+        let legacy_project = env.home().join("a-legacy");
+        let healthy_project = env.home().join("z-healthy");
+        let legacy = crate::store::init_cas_dir(&legacy_project).unwrap();
+        let healthy = crate::store::init_cas_dir(&healthy_project).unwrap();
+        for (root, name) in [(&legacy, "legacy"), (&healthy, "healthy")] {
+            fs::write(root.join("config.toml"), format!("[project]\ncanonical_id = {name:?}\n")).unwrap();
+        }
+        crate::store::known_repos::register_repo_strict(&legacy_project).unwrap();
+        crate::store::known_repos::register_repo_strict(&healthy_project).unwrap();
+
+        let cited = healthy.join("scratch/cited");
+        let expired = healthy.join("scratch/expired");
+        let payload = b"scratch data";
+        let old = SystemTime::now() - Duration::from_secs(2 * 86400);
+        for path in [&cited, &expired] {
+            fs::create_dir_all(path).unwrap();
+            let inventory = path.join("inventory");
+            fs::write(&inventory, payload).unwrap();
+            for aged in [inventory.as_path(), path.as_path()] {
+                File::open(aged).unwrap().set_times(fs::FileTimes::new().set_modified(old)).unwrap();
+            }
+        }
+        let mut task = cas_types::Task::new("cas-legacy-live".into(), "Legacy live task".into());
+        task.notes = cited.to_string_lossy().into_owned();
+        cas_store::SqliteTaskStore::open(&legacy)
+            .unwrap()
+            .add(&task)
+            .unwrap();
+        let db = cas_store::shared_db::shared_connection(&legacy.join("cas.db")).unwrap();
+        db.lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE tasks DROP COLUMN review_dispatch_id")
+            .unwrap();
+
+        let report = sweep(&healthy, true).unwrap();
+        assert!(!report.incomplete && report.errors.is_empty(), "{report:?}");
+        assert_eq!(report.reclaimed_bytes(), payload.len() as u64, "{report:?}");
+        assert!(!expired.exists());
+        assert_eq!(fs::read(cited.join("inventory")).unwrap(), payload);
+        assert!(!cas_store::shared_db::column_exists(
+            &db.lock().unwrap(),
+            "tasks",
+            "review_dispatch_id"
+        ));
+    }
 
     #[test]
     fn host_retention_replays_inventory_cas_d740() {

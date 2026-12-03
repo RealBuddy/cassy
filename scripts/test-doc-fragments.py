@@ -118,6 +118,23 @@ class DocFragments(unittest.TestCase):
         # The compiled tree is itself clean input for the next release.
         self.assertEqual(self.run_script("check").returncode, 0)
 
+    def test_same_heading_fragments_compile_under_one_heading(self):
+        def fragment(task: str, text: str) -> None:
+            self.write(f"docs/product-overview.d/{task}.md", f"## Core Concepts\n\n### Build routing\n\n{text}\n")
+
+        fragment("cas-aaaa", "Alpha text.")
+        fragment("cas-bbbb", "Beta text.")
+        self.assertEqual(self.run_script("compile").returncode, 0)
+        # A later release meets the heading the earlier one already wrote.
+        fragment("cas-cccc", "Gamma text.")
+        self.assertEqual(self.run_script("compile").returncode, 0)
+
+        overview = (self.repo / "docs/PRODUCT_OVERVIEW.md").read_text()
+        self.assertEqual(overview.count("### Build routing"), 1)
+        routing = overview.split("### Build routing")[1].split("## Primary Journeys")[0]
+        for text in ("Alpha text.", "Beta text.", "Gamma text."):
+            self.assertIn(text, routing)
+
 
 if __name__ == "__main__":
     unittest.main()

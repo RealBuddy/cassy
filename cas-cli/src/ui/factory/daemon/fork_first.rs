@@ -443,6 +443,7 @@ impl DaemonInitPhase {
             self.factory_config.cwd.clone(),
             worker_host,
         )?;
+        app.queue_initial_supervisor_intro();
         app.set_factory_session(self.session_name.clone());
 
         // Defer cloud phone-home client start to daemon.run() where a Tokio
@@ -585,6 +586,7 @@ impl DaemonInitPhase {
             notify_rx,
             dead_workers: std::collections::HashSet::new(),
             recent_worker_exits: Vec::new(),
+            autostaff: Default::default(),
             reported_unavailable_workers: std::collections::HashMap::new(),
             last_usage_limit_scan: None,
             open_operator_notices: std::collections::HashMap::new(),

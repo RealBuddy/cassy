@@ -68,13 +68,43 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         }));
     }
     artifacts.extend(materialize_parent_plan_artifacts(&core.cas_root, task)?);
-    let inherited = candidate_for_dispatch(&core.cas_root, dispatch)?
-        .and_then(|candidate| candidate.inherited_supervisor_call);
+    let candidate = candidate_for_dispatch(&core.cas_root, dispatch)?;
+    let inherited = candidate.as_ref().and_then(|candidate| candidate.inherited_supervisor_call.as_ref());
+    use crate::mcp::tools::core::task::lifecycle::qa_evidence_gate as evidence_gate;
+    let evidence_dir = evidence_gate::task_evidence_dir(&core.cas_root, task)?;
+    let config = core.load_config();
+    let qa = config.qa();
+    let scope = candidate.as_ref().filter(|_| qa.mode == crate::config::QaMode::Batch).and_then(|candidate| {
+        let repo = &candidate.repository;
+        let head = &candidate.source_sha;
+        let impact = store.get_execution_state(&task.id).ok().flatten();
+        let parked_base = impact.as_ref().map(|state| &state["qa_impact"])
+            .filter(|impact| impact["head_sha"].as_str() == Some(head.as_str()))
+            .and_then(|impact| impact["base_sha"].as_str());
+        let (base, tip) = if let Some(base) = parked_base {
+            (base.to_owned(), head.clone())
+        } else {
+            crate::qa_evidence::delivery_range(repo, head, &candidate.target_sha, None)?
+        };
+        let paths = crate::qa_evidence::range_paths(repo, &base, &tip)?;
+        let journeys = crate::qa_pass::catalog_journeys_for(repo, Some(head), &paths);
+        let reasons = crate::qa_pass::user_facing_reasons(task, &qa, Some(&paths), &journeys).reasons;
+        Some((evidence_gate::evidence_tier(&reasons, false) == crate::qa_evidence::EvidenceTier::Bundle, base, candidate))
+    });
+    let rendered_surface = scope.as_ref().map(|(rendered, _, _)| *rendered);
+    let visual_evidence_present = if let Some((true, base, candidate)) = scope {
+        evidence_gate::check_batch_visual_evidence(task, &evidence_dir, &candidate.repository, &candidate.source_sha, Some(&base)).is_ok()
+    } else {
+        false
+    };
     let supervisor_calls = core.open_verification_store().map_err(|e| e.to_string())?
         .get_for_task(&task.id).map_err(|e| e.to_string())?.into_iter()
         .filter(|call| call.dispatch_id.as_deref() == Some(dispatch.id.as_str())
             && call.status == VerificationStatus::SupervisorCall)
         .collect::<Vec<_>>();
+    // The delta task input drops notes, and a verifier trusts only authenticated
+    // sources, so a supervisor's ruling on a criterion would never reach it.
+    let supervisor_decisions = crate::mcp::tools::core::task::lifecycle::close_ops::ac_checklist::supervisor_decisions(&core.cas_root, &task.id);
     let review = super::review_scope::inputs(core, task, parent.as_ref(), dispatch)?;
     let mut task_input = serde_json::to_value(task).map_err(|e| e.to_string())?;
     let mut parent_input = serde_json::to_value(&parent).map_err(|e| e.to_string())?;
@@ -83,11 +113,19 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
             "close_reason":task.close_reason, "deliverables":task.deliverables});
         parent_input = serde_json::Value::Null;
     }
+    // The measured tier, so the verifier never guesses which deliveries owe adversarial evidence.
+    let verification_tier = dispatch.repository.as_ref()
+        .and_then(|proof| review_tier::tier_for_delivery(task, Path::new(&proof.repository_root)))
+        .map(|decision| decision.tier.number());
     let inputs = serde_json::json!({
         "task": task_input, "parent": parent_input, "dispatch": dispatch, "review":review,
+        "verification_tier": verification_tier,
         "inherited_supervisor_call": inherited,
-        "qa": {"mode": core.load_config().qa().mode},
+        "qa": {"mode": qa.mode, "evidence_gate": qa.evidence_gate, "rendered_surface": rendered_surface, "visual_evidence_present": visual_evidence_present},
         "supervisor_calls": supervisor_calls,
+        "supervisor_decisions": supervisor_decisions,
+        "lane_ci_test_results": candidate.as_ref().map(|candidate| super::lane_ci_results::evidence(
+            &candidate.repository, &candidate.source_sha, &candidate.target_sha)),
         "artifacts": artifacts,
     });
     let mut input = serde_json::to_string(&inputs).map_err(|e| e.to_string())?;
@@ -99,19 +137,15 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         input = serde_json::json!({"review_input_file": path}).to_string();
     }
     let body = format!(
-        "{}\n\n{}\n\nDaemon-owned task-verifier invocation. The task and parent below include acceptance criteria, receipts and supervisor adversarial notes. Review the bound candidate using read-only filesystem commands. When review.mode=delta, review only prior_blocking_findings, the supplied diff since prior_reviewed_sha, and its direct consumers. Resolve consumer_candidates and consumer_symbols to actual callers, including private or re-exported changed symbols found in the diff, then read those callers; candidate matches alone are not proof of a call. Do not repeat the original full review or reload task/parent history. Full review is selected when criteria or module scope changes. Apply this scope before the general full-file/plan-discovery instructions above. Do not edit, register, close, spawn agents, or call MCP. Return exactly one JSON object containing the arguments to verification action=add: status (approved, rejected, supervisor_call, or error), summary, confidence, files_reviewed (comma-separated), issues (JSON-encoded array). Omit task_id, dispatch_id and verifier_capability: the daemon supplies the immutable dispatch identity and records your verdict through the existing sealed handoff. This daemon-owned transport replaces the MCP identity check and recording steps above; the daemon authenticates your distinct child and exact dispatch. Use qa.mode in the structured review context below. In batch mode, approve when the only open evidence is a NOT EXERCISED journey assigned solely to release batch QA and every other criterion is VERIFIED; record each deferred row and its owner. Other missing evidence, per_task unexercised journeys and any question beyond that policy still require supervisor_call. Never waive rejection conditions or treat a deferred walk as PASS.\nAn inherited supervisor call is present only when inherited_supervisor_call is not null. It carries a prior answer for an unchanged delivery and must be applied only to that exact NOT EXERCISED row/question. Cite that inherited answer in your verdict; if the current question is different, make a new supervisor_call.\nTask evidence directory (LEDGER.md, logs and captures; read this exact path instead of deriving <project-key>): {}. If evidence is absent there, name this absolute path in the verdict.\nReview inputs:\n{}\nIf review_input_file is set, read that exact JSON file before reviewing; it contains the complete task, parent, dispatch, inherited answer and review context. Read large histories in sections as needed. The file replaces inline context, without dropping criteria or proof.\n",
+        "{}\n\n{}\n\nDaemon-owned task-verifier invocation. The task and parent below include acceptance criteria, receipts and supervisor adversarial notes. Review the bound candidate using read-only filesystem commands. When review.mode=delta, review only prior_blocking_findings, the supplied diff since prior_reviewed_sha, and its direct consumers. Resolve consumer_candidates and consumer_symbols to actual callers, including private or re-exported changed symbols found in the diff, then read those callers; candidate matches alone are not proof of a call. Do not repeat the original full review or reload task/parent history. Full review is selected when criteria or module scope changes. Apply this scope before the general full-file/plan-discovery instructions above. Do not edit, register, close, spawn agents, or call MCP. Return exactly one JSON object containing the arguments to verification action=add: status (approved, rejected, supervisor_call, or error), summary, confidence, files_reviewed (comma-separated), issues (JSON-encoded array). Omit task_id, dispatch_id and verifier_capability: the daemon supplies the immutable dispatch identity and records your verdict through the existing sealed handoff. This daemon-owned transport replaces the MCP identity check and recording steps above; the daemon authenticates your distinct child and exact dispatch. Use qa.mode in the structured review context below. In batch mode, only the NOT EXERCISED journey walk may be assigned solely to release batch QA. Before approving, verify every other criterion and record each deferred row and its owner. In batch mode with qa.evidence_gate enabled, a rendered delivery requires qa.visual_evidence_present or an existing logged supervisor waiver for the delivery; a null qa.rendered_surface means scope was not measured, not that the delivery is non-rendered. Other missing evidence, per_task unexercised journeys and any question beyond that policy still require supervisor_call. Never waive rejection conditions or treat a deferred walk as PASS.\nAn inherited supervisor call is present only when inherited_supervisor_call is not null. It carries a prior answer for an unchanged delivery and must be applied only to that exact NOT EXERCISED row/question. Cite that inherited answer in your verdict; if the current question is different, make a new supervisor_call.\nTask evidence directory (LEDGER.md, logs and captures; read this exact path instead of deriving <project-key>): {}. If evidence is absent there, name this absolute path in the verdict.\nReview inputs:\n{}\nIf review_input_file is set, read that exact JSON file before reviewing; it contains the complete task, parent, dispatch, inherited answer and review context. Read large histories in sections as needed. The file replaces inline context, without dropping criteria or proof.\n",
         include_str!("../../../../../builtins/agents/task-verifier.body.md"),
         include_str!(
             "../../../../../builtins/skills/cas-qa-craft/references/verifier-evidence-gate.md"
         ),
-        crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::task_evidence_dir(
-            &core.cas_root,
-            task,
-        )?
-        .display(),
+        evidence_dir.display(),
         input,
     );
-    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\n"))
+    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\nThe lane_ci_test_results input holds the PASS or FAIL lines that the green lane CI run at the delivery's exact tip logged for each test the delivery adds or changes, with run id, shard job and timestamp; a PASS line is that test's execution receipt, a FAIL line rejects, and absent means the log names no such test. Do not ask the supervisor for a receipt it already holds.\nThe supervisor_decisions array holds the task's DECISION notes written by a live registered supervisor, oldest first, in full and delta reviews alike. A decision that revises or interprets an acceptance criterion is the authorized revision the criterion check asks for: judge the delivery against it instead of the superseded wording, and still verify the implementation independently.\n"))
 }
 
 /// The account spawn_workers would launch (cas-c386). With no eligible home,
@@ -396,12 +430,43 @@ pub(super) fn recover_expired_claim_with_probes(
         || !matches!(dispatch.state, cas_types::VerificationDispatchState::Claimed | cas_types::VerificationDispatchState::TimedOut)
     { return Ok(dispatch.clone()); }
     let agents = core.open_agent_store().map_err(|e| e.to_string())?;
-    let owner = agents.get(&core.get_agent_id().map_err(|e| e.to_string())?).map_err(|e| store_refusal(&e))?;
-    if owner.id != dispatch.owner_agent_id || owner.role != cas_types::AgentRole::Supervisor {
+    let caller = agents.get(&core.get_agent_id().map_err(|e| e.to_string())?).map_err(|e| store_refusal(&e))?;
+    let Ok(owner) = agents.get(&dispatch.owner_agent_id) else {
+        // GH #2363: a retired owner's expired hold is adopted by its claimed
+        // local successor here, before the retry reads the dispatch, so a
+        // TimedOut hold is not left to a retry that never launches it and the
+        // retry's refusal names the dispatch's real state.
+        return if caller.role == cas_types::AgentRole::Supervisor {
+            launch_dispatch(&core.cas_root, &dispatch.id, None)
+        } else {
+            Ok(dispatch.clone())
+        };
+    };
+    // GH #2405: one supervisor's session can hold several live identities. The
+    // owner stays the dispatch's owner; a live sibling of the same factory
+    // session on this machine may retry it, so the retry is not stranded behind
+    // an identity that never answers.
+    let sibling = caller.is_alive()
+        && caller.machine_id == owner.machine_id
+        && caller.factory_session.is_some()
+        && caller.factory_session == owner.factory_session;
+    if caller.role != cas_types::AgentRole::Supervisor
+        || owner.role != cas_types::AgentRole::Supervisor
+        || (caller.id != owner.id && !sibling)
+    {
         return Ok(dispatch.clone());
     }
     let Some(child) = dispatch.verifier_agent_id.as_deref().and_then(|id| agents.get(id).ok()) else {
-        return Ok(dispatch.clone());
+        // GH #2492/#2453: a hold that never bound a verifier (an expired
+        // Pending dispatch that a close retry persisted as TimedOut) has no
+        // verifier to protect, so the owner's retry reopens it. A recorded
+        // verifier that is unreadable keeps its claim.
+        return if dispatch.verifier_agent_id.is_none() {
+            cas_store::recover_expired_dead_verifier_dispatch(&core.cas_root, &dispatch.id, &owner, None, now)
+                .map_err(|e| store_refusal(&e))
+        } else {
+            Ok(dispatch.clone())
+        };
     };
     let machine = cas_types::Agent::get_or_generate_machine_id();
     let daemon_owned = child.metadata.get(OWNER_KEY) == Some(&dispatch.id);
@@ -420,7 +485,7 @@ pub(super) fn recover_expired_claim_with_probes(
                 .is_some_and(|expected| read_starttime(pid).is_some_and(|actual| actual != expected))
         });
     if !confirmed_dead { return Ok(dispatch.clone()); }
-    cas_store::recover_expired_dead_verifier_dispatch(&core.cas_root, &dispatch.id, &owner, &child, now)
+    cas_store::recover_expired_dead_verifier_dispatch(&core.cas_root, &dispatch.id, &owner, Some(&child), now)
         .map_err(|e| store_refusal(&e))
 }
 
@@ -662,6 +727,9 @@ pub(crate) fn recovery(root: &Path, dispatch: &VerificationDispatch) -> String {
 /// The call that starts this dispatch's verifier: the train merge that owns
 /// the target holds single merges (G-101), so it is retried instead.
 pub(crate) fn retry_call(root: &Path, dispatch: &VerificationDispatch) -> String {
+    if super::self_review::is_dispatch(root, &dispatch.id).unwrap_or(false) {
+        return format!("verification action=self_review task_id={} head_sha=<pushed-tip> summary=\"<planned close reason>\"", dispatch.task_id);
+    }
     let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
     match candidate_for_dispatch(root, dispatch).ok().flatten() {
         Some(candidate) => format!(
@@ -842,6 +910,9 @@ fn review(
         return Err("invalid terminal verifier status".into());
     }
     std::fs::write(output, &bytes).map_err(|e| e.to_string())?;
+    if super::self_review::is_dispatch(&core.cas_root, &dispatch.id)? {
+        return super::self_review::record(core, dispatch, child, &request);
+    }
     let verifier = CasCore::with_daemon(core.cas_root.clone(), None, core.daemon.clone());
     verifier
         .bind_agent_identity(
@@ -937,10 +1008,13 @@ pub(super) fn attention(
     dispatch: &VerificationDispatch,
     detail: &str,
 ) -> Result<(), String> {
+    if super::self_review::is_dispatch(&core.cas_root, &dispatch.id)? {
+        return super::self_review::attention(core, dispatch, detail);
+    }
     notice(core, dispatch, detail, &format!("{}:{detail}", dispatch.id), "decision")
 }
 
-/// `delivery_status` "approved" is state; "decision" wakes once per `occurrence`.
+/// Wakes the owner once per `occurrence`, whatever the `delivery_status`.
 fn notice(
     core: &CasCore,
     dispatch: &VerificationDispatch,
@@ -954,7 +1028,7 @@ fn notice(
         .list(None)
         .map_err(|e| e.to_string())?;
     let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-    crate::supervisor_notices::enqueue_with_context(
+    crate::supervisor_notices::enqueue_once(
         &core.cas_root,
         &recipient,
         "premerge_verification",
@@ -1008,7 +1082,7 @@ pub(super) async fn approved(
                 .and_then(|data| data["reason"].as_str());
             let sent = match reason {
                 Some("ci_pending_retry_armed" | "candidate_preparation_pending" | "automatic_verifier_scheduled") =>
-                    notice(core, dispatch, &detail, &format!("{}:{detail}", dispatch.id), "approved"),
+                    notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved"),
                 _ => attention(core, dispatch, &detail),
             };
             sent.map_err(fail)?;
@@ -1019,15 +1093,17 @@ pub(super) async fn approved(
     // call, so no merge receipt reports it. Its landing opens the supervisor's
     // next step (promotion, notes, dependents): one wake per dispatch.
     if landed {
-        let status = core.open_task_store().ok().and_then(|tasks| tasks.get(&dispatch.task_id).ok())
-            .map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
+        let current = core.open_task_store().ok().and_then(|tasks| tasks.get(&dispatch.task_id).ok());
+        let status = current.as_ref().map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
+        let occurrence = current.as_ref().and_then(crate::supervisor_notices::merge_outcome_occurrence)
+            .unwrap_or_else(|| format!("automatic-approval:{}", dispatch.id));
         let woke = (|| -> Result<(), String> {
             let rows = core.open_agent_store().map_err(|e| e.to_string())?.list(None).map_err(|e| e.to_string())?;
             let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-            crate::supervisor_notices::enqueue(&core.cas_root, &recipient, "merge_outcome",
+            crate::supervisor_notices::enqueue_once(&core.cas_root, &recipient, "merge_outcome",
                 &format!("Task {} dispatch {}: approved; the merge landed automatically and the task status is now `{status}`.",
                     dispatch.task_id, dispatch.id),
-                &format!("automatic-approval:{}", dispatch.id)).map_err(|e| e.to_string())
+                &occurrence, None).map_err(|e| e.to_string())
         })();
         if let Err(error) = woke {
             tracing::warn!(task = %dispatch.task_id, %error, "automatic merge landed; supervisor wake not recorded");
@@ -1054,7 +1130,7 @@ mod tests {
     fn rereview_prompt_scopes_repair_and_expands_changed_scope_cas_8e19() {
         use cas_store::VerificationStore;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
-        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy"] {
+        for change in ["repair", "merged_repair", "same_module", "new_module", "criteria", "parent_criteria", "legacy", "guard"] {
             let (dir, core, owner, mut rows) = contention_fixture(&["cas-8e19-fixture"]);
             env.set("CAS_ROOT", &core.cas_root);
             env.set("CAS_AGENT_ROLE", "supervisor");
@@ -1093,7 +1169,9 @@ mod tests {
                     .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                     .find(|value| value.get("review").is_some()).unwrap()
             };
-            assert_eq!(context(&task, &dispatch)["review"]["mode"], "full");
+            let first = context(&task, &dispatch);
+            assert_eq!(first["review"]["mode"], "full");
+            assert_eq!(first["verification_tier"], 1);
             let mut rejected = Verification::new("ver-8e19".into(), task.id.clone());
             rejected.status = VerificationStatus::Rejected;
             rejected.dispatch_id = Some(dispatch.id.clone());
@@ -1103,12 +1181,21 @@ mod tests {
             rejected.issues.push(cas_types::VerificationIssue::new("src/review/policy.rs".into(), "correctness".into(), "Wrong result".into()));
             core.open_verification_store().unwrap().add(&rejected).unwrap();
             cas_store::request_changes_for_parked_delivery(&core.cas_root, &task.id, &owner.id, "Repair result").unwrap();
+            // The supervisor's ruling on the rejection (cas-840a) must reach the next verifier, delta or full.
+            core.set_agent_id_for_testing(owner.id.clone());
+            let ruling = format!("AC1 reads by its outcome ({change})");
+            tokio::runtime::Runtime::new().unwrap().block_on(core.cas_task_notes(rmcp::handler::server::wrapper::Parameters(
+                crate::mcp::tools::TaskNotesRequest {
+                    id: task.id.clone(), note_type: "decision".into(), note: ruling.clone(), reason: None, supervisor_override: None,
+                }
+            ))).unwrap();
             task = tasks.get(&task.id).unwrap();
             if change == "merged_repair" { task.deliverables.factory_branch_start.as_mut().unwrap().base_sha = head.clone(); }
             if change == "legacy" { std::fs::remove_file(core.cas_root.join("verification-scopes").join(format!("{}.json", dispatch.id))).unwrap(); }
             let next = match change {
                 "new_module" => commit("src/consumer.rs", "fn caller() { crate::review::apply(); }\nfn unrelated() {}\n"),
                 "same_module" => commit("src/review/extra.rs", "pub fn extra() {}\n"),
+                "guard" => commit("cas-cli/src/hooks/guard.rs", "pub fn refuse() {}\n"),
                 _ => commit("src/review/policy.rs", "pub fn apply() -> bool { true }\n"),
             };
             if change == "criteria" { task.acceptance_criteria.push_str(" and changed behavior"); }
@@ -1124,6 +1211,9 @@ mod tests {
                 chrono::Utc::now() + chrono::Duration::minutes(10), false,
             ).unwrap();
             let input = context(&task, &dispatch);
+            assert_eq!(input["supervisor_decisions"], serde_json::json!([ruling]), "{change}");
+            // Only a delivery that reaches guard code is Tier 2 (adversarial evidence owed).
+            assert_eq!(input["verification_tier"], if change == "guard" { 2 } else { 1 }, "{change}");
             if matches!(change, "repair" | "merged_repair" | "same_module") {
                 assert_eq!(input["review"]["mode"], "delta", "{change}");
                 assert_eq!(input["review"]["prior_reviewed_sha"], head);

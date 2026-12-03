@@ -17,6 +17,8 @@ pub(crate) struct BuildCapacity {
     pub observed_at: DateTime<Utc>,
     pub free_slots: usize,
     #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
     pub live_workers: Option<usize>,
     #[serde(default)]
     pub max_workers: Option<usize>,
@@ -216,6 +218,8 @@ struct RoutePlan {
     sender_agent_id: String,
     recipient_agent_id: String,
     recipient: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipient_platform: Option<String>,
     free_slots: usize,
     load_per_cpu: Option<f64>,
     #[serde(default)]
@@ -320,6 +324,12 @@ fn route_brief(task: &cas_types::Task, recipe: &Recipe) -> String {
         kind = task.task_type,
         priority = task.priority,
     );
+    if let Some(platform) = required_platform(task) {
+        brief.push_str(&format!(
+            "\nPlatform: its title prefix pins it to platform={platform}. Keep it local on this machine; never route it \
+             to another platform.\n",
+        ));
+    }
     if !recipe.is_empty() {
         brief.push_str(&format!(
             "\nWorker recipe: {}\nSpawn exactly this recipe. Never substitute another; if it cannot be \
@@ -434,6 +444,50 @@ fn send_error(error: impl ToString) -> crate::cloud::peer_mailbox::PeerSendError
         cause: error.to_string(),
         retry: String::new(),
     }
+}
+
+/// The "macOS:" / "Linux:" title prefix is the only way a task names its
+/// required platform; `risk=platform` carries no platform value.
+fn title_platform(title: &str) -> Option<&'static str> {
+    let (prefix, _) = title.split_once(':')?;
+    match prefix.trim().to_ascii_lowercase().as_str() {
+        "macos" | "macos-only" => Some("macos"),
+        "linux" | "linux-only" => Some("linux"),
+        _ => None,
+    }
+}
+
+fn required_platform(task: &cas_types::Task) -> Option<&'static str> {
+    title_platform(&task.title)
+}
+
+/// Create/update warning: `risk=platform` without a recognised title prefix
+/// does not pin the task, so a spawn may still route it to another platform.
+pub(crate) fn platform_prefix_warning(title: &str, risks: &[cas_types::TaskRisk]) -> Option<String> {
+    (risks.contains(&cas_types::TaskRisk::Platform) && title_platform(title).is_none()).then(|| {
+        "⚠️ risk=platform does not choose a host: only a \"macOS:\" or \"Linux:\" title prefix pins a task \
+         to that platform. This title has none, so spawn_workers may route the task to a peer on another \
+         platform. Retitle it (for example \"macOS: ...\") to keep it on that platform."
+            .to_string()
+    })
+}
+
+fn platform_matches(required: Option<&str>, advertised: Option<&str>) -> bool {
+    required.is_none_or(|required| advertised == Some(required))
+}
+
+fn platform_refusal(task: &cas_types::Task, required: &str) -> String {
+    let platform = if required == "macos" { "macOS" } else { "Linux" };
+    format!("Task {} requires {platform} and no eligible host is available for this spawn. Retry from a {platform} supervisor with free capacity.", task.id)
+}
+
+pub(crate) fn ensure_local_platform(task: &cas_types::Task) -> Result<(), String> {
+    if let Some(required) = required_platform(task)
+        && !platform_matches(Some(required), Some(std::env::consts::OS))
+    {
+        return Err(platform_refusal(task, required));
+    }
+    Ok(())
 }
 
 fn fresh_capacity(peer: &crate::cloud::peers::Peer, now: DateTime<Utc>) -> Option<BuildCapacity> {
@@ -554,6 +608,7 @@ pub(crate) fn reconcile_retry(root: &Path, sender: &str, key: &str, send_failed:
     ).map_err(|error| error.to_string())?;
     let cause = if send_failed { "send_failed" }
         else if !enabled { "routing_disabled" }
+        else if !platform_matches(required_platform(&expected), plan.recipient_platform.as_deref()) { "platform_mismatch" }
         else if expected.assignee.is_some() || expected.status != cas_types::TaskStatus::Open || queued { "staffed_locally" }
         else { return Ok(false) };
     let mut task = expected.clone();
@@ -631,7 +686,7 @@ pub(crate) fn reclaim(
     let guard = crate::factory_build_guard::inspect_capacity(root, &config);
     match sender.map(|sender| route(root, &sender, task_id, None, &recipe, &config, &guard)) {
         Some(Ok(Some(_))) => return Ok(true),
-        Some(Err(error)) => tracing::warn!(task = task_id, %error, "build re-route refused; staffing locally"),
+        Some(Err(error)) => tracing::warn!(task = task_id, %error, "build re-route refused"),
         _ => {}
     }
     // A retained route (send queued for retry) still owns the task.
@@ -640,13 +695,13 @@ pub(crate) fn reclaim(
         && !task.notes.lines().any(|line| line.starts_with(ROUTE_MARKER))
     {
         // Staff the routed recipe or nothing; never the session default.
-        match recipe.worker_spec(root) {
+        match ensure_local_platform(&task).and_then(|()| recipe.worker_spec(root)) {
             Ok(spec) => {
                 crate::store::open_spawn_queue_store(root).map_err(|error| error.to_string())?
                     .enqueue_ready_workers(&[task.id], free_worker_slots(root), Some(session), spec.as_deref())
                     .map_err(|error| error.to_string())?;
             }
-            Err(error) => tracing::warn!(task = task_id, %error, "routed recipe unavailable here; not staffing locally"),
+            Err(error) => tracing::warn!(task = task_id, %error, "not staffing routed task locally"),
         }
     }
     Ok(true)
@@ -680,7 +735,9 @@ fn prepare(
         return Ok(None);
     }
     let limits = crate::config::Config::load(root).map_err(|error| error.to_string())?;
-    let local_ready = guard.violations().is_empty()
+    let required = required_platform(task);
+    let local_ready = platform_matches(required, Some(std::env::consts::OS))
+        && guard.violations().is_empty()
         && live_workers(root)?.remaining(&limits) > 0;
     // Only unsent routes reach this point. Recheck local capacity before discovery.
     if has_route(task) {
@@ -708,9 +765,11 @@ fn prepare(
                     peers.iter().find_map(|peer| {
                         (peer.agent_id == plan.recipient_agent_id)
                             .then(|| live_capacity(peer, now)).flatten()
+                            .filter(|capacity| platform_matches(required, capacity.platform.as_deref()))
                     })
                 });
         if let Some(capacity) = capacity {
+            plan.recipient_platform = capacity.platform;
             plan.free_slots = capacity.free_slots;
             plan.observed_at = Some(capacity.observed_at);
             plan.live_workers = capacity.live_workers;
@@ -733,6 +792,8 @@ fn prepare(
                 "automatic routing disabled"
             } else if !in_window {
                 "route reached its 15-minute lifetime"
+            } else if required.is_some() {
+                "matching peer capacity is no longer available"
             } else {
                 "peer or capacity is no longer fresh"
             },
@@ -749,7 +810,7 @@ fn prepare(
         ..
     }) = discover_peers(root, Some(&sender.id))
     else {
-        return Ok(None);
+        return required.map_or(Ok(None), |required| Err(platform_refusal(task, required)));
     };
     let now = Utc::now();
     let recent =
@@ -764,6 +825,23 @@ fn prepare(
     let accepted = crate::cloud::SyncQueue::open_read_only(root).ok()
         .and_then(|queue| queue.revision_observed_at(crate::cloud::EntityType::Task, &task.id).ok().flatten());
     let mut unsynced = false;
+    crate::efficiency_facts::capped_capacity(
+        root,
+        &task.id,
+        now,
+        serde_json::json!({
+            "local": local_machine,
+            "peers": peers.iter().filter(|peer| remote(peer)).map(|peer| {
+                let capacity = fresh_capacity(peer, now);
+                serde_json::json!({
+                    "machine": peer.machine,
+                    "free_slots": capacity.as_ref().map(|capacity| capacity.free_slots),
+                    "live_workers": capacity.as_ref().and_then(|capacity| capacity.live_workers),
+                    "max_workers": capacity.as_ref().and_then(|capacity| capacity.max_workers),
+                })
+            }).collect::<Vec<_>>(),
+        }),
+    );
     let mut candidates = peers
         .iter()
         .filter_map(|peer| {
@@ -771,6 +849,9 @@ fn prepare(
                 return None;
             }
             let capacity = live_capacity(peer, now)?;
+            if !platform_matches(required, capacity.platform.as_deref()) {
+                return None;
+            }
             if capacity.pulled_at.zip(accepted).is_none_or(|(pulled, accepted)| pulled < accepted) {
                 unsynced = true;
                 return None;
@@ -792,6 +873,9 @@ fn prepare(
             .then_with(|| a.0.agent_id.cmp(&b.0.agent_id))
     });
     let Some((peer, capacity, ratio)) = candidates.into_iter().next() else {
+        if let Some(required) = required {
+            return Err(platform_refusal(task, required));
+        }
         if unsynced { return Ok(None); }
         if let Some(peer) = peers
             .iter()
@@ -818,6 +902,7 @@ fn prepare(
         sender_agent_id: sender.id.clone(),
         recipient_agent_id: peer.agent_id.clone(),
         recipient: format!("{}@{}", peer.name, peer.machine),
+        recipient_platform: capacity.platform,
         free_slots: capacity.free_slots,
         load_per_cpu: ratio,
         created_at: Some(now),
@@ -863,6 +948,11 @@ pub(crate) fn route(
             serde_json::from_str::<RoutePlan>(line.strip_prefix(ROUTE_MARKER)?).ok()
                 .filter(|plan| plan.key == key)
         });
+        if let Some(required) = required_platform(task)
+            && !platform_matches(Some(required), original.as_ref().and_then(|plan| plan.recipient_platform.as_deref()))
+        {
+            return Err(platform_refusal(task, required));
+        }
         if let Some(plan) = original.as_mut()
             && let Ok(PeerDiscovery::Found { peers, .. }) = discover_peers(root, Some(&sender.id))
         {
@@ -991,7 +1081,23 @@ mod tests {
         assert!(local.is_empty());
     }
 
+    #[test]
+    fn routed_ask_tells_the_receiver_to_keep_a_prefixed_task_local_gh_2314() {
+        let ask = |title: &str| route_brief(&cas_types::Task::new("cas-plat".into(), title.into()), &Recipe::default());
+        let plain = ask("Repair gear rotation");
+        for (title, platform) in [("macOS: repair gear rotation", "macos"), ("Linux: repair gear rotation", "linux")] {
+            let pinned = ask(title);
+            assert_ne!(pinned, plain);
+            assert!(pinned.contains(platform), "{pinned}");
+        }
+        assert!(!plain.contains("macos") && !plain.contains("linux"), "{plain}");
+    }
+
     fn peer(id: &str, slots: usize, load: f64, age: i64) -> serde_json::Value {
+        peer_on_platform(id, slots, load, age, None)
+    }
+
+    fn peer_on_platform(id: &str, slots: usize, load: f64, age: i64, platform: Option<&str>) -> serde_json::Value {
         serde_json::json!({
             "id": id, "name": id, "agent_type": "primary", "status": "active",
             "last_heartbeat": (Utc::now() - Duration::seconds(age)).to_rfc3339(),
@@ -1002,7 +1108,7 @@ mod tests {
                 "factory_session": "peer-factory", "hostname": id,
                 "build_capacity_v1": serde_json::json!({
                     "observed_at": (Utc::now() - Duration::seconds(age)).to_rfc3339(),
-                    "free_slots": slots, "load_1m": load, "cpu_count": 8,
+                    "free_slots": slots, "load_1m": load, "cpu_count": 8, "platform": platform,
                     "live_workers": 0, "max_workers": 8,
                     "cpu_psi_avg10": null, "memory_psi_avg10": null,
                     "pulled_at": (Utc::now() - Duration::seconds(age)).to_rfc3339()
@@ -1496,7 +1602,7 @@ mod tests {
         let server = MockServer::start().await;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_USER_CLOUD_JSON", env.home().join("no-cloud.json"));
-        for case in ["revalidation-error", "due-revalidation-error", "disabled", "assigned", "batch", "interrupted-cancel"] {
+        for case in ["revalidation-error", "due-revalidation-error", "disabled", "assigned", "batch", "interrupted-cancel", "platform-pinned"] {
             server.reset().await;
             let project = env.home().join(case);
             std::fs::create_dir_all(&project).unwrap();
@@ -1518,6 +1624,12 @@ mod tests {
                     if case == "interrupted-cancel" {
                         crate::cloud::peer_mailbox::cancel_build_route(&root, &sender.id, &format!("build-route:{REPO}:cas-retry"), None).unwrap();
                     }
+                }
+                "platform-pinned" => {
+                    let tasks = crate::store::open_task_store(&root).unwrap();
+                    let mut task = tasks.get("cas-retry").unwrap();
+                    task.title = format!("macOS: {}", task.title);
+                    tasks.update(&task).unwrap();
                 }
                 "revalidation-error" | "due-revalidation-error" => {
                     let send_root = root.clone();
@@ -1766,6 +1878,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn cas_d1fe_only_spawn_routes_and_receiver_preserves_spawn_recipe_gh_2419() {
         use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
         if std::env::var_os("ROUTED_RECIPE_CHILD").is_none() {
             let bin = tempfile::tempdir().unwrap();
             let claude = bin.path().join("claude");
@@ -1786,6 +1899,7 @@ mod tests {
         use crate::mcp::{CasCore, CasService};
         use cas_mcp::FactoryRequest;
         use rmcp::handler::server::wrapper::Parameters;
+        use rmcp::model::ErrorCode;
         let server = MockServer::start().await;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_USER_CLOUD_JSON", env.home().join("no-cloud.json"));
@@ -1838,11 +1952,19 @@ mod tests {
         }
         .save_to_cas_dir(&root)
         .unwrap();
+        let linux = peer_on_platform("best", 3, 4.0, 0, Some("linux"));
+        let unknown = peer("unknown", 2, 3.0, 0);
+        let mac_available = Arc::new(AtomicBool::new(false));
+        let directory_has_mac = mac_available.clone();
         Mock::given(method("GET"))
             .and(path("/api/agents"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(directory(vec![peer("best", 3, 4.0, 0)])),
-            )
+            .respond_with(move |_: &wiremock::Request| {
+                let mut peers = vec![linux.clone(), unknown.clone()];
+                if directory_has_mac.load(Ordering::Relaxed) {
+                    peers.push(peer_on_platform("mac", 1, 6.0, 0, Some("macos")));
+                }
+                ResponseTemplate::new(200).set_body_json(directory(peers))
+            })
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -1870,10 +1992,18 @@ mod tests {
         let core = CasCore::with_daemon(root.clone(), None, None);
         core.set_agent_id_for_testing(sender.id.clone());
         let tasks = core.open_task_store().unwrap();
-        for action in ["update", "create", "spawn"] {
+        for action in ["update", "create", "mac-unavailable", "wrong-local", "mac-peer", "spawn"] {
+            mac_available.store(action == "mac-peer", Ordering::Relaxed);
             let id = format!("cas-{action}");
+            let title = match action {
+                "mac-unavailable" | "mac-peer" => "macOS: peer mailbox test fails (/var vs /private/var)".to_string(),
+                "wrong-local" if cfg!(target_os = "macos") => "Linux-only: worker spawn".to_string(),
+                "wrong-local" => "macOS-only: worker spawn".to_string(),
+                _ => format!("Overflow {action}"),
+            };
             if action != "create" {
-                let mut task = cas_types::Task::new(id.clone(), format!("Overflow {action}"));
+                let mut task = cas_types::Task::new(id.clone(), title.clone());
+                task.risk = vec![cas_types::TaskRisk::Platform];
                 task.deliverables.work_target = Some(cas_types::WorkTarget {
                     repo_selector: format!("project:{REPO}"),
                     target_branch: "main".into(),
@@ -1886,7 +2016,7 @@ mod tests {
                     let req: TaskUpdateRequest =
                         serde_json::from_value(serde_json::json!({"id":id, "assignee":"idle"}))
                             .unwrap();
-                    core.cas_task_update(Parameters(req)).await.unwrap()
+                    core.cas_task_update(Parameters(req)).await
                 }
                 "create" => {
                     // Public create has no explicit target; use a current
@@ -1894,7 +2024,7 @@ mod tests {
                     // worker with its declared main target unchanged.
                     git(&["checkout", "main"]);
                     let req: TaskCreateRequest = serde_json::from_value(serde_json::json!({"title":"Overflow create", "assignee":"idle", "risk":"none"})).unwrap();
-                    core.cas_task_create(Parameters(req)).await.unwrap()
+                    core.cas_task_create(Parameters(req)).await
                 }
                 _ => {
                     #[cfg(feature = "mcp-proxy")]
@@ -1909,31 +2039,32 @@ mod tests {
                     };
                     let req: FactoryRequest = serde_json::from_value(
                         serde_json::json!({"action":"spawn_workers", "task_id":id,
+                            "force":action == "wrong-local",
                             "cli":"claude", "model":"claude-sonnet-5-5", "effort":"high"}),
                     )
                     .unwrap();
-                    service.factory_spawn_workers_in(&ctx, req).await.unwrap()
+                    service.factory_spawn_workers_in(&ctx, req).await
                 }
             };
-            let text = result
-                .content
-                .into_iter()
-                .filter_map(|content| match content {
-                    rmcp::model::ContentBlock::Text(text) => Some(text.text),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(
-                text.contains("routed to best@best: 3 free slots, load/CPU 0.50")
-                    == (action == "spawn"),
-                "{action}: {text}"
-            );
+            if matches!(action, "mac-unavailable" | "wrong-local") {
+                assert_eq!(result.unwrap_err().code, ErrorCode::INVALID_REQUEST, "{action}");
+                let refused = tasks.get(&id).unwrap();
+                assert!(refused.assignee.is_none() && !has_route(&refused), "{action}");
+                tasks.delete(&id).unwrap();
+                continue;
+            }
+            if action == "mac-peer" {
+                result.unwrap();
+                assert!(tasks.get(&id).unwrap().assignee.is_none());
+                tasks.delete(&id).unwrap();
+                continue;
+            }
+            result.unwrap();
             let routed = tasks
                 .list(None)
                 .unwrap()
                 .into_iter()
-                .find(|task| task.title == format!("Overflow {action}"))
+                .find(|task| task.title == title)
                 .unwrap();
             assert_eq!(
                 routed.assignee.as_deref(),
@@ -1944,7 +2075,7 @@ mod tests {
                 },
                 "{action}"
             );
-            assert_eq!(routed.notes.contains("build-route:"), action == "spawn");
+            assert_eq!(has_route(&routed), action == "spawn");
             if action == "spawn" {
                 let plan = routed.notes.lines().find_map(|line| {
                     serde_json::from_str::<RoutePlan>(line.strip_prefix(ROUTE_MARKER)?).ok()
@@ -2001,8 +2132,9 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter(|r| r.method == "POST" && r.url.path() == "/api/peer-messages")
-            .count();
-        assert_eq!(sends, 1);
+            .map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).unwrap()["recipient_agent_id"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(sends, ["mac", "best"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

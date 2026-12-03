@@ -946,7 +946,7 @@ impl CasCore {
         let agent_store = self.open_agent_store()?;
 
         // Get ready tasks (open, not blocked)
-        let ready_tasks = task_store.list_ready().map_err(|e| McpError {
+        let ready_tasks = super::super::task::list_ready_tasks(&self.cas_root, task_store.as_ref()).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to list tasks: {e}")),
             data: None,
@@ -1374,10 +1374,15 @@ impl CasCore {
             ""
         };
 
-        let adoption_note = adoption.as_ref().map(|adoption| format!(
-            "\nBranch adopted on {} at {} in the receiver's registered worktree.",
-            adoption.branch, adoption.tip,
-        )).unwrap_or_default();
+        let adoption_note = adoption.as_ref().map(|adoption| match adoption {
+            super::branch_adoption::Adoption::Adopted(adoption) => format!(
+                "\nBranch adopted on {} at {} in the receiver's registered worktree.",
+                adoption.branch, adoption.tip,
+            ),
+            super::branch_adoption::Adoption::Landed { target, delivery } => format!(
+                "\nDelivery {delivery} is already in {target}; no branch was adopted.",
+            ),
+        }).unwrap_or_default();
         let adoption_note = format!("{adoption_note}{}", source_admission.notice);
         let launch_refresh = if task.status == TaskStatus::InProgress {
             crate::worker_sandbox_profile::refresh_worker_launch(&self.cas_root, &target_agent, &task.id)

@@ -1,4 +1,5 @@
 import { escapeHtml } from "./cloud-brand";
+import type { SupervisorBuildBadge } from "./types";
 
 export const LATEST_RELEASE_URL = "https://api.github.com/repos/Richards-LLC/cassy/releases/latest";
 export const RELEASE_CHECK_INTERVAL = 60 * 60_000;
@@ -49,6 +50,12 @@ export function cassyLoaded(running: string | undefined, loadedAt: string | unde
   if (!parsed(running) || !at || !Number.isFinite(at.getTime())) return undefined;
   const time = at.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", hour12: true });
   return { version: running!.trim().replace(/^v/, ""), time };
+}
+
+export function supervisorBuildWarning(build: SupervisorBuildBadge | undefined): string | undefined {
+  if (build?.state === "restart_needed") return build.version ? `Restart needed · ${build.version}` : "Restart needed";
+  if (build?.state === "unverified") return "Build unverified";
+  return undefined;
 }
 
 /**

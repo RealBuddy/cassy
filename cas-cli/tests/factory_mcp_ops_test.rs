@@ -2272,31 +2272,52 @@ async fn test_spawn_workers_task_id_bypass_requires_a_valid_open_task() {
 async fn test_spawn_workers_task_id_enqueues_for_single_worker() {
     let env = FactoryTestEnv::new();
     env.create_epic("Test Epic");
+    init_sync_repo(&env, "unused-worker");
+    let repo = env.cas_root.parent().unwrap();
+    std::fs::write(
+        env.cas_root.join("config.toml"),
+        "[project]\ncanonical_id = \"staffing-history\"\n",
+    )
+    .unwrap();
     let task_store = env.task_store();
     let task_id = task_store.generate_id().expect("generate_id");
-    task_store
-        .add(&Task::new(task_id.clone(), "Pre-assign me".to_string()))
-        .expect("add task");
-
-    let mut req = factory_req("spawn_workers");
-    req.count = Some(1);
-    req.task_id = Some(task_id.clone());
-    req.cli = Some("claude".to_string());
-
-    let result = env.service.factory_request(Parameters(req)).await;
-    assert!(
-        result.is_ok(),
-        "single-worker spawn with task_id should succeed: {result:?}"
+    let mut task = Task::new(task_id.clone(), "Pre-assign me".to_string());
+    task.deliverables.work_target = Some(WorkTarget {
+        repo_selector: "project:staffing-history".into(),
+        target_branch: "main".into(),
+    });
+    task_store.add(&task).expect("add task");
+    let subject = "Earlier fix";
+    git_stdout(
+        repo,
+        &["commit", "--allow-empty", "-m", subject, "-m", &task_id],
     );
-    let text = get_text(&result.unwrap());
-    assert!(
-        text.contains(&task_id),
-        "response should mention the pre-assigned task: {text}"
-    );
+    let short_sha = git_stdout(repo, &["rev-parse", "--short", "HEAD"]);
 
-    let entries = env.spawn_queue().peek(10).expect("peek");
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].task_id.as_deref(), Some(task_id.as_str()));
+    for (tip, landed) in [("HEAD^", false), ("HEAD", true)] {
+        git_stdout(repo, &["update-ref", "refs/remotes/origin/main", tip]);
+        let mut req = factory_req("spawn_workers");
+        req.count = Some(1);
+        req.task_id = Some(task_id.clone());
+        req.cli = Some("claude".to_string());
+
+        let result = env.service.factory_request(Parameters(req)).await.unwrap();
+        assert_ne!(result.is_error, Some(true));
+        let text = get_text(&result);
+        let matching_lines = text
+            .lines()
+            .filter(|line| {
+                line.contains(&task_id) && line.contains(&short_sha) && line.contains(subject)
+            })
+            .count();
+        assert_eq!(matching_lines, usize::from(landed), "{text}");
+
+        let queue = env.spawn_queue();
+        let entries = queue.peek(10).expect("peek");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].task_id.as_deref(), Some(task_id.as_str()));
+        queue.mark_processed(entries[0].id).unwrap();
+    }
 }
 
 /// GH #170: a task held by a vanished session remains dispatchable. The queue
@@ -10791,9 +10812,9 @@ async fn test_efc4_worker_status_shows_clone_path_for_both_harnesses() {
 // cas-062d: task lifecycle → owning supervisor push
 // =============================================================================
 
-/// Happy path + isolation: start + blocked create durable `task_lifecycle`
-/// events only for the owning factory session's supervisor. Replay of the
-/// same transition identity does not create a second row.
+/// Happy path + isolation: blocked creates a durable `task_lifecycle` event
+/// only for the owning factory session's supervisor. A start relays nothing
+/// (cas-3e412 row 1).
 #[tokio::test]
 async fn test_062d_lifecycle_start_and_blocked_push_session_isolated() {
     let _guard = EnvGuard::set(&[("CAS_FACTORY_SESSION", "sess-062d-a")]);
@@ -10835,27 +10856,7 @@ async fn test_062d_lifecycle_start_and_blocked_push_session_isolated() {
     );
 
     let queue = cas::store::open_supervisor_queue_store(&env.cas_root).expect("queue");
-    let pending_a = queue.peek(&sup_a, 20).expect("peek a");
-    assert!(
-        pending_a.iter().any(|n| {
-            n.event_type == "task_lifecycle"
-                && n.payload.contains("task_started")
-                && n.payload.contains("cas-062d-start")
-        }),
-        "session-A supervisor must receive task_started. pending={pending_a:?}"
-    );
-    let pending_b = queue.peek(&sup_b, 20).expect("peek b");
-    assert!(
-        !pending_b
-            .iter()
-            .any(|n| n.payload.contains("cas-062d-start")),
-        "session-B supervisor must NOT receive session-A lifecycle events. pending={pending_b:?}"
-    );
-    assert_eq!(
-        queue.pending_count(&sup_a).unwrap(),
-        1,
-        "exactly one start event before blocked"
-    );
+    assert_eq!(queue.pending_count(&sup_a).unwrap(), 0, "a start relays nothing");
 
     // Blocked transition via task update.
     let update = env
@@ -10900,8 +10901,8 @@ async fn test_062d_lifecycle_start_and_blocked_push_session_isolated() {
     );
     assert_eq!(
         queue.pending_count(&sup_a).unwrap(),
-        2,
-        "start + blocked = 2 durable events"
+        1,
+        "blocked is the only durable event"
     );
     assert_eq!(
         queue.pending_count(&sup_b).unwrap(),
@@ -10910,9 +10911,9 @@ async fn test_062d_lifecycle_start_and_blocked_push_session_isolated() {
     );
 }
 
-/// Reopen (supervisor) emits ReadyReopened / task_ready for the owning session.
+/// Reopen (supervisor) relays no task_ready to any supervisor (cas-3e412 row 1).
 #[tokio::test]
-async fn test_062d_lifecycle_reopen_pushes_ready() {
+async fn test_062d_lifecycle_reopen_relays_nothing() {
     let _guard = EnvGuard::set(&[
         ("CAS_FACTORY_SESSION", "sess-062d-reopen"),
         ("CAS_AGENT_ROLE", "supervisor"),
@@ -10956,28 +10957,10 @@ async fn test_062d_lifecycle_reopen_pushes_ready() {
     assert_eq!(after.status, TaskStatus::Open);
 
     let queue = cas::store::open_supervisor_queue_store(&env.cas_root).expect("queue");
-    // cas-7787 (GH #160) changed `resolve_owning_supervisor` to break ties on
-    // registration recency after liveness, so that a supervisor whose harness
-    // session restarts mid-factory-session keeps receiving relays at its
-    // SUCCESSOR identity instead of at whichever duplicate row happened to
-    // sort first on a UUID. This test registers two Supervisor rows in one
-    // session — `sup_id` first, then the calling agent below — so the relay
-    // now lands at the caller, which is what the fixture always meant by
-    // "register calling supervisor". Assert against the caller, not against
-    // the row the old lexicographic coin flip used to pick.
-    assert!(
-        queue.peek(&sup_id, 20).expect("peek").is_empty(),
-        "the superseded identity must not capture the relay"
-    );
-    let pending = queue.peek("sup-reopen-agent", 20).expect("peek");
-    assert!(
-        pending.iter().any(|n| {
-            n.event_type == "task_lifecycle"
-                && n.payload.contains("task_ready")
-                && n.payload.contains("cas-062d-reopen")
-        }),
-        "reopen must push task_ready. pending={pending:?}"
-    );
+    for supervisor in [sup_id.as_str(), "sup-reopen-agent"] {
+        let pending = queue.peek(supervisor, 20).expect("peek");
+        assert!(pending.is_empty(), "reopen relays nothing. pending={pending:?}");
+    }
 }
 
 /// Supervisor close of an orphaned task pushes task_closed (Closed transition).

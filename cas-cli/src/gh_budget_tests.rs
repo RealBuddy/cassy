@@ -52,3 +52,44 @@ fn a_rate_limit_backs_off_every_gh_call_and_calls_are_counted_by_caller_cas_c24e
     }
     assert!(usage.top.iter().all(|(caller, _, _)| caller.starts_with("gh_budget_tests.rs:")), "{:?}", usage.top);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_held_call_never_extends_the_backoff_and_a_real_limit_names_its_cause_cas_86d6() {
+    let mut env = TestEnvGuard::temp_home();
+    env.set("CAS_TEST_GH_BUDGET", "1");
+    let dir = tempfile::tempdir().unwrap();
+    let stub = dir.path().join("gh");
+    let calls = dir.path().join("calls");
+    crate::test_paths::warm_stub(
+        &stub,
+        &format!(
+            "#!/bin/sh\necho \"$1\" >> '{}'\ncase \"$1\" in issue) echo 'You have exceeded a secondary rate limit.' >&2; exit 1 ;; api) echo 'API rate limit exceeded for user ID 1.' >&2; exit 1 ;; esac\necho '{{}}'\n",
+            calls.display()
+        ),
+    );
+    let sent = || std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
+
+    assert!(!gh(&stub, &["issue", "list"]).status.success());
+    let first = backoff_cause().expect("a GitHub limit response names its cause");
+    assert_eq!((first.limit, first.class.as_str()), (Limit::Secondary, "issue list"));
+    assert!(first.caller.starts_with("gh_budget_tests.rs:"), "{first:?}");
+    let until = read_stamp();
+
+    for _ in 0..3 {
+        let refusal = backoff_refusal(&gh(&stub, &["pr", "list"])).expect("a held call names the backoff");
+        assert!(refusal.contains(&first.caller) && refusal.contains(&first.class), "{refusal}");
+    }
+    assert_eq!(sent(), 1, "a held call never reaches GitHub");
+    assert_eq!(read_stamp(), until, "a held call leaves the deadline alone");
+    assert_eq!(backoff_cause().as_ref(), Some(&first));
+
+    set_backoff(Duration::ZERO);
+    assert!(!gh(&stub, &["api", "repos/o/r/commits/0123456789abcdef/check-runs"]).status.success());
+    let second = backoff_cause().expect("a later limit response is named in its own right");
+    assert_eq!((second.limit, second.class.as_str()), (Limit::Core, "api repos/:repo/commits/:id/check-runs"));
+    assert_eq!(sent(), 2);
+
+    set_backoff(Duration::from_secs(100));
+    assert!(backoff_cause().is_none(), "a stamp written without a cause is not blamed on the last one");
+}

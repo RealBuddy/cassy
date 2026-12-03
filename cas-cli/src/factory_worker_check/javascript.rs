@@ -184,6 +184,17 @@ pub(crate) fn changed_tests(
     paths: &[String],
     owned: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Identity>> {
+    select_changed_tests(repo, base, head, paths, owned, None)
+}
+
+fn select_changed_tests(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    paths: &[String],
+    owned: Option<&BTreeSet<String>>,
+    mut fixture_hint: Option<&mut dyn FnMut(&str, usize)>,
+) -> Result<Vec<Identity>> {
     let mut selected = BTreeSet::new();
     for path in paths.iter().filter(|path| javascript(path)) {
         if !safe_path(path) {
@@ -245,11 +256,18 @@ pub(crate) fn changed_tests(
             bail!("Vue component {path} requires related-test proof");
         }
         let test_file = self::test_file(path);
-        let all = match parsed_tests(path, &source, &[(1, usize::MAX)], false) {
-            Ok(all) => all,
-            // The caller widens an unclassifiable source to related/package proof.
-            Err(error) => return Err(error),
-        };
+        let tree = source_tree(path, &source)?;
+        let root = tree.root_node();
+        if let Some(report) = fixture_hint.as_deref_mut()
+            && test_file && matches!(Path::new(path).extension().and_then(|ext| ext.to_str()), Some("ts" | "tsx" | "mts" | "cts"))
+        {
+            let mut sites = BTreeSet::new();
+            fixture_hint_lines(root, &source, &lines, &mut sites);
+            for line in sites {
+                report(path, line);
+            }
+        }
+        let all = tests_from_tree(root, path, &source, &[(1, usize::MAX)], false)?;
         let only_deletions = lines.iter().all(|(start, end)| start > end);
         if test_file && all.is_empty() && !source.trim().is_empty() && !only_deletions {
             bail!(
@@ -264,7 +282,7 @@ pub(crate) fn changed_tests(
             .into_iter()
             .map(|(identity, body, _)| (identity, body))
             .collect();
-        for (identity, body, _) in parsed_tests(path, &source, &lines, true)? {
+        for (identity, body, _) in tests_from_tree(root, path, &source, &lines, true)? {
             // Hunk lines may contain several calls. Repeating an unchanged
             // neighbour would violate the delivery-only selection contract.
             if previous.get(&identity) != Some(&body) {
@@ -273,6 +291,47 @@ pub(crate) fn changed_tests(
         }
     }
     Ok(selected.into_iter().collect())
+}
+
+fn fixture_hint_lines(node: Node<'_>, source: &str, lines: &[(usize, usize)], sites: &mut BTreeSet<usize>) {
+    if !overlaps(node, lines) {
+        return;
+    }
+    let hint = if node.kind() == "as_expression"
+        && let (Some(value), Some(assertion)) = (node.named_child(0), node.named_child(1))
+    {
+        text(assertion, source) == "never" || bare_fixture_literal(value)
+    } else if node.kind() == "call_expression"
+        && let Some(method) = node.child_by_field_name("function")
+        && let Some(property) = method.child_by_field_name("property")
+        && matches!(text(property, source), "mockReturnValue" | "mockResolvedValue" | "mockReturnValueOnce" | "mockResolvedValueOnce")
+        && let Some(mock) = method.child_by_field_name("object")
+        && mock.kind() == "call_expression"
+        && mock.child_by_field_name("function").is_some_and(|name| matches!(text(name, source), "vi.fn" | "jest.fn"))
+        && mock.child_by_field_name("type_arguments").is_none()
+        && mock.child_by_field_name("arguments").is_some_and(|args| args.named_child_count() == 0)
+        && let Some(value) = node.child_by_field_name("arguments").and_then(|args| args.named_child(0))
+    {
+        overlaps(value, lines) && bare_fixture_literal(value)
+    } else {
+        false
+    };
+    if hint {
+        sites.insert(node.start_position().row + 1);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        fixture_hint_lines(child, source, lines, sites);
+    }
+}
+
+fn bare_fixture_literal(mut value: Node<'_>) -> bool {
+    while matches!(value.kind(), "parenthesized_expression" | "as_expression")
+        && let Some(inner) = value.named_child(0)
+    {
+        value = inner;
+    }
+    matches!(value.kind(), "object" | "array")
 }
 
 fn changed_data_import(repo: &Path, base: &str, head: &str, path: &str, source: &str, old: &str) -> Result<Option<String>> {
@@ -906,14 +965,24 @@ fn parsed_tests(
     strict: bool,
 ) -> Result<Vec<(Identity, String, Option<Expansion>)>> {
     let tree = source_tree(path, source)?;
+    tests_from_tree(tree.root_node(), path, source, lines, strict)
+}
+
+fn tests_from_tree(
+    root: Node<'_>,
+    path: &str,
+    source: &str,
+    lines: &[(usize, usize)],
+    strict: bool,
+) -> Result<Vec<(Identity, String, Option<Expansion>)>> {
     let mut aliases = BTreeMap::new();
-    imported_aliases(tree.root_node(), source, &mut aliases);
+    imported_aliases(root, source, &mut aliases);
     if strict {
-        reject_retry_configuration(tree.root_node(), source, path, &aliases, false)?;
+        reject_retry_configuration(root, source, path, &aliases, false)?;
     }
     let mut tests = Vec::new();
     walk(
-        tree.root_node(),
+        root,
         source,
         path,
         lines,
@@ -1816,7 +1885,10 @@ pub(crate) fn execute(cas_root: &Path, args: &[String], cwd: &Path, test_env: &[
     let mut tests = Vec::new();
     let mut widened = BTreeMap::new();
     for file in &files {
-        match changed_tests(&repo, &base, &head, std::slice::from_ref(file), None) {
+        let mut report = |path: &str, line| {
+            eprintln!("FIXTURE_CONTRACT_HINT {path}:{line}: If this value stands in for a producer, check it against the producer's actual return type (e.g. `satisfies` instead of a cast) and runtime invariants.");
+        };
+        match select_changed_tests(&repo, &base, &head, std::slice::from_ref(file), None, Some(&mut report)) {
             Ok(selected) if !selected.is_empty() => tests.extend(selected),
             result => {
                 let cause = result.err().map(|error| format!("{error:#}")).unwrap_or_else(|| "no static changed-test selection".into());
@@ -2166,7 +2238,7 @@ fn owning_package(repo: &Path, dir: &Path) -> PathBuf {
 
 /// Runners evidenced in `dir`: config files, package.json dependencies or
 /// scripts, then locally installed executables. The first nonempty kind wins.
-fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
+pub(super) fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
     const RUNNERS: [&str; 3] = ["jest", "vitest", "playwright"];
     let configs: BTreeSet<_> = RUNNERS
         .into_iter()
@@ -2208,26 +2280,44 @@ fn local_runners(dir: &Path) -> BTreeSet<&'static str> {
         .collect()
 }
 
+fn imported_runner(path: &str, source: &str) -> Option<&'static str> {
+    let tree = source_tree(path, source).ok()?;
+    let mut pending = vec![tree.root_node()];
+    let mut modules = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        let specifier = match node.kind() {
+            "import_statement" => node.child_by_field_name("source"),
+            "call_expression" if node.child_by_field_name("function").is_some_and(|callee| {
+                callee.kind() == "import"
+                    || (callee.kind() == "identifier" && text(callee, source) == "require")
+            }) => node.child_by_field_name("arguments").and_then(|args| args.named_child(0)),
+            _ => None,
+        };
+        if let Some(module) = specifier.and_then(|node| title(node, source)) {
+            modules.insert(module);
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+    }
+    [
+        ("vitest", "vitest"),
+        ("@jest/globals", "jest"),
+        ("node:test", "node --test"),
+        ("@playwright/test", "playwright"),
+    ]
+    .into_iter()
+    .find_map(|(module, runner)| modules.contains(module).then_some(runner))
+}
+
 /// The runner a G-61 refusal names for a changed test file: its runner
 /// import, else the nearest directory with runner evidence. Conflicting or
 /// absent evidence leaves the runner unknown.
 pub(crate) fn runner_hint(repo: &Path, path: &str) -> Option<&'static str> {
-    // A package manifest's dependencies are not a test API import.
-    let source = if package_manifest(path) { String::new() } else { std::fs::read_to_string(repo.join(path)).unwrap_or_default() };
-    // GH #2380: a unit test may drive a browser through `@playwright/test`'s
-    // library (`chromium`); its test API import names the runner.
-    if source.contains("'vitest'") || source.contains("\"vitest\"") {
-        return Some("vitest");
-    }
-    if source.contains("@jest/globals") {
-        return Some("jest");
-    }
-    // GH #2055: a node:test file beside a Jest config is Node's own runner.
-    if source.contains("'node:test'") || source.contains("\"node:test\"") {
-        return Some("node --test");
-    }
-    if source.contains("@playwright/test") {
-        return Some("playwright");
+    if !package_manifest(path)
+        && let Ok(source) = std::fs::read_to_string(repo.join(path))
+        && let Some(runner) = imported_runner(path, &source)
+    {
+        return Some(runner);
     }
     let mut current = repo.join(path);
     while current.pop() && current.starts_with(repo) {
@@ -2260,12 +2350,35 @@ fn runner_path(repo: &Path, package: &Path, runner: &str) -> Result<PathBuf> {
             return Ok(executable);
         }
         if current == repo || !current.pop() {
-            bail!(
-                "{runner} is not installed locally for {}",
-                package.display()
-            );
+            break;
         }
     }
+    if runner != "playwright" {
+        bail!("{runner} is not installed locally for {}", package.display());
+    }
+    let path = std::env::var_os("PATH");
+    let executable = path.iter().flat_map(|path| std::env::split_paths(path))
+        .map(|dir| dir.join(runner))
+        .find(|candidate| {
+            let Ok(metadata) = candidate.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        });
+    if let Some(executable) = executable {
+        return Ok(std::path::absolute(executable)?);
+    }
+    bail!(
+        "Playwright is unavailable for {}. Install it locally or put the external playwright executable on PATH and set NODE_PATH for external test modules.",
+        package.display()
+    );
 }
 
 /// The one execution boundary (GH #2369): a selection that cannot run a test,
@@ -2342,7 +2455,8 @@ fn execute_selection(
     let mut inactive = BTreeSet::new();
     let mut attribution_notes = Vec::new();
     // GH #2172: a Playwright run writes its reports under the task's artifact
-    // directory; a failure keeps them so the traces it printed stay readable.
+    // directory; a failure keeps them so the traces it printed stay readable,
+    // and (GH #2304) a pass keeps the captures it wrote.
     let reports = if runner == "playwright" {
         let parent = javascript_reports_parent(cas_root, repo);
         std::fs::create_dir_all(&parent)?;
@@ -2425,6 +2539,14 @@ fn execute_selection(
         let selected: Vec<_> = selected.into_iter().cloned().collect();
         let run = |iteration| -> Result<(Exit, Value)> {
             let report = reports.path().join(format!("report-{iteration}.json"));
+            if runner == "vitest" {
+                match std::fs::remove_file(&report) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error).context("clear previous Vitest JSON report");
+                    }
+                    _ => {}
+                }
+            }
             let mut command = Command::new(&executable);
             command.current_dir(&cwd).env("CI", "1").envs(environment.iter().copied());
             let file = repo.join(path);
@@ -2463,6 +2585,7 @@ fn execute_selection(
                         .arg(&report);
                 }
                 "playwright" => {
+                    let output = reports.path().join("playwright-output");
                     command
                         .arg("test")
                         .args(&config)
@@ -2478,7 +2601,9 @@ fn execute_selection(
                             "--reporter=json",
                             "--output",
                         ])
-                        .arg(reports.path().join("playwright-output"))
+                        .arg(&output)
+                        .env("JOURNEY_OUTPUT", &output)
+                        .env_remove("JOURNEY_RECEIPTS")
                         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", &report);
                 }
                 "node" => {
@@ -2511,10 +2636,17 @@ fn execute_selection(
             let marker = reports.path().join(format!("scope-{iteration}"));
             let status = run_scoped_javascript(command, high, &marker)?;
             let success = status.success();
-            let value: Value =
-                serde_json::from_slice(&std::fs::read(&report).with_context(|| {
+            let read_report = || -> Result<Value> {
+                let bytes = std::fs::read(&report).with_context(|| {
                     format!("{runner} did not produce a stability report for {path}")
-                })?)?;
+                })?;
+                Ok(serde_json::from_slice(&bytes)?)
+            };
+            let value = if runner == "vitest" {
+                read_report().with_context(|| VitestReportUnavailable { path: path.to_string(), status })?
+            } else {
+                read_report()?
+            };
             Ok((if success { Ok(()) } else { Err(status.to_string()) }, value))
         };
         let (ran, skipped) = if widened.is_some() && runner == "playwright" {
@@ -2564,17 +2696,17 @@ fn execute_selection(
     Ok(())
     })();
     if let Err(error) = outcome {
-        if error.downcast_ref::<ZeroTests>().is_some() {
+        if error.is::<ZeroTests>() || error.is::<VitestReportUnavailable>() {
             return Err(error);
         }
         if runner == "vitest" {
             return Err(match retain_vitest_reports(cas_root, repo, head, reports.path()) {
                 Ok(kept) => anyhow::anyhow!(
-                    "{error:#}\nFailed Vitest assertion reports (redacted JSON) are kept at {}.",
+                    "{error:#}\nVitest JSON report (redacted) retained at {}.",
                     kept.display()
                 ),
                 Err(capture) => anyhow::anyhow!(
-                    "{error:#}\nCould not retain Vitest assertion reports: {capture:#}"
+                    "{error:#}\nCould not retain the Vitest JSON report: {capture:#}"
                 ),
             });
         }
@@ -2590,6 +2722,9 @@ fn execute_selection(
     }
     if super::clean_head(repo)? != head {
         bail!("repository changed during JavaScript stability run");
+    }
+    if runner == "playwright" && let Some(kept) = keep_passed_playwright_evidence(reports) {
+        println!("playwright: PASS {head} evidence (frames, traces, receipts) kept at {}", kept.display());
     }
     let proof = Proof {
         runner: runner.to_string(),
@@ -2636,6 +2771,26 @@ fn retain_vitest_reports(cas_root: &Path, repo: &Path, head: &str, reports: &Pat
     }
     anyhow::ensure!(count > 0, "no Vitest JSON report was produced");
     Ok(kept.keep())
+}
+
+/// GH #2304: bytes one task's worker-check directory may hold before a
+/// passing run's captures are dropped; failure evidence is never capped.
+const PASSED_EVIDENCE_BUDGET: u64 = 256 << 20;
+
+/// GH #2304: a passing run that wrote captures keeps them beside the failure
+/// evidence, where a QA ledger can cite them; one that wrote none leaves
+/// nothing behind.
+fn keep_passed_playwright_evidence(reports: tempfile::TempDir) -> Option<PathBuf> {
+    let files = |root: &Path| walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .fold((0u64, 0u64), |(count, bytes), entry| (count + 1, bytes + entry.metadata().map_or(0, |meta| meta.len())));
+    if files(&reports.path().join("playwright-output")).0 == 0 { return None; }
+    let held = files(reports.path().parent()?).1;
+    if held > PASSED_EVIDENCE_BUDGET {
+        eprintln!("Playwright captures of the passing run were not kept: the task's worker-check directory holds {held} bytes, over the {PASSED_EVIDENCE_BUDGET} byte budget");
+        return None;
+    }
+    Some(reports.keep())
 }
 
 /// Where failure reports live: the task's artifact directory, or a shared
@@ -2821,6 +2976,13 @@ fn found_no_tests(runner: &str, success: bool, report: &Value) -> bool {
 type Exit = std::result::Result<(), String>;
 
 #[derive(Debug, thiserror::Error)]
+#[error("Vitest JSON report unavailable for {path} (process {status})")]
+struct VitestReportUnavailable {
+    path: String,
+    status: std::process::ExitStatus,
+}
+
+#[derive(Debug, thiserror::Error)]
 pub(crate) struct ProcessFailed {
     runner: String,
     iteration: usize,
@@ -2832,7 +2994,7 @@ impl std::fmt::Display for ProcessFailed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { runner, iteration, status, report_passed } = self;
         let report = if *report_passed {
-            "its report recorded every selected test passing, so the failure is outside test assertions (setup, teardown, an unhandled error, a coverage threshold or the memory limit); see the runner output above"
+            "its report passed validation, but the process failure prevents a proof receipt"
         } else { "its report shows no selected test running" };
         write!(formatter, "{runner} process failed at iteration {iteration} ({status}); {report}; no retry")
     }
@@ -2889,6 +3051,9 @@ fn verify_run(
     ) {
         Err(error) if error.downcast_ref::<ZeroTests>().is_some() && !found_no_tests(runner, exit.is_ok(), &report) => {
             return Err(failed(false).into());
+        }
+        Err(error) if runner == "vitest" && !error.is::<ZeroTests>() && let Err(status) = &exit => {
+            return Err(error).with_context(|| format!("vitest process failed ({status})"));
         }
         result => result?,
     };
@@ -3039,7 +3204,8 @@ fn validate_report_with_inherited(
                     Some(status @ ("pending" | "skipped" | "todo" | "disabled")) => bail!(NotRun {
                         runner: runner.into(), path: id.path, name: id.name, status: status.into(),
                     }),
-                    _ => bail!("{runner} stability failed: {} :: {}", id.path, id.name),
+                    Some("failed") => bail!("{runner} assertion failed: {} :: {}", id.path, id.name),
+                    _ => bail!("{runner} report has an invalid assertion status: {} :: {}", id.path, id.name),
                 }
             }
             if file.get("status").and_then(Value::as_str) == Some("failed") {
@@ -3207,6 +3373,48 @@ mod tests {
 
     fn id(path: &str, name: &str) -> Identity {
         Identity::exact(path, name)
+    }
+
+    #[test]
+    fn changed_fixture_hints_keep_the_selected_tests_cas_10f0() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            super::super::git(repo.path(), &[
+                &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null"],
+                args,
+            ].concat()).unwrap()
+        };
+        let path = "reaction.test.ts";
+        let source = r#"import { it, vi } from 'vitest';
+import { readReaction } from './producer';
+type Reaction = Awaited<ReturnType<typeof readReaction>>;
+it('reaction', () => {
+  const unchanged = { step: 'saved' } as never;
+});
+"#;
+        git(&["init", "--quiet"]);
+        std::fs::write(repo.path().join("producer.ts"),
+            "export async function readReaction() { return { step: 'finished', progress: 1, currentDraft: 'draft-1' } as const; }").unwrap();
+        std::fs::write(repo.path().join(path), source).unwrap();
+        git(&["add", "producer.ts", path]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        std::fs::write(repo.path().join(path), source.replace("});", r#"  vi.fn<typeof readReaction>().mockResolvedValue({ step: 'saved', progress: 0.5 } as never);
+  const projected = { step: 'finished' } as Reaction;
+  vi.fn().mockResolvedValueOnce({ step: 'finished' });
+  vi.fn().mockReturnValue({ step: 'finished', progress: 1, currentDraft: 'draft-1' } satisfies Reaction);
+  vi.fn<typeof readReaction>().mockResolvedValue({ step: 'finished', progress: 1, currentDraft: 'draft-1' });
+  const checked: Reaction = { step: 'finished', progress: 1, currentDraft: 'draft-1' };
+  const literal = { step: 'finished' } as const;
+});"#)).unwrap();
+        git(&["commit", "--quiet", "-am", "delivery"]);
+
+        let mut hints = Vec::new();
+        let selected = select_changed_tests(repo.path(), "HEAD^", "HEAD", &[path.into()], None, Some(&mut |file, line| {
+            assert_eq!(file, path);
+            hints.push(line);
+        })).unwrap();
+        assert_eq!(hints, [6, 7, 8]);
+        assert_eq!(selected, [id(path, "reaction")]);
     }
 
 
@@ -3991,6 +4199,31 @@ process.exit(listed.length ? 0 : 1);
     /// which lists no such spec, so no stability proof could be earned.
     #[test]
     fn playwright_spec_runs_under_the_config_that_lists_it_gh2195() {
+        const CHILD_BIN: &str = "CAS_TEST_CAPPED_PLAYWRIGHT_BIN";
+        use std::os::unix::fs::PermissionsExt;
+
+        let Some(external_bin) = std::env::var_os(CHILD_BIN).map(PathBuf::from) else {
+            let external = tempfile::tempdir().unwrap();
+            let bin = external.path().join("node_modules/.bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let playwright = bin.join("playwright");
+            std::fs::write(&playwright, "#!/bin/sh\nexit 73\n").unwrap();
+            std::fs::set_permissions(&playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let original_path = std::env::var_os("PATH").unwrap();
+            let path = std::env::join_paths(
+                std::iter::once(bin.clone()).chain(std::env::split_paths(&original_path)),
+            ).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "factory_worker_check::javascript::tests::playwright_spec_runs_under_the_config_that_lists_it_gh2195", "--nocapture"])
+                .env(CHILD_BIN, bin)
+                .env("PATH", path)
+                .output().unwrap();
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert_eq!(std::fs::read_to_string(playwright).unwrap(), STAND_IN_PLAYWRIGHT);
+            return;
+        };
+        let _env = crate::test_support::TestEnvGuard::temp_home();
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = Command::new("git").current_dir(repo.path())
@@ -4010,12 +4243,12 @@ process.exit(listed.length ? 0 : 1);
         write("playwright.config.js", "module.exports = { testDir: 'e2e' };");
         write("playwright.hermetic.config.js", "module.exports = { testDir: 'tests/e2e' };");
         write("node_modules/.bin/playwright", STAND_IN_PLAYWRIGHT);
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(repo.path().join("node_modules/.bin/playwright"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let local_playwright = repo.path().join("node_modules/.bin/playwright");
+        std::fs::set_permissions(&local_playwright, std::fs::Permissions::from_mode(0o755)).unwrap();
         // GH #2349: Playwright greps the title followed by the tags, so a test
         // declared with the tag option is `title @tag`. One spec holds tests
         // whose titles share a prefix, tagged or not; each must run alone.
-        write(".gitignore", ".ran\n");
+        write(".gitignore", ".ran\nnode_modules/\n");
         write(".record-runs", "");
         let spec = "tests/e2e/sign-in.spec.ts";
         let source = |body: &str| format!(
@@ -4056,6 +4289,10 @@ process.exit(listed.length ? 0 : 1);
         // test, and a zero-test run is no proof.
         let default = repo.path().join("playwright.config.js");
         assert!(execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&default), &tests, None, &[]).is_err());
+
+        std::fs::rename(local_playwright, external_bin.join("playwright")).unwrap();
+        let proof = execute_tests(cas_root.path(), repo.path(), &head, "playwright", Some(&explicit), &tests, None, &[]).unwrap();
+        assert_eq!(proof.tests, tests);
     }
 
     /// A config-free global test resolves its runner from package metadata;
@@ -4957,6 +5194,84 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
         assert!(validate_report("vitest", Path::new("/project"), &skipped, &tests, 1).unwrap_err().downcast_ref::<NotRun>().is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn vitest_package_fallback_separates_report_from_process_cas_02a7e() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let checkout = tempfile::tempdir().unwrap();
+        let repo = checkout.path().canonicalize().unwrap();
+        let cas_root = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::write(cas_root.path().join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts.path().display().to_string())).unwrap();
+        let route = "route.ts";
+        let report = json!({"success":true,"numFailedTests":0,"testResults":[{
+            "name":repo.join("package.test.ts"),"status":"passed","assertionResults":[
+                {"fullName":"passes","status":"passed"},{"fullName":"optional","status":"pending"}]
+        }]});
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet"]);
+        for (path, content) in [(".gitignore", "node_modules/\n"), ("package.json", "{}"),
+            (route, "export const route = 1;"), ("package.test.ts", "test('passes', () => {});"),
+            ("report.json", &report.to_string())] {
+            std::fs::write(repo.join(path), content).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "package fixture"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let bin = repo.join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let vitest = bin.join("vitest");
+        std::fs::write(&vitest, r#"#!/bin/sh
+previous=
+for arg in "$@"; do [ "$previous" = --outputFile ] && report=$arg; previous=$arg; done
+if [ "$1" = related ]; then
+    printf '{"success":false,"testResults":[]}\n' > "$report"
+    exit 1
+fi
+case "$(cat node_modules/.bin/outcome)" in
+    success) cp report.json "$report" ;;
+    nonzero) cp report.json "$report"; exit 23 ;;
+    absent) exit 23 ;;
+    malformed) printf '{' > "$report"; exit 23 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&vitest, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let scope = super::super::widened::Scope::Related(route.into());
+        for mode in ["success", "nonzero", "absent", "malformed"] {
+            std::fs::write(bin.join("outcome"), mode).unwrap();
+            let result = execute_tests(cas_root.path(), &repo, &head, "vitest", None, &[], Some((&scope, route, "fixture")), &[]);
+            let receipts = super::super::PassingTests::new(cas_root.path(), &repo, &head).portable();
+            if mode == "success" {
+                result.unwrap();
+                assert_eq!(receipts.len(), 1);
+                assert_eq!(receipts[0].count, 1);
+                continue;
+            }
+            let error = result.unwrap_err();
+            assert!(receipts.is_empty());
+            if mode == "nonzero" {
+                let mut kept = walkdir::WalkDir::new(artifacts.path()).into_iter().filter_map(Result::ok)
+                    .filter(|entry| entry.file_name() == "report-0.json");
+                let path = kept.next().unwrap().into_path();
+                assert!(kept.next().is_none());
+                let retained: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(retained, report);
+            } else {
+                let unavailable = error.downcast_ref::<VitestReportUnavailable>().unwrap();
+                assert_eq!(unavailable.status.code(), Some(23));
+                assert_eq!(unavailable.path, route);
+            }
+        }
+    }
+
     /// GH #2172/cas-7b09: producer exit must leave readable traces or assertion
     /// reports, without retaining credentials from a JSON failure payload.
     #[cfg(unix)]
@@ -4975,7 +5290,7 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
                 String::from_utf8(output.stdout).unwrap().trim().to_string()
             };
             git(&["init", "--quiet"]);
-            std::fs::write(repo.path().join(".gitignore"), "node_modules/\nsource-report.txt\n").unwrap();
+            std::fs::write(repo.path().join(".gitignore"), "node_modules/\nsource-report.txt\ne2e/.results/\n").unwrap();
             std::fs::write(repo.path().join("package.json"), "{}").unwrap();
             let file = "e2e/retry.spec.ts";
             std::fs::create_dir_all(repo.path().join("e2e")).unwrap();
@@ -4993,7 +5308,12 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
             }]});
             std::fs::write(repo.path().join("failure.json"), payload.to_string()).unwrap();
             let script = if runner == "playwright" {
+                let stale = repo.path().join("e2e/.results/journeys");
+                std::fs::create_dir_all(&stale).unwrap();
+                std::fs::write(stale.join("receipt-owner.json"), b"desktop-light").unwrap();
                 "#!/bin/sh\nout=; prev=\nfor arg in \"$@\"; do [ \"$prev\" = --output ] && out=$arg; prev=$arg; done\n\
+                receipts=${JOURNEY_RECEIPTS:-${JOURNEY_OUTPUT:-e2e/.results}/journeys}\n\
+                mkdir -p \"$receipts\" && (set -C; printf journeys > \"$receipts/receipt-owner.json\")\n\
                 mkdir -p \"$out/retry-fails-chromium\" && printf trace > \"$out/retry-fails-chromium/trace.zip\"\n\
                 printf '{\"errors\":[],\"suites\":[]}' > \"$PLAYWRIGHT_JSON_OUTPUT_FILE\"\nexit 1\n"
             } else {
@@ -5020,6 +5340,8 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
             assert!(message.contains(&kept[0].display().to_string()), "{message}");
             if runner == "playwright" {
                 assert_eq!(std::fs::read(kept[0].join("playwright-output/retry-fails-chromium/trace.zip")).unwrap(), b"trace");
+                assert_eq!(std::fs::read(kept[0].join("playwright-output/journeys/receipt-owner.json")).unwrap(), b"journeys");
+                assert_eq!(std::fs::read(repo.path().join("e2e/.results/journeys/receipt-owner.json")).unwrap(), b"desktop-light");
             } else {
                 let temporary = std::fs::read_to_string(repo.path().join("source-report.txt")).unwrap();
                 assert!(!Path::new(temporary.trim()).exists());
@@ -5031,6 +5353,59 @@ test('unrelated', () => { throw new Error('must remain unselected'); });
                 assert!(!retained.contains(secret));
             }
         }
+    }
+
+    /// GH #2304: a passing capped journey run printed its stability PASS and then
+    /// deleted the frames and traces it wrote, so no QA ledger could cite them.
+    #[cfg(unix)]
+    #[test]
+    fn passing_playwright_captures_outlive_worker_check_gh2304() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(repo.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let write = |path: &str, text: &str| {
+            let path = repo.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        git(&["init", "--quiet"]);
+        write("package.json", "{}");
+        write("playwright.config.js", "module.exports = { testDir: 'e2e' };");
+        write("e2e/journey.spec.ts", "import { test } from '@playwright/test';\ntest('captures', async () => {});\n");
+        // The passing stand-in writes a frame and a trace under `--output`, as a journey project does.
+        let scratch = tempfile::tempdir().unwrap();
+        let stand_in = scratch.path().join("stand-in.js");
+        std::fs::write(&stand_in, STAND_IN_PLAYWRIGHT).unwrap();
+        let bin = repo.path().join("node_modules/.bin/playwright");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, format!(
+            "#!/bin/sh\nout=; prev=\nfor arg in \"$@\"; do [ \"$prev\" = --output ] && out=$arg; prev=$arg; done\n\
+             [ -n \"$out\" ] && mkdir -p \"$out/captures-chromium\" && printf frame > \"$out/captures-chromium/frame.png\" && printf trace > \"$out/captures-chromium/trace.zip\"\n\
+             exec node {} \"$@\"\n", stand_in.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(".gitignore", "node_modules/\n");
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "journey"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let cas_root = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::write(cas_root.path().join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts.path().display().to_string())).unwrap();
+
+        execute_tests(cas_root.path(), repo.path(), &head, "playwright", None, &[id("e2e/journey.spec.ts", "captures")], None, &[]).unwrap();
+        let kept: Vec<PathBuf> = walkdir::WalkDir::new(artifacts.path()).into_iter().filter_map(Result::ok)
+            .filter(|entry| entry.file_name() == "frame.png").map(|entry| entry.into_path()).collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read(kept[0].with_file_name("trace.zip")).unwrap(), b"trace");
+        // Contained: nothing leaked into the checkout.
+        assert_eq!(git(&["status", "--porcelain"]), "");
     }
 
     #[test]

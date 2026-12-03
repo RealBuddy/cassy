@@ -420,8 +420,15 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     // cas-bebc scopes worktree_merge to the caller's CAS_FACTORY_SESSION; the
     // test must not inherit the session of the shell that runs it (cas-31a3).
     let mut env = TestEnvGuard::temp_home();
-    for shape in ["ahead", "equal", "behind"] {
+    for shape in ["ahead", "equal", "behind", "diverged", "tracked", "untracked", "ignored"] {
     let repo = GitRepo::new();
+    let codemap = ".claude/CODEMAP.md";
+    if shape == "behind" {
+        std::fs::create_dir(repo.root.join(".claude")).unwrap();
+        std::fs::write(repo.root.join(codemap), "old navigation\n").unwrap();
+        run_git(&["add", codemap], &repo.root);
+        run_git(&["commit", "-m", "navigation base"], &repo.root);
+    }
     run_git(&["branch", "integration"], &repo.root);
     run_git(
         &["remote", "add", "origin", "git@github.com:org/cas8d38-observed.git"],
@@ -473,7 +480,7 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     // GH #2209: refused release work on the local train must not ride out
     // with the worker's independent delivery. Equal/behind remain supported.
     let mut unpublished = Vec::new();
-    if shape == "ahead" {
+    if matches!(shape, "ahead" | "diverged") {
         run_git(&["switch", "integration"], &repo.root);
         for path in ["release.md", "release-note.md"] {
             std::fs::write(repo.root.join(path), "unpublished release work\n").unwrap();
@@ -482,13 +489,37 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
             unpublished.push(git_stdout(&repo.root, &["rev-parse", "HEAD"]));
         }
         run_git(&["switch", "main"], &repo.root);
-    } else if shape == "behind" {
-        run_git(&["switch", "-c", "remote-progress", "integration"], &repo.root);
-        std::fs::write(repo.root.join("remote.txt"), "published target progress\n").unwrap();
-        run_git(&["add", "remote.txt"], &repo.root);
+    }
+    let incoming = "remote-only-file.txt";
+    let operator_contents = "unsaved operator work\n";
+    let blocked_path = match shape {
+        "tracked" => Some("README.md"),
+        "untracked" | "ignored" => Some(incoming),
+        _ => None,
+    };
+    if !matches!(shape, "ahead" | "equal") {
+        run_git(&["switch", "-c", "remote-progress", "origin/integration"], &repo.root);
+        std::fs::write(repo.root.join(incoming), "published target progress\n").unwrap();
+        run_git(&["add", incoming], &repo.root);
         run_git(&["commit", "-m", "published target progress"], &repo.root);
+        if shape == "behind" {
+            std::fs::write(repo.root.join(codemap), "new navigation\n").unwrap();
+            run_git(&["commit", "-am", "refresh navigation"], &repo.root);
+        }
         run_git(&["push", "origin", "HEAD:refs/heads/integration"], &repo.root);
-        run_git(&["switch", "main"], &repo.root);
+        run_git(&["switch", "integration"], &repo.root);
+        if shape == "behind" {
+            run_git(&["update-index", "--skip-worktree", codemap], &repo.root);
+            std::fs::write(repo.root.join(codemap), "old navigation\n").unwrap();
+            filetime::set_file_mtime(&repo.root.join(codemap), filetime::FileTime::from_unix_time(1_000_000_000, 0)).unwrap();
+            std::fs::write(repo.root.join("unrelated-untracked.txt"), operator_contents).unwrap();
+        }
+        if shape == "ignored" {
+            std::fs::write(repo.root.join(".git/info/exclude"), format!("{incoming}\n")).unwrap();
+        }
+        if let Some(path) = blocked_path {
+            std::fs::write(repo.root.join(path), operator_contents).unwrap();
+        }
     }
     let local_before = git_stdout(&repo.root, &["rev-parse", "integration"]);
     let remote_before = git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]);
@@ -500,10 +531,16 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     merge.cleanup = Some(false);
     let merged = service.factory(Parameters(merge)).await;
     let output = match &merged { Ok(result) => get_text(result), Err(error) => error.to_string() };
-    if shape == "ahead" {
-        assert!(output.contains("[G-110]"), "{output}");
-        for commit in unpublished.iter().chain([&local_before, &remote_before]) {
-            assert!(output.contains(commit), "missing commit identity {commit}: {output}");
+    if matches!(shape, "ahead" | "diverged") || blocked_path.is_some() {
+        assert!(output.contains("[G-110]"), "{shape}: {output}");
+        if shape == "ahead" {
+            for commit in unpublished.iter().chain([&local_before, &remote_before]) {
+                assert!(output.contains(commit), "missing commit identity {commit}: {output}");
+            }
+        }
+        if let Some(path) = blocked_path {
+            assert!(output.contains(path), "{shape}: {output}");
+            assert_eq!(std::fs::read_to_string(repo.root.join(path)).unwrap(), operator_contents);
         }
         assert_eq!(git_stdout(&repo.root, &["rev-parse", "integration"]), local_before);
         assert_eq!(git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]), remote_before);
@@ -515,6 +552,13 @@ async fn cas8d38_worktree_merge_records_observed_work_target_delivery() {
     assert!(cas_git_is_ancestor(&repo.root, &remote_before, "integration"), "{output}");
     assert_eq!(git_stdout(&repo.root, &["rev-parse", "integration"]),
         git_stdout(remote.path(), &["rev-parse", "refs/heads/integration"]), "{output}");
+    if shape == "behind" {
+        assert_eq!(
+            git_stdout(&repo.root, &["hash-object", codemap]),
+            git_stdout(&repo.root, &["rev-parse", &format!("{remote_before}:{codemap}")]),
+        );
+        assert_eq!(std::fs::read_to_string(repo.root.join("unrelated-untracked.txt")).unwrap(), operator_contents);
+    }
     assert!(cas_store::get_latest_worker_delivery(&cas_root, &task.id)
         .unwrap()
         .is_none(), "observation must not fabricate a worker receipt");
@@ -703,7 +747,7 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(original.deliverables.factory_branch_start.as_ref().unwrap().branch, delivery_branch);
             run_git(&["push", "origin", &delivery_branch], &worker_path);
             delivery_branch = format!("factory/{worker}-{}-reviewed", task.id);
-            run_git(&["switch", "-c", &delivery_branch, "main"], &worker_path);
+            run_git(&["switch", "-c", &delivery_branch, &original_tip], &worker_path);
             std::fs::write(worker_path.join(delivered_path), "fresh branch delivery\n").unwrap();
             run_git(&["add", delivered_path], &worker_path);
             run_git(&["commit", "-m", &format!("{}: fresh delivery", task.id)], &worker_path);
@@ -736,22 +780,45 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
             assert_eq!(serde_json::to_value(task_store.get(&task.id).unwrap()).unwrap(), blocked_snapshot,
                 "refusing a parked delivery must not mutate its recorded evidence");
             cas_store::timeout_verification_dispatch(&cas_root, &task.id, review.deadline_at).unwrap();
-            cas_store::invalidate_verification_dispatch_for_new_cycle(&cas_root, &task.id).unwrap();
-            task_store.update(&original).unwrap();
+            let mut parked = task_store.get(&task.id).unwrap();
+            parked.deliverables.parked_close_reason = Some("Proof for the original delivery".into());
+            task_store.update(&parked).unwrap();
+            let refused = supervisor.task(Parameters(rebind())).await
+                .expect_err("a recorded park still owns the branch after review times out");
+            assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            supervisor.task(Parameters(task_req(serde_json::json!({
+                "action": "request_changes", "id": task.id, "reason": "Correct the original delivery",
+            })))).await.expect("decline the original park and its review");
+            assert_eq!(task_store.get(&task.id).unwrap().status, TaskStatus::Open);
+            supervisor.task(Parameters(task_req(serde_json::json!({
+                "action": "update", "id": task.id, "status": "blocked", "reason": "Awaiting branch approval",
+            })))).await.expect("hold the corrective delivery pending rebind");
+            let held = task_store.get(&task.id).unwrap();
+            assert_eq!(held.status, TaskStatus::Blocked);
+            assert!(held.deliverables.parked_branch.is_none());
+            assert_eq!(held.deliverables.parked_close_reason, parked.deliverables.parked_close_reason);
+            assert_eq!(cas_store::get_verification_dispatch(&cas_root, &review.id).unwrap().state,
+                cas::types::VerificationDispatchState::Invalidated);
             run_git(&["commit", "--allow-empty", "-m", "cas-dead: foreign task work"], &worker_path);
             let refused = supervisor.task(Parameters(rebind())).await.expect_err("foreign work cannot be hidden by a new base");
 
             run_git(&["reset", "--hard", "HEAD^"], &worker_path);
-            supervisor.task(Parameters(rebind())).await.expect("supervisor rebinds fresh delivery");
+            supervisor.task(Parameters(rebind())).await.expect("supervisor rebinds the unparked hold");
             let rebound = task_store.get(&task.id).unwrap();
             let start = rebound.deliverables.factory_branch_start.as_ref().unwrap();
             assert_eq!(start.branch, delivery_branch);
             assert_eq!(start.base_sha, git_stdout(&repo.root, &["rev-parse", "main"]));
+            assert_eq!(rebound.status, TaskStatus::Blocked);
             assert_eq!(rebound.assignee, original.assignee);
             assert_eq!(rebound.deliverables.work_target, original.deliverables.work_target);
+            assert!(rebound.deliverables.declined_factory_anchors().contains(&original_tip));
             assert!(rebound.notes.contains(&original_tip), "old checkpoint tip must remain auditable");
             supervisor.task(Parameters(rebind())).await.expect("same binding is idempotent");
             assert_eq!(task_store.get(&task.id).unwrap().notes, rebound.notes);
+            env.set("CAS_AGENT_ROLE", "worker");
+            delivery_service(&cas_root, &worker_id).task(Parameters(task_req(serde_json::json!({
+                "action": "start", "id": task.id,
+            })))).await.expect("resume on the approved branch");
         }
 
         // The worker's own close parks the delivery and keeps its reason.
@@ -1593,7 +1660,7 @@ fn cas_git_is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
 /// Drive real admission, persistence and daemon retry with a Git/SQLite fixture.
 #[tokio::test]
 async fn pending_ci_merge_retry_is_bound_to_parked_sha() {
-    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
+    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "green-after-supervisor-restart", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
         let home = TempDir::new().unwrap();
         let fake_bin = TempDir::new().unwrap();
         let gh = fake_bin.path().join("gh");
@@ -1643,6 +1710,11 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             let mut orphan = saved.clone();
             orphan["supervisor"] = serde_json::json!("deleted-supervisor");
             std::fs::write(&request, serde_json::to_vec(&orphan).unwrap()).unwrap();
+        }
+        if outcome == "green-after-supervisor-restart" {
+            register_delivery_agent(&fixture.cas_root, &format!("{slug}-supervisor-session-2"),
+                &format!("{slug}-supervisor"), AgentRole::Supervisor, &session);
+            assert!(!open_agent_store(&fixture.cas_root).unwrap().get(&fixture.supervisor_id).unwrap().is_alive());
         }
         if outcome == "green-bad-neighbor" {
             std::fs::write(request.with_file_name("broken.json"), "not json").unwrap();

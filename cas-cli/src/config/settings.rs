@@ -704,6 +704,17 @@ pub fn default_user_facing_paths() -> Vec<String> {
         "**/*.svelte",
         "**/*.tsx",
         "**/*.jsx",
+        "**/locales/**",
+        "**/locale/**",
+        "**/localizations/**",
+        "**/i18n/**",
+        "**/*.ftl",
+        "**/*.po",
+        "**/*.mjml",
+        "**/*.hbs",
+        "**/*.handlebars",
+        "**/*.liquid",
+        "**/*.mustache",
     ]
     .into_iter()
     .map(ToOwned::to_owned)
@@ -787,7 +798,7 @@ pub struct BuildGuardConfig {
     pub max_load_ratio: f64,
     /// Maximum Linux CPU PSI `some avg10` or macOS measured CPU busy percentage.
     pub max_cpu_pressure_percent: f64,
-    /// Maximum memory `some avg10` stall time, as a percentage.
+    /// Maximum Linux memory PSI stall percentage across the admission windows.
     pub max_memory_pressure_percent: f64,
     /// Minimum MemAvailable; zero disables only this memory floor.
     pub min_available_memory_gib: u32,
@@ -833,6 +844,44 @@ impl BuildGuardConfig {
     }
 }
 
+/// Operator-approved staffing policy the factory daemon carries out itself
+/// while the operator is away (cas-0098b). Disabled by default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AutostaffConfig {
+    pub enabled: bool,
+    /// Live plus booting workers this session keeps busy.
+    pub max_workers: usize,
+    /// Highest priority number staffed (0 = P0 only, 1 = P0 and P1).
+    pub max_priority: u8,
+    /// Only tasks whose brief cites a GitHub issue.
+    pub require_github_issue: bool,
+    /// Only Bug tasks; features, epics and spikes wait for the operator.
+    pub bugs_only: bool,
+    /// The work-target branch a task must name.
+    pub target: String,
+    /// Worker recipe; empty uses the session default.
+    pub cli: String,
+    pub model: String,
+    pub effort: String,
+}
+
+impl Default for AutostaffConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_workers: 6,
+            max_priority: 1,
+            require_github_issue: true,
+            bugs_only: true,
+            target: "main".into(),
+            cli: String::new(),
+            model: String::new(),
+            effort: String::new(),
+        }
+    }
+}
+
 /// Release policy for automatic task-boundary restarts. Serde, defaults and
 /// registry metadata derive from this one value.
 pub(crate) const DEFAULT_RESTART_WORKER_BETWEEN_TASKS: bool = false;
@@ -857,11 +906,19 @@ pub struct FactoryConfig {
     /// cas-d757 (GH #1219): operator-authenticated CLIs a factory worker's
     /// shell may not run. Without credentials they start a login that pops
     /// up on the operator's screen. Matched on the executable's basename.
-    #[serde(default = "default_worker_denied_clis")]
+    #[serde(
+        default = "default_worker_denied_clis",
+        deserialize_with = "deserialize_worker_denied_clis",
+        skip_serializing_if = "is_default_worker_denied_clis"
+    )]
     pub worker_denied_clis: Vec<String>,
     /// cas-d757 (GH #1219): MCP/connector tool-name patterns a factory worker
     /// may not call. Case-insensitive; `*` matches any run of characters.
-    #[serde(default = "default_worker_denied_mcp_tools")]
+    #[serde(
+        default = "default_worker_denied_mcp_tools",
+        deserialize_with = "deserialize_worker_denied_mcp_tools",
+        skip_serializing_if = "is_default_worker_denied_mcp_tools"
+    )]
     pub worker_denied_mcp_tools: Vec<String>,
     /// Durable, per-task proof/artifact directory. Factory workers may write
     /// under this root/project-key in addition to their worktree. If unset, the hook
@@ -1017,6 +1074,10 @@ pub struct FactoryConfig {
     /// Host pressure and load fallback thresholds for build admission.
     #[serde(default)]
     pub build_guard: BuildGuardConfig,
+
+    /// Daemon-run staffing policy (cas-0098b).
+    #[serde(default)]
+    pub autostaff: AutostaffConfig,
 
     /// Per-build systemd MemoryHigh in GiB. 0 reserves half of host RAM
     /// across max_concurrent_builders (bounded to 256 MiB..16 GiB per build).
@@ -1359,6 +1420,32 @@ fn default_worker_denied_mcp_tools() -> Vec<String> {
     vec!["*vercel*".to_string(), "*neon*".to_string()]
 }
 
+/// cas-b538: before cas-9d01 the defaults were `["vercel"]` and `["*vercel*"]`,
+/// and every config save wrote the lists out, so configs saved earlier froze
+/// the pre-Neon default in both the user and project layers. A stored list
+/// equal to that old default reads as the current default; lists equal to the
+/// default are no longer written, so the default applies until an operator
+/// sets a different list.
+fn upgrade_pre_neon_default(stored: Vec<String>, legacy: &str, current: fn() -> Vec<String>) -> Vec<String> {
+    if stored.len() == 1 && stored[0].trim().eq_ignore_ascii_case(legacy) { current() } else { stored }
+}
+
+fn deserialize_worker_denied_clis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(upgrade_pre_neon_default(Vec::deserialize(deserializer)?, "vercel", default_worker_denied_clis))
+}
+
+fn deserialize_worker_denied_mcp_tools<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(upgrade_pre_neon_default(Vec::deserialize(deserializer)?, "*vercel*", default_worker_denied_mcp_tools))
+}
+
+fn is_default_worker_denied_clis(list: &Vec<String>) -> bool {
+    *list == default_worker_denied_clis()
+}
+
+fn is_default_worker_denied_mcp_tools(list: &Vec<String>) -> bool {
+    *list == default_worker_denied_mcp_tools()
+}
+
 fn default_render_max_fps() -> u32 {
     15
 }
@@ -1400,6 +1487,7 @@ impl Default for FactoryConfig {
             max_workers: None,
             auto_route_builds: true,
             build_guard: BuildGuardConfig::default(),
+            autostaff: AutostaffConfig::default(),
             worker_memory_high_gib: 0,
             render_max_fps: default_render_max_fps(),
             render_unfocused_fps: default_render_unfocused_fps(),
@@ -2341,6 +2429,27 @@ mod tests {
             toml::from_str(toml_str).expect("valid toml");
         let fc = parsed.get("factory").expect("section present");
         assert_eq!(fc.cargo_build_jobs, "3");
+    }
+
+    /// cas-b538: configs saved before the Neon default froze `["vercel"]` and
+    /// `["*vercel*"]`; they now read as the current default, which is no
+    /// longer written out. An operator's own list stays as set.
+    #[test]
+    fn frozen_pre_neon_worker_deny_lists_read_as_the_current_default() {
+        let parse = |toml_str: &str| -> FactoryConfig {
+            let mut parsed: std::collections::HashMap<String, FactoryConfig> =
+                toml::from_str(toml_str).expect("valid toml");
+            parsed.remove("factory").expect("section present")
+        };
+        let frozen = parse("[factory]\nworker_denied_clis = [\"vercel\"]\nworker_denied_mcp_tools = [\"*vercel*\"]\n");
+        assert_eq!(frozen.worker_denied_clis, default_worker_denied_clis());
+        assert_eq!(frozen.worker_denied_mcp_tools, default_worker_denied_mcp_tools());
+        let saved = toml::to_string(&frozen).unwrap();
+        assert!(!saved.contains("worker_denied"), "{saved}");
+
+        let custom = parse("[factory]\nworker_denied_clis = [\"gh\"]\nworker_denied_mcp_tools = []\n");
+        assert_eq!(custom.worker_denied_clis, ["gh"]);
+        assert!(custom.worker_denied_mcp_tools.is_empty());
     }
 
     /// cas-9829: `stall_threshold_secs` defaults to a few minutes

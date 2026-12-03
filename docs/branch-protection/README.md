@@ -10,21 +10,22 @@ The sole required context is `Fast Validation` (operator decision, November 4, 2
 
 | Required context | Unique protection | Steady-state wall | Verdict |
 | --- | --- | --- | --- |
-| `Fast Validation` | On the canonical `merge_group` tree, the folded full-set gate rejects failed preflight, archive build, any of six exhaustive nextest shards, **doctests**, repair publication and the queue check when selected. | Queue receipt 32367317728: 3m38 from merge-group start to the rollup. | Required; a main PR reports a cheap hosted admission context, then the merged tree receives the exhaustive check. |
+| `Fast Validation` | On the canonical `merge_group` tree, the folded full-set gate rejects a failed archive build, any of six exhaustive nextest shards, repair publication and the queue check when selected. | Queue receipt 32367317728: 3m38 from merge-group start to the rollup. | Required; a release PR passes only when the main commit it was cut from has a green main-push run and the PR changes only release files (`scripts/check-release-pr-admission.sh`); any other main PR reports a cheap hosted admission context; main's own run then receives the exhaustive check. |
 
-`Fast Validation — doctests` is intentionally not a separate required context: the required
-`Fast Validation` fan-in already requires `fast-validation-docs` to succeed. Its coverage is
-therefore retained in the fan-in, not dropped.
+There is no `Fast Validation — doctests` job (cas-4d76): the release gate runs
+`cargo test -p cas --doc` before every release.
 
 ## 2. Merge queue
 
-[`main-ruleset.json`](main-ruleset.json) requires `Fast Validation`, blocks branch
-deletion and force-pushes, and requires GitHub's merge queue. The queue permits at
-least five concurrent builds and exactly one entry per merge group, with a minimum
-of one entry and zero fill wait. It uses `ALLGREEN`, so each entry must pass its
-required checks. Parallel builds remain enabled; singleton landing keeps a
-release's landed tree identical to its prebuilt archives, even when other PRs
-are queued (cas-d637). Higher build limits remain valid.
+[`main-ruleset.json`](main-ruleset.json) is the live ruleset (id 20698019): it requires
+`Fast Validation` and blocks branch deletion and force-pushes. It has no merge-queue rule
+(cas-0433). The repository admin role bypasses it (`RepositoryRole` 5, always), so the
+factory's direct pushes keep working. A release PR has no bypass: its `Fast Validation`
+finishes in about a minute because it never rebuilds the code a main push already
+tested (cas-3169). It fails, naming the reason, when main's run for the commit the PR was
+cut from is missing, red or cancelled, or when the PR changes anything but version
+fields, `Cargo.lock`, the changelog and folded fragments, release notes and the generated
+Commander assets. Re-run it once main's run is green.
 
 `cas setup --project <dir>` and `cas doctor` read the default branch's active queue
 rules and report drift below five parallel builds, away from singleton landing,
@@ -32,8 +33,8 @@ or away from `ALLGREEN`. Origin identity and queue health share one GitHub reque
 Projects with no active merge-queue rule do not receive a drift warning. The release preflight uses
 the same GraphQL document and prints one warning on drift or unavailable access
 (including rate limits); it never fails a release for this advisory check.
-The existing PR admission read also verifies the target queue uses singleton landing and `ALLGREEN`; release
-admission refuses missing or unsafe settings before enabling auto-merge.
+Release admission waits for the base branch's required checks. It merges directly when
+no queue rule applies and uses GitHub's queue otherwise.
 Diagnostics only print a repair command. That command reads the full ruleset,
 changes only the queue limits/grouping and preserves higher build limits and other rules.
 Neither setup, doctor nor release preflight writes the ruleset automatically.
@@ -82,9 +83,8 @@ These CI jobs illustrate the required-set boundary. Their triggers decide eligib
 
 | Job (`name:`) | Triggers | Required? |
 | --- | --- | --- |
-| `Fast Validation` | Cheap hosted admission on `pull_request`; exhaustive rollup on `merge_group`, push to `main`, schedule, dispatch | **Yes — the full-set wrapper reports the folded gate's result** |
-| `macOS Check` | Informational notice on protected `pull_request`; advisory Darwin/cache lane on push to `main`, tags, schedule, dispatch; never `merge_group` | **No** |
-| `Test Compile Guard (compile-only, executes nothing)` | Push to `main` or `staging`, schedule, dispatch; never `pull_request`, `merge_group` or the full set | **No — must not be required** |
+| `Fast Validation` | Main-base admission on a release PR (`release/v*` from this repo) and a cheap hosted admission on any other `pull_request`; exhaustive rollup on `merge_group`, push to `main`, schedule, dispatch | **Yes — the full-set wrapper reports the folded gate's result** |
+| `Test Compile Guard (compile-only, executes nothing)` | Push to `staging`, schedule, dispatch; never `pull_request`, push to `main` or the full set | **No — must not be required** |
 | `Panic Isolation — …` and `Build Benchmark & Timings …` | Schedule and dispatch only | **No — must not be required** |
 
 **The heavy-tier guards are excluded, and this is the load-bearing exclusion.** Their `if:`
@@ -92,7 +92,7 @@ conditions skip pull requests and merge-group trees. Requiring one would leave e
 on a check that can never arrive, so the PR would never become mergeable. Their titles already
 say they compile or run a named subset, not the suite.
 
-**macOS Check is excluded** (cas-04c3). PR #1475's queue runs
+**macOS Check is excluded** (cas-04c3; cas-4d76 later deleted the job). PR #1475's queue runs
 41851954166, 41855101135 and 41860322468 never acquired their macos-26 runner:
 empty runner name, zero steps, and GitHub's annotation
 "The job was not acquired by Runner of type hosted even after multiple attempts".
@@ -128,8 +128,8 @@ the failing required context. Record the PR URL and queue entry; do not retry ma
 | Force-push / branch deletion on `main` | Blocked by the `non_fast_forward` and `deletion` rules. Intended. |
 
 **Repository admins do not bypass rulesets automatically.** Bypass requires an explicit
-`bypass_actors` entry. `bypass_actors` is deliberately left `[]`, so this rule applies to
-repository admins as well.
+`bypass_actors` entry: the admin role (`RepositoryRole` 5, `bypass_mode: always`), so the
+factory's direct pushes land without a PR. Release PRs still need a passing `Fast Validation`.
 
 ### Queue ejections: wake, diagnose, re-enqueue once (cas-e369)
 
@@ -186,7 +186,7 @@ ref becomes unmergeable until it is fixed. GH #138 already renamed these jobs on
 run: Cassy dispatches the workflow once per frozen train tip, so no run is
 cancelled by a later merge. Both events select Commander journeys against the last release,
 run every registered script/CI-tier test, Commander vitest/typecheck/build,
-preflight, doctests and the complete Rust archive across six shards. Both run
+an advisory preflight and the complete Rust archive across six shards. Both run
 every test once with retries disabled and no label-based exclusions; the
 Full-set gate publishes each first native failure as a P0 repair issue for
 train and queue alike.
@@ -235,30 +235,17 @@ Missing artifacts, lookup failures, incompatible executables and release-plumbin
 tree changes keep source compilation. A job receipt is reusable only while its
 CLI artifact remains available. Every full-gate reuse still runs CLI smoke and
 the web asset rebuild/drift check, including when the job receipt also matches.
-CI tiers, web tests, journeys, Rust suite and doctests are already covered by
+CI tiers, web tests, journeys and the Rust suite are already covered by
 the full-set source proof and do not run again. The target is under eight
 minutes; the live release ledger records the measured result rather than assuming it. Train and queue wall clocks are
 measured from the GitHub run start through the required fan-in, and the daemon
 records them in the friction ledger once per train/run attempt.
 
-### macOS Check latency: a warm cache from main
+### macOS Check: deleted
 
-This section previously described a required Darwin check on each queue entry.
-That policy was superseded by the November 4 decision above: `macos-check` is
-now advisory and excluded from `merge_group`, including full-gate reuse.
-
-Its existing non-queue behavior is retained: protected PRs get a cheap hosted
-notice; main pushes maintain Darwin dependency caches; tag pushes, schedules
-and dispatches retain their compile checks. Only main saves the macOS cargo
-cache. On a queue-proven main tree, an exact dependency-cache hit skips Cargo;
-a miss compiles to seed it. This maintenance lane does not prove every landed
-source change on Darwin. `Release Prebuild/build-macos` is the pre-publish
-macOS proof and uses its own release profile/cache.
-
-The original cold-cache measurements (PR #1191: Linux about 8m20s, Darwin
-16m16s) explain that maintenance lane, but no longer describe queue latency.
-`scripts/ci_tiers/test-policy.py` checks both main-cache behavior and exclusion
-of ordinary and full-gate-reuse queue events.
+cas-4d76 deleted `macos-check`; it had no unique catches. `Release
+Prebuild/build-macos` is the pre-publish macOS proof and uses its own release
+profile/cache.
 
 ### Receipt implementation and evidence
 

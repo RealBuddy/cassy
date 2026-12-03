@@ -416,9 +416,15 @@ fn line_counts(repo: &Path, base: &str, head: &str) -> Result<[[usize; 2]; 3]> {
 }
 
 /// Resolve both refs to immutable commits before diffing; no shell interpolation.
+///
+/// `default_repo` (`owner/repo`) resolves the task's `GH #N` citations. Each
+/// GitHub issue the task cites gets a `Closes owner/repo#N` line, so GitHub
+/// closes it when the PR merges into the default branch (cas-1cfd).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn delivery_body(
     repo: &Path,
     task: Option<&Task>,
+    default_repo: Option<&str>,
     base: &str,
     head: &str,
     before: Option<&str>,
@@ -438,7 +444,7 @@ pub(crate) fn delivery_body(
         .and_then(|task| task.door)
         .map(|door| door.to_string())
         .unwrap_or_else(|| "not declared".into());
-    Ok(ReviewBody {
+    let mut body = ReviewBody {
         summary: &summary,
         before: before.unwrap_or(&before_default),
         after: after.unwrap_or(&after_default),
@@ -447,7 +453,22 @@ pub(crate) fn delivery_body(
         risk: &risk,
         door: &door,
     }
-    .render())
+    .render();
+    let issues = task
+        .map(|task| {
+            crate::github_issue_attach::parse_issue_refs(
+                &crate::github_issue_attach::task_brief_text(task),
+                default_repo,
+            )
+        })
+        .unwrap_or_default();
+    if !issues.is_empty() {
+        body.push_str("\n\n## Issues\n\n");
+        for issue in issues {
+            body.push_str(&format!("Closes {}\n", issue.display()));
+        }
+    }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -490,13 +511,19 @@ mod tests {
         let base = git(repo, &["rev-parse", "HEAD"]).unwrap();
         std::fs::write(repo.join("input.txt"), "after\n").unwrap();
         git(repo, &["commit", "-qam", "change"]).unwrap();
-        let mut task = Task::new("cas-fixture".into(), "Fixture".into());
+        // cas-1cfd: PR #2763 cited "(GH #2182)" only in its title and left
+        // the issue open after merging to main.
+        let mut task = Task::new(
+            "cas-fixture".into(),
+            "start close checks name the reused lane (GH #2182)".into(),
+        );
         task.risk = vec![cas_types::TaskRisk::BlastRadius];
         task.door = Some(cas_types::TaskDoor::OneWay);
         task.notes = "qa-bundle: /proof/qa/bundle.json\nqa-review-bundle: /review/qa/bundle.json".into();
         let body = delivery_body(
             repo,
             Some(&task),
+            Some("Richards-LLC/cassy"),
             &base,
             "HEAD",
             Some("fails"),
@@ -511,8 +538,10 @@ mod tests {
         assert!(body.contains("/review/qa/bundle.json"));
         assert!(body.contains("**Risk:** blast-radius"));
         assert!(body.contains("**Door:** one-way"));
-        assert!(delivery_body(repo, None, &base, "HEAD", None, None, None).is_ok());
-        assert!(delivery_body(repo, None, "missing-ref", "HEAD", None, None, None).is_err());
+        assert!(body.contains("Closes Richards-LLC/cassy#2182"), "{body}");
+        let untracked = delivery_body(repo, None, None, &base, "HEAD", None, None, None).unwrap();
+        assert!(!untracked.contains("Closes "), "{untracked}");
+        assert!(delivery_body(repo, None, None, "missing-ref", "HEAD", None, None, None).is_err());
     }
 
     fn two_commit_repo() -> (tempfile::TempDir, String, String) {

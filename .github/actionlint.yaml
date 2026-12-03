@@ -2,3 +2,5 @@ self-hosted-runner:
   labels:
     - cas-lane-light
     - cas-mac-release
+    - cas-mac-runner
+    - cas-ci-32core

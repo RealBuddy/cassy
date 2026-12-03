@@ -21,6 +21,8 @@ mod health;
 mod window;
 #[path = "ledger_time_sinks.rs"]
 mod time_sinks;
+#[path = "ledger_slips.rs"]
+mod slips;
 
 #[derive(Args)]
 pub struct ScorecardArgs {
@@ -36,6 +38,9 @@ pub struct ScorecardArgs {
     /// Read local rows only; do not pull from Cloud first
     #[arg(long)]
     offline: bool,
+    /// Refresh GitHub sensor rows for this bounded window before replaying it.
+    #[arg(long, requires = "since", conflicts_with = "offline")]
+    capture: bool,
     /// Measurement deadline for cross-machine park visibility (never a gate).
     #[arg(long, default_value_t = 10)]
     park_visibility_minutes: u32,
@@ -88,6 +93,9 @@ enum LedgerCommand {
 
 pub fn execute_scorecard(args: &ScorecardArgs, cli: &Cli, cas_root: &Path) -> Result<()> {
     if let (Some(since), Some(until)) = (args.since, args.until) {
+        if args.capture && since < until {
+            sensors::external(cas_root, Some(since), Some(until), false, &mut sensors::Sensors::default());
+        }
         let report = window::build(cas_root, since, until, args.park_visibility_minutes)?;
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
@@ -838,6 +846,8 @@ struct LedgerReport {
     /// Skills, guards, rules and gates the release changed, from git between its tags.
     changes: Measure<Vec<String>>,
     reviews: Vec<DeliveryReviews>,
+    /// Weekly per-project supervisor slips and the minutes they cost (cas-4f05).
+    slips: slips::Slips,
     /// Rubric scorers with cited hits (cas-a5eb); measurement only.
     scorers: Vec<scorers::Scorer>,
     sensors: sensors::Sensors,
@@ -937,6 +947,8 @@ fn build_report(cas_root: &Path, repo: &Path, release: Option<&str>) -> Result<L
     let reviews: Vec<_> = history.iter().filter(|e| e.task_id.as_ref()
         .is_some_and(|task| reviewed.contains(&(project_name(e), task.clone())))).cloned().collect();
     report.reviews = review_rows(&reviews);
+    report.slips = slips::compute(&history, slips::read(cas_root), repo,
+        |at| from.is_none_or(|from| at > from) && to.is_none_or(|to| at <= to));
     report.scorers = scorers::score(cas_root, repo, &report);
     report.sensors = sensors::local(cas_root, report.from, report.to, 10);
     let actors = crate::store::open_agent_store(cas_root).ok().and_then(|s| s.list(None).ok());
@@ -1118,6 +1130,7 @@ fn aggregate(
         merged: Vec::new(),
         changes: unknown("no repository read"),
         reviews: review_rows(events),
+        slips: slips::Slips::default(),
         scorers: Vec::new(),
         sensors: sensors::Sensors::default(),
         intervention_rows: Vec::new(),
@@ -1473,6 +1486,7 @@ fn render(report: &LedgerReport) -> String {
             let _ = writeln!(out, "    {}. {:?} {} {} ({})", index + 1, round.outcome, round.provenance, round.verification_id, when(round.at));
         }
     }
+    slips::render(&mut out, &report.slips);
     scorers::render(&mut out, &report.scorers);
     let _ = writeln!(out, "\nInterventions: {}", report.interventions_total);
     for (kind, count) in &report.interventions {
@@ -1674,7 +1688,7 @@ mod tests {
     use cas_store::{InterventionKind, NewQualityEvent};
     use chrono::TimeZone;
 
-    fn git_in(repo: &Path, args: &[&str]) {
+    pub(super) fn git_in(repo: &Path, args: &[&str]) {
         let status = Command::new("git")
             .current_dir(repo)
             .args(args)
@@ -2261,6 +2275,7 @@ mod tests {
     fn spend(harness: &str, model: &str, effort: &str, cached: u64) -> Option<cas_store::TurnSpend> {
         Some(cas_store::TurnSpend {
             harness: Some(harness.into()), model: Some(model.into()), effort: Some(effort.into()), cached_input_tokens: Some(cached),
+            ..Default::default()
         })
     }
 

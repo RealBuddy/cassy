@@ -42,6 +42,11 @@ Fields are `phase`, `receipts`, `files_touched`, `decisions` and `next_step`;
 For a database branch, ask the supervisor with `blocker=true`, task ID and
 reason. The supervisor writes `DATABASE_URL` to `.env.cas-db`; source it without
 printing or committing it.
+To read production data, do not ask: in a project with a production Neon branch,
+task start gives the line `. <worktree>/.env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`.
+That login is a read-only Postgres role, so Postgres refuses every write; owner
+URLs, `neonctl` credentials and `NEON_API_KEY` stay refused. Use it for SELECT
+only and never print or commit it.
 For an assigned QA-pass task, load `verification` and record your verdict with
 `verification action=qa_record task_id=<delivery-id>` and the round's ledger;
 that closes the QA task. `server_start`/`server_list`/`server_stop` (owned
@@ -60,9 +65,9 @@ follow [cross-machine proof logs](close-gate.md#cross-machine-proof-logs).
 ## Batch QA
 
 In qa.mode=batch (the default) the release's batch QA round at the frozen tip
-is the only walk; per-task QA evidence applies only in the opt-in
-qa.mode=per_task. A batch park opens no per-task round. Capture
-visual before/after evidence while building. The supervisor owns the release's one
+is the only journey walk. A rendered delivery still needs a strict visual sweep
+and a PASS or FAIL ledger row citing its changed-state screenshot at park.
+A batch park opens no per-task round. The supervisor owns the release's one
 epic-tip candidate, shared PASS ledger and `verification action=batch_receipt`.
 In qa.mode=batch, QA receipts retry ordinary close using existing merge approvals. A QA receipt cannot replace a missing code approval; the worker does nothing.
 Explicit `qa_request` reviews remain available.

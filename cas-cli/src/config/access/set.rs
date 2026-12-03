@@ -381,6 +381,39 @@ impl Config {
                         "Invalid boolean value for factory.auto_route_builds: {value}"
                     )))?;
             }
+            "factory.autostaff.enabled" | "factory.autostaff.require_github_issue" | "factory.autostaff.bugs_only" => {
+                let flag: bool = value.parse().map_err(|_| MemError::Parse(format!("Invalid boolean value for {key}: {value}")))?;
+                let policy = &mut self.factory.get_or_insert_with(FactoryConfig::default).autostaff;
+                match key {
+                    "factory.autostaff.enabled" => policy.enabled = flag,
+                    "factory.autostaff.require_github_issue" => policy.require_github_issue = flag,
+                    _ => policy.bugs_only = flag,
+                }
+            }
+            "factory.autostaff.max_workers" | "factory.autostaff.max_priority" => {
+                let number: u8 = value.parse().map_err(|_| MemError::Parse(format!("Invalid integer for {key}: {value}")))?;
+                if key.ends_with("max_priority") && number > 4 {
+                    return Err(MemError::Parse(format!("{key} must be between 0 and 4")));
+                }
+                let policy = &mut self.factory.get_or_insert_with(FactoryConfig::default).autostaff;
+                match key {
+                    "factory.autostaff.max_workers" => policy.max_workers = number.into(),
+                    _ => policy.max_priority = number,
+                }
+            }
+            "factory.autostaff.target" | "factory.autostaff.cli" | "factory.autostaff.model" | "factory.autostaff.effort" => {
+                let policy = &mut self.factory.get_or_insert_with(FactoryConfig::default).autostaff;
+                let value = value.trim().to_string();
+                match key {
+                    "factory.autostaff.target" if value.is_empty() => {
+                        return Err(MemError::Parse(format!("{key} must name a branch")));
+                    }
+                    "factory.autostaff.target" => policy.target = value,
+                    "factory.autostaff.cli" => policy.cli = value,
+                    "factory.autostaff.model" => policy.model = value,
+                    _ => policy.effort = value,
+                }
+            }
             "factory.build_guard.max_load_ratio"
             | "factory.build_guard.max_cpu_pressure_percent"
             | "factory.build_guard.max_memory_pressure_percent" => {

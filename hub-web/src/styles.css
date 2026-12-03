@@ -3524,6 +3524,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
    the name's 1000 because even a sub-pixel loss shows the name's ellipsis. The
    open row's machine name clips too: the one-line card cannot wrap it. */
 .project-card .supervisor-version { display: block; flex: 0 10000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.project-card .supervisor-version.runtime-warning { flex-shrink: 1; }
 .project-card .conversation-row:is(:focus-visible, [aria-current="true"]) .conversation-machine-name { overflow: hidden; text-overflow: ellipsis; }
 .project-card .conversation-supervisor-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-soft); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-mono); }
 .project-card .conversation-when { font-family: var(--font-mono); }
@@ -3612,6 +3613,12 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-reload button { min-height: var(--rail-item-min); padding: var(--space-2); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); background: var(--bg-panel); color: var(--color-action); font: inherit; cursor: pointer; }
 .conversation-reload p { margin: 0; overflow-wrap: anywhere; }
 .conversation-reload-receipt { flex-basis: 100%; }
+/* The confirmation reads question first, then Cancel (secondary) and the command (primary, last). */
+.conversation-reload.confirming { row-gap: var(--space-2); }
+.conversation-reload.confirming .conversation-reload-receipt { order: -1; color: var(--ink); }
+.conversation-reload.confirming button { padding-inline: var(--space-4); border-radius: var(--radius-pill); }
+.conversation-reload.confirming button:not(.primary) { border-color: var(--line-strong); color: var(--ink); }
+.conversation-reload button.primary { width: auto; border-color: transparent; color: var(--you-fg); background: var(--you-bg); font-weight: var(--weight-semibold); }
 .conversation-reload button:disabled { color: var(--ink-mid); cursor: default; }
 .supervisor-command-palette > strong { display: block; margin-block-end: var(--space-2); font-size: var(--fs-meta); }
 .supervisor-command-palette > button {

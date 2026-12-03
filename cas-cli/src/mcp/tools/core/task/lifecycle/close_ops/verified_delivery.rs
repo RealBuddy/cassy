@@ -144,6 +144,46 @@ pub(super) fn current(
     }))
 }
 
+pub(super) fn landed_takeover(
+    root: &std::path::Path,
+    repo: &std::path::Path,
+    task: &Task,
+    target: &str,
+) -> Result<Option<(String, String)>, String> {
+    let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref() else {
+        return Ok(None);
+    };
+    let verdict = crate::store::open_verification_store(root)
+        .map_err(|error| format!("Cannot open takeover verification store: {error}"))?
+        .get_latest_for_task(&task.id)
+        .map_err(|error| format!("Cannot read takeover verification: {error}"))?;
+    let Some(verdict) = verdict.filter(|verdict|
+        verdict.verification_type == VerificationType::Task
+            && verdict.status == VerificationStatus::Approved)
+    else { return Ok(None) };
+    let Some(dispatch_id) = verdict.dispatch_id.as_deref() else { return Ok(None) };
+    let dispatch = cas_store::get_verification_dispatch(root, dispatch_id)
+        .map_err(|error| format!("Cannot read takeover dispatch: {error}"))?;
+    let Some(candidate) = premerge_verification::candidate_for_dispatch(root, &dispatch)?
+    else { return Ok(None) };
+    if candidate.task_id != task.id
+        || candidate.source_sha == anchor
+        || !task.deliverables.historical_factory_branch_anchors.contains(&candidate.source_sha)
+    {
+        return Ok(None);
+    }
+    if task.delivery_mode != cas_types::DeliveryMode::LocalMerge && origin_remote_configured(repo) {
+        fetch_parent_branch_best_effort(repo, remote_branch_name(target));
+    }
+    let reference = if origin_remote_configured(repo) {
+        preferred_live_target_ref_for_delivery(repo, target, task.delivery_mode).0
+    } else {
+        target.to_string()
+    };
+    Ok(git_commit_is_ancestor(repo, anchor, &reference)
+        .then(|| (dispatch.id, anchor.to_string())))
+}
+
 impl ReviewedDelivery {
     fn premerge_source_is_contained(
         &self,
@@ -162,10 +202,13 @@ impl ReviewedDelivery {
             || (crate::qa_batch::release_close::delivery_base(repo, &candidate.source_sha, target).is_some()
                 && task.deliverables.factory_branch_start.as_ref().is_some_and(|start|
                     start.work_target.target_branch == candidate.target_branch));
+        // cas-b811: a correction pushed onto the parked lane is what the
+        // candidate reviewed and the merge landed. The parked anchor must sit
+        // inside that reviewed source; a later or unrelated anchor still refuses.
         if candidate.task_id != task.id
             || !target_matches
-            || task.deliverables.factory_branch_anchor.as_deref()
-                != Some(candidate.source_sha.as_str())
+            || !task.deliverables.factory_branch_anchor.as_deref()
+                .is_some_and(|anchor| git_commit_is_ancestor(repo, anchor, &candidate.source_sha))
             || !git_commit_is_ancestor(repo, &candidate.source_sha, &landed)
             || !git_stdout_lines(
                 repo,

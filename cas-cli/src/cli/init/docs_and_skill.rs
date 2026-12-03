@@ -25,14 +25,21 @@ Deliverables: use `cas-sow-delivery-report` for SOW deliveries, `cas-feature-rep
 Release notes: when a merge reaches `staging` or `main` and docs/release-notes/RUBRIC.md exists, use the `cas-release-notes` skill and follow docs/release-notes/RUBRIC.md."#;
 
 /// The Claude Code directive: import the neutral AGENTS.md block, plus the
-/// one Claude-only instruction (the ToolSearch schema bootstrap).
-const CLAUDE_DIRECTIVE_CONTENT: &str = r#"@AGENTS.md
-
-Claude Code: load the Cassy tool schemas once per session with ToolSearch(query="select:mcp__cas__task,mcp__cas__memory,mcp__cas__search"). ToolSearch only loads the schema — it does not call the tool. Once it succeeds, call `mcp__cas__task` etc. directly; never re-run ToolSearch for a tool already resolved."#;
+/// one Claude-only instruction (the ToolSearch schema bootstrap). The two
+/// role lists come from `cas_types::tool_contract`, the same lists the MCP
+/// server instructions and launch contracts name (cas-b538).
+fn claude_directive_content() -> String {
+    use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TOOLS, toolsearch_query};
+    let worker = toolsearch_query("mcp__cas__", WORKER_TOOLS);
+    let supervisor = toolsearch_query("mcp__cas__", SUPERVISOR_TOOLS);
+    format!(
+        "@AGENTS.md\n\nClaude Code: load the Cassy tool schemas once per session with ToolSearch(query=\"{worker}\"); a factory supervisor uses ToolSearch(query=\"{supervisor}\"). ToolSearch only loads the schema — it does not call the tool. Once it succeeds, call `mcp__cas__task` etc. directly; never re-run ToolSearch for a tool already resolved."
+    )
+}
 
 /// Build the CLAUDE.md managed section with markers.
 pub(crate) fn build_cas_section() -> String {
-    format!("{CAS_SECTION_BEGIN}\n{CLAUDE_DIRECTIVE_CONTENT}\n{CAS_SECTION_END}")
+    format!("{CAS_SECTION_BEGIN}\n{}\n{CAS_SECTION_END}", claude_directive_content())
 }
 
 /// Build the AGENTS.md managed section with markers.
@@ -408,19 +415,6 @@ mod tests {
     use super::*;
     use crate::test_support::TestEnvGuard;
     use std::fs;
-
-    /// The managed block must document the ToolSearch bootstrap query so that
-    /// Claude knows how to load MCP schemas before calling task/memory/search.
-    #[test]
-    fn template_documents_toolsearch_bootstrap() {
-        let section = build_cas_section();
-        assert!(
-            section.contains(
-                r#"ToolSearch(query="select:mcp__cas__task,mcp__cas__memory,mcp__cas__search")"#
-            ),
-            "Managed block must contain the exact ToolSearch bootstrap query; got:\n{section}"
-        );
-    }
 
     /// cas-e7c8: a haiku/low-tier worker never got past the ToolSearch
     /// discovery step — it re-ran ToolSearch 7+ times instead of calling

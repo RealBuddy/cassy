@@ -6,7 +6,6 @@ use cas_types::{Agent, AgentRole, AgentStatus, Task};
 fn cas_5c2c_round2_sessionless_owner_receives_lifecycle() {
     use crate::mcp::tools::core::task::lifecycle::supervisor_push::{
         LifecyclePushResult, LifecycleTransition, emit_task_lifecycle_transition,
-        prepare_task_lifecycle_outbox,
     };
     let home = tempfile::TempDir::new().unwrap();
     let _env = crate::test_support::TestEnvGuard::with_optional_vars(&[
@@ -26,21 +25,6 @@ fn cas_5c2c_round2_sessionless_owner_receives_lifecycle() {
     let mut worker = Agent::new_with_role("worker".into(), "worker".into(), AgentRole::Worker);
     worker.factory_session = Some("unstamped-owner-session".into());
     agents.register(&worker).unwrap();
-    let prepared = prepare_task_lifecycle_outbox(
-        agents.as_ref(),
-        "cas-sessionless",
-        "Sessionless",
-        cas_types::TaskStatus::Open,
-        cas_types::TaskStatus::InProgress,
-        "worker",
-        None,
-        LifecycleTransition::Started,
-        "once",
-    );
-    assert!(
-        prepared.is_some(),
-        "GH1171: the sole live sessionless supervisor owns this transition"
-    );
     let sq = crate::store::open_supervisor_queue_store(&root).unwrap();
     let pq = open_prompt_queue_store(&root).unwrap();
     let result = emit_task_lifecycle_transition(
@@ -49,11 +33,11 @@ fn cas_5c2c_round2_sessionless_owner_receives_lifecycle() {
         agents.as_ref(),
         "cas-sessionless",
         "Sessionless",
-        cas_types::TaskStatus::Open,
         cas_types::TaskStatus::InProgress,
+        cas_types::TaskStatus::Closed,
         "worker",
         None,
-        LifecycleTransition::Started,
+        LifecycleTransition::Closed,
         "once",
     )
     .unwrap();
@@ -68,18 +52,23 @@ fn cas_5c2c_round2_sessionless_owner_receives_lifecycle() {
         ))
         .unwrap();
     assert!(
-        prepare_task_lifecycle_outbox(
-            agents.as_ref(),
-            "cas-ambiguous",
-            "Ambiguous",
-            cas_types::TaskStatus::Open,
-            cas_types::TaskStatus::InProgress,
-            "worker",
-            None,
-            LifecycleTransition::Started,
-            "once",
-        )
-        .is_none(),
+        matches!(
+            emit_task_lifecycle_transition(
+                sq.as_ref(),
+                Some(pq.as_ref()),
+                agents.as_ref(),
+                "cas-ambiguous",
+                "Ambiguous",
+                cas_types::TaskStatus::InProgress,
+                cas_types::TaskStatus::Closed,
+                "worker",
+                None,
+                LifecycleTransition::Closed,
+                "once",
+            )
+            .unwrap(),
+            LifecyclePushResult::NoSupervisor
+        ),
         "multiple sessionless supervisors remain ambiguous"
     );
 }
@@ -236,11 +225,11 @@ fn cas_5c2c_review_pending_lifecycle_does_not_follow_unrelated_peer() {
         agents.as_ref(),
         "cas-fresh",
         "Fresh",
-        cas_types::TaskStatus::Open,
         cas_types::TaskStatus::InProgress,
+        cas_types::TaskStatus::Closed,
         "worker",
         None,
-        LifecycleTransition::Started,
+        LifecycleTransition::Closed,
         "fresh",
     )
     .unwrap();

@@ -2038,10 +2038,12 @@ impl CasCore {
             task.priority = priority;
         }
 
-        if triaged_labels != task.labels {
-            task.labels = triaged_labels;
+        let previous_labels = if triaged_labels != task.labels {
             changes.push("labels");
-        }
+            Some(std::mem::replace(&mut task.labels, triaged_labels))
+        } else {
+            None
+        };
 
         if let Some(description) = req.description {
             task.description = description;
@@ -2199,8 +2201,12 @@ impl CasCore {
 
         // Track warnings to include in response
         let mut warnings: Vec<String> = Vec::new();
+        if changes.contains(&"risk") || changes.contains(&"title") {
+            warnings.extend(crate::factory_build_routing::platform_prefix_warning(&task.title, &task.risk));
+        }
         let _source_admission = if req.assignee.as_deref().is_some_and(|assignee| !assignee.trim().is_empty())
             || changes.contains(&"external_ref")
+            || (supervisor_override && task.external_ref.as_deref().and_then(crate::cloud::peer_claims::github_source_key).is_some())
         {
             let admission = self.task_source_admission_for(&task,
                 supervisor_override.then_some(proof_scope_fix_reason.unwrap_or(""))).await?;
@@ -3078,6 +3084,12 @@ impl CasCore {
             record_source_rebind(&self.cas_root, &task.id, audit);
         }
 
+        if let Some(previous) = previous_labels {
+            crate::efficiency_facts::finding_reclassified(
+                &self.cas_root, &task.id, &previous, &task.labels, chrono::Utc::now(),
+            );
+        }
+
         crate::epic_design_review::observe(&self.cas_root, &task.id)
             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR,
                 format!("Task updated, but epic design review trigger could not be evaluated: {error}")))?;
@@ -3247,14 +3259,11 @@ impl CasCore {
             }
         }
 
-        // cas-062d: push blocked / ready-reopened transitions.
+        // cas-062d: push blocked / closed transitions.
         if let Some((old_st, new_st)) = lifecycle_status_change {
             use crate::mcp::tools::core::task::lifecycle::supervisor_push::LifecycleTransition;
             let kind = match new_st {
                 TaskStatus::Blocked => Some(LifecycleTransition::Blocked),
-                TaskStatus::Open if matches!(old_st, TaskStatus::Blocked | TaskStatus::Closed) => {
-                    Some(LifecycleTransition::ReadyReopened)
-                }
                 TaskStatus::Closed => Some(LifecycleTransition::Closed),
                 _ => None,
             };
@@ -3440,6 +3449,24 @@ mod status_transition_tests {
         assert_eq!(stored.priority, Priority(2));
         assert!(stored.labels.iter().any(|l| l == "incident"));
         assert_eq!(stored.design, "x");
+        let observations = || -> i64 {
+            let db = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
+            if !db.table_exists(None, "efficiency_observations").unwrap() {
+                return 0;
+            }
+            db.query_row(
+                "SELECT count(*) FROM efficiency_observations WHERE kind='finding_judged_theoretical'
+                 AND json_extract(payload,'$.task_id')=?1",
+                [&task.id], |row| row.get(0),
+            ).unwrap()
+        };
+        assert_eq!(observations(), 0);
+        let theoretical: TaskUpdateRequest = serde_json::from_value(serde_json::json!({
+            "id": task.id, "labels": "reach:theoretical",
+        })).unwrap();
+        core.cas_task_update(Parameters(theoretical)).await.unwrap();
+        assert!(tasks.get(&task.id).unwrap().labels.iter().any(|label| label == "reach:theoretical"));
+        assert_eq!(observations(), 1);
     }
 
     #[tokio::test]

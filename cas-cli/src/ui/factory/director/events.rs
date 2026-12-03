@@ -17,18 +17,10 @@ use chrono::{DateTime, Utc};
 /// so a silent supervisor is nudged without producing a notification storm.
 pub(crate) const SUPERVISOR_STALL_REFIRE_SECS: i64 = 10 * 60;
 
-/// The same ready-work proposal must not repeatedly consume supervisor turns.
-const ASSIGN_READY_WORK_COOLDOWN_SECS: i64 = 30 * 60;
-
 /// cas-7456 (GH #1302 D): silence after which an unanswered supervisor-idle
 /// page also reaches the operator, once per silence episode. Two supervisors
 /// idled 11–12 h overnight while the page re-fired into a pane nobody read.
 pub(crate) const SUPERVISOR_IDLE_OPERATOR_PAGE_SECS: i64 = 2 * 60 * 60;
-
-/// cas-f65c: ready-work wakes the supervisor leaves unanswered before the
-/// daemon staffs the work itself. The factory sat idle for hours overnight
-/// three nights running while its supervisor waited on the operator.
-const DAEMON_STAFF_AFTER_UNANSWERED_WAKES: u32 = 2;
 
 /// Concrete next action the supervisor owns while a focused epic is stalled.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +41,6 @@ pub enum SupervisorActionableState {
     MergeQueue {
         branches: Vec<(String, String, String)>,
         merged_close_blocked: Vec<MergedCloseBlockedTask>,
-    },
-    AssignReadyWork {
-        task_ids: Vec<String>,
-        idle_workers: Vec<String>,
     },
     AssembleGatePipeline {
         epic_id: String,
@@ -95,28 +83,6 @@ impl SupervisorActionableState {
                     render_merged_close_blocked(merged_close_blocked, tool_prefix)
                 );
                 format!("{unmerged}\n{merged}")
-            }
-            Self::AssignReadyWork {
-                task_ids,
-                idle_workers,
-            } => {
-                // A session-wide ready queue can be long (134 tasks in GH
-                // #1302); name the first few and count the rest.
-                const NAMED: usize = 10;
-                let mut tasks = task_ids.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
-                if task_ids.len() > NAMED {
-                    tasks.push_str(&format!(" and {} more", task_ids.len() - NAMED));
-                }
-                if idle_workers.is_empty() {
-                    format!(
-                        "Drive to the exit: spawn worker(s) for ready/open task(s) {tasks} now, one task per fresh worker."
-                    )
-                } else {
-                    format!(
-                        "Drive to the exit: assign ready/open task(s) {tasks} to idle worker(s) {} now.",
-                        idle_workers.join(", ")
-                    )
-                }
             }
             Self::AssembleGatePipeline { epic_id } => format!(
                 "Drive to the exit: all children of {epic_id} are terminal -> assemble the epic branch, run the integration gate, and queue the release/PR pipeline."
@@ -243,17 +209,6 @@ pub struct SupervisorStallTracker {
     /// A due release verdict shares this one-wake record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_merged_close_blocked_key: Option<String>,
-    /// Recent delivered assignment texts, retained across supervisor activity
-    /// and metadata reloads. Pruned at the assignment cooldown boundary.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub recent_assignment_wakes: HashMap<String, DateTime<Utc>>,
-    /// Wakes delivered since the supervisor's last activity (cas-f65c).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub unanswered_wakes: u32,
-}
-
-fn is_zero(value: &u32) -> bool {
-    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,9 +218,6 @@ pub(crate) struct SupervisorStallObservation {
     /// This wake must also reach the operator (GH #1302 D): the silence
     /// episode it belongs to, named by the supervisor's last activity.
     pub operator_page_episode: Option<DateTime<Utc>>,
-    /// The supervisor left earlier ready-work wakes unanswered, so the daemon
-    /// staffs this wake's ready tasks itself (cas-f65c).
-    pub daemon_staff: bool,
 }
 
 impl SupervisorStallTracker {
@@ -285,7 +237,6 @@ impl SupervisorStallTracker {
             self.actionable_idle_secs = 0;
             self.actionable_idle_started_at = None;
             self.last_wake_at = None;
-            self.unanswered_wakes = 0;
             self.last_supervisor_activity_at = last_supervisor_mcp_call_at;
         }
 
@@ -315,23 +266,10 @@ impl SupervisorStallTracker {
         let merged_state_repeated = merged_key.as_ref().is_some_and(|key| {
             self.last_merged_close_blocked_key.as_ref() == Some(key)
         });
-        let assignment_key = actionable.as_ref().and_then(|action| {
-            matches!(action, SupervisorActionableState::AssignReadyWork { .. })
-                .then(|| action.next_step_text())
-        });
-        self.recent_assignment_wakes.retain(|_, at| {
-            (now - *at).num_seconds() < ASSIGN_READY_WORK_COOLDOWN_SECS
-        });
-        let assignment_recent = assignment_key.as_ref()
-            .is_some_and(|key| self.recent_assignment_wakes.contains_key(key));
         // gate[W-03 watchdog]: Director SupervisorStalled actionable-idle wake
-        let wake = if condition_true && silent && current_secs >= stall_after_secs.max(60) && refire_due && !merged_state_repeated && !assignment_recent {
+        let wake = if condition_true && silent && current_secs >= stall_after_secs.max(60) && refire_due && !merged_state_repeated {
             self.last_wake_at = Some(now);
-            self.unanswered_wakes = self.unanswered_wakes.saturating_add(1);
             self.last_merged_close_blocked_key = merged_key;
-            if let Some(key) = assignment_key {
-                self.recent_assignment_wakes.insert(key, now);
-            }
             actionable
         } else {
             if merged_key.is_none() {
@@ -348,14 +286,10 @@ impl SupervisorStallTracker {
             wake.is_some() && (now - *last).num_seconds() >= SUPERVISOR_IDLE_OPERATOR_PAGE_SECS
         });
 
-        let daemon_staff = self.unanswered_wakes > DAEMON_STAFF_AFTER_UNANSWERED_WAKES
-            && matches!(wake, Some(SupervisorActionableState::AssignReadyWork { .. }));
-
         SupervisorStallObservation {
             wake,
             actionable_idle_secs: current_secs,
             operator_page_episode,
-            daemon_staff,
         }
     }
 
@@ -673,8 +607,6 @@ pub(crate) fn supervisor_actionable_state(
     focused_epic_id: Option<&str>,
     supervisor_name: &str,
     held_workers: &HashSet<String>,
-    now: DateTime<Utc>,
-    idle_after_secs: u64,
     resolve_branch_tip: impl FnMut(&str) -> Option<String>,
 ) -> Option<SupervisorActionableState> {
     supervisor_actionable_state_with_merge_classifier(
@@ -682,8 +614,6 @@ pub(crate) fn supervisor_actionable_state(
         focused_epic_id,
         supervisor_name,
         held_workers,
-        now,
-        idle_after_secs,
         resolve_branch_tip,
         |_, _, _, _| None,
     )
@@ -700,8 +630,6 @@ pub(crate) fn supervisor_actionable_state_with_merge_classifier(
     focused_epic_id: Option<&str>,
     supervisor_name: &str,
     held_workers: &HashSet<String>,
-    now: DateTime<Utc>,
-    idle_after_secs: u64,
     resolve_branch_tip: impl FnMut(&str) -> Option<String>,
     classify_merged_close_blocked: impl FnMut(
         &TaskSummary,
@@ -716,8 +644,6 @@ pub(crate) fn supervisor_actionable_state_with_merge_classifier(
         focused_epic_id,
         supervisor_name,
         held_workers,
-        now,
-        idle_after_secs,
         |_, worker| {
             let branch = format!("factory/{worker}");
             let tip = resolve_branch_tip(&branch);
@@ -734,39 +660,16 @@ pub(crate) fn supervisor_actionable_state_with_merge_classifier(
 /// (GH #896). A held worker is always a hold, with or without the classifier.
 /// `resolve_delivery` names each parked task's delivery branch and commit
 /// (production: [`task_delivery_ref`] over the task store, cas-58d3).
-#[allow(clippy::too_many_arguments)]
+///
+/// cas-ee0a: only the focused epic's exit steps (merge, close, assemble) are
+/// supervisor stalls. A ready backlog alone is not: the operator decides what
+/// runs, and the old "spawn/assign ready work" nudge woke supervisors all
+/// night without staffing anything.
 pub(crate) fn supervisor_actionable_state_with_classifiers(
     data: &DirectorData,
     focused_epic_id: Option<&str>,
     supervisor_name: &str,
     held_workers: &HashSet<String>,
-    now: DateTime<Utc>,
-    idle_after_secs: u64,
-    resolve_delivery: impl FnMut(&TaskSummary, &str) -> (String, Option<String>),
-    classify_merged_close_blocked: impl FnMut(
-        &TaskSummary,
-        &str,
-        &str,
-        Option<&str>,
-    ) -> Option<MergedCloseBlockedTask>,
-    classify_delivery_hold: impl FnMut(&TaskSummary, &str) -> Option<DeliveryHold>,
-) -> Option<SupervisorActionableState> {
-    supervisor_actionable_state_with_ownership(
-        data, focused_epic_id, supervisor_name, held_workers, now, idle_after_secs,
-        resolve_delivery, classify_merged_close_blocked, classify_delivery_hold, |_| true,
-    )
-}
-
-/// The production stall check also requires fresh assignment ownership evidence.
-/// The predicate is a lookup only: split/claim reads belong on the external lane.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn supervisor_actionable_state_with_ownership(
-    data: &DirectorData,
-    focused_epic_id: Option<&str>,
-    supervisor_name: &str,
-    held_workers: &HashSet<String>,
-    now: DateTime<Utc>,
-    idle_after_secs: u64,
     mut resolve_delivery: impl FnMut(&TaskSummary, &str) -> (String, Option<String>),
     mut classify_merged_close_blocked: impl FnMut(
         &TaskSummary,
@@ -775,9 +678,8 @@ pub(crate) fn supervisor_actionable_state_with_ownership(
         Option<&str>,
     ) -> Option<MergedCloseBlockedTask>,
     mut classify_delivery_hold: impl FnMut(&TaskSummary, &str) -> Option<DeliveryHold>,
-    mut can_assign: impl FnMut(&TaskSummary) -> bool,
 ) -> Option<SupervisorActionableState> {
-    let focused_open_epic = focused_epic_id.filter(|epic_id| {
+    let epic_id = focused_epic_id.filter(|epic_id| {
         data.epic_tasks.iter().any(|epic| {
             epic.id == *epic_id
                 && matches!(
@@ -785,127 +687,16 @@ pub(crate) fn supervisor_actionable_state_with_ownership(
                     TaskStatus::Open | TaskStatus::InProgress | TaskStatus::Blocked
                 )
         })
-    });
-    if let Some(epic_id) = focused_open_epic
-        && let Some(state) = focused_epic_exit_state(
-            data,
-            epic_id,
-            supervisor_name,
-            held_workers,
-            &mut resolve_delivery,
-            &mut classify_merged_close_blocked,
-            &mut classify_delivery_hold,
-        )
-    {
-        return Some(state);
-    }
-
-    // cas-6577: only name work `task action=start` would accept. A task
-    // behind an open `requires_start` prerequisite is refused at start, so
-    // recommending it produces a false wake and a wrong instruction.
-    let mut ready_ids = |in_scope: &dyn Fn(&TaskSummary) -> bool| {
-        let mut ids = data
-            .ready_tasks
-            .iter()
-            .filter(|task| {
-                task.status == TaskStatus::Open
-                    && task.task_type != cas_types::TaskType::Gate
-                    && task.assignee.is_none()
-                    && !data.start_gated_task_ids.contains(&task.id)
-                    && can_assign(task)
-            })
-            .filter(|task| in_scope(task))
-            .map(|task| task.id.clone())
-            .collect::<Vec<_>>();
-        ids.sort();
-        ids
-    };
-    // Focus is the first assignment boundary. An idle worker never authorizes
-    // the epic-less historical backlog (GH #1432), but a focus that has no
-    // ready work, e.g. a frozen train waiting on the operator, must not hide
-    // ready children of other open epics (cas-f65c).
-    let focused = focused_open_epic
-        .map(|epic_id| ready_ids(&|task| task.epic.as_deref() == Some(epic_id)))
-        .unwrap_or_default();
-    let task_ids = if focused.is_empty() {
-        ready_ids(&|task| {
-            task.epic.as_deref().is_some_and(|epic_id| {
-                data.epic_tasks.iter().any(|epic| {
-                    epic.id == epic_id
-                        && matches!(epic.status, TaskStatus::Open | TaskStatus::InProgress)
-                })
-            })
-        })
-    } else {
-        focused
-    };
-    if task_ids.is_empty() {
-        return None;
-    }
-
-    // cas-7456 (GH #1302 C): a Blocked task waits on someone else, so it does
-    // not keep its worker busy. Counting it hid that worker from the idle list
-    // and silenced the ready-work page.
-    let assigned_workers = data
-        .ready_tasks
-        .iter()
-        .chain(data.in_progress_tasks.iter())
-        .filter(|task| task.status != TaskStatus::Blocked)
-        .filter_map(|task| task.assignee.as_deref())
-        .flat_map(|assignee| {
-            std::iter::once(assignee.to_string()).chain(
-                data.agent_id_to_name
-                    .get(assignee)
-                    .cloned()
-                    .into_iter(),
-            )
-        })
-        .collect::<HashSet<_>>();
-    let pending_reviewers = data.agents.iter()
-        .filter_map(|agent| agent.active_lease.as_ref()?.pending_qa.as_ref())
-        .filter(|pass| pass.deadline_at > now)
-        .filter_map(|pass| pass.reviewer_agent_id.as_deref())
-        .collect::<HashSet<_>>();
-    let free_workers = data
-        .agents
-        .iter()
-        .filter(|agent| {
-            agent.name != supervisor_name
-                && agent.current_task.is_none()
-                && !agent.qa_reviewer_between_rounds
-                && !pending_reviewers.contains(agent.id.as_str())
-                && !pending_reviewers.contains(agent.name.as_str())
-                && !held_workers.contains(&agent.name)
-                && !held_workers.contains(&agent.id)
-                && matches!(agent.status, cas_types::AgentStatus::Active | cas_types::AgentStatus::Idle)
-                && !assigned_workers.contains(&agent.name)
-                && !assigned_workers.contains(&agent.id)
-        })
-        .collect::<Vec<_>>();
-    let mut idle_workers = free_workers
-        .iter()
-        .filter(|agent| {
-            let baseline = agent
-                .latest_activity
-                .as_ref()
-                .map(|(_, at)| *at)
-                .unwrap_or(agent.registered_at)
-                .max(agent.registered_at);
-            (now - baseline).num_seconds() >= idle_after_secs as i64
-        })
-        .map(|agent| agent.name.clone())
-        .collect::<Vec<_>>();
-    idle_workers.sort();
-    // A free worker still inside its idle grace may pick the work up itself.
-    // cas-f65c: no free worker at all is not "nothing to do"; the ready work
-    // asks for fresh workers, and the relay checks worker capacity.
-    if idle_workers.is_empty() && !free_workers.is_empty() {
-        return None;
-    }
-    Some(SupervisorActionableState::AssignReadyWork {
-        task_ids,
-        idle_workers,
-    })
+    })?;
+    focused_epic_exit_state(
+        data,
+        epic_id,
+        supervisor_name,
+        held_workers,
+        &mut resolve_delivery,
+        &mut classify_merged_close_blocked,
+        &mut classify_delivery_hold,
+    )
 }
 
 /// The focused epic's own exit steps, in priority order: its parked
@@ -1092,8 +883,6 @@ pub enum DirectorEvent {
         /// the silence episode by the supervisor's last activity; the operator
         /// turn is deduped on it (cas-b080).
         operator_page_episode: Option<DateTime<Utc>>,
-        /// The daemon staffs the ready tasks itself (cas-f65c).
-        daemon_staff: bool,
     },
     /// A task was assigned to a worker
     TaskAssigned {

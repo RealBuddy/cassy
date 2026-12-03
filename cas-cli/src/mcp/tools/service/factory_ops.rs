@@ -952,6 +952,9 @@ struct ShutdownWorkerSnapshot {
     unsafe_worktree: bool,
     /// The worker's checkout, when it is on disk (cas-2879 rescue).
     clone_path: Option<std::path::PathBuf>,
+    /// The checkout is the project's own working tree, shared with the
+    /// supervisor, not a worker worktree (GH #2515).
+    shared_checkout: bool,
 }
 
 /// The task rows the shutdown safety check judges, or why they are unreadable.
@@ -1011,6 +1014,15 @@ impl ShutdownWorkerSnapshot {
         let Some(path) = self.clone_path.as_deref() else {
             return Some(format!("{worker}: no worktree on disk; nothing to preserve"));
         };
+        // GH #2515: the project's own checkout holds the operator's and the
+        // supervisor's files too, and shutdown never removes it. A rescue ref
+        // would publish all of them to origin, so the work stays where it is.
+        if self.shared_checkout {
+            return Some(format!(
+                "{worker}: shared project checkout {} is kept on disk; no rescue ref was written or pushed",
+                path.display()
+            ));
+        }
         let git = crate::worktree::GitOperations::new(path.to_path_buf());
         Some(match git.rescue_unpushed_work(worker, None, "HEAD", Some(path)) {
             Ok(Some(work)) => format!("{worker}: {}", work.describe()),
@@ -1076,27 +1088,29 @@ fn shutdown_worker_snapshot(
         .map(str::to_string)
         .collect::<Vec<_>>();
 
-    let (worktree_state, worktree_cleanup_verdict, unsafe_worktree, clone_path) =
+    let (worktree_state, worktree_cleanup_verdict, unsafe_worktree, clone_path, shared_checkout) =
         match resolve_worker_clone_path(cas_root, worker) {
             WorkerClonePathResolve::Ready(path) => {
                 let (state, unsafe_worktree) =
                     shutdown_worktree_safety(&path, local_merge_delivery, &target_branches);
                 // Non-isolated workers share the project checkout; teardown
                 // only removes manager-owned worker worktrees.
-                let verdict = if cas_root.parent().is_some_and(|project| {
+                let shared_checkout = cas_root.parent().is_some_and(|project| {
                     project.canonicalize().ok() == path.canonicalize().ok()
-                }) {
+                });
+                let verdict = if shared_checkout {
                     format!("worktree {} kept (shared checkout)", path.display())
                 } else {
-                    shutdown_worktree_cleanup_verdict(&path, !assigned.is_empty())
+                    shutdown_worktree_cleanup_verdict(cas_root, &path, !assigned.is_empty())
                 };
-                (state, verdict, unsafe_worktree, Some(path))
+                (state, verdict, unsafe_worktree, Some(path), shared_checkout)
             }
             WorkerClonePathResolve::NotOnDisk { candidate, .. } => (
                 format!("worktree={} (not present)", candidate.display()),
                 "worktree absent (nothing to remove)".to_string(),
                 false,
                 None,
+                false,
             ),
         };
 
@@ -1109,6 +1123,7 @@ fn shutdown_worker_snapshot(
         worktree_cleanup_verdict,
         unsafe_worktree,
         clone_path,
+        shared_checkout,
     }
 }
 
@@ -1122,9 +1137,18 @@ pub(crate) fn worker_shutdown_state(cas_root: &std::path::Path, worker: &cas_typ
     snapshot.render_state()
 }
 
-fn shutdown_worktree_cleanup_verdict(path: &std::path::Path, has_open_tasks: bool) -> String {
+fn shutdown_worktree_cleanup_verdict(
+    cas_root: &std::path::Path,
+    path: &std::path::Path,
+    has_open_tasks: bool,
+) -> String {
     if !crate::worktree::should_finalize_worker_worktree(false, has_open_tasks) {
         return format!("worktree {} kept (nonterminal tasks)", path.display());
+    }
+    if let Err(error) =
+        crate::ui::factory::server_registry::ensure_worktree_unused_by_shared_servers(cas_root, path)
+    {
+        return format!("worktree {} kept ({error})", path.display());
     }
     match dirty_file_count(path) {
         Ok(0) => format!("worktree {} will be removed at shutdown", path.display()),
@@ -1745,7 +1769,7 @@ fn recommend_spawn_accounts(
         let unresolved = |spec: &cas_mux::WorkerSpec| automatic(spec)
             && !(lane_request && cli == cas_mux::SupervisorCli::Codex
                 && inherited(spec).is_some() && exhausted(spec).is_none());
-        let excluded = || selection.excluded.iter().map(|(account, why)| format!("{}: {why}", account.folder.display())).collect::<Vec<_>>().join("; ");
+        let excluded = || selection.excluded_notice(now);
         if selection.all_exhausted() {
             return Err(format!("No {} worker can start: all configured accounts are exhausted ({}). Wait for capacity or select an eligible account.", provider.name(), excluded()));
         }
@@ -1757,8 +1781,8 @@ fn recommend_spawn_accounts(
                 }
                 spec.config_dir = Some(recommended.account.folder.to_string_lossy().into_owned());
             }
-            notices.push(format!("{} recommended account={} ({}): {}", provider.name(), recommended.account.display_name,
-                recommended.account.folder.display(), recommended.reason));
+            notices.push(format!("{} recommended account={} ({}): {}{}", provider.name(), recommended.account.display_name,
+                recommended.account.folder.display(), recommended.reason, crate::account_selection::evidence(recommended.account, now)));
         } else {
             if let Some(folder) = specs.iter().filter(|spec| automatic(spec)).find_map(exhausted) {
                 return Err(format!("No {} worker can start: {} has exhausted capacity and no eligible alternate is available ({}). Wait for capacity or select an eligible account.",
@@ -2688,6 +2712,7 @@ fn factory_provision_build_compatibility(
     session: &str,
     provisioner_build: Option<&str>,
 ) -> FactoryProvisionBuildCheck {
+    let session_arg = shell_words::quote(session);
     let metadata_path = crate::ui::factory::metadata_path(session);
     let raw = match std::fs::read_to_string(&metadata_path) {
         Ok(raw) => raw,
@@ -2712,7 +2737,7 @@ fn factory_provision_build_compatibility(
             FactoryProvisionBuildCheck::Compatible
         } else {
             FactoryProvisionBuildCheck::Mismatch(format!(
-                "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from its pinned provisioner build {pinned}. Update this factory daemon before spawning: run `cas factory reexec --session <session>`."
+                "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from its pinned provisioner build {pinned}. Update this factory daemon before spawning: run `cas factory reexec --session={session_arg}`."
             ))
         };
     }
@@ -2721,7 +2746,7 @@ fn factory_provision_build_compatibility(
     };
     if daemon_build != provisioner_build {
         return FactoryProvisionBuildCheck::Mismatch(format!(
-            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session <session>`. Only daemons too old to support reexec require stopping with `cas factory kill <session>` and relaunching `cas factory` before spawning."
+            "provision_build_mismatch: factory session {session} daemon build {daemon_build} differs from installed provisioner build {provisioner_build}. Try `cas factory reexec --session={session_arg}`. Only daemons too old to support reexec require stopping with `cas kill {session_arg}` and relaunching `cas factory` before spawning."
         ));
     }
     FactoryProvisionBuildCheck::Compatible
@@ -2785,6 +2810,20 @@ impl CasService {
             })?;
             crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None)
                 .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
+            if let Some(branch) = crate::pending_delivery::pending_branch(&self.inner.cas_root, tasks.as_ref(), &task) {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has a delivery awaiting merge on `{branch}`; review that delivery instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_awaiting_merge", "task_id": id, "branch": branch}));
+                return Err(error);
+            }
+            if task.status == cas_types::TaskStatus::Open
+                && crate::factory_delivery_wake::ready_delivery_contained(&self.inner.cas_root, tasks.as_ref(), &task)
+            {
+                let mut error = Self::error(ErrorCode::INVALID_REQUEST,
+                    format!("Task {id} already has its delivery on the target branch; reconcile it instead of spawning a worker."));
+                error.data = Some(serde_json::json!({"code": "delivery_already_merged", "task_id": id}));
+                return Err(error);
+            }
         }
         if let Some(ids) = req.task_ids.as_ref() {
             let distinct = ids.iter().collect::<std::collections::HashSet<_>>();
@@ -3337,6 +3376,11 @@ impl CasService {
                 if let Some(receipt) = routed { return Ok(Self::success(receipt)) }
             }
         }
+        for id in &source_ids {
+            let task = task_store.get(id).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
+            crate::factory_build_routing::ensure_local_platform(&task)
+                .map_err(|error| Self::error(ErrorCode::INVALID_REQUEST, error))?;
+        }
         // gate[G-135 spawn]: Local builder capacity admission
         if !build_guard.violations().is_empty() && !force_build_guard {
             return Err(Self::error(
@@ -3738,7 +3782,7 @@ impl CasService {
             crate::github_issue_attach::spawn_attach_cited_issues(&self.inner.cas_root, &task);
         }
 
-        let task_id_note = req
+        let mut task_id_note = req
             .task_id
             .as_ref()
             .map(|id| {
@@ -3746,7 +3790,16 @@ impl CasService {
             })
             .unwrap_or_default();
         // cas-0078: peer findings, measured before the queue row existed.
-        let task_id_note = format!("{task_id_note}{peer_notice}");
+        task_id_note.push_str(&peer_notice);
+        if let Some(warning) = preassigned_task.as_ref().and_then(|task| {
+            use crate::mcp::tools::core::task::repo_context;
+            let epic = task_store.get_parent_epic(&task.id).ok().flatten();
+            let target = repo_context::effective_task_work_target(task, epic.as_ref())?;
+            let context = repo_context::resolve_repo_context(&self.inner.cas_root, &target).ok()?;
+            repo_context::landed_task_warning(&context, &task.id)
+        }) {
+            task_id_note.push_str(&format!("\n{warning}"));
+        }
         let request_id_text = request_id.to_string();
         let count_text = count.to_string();
         let worker_names_text = worker_names.join(",");
@@ -8604,6 +8657,12 @@ impl CasService {
             let report = cleanup_target_cache_report(&self.inner.cas_root, &config, agents.as_ref(),
                 worktrees.as_ref(), &live, req.force == Some(true) && req.dry_run == Some(false), Some(Path::new(path)));
             let output = match report {
+                Ok(report) if report.dry_run => format!(
+                    "Named target-cache preview; nothing reclaimed.\n{}{}{}",
+                    report.remediation,
+                    report.terminal_reclaim_command.as_deref().map(|command| format!("\nTerminal: {command}")).unwrap_or_default(),
+                    render_target_cache_report(&report),
+                ),
                 Ok(report) => format!("Named target-cache reclaim.{}", render_target_cache_report(&report)),
                 Err(error) => format!("Named cache reclaim refused (fail-closed): {error}"),
             };
@@ -8944,6 +9003,8 @@ fn cleanup_target_cache_report(
     unknown: Option<&std::path::Path>,
 ) -> std::io::Result<crate::factory_target_cache::TargetCacheReport> {
     let policy = crate::factory_target_cache::TargetCachePolicy::from(config.factory());
+    let terminal_required = cfg!(target_os = "macos") && unknown.is_some();
+    let authorized = authorized && !terminal_required;
     let mut report = if let Some(path) = unknown {
         crate::factory_target_cache::inspect_named(cas_root, policy, path, live, !authorized)?
     } else {
@@ -8952,6 +9013,11 @@ fn cleanup_target_cache_report(
     };
     if authorized || unknown.is_some() {
         crate::factory_target_cache::cleanup_selected_with_opt_in(cas_root, &mut report, policy, live, unknown)?;
+    }
+    if terminal_required {
+        let command = crate::factory_target_cache::TERMINAL_RECLAIM_COMMAND;
+        report.terminal_reclaim_command = Some(command.to_string());
+        report.remediation = format!("Named target-cache reclaim is preview-only here on macOS. In a terminal, run {command}; it may trigger macOS privacy prompts.");
     }
     Ok(report)
 }
@@ -9137,6 +9203,8 @@ fn summarize_gc_report(full_report: &str, detail: &str, cleanup: bool) -> String
     }).count();
     let mut summary = if full_report.starts_with("Named cache reclaim refused") {
         "[WARN] GC cleanup refused: named cache preserved\nReview cleanup tiers: cas factory gc cleanup --help\n\n".to_owned()
+    } else if full_report.starts_with("Named target-cache preview") {
+        "[INFO] GC cleanup preview: named cache preserved\n\n".to_owned()
     } else if cleanup {
         format!("[INFO] GC cleanup complete: {category_count} inventory categories\nReview cleanup tiers: cas factory gc cleanup --help\n\n")
     } else {
@@ -9582,6 +9650,7 @@ mod gc_report_render_tests {
             pending_reclaim_bytes: 0,
             dry_run: true,
             remediation: "Review gc_report before cleanup.".into(),
+            terminal_reclaim_command: None,
             caches,
             lane_previews: Vec::new(),
         }
@@ -9811,7 +9880,7 @@ fn live_factory_workers(agent_store: &dyn cas_store::AgentStore) -> LiveFactoryW
     live_factory_workers_from_agents(agent_store.list(None).unwrap_or_default())
 }
 
-fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn live_target_cache_worktrees(agent_store: &dyn cas_store::AgentStore, cas_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     agent_store
         .list(None)
         .unwrap_or_default()
@@ -12041,6 +12110,9 @@ fn codex_sessions_dir_for_worker_account(account_dir: Option<&str>) -> Option<st
 /// Harness transcript roots for one registered worker.  Codex is special:
 /// each worker may have been spawned under a named `CODEX_HOME`, and querying
 /// from a supervisor must not silently substitute the supervisor's account.
+/// Claude searches its default roots plus the worker's own account (cas-7b23):
+/// the daemon reads that account's transcript for delivery, so `is-wedged`
+/// must not report `<unresolved>` for a worker on another account.
 fn transcript_roots_for_worker(
     cli: cas_mux::SupervisorCli,
     account_dir: Option<&str>,
@@ -12051,7 +12123,17 @@ fn transcript_roots_for_worker(
             .into_iter()
             .collect();
     }
-    default_transcript_roots(cli)
+    let mut roots = default_transcript_roots(cli);
+    if cli == cas_mux::SupervisorCli::Claude {
+        let account = account_dir.map(str::trim).filter(|dir| !dir.is_empty());
+        if let Some(account) = account {
+            let root = normalized_worker_account_path(account).join("projects");
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
 /// [`resolve_transcript`] over a set of roots rather than a single one.
@@ -13554,26 +13636,19 @@ pub(crate) fn read_context_usage_from_tail_for_cli(
     let (_, buf) = super::worker_liveness::read_jsonl_tail(path, 8192)?;
 
     for line in buf.lines().rev() {
-        let value: serde_json::Value = match serde_json::from_str(line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if cli != cas_mux::SupervisorCli::Codex {
-            if value["type"] != "assistant" { continue; }
-            let Some(usage) = value.pointer("/message/usage") else { continue };
-            let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0)
-                .saturating_add(usage["cache_creation_input_tokens"].as_u64().unwrap_or(0))
-                .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0));
-            return Some(ContextUsage {
-                input_tokens,
-                // Use only explicit harness metadata, never a model-name guess.
-                model_context_window: value.get("model_context_window")
-                    .or_else(|| usage.get("model_context_window"))
-                    .and_then(|window| window.as_u64()),
-            });
+        if let Ok(value) = serde_json::from_str(line)
+            && let Some(usage) = context_usage(&value, cli)
+        {
+            return Some(usage);
         }
+    }
+    None
+}
+
+pub(crate) fn context_usage(value: &serde_json::Value, cli: cas_mux::SupervisorCli) -> Option<ContextUsage> {
+    if cli == cas_mux::SupervisorCli::Codex {
         if value.pointer("/payload/type").and_then(|v| v.as_str()) != Some("token_count") {
-            continue;
+            return None;
         }
         let input_tokens = value
             .pointer("/payload/info/last_token_usage/input_tokens")
@@ -13585,7 +13660,19 @@ pub(crate) fn read_context_usage_from_tail_for_cli(
                 .and_then(|v| v.as_u64()),
         });
     }
-    None
+    if value["type"] != "assistant" || value["isApiErrorMessage"] == true {
+        return None;
+    }
+    let usage = value.pointer("/message/usage")?;
+    let input_tokens = usage["input_tokens"].as_u64()?
+        .saturating_add(usage["cache_creation_input_tokens"].as_u64().unwrap_or(0))
+        .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0));
+    Some(ContextUsage {
+        input_tokens,
+        model_context_window: value.get("model_context_window")
+            .or_else(|| usage.get("model_context_window"))
+            .and_then(|window| window.as_u64()),
+    })
 }
 
 // =============================================================================
@@ -15387,7 +15474,7 @@ mod tests {
         let mut epic = cas_types::Task::new("cas-1174-epic".into(), "worker build check".into());
         epic.task_type = TaskType::Epic;
         tasks.add(&epic).expect("add active epic");
-        let session = "older-daemon-1174";
+        let session = "older daemon 1174";
         let metadata = crate::ui::factory::create_metadata(
             session,
             std::process::id(),
@@ -15430,8 +15517,18 @@ mod tests {
         assert!(message.contains("provision_build_mismatch"), "{message}");
         assert!(message.contains("older-daemon-build"), "{message}");
         assert!(message.contains(&provisioner_build), "{message}");
-        assert!(message.contains("cas factory kill"), "{message}");
-        assert!(message.contains(session), "{message}");
+        // The recovery commands are copy-pasted into a shell, so a session
+        // with a space must still parse back to one session argument.
+        let command_args = |command: &str| {
+            let start = message.find(command).expect("recovery command");
+            shell_words::split(message[start..].split('`').next().unwrap())
+                .expect("recovery command parses")
+        };
+        assert_eq!(
+            command_args("cas factory reexec"),
+            ["cas", "factory", "reexec", &format!("--session={session}")]
+        );
+        assert_eq!(command_args("cas kill"), ["cas", "kill", session]);
 
         let queue = crate::store::open_spawn_queue_store(&cas_root).expect("open spawn queue");
         assert!(queue.peek(10).expect("read spawn queue").is_empty());
@@ -15468,6 +15565,7 @@ mod tests {
     #[test]
     fn shutdown_snapshot_renders_worker_specific_cleanup_verdict_gh_1035() {
         let repo = tempfile::tempdir().expect("test repo");
+        let cas_root = repo.path().join(".cas");
         assert!(std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(repo.path())
@@ -15480,16 +15578,17 @@ mod tests {
             task_states: vec![],
             has_in_progress_task: false,
             worktree_state: "worktree=/repo/.cas/worktrees/calm-hawk-84 (dirty_files=0)".to_string(),
-            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(repo.path(), false),
+            worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false),
             unsafe_worktree: false,
             clone_path: None,
+            shared_checkout: false,
         };
         assert!(snapshot.render().contains("will be removed at shutdown"));
         std::fs::write(repo.path().join("unfinished.txt"), "work").expect("write dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), false);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false);
         assert!(snapshot.render().contains("kept (dirty)"));
         std::fs::remove_file(repo.path().join("unfinished.txt")).expect("remove dirty file");
-        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(repo.path(), true);
+        snapshot.worktree_cleanup_verdict = shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), true);
         assert!(snapshot.render().contains("kept (nonterminal tasks)"));
     }
 
@@ -16366,6 +16465,7 @@ mod tests {
             worktree_cleanup_verdict: "worktree /tmp/w will be removed at shutdown".into(),
             unsafe_worktree: false,
             clone_path: None,
+            shared_checkout: false,
         };
         assert!(!snapshot.requires_force());
         snapshot.mark_task_state_unknown(&error);
@@ -16404,6 +16504,7 @@ mod tests {
             worktree_cleanup_verdict: String::new(),
             unsafe_worktree,
             clone_path: Some(repo.to_path_buf()),
+            shared_checkout: false,
         };
         assert!(snapshot.requires_force());
         assert!(snapshot.remedy().contains("message held-work to commit, push"), "{}", snapshot.remedy());
@@ -16413,6 +16514,32 @@ mod tests {
         assert!(line.contains("pushed to origin"), "{line}");
         let refname = line.split(" at ").nth(1).unwrap().split(' ').next().unwrap();
         assert_eq!(run_git(origin.path(), &["rev-parse", refname]).unwrap(), head, "{line}");
+    }
+
+    /// GH #2515: a non-isolated worker's checkout is the project's own working
+    /// tree. A forced shutdown must not publish its dirty and untracked files
+    /// (the session's customer-derived docs) to origin as a rescue ref.
+    #[test]
+    fn forced_shutdown_never_pushes_a_rescue_of_the_shared_checkout_gh_2515() {
+        let origin = tempfile::tempdir().unwrap();
+        run_git_ok(origin.path(), &["init", "--bare", "-b", "main"]);
+        let (tmp, _) = setup_git_repo_with_factory_branch("shared-worker");
+        let repo = tmp.path();
+        run_git_ok(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+        run_git_ok(repo, &["push", "origin", "main", "factory/shared-worker"]);
+        let untracked = repo.join("customer-notes.md");
+        std::fs::write(&untracked, "customer-derived text\n").unwrap();
+
+        let mut worker = worker_named("shared-worker", "shared-id");
+        worker.metadata.insert("clone_path".into(), repo.display().to_string());
+        let snapshot = shutdown_worker_snapshot(&repo.join(".cas"), &worker, &[], false, None);
+        assert!(snapshot.requires_force(), "dirty shared checkout needs force");
+
+        assert!(snapshot.rescue_for_forced_shutdown().is_some());
+        for place in [origin.path(), repo] {
+            assert_eq!(run_git(place, &["for-each-ref", "refs/cas/rescue"]).unwrap(), "");
+        }
+        assert!(untracked.is_file(), "the work stays on disk");
     }
 
     #[tokio::test]
@@ -17379,6 +17506,97 @@ mod tests {
             Ok(vec![support, daniel, pippenz])
         }).unwrap();
         assert_eq!(specs[0].config_dir.as_deref(), Some("/fixture/.codex-pippenz"), "{receipt}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_claude_spawn_observations_stay_consistent_gh_2590() {
+        use crate::account_registry::{LoginState, collect_for};
+        use crate::accounts::Provider;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().to_path_buf();
+        let folder = home.join(".claude-fixture");
+        let alias = home.join(".claude-zalias");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"stable-account"}}"#).unwrap();
+        symlink(&folder, &alias).unwrap();
+        let binary = home.join("claude-fixture");
+        std::fs::write(&binary, r#"#!/bin/sh
+if /bin/mkdir "$CLAUDE_CONFIG_DIR/probed" 2>/dev/null; then
+    echo '{"loggedIn":true}'
+else
+    echo '{"loggedIn":false}'
+fi
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set("CAS_TEST_CLAUDE_BIN", &binary);
+        let now = chrono::Utc::now();
+        let identity = crate::account_registry::account(Provider::Claude, &home, folder.clone()).identity;
+        let write_usage = |used: f64, observed_at: chrono::DateTime<chrono::Utc>| {
+            std::fs::write(folder.join(".cas-claude-usage.json"), serde_json::to_vec(&serde_json::json!({
+                "identity": serde_json::to_string(&identity).unwrap(),
+                "observed_at": observed_at,
+                "windows": [{"name":"weekly", "used_percent":used,
+                    "reset_at":(now + chrono::Duration::days(1)).to_rfc3339(), "spend_dollars":null}]
+            })).unwrap()).unwrap();
+        };
+        let observed_at = now - chrono::Duration::hours(3);
+        write_usage(0.0, observed_at);
+        let recommend = || {
+            let mut specs = build_spawn_specs_with_project_config(1, Some("claude"), None, None, None, None, None).unwrap();
+            let mut rows = Vec::new();
+            let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+                |provider| {
+                    rows = collect_for(provider, &home, false)?;
+                    Ok(rows.clone())
+                });
+            (rows, specs[0].config_dir.clone(), receipt)
+        };
+        let start = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..2).map(|_| scope.spawn(|| { start.wait(); recommend() })).collect();
+            calls.into_iter().map(|call| call.join().unwrap()).collect::<Vec<_>>()
+        });
+        let login_at = results[0].0[0].login_observed_at.unwrap();
+        for (rows, selected, receipt) in &results {
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.login_state == LoginState::LoggedIn));
+            assert!(rows.iter().all(|row| row.login_observed_at == Some(login_at)));
+            assert_eq!(rows[1].flags.duplicate_of.as_ref(), Some(&folder));
+            assert_eq!(selected.as_deref(), folder.to_str());
+            let receipt = receipt.as_ref().unwrap();
+            assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+            assert!(!receipt.contains(alias.to_str().unwrap()));
+            assert!(receipt.contains("source=claude_statusline"));
+            assert!(receipt.contains(&format!("observed_at={}", observed_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))));
+            assert!(receipt.contains("age=3h"));
+        }
+        write_usage(100.0, now);
+        let (rows, selected, receipt) = recommend();
+        assert!(selected.is_none());
+        assert_eq!(rows[0].windows[0].used_percent, Some(100.0));
+        assert_eq!(rows[0].usage_observed_at, Some(now));
+        let receipt = receipt.unwrap_err();
+        assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+        assert!(!receipt.contains(alias.to_str().unwrap()));
+        assert!(receipt.contains("age=0s"));
+
+        std::fs::remove_file(folder.join(".cas-claude-usage.json")).unwrap();
+        std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+        let (rows, selected, receipt) = recommend();
+        assert!(selected.is_none());
+        assert_eq!(rows[0].login_state, LoginState::StaleLogin);
+        assert!(rows[0].windows.is_empty());
+        assert!(rows[0].usage_observed_at.is_none());
+        assert!(rows[0].login_observed_at.unwrap() >= login_at);
+        let receipt = receipt.unwrap();
+        assert_eq!(receipt.matches(folder.to_str().unwrap()).count(), 1);
+        assert!(!receipt.contains(alias.to_str().unwrap()));
+        assert!(receipt.contains("state=stale_login"));
+        assert!(receipt.contains("source=claude_auth_status"));
     }
 
     #[test]
@@ -20181,6 +20399,39 @@ effort = "high"
             worker_transcript_path_for_agent(account_home.path(), &agent),
             Some(expected_rollout),
             "the registered worker's spawn-time CODEX_HOME must reach all agent-aware callers"
+        );
+    }
+
+    /// cas-7b23 (GH #2295): delivery reads a Claude worker's transcript under
+    /// its spawn-time account; `is-wedged` ran from a supervisor on another
+    /// account and reported it `<unresolved>` with no call in flight. Both must
+    /// name the same file.
+    #[test]
+    fn claude_worker_account_dir_resolves_the_transcript_delivery_reads_cas_7b23() {
+        let account = tempfile::tempdir().unwrap();
+        let clone = "/tmp/cas-7b23-claude-worker";
+        let session = "7b23c0de-0000-4000-8000-000000000001";
+        let dir = account.path().join("projects").join(escaped_project_slug(clone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{session}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        let account_dir = account.path().to_str().expect("utf-8 account dir");
+
+        let delivery = worker_status_transcript_path_for_account(
+            Some(clone),
+            session,
+            cas_mux::SupervisorCli::Claude,
+            Some(account_dir),
+        );
+        assert_eq!(delivery, Some(file.canonicalize().unwrap()));
+        assert_eq!(
+            resolve_worker_transcript_path_for_account(
+                Some(clone),
+                session,
+                cas_mux::SupervisorCli::Claude,
+                Some(account_dir),
+            ),
+            delivery
         );
     }
 

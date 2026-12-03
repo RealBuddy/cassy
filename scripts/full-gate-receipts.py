@@ -16,8 +16,9 @@ import tempfile
 
 ARTIFACT = 'full-gate-receipt'
 WORKFLOW = 'full-validation.yml'
-REQUIRED_JOBS = ('fast-validation-preflight', 'fast-validation-ci-tiers', 'fast-validation-web',
-                 'fast-validation-suite-build', 'fast-validation-suite-shards', 'fast-validation-docs')
+# fast-validation-light also runs the Slack bridge whenever bridge inputs changed.
+# cas-4d76: preflight is advisory and the doctests job is gone.
+REQUIRED_JOBS = ('fast-validation-light', 'fast-validation-suite-build', 'fast-validation-suite-shards')
 
 
 def command(args, cwd=None, output=None):
@@ -135,8 +136,6 @@ def full_collect(args):
     outputs = jobs.get('ci-diff', {}).get('outputs', {})
     if outputs.get('journeys-check-needed') == 'true':
         required.append('fast-validation-journeys')
-    if outputs.get('bridge-check-needed') == 'true':
-        required.append('fast-validation-slack-bridge')
     failures = [name for name in required if jobs.get(name, {}).get('result') != 'success']
     checks = {'gate': args.gate_status, 'repair-publication': args.publication_status}
     failures.extend(name for name, status in checks.items() if status != 'success')

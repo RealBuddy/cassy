@@ -1938,8 +1938,18 @@ impl CasCore {
                 }
             })?
         };
+        let in_factory = std::env::var("CAS_FACTORY_MODE").is_ok()
+            || std::env::var("CAS_FACTORY_SESSION").is_ok();
+        // GH #2507: a factory task naming no mode, in a repository with no
+        // `origin`, takes the local route instead of an impossible push.
+        let remote_less_default = (in_factory
+            && requested_delivery_mode.is_none()
+            && inherited_delivery_mode.is_none())
+        .then(|| super::repo_context::remote_less_delivery_default(&self.cas_root, target_repo))
+        .flatten();
         let delivery_mode = requested_delivery_mode
             .or(inherited_delivery_mode)
+            .or(remote_less_default)
             .unwrap_or_default();
 
         let mut task_notes = req.notes.unwrap_or_default();
@@ -1952,6 +1962,14 @@ impl CasCore {
             }
             task_notes.push_str(&note);
         }
+        if remote_less_default.is_some() {
+            if !task_notes.is_empty() {
+                task_notes.push('\n');
+            }
+            task_notes.push_str(
+                "decision: delivery_mode defaulted to local_merge because the target repository has no origin remote; the worker commits locally and the supervisor merges. Pass delivery_mode=push_branch after adding an origin to publish instead.",
+            );
+        }
 
         let now = chrono::Utc::now();
         // cas-9fff: in factory mode, stamp the creating agent as
@@ -1960,8 +1978,6 @@ impl CasCore {
         // supervisor). Fail closed when identity cannot be resolved —
         // silent None would disable both routing and the close guard.
         // Outside factory mode leave unset (legacy solo flow).
-        let in_factory = std::env::var("CAS_FACTORY_MODE").is_ok()
-            || std::env::var("CAS_FACTORY_SESSION").is_ok();
         let epic_verification_owner = if task_type == TaskType::Epic && in_factory {
             match resolve_factory_epic_owner(
                 self.get_agent_id().ok(),
@@ -2475,7 +2491,9 @@ impl CasCore {
             no_code_external_ref_guidance(&task),
             assignment_warning,
             policy_override_tags,
-        )))
+        ) + &crate::factory_build_routing::platform_prefix_warning(&task.title, &task.risk)
+            .map(|warning| format!("\n\n{warning}"))
+            .unwrap_or_default()))
     }
 
     /// List ready tasks
@@ -2488,8 +2506,13 @@ impl CasCore {
         }
         let task_store = self.open_task_store()?;
 
-        // If epic filter specified, get subtasks and filter to ready ones
-        let mut tasks = if let Some(ref epic_id) = req.epic {
+        let mut tasks = super::list_ready_tasks(&self.cas_root, task_store.as_ref())
+            .map_err(|e| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!("Failed to list ready tasks: {e}")),
+                data: None,
+            })?;
+        if let Some(ref epic_id) = req.epic {
             let subtask_ids = task_store
                 .get_subtasks(epic_id)
                 .map_err(|e| McpError {
@@ -2500,26 +2523,8 @@ impl CasCore {
                 .into_iter()
                 .map(|task| task.id)
                 .collect::<std::collections::HashSet<_>>();
-            // list_ready is the canonical readiness policy: it combines local
-            // and projected external blockers. Filter that result by the
-            // epic, rather than reimplementing its local-only SQL predicate.
-            task_store
-                .list_ready()
-                .map_err(|e| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!("Failed to list ready tasks: {e}")),
-                    data: None,
-                })?
-                .into_iter()
-                .filter(|task| subtask_ids.contains(&task.id))
-                .collect()
-        } else {
-            task_store.list_ready().map_err(|e| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!("Failed to list: {e}")),
-                data: None,
-            })?
-        };
+            tasks.retain(|task| subtask_ids.contains(&task.id));
+        }
 
         for task in &mut tasks { crate::finding_triage::apply(&self.cas_root, task); }
 
@@ -3945,8 +3950,6 @@ impl CasCore {
             };
         }
 
-        // Capture old status before mutation for lifecycle push (cas-062d).
-        let old_status = task.status;
         // A worker has acted on the supervisor's recovery choice; remove the
         // structured rejection-reopen marker so a later unrelated Open state
         // cannot be rendered as waiting on the supervisor.
@@ -4109,53 +4112,10 @@ impl CasCore {
                 }
             }
         }
-        // cas-062d / cas-17e4: durable outbox push after successful start.
         let actor = agent_store
             .get(&agent_id)
             .map(|a| a.name)
             .unwrap_or_else(|_| agent_id.clone());
-        let occurrence = supervisor_push::occurrence_from_updated_at(task.updated_at);
-        let push_note = match self.push_task_lifecycle(
-            &req.id,
-            &task.title,
-            old_status,
-            TaskStatus::InProgress,
-            &actor,
-            None,
-            supervisor_push::LifecycleTransition::Started,
-            &occurrence,
-        ) {
-            Ok(supervisor_push::LifecyclePushResult::Enqueued { notification_id })
-            | Ok(supervisor_push::LifecyclePushResult::Recovered { notification_id }) => {
-                format!("\n\n📡 Supervisor notified (lifecycle event id={notification_id})")
-            }
-            Ok(supervisor_push::LifecyclePushResult::AlreadyComplete { .. }) => {
-                "\n\n📡 Supervisor lifecycle event already complete (outbox)".to_string()
-            }
-            Ok(supervisor_push::LifecyclePushResult::NoSupervisor
-                | supervisor_push::LifecyclePushResult::Superseded) => String::new(),
-            Err(e) => {
-                let key = supervisor_push::transition_key(
-                    &req.id,
-                    old_status,
-                    TaskStatus::InProgress,
-                    std::env::var("CAS_FACTORY_SESSION").ok().as_deref(),
-                    supervisor_push::LifecycleTransition::Started,
-                    &occurrence,
-                );
-                // gate[G-18 start]: Lifecycle outbox push failure on start
-                return Err(Self::error(
-                    ErrorCode::INTERNAL_ERROR,
-                    crate::gates::tag("G-18", supervisor_push::lifecycle_push_failure_message(
-                        &req.id,
-                        TaskStatus::InProgress,
-                        supervisor_push::LifecycleTransition::Started,
-                        &key,
-                        &e,
-                    )),
-                ));
-            }
-        };
 
         // For subtasks, show parent epic's worktree; for epics, show newly created worktree
         let wt_info = parent_worktree_info.or(worktree_info).unwrap_or_default();
@@ -4179,7 +4139,20 @@ impl CasCore {
         // cas-3e41 (GH #993): the worker's first context for this task carries
         // the domain-matched rules and memories, bounded like the create and
         // spawn receipts. Empty when nothing matches.
-        let start_guidance = format!("{}{}", self.close_requirements(&task), start_guidance(&task));
+        // cas-f205: a worker in a project with a production Neon branch is
+        // told, in its first context, how to read production read-only.
+        let readonly_line = if is_worker
+            && let Some(project_root) = self.cas_root.parent()
+            && let Ok(worktree) = std::env::var("CAS_CLONE_PATH")
+            && std::path::Path::new(&worktree).is_dir()
+        {
+            crate::db_branch::readonly_start_line(project_root, &self.cas_root, std::path::Path::new(&worktree), &task.id)
+                .map(|line| format!("\n\n{line}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let start_guidance = format!("{}{}{readonly_line}", self.close_requirements(&task), start_guidance(&task));
         // cas-96a7: the predicted QA impact is reference context, not a
         // start-only instruction (bisected: brief starts overflowed from train
         // merge 818665b8ec, which added it here; 9abfce90a2 was green). It is saved and shown, but in a brief start
@@ -4211,6 +4184,11 @@ impl CasCore {
                 start.branch, task.id,
                 prefix = crate::mcp::tools::core::guidance::supervisor_prefix(),
             ));
+        }
+        if let Some(warning) = declared_repo_context.as_ref()
+            .and_then(|context| super::repo_context::landed_task_warning(context, &task.id))
+        {
+            source_readback.push_str(&format!("\n{warning}\n"));
         }
 
         let repair_brief = repair_review.as_deref().map(super::repeat_review::mismatch_brief).unwrap_or_default();
@@ -4345,7 +4323,7 @@ impl CasCore {
                 let remaining = available - advisory.len();
                 (advisory, remaining)
             } else {
-                let overflow = "\nStart advisories exceed the response budget. Read the saved start advisories below BEFORE acting.".to_string();
+                let overflow = format!("\nStart advisories exceed the response budget. Read the saved start advisories below BEFORE acting.{readonly_line}");
                 let remaining = available.saturating_sub(overflow.len());
                 (overflow, remaining)
             };
@@ -4364,7 +4342,7 @@ impl CasCore {
         };
 
         Ok(Self::success(format!(
-            "Started task: {} - {}\nDelivery mode: {}{}{}{repair_brief}{}{}{}{}{}{}{}{}{}{}{}{}",
+            "Started task: {} - {}\nDelivery mode: {}{}{}{repair_brief}{}{}{}{}{}{}{}{}{}{}{}",
             req.id,
             task.title,
             task.delivery_mode,
@@ -4384,7 +4362,6 @@ impl CasCore {
             self.workflow_guidance(),
             start_guidance,
             predicted_impact,
-            push_note,
         )))
     }
 }
@@ -5039,6 +5016,38 @@ mod related_recall_response_tests {
 
 
     #[tokio::test]
+    async fn platform_risk_without_title_prefix_warns_on_create_and_update_gh_2314() {
+        let _env = TestEnvGuard::temp_home();
+        let temp = TempDir::new().expect("temporary project");
+        let core = CasCore::with_daemon(temp.path().to_path_buf(), None, None);
+        let warning = crate::factory_build_routing::platform_prefix_warning(
+            "Repair gear rotation", &[cas_types::TaskRisk::Platform],
+        ).expect("an unprefixed platform-risk title warns");
+        let create = |title: &str| {
+            let mut request = plain_task_request(title);
+            request.risk = Some("platform".to_string());
+            request
+        };
+        let bare = text(core.cas_task_create(Parameters(create("Repair gear rotation"))).await.unwrap());
+        assert!(bare.contains(&warning), "{bare}");
+        let pinned = text(core.cas_task_create(Parameters(create("Linux: swap spindle bearings"))).await.unwrap());
+        assert!(!pinned.contains(&warning), "{pinned}");
+
+        let id = core.open_task_store().unwrap().list(None).unwrap().into_iter()
+            .find(|task| task.title == "Linux: swap spindle bearings").unwrap().id;
+        for (fields, warns) in [
+            (serde_json::json!({"title": "Calibrate lens focus"}), true),
+            (serde_json::json!({"title": "macOS: swap spindle bearings"}), false),
+        ] {
+            let mut fields = fields;
+            fields["id"] = serde_json::json!(id);
+            let request: crate::mcp::tools::types::TaskUpdateRequest = serde_json::from_value(fields).unwrap();
+            let updated = text(core.cas_task_update(Parameters(request)).await.unwrap());
+            assert_eq!(updated.contains(&warning), warns, "{updated}");
+        }
+    }
+
+    #[tokio::test]
     async fn standalone_create_targets_main_without_creating_a_train() {
         let _env = TestEnvGuard::temp_home();
         crate::store::known_repos::ensure_host_schema().unwrap();
@@ -5127,6 +5136,47 @@ mod related_recall_response_tests {
             .find(|task| task.title == "Invalid target task")
             .expect("task persisted despite invalid target");
         assert!(invalid_target_task.deliverables.work_target.is_none());
+    }
+
+    /// GH #2507: only a factory task that names no mode, in a repository with
+    /// no `origin`, leaves the `push_branch` default.
+    #[tokio::test]
+    async fn remote_less_factory_task_defaults_to_local_merge_gh_2507() {
+        use cas_types::DeliveryMode::{LocalMerge, PushBranch};
+
+        let mut env = TestEnvGuard::temp_home();
+        for key in ["CAS_FACTORY_SESSION", "CAS_AGENT_ROLE", "CAS_AGENT_ID",
+            "CAS_AGENT_NAME", "CAS_ROOT", "CAS_CLONE_PATH", "CAS_SESSION_ID"] {
+            env.remove(key);
+        }
+        env.set("CAS_FACTORY_MODE", "1");
+        crate::store::known_repos::ensure_host_schema().unwrap();
+        let (_temp, repo) = epic_lane_repo();
+        let core = CasCore::with_daemon(epic_lane_cas_root(&repo), None, None);
+        let store = core.open_task_store().unwrap();
+        let mode_of = |title: &str| {
+            store.list(None).unwrap().into_iter()
+                .find(|task| task.title == title).expect(title).delivery_mode
+        };
+
+        core.cas_task_create(Parameters(plain_task_request("Rotate the signing keys")))
+            .await.unwrap();
+        assert_eq!(mode_of("Rotate the signing keys"), PushBranch, "origin present");
+
+        epic_lane_git(&repo, &["remote", "remove", "origin"]);
+        core.cas_task_create(Parameters(plain_task_request("Render invoices as PDF")))
+            .await.unwrap();
+        assert_eq!(mode_of("Render invoices as PDF"), LocalMerge, "origin absent");
+
+        core.cas_task_create_with_delivery_mode(
+            plain_task_request("Tune search ranking"), None, None, false, Some("push_branch"),
+        ).await.unwrap();
+        assert_eq!(mode_of("Tune search ranking"), PushBranch, "explicit choice kept");
+
+        env.remove("CAS_FACTORY_MODE");
+        core.cas_task_create(Parameters(plain_task_request("Archive stale workspaces")))
+            .await.unwrap();
+        assert_eq!(mode_of("Archive stale workspaces"), PushBranch, "non-factory unchanged");
     }
 
     #[tokio::test]
@@ -6750,6 +6800,20 @@ mod preassigned_start_message_order_tests {
         assert_eq!(
             task_store.get(&task.id).unwrap().status,
             TaskStatus::InProgress
+        );
+        // cas-3e412: the supervisor assigned this work; a start is not relayed back.
+        assert!(
+            prompt_queue
+                .peek_unseen_for_recipient(supervisor_name, Some(factory_session), 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            crate::store::open_supervisor_queue_store(temp.path())
+                .unwrap()
+                .pending_count("supervisor-agent")
+                .unwrap(),
+            0
         );
     }
 

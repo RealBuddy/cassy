@@ -726,12 +726,21 @@ pub(crate) fn has_in_flight_tool_call<R: Read>(
 /// Counting the replay reopened every finished call, so an idle supervisor's
 /// unchanging tail read "tool call in flight" and the wake gate declined its
 /// reminders and relays for 12.6 h.
+///
+/// cas-7b23 (GH #2295): a turn end (the same predicate the director's liveness
+/// uses) closes every call opened before it. A call left unanswered when the
+/// turn ended is abandoned, not running, so it cannot hold a message to an
+/// idle worker. Only a call opened after the last turn end is in flight.
 fn claude_has_pending_tool_call(lines: &[String]) -> bool {
     let mut pending: std::collections::HashSet<String> = std::collections::HashSet::new();
     for line in lines {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+        if crate::mcp::tools::service::harness_observation::claude_is_turn_end(&value) {
+            pending.clear();
+            continue;
+        }
         let record = value.get("type").and_then(|t| t.as_str());
         let Some(content) = value.pointer("/message/content").and_then(|c| c.as_array()) else {
             continue;
@@ -4102,6 +4111,35 @@ mod tests {
                 r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_x","name":"Bash","input":{}}]}}"#,
                 "\n",
             ),
+        )
+        .unwrap();
+        assert!(transcript_has_in_flight_tool_call(
+            &path,
+            cas_mux::SupervisorCli::Claude
+        ));
+    }
+
+    /// cas-7b23 (GH #2295): the file delivery and `is-wedged` both read. A call
+    /// the turn ended without answering is abandoned and releases the worker; a
+    /// call opened after that turn end is real and still holds it.
+    #[test]
+    fn claude_turn_end_releases_an_unanswered_call_but_not_a_later_one_cas_7b23() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("transcript.jsonl");
+        let call = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{id}","name":"mcp__cas__task","input":{{}}}}]}}}}"#
+            )
+        };
+        let turn_end = r#"{"type":"system","subtype":"turn_duration","durationMs":4474000}"#;
+        std::fs::write(&path, format!("{}\n{turn_end}\n", call("toolu_stale"))).unwrap();
+        assert!(!transcript_has_in_flight_tool_call(
+            &path,
+            cas_mux::SupervisorCli::Claude
+        ));
+        std::fs::write(
+            &path,
+            format!("{}\n{turn_end}\n{}\n", call("toolu_stale"), call("toolu_live")),
         )
         .unwrap();
         assert!(transcript_has_in_flight_tool_call(

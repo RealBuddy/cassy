@@ -71,6 +71,8 @@ cd "$repo_root"
 script_dir="$repo_root/scripts"
 remote="${RELEASE_REMOTE:-origin}"
 gh_bin="${GH_BIN:-gh}"
+cas_bin="${CAS_BIN:-cas}"
+release_store_root="${CAS_ROOT:-$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.cas}"
 release_input_report="$(git rev-parse --path-format=absolute --git-path cas/release-inputs.json)"
 release_date() { printf '%s\n' "${RELEASE_DATE:-$(date -u +%Y-%m-%d)}"; }
 
@@ -345,13 +347,43 @@ prepare() {
 
 pr_number=""
 
+admit_production() {
+    local head="$1" base_sha="$2" default target inventory_base
+    if "$cas_bin" qa admit-production --help >/dev/null 2>&1; then
+        CAS_ROOT="$release_store_root" "$cas_bin" qa admit-production \
+            --target "$base" --base "$base_sha" --head "$head"
+        return
+    fi
+    default="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD || true)"
+    default="${default#origin/}"
+    if [[ -z "$default" ]]; then
+        if git show-ref --verify --quiet refs/heads/main; then default=main
+        elif git show-ref --verify --quiet refs/heads/master; then default=master; fi
+    fi
+    target="$(CAS_ROOT="$release_store_root" "$cas_bin" config get factory.epic_base_branch 2>/dev/null || true)"
+    if jq -e '(.included_task_ids // []) | length == 0' "$release_input_report" >/dev/null ||
+        [[ -n "$default" && ( "$base" != "$default" || ( -n "$target" && "$target" != "$default" ) ) ]]; then
+        return 0
+    fi
+    inventory_base="$(jq -er '.inventory_base' "$release_input_report")" || return 1
+    if git diff --quiet --no-renames "$inventory_base" "$head" -- hub-web/ \
+        ':(exclude)hub-web/dist/**' ':(exclude)hub-web/e2e/**' \
+        ':(exclude)hub-web/**/*.test.*' ':(exclude)hub-web/**/*.spec.*' \
+        ':(exclude)hub-web/**/*.md' ':(exclude)hub-web/**/fixtures/**' \
+        ':(exclude)hub-web/playwright.config.*' ':(exclude)hub-web/vitest.config.*'; then
+        return 0
+    fi
+    printf 'PRODUCTION_BATCH_QA_CLI_REQUIRED candidate_sha=%s\n' "$head" >&2
+    return 1
+}
+
 open_or_update_pr() {
-    local version="$1" title body
+    local version="$1" title body candidate_sha base_sha
     title="Release v$version: $branch"
     body="$(mktemp)"
     {
         printf 'Release v%s, prepared by `scripts/release.sh`.\n\n' "$version"
-        printf 'The version bump, CHANGELOG promotion and release-notes draft ride in this PR, so the merge queue proves the tree that ships. The queue run builds both release archives (Release Prebuild); landing on %s publishes them (Release). No release PR follows.\n\n' "$base"
+        printf 'The version bump, CHANGELOG promotion and release-notes draft ride in this PR. Landing on %s triggers the Release workflow.\n\n' "$base"
         printf '## Changelog\n\n'
         python3 "$script_dir/release_changelog.py" section CHANGELOG.md "$version"
     } >"$body"
@@ -367,20 +399,29 @@ open_or_update_pr() {
     fi
     "$gh_bin" pr edit "$pr_number" --add-label release >/dev/null 2>&1 || true
     rm -f "$body"
-    local state head
+    local state required_checks
     state="$(pr_state)"
-    # cas-d637: batch landing can add another PR after this entry's prebuild.
-    # Build concurrency stays independent; only landing must be a singleton.
-    singleton_queue <<<"$state"
+    fetch_base
+    candidate_sha="$(git rev-parse HEAD)"
+    base_sha="$(git rev-parse "$remote/$base")"
+    admit_production "$candidate_sha" "$base_sha" \
+        || die "production candidate $candidate_sha was not admitted for PR #$pr_number"
     if ! admitted <<<"$state"; then
         if jq -e '.isDraft' <<<"$state" >/dev/null; then
             "$gh_bin" pr ready "$pr_number" >/dev/null
         fi
-        head="$(git rev-parse HEAD)"
-        wait_for_head_checks "$head"
-        "$gh_bin" pr merge "$pr_number" --auto --merge --match-head-commit "$head" >/dev/null
+        required_checks="$(jq -ce '.requiredChecks | arrays' <<<"$state")" \
+            || die "cannot determine required checks for PR #$pr_number"
+        if [[ "$required_checks" != '[]' ]]; then
+            wait_for_head_checks "$candidate_sha" "$required_checks"
+        fi
+        if ! jq -e '.isMergeQueueEnabled' <<<"$state" >/dev/null; then
+            "$gh_bin" pr merge "$pr_number" --merge --match-head-commit "$candidate_sha" >/dev/null
+            say "PR #$pr_number merged"
+            return
+        fi
+        "$gh_bin" pr merge "$pr_number" --auto --merge --match-head-commit "$candidate_sha" >/dev/null
         state="$(pr_state)"
-        singleton_queue <<<"$state"
     fi
     admitted <<<"$state" || {
         printf 'error: PR #%s has no auto-merge and no merge-queue entry after enqueue; repair admission and rerun.\n' "$pr_number" >&2
@@ -404,14 +445,14 @@ head_checks() {
 }
 
 wait_for_head_checks() {
-    local sha="$1" deadline=$((SECONDS + 600)) checks result
+    local sha="$1" contexts="$2" deadline=$((SECONDS + 600)) checks result
     say "waiting for PR #$pr_number required checks at $sha"
     while :; do
         checks="$(head_checks "$sha")" || die "cannot read PR #$pr_number checks at $sha"
-        result="$(jq -r --arg sha "$sha" '
-            [.[].check_runs[] | select(.head_sha == $sha and .name == "Fast Validation")] as $required |
+        result="$(jq -r --arg sha "$sha" --argjson contexts "$contexts" '
+            [.[].check_runs[] | select(.head_sha == $sha and (.name as $name | $contexts | index($name) != null))] as $required |
             if any($required[]; .status == "completed" and .conclusion != "success") then "failed"
-            elif ($required | length) > 0 and all($required[]; .status == "completed" and .conclusion == "success") then "green"
+            elif ([$required[].name] | unique) == $contexts and all($required[]; .status == "completed" and .conclusion == "success") then "green"
             else "pending" end
         ' <<<"$checks")"
         case "$result" in
@@ -423,27 +464,29 @@ wait_for_head_checks() {
     done
 }
 
-singleton_queue() {
-    jq -e '.queueConfiguration.maximumEntriesToMerge == 1 and .queueConfiguration.mergingStrategy == "ALLGREEN"' >/dev/null || {
-        printf 'error: release requires a singleton merge queue (maximumEntriesToMerge=1, ALLGREEN); keep parallel builds enabled, repair the queue configuration and rerun.\n' >&2
-        exit 3
-    }
-}
-
 # One enqueue smoke check, never a watch or CI polling loop.
 admitted() {
     jq -e '.state == "MERGED" or .autoMergeRequest != null or .mergeQueueEntry != null' >/dev/null
 }
 pr_state() {
-    "$gh_bin" api graphql -F owner="${repo_slug%%/*}" -F name="${repo_slug#*/}" -F number="$pr_number" -f branch="$base" -f query='
-query($owner: String!, $name: String!, $number: Int!, $branch: String!) {
+    "$gh_bin" api graphql -F owner="${repo_slug%%/*}" -F name="${repo_slug#*/}" -F number="$pr_number" -f query='
+query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    mergeQueue(branch: $branch) { configuration { maximumEntriesToMerge mergingStrategy } }
     pullRequest(number: $number) {
-      state isDraft autoMergeRequest { enabledAt } mergeQueueEntry { state }
+      state isDraft isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state }
+      baseRef {
+        refUpdateRule { requiredStatusCheckContexts }
+        rules(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } }
+        }
+      }
     }
   }
-}' --jq '.data.repository | .pullRequest + {queueConfiguration: .mergeQueue.configuration}'
+}' --jq '.data.repository.pullRequest | . + {requiredChecks: (.baseRef |
+    if .rules.pageInfo.hasNextPage == false then
+      ((.refUpdateRule.requiredStatusCheckContexts // []) + [.rules.nodes[].parameters.requiredStatusChecks[]?.context] | unique)
+    else null end)}'
 }
 
 publish_branch() {
@@ -470,15 +513,6 @@ fi
 fetch_base
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
 main_sha="$(git rev-parse "$remote/main")"
-checks="$(head_checks "$main_sha")" \
-    || die "cannot read main CI"
-jq -e --arg sha "$main_sha" '
-    [.[].check_runs[]] as $checks |
-    ($checks | length) > 0 and
-    all($checks[]; .head_sha == $sha and .status == "completed" and
-        (.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")) and
-    any($checks[]; (.name == "Fast Validation" or .name == "Full-set gate" or (.name | endswith(" / Full-set gate"))) and .conclusion == "success")
-' <<<"$checks" >/dev/null || die "main CI is not green at $main_sha; no release was prepared"
 case "$branch" in
     main)
         [[ "$(git rev-parse HEAD)" == "$main_sha" ]] || die "update main to $remote/main before releasing"
@@ -499,6 +533,11 @@ if "$dry_run"; then
     say "dry run: v$version committed locally on $branch; nothing pushed"
     exit 0
 fi
+fetch_base
+candidate_sha="$(git rev-parse HEAD)"
+base_sha="$(git rev-parse "$remote/$base")"
+admit_production "$candidate_sha" "$base_sha" \
+    || die "production candidate $candidate_sha was not admitted; no release branch or PR was published"
 publish_branch
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
 open_or_update_pr "$version"

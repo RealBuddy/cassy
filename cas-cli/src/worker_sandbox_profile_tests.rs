@@ -52,11 +52,17 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     let tasks = crate::store::open_task_store(&root).unwrap();
     running(tasks.as_ref(), "cas-own", "w");
     running(tasks.as_ref(), "cas-sibling", "v");
+    let mut sibling = tasks.get("cas-sibling").unwrap();
+    sibling.labels = vec!["qa-walk".into()];
+    tasks.update(&sibling).unwrap();
 
     let profile = |worker: &str| {
         let (mut sandbox, launch) = profile_for(&root, Some("s"), worker).expect("macOS profile");
         let launch: LaunchInputs = serde_json::from_value(launch).unwrap();
-        cas_mux::worker_sandbox::apply_worktree(&mut sandbox, &checkout, None, &launch.checkout_scratch(&checkout));
+        let cache = cas_mux::worker_sandbox::apply_worktree(&mut sandbox, &checkout, None, &launch);
+        let expected = canonical_spelling(&crate::factory_scratch::test_tmp_dir(&root, &checkout)).join("sc");
+        assert_eq!(cache.as_ref(), Some(&expected));
+        assert_eq!(sandbox["network"]["allowUnixSockets"], serde_json::json!([expected]));
         (sandbox, launch)
     };
     let tmp_root = canonical_spelling(&crate::factory_scratch::test_tmp_root(&root));
@@ -72,6 +78,8 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     ] {
         assert_eq!(writable(&sandbox, &path), expected, "{}", path.display());
     }
+    // GH #2387: loopback binding follows a held QA walk, never the code task.
+    assert_eq!(sandbox["network"].get("allowLocalBinding"), None);
 
     // Reassignment: the own task parks, the sibling moves to this worker.
     let mut own = tasks.get("cas-own").unwrap();
@@ -84,6 +92,7 @@ fn sandbox_profile_grants_only_the_current_task_and_checkout_scratch() {
     assert_eq!(launch.tasks.as_deref(), Some(&["cas-sibling".to_string()][..]));
     assert!(writable(&sandbox, &artifacts.join("cas-sibling/EVIDENCE.md")));
     assert!(!writable(&sandbox, &artifacts.join("cas-own/EVIDENCE.md")));
+    assert_eq!(sandbox["network"]["allowLocalBinding"], true);
     drop(env);
 }
 

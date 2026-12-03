@@ -302,11 +302,6 @@ fn is_any_verification_wait_note(reason: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
 }
 
-/// The current blocker reason, excluding progress notes and older blockers.
-pub(crate) fn latest_blocker_reason(notes: &str) -> Option<String> {
-    blocker_note_entries(notes).pop().map(|(_, reason)| reason)
-}
-
 /// The reason this blocked task is held for now: the structured hold the
 /// last `status=blocked` recorded when it is not older than the newest blocker
 /// note, otherwise that note (GH #1904). An older worker blocker note must not
@@ -350,21 +345,6 @@ pub(crate) fn reason_is_operator_owned(reason: &str) -> bool {
             || words.iter().any(|word| word == "operator"),
             |pair| pair[1] == "operator",
         )
-}
-
-/// Whether the current blocker names an owner. The operator mention fallback
-/// is shared with the progress watchdog; explicit owners include the
-/// supervisor, who may still be waiting on an open operator ask.
-pub(crate) fn reason_has_named_owner(reason: &str) -> bool {
-    if reason_is_operator_owned(reason) {
-        return true;
-    }
-    let words: Vec<_> = reason
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    words.windows(2).any(|pair| pair[0] == "owner")
 }
 
 /// The full text of every blocker note, across all of its lines. A note

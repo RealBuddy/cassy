@@ -11,7 +11,7 @@ use crate::store::find_cas_root_from;
 use crate::ui::factory::app::{
     AutoPromptConfig, EpicFocusSource, EpicState, FactoryApp, FactoryConfig, epic_branch_for_state,
     preferred_epic_focus_from_session_metadata, queue_codex_worker_intro_prompt,
-    queue_supervisor_intro_prompt, resolve_epic_state_for_focus,
+    resolve_epic_state_for_focus,
 };
 use crate::ui::factory::buffer_backend::new_hyperlink_map;
 use crate::ui::factory::director::DirectorStores;
@@ -258,8 +258,7 @@ impl FactoryApp {
         let notifier = Notifier::new(config.notify);
         let pane_grid = PaneGrid::new(&worker_names, &supervisor_name, config.tabbed_workers);
 
-        let supervisor_name_for_prompt = supervisor_name.clone();
-        let app = Self {
+        let mut app = Self {
             mux,
             cas_dir,
             director_stores,
@@ -269,7 +268,6 @@ impl FactoryApp {
             delivery_containment: Default::default(),
             parked_facts: Default::default(),
             git_evidence: Default::default(),
-            assignment_evidence: Default::default(),
             session_progress: Default::default(),
             supervisor_stall_tracker: None,
             pending_supervisor_stall_write: None,
@@ -382,6 +380,7 @@ impl FactoryApp {
             recording_start: None,
             recorded_events: Vec::new(),
             lead_session_id: config.lead_session_id,
+            supervisor_boot_brief_digest: None,
             project_dir: config.cwd.clone(),
             session_to_pane: HashMap::new(),
             last_interrupt_time: None,
@@ -396,14 +395,7 @@ impl FactoryApp {
             operator_draft_hold: false,
         };
 
-        if !worker_host { queue_supervisor_intro_prompt(
-            app.cas_dir(),
-            &supervisor_name_for_prompt,
-            config.supervisor_cli,
-            &app.worker_names,
-            app.lead_session_id(),
-            None,
-        ); }
+        app.queue_initial_supervisor_intro();
         for worker in &app.worker_names {
             queue_codex_worker_intro_prompt(app.cas_dir(), worker, config.worker_cli);
         }
@@ -468,7 +460,6 @@ impl FactoryApp {
             delivery_containment: Default::default(),
             parked_facts: Default::default(),
             git_evidence: Default::default(),
-            assignment_evidence: Default::default(),
             session_progress: Default::default(),
             supervisor_stall_tracker: None,
             pending_supervisor_stall_write: None,
@@ -581,6 +572,7 @@ impl FactoryApp {
             recording_start: None,
             recorded_events: Vec::new(),
             lead_session_id,
+            supervisor_boot_brief_digest: None,
             project_dir,
             session_to_pane: HashMap::new(),
             last_interrupt_time: None,
@@ -595,14 +587,6 @@ impl FactoryApp {
             operator_draft_hold: false,
         };
 
-        if !worker_host { queue_supervisor_intro_prompt(
-            app.cas_dir(),
-            &supervisor_name,
-            supervisor_cli,
-            &worker_names,
-            app.lead_session_id(),
-            None,
-        ); }
         for worker in &worker_names {
             queue_codex_worker_intro_prompt(app.cas_dir(), worker, worker_cli);
         }
@@ -737,7 +721,6 @@ impl FactoryApp {
             delivery_containment: Default::default(),
             parked_facts: Default::default(),
             git_evidence: Default::default(),
-            assignment_evidence: Default::default(),
             session_progress: Default::default(),
             supervisor_stall_tracker: None,
             pending_supervisor_stall_write: None,
@@ -846,6 +829,7 @@ impl FactoryApp {
             recording_start: None,
             recorded_events: Vec::new(),
             lead_session_id: None,
+            supervisor_boot_brief_digest: None,
             project_dir: PathBuf::from("/tmp/cas-test"),
             session_to_pane: HashMap::new(),
             last_interrupt_time: None,

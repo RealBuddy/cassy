@@ -24,6 +24,8 @@ pub(crate) struct AppHandoff {
     record_enabled: bool,
     recording_session_id: Option<String>,
     lead_session_id: Option<String>,
+    #[serde(default)]
+    supervisor_boot_brief_digest: Option<[u8; 32]>,
     session_to_pane: HashMap<String, String>,
     operator_draft_hold: bool,
 }
@@ -71,13 +73,21 @@ impl FactoryApp {
             *tracked.entry(worker).or_insert(0) += 1;
             blockers.push(reexec_job_blocker(kind, worker, occurrence, started, now));
         }
-        for (worker, count) in &self.crash_cleanups_pending {
-            let untracked = count.saturating_sub(tracked.get(worker.as_str()).copied().unwrap_or(0));
-            if untracked != 0 {
-                blockers.push(format!(
-                    "{} pending={untracked}",
-                    reexec_job_blocker("crash_cleanup", worker, "untracked", None, now),
-                ));
+        // A reservation no job carries has nothing left to finish and cannot
+        // be waited out. The handoff rebuilds reservations empty, so abandon
+        // it instead of refusing reexec for the rest of the session (GH #2356).
+        let untracked: Vec<(String, usize)> = self
+            .crash_cleanups_pending
+            .iter()
+            .filter_map(|(worker, count)| {
+                let carried = tracked.get(worker.as_str()).copied().unwrap_or(0);
+                Some((worker.clone(), count.checked_sub(carried).filter(|n| *n != 0)?))
+            })
+            .collect();
+        for (worker, count) in untracked {
+            tracing::warn!(%worker, count, "reexec abandons crash cleanup reservations that no job carries");
+            for _ in 0..count {
+                self.abandon_crash_cleanup(&worker);
             }
         }
         blockers.sort();
@@ -123,6 +133,7 @@ impl FactoryApp {
             record_enabled: self.record_enabled,
             recording_session_id: self.recording_session_id.clone(),
             lead_session_id: self.lead_session_id.clone(),
+            supervisor_boot_brief_digest: self.supervisor_boot_brief_digest,
             session_to_pane: self.session_to_pane.clone(),
             operator_draft_hold: self.operator_draft_hold,
         })
@@ -169,6 +180,7 @@ impl FactoryApp {
             state.worker_host,
         )?;
         app.set_factory_session(state.session.clone());
+        app.supervisor_boot_brief_digest = state.supervisor_boot_brief_digest;
         app.session_to_pane = state.session_to_pane.clone();
         app.operator_draft_hold = state.operator_draft_hold;
         Ok(app)

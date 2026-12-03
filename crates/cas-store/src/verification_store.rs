@@ -19,9 +19,6 @@ use crate::error::StoreError;
 use crate::event_store::record_event_with_conn;
 use std::fmt;
 
-use crate::supervisor_queue_store::{
-    NotificationPriority, SqliteSupervisorQueueStore, SupervisorQueueStore,
-};
 use crate::task_store::SqliteTaskStore;
 use cas_types::{
     Agent, AgentRole, AgentStatus, AgentType, Dependency, DependencyType, Event, EventEntityType,
@@ -30,15 +27,6 @@ use cas_types::{
     VerificationProvenance, VerificationRecoveryAction, VerificationStatus, VerificationType,
     VerifierCapability, WorkerDeliveryState,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskReopenLifecycleOutbox {
-    pub supervisor_id: String,
-    pub payload: String,
-    pub priority: NotificationPriority,
-    pub transition_key: String,
-    pub prompt_delivered_at: Option<DateTime<Utc>>,
-}
 
 #[derive(Debug, Clone)]
 pub enum ParentDependencyUpdate {
@@ -65,6 +53,9 @@ fn validate_verification_authority_with_conn(
 ) -> Result<()> {
     let fail =
         || StoreError::Parse("verification provenance lacks exact durable authority".to_string());
+    if verification.dispatch_id.as_deref().is_some_and(|id| self_review_with_conn(conn, id)) {
+        return Err(fail());
+    }
     match verification.provenance {
         VerificationProvenance::Legacy => {
             if verification.capability_id.is_some()
@@ -1045,7 +1036,41 @@ fn parse_dispatch(row: &rusqlite::Row) -> rusqlite::Result<VerificationDispatch>
     })
 }
 
+pub fn verification_dispatch_is_self_review(cas_dir: &Path, dispatch_id: &str) -> bool {
+    cas_dir.join("verification-runs").join(dispatch_id).join("self-review.json").is_file()
+}
+
+pub(crate) fn self_review_with_conn(conn: &Connection, dispatch_id: &str) -> bool {
+    conn.path().and_then(|path| Path::new(path).parent())
+        .is_some_and(|root| verification_dispatch_is_self_review(root, dispatch_id))
+}
+
 pub fn get_latest_verification_dispatch_with_conn(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<VerificationDispatch>> {
+    let mut statement = conn.prepare(
+        "SELECT id FROM verification_dispatches WHERE task_id=?1 ORDER BY requested_at DESC,id DESC",
+    )?;
+    let ids = statement.query_map([task_id], |row| row.get::<_, String>(0))?;
+    for id in ids {
+        let id = id?;
+        if !self_review_with_conn(conn, &id) {
+            return get_verification_dispatch_with_conn(conn, &id).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn latest_for_dispatch(conn: &Connection, dispatch: &VerificationDispatch) -> Result<Option<VerificationDispatch>> {
+    if self_review_with_conn(conn, &dispatch.id) {
+        get_latest_verification_dispatch_including_self_review_with_conn(conn, &dispatch.task_id)
+    } else {
+        get_latest_verification_dispatch_with_conn(conn, &dispatch.task_id)
+    }
+}
+
+pub fn get_latest_verification_dispatch_including_self_review_with_conn(
     conn: &Connection,
     task_id: &str,
 ) -> Result<Option<VerificationDispatch>> {
@@ -1074,15 +1099,79 @@ pub fn get_latest_verification_dispatch(
     get_latest_verification_dispatch_with_conn(&conn, task_id)
 }
 
+/// cas-e54c: whether the task's criteria stand amended since the rejected review
+/// and a live registered supervisor ruled on exactly those criteria after it
+/// closed: the current [`cas_types::acceptance_digest`] differs from the one the
+/// rejection judged and equals the one stamped on a DECISION note recorded
+/// later. The notes tool stamps both fields, and only for that authority, so a
+/// worker cannot author one, a decision on unchanged criteria does not count, and
+/// restoring the rejected criteria withdraws the amendment. The unchanged
+/// rejected tip then earns a review of the amended requirements; otherwise the
+/// same tip stays refused.
+fn premerge_repair_amended_with_conn(
+    conn: &Connection,
+    task_id: &str,
+    repair: &cas_types::PremergeRepair,
+) -> Result<bool> {
+    let Some(rejected) = repair.acceptance.as_deref() else { return Ok(false) };
+    let tables: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('events', 'tasks')",
+        [], |row| row.get(0),
+    )?;
+    if tables < 2 { return Ok(false); }
+    let Some(criteria) = conn.query_row(
+        "SELECT acceptance_criteria FROM tasks WHERE id = ?1", params![task_id], |row| row.get::<_, String>(0),
+    ).optional()? else { return Ok(false) };
+    let current = cas_types::acceptance_digest(&criteria);
+    if current == rejected { return Ok(false); }
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM verification_dispatches d
+            JOIN (SELECT entity_id, created_at,
+                         CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END AS meta
+                  FROM events WHERE entity_type = 'task' AND event_type = 'task_note_added') m
+              ON m.entity_id = d.task_id
+            WHERE d.id = ?1 AND d.task_id = ?2 AND d.resolved_at IS NOT NULL
+              AND json_type(m.meta, '$.supervisor_decision') = 'text'
+              AND json_extract(m.meta, '$.acceptance') = ?3
+              AND julianday(m.created_at) > julianday(d.resolved_at))",
+        params![repair.dispatch_id, task_id, current], |row| row.get(0),
+    )?)
+}
+
+/// See [`premerge_repair_amended_with_conn`].
+pub fn premerge_repair_amended(
+    cas_dir: &Path,
+    task_id: &str,
+    repair: &cas_types::PremergeRepair,
+) -> Result<bool> {
+    let store = SqliteVerificationStore::open(cas_dir)?;
+    let conn = crate::shared_db::lock_connection(&store.conn)?;
+    premerge_repair_amended_with_conn(&conn, task_id, repair)
+}
+
+pub fn get_latest_verification_dispatch_including_self_review(
+    cas_dir: &Path, task_id: &str,
+) -> Result<Option<VerificationDispatch>> {
+    let store = SqliteVerificationStore::open(cas_dir)?;
+    let conn = crate::shared_db::lock_connection(&store.conn)?;
+    get_latest_verification_dispatch_including_self_review_with_conn(&conn, task_id)
+}
+
 /// Whether any proof cycle still owns live verification work for this task.
 /// Do not infer this from the latest row: older claimed work can still exist.
 pub fn has_active_verification_dispatch(cas_dir: &Path, task_id: &str) -> Result<bool> {
     let store = SqliteVerificationStore::open(cas_dir)?;
     let conn = crate::shared_db::lock_connection(&store.conn)?;
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM verification_dispatches WHERE task_id = ?1 AND state IN ('pending', 'claimed'))",
-        params![task_id], |row| row.get(0),
-    ).map_err(StoreError::Database)
+    let mut statement = conn.prepare(
+        "SELECT id FROM verification_dispatches WHERE task_id=?1 AND state IN ('pending','claimed')",
+    )?;
+    for id in statement.query_map([task_id], |row| row.get::<_, String>(0))? {
+        if !self_review_with_conn(&conn, &id?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn verification_dispatch_reviewed_proof_with_conn(conn: &Connection, dispatch_id: &str) -> Result<Option<String>> {
@@ -1137,7 +1226,7 @@ pub fn resolve_verification_dispatch_for_add_with_conn(
     dispatch_id: &str,
 ) -> Result<VerificationDispatch> {
     let requested = get_verification_dispatch_with_conn(conn, dispatch_id)?;
-    if requested.state != VerificationDispatchState::Invalidated {
+    if self_review_with_conn(conn, &requested.id) || requested.state != VerificationDispatchState::Invalidated {
         return Ok(requested);
     }
 
@@ -1335,15 +1424,23 @@ fn create_verification_dispatch_bound_in_transaction(
                     params![receipt_id, transaction_id, task_id], |row| row.get::<_, String>(0),
                 ).optional()?
             } else { deliverables.factory_branch_anchor.clone() };
-            if source.as_deref().is_none_or(|source|
-                !matches!(source.len(), 40 | 64) || !source.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    || source.eq_ignore_ascii_case(&repair.rejected_anchor))
-            {
+            let unprovable = source.as_deref().is_none_or(|source|
+                !matches!(source.len(), 40 | 64) || !source.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            let same_tip = source.as_deref().is_some_and(|source| source.eq_ignore_ascii_case(&repair.rejected_anchor));
+            if unprovable || (same_tip && !premerge_repair_amended_with_conn(conn, task_id, repair)?) {
                 return Err(StoreError::PremergeRepairRequiresNewCommit { dispatch_id: repair.dispatch_id.clone() });
             }
         }
     }
     let requested_at = Utc::now();
+    let active: Option<String> = conn.query_row(
+        "SELECT id FROM verification_dispatches WHERE task_id=?1 AND state IN ('pending','claimed')",
+        [task_id], |row| row.get(0),
+    ).optional()?;
+    if let Some(id) = active.filter(|id| self_review_with_conn(conn, id)) {
+        let advisory = get_verification_dispatch_with_conn(conn, &id)?;
+        invalidate_drifted_dispatch(conn, &advisory)?;
+    }
     let dispatch = VerificationDispatch {
         id: format!("vdispatch-{:032x}", rand::random::<u128>()),
         task_id: task_id.to_string(),
@@ -1508,7 +1605,7 @@ fn finish_verification_dispatch_with_conn(
             params![id, dispatch_id, verifier_agent_id], |row| row.get(0),
         )?;
         consumed
-            && get_latest_verification_dispatch_with_conn(conn, &dispatch.task_id)?
+            && latest_for_dispatch(conn, &dispatch)?
                 .is_some_and(|current| current.id == dispatch.id)
     } else {
         false
@@ -1576,7 +1673,7 @@ pub fn recover_errored_verification_dispatch_with_conn(conn: &Connection, id: &s
     let dispatch = get_verification_dispatch_with_conn(conn, id)?;
     if dispatch.state == VerificationDispatchState::Resolved
         && latest_dispatch_status(conn, id)? == Some(VerificationStatus::Error)
-        && get_latest_verification_dispatch_with_conn(conn, &dispatch.task_id)?.is_some_and(|d| d.id == id)
+        && latest_for_dispatch(conn, &dispatch)?.is_some_and(|d| d.id == id)
     {
         retire_dispatch_claim(conn, &dispatch)?;
         conn.execute("UPDATE verification_dispatches SET state='pending',resolved_at=NULL,verifier_agent_id=NULL,capability_id=NULL WHERE id=?1 AND state='resolved'", [id])?;
@@ -1594,6 +1691,7 @@ pub fn expired_verification_dispatches(
     now: DateTime<Utc>,
     limit: usize,
 ) -> Result<Vec<VerificationDispatch>> {
+    if limit == 0 { return Ok(Vec::new()); }
     let store = SqliteVerificationStore::open(cas_dir)?;
     let conn = crate::shared_db::lock_connection(&store.conn)?;
     let ids = {
@@ -1601,22 +1699,25 @@ pub fn expired_verification_dispatches(
             "SELECT d.id FROM verification_dispatches d
              WHERE d.state IN ('pending', 'claimed', 'timed_out')
                    AND d.deadline_at > ?1 AND d.deadline_at <= ?2
-                   AND d.id = (SELECT latest.id FROM verification_dispatches latest
-                               WHERE latest.task_id = d.task_id
-                               ORDER BY latest.requested_at DESC, latest.id DESC LIMIT 1)
-             ORDER BY d.deadline_at ASC, d.id ASC
-             LIMIT ?3",
+             ORDER BY d.deadline_at ASC, d.id ASC",
         )?;
         statement
             .query_map(
-                params![since.to_rfc3339(), now.to_rfc3339(), limit as i64],
+                params![since.to_rfc3339(), now.to_rfc3339()],
                 |row| row.get::<_, String>(0),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    ids.iter()
-        .map(|id| get_verification_dispatch_with_conn(&conn, id))
-        .collect()
+    let mut expired = Vec::new();
+    for id in ids {
+        if self_review_with_conn(&conn, &id) { continue; }
+        let dispatch = get_verification_dispatch_with_conn(&conn, &id)?;
+        if get_latest_verification_dispatch_with_conn(&conn, &dispatch.task_id)?.is_some_and(|latest| latest.id == id) {
+            expired.push(dispatch);
+            if expired.len() == limit { break; }
+        }
+    }
+    Ok(expired)
 }
 
 /// cas-5f88: the latest unexpired Pending dispatch per task that no verifier
@@ -1696,8 +1797,6 @@ pub fn adopt_orphaned_verification_dispatches(
              WHERE d.state IN ('pending', 'claimed', 'timed_out')
                AND t.status IN ('in_progress', 'awaiting_merge', 'blocked')
                AND d.owner_agent_id != ?1
-               AND d.id = (SELECT newest.id FROM verification_dispatches newest
-                           WHERE newest.task_id = d.task_id ORDER BY newest.requested_at DESC, newest.id DESC LIMIT 1)
                AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.dispatch_id = d.id)",
         )?;
         stmt.query_map([supervisor_id], |row| row.get::<_, String>(0))?
@@ -1706,7 +1805,9 @@ pub fn adopt_orphaned_verification_dispatches(
     let now = Utc::now().to_rfc3339();
     let mut adopted = 0;
     for id in ids {
+        if self_review_with_conn(&tx, &id) { continue; }
         let dispatch = get_verification_dispatch_with_conn(&tx, &id)?;
+        if get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?.is_none_or(|latest| latest.id != id) { continue; }
         let prior: Option<(String, String, Option<u32>, Option<i64>, Option<String>, Option<String>)> = tx
             .query_row(
                 "SELECT role, status, pid, pid_starttime, machine_id, factory_session FROM agents WHERE id = ?1",
@@ -1808,7 +1909,7 @@ pub fn adopt_retired_verification_dispatch(
     )?;
     if !active_task
         || !matches!(dispatch.state, VerificationDispatchState::Pending | VerificationDispatchState::Claimed | VerificationDispatchState::TimedOut)
-        || get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?.as_ref().map(|d| d.id.as_str()) != Some(dispatch_id)
+        || latest_for_dispatch(&tx, &dispatch)?.as_ref().map(|d| d.id.as_str()) != Some(dispatch_id)
         || latest_dispatch_status(&tx, dispatch_id)?.is_some_and(|s| !matches!(s, VerificationStatus::Error | VerificationStatus::Pending))
     {
         return Err(StoreError::Parse("verification_owner_handoff_not_current".into()));
@@ -1862,21 +1963,14 @@ pub fn timeout_verification_dispatch(
 ) -> Result<Option<VerificationDispatch>> {
     let store = SqliteVerificationStore::open(cas_dir)?;
     let tx = crate::shared_db::begin_immediate_pooled(&store.conn)?;
-    let dispatch_id: Option<String> = tx
-        .query_row(
-            "SELECT id FROM verification_dispatches
-             WHERE task_id = ?1 AND state IN ('pending', 'claimed')
-                   AND deadline_at <= ?2
-             ORDER BY requested_at DESC, id DESC
-             LIMIT 1",
-            params![task_id, now.to_rfc3339()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(dispatch_id) = dispatch_id else {
+    let Some(dispatch) = get_latest_verification_dispatch_with_conn(&tx, task_id)?
+        .filter(|dispatch| matches!(dispatch.state, VerificationDispatchState::Pending | VerificationDispatchState::Claimed)
+            && dispatch.deadline_at <= now)
+    else {
         tx.commit()?;
         return Ok(None);
     };
+    let dispatch_id = dispatch.id;
     let changed = tx.execute(
         "UPDATE verification_dispatches
          SET state = 'timed_out', resolved_at = ?2
@@ -1946,7 +2040,7 @@ pub fn release_failed_verifier_dispatch(
     let store = SqliteVerificationStore::open(cas_dir)?;
     let tx = crate::shared_db::begin_immediate_pooled(&store.conn)?;
     let dispatch = get_verification_dispatch_with_conn(&tx, dispatch_id)?;
-    let latest = get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?;
+    let latest = latest_for_dispatch(&tx, &dispatch)?;
     let task_active: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND status NOT IN ('closed', 'cancelled'))",
         params![dispatch.task_id], |row| row.get(0),
@@ -1987,11 +2081,17 @@ pub fn release_failed_verifier_dispatch(
 
 pub const AUTOMATIC_PREMERGE_OWNER_KEY: &str = "automatic_premerge_dispatch";
 
+/// Release one expired Claimed or TimedOut dispatch back to Pending so a
+/// replacement verifier can claim it. `dead_child` is the positively dead
+/// local verifier snapshot. `None` is a dispatch that never bound a verifier
+/// (an expired Pending hold that a close retry persisted as TimedOut): there
+/// is no verifier whose ownership could be taken. A recorded verifier that
+/// the caller could not read is not `None`; it keeps its claim.
 pub fn recover_expired_dead_verifier_dispatch(
     cas_dir: &Path,
     dispatch_id: &str,
     owner: &Agent,
-    dead_child: &Agent,
+    dead_child: Option<&Agent>,
     now: DateTime<Utc>,
 ) -> Result<VerificationDispatch> {
     let store = SqliteVerificationStore::open(cas_dir)?;
@@ -2007,35 +2107,56 @@ pub fn recover_expired_dead_verifier_dispatch(
             owner.pid_starttime.map(|v| v as i64), owner.factory_session, owner.metadata.get("pid_starttime")],
         |row| row.get(0),
     )?;
-    let child_matches: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND name='task-verifier'
-         AND agent_type='sub_agent' AND role='standard' AND parent_id=?2
-         AND machine_id IS ?3 AND registered_at=?4 AND status=?5 AND pid IS ?6
-         AND pid_starttime IS ?7 AND factory_session IS ?8
-         AND json_extract(metadata,'$.pid_starttime') IS ?9
-         AND json_extract(metadata,'$.automatic_premerge_dispatch') IS ?10
-         AND last_heartbeat=?11)",
-        params![dead_child.id, owner.id, dead_child.machine_id, dead_child.registered_at.to_rfc3339(),
-            dead_child.status.to_string(), dead_child.pid, dead_child.pid_starttime.map(|v| v as i64),
-            dead_child.factory_session, dead_child.metadata.get("pid_starttime"),
-            dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY), dead_child.last_heartbeat.to_rfc3339()],
-        |row| row.get(0),
-    )?;
+    let child_matches: bool = match dead_child {
+        Some(dead_child) => tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND name='task-verifier'
+             AND agent_type='sub_agent' AND role='standard' AND parent_id=?2
+             AND machine_id IS ?3 AND registered_at=?4 AND status=?5 AND pid IS ?6
+             AND pid_starttime IS ?7 AND factory_session IS ?8
+             AND json_extract(metadata,'$.pid_starttime') IS ?9
+             AND json_extract(metadata,'$.automatic_premerge_dispatch') IS ?10
+             AND last_heartbeat=?11)",
+            params![dead_child.id, owner.id, dead_child.machine_id, dead_child.registered_at.to_rfc3339(),
+                dead_child.status.to_string(), dead_child.pid, dead_child.pid_starttime.map(|v| v as i64),
+                dead_child.factory_session, dead_child.metadata.get("pid_starttime"),
+                dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY), dead_child.last_heartbeat.to_rfc3339()],
+            |row| row.get(0),
+        )?,
+        None => true,
+    };
     let task_active: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND status IN ('in_progress','awaiting_merge','blocked'))",
         [&dispatch.task_id], |row| row.get(0),
     )?;
+    // GH #2405: the child's own unanswered question is not a verdict. It
+    // exited after asking, so its expired claim is as dead as an errored one.
+    let unanswered_question: bool = match dead_child {
+        Some(dead_child) => tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM (SELECT status,status_detail,agent_id,provenance FROM verifications
+             WHERE dispatch_id=?1 ORDER BY created_at DESC,id DESC LIMIT 1)
+             WHERE status='error' AND status_detail='supervisor_call' AND agent_id=?2 AND provenance='task_verifier')",
+            params![dispatch_id, dead_child.id], |row| row.get(0),
+        )?,
+        None => false,
+    };
+    let verifier_matches = match dead_child {
+        Some(dead_child) => {
+            (dead_child.machine_id.as_deref() == Some(machine.as_str())
+                || (dead_child.machine_id.is_none()
+                    && dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY).map(String::as_str) == Some(dispatch_id)))
+                && dispatch.verifier_agent_id.as_deref() == Some(dead_child.id.as_str())
+        }
+        None => dispatch.verifier_agent_id.is_none(),
+    };
     if !owner_matches || !child_matches || !task_active
         || owner.machine_id.as_deref() != Some(machine.as_str())
-        || !(dead_child.machine_id.as_deref() == Some(machine.as_str())
-            || (dead_child.machine_id.is_none()
-                && dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY).map(String::as_str) == Some(dispatch_id)))
+        || !verifier_matches
         || dispatch.owner_agent_id != owner.id
-        || dispatch.verifier_agent_id.as_deref() != Some(dead_child.id.as_str())
         || !matches!(dispatch.state, VerificationDispatchState::Claimed | VerificationDispatchState::TimedOut)
         || dispatch.deadline_at > now
-        || get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?.as_ref().map(|d| d.id.as_str()) != Some(dispatch_id)
-        || latest_dispatch_status(&tx, dispatch_id)?.is_some_and(|s| !matches!(s, VerificationStatus::Error | VerificationStatus::Pending))
+        || latest_for_dispatch(&tx, &dispatch)?.as_ref().map(|d| d.id.as_str()) != Some(dispatch_id)
+        || (!unanswered_question
+            && latest_dispatch_status(&tx, dispatch_id)?.is_some_and(|s| !matches!(s, VerificationStatus::Error | VerificationStatus::Pending)))
     {
         tx.commit()?;
         return Ok(dispatch);
@@ -2051,7 +2172,7 @@ pub fn recover_expired_dead_verifier_dispatch(
         "Expired verifier claim released: its local verifier is dead or no longer progressing",
     ).with_metadata(serde_json::json!({
         "code":"expired_verifier_claim_recovered", "dispatch_id":dispatch_id,
-        "owner":owner.id, "previous_verifier":dead_child.id,
+        "owner":owner.id, "previous_verifier":dispatch.verifier_agent_id,
         "previous_capability":dispatch.capability_id, "previous_state":dispatch.state,
         "previous_deadline":dispatch.deadline_at,
     })))?;
@@ -2087,7 +2208,7 @@ pub fn invalidate_verification_dispatch_for_repository_drift(
     let store = SqliteVerificationStore::open(cas_dir)?;
     let tx = crate::shared_db::begin_immediate_pooled(&store.conn)?;
     let dispatch = get_verification_dispatch_with_conn(&tx, dispatch_id)?;
-    let latest = get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?
+    let latest = latest_for_dispatch(&tx, &dispatch)?
         .ok_or_else(|| StoreError::NotFound("latest verification dispatch".to_string()))?;
     if latest.id != dispatch.id
         || matches!(dispatch.receipt().map_err(StoreError::Parse)?, cas_types::VerificationReceipt::TransactionReceipt { .. })
@@ -2123,7 +2244,7 @@ pub fn invalidate_verification_dispatch_for_proof_drift(
     let store = SqliteVerificationStore::open(cas_dir)?;
     let tx = crate::shared_db::begin_immediate_pooled(&store.conn)?;
     let dispatch = get_verification_dispatch_with_conn(&tx, dispatch_id)?;
-    let latest = get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?
+    let latest = latest_for_dispatch(&tx, &dispatch)?
         .ok_or_else(|| StoreError::NotFound("latest verification dispatch".to_string()))?;
     let recorded: bool = tx.query_row(
         "SELECT reviewed_proof IS NOT NULL FROM verification_dispatches WHERE id = ?1",
@@ -2167,25 +2288,25 @@ fn invalidate_drifted_dispatch(conn: &Connection, dispatch: &VerificationDispatc
     if changed != 1 {
         return Err(StoreError::Parse("drifted proof invalidation raced".to_string()));
     }
-    conn.execute(
-        "UPDATE tasks SET pending_verification = 0, updated_at = ?2 WHERE id = ?1",
-        params![dispatch.task_id, now],
-    )?;
+    if !self_review_with_conn(conn, &dispatch.id) {
+        conn.execute(
+            "UPDATE tasks SET pending_verification = 0, updated_at = ?2 WHERE id = ?1",
+            params![dispatch.task_id, now],
+        )?;
+    }
     get_verification_dispatch_with_conn(conn, &dispatch.id)
 }
 
 /// Reopen a closed task and invalidate its reusable proof as one durable mutation.
 ///
-/// The full task row, optional parent dependency replacement, task event/recording,
-/// and durable supervisor lifecycle occurrence share the same immediate transaction.
+/// The full task row, optional parent dependency replacement and task event/recording
+/// share the same immediate transaction.
 /// Any injected or real failure therefore leaves the prior closed proof cycle intact.
-#[allow(clippy::too_many_arguments)]
 pub fn reopen_closed_task_atomic(
     cas_dir: &Path,
     task: &Task,
     expected_updated_at: DateTime<Utc>,
     parent_dependency: ParentDependencyUpdate,
-    lifecycle_outbox: Option<&TaskReopenLifecycleOutbox>,
 ) -> Result<Option<VerificationDispatch>> {
     reopen_terminal_task_atomic(
         cas_dir,
@@ -2193,7 +2314,6 @@ pub fn reopen_closed_task_atomic(
         TaskStatus::Closed,
         expected_updated_at,
         parent_dependency,
-        lifecycle_outbox,
     )
 }
 
@@ -2201,14 +2321,13 @@ pub fn reopen_closed_task_atomic(
 ///
 /// `expected_status` keeps the compare-and-swap explicit: callers cannot use
 /// this as a generic status rewrite, and a concurrent terminal-state mutation
-/// leaves the original row and lifecycle outbox untouched.
+/// leaves the original row untouched.
 pub fn reopen_terminal_task_atomic(
     cas_dir: &Path,
     task: &Task,
     expected_status: TaskStatus,
     expected_updated_at: DateTime<Utc>,
     parent_dependency: ParentDependencyUpdate,
-    lifecycle_outbox: Option<&TaskReopenLifecycleOutbox>,
 ) -> Result<Option<VerificationDispatch>> {
     if !matches!(expected_status, TaskStatus::Closed | TaskStatus::Cancelled) {
         return Err(StoreError::Parse(
@@ -2222,10 +2341,6 @@ pub fn reopen_terminal_task_atomic(
     }
 
     SqliteEventStore::open(cas_dir)?;
-    if lifecycle_outbox.is_some() {
-        let supervisor_queue = SqliteSupervisorQueueStore::open(cas_dir)?;
-        supervisor_queue.init()?;
-    }
     let store = SqliteVerificationStore::open(cas_dir)?;
     let tx = crate::shared_db::begin_immediate_pooled(&store.conn)?;
 
@@ -2297,23 +2412,6 @@ pub fn reopen_terminal_task_atomic(
         format!("Task reopened: {}", task.title),
     );
     record_event_with_conn(&tx, &event)?;
-
-    if let Some(outbox) = lifecycle_outbox {
-        tx.execute(
-            "INSERT INTO supervisor_queue
-             (supervisor_id, event_type, payload, priority, created_at, transition_key,
-              prompt_delivered_at)
-             VALUES (?1, 'task_lifecycle', ?2, ?3, ?4, ?5, ?6)",
-            params![
-                outbox.supervisor_id,
-                outbox.payload,
-                i32::from(outbox.priority),
-                task.updated_at.to_rfc3339(),
-                outbox.transition_key,
-                outbox.prompt_delivered_at.map(|at| at.to_rfc3339()),
-            ],
-        )?;
-    }
 
     tx.commit()?;
     Ok(dispatch)
@@ -3196,9 +3294,11 @@ fn request_changes_for_parked_delivery_impl(
         &tx, task_id, deliverables.delivery_cycle, now,
     )?;
     if let Some((dispatch_id, rejected_anchor)) = automatic_repair {
+        let criteria: String = tx.query_row("SELECT acceptance_criteria FROM tasks WHERE id = ?1", params![task_id], |row| row.get(0))?;
         deliverables.premerge_repair = Some(cas_types::PremergeRepair {
             dispatch_id: dispatch_id.into(), rejected_anchor: rejected_anchor.into(),
             repair_cycle: deliverables.delivery_cycle,
+            acceptance: Some(cas_types::acceptance_digest(&criteria)),
         });
     }
     let task_changed = tx.execute(
@@ -3237,7 +3337,7 @@ fn invalidate_verification_dispatch_for_new_cycle_with_conn(
     dispatch_id: &str,
 ) -> Result<VerificationDispatch> {
     let dispatch = get_verification_dispatch_with_conn(conn, dispatch_id)?;
-    let latest = get_latest_verification_dispatch_with_conn(conn, &dispatch.task_id)?
+    let latest = latest_for_dispatch(conn, &dispatch)?
         .ok_or_else(|| StoreError::NotFound("latest verification dispatch".to_string()))?;
     if latest.id != dispatch.id {
         return Err(StoreError::Parse(
@@ -5745,6 +5845,23 @@ mod tests {
     fn verification_dispatch_is_durable_claimed_and_resolved_by_exact_authority() {
         let (_store, dir) = create_test_store();
         let deadline = Utc::now() + Duration::minutes(10);
+        let tasks = SqliteTaskStore::open(dir.path()).unwrap();
+        tasks.init().unwrap();
+        let mut task = Task::new("cas-dispatch-a".into(), "delivery".into());
+        task.pending_verification = true;
+        tasks.add(&task).unwrap();
+        let before = tasks.get(&task.id).unwrap();
+        let advisory = create_verification_dispatch(
+            dir.path(), &task.id, "worker-a", "supervisor-a", deadline,
+        ).unwrap();
+        let marker = dir.path().join("verification-runs").join(&advisory.id).join("self-review.json");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "{}").unwrap();
+        assert!(get_latest_verification_dispatch(dir.path(), &task.id).unwrap().is_none());
+        assert!(!has_active_verification_dispatch(dir.path(), &task.id).unwrap());
+        assert!(expired_verification_dispatches(dir.path(), Utc::now(), deadline, 10).unwrap().is_empty());
+        assert!(timeout_verification_dispatch(dir.path(), &task.id, deadline).unwrap().is_none());
+        assert_eq!(get_verification_dispatch(dir.path(), &advisory.id).unwrap().state, VerificationDispatchState::Pending);
         let dispatch = create_verification_dispatch(
             dir.path(),
             "cas-dispatch-a",
@@ -5753,6 +5870,13 @@ mod tests {
             deadline,
         )
         .expect("create dispatch");
+        assert_ne!(dispatch.id, advisory.id);
+        assert_eq!(get_latest_verification_dispatch(dir.path(), &task.id).unwrap().unwrap().id, dispatch.id);
+        assert!(has_active_verification_dispatch(dir.path(), &task.id).unwrap());
+        assert_eq!(get_verification_dispatch(dir.path(), &advisory.id).unwrap().state, VerificationDispatchState::Invalidated);
+        let after = tasks.get(&task.id).unwrap();
+        assert_eq!(after.pending_verification, before.pending_verification);
+        assert_eq!(after.updated_at, before.updated_at);
         assert_eq!(dispatch.state, VerificationDispatchState::Pending);
         assert_eq!(dispatch.owner_agent_id, "supervisor-a");
         assert_eq!(

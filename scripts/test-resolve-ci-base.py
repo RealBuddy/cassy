@@ -204,6 +204,7 @@ class LaneBaseTests(unittest.TestCase):
         step = next(s for s in workflow['jobs']['release']['steps'] if s.get('id') == 'cleanup-epics')
         # Execute the actual publish step; all pushes go to this temporary bare repo.
         shutil.copy2(ROOT / 'scripts/cleanup-merged-epics.sh', self.repo / 'scripts')
+        shutil.copy2(ROOT / 'scripts/ci-retry.sh', self.repo / 'scripts')
         for _ in range(2):
             result = subprocess.run(['bash', '-e', '-c', step['run']], cwd=self.repo,
                                     env=dict(os.environ, GITHUB_SHA=released, DEFAULT_BRANCH='main',

@@ -18,7 +18,8 @@ pub async fn completed(root: &Path, task: &str, answer: CallToolResult) -> (Call
         loop {
             let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             // Keep the fixture alive through both durable outcome channels.
-            if saved["state"] == "completed" && store.get(task).unwrap().notes.contains(id)
+            if matches!(saved["state"].as_str(), Some("completed" | "held" | "refused"))
+                && store.get(task).unwrap().notes.contains(id)
                 && notices.peek_all(1000).unwrap().iter().any(|notice| notice.prompt.contains(id)) {
                 break saved;
             }
@@ -26,6 +27,8 @@ pub async fn completed(root: &Path, task: &str, answer: CallToolResult) -> (Call
         }
     }).await.expect("merge continuation must persist its result and task citation");
     assert_eq!(saved["receipt_id"], id);
+    assert!(matches!((saved["mutation_outcome"].as_str(), saved["state"].as_str()),
+        (Some("COMMITTED"), Some("completed")) | (Some("NOT_COMMITTED"), Some("held" | "refused"))));
     let result = serde_json::from_value(saved["result"]["ok"].clone())
         .unwrap_or_else(|error| panic!("merge continuation did not return a tool result: {error}; {saved}"));
     (result, Some(saved))

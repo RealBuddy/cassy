@@ -703,7 +703,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Search Cassy context (memories, tasks, rules, skills), code symbols, indexed git history and retrieval metrics. Use Grep for exact text in files."
+        description = "Search Cassy context (memories, tasks, rules, skills), code symbols, indexed git history and retrieval metrics. For exact text in files, run `grep` or `rg` through the Bash tool."
     )]
     pub async fn search(
         &self,
@@ -823,6 +823,10 @@ impl CasService {
             crate::ui::factory::record_supervisor_mcp_call();
             let action = req.action.clone();
             let result = match req.action.as_str() {
+                "self_review" => {
+                    let task_id = req.task_id.as_deref().ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, "task_id required for self_review"))?;
+                    this.inner.worker_self_review(task_id, req.head_sha.as_deref(), req.summary.as_deref())
+                }
                 "shadow" => this.inner.shadow_review(req.review.as_deref()).await,
                 "add" => this.verification_add(req).await,
                 "show" => this.verification_show(req).await,
@@ -839,7 +843,7 @@ impl CasService {
                 _ => Err(Self::error(
                     ErrorCode::INVALID_PARAMS,
                     format!(
-                        "Unknown verification action: {}. Valid: shadow, add, show, list, latest, batch_receipt, qa_record, qa_waive, qa_request, qa_status, qa_reconcile{}",
+                        "Unknown verification action: {}. Valid: self_review, shadow, add, show, list, latest, batch_receipt, qa_record, qa_waive, qa_request, qa_status, qa_reconcile{}",
                         req.action,
                         if cfg!(feature = "mcp-proxy") {
                             ", external_verify"
@@ -1450,7 +1454,17 @@ impl CasService {
                         ErrorCode::INVALID_PARAMS, "record_test_receipt requires task_id"))?;
                     let payload = req.payload.as_deref().ok_or_else(|| Self::error(
                         ErrorCode::INVALID_PARAMS, "record_test_receipt requires payload"))?;
-                    crate::factory_worker_check::record_supervisor_test(&this.inner, task_id, payload)
+                    // cas-c475 (GH #2323): Git and Cargo work that can outlast the response
+                    // budget runs on the blocking pool, so the deadline answers on time and
+                    // the write it committed is recorded on this request's receipt.
+                    let recording = this.clone();
+                    let (task_id, payload) = (task_id.to_string(), payload.to_string());
+                    mutation_receipt::spawn_blocking(move || {
+                        let receipt = crate::factory_worker_check::record_supervisor_test(&recording.inner, &task_id, &payload)?;
+                        mutation_receipt::test_receipt_recorded(&task_id);
+                        Ok::<_, anyhow::Error>(receipt)
+                    })
+                        .await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, format!("test receipt recording worker failed: {error}")))?
                         .map(Self::success)
                         .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))
                 }

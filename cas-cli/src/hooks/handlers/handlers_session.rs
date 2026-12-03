@@ -561,6 +561,17 @@ pub fn handle_session_start(
         }
     }
 
+    // cas-b538: the supervisor learns the project's Neon database from the
+    // recorded neon-ids keep block, instead of reaching for credentials.
+    if is_supervisor
+        && let Some(binding) = cas_root.parent().and_then(|root| crate::db_branch::project_binding(root).ok())
+    {
+        assembler.append_protected(format!(
+            "DB: Neon {}; workers get copies via db_branch_create",
+            binding.project_id
+        ));
+    }
+
     // Phase 3 / cas-3efe: opt-in integrations staleness banner. Default
     // off — only fires when `[integrations] session_start_warn = true` in
     // .cas/config.toml *and* at least one platform reports a `Stale` ID.
@@ -1752,14 +1763,16 @@ pub fn handle_session_end(
     }
 
     // Factory session hygiene (task cas-a9ab): append a durable manifest of
-    // the main worktree's uncommitted state so the next supervisor can see
+    // the uncommitted state (a worker's own worktree, else main) so the next supervisor can see
     // what was left behind if this session died mid-task. Best-effort —
     // never let hygiene logging break session-end.
     {
         let agent_name = std::env::var("CAS_AGENT_NAME").ok();
         let agent_role = std::env::var("CAS_AGENT_ROLE").ok();
+        let worker_worktree = crate::hooks::handlers::session_hygiene::worker_worktree_from_env();
         if let Some(path) = crate::hooks::handlers::session_hygiene::write_session_end_manifest(
             cas_root,
+            worker_worktree.as_deref(),
             &input.session_id,
             agent_name.as_deref(),
             agent_role.as_deref(),

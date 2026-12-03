@@ -280,7 +280,7 @@ pub enum TaskRisk {
     /// proof target for each touched module.
     #[serde(rename = "blast-radius")]
     BlastRadius,
-    /// The task needs a platform-specific proof (currently macOS).
+    /// The task needs a platform-specific proof.
     Platform,
     /// The task needs a repeated whole-target parallel-load proof.
     Concurrency,
@@ -732,7 +732,7 @@ pub struct TaskDeliverables {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub delivery_cycle: u32,
 
-    /// One automatic non-behavioural repair, carried across its corrective
+    /// One automatic repair after a blocking rejection, carried across its corrective
     /// delivery cycle and Cloud sync. Manual request-changes starts a new budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub premerge_repair: Option<PremergeRepair>,
@@ -804,6 +804,17 @@ pub struct PremergeRepair {
     pub dispatch_id: String,
     pub rejected_anchor: String,
     pub repair_cycle: u32,
+    /// [`acceptance_digest`] of the criteria the rejected review judged. A
+    /// supervisor decision attesting a different digest is the amendment that
+    /// reopens the same tip; receipts minted without one cannot be amended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<String>,
+}
+
+/// Identity of a task's acceptance criteria, for telling an amendment from a restatement.
+pub fn acceptance_digest(criteria: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(criteria.trim().as_bytes()))
 }
 
 /// An approved pre-merge verdict carried on its task (cas-c8ae).
@@ -827,10 +838,12 @@ pub struct PortableTestReceipt {
     pub tested_head: String,
     pub package: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     pub filter: String,
     pub count: u64,
-    /// SHA-256 of the minting `filter`, a newline and `passing_run`.
+    /// SHA-256 of the minting `filter`, a newline, `passing_run`, and a NUL-delimited workspace when present.
     pub log_sha256: String,
     /// The run's nextest PASS and Summary lines from its selected-test log,
     /// so the receiving machine can check the run passed this filter.
@@ -2237,6 +2250,7 @@ mod tests {
         let mut task = Task::new("repair".into(), "Repair".into());
         task.deliverables.premerge_repair = Some(PremergeRepair {
             dispatch_id: "vd-rejected".into(), rejected_anchor: "a".repeat(40), repair_cycle: 2,
+            acceptance: Some(acceptance_digest("AC1")),
         });
         let decoded: Task = serde_json::from_value(serde_json::to_value(&task).unwrap()).unwrap();
         assert_eq!(decoded.deliverables.premerge_repair, task.deliverables.premerge_repair);

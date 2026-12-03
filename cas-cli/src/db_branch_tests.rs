@@ -10,6 +10,8 @@ struct StubNeon {
     connection: Option<String>,
     fail_connection: bool,
     fail_delete: bool,
+    /// Every script `run_sql` was handed, with the connection it ran on.
+    sql: Mutex<Vec<(String, String)>>,
 }
 
 const CONNECTION: &str = "postgresql://owner:s3cret@ep-x.neon.tech/neondb?sslmode=require";
@@ -64,6 +66,10 @@ impl NeonBranchApi for StubNeon {
         } else {
             Ok(self.connection.clone().unwrap_or_else(|| CONNECTION.to_string()))
         }
+    }
+    async fn run_sql(&self, connection: &str, sql: &str) -> Result<(), String> {
+        self.sql.lock().unwrap().push((connection.to_string(), sql.to_string()));
+        Ok(())
     }
     async fn delete_branch(&self, _project_id: &str, branch_id: &str) -> Result<(), String> {
         if self.fail_delete {
@@ -258,6 +264,7 @@ async fn provision_writes_a_private_git_excluded_env_file_and_records_the_branch
 
     let env = worktree.join(ENV_FILE);
     assert_eq!(record.env_file, env);
+    assert!(record.verified_env().is_some(), "the ledger trusts the env file it wrote");
     let body = std::fs::read_to_string(&env).unwrap();
     // Both dotenv consumers and a sourced shell must use the disposable
     // branch, including projects whose datasource reads DIRECT_URL.
@@ -485,6 +492,7 @@ fn a_worker_close_queues_the_deletion_for_the_supervisor() {
         deleted_at: None,
         last_attempt_at: None,
         last_error: None,
+        env_sha256: None,
     };
     save(&cas_root, "cas-0033", &[record.clone()]).unwrap();
     assert!(
@@ -581,4 +589,226 @@ else:
     for expected in ["--parent", "br-dev", "--suspend-timeout", "300", "--cu"] {
         assert!(create.contains(expected), "{expected} missing from {create}");
     }
+}
+
+/// cas-6a52: with no key and no stored neonctl login, neonctl would fall into
+/// browser OAuth. The call refuses by code without launching it; a stored
+/// login lets it run, under `CI` so it still cannot start interactive auth.
+#[cfg(unix)]
+#[tokio::test]
+async fn cas_6a52_no_key_and_no_stored_login_refuses_before_neonctl_launches() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = crate::test_env_guard::TestEnvGuard::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.log");
+    let program = dir.path().join("neonctl");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/usr/bin/env python3\nimport os\nopen({log:?}, 'a').write(os.environ.get('CI', '') + '\\n')\nprint('[]')\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cli = NeonCli { program, api_key: None };
+
+    let refused = cli.list_branches("proj").await.unwrap_err();
+    assert!(refused.starts_with(NO_NEON_CREDENTIAL), "{refused}");
+    assert!(!log.exists(), "neonctl must not launch without a credential");
+
+    let login = env.home().join(".config/neonctl");
+    std::fs::create_dir_all(&login).unwrap();
+    std::fs::write(login.join("credentials.json"), "{}").unwrap();
+    assert!(cli.list_branches("proj").await.unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "1");
+}
+
+#[tokio::test]
+async fn the_read_only_login_grants_select_only_and_keeps_no_owner_connection() {
+    let (_tmp, cas_root, _worktree) = setup();
+    let api = neon();
+    let now = Utc::now();
+    assert!(readonly_due(None, &binding()));
+    let record = provision_readonly(&api, &cas_root, &binding(), now).await.unwrap();
+
+    // The script ran once, as the owner, and grants nothing but SELECT, USAGE and CONNECT.
+    let ran = api.sql.lock().unwrap().clone();
+    assert_eq!(ran.len(), 1);
+    let (connection, sql) = &ran[0];
+    assert_eq!(connection, CONNECTION);
+    let verbs: Vec<&str> = sql
+        .match_indices("GRANT ")
+        .filter_map(|(at, _)| sql[at + "GRANT ".len()..].split_whitespace().next())
+        .collect();
+    assert!(
+        verbs.contains(&"SELECT") && verbs.iter().all(|verb| matches!(*verb, "SELECT" | "USAGE" | "CONNECT")),
+        "{verbs:?}"
+    );
+    assert!(sql.contains("SET default_transaction_read_only = on"));
+    assert!(sql.contains("RAISE EXCEPTION"), "the script verifies the role before it commits");
+
+    // The record is the read-only login on the owner's host, never the owner's login.
+    let login = url::Url::parse(&record.url).unwrap();
+    assert!(is_readonly_role(login.username()), "{}", login.username());
+    assert_eq!(login.host_str(), Some("ep-x.neon.tech"));
+    assert_eq!(login.query(), Some("sslmode=require"));
+    assert!(sql.contains(login.password().unwrap()), "the script sets the password the record holds");
+    assert_eq!(load_readonly(&cas_root), Some(record.clone()));
+    let stored = std::fs::read_to_string(cas_root.join("db-readonly.json")).unwrap();
+    assert!(!stored.contains("s3cret") && !stored.contains("owner"), "{stored}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(cas_root.join("db-readonly.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(load_all(&cas_root).is_empty(), "the login is not read as a task ledger");
+
+    // One login per production branch; a project with none gets nothing.
+    assert!(!readonly_due(Some(&record), &binding()));
+    // A login made before per-root roles is on the shared `cas_readonly` the hook refuses: made again.
+    let shared = ReadonlyRecord { url: record.url.replacen(login.username(), "cas_readonly", 1), ..record.clone() };
+    assert!(readonly_due(Some(&shared), &binding()));
+    let other_project = NeonProjectBinding { project_id: "proj-2".into(), ..binding() };
+    assert!(readonly_due(Some(&record), &other_project));
+    let no_production = NeonProjectBinding { labels: vec![("staging".into(), "br-staging".into())], ..binding() };
+    assert!(!readonly_due(None, &no_production));
+    assert!(provision_readonly(&api, &cas_root, &no_production, now).await.is_err());
+    assert_eq!(api.sql.lock().unwrap().len(), 1, "no production branch, no script");
+}
+
+/// cas-c70f: soundwave and prowl each provision the same production branch. A shared role name
+/// let the second `ALTER ROLE` re-key the first's password, so its recorded login stopped
+/// authenticating. The stub's server is the scripts replayed: each role holds the password the
+/// last script set on it.
+#[tokio::test]
+async fn a_second_roots_provision_leaves_the_first_roots_read_only_login_valid() {
+    let (_first_tmp, first_root, _) = setup();
+    let (_second_tmp, second_root, _) = setup();
+    let api = neon();
+    let now = Utc::now();
+    let first = provision_readonly(&api, &first_root, &binding(), now).await.unwrap();
+    let second = provision_readonly(&api, &second_root, &binding(), now).await.unwrap();
+
+    let constant = |sql: &str, name: &str| {
+        let after = sql.split_once(&format!("{name} constant text := '")).unwrap().1;
+        after[..after.find('\'').unwrap()].to_string()
+    };
+    let held: std::collections::HashMap<String, String> = api
+        .sql
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, sql)| (constant(sql, "ro"), constant(sql, "pw")))
+        .collect();
+    let login = |record: &ReadonlyRecord| url::Url::parse(&record.url).unwrap();
+    assert_eq!(held.len(), 2, "each root has its own role");
+    for record in [&first, &second] {
+        let url = login(record);
+        assert!(is_readonly_role(url.username()), "{}", url.username());
+        assert_eq!(held.get(url.username()).map(String::as_str), url.password(), "{}", url.username());
+    }
+}
+
+/// Write the generated Neon skill file's id block with the given branch rows.
+fn write_neon_skill(root: &Path, branch_rows: &str) {
+    let skill = root.join(".claude/skills/neon-database");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `proj-1` |\n| **databaseName** | `neondb` |\n{branch_rows}<!-- /keep neon-ids -->\n"),
+    )
+    .unwrap();
+}
+
+const PRODUCTION_ROW: &str = "| **production branchId** | `br-prod` (name: `main`) |\n";
+const TASK: &str = "cas-t1";
+
+fn production_login() -> ReadonlyRecord {
+    ReadonlyRecord {
+        project_id: "proj-1".into(),
+        branch_id: "br-prod".into(),
+        url: "postgresql://cas_readonly_0a1b2c3d:pw1@ep-x.neon.tech/neondb?sslmode=require".into(),
+        created_at: Utc::now(),
+    }
+}
+
+#[test]
+fn the_start_line_hands_over_a_private_git_excluded_env_file_for_a_production_project_only() {
+    let (tmp, cas_root, worktree) = setup();
+    let record = production_login();
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree, TASK);
+    assert_eq!(start_line(), None, "a project that records no Neon project gets no line");
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
+    save_readonly(&cas_root, &record).unwrap();
+
+    let line = start_line().expect("a production project with a recorded login");
+    let env = worktree.join(READONLY_ENV_FILE);
+    assert!(line.contains(&env.display().to_string()) && line.contains("$CAS_PROD_RO_URL"), "{line}");
+    let sourced = std::process::Command::new("sh")
+        .args(["-c", ". \"$1\"; test \"$CAS_PROD_RO_URL\" = \"$2\"", "sh"])
+        .arg(&env)
+        .arg(&record.url)
+        .status()
+        .unwrap();
+    assert!(sourced.success());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&env).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let ignored = std::process::Command::new("git")
+        .args(["check-ignore", "-q", READONLY_ENV_FILE])
+        .current_dir(&worktree)
+        .status()
+        .unwrap();
+    assert!(ignored.success(), "{READONLY_ENV_FILE} must be git-ignored");
+}
+
+/// cas-f205 (2): a cached login is handed over only when the project's explicit
+/// production branch is the one it was made for.
+#[test]
+fn a_cached_login_is_not_handed_over_without_a_matching_explicit_production_branch() {
+    let (tmp, cas_root, worktree) = setup();
+    save_readonly(&cas_root, &production_login()).unwrap();
+    let env = worktree.join(READONLY_ENV_FILE);
+    let handed_over = |line: Option<String>| {
+        line.is_some_and(|line| line.contains(READONLY_ENV_VAR)) || env.exists()
+    };
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree, TASK);
+
+    // A project that records only a staging branch gets no line and no file, whatever is cached.
+    write_neon_skill(tmp.path(), "| **staging branchId** | `br-prod` (name: `staging`) |\n");
+    assert_eq!(start_line(), None);
+    assert!(!env.exists());
+    assert!(!readonly_due(load_readonly(&cas_root).as_ref(), &project_binding(tmp.path()).unwrap()));
+
+    // A login made for another production branch, or another project, is not this project's.
+    write_neon_skill(tmp.path(), "| **production branchId** | `br-new` (name: `main`) |\n");
+    assert!(!handed_over(start_line()), "another production branch");
+    save_readonly(&cas_root, &ReadonlyRecord { project_id: "proj-2".into(), ..production_login() }).unwrap();
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
+    assert!(!handed_over(start_line()), "another project");
+
+    // The matching login is handed over.
+    save_readonly(&cas_root, &production_login()).unwrap();
+    assert!(handed_over(start_line()));
+}
+
+/// cas-f205 (3): a worker that starts before the login exists is told, and the
+/// next start of the same task hands the login over with no supervisor request.
+#[test]
+fn a_start_before_the_login_exists_says_so_and_a_restart_picks_it_up() {
+    let (tmp, cas_root, worktree) = setup();
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
+    let env = worktree.join(READONLY_ENV_FILE);
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree, TASK).expect("a production project always gets a line");
+
+    let waiting = start_line();
+    assert!(waiting.contains(TASK), "the line names the task to start again: {waiting}");
+    assert!(!waiting.contains(READONLY_ENV_VAR) && !env.exists(), "nothing is handed over before the login exists");
+
+    save_readonly(&cas_root, &production_login()).unwrap();
+    let ready = start_line();
+    assert!(ready.contains(READONLY_ENV_VAR) && env.exists());
 }

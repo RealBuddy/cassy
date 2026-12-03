@@ -101,7 +101,15 @@ impl CasCore {
         let id = &task.id;
         let mut lines = Vec::new();
 
-        let branch = close_measured_factory_branch(&repo, task, assignee);
+        // GH #2182: a reused lane reset to a target whose recent commits claim
+        // other tasks resolves to no branch yet. H-40 admits pushes only to the
+        // lane start recorded, so name that one, never a synthetic per-task ref.
+        let branch = resolve_close_delivery_branch(&repo, task, assignee).unwrap_or_else(|_| {
+            task.deliverables.factory_branch_start.as_ref()
+                .filter(|start| start.assignee == assignee && is_safe_git_refname(&start.branch))
+                .map(|start| start.branch.clone())
+                .unwrap_or_else(|| crate::factory_isolation::worker_task_branch(assignee, &task.id))
+        });
         let target = effective_close_work_target(task, parent_epic.as_ref())
             .map(|target| target.target_branch)
             .or_else(|| task.branch.clone());
@@ -134,7 +142,7 @@ impl CasCore {
         {
             let ids = crate::rule_refs::task_rule_ids(task, &rules);
             if !ids.is_empty() {
-                lines.push(format!("Rule references: {} need marked code/test sites. Declare Rule-driven sites in the brief or close receipt; each anchor needs its adjacent marker and verbatim scope. Inspect with `cas rules refs <id>`.", ids.into_iter().collect::<Vec<_>>().join(", ")));
+                lines.push(format!("Rule references: declare causal code and test sites for {} in the brief or close receipt. Each Rule-driven sites row needs the rule ID, path, exact anchor and verbatim scope.", ids.into_iter().collect::<Vec<_>>().join(", ")));
             }
         }
         lines.extend(super::ac_checklist::requirement(&self.cas_root, task));
@@ -155,7 +163,7 @@ impl CasCore {
         }
         if qa.evidence_gate {
             lines.push(format!(
-                "Tier 2 (guard, hook, CI, release or close-gate paths): `cas qa ledger init --task {id}`, then a row starting `Adversarial probe:`."
+                "Tier 2 (guard, hook, CI, release or close-gate paths): `cas qa ledger init --task {id}`, then a row starting `Adversarial probe:`, or name a passing negative-control test in the close reason."
             ));
             if !task.demo_statement.trim().is_empty() && qa.mode != QaMode::Batch {
                 lines.push(format!(

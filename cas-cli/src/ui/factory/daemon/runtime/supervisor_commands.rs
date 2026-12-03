@@ -133,11 +133,16 @@ fn registered_cassy_server(root: &std::path::Path, session: &str, supervisor: &s
     matching.next().is_none().then_some(server)
 }
 
+/// A front newer than its backend is named beside the backend's version (GH #2394).
+fn front_note(server: &crate::factory_binary_skew::ServerVersion) -> String {
+    server.front_ahead().map_or_else(String::new, |front| format!(" (front {front})"))
+}
+
 /// The durable on-screen result: what this live MCP process loaded, and when.
 pub(crate) fn loaded_badge(server: &crate::factory_binary_skew::ServerVersion) -> Option<String> {
     let version = server.version.as_deref()?;
     let at = crate::factory_binary_skew::process_started_at(server.pid)?;
-    Some(format!("cassy {version} · loaded {}", crate::cli::release_report::eastern_time(at)))
+    Some(format!("cassy {version}{} · loaded {}", front_note(server), crate::cli::release_report::eastern_time(at)))
 }
 
 /// A replacement process proves a reconnect; only the installed build proves a reload.
@@ -148,8 +153,8 @@ fn reload_observation(root: &std::path::Path, session: &str, supervisor: &str, b
     let installed = crate::factory_binary_skew::installed_identity();
     if !installed.as_ref().is_some_and(|(version, build)| server.is_installed_build(version, build.as_deref())) {
         let build = |version: &str, build: &Option<String>| build.as_ref().map_or(version.to_owned(), |build| format!("{version} ({build})"));
-        return Some((Phase::Unconfirmed, format!("Cassy reconnected but runs {}, not the installed {}. Check which cas is first on PATH, then Reload Cassy again.",
-            build(&running, &server.build), installed.as_ref().map_or("version (unavailable)".to_owned(), |(version, hash)| build(version, hash)))));
+        return Some((Phase::Unconfirmed, format!("Cassy reconnected but runs {}{}, not the installed {}. Check which cas is first on PATH, then Reload Cassy again.",
+            build(&running, &server.build), front_note(&server), installed.as_ref().map_or("version (unavailable)".to_owned(), |(version, hash)| build(version, hash)))));
     }
     let badge = loaded_badge(&server).unwrap_or_else(|| format!("cassy {running}"));
     Some((Phase::Observed, format!("Cassy reloaded: {badge} (PID {}, previous PID {before}).", server.pid)))
@@ -225,7 +230,9 @@ impl FactoryDaemon {
             }
             return;
         }
-        if let Err(detail) = self.begin_supervisor_restart(&request.requester) {
+        if let Err(detail) = self.begin_supervisor_restart(&request.requester)
+            && request.requester != crate::supervisor_auto_clear::SOURCE
+        {
             let name = self.app.supervisor_name().to_string();
             let (root, session) = (self.app.cas_dir().to_path_buf(), self.session_name.clone());
             super::store_worker::submit_write("supervisor restart refusal", move || {
@@ -289,6 +296,14 @@ impl FactoryDaemon {
         }
         match self.app.restart_supervisor_pane(&lead) {
             Ok(previous) => {
+                if let Some(mut metadata) = self.session_manager.live_metadata(&self.session_name)
+                    && metadata.daemon_pid == std::process::id()
+                {
+                    metadata.supervisor_launch = Some(crate::factory_binary_skew::BuildIdentity::compiled());
+                    if let Err(error) = self.session_manager.save_metadata(&metadata) {
+                        tracing::warn!(%error, "could not record supervisor launch build");
+                    }
+                }
                 // Dropping a PTY can stall on its terminal (GH #1363).
                 if let Some(previous) = previous { tokio::task::spawn_blocking(move || drop(previous)); }
                 self.pane_buffers.remove(&name);
@@ -444,13 +459,17 @@ fn finish_turn_handled(rows: &[serde_json::Value], cli: cas_mux::SupervisorCli, 
     false
 }
 
-pub(super) fn supervisor_transcript(cas_dir: &std::path::Path, session: &str, supervisor: &str, cli: cas_mux::SupervisorCli) -> Option<std::path::PathBuf> {
+fn registered_supervisor(cas_dir: &std::path::Path, session: &str, supervisor: &str) -> Option<cas_types::Agent> {
     let store = crate::store::open_agent_store(cas_dir).ok()?;
-    let agent = store.list(None).ok()?.into_iter().filter(|agent|
+    store.list(None).ok()?.into_iter().filter(|agent|
         (agent.name == supervisor || agent.id == supervisor)
             && agent.role == cas_types::AgentRole::Supervisor
             && agent.factory_session.as_deref() == Some(session))
-        .max_by_key(|agent| (agent.status == cas_types::AgentStatus::Active, agent.registered_at))?;
+        .max_by_key(|agent| (agent.status == cas_types::AgentStatus::Active, agent.registered_at))
+}
+
+pub(super) fn supervisor_transcript(cas_dir: &std::path::Path, session: &str, supervisor: &str, cli: cas_mux::SupervisorCli) -> Option<std::path::PathBuf> {
+    let agent = registered_supervisor(cas_dir, session, supervisor)?;
     if cli == cas_mux::SupervisorCli::Codex {
         if let Some(native) = agent.cc_session_id.as_deref().filter(|id| !id.starts_with("codex-")) {
             let path = crate::mcp::tools::service::factory_ops::resolve_codex_mirror_transcript(
@@ -530,6 +549,23 @@ fn codex_turn_open(path: &std::path::Path) -> Option<bool> {
 /// Positive native completion may release an idle prompt even while a shell
 /// repaints the footer. A newer user turn keeps Finish queued (cas-88ca).
 pub(super) fn command_turn_idle(root: &std::path::Path, session: &str, supervisor: &str, cli: cas_mux::SupervisorCli) -> Option<bool> {
+    if cli == cas_mux::SupervisorCli::OpenCode {
+        use crate::mcp::tools::service::opencode_liveness;
+        use cas_mux::{OpenCodeLiveness, OpenCodeLivenessVerdict};
+
+        let agent = registered_supervisor(root, session, supervisor)?;
+        let id = agent.cc_session_id.as_deref().unwrap_or(&agent.id);
+        let projection = opencode_liveness::observe(
+            root, id, Utc::now().timestamp_millis().max(0) as u64, true,
+        )?;
+        return match projection.verdict {
+            OpenCodeLivenessVerdict::Signal(OpenCodeLiveness::Idle) => {
+                Some(!opencode_liveness::active_tool(&projection))
+            }
+            OpenCodeLivenessVerdict::Signal(OpenCodeLiveness::Busy) => Some(false),
+            _ => None,
+        };
+    }
     let path = supervisor_transcript(root, session, supervisor, cli)?;
     native_turn_idle(&path, cli)
 }
@@ -978,6 +1014,33 @@ impl FactoryDaemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_supervisor_idle_boundary_uses_its_projected_session() {
+        use cas_mux::{OpenCodeLiveness, OpenCodeSessionState, SupervisorCli};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let mut agent = cas_types::Agent::new_with_role(
+            "opencode-lead".into(), "lead".into(), cas_types::AgentRole::Supervisor,
+        );
+        agent.factory_session = Some("factory-a".into());
+        crate::store::open_agent_store(&root).unwrap().register(&agent).unwrap();
+        let idle = |session| command_turn_idle(&root, session, "lead", SupervisorCli::OpenCode);
+        assert_eq!(idle("factory-a"), None);
+
+        let path = cas_mux::opencode_session_state_path(&root, &agent.id);
+        let mut state = OpenCodeSessionState::new(&agent.id, dir.path().to_string_lossy());
+        state.opencode_session_id = Some("ses_lead".into());
+        for (liveness, expected) in [(OpenCodeLiveness::Busy, false), (OpenCodeLiveness::Idle, true)] {
+            state.liveness = liveness;
+            state.last_event_at = Utc::now().timestamp_millis() as u64;
+            cas_mux::persist_opencode_session_state(&path, &state).unwrap();
+            assert_eq!(idle("factory-a"), Some(expected));
+        }
+        assert_eq!(idle("factory-b"), None);
+    }
+
     /// The daemon's poll loop samples PTY silence; these fixtures do not run it.
     fn quiet_for(daemon: &mut FactoryDaemon, name: &str, quiet: Duration) {
         let bytes = daemon.app.mux.pane_bytes_received(name).unwrap();

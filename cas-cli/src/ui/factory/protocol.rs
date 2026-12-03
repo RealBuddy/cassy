@@ -1101,6 +1101,8 @@ pub struct SessionMetadata {
     /// Build identifier embedded in the daemon when this session started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_build_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_launch: Option<crate::factory_binary_skew::BuildIdentity>,
     /// OS process-start fingerprint paired with `daemon_pid` to reject reuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_pid_starttime: Option<u64>,

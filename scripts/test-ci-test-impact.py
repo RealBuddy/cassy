@@ -236,15 +236,48 @@ pub fn run() { nested::launch(); }
         state = self.root / "output/non-rust.json"
         impact.write(state, {"plan": selection, "split": split})
         from argparse import Namespace
-        with patch.object(impact.subprocess, "check_output", side_effect=AssertionError("Cargo must not run")):
-            self.assertEqual(impact.lane(self.root, Namespace(out=str(state), phase="own", github_output="")), 0)
-        self.assertEqual((split["build"], split["ring"]), ([], ""))
+        with patch.object(impact.subprocess, "check_output", side_effect=AssertionError("Cargo must not run")), \
+                patch.object(impact.subprocess, "run", side_effect=AssertionError("Cargo must not run")):
+            self.assertEqual(impact.lane(self.root, Namespace(out=str(state), phase="build", archive="lane.tar.zst", github_output="")), 0)
+        self.assertEqual((split["build"], split["lane"]), ([], None))
         for path in ["unknown.rs", "Cargo.lock", ".config/nextest.toml", ".cargo/config.toml", "vendor/fixture.rs"]:
             with self.subTest(path=path):
                 self.put(path, "fixture\n")
                 self.commit()
                 self.assertEqual(impact.plan(self.root, self.base, "", None)["mode"], "workspace")
                 self.base = self.git("rev-parse", "HEAD")
+
+    def test_release_cut_selects_no_suite_but_a_dependency_change_runs_it_whole_cas_9b47(self):
+        """A release diff: member versions in the manifests and lock,
+        the rebuilt Commander bundle and the changelog."""
+        lock = '[[package]]\nname = "cas"\nversion = "0.1.0"\n\n[[package]]\nname = "dep"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        self.put("Cargo.lock", lock)
+        self.commit()
+        self.base = self.git("rev-parse", "HEAD")
+        for path in ["cas-cli/Cargo.toml", "crates/shared/Cargo.toml"]:
+            self.put(path, (self.root / path).read_text().replace('version="0.1.0"', 'version="0.2.0"'))
+        self.put("Cargo.lock", lock.replace('version = "0.1.0"', 'version = "0.2.0"'))
+        self.put("hub-web/dist/app.js", "bundle\n")
+        self.put("CHANGELOG.md", "# 0.2.0\n")
+        self.commit()
+        from argparse import Namespace
+        (self.root / "output").mkdir()
+        output = self.root / "output/suite.txt"
+        args = Namespace(base_sha=self.base, zero_base_ref="", history=None, archive="suite.tar.zst", github_output=str(output))
+        # Neither case may reach Cargo: an archive call to the missing CARGO raises.
+        quiet = {"GITHUB_STEP_SUMMARY": "", "CARGO": str(self.root / "no-cargo")}
+        with patch.dict(os.environ, quiet):
+            self.assertEqual(impact.suite(self.root, args), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual((values["scope"], values["shards"]), ("selected", "[]"))
+        # A registry dependency version is a build input: the whole suite runs.
+        self.put("Cargo.lock", lock.replace('version = "0.1.0"', 'version = "0.2.0"').replace('version = "1.0.0"', 'version = "1.0.1"'))
+        self.commit()
+        output.unlink()
+        with patch.dict(os.environ, quiet):
+            self.assertEqual(impact.suite(self.root, args), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual((values["scope"], values["shards"]), ("full", "[1, 2, 3, 4, 5, 6]"))
 
     # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
     def test_script_paths_select_only_referencing_rust_contracts(self):
@@ -526,8 +559,10 @@ path="tests/builtin_archive_portability_test.rs"
         self.assertEqual(result, (0, False))
         self.assertEqual(inputs(), before)
 
-    def test_lane_runs_own_module_tests_before_the_ring_that_selects_them(self):
-        """cas-08c8 shape: a module edit breaks a consumer suite outside it."""
+    def test_lane_shards_run_own_tests_and_ring_from_one_archive(self):
+        """cas-08c8 shape: a module edit breaks a consumer suite outside it.
+        cas-260e: one build archives the selection; each shard runs its
+        partition of own tests plus the ring from that archive."""
         self.select("cas-cli/src/alpha.rs")
         fake = self.root / "fake-cargo"
         calls = self.root / "output/cargo.calls"
@@ -556,29 +591,29 @@ path="tests/builtin_archive_portability_test.rs"
                        "--out", str(state), "--github-output", str(outputs), *extra]
             return subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True)
         self.assertEqual(phase("plan").returncode, 0)
-        self.assertEqual(phase("own").returncode, 0)
+        self.assertEqual(phase("build", "--archive", "suite.tar.zst").returncode, 0)
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
-        self.assertEqual((values["mode"], values["ring-shards"]), ("scoped", "[1]"))
-        own_run = next(line for line in calls.read_text().splitlines() if "nextest run" in line)
-        self.assertIn("test(/^alpha::/)", own_run)
-        self.assertNotIn("binary(beta_test)", own_run)
-        self.assertEqual(phase("ring", "--archive", "suite.tar.zst", "--shard", "1/1").returncode, 0)
+        self.assertEqual((values["mode"], values["shards"], values["shard-total"]), ("scoped", "[1]", "1"))
+        builds = [line for line in calls.read_text().splitlines() if line.startswith(("nextest run", "nextest archive"))]
+        self.assertEqual(len(builds), 1, "one compile, no test run")
+        self.assertRegex(builds[0], r"^nextest archive .*--archive-file suite\.tar\.zst$")
+        self.assertEqual(phase("shard", "--archive", "suite.tar.zst", "--shard", "1/1").returncode, 0)
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
         self.assertEqual(values["failed"], "true", "a parsed failure waits for base attribution")
         ring_run = calls.read_text().splitlines()[-1]
         self.assertIn("--archive-file suite.tar.zst", ring_run)
-        own = json.loads(state.read_text())["split"]["own"]
-        self.assertIn(f"-E {own} ", own_run)
-        self.assertIn(f"and not ({own})", ring_run)
-        self.assertIn("binary(beta_test)", ring_run)
-        self.assertIn("--partition count:1/1", ring_run)
+        split = json.loads(state.read_text())["split"]
+        self.assertIn("test(/^alpha::/)", split["own"])
+        self.assertIn("binary(beta_test)", split["selected"])
+        # Today's own tests plus the ring that excluded them: one run selects both.
+        self.assertIn(f"-E ({split['own']}) or ({split['selected']}) --partition count:1/1 ", ring_run)
         # cas-c53a1: base builds overwrite the shared target dependency. A
         # subsequent head build can reuse that newer artifact, hiding a
         # deterministic delivery failure. Replay the original archive/filter/
         # partition before any base build; do not replace it with failed names.
         env["DETERMINISTIC"] = "1"
-        self.assertNotEqual(phase("attribute", "--receipt", "ring").returncode, 0)
-        attribution = json.loads(state.with_name("ring-attribution.json").read_text())
+        self.assertNotEqual(phase("attribute").returncode, 0)
+        attribution = json.loads(state.with_name("shard-attribution.json").read_text())
         self.assertEqual([f["test"] for f in attribution["caused"]], ["beta_test::breaks"])
         runs = calls.read_text().splitlines()
         replay_runs = [line for line in runs[runs.index(ring_run) + 1:] if "nextest run" in line]
@@ -587,44 +622,43 @@ path="tests/builtin_archive_portability_test.rs"
         # cas-ae6ae: nextest printed the FAIL twice (inline and under Summary),
         # yet one run is one observation. Passing on the head rerun and at base
         # is unattributed; failing again at the head is caused. Both stay red.
-        self.assertNotEqual(phase("attribute", "--receipt", "ring").returncode, 0, "a one-off failure stays red")
-        attribution = json.loads(state.with_name("ring-attribution.json").read_text())
+        self.assertNotEqual(phase("attribute").returncode, 0, "a one-off failure stays red")
+        attribution = json.loads(state.with_name("shard-attribution.json").read_text())
         self.assertEqual(([f["test"] for f in attribution["caused"]], [f["test"] for f in attribution["unattributed"]]),
                          ([], ["beta_test::breaks"]))
         env["HEAD_FAILS"] = "1"
-        self.assertNotEqual(phase("attribute", "--receipt", "ring").returncode, 0, "fails again here, passes at base: caused")
-        attribution = json.loads(state.with_name("ring-attribution.json").read_text())
+        self.assertNotEqual(phase("attribute").returncode, 0, "fails again here, passes at base: caused")
+        attribution = json.loads(state.with_name("shard-attribution.json").read_text())
         self.assertEqual([f["test"] for f in attribution["caused"]], ["beta_test::breaks"])
         del env["HEAD_FAILS"]
         env["HEAD_EMPTY"] = "1"
-        self.assertNotEqual(phase("attribute", "--receipt", "ring").returncode, 0)
-        attribution = json.loads(state.with_name("ring-attribution.json").read_text())
+        self.assertNotEqual(phase("attribute").returncode, 0)
+        attribution = json.loads(state.with_name("shard-attribution.json").read_text())
         self.assertEqual((attribution["status"], attribution["unattributed"]), ("unresolved", []))
         del env["HEAD_EMPTY"]
         env["BASE_FAILS"] = "1"
-        self.assertEqual(phase("attribute", "--receipt", "ring").returncode, 0, "fails at the base too: inherited")
+        self.assertEqual(phase("attribute").returncode, 0, "fails at the base too: inherited")
         # Verifier repro: an inherited FAIL beside a new TIMEOUT stays red.
         env["RING_TIMEOUT"] = "1"
         Path(str(shared) + ".replayed").unlink(missing_ok=True)
-        self.assertEqual(phase("ring", "--archive", "suite.tar.zst", "--shard", "1/1").returncode, 0)
-        self.assertNotEqual(phase("attribute", "--receipt", "ring").returncode, 0, "the new timeout is not inherited")
-        unattributed = json.loads(state.with_name("ring-attribution.json").read_text())["unattributed"]
+        self.assertEqual(phase("shard", "--archive", "suite.tar.zst", "--shard", "1/1").returncode, 0)
+        self.assertNotEqual(phase("attribute").returncode, 0, "the new timeout is not inherited")
+        unattributed = json.loads(state.with_name("shard-attribution.json").read_text())["unattributed"]
         self.assertEqual([f["test"] for f in unattributed], ["beta_test::hangs"], "the new timeout passed the head rerun")
         del env["RING_TIMEOUT"]
         env["RING_UNPARSED"] = "1"
         Path(str(shared) + ".replayed").unlink(missing_ok=True)
-        self.assertNotEqual(phase("ring", "--archive", "suite.tar.zst", "--shard", "1/1").returncode, 0,
+        self.assertNotEqual(phase("shard", "--archive", "suite.tar.zst", "--shard", "1/1").returncode, 0,
                             "an unsuccessful outcome with no parsed test line stays red")
         del env["RING_UNPARSED"], env["BASE_FAILS"]
         self.put("Cargo.lock", "# shared build input\n")
         self.select("Cargo.lock")
         self.assertEqual(phase("plan").returncode, 0)
         # cas-3a12: a whole-workspace ring would rerun the full suite in a slim
-        # lane; it is left to the train's full set.
-        outputs.write_text("")
-        self.assertEqual(phase("own").returncode, 0)
-        values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
-        self.assertEqual((json.loads(state.read_text())["plan"]["mode"], values["ring-shards"]), ("workspace", "[]"))
+        # lane; it is left to the train's full set, and the shards run own only.
+        self.assertEqual(phase("build", "--archive", "suite.tar.zst").returncode, 0)
+        saved = json.loads(state.read_text())
+        self.assertEqual((saved["plan"]["mode"], saved["split"]["lane"]), ("workspace", f"({saved['split']['own']})"))
 
     # cas-rule: rule-176 scope: "(2) Each check runs once per change, at the cheapest point that catches its defect. Running the same check in more places is a defect."
     def test_lane_attribution_reuses_only_exact_base_configuration_and_test_proof(self):
@@ -739,18 +773,21 @@ path="tests/builtin_archive_portability_test.rs"
         self.assertEqual(after["plan"]["paths"], ["cas-cli/src/alpha.rs"])
         self.assertEqual(after["plan"]["commands"], before["plan"]["commands"])
         self.assertEqual(after["plan"]["base"], target)
-        own = subprocess.run([str(HERE / "ci-test-impact.py"), "lane", "--phase", "own",
+        shard = subprocess.run([str(HERE / "ci-test-impact.py"), "lane", "--phase", "shard", "--archive", "suite.tar.zst",
             "--out", str(state)], cwd=self.root, env=env, capture_output=True, text=True)
-        self.assertEqual(own.returncode, 0, own.stdout + own.stderr)
-        receipt = json.loads(state.with_name("own-receipt.json").read_text())
+        self.assertEqual(shard.returncode, 0, shard.stdout + shard.stderr)
+        receipt = json.loads(state.with_name("shard-receipt.json").read_text())
         failure = {"package": "cas", "binary": "cas", "test": "alpha::broken"}
         self.assertEqual(receipt["failures"], [failure])
         self.assertEqual(receipt["configuration"], after["plan"]["configuration"])
-        self.assertEqual(receipt["invocation"], ["nextest", "run", *after["split"]["build"],
-            "-E", after["split"]["own"], "--no-fail-fast"])
+        top = self.git("rev-parse", "--show-toplevel")
+        self.assertEqual(receipt["invocation"], ["nextest", "run", "--archive-file", "suite.tar.zst",
+            "--workspace-remap", top, "--extract-to", f"{top}/target/lane-extract", "--extract-overwrite",
+            "-E", after["split"]["lane"],
+            "--partition", "count:1/1", "--no-fail-fast"])
         attributed = subprocess.run([str(HERE / "ci-test-impact.py"), "lane", "--phase", "attribute",
-            "--out", str(state), "--receipt", "own"], cwd=self.root, env=env, capture_output=True, text=True)
-        attribution = json.loads(state.with_name("own-attribution.json").read_text())
+            "--out", str(state)], cwd=self.root, env=env, capture_output=True, text=True)
+        attribution = json.loads(state.with_name("shard-attribution.json").read_text())
         self.assertEqual((attribution["status"], attribution["inherited"], attribution["caused"]),
                          ("inherited", [failure], []))
         self.assertEqual(attributed.returncode, 0, attributed.stdout + attributed.stderr)
@@ -793,6 +830,45 @@ path="tests/builtin_archive_portability_test.rs"
                 "results": [{"status": "failed", "errors": [{"message": "boom"}]}]}]}]}]}
         [row] = impact.web_results(checkout, report)
         self.assertEqual(row["binary"], "hub-web/e2e/a.journey.ts")
+
+    def test_web_replays_isolate_receipt_owners_and_compare_real_failures(self):
+        self.put("web/playwright", "")
+        self.put("output/stale/receipt-owner.json", "desktop-light")
+        stale = self.root / "output/stale/receipt-owner.json"
+        receipt_roots = set()
+
+        def report(output, message):
+            return {"config": {"projects": [{"id": "journeys", "outputDir": str(output)}]},
+                    "suites": [{"title": "a.journey.ts", "specs": [{"file": "a.journey.ts", "title": "works",
+                        "tests": [{"expectedStatus": "passed", "projectId": "journeys", "results": [
+                            {"status": "failed", "errors": [{"message": message}]}]}]}]}]}
+
+        def run(args, _phase, _log, env, cwd):
+            output = Path(args[args.index("--output") + 1])
+            receipts = Path(env.get("JOURNEY_RECEIPTS", Path(env.get("JOURNEY_OUTPUT", cwd / "results")) / "journeys"))
+            receipt_roots.add(receipts)
+            owner = receipts / "receipt-owner.json"
+            message = f"snapshot mismatch: {output}/frame.png"
+            try:
+                receipts.mkdir(parents=True, exist_ok=True)
+                with owner.open("x") as handle:
+                    handle.write("journeys")
+            except FileExistsError:
+                if owner.read_text() != "journeys":
+                    message = "receipt collision"
+            Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]).write_text(json.dumps(report(output, message)))
+            return 1
+
+        initial = self.root / "output/initial"
+        [failure] = impact.web_results(self.root, report(initial, f"snapshot mismatch: {initial}/frame.png"))
+        destination = self.root / "output/attribution.json"
+        settings = {"package": "web", "executable": "web/playwright"}
+        with patch.dict(os.environ, {"JOURNEY_RECEIPTS": str(stale.parent)}):
+            for phase in ("base", "head"):
+                result = impact.replay_web(self.root, [failure], settings, destination, phase, run)
+                self.assertEqual(result, {impact.failure_key(failure)})
+        self.assertEqual(len(receipt_roots), 2)
+        self.assertEqual(stale.read_text(), "desktop-light")
 
 
 if __name__ == "__main__":

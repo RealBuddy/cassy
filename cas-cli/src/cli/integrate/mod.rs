@@ -46,6 +46,7 @@
 //! `ProxyClient::call(tool, args)` and a per-platform parser. Neon uses the
 //! authenticated `neonctl` CLI with JSON output instead.
 
+pub mod contradictions;
 pub mod doctor;
 pub mod fs;
 pub mod github;
@@ -107,6 +108,10 @@ pub enum IntegrateCommands {
     #[cfg(feature = "mcp-proxy")]
     #[command(name = "violet")]
     Violet(violet::VioletArgs),
+    /// Report where CLAUDE.md, AGENTS.md and the factory config contradict
+    /// Cassy's own tool instructions (Grep, ToolSearch lists, the worker test
+    /// rule, Neon deny lists). Read-only; exits non-zero on any contradiction.
+    Doctor,
 }
 
 /// `cas integrate <platform> <action>` — pick an action.
@@ -134,6 +139,7 @@ impl From<PlatformAction> for IntegrationAction {
 /// the shared human renderer.
 pub fn execute(cmd: &IntegrateCommands, _cli: &Cli) -> anyhow::Result<()> {
     let outcome = match cmd {
+        IntegrateCommands::Doctor => return contradictions::execute(),
         IntegrateCommands::Vercel { action } => vercel::execute((*action).into())?,
         IntegrateCommands::Neon { action } => neon::execute(action.clone())?,
         IntegrateCommands::Github { action } => github::execute(action.clone())?,
@@ -183,6 +189,7 @@ mod tests {
 
     fn dispatch(cmd: &IntegrateCommands) -> anyhow::Result<IntegrationOutcome> {
         match cmd {
+            IntegrateCommands::Doctor => anyhow::bail!("doctor is exercised in contradictions::tests"),
             IntegrateCommands::Vercel { action } => vercel::execute((*action).into()),
             IntegrateCommands::Neon { action } => neon::execute(action.clone()),
             IntegrateCommands::Github { action } => github::execute(action.clone()),

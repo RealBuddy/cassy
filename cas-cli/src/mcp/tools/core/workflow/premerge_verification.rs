@@ -264,6 +264,13 @@ pub(crate) struct Approval {
     pub candidate: Candidate,
     pub dispatch_id: String,
     pub verdict_id: String,
+    target_advance: TargetAdvancePolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetAdvancePolicy {
+    ExistingProof,
+    RequireDisjoint,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -276,17 +283,29 @@ struct Promotion {
     landed_sha: String,
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct TargetAdvance {
+    dispatch_id: String,
+    verdict_id: String,
+    reviewed_candidate_sha: String,
+    rebuilt_candidate_sha: String,
+}
+
 mod peer;
 mod carryover;
 mod automatic;
-pub(crate) use automatic::waiting_on_exhausted_accounts;
+pub(crate) use automatic::{direct_verdict, waiting_on_exhausted_accounts};
+pub(crate) mod self_review;
 mod review_scope;
+mod lane_ci_results;
 #[cfg(test)]
 pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prompt as verifier_prompt};
 #[cfg(unix)]
 mod factory_launch;
 #[cfg(unix)]
 pub(crate) use factory_launch::launch as launch_factory_verifier;
+#[cfg(test)]
+pub(crate) use factory_launch::launch_with as launch_factory_verifier_with;
 /// The requester's launch entrypoint, for a test that runs it in a child process.
 #[cfg(test)]
 pub(crate) use automatic::launch as launch_automatic_verifier;
@@ -296,7 +315,7 @@ pub(crate) const VERIFIER_FACTORY_STORE_BUDGET: std::time::Duration = std::time:
 pub(crate) mod cycle;
 pub(crate) use peer::legacy_peer_approval;
 
-const CANDIDATE_COMMIT_PREFIX: &str = "CAS_PREMERGE_CANDIDATE_V1 ";
+pub(crate) const CANDIDATE_COMMIT_PREFIX: &str = "CAS_PREMERGE_CANDIDATE_V1 ";
 
 fn proof_candidate_key(proof: &RepositoryProofBoundary) -> Result<Option<String>, String> {
     let message = git(
@@ -313,6 +332,10 @@ fn proof_candidate_key(proof: &RepositoryProofBoundary) -> Result<Option<String>
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&git_bytes(repo, args)?).trim().to_string())
+}
+
+fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     if args.first() == Some(&"merge-tree") {
         // Candidate preparation precedes the manager's merge preflight.
         crate::worktree::git::ensure_merge_drivers(repo, args.get(2..).unwrap_or_default());
@@ -340,11 +363,11 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
         };
         return Err(format!("candidate `git {}`: {detail}", args.join(" ")));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(output.stdout)
 }
 
 /// Build the tree the merge will ship, including repository-owned regeneration.
-fn regenerated_merge_tree(repo: &Path, target: &str, source: &str) -> Result<String, String> {
+pub(crate) fn regenerated_merge_tree(repo: &Path, target: &str, source: &str) -> Result<String, String> {
     let merged = git(repo, &["merge-tree", "--write-tree", target, source])?;
     let tree = merged.lines().next().ok_or("merge candidate tree missing")?;
     if git(
@@ -764,6 +787,10 @@ impl Candidate {
     }
 
     pub(crate) fn validate(&self, root: &Path, task: &Task) -> Result<(), String> {
+        self.validate_on_target(root, task, TargetAdvancePolicy::ExistingProof).map(|_| ())
+    }
+
+    fn validate_on_target(&self, root: &Path, task: &Task, policy: TargetAdvancePolicy) -> Result<Option<(String, String)>, String> {
         if context_digest(root, task)? != self.context_digest
             || git(&self.repository, &["rev-parse", &self.source_branch])? != self.source_sha
         {
@@ -780,10 +807,52 @@ impl Candidate {
         )
         .is_ok()
         {
-            self.verify_landing(&target)
+            self.verify_landing(&target)?;
+            Ok(None)
         } else {
-            self.tree_on(&target).map(|_| ())
+            let tree = self.tree_on_with_policy(&target, policy)?;
+            Ok((policy == TargetAdvancePolicy::RequireDisjoint && target != self.target_sha)
+                .then_some((target, tree)))
         }
+    }
+
+    fn delivery_diff(&self, base: &str) -> Result<Vec<u8>, String> {
+        git_bytes(&self.repository, &[
+            "diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv",
+            "-z", base, &self.source_sha, "--",
+        ])
+    }
+
+    fn target_touched_delivery(
+        &self, target: &str, base: &str, delivered: &[u8], ignore: impl Fn(&[u8]) -> bool,
+    ) -> Result<bool, String> {
+        let delivered_paths: std::collections::HashSet<_> = delivered.split(|byte| *byte == 0)
+            .skip(1).step_by(2).filter(|path| !ignore(path)).collect();
+        let incoming = git_bytes(&self.repository, &[
+            "log", "--format=", "--name-only", "-z", "--no-renames", "--no-notes", "--no-show-signature",
+            "--diff-merges=first-parent",
+            &format!("{}..{target}", self.target_sha), &format!("^{base}"), "--",
+        ])?;
+        Ok(incoming.split(|byte| *byte == 0).filter(|path| !path.is_empty())
+            .any(|path| delivered_paths.contains(path)))
+    }
+
+    fn disjoint_target_advance(&self, target: &str) -> Result<bool, String> {
+        let repo = &self.repository;
+        if git(repo, &["merge-base", "--is-ancestor", &self.target_sha, target]).is_err() {
+            return Ok(false);
+        }
+        let merge_base = |target| git(repo, &["merge-base", "--all", target, &self.source_sha]);
+        let original_base = merge_base(&self.target_sha)?;
+        let current_base = merge_base(target)?;
+        if original_base.lines().count() != 1 || current_base.lines().count() != 1 {
+            return Ok(false);
+        }
+        let reviewed = self.delivery_diff(&original_base)?;
+        if current_base != original_base && self.delivery_diff(&current_base)? != reviewed {
+            return Ok(false);
+        }
+        Ok(!self.target_touched_delivery(target, &original_base, &reviewed, |_| false)?)
     }
 
     /// A late child may finish only the exact still-current reviewed candidate.
@@ -800,6 +869,10 @@ impl Candidate {
 
     /// Independently reviewed siblings cannot widen this delivery's approval.
     fn tree_on(&self, target: &str) -> Result<String, String> {
+        self.tree_on_with_policy(target, TargetAdvancePolicy::ExistingProof)
+    }
+
+    fn tree_on_with_policy(&self, target: &str, policy: TargetAdvancePolicy) -> Result<String, String> {
         // cas-4af9: the approval covers (source tip, candidate tree). A target
         // move that recomputes the exact reviewed tree, such as a ref fast-
         // forward or a queue merge of commits the source already carries,
@@ -808,8 +881,10 @@ impl Candidate {
             return Ok(self.tree.clone());
         }
         let tree = regenerated_merge_tree(&self.repository, target, &self.source_sha)?;
-        if tree == self.tree {
-            return Ok(self.tree.clone());
+        if (tree == self.tree && policy == TargetAdvancePolicy::ExistingProof)
+            || self.disjoint_target_advance(target)?
+        {
+            return Ok(tree);
         }
         git(
             &self.repository,
@@ -837,6 +912,23 @@ impl Candidate {
         // are measured from the current merge base; target movement stays
         // measured from the reviewed target (cas-192b0).
         let delivered_base = git(&self.repository, &["merge-base", target, &self.source_sha])?;
+        if policy == TargetAdvancePolicy::RequireDisjoint {
+            let upkeep_changes = git_bytes(&self.repository, &[
+                "diff", "--name-only", "--no-renames", "-z", &self.target_sha, target, "--",
+                "docs/PRODUCT_OVERVIEW.md", "docs/qa/journeys.yaml",
+            ])?;
+            let ignore = |path: &[u8]| std::str::from_utf8(path).is_ok_and(|name| {
+                crate::factory_worker_check::append_only_or_generated(name)
+                    || (unchanged_upkeep.contains(&name)
+                        && upkeep_changes.split(|byte| *byte == 0).any(|changed| changed == path))
+            });
+            if self.target_touched_delivery(target, &delivered_base, &self.delivery_diff(&delivered_base)?, ignore)? {
+                return Err("target moved into the reviewed delivery scope; review the new candidate".into());
+            }
+            if tree == self.tree {
+                return Ok(tree);
+            }
+        }
         let changed = reviewed_changes(repository_proof::delivery_paths_changed(
             &self.repository,
             &delivered_base,
@@ -921,12 +1013,16 @@ impl Candidate {
 
     pub(crate) fn verify_landing(&self, landed: &str) -> Result<(), String> {
         let expected = self.tree_on(&self.landing_base(landed)?)?;
+        self.verify_landed_tree(landed, &expected)
+    }
+
+    fn verify_landed_tree(&self, landed: &str, expected: &str) -> Result<(), String> {
         // Check the final bundle after regeneration, not the stale dist in
         // the merge commit below it. History/projection outputs retain their
         // existing regeneration exemption.
         let changed = git(
             &self.repository,
-            &["diff", "--name-only", "--no-renames", &expected, landed],
+            &["diff", "--name-only", "--no-renames", expected, landed],
         )?;
         if changed.lines().any(|path| {
             !crate::qa_pass::is_generated_artifact(path) || path.starts_with("hub-web/dist/")
@@ -1025,18 +1121,76 @@ impl Approval {
             return Err(crate::gates::tag("G-104", "the exact candidate approval is no longer current"));
         }
         let report = crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict(root, true, task, task);
-        if !report.is_ok_and(|report| !report.covered() || report.approves(&self.dispatch_id, &self.verdict_id)) {
+        let Ok(report) = report else {
+            return Err(crate::gates::tag("G-104", "the approved report proof is no longer current"));
+        };
+        if report.covered() && !report.approves(&self.dispatch_id, &self.verdict_id) {
             return Err(crate::gates::tag("G-104", "the approved report proof is no longer current"));
         }
-        self.candidate.validate(root, task).map_err(|error| crate::gates::tag("G-104", error))
+        if let Some((target, tree)) = self.candidate.validate_on_target(root, task, self.target_advance)
+            .map_err(|error| crate::gates::tag("G-104", error))?
+        {
+            self.record_target_advance(&target, &tree)?;
+        }
+        Ok(())
+    }
+
+    fn record_target_advance(&self, target: &str, tree: &str) -> Result<(), String> {
+        let candidate = &self.candidate;
+        let key = candidate_manifest_key(candidate)?;
+        let repo = &candidate.repository;
+        let reference = format!("refs/cas/verification-candidates/advance/{key}/{target}");
+        let _lock = crate::worktree::target_lock::lock_delivery_target(&candidate.cas_root, repo, &reference)
+            .map_err(|error| error.to_string())?;
+        let rebuilt = match git(repo, &["rev-parse", "--verify", "--quiet", &reference]) {
+            Ok(rebuilt) => rebuilt,
+            Err(_) => {
+                let rebuilt = git(repo, &["commit-tree", tree, "-p", target, "-p", &candidate.source_sha,
+                    "-m", "Rebuild approved premerge candidate"])?;
+                git(repo, &["update-ref", &reference, &rebuilt])?;
+                rebuilt
+            }
+        };
+        if git(repo, &["show", "-s", "--format=%T %P", &rebuilt])?
+            != format!("{tree} {target} {}", candidate.source_sha)
+        {
+            return Err("rebuilt candidate does not match the clean merge".into());
+        }
+        let receipt = TargetAdvance {
+            dispatch_id: self.dispatch_id.clone(),
+            verdict_id: self.verdict_id.clone(),
+            reviewed_candidate_sha: candidate.proof.head_commit.clone(),
+            rebuilt_candidate_sha: rebuilt,
+        };
+        write_once(&candidate.directory()?.join(format!("advance-{target}.json")), &receipt)?;
+        let note = format!(
+            "Approval carried: dispatch={} verdict={} candidate={} -> {} (target {} -> {}).",
+            receipt.dispatch_id, receipt.verdict_id, receipt.reviewed_candidate_sha,
+            receipt.rebuilt_candidate_sha, candidate.target_sha, target,
+        );
+        let store = crate::store::open_task_store(&candidate.cas_root).map_err(|error| error.to_string())?;
+        if !store.get(&candidate.task_id).map_err(|error| error.to_string())?.notes.lines().any(|line| line == note) {
+            store.append_note(&candidate.task_id, &note).map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn verify_landing(&self, landed: &str) -> Result<(), String> {
-        self.candidate.verify_landing(landed)
+        let candidate = &self.candidate;
+        if self.target_advance == TargetAdvancePolicy::RequireDisjoint {
+            let target = candidate.landing_base(landed)?;
+            if target != candidate.target_sha {
+                let tree = candidate.tree_on_with_policy(&target, self.target_advance)
+                    .map_err(|error| crate::gates::tag("G-104", error))?;
+                candidate.verify_landed_tree(landed, &tree)?;
+                return self.record_target_advance(&target, &tree);
+            }
+        }
+        candidate.verify_landing(landed)
     }
 
     pub(crate) fn promote(&self, landed: &str) -> Result<(), String> {
-        self.verify_landing(landed)?;
+        self.candidate.verify_landing(landed)?;
         let candidate = &self.candidate;
         let record = Promotion {
             dispatch_id: self.dispatch_id.clone(),
@@ -1129,14 +1283,18 @@ impl CasCore {
         else {
             return Ok(());
         };
-        if task.deliverables.factory_branch_anchor.as_deref() != Some(candidate.source_sha.as_str())
-        {
+        // cas-b811: a parked anchor inside the reviewed source (a correction
+        // pushed after park) is this delivery; any other anchor is not.
+        if !task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
+            git(&candidate.repository, &["merge-base", "--is-ancestor", anchor, &candidate.source_sha]).is_ok()
+        }) {
             return Err(fail("landed candidate does not match this task delivery"));
         }
         let approval = Approval {
             candidate,
             dispatch_id: dispatch.id.clone(),
             verdict_id: verdict_id.into(),
+            target_advance: TargetAdvancePolicy::ExistingProof,
         };
         if !approval.reconcile_promotion().map_err(fail)? {
             return Err(fail(
@@ -1153,7 +1311,7 @@ impl CasCore {
         dispatch: &VerificationDispatch,
     ) -> Result<Option<std::thread::JoinHandle<()>>, McpError> {
         let _phase = crate::mcp::tools::service::mutation_receipt::phase("dispatch");
-        if self.daemon.is_some() {
+        if self.daemon.is_some() || self_review::is_dispatch(&self.cas_root, &dispatch.id).map_err(fail)? {
             return match automatic::launch(self, task, dispatch) {
                 Ok(handle) => Ok(handle),
                 Err(error) => {
@@ -1211,11 +1369,11 @@ impl CasCore {
             crate::mcp::tools::core::task::repair_class::class_audit_gap(&self.cas_root, &task.id));
         let action = match (rejection, class_gap) {
             (Some(_), Some(gap)) => format!("Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: {gap} Unrelated deliveries may continue."),
-            (Some(_), None) => "Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: findings are behavioural or incomplete, the worker is unavailable, or the repair round is exhausted. Unrelated deliveries may continue.".into(),
+            (Some(_), None) => "Hold this unpublished delivery for the supervisor. Automatic repair is unavailable: the rejection has no blocking finding, the worker cannot be reached, or the repair round is exhausted. Unrelated deliveries may continue.".into(),
             (None, _) if status == VerificationStatus::Approved => "The existing task verifier approved the candidate. Retry this delivery's worktree_merge; an unchanged candidate reuses this verdict. Changed delivery code or review context requires a new review. No worker close retry is needed.".into(),
             _ => "This delivery remains unpublished. Resolve this verdict or return only this delivery for repair; unrelated deliveries may continue.".into(),
         };
-        crate::supervisor_notices::enqueue_with_context(
+        crate::supervisor_notices::enqueue_once(
             &self.cas_root,
             &recipient,
             "premerge_verification",
@@ -1243,7 +1401,7 @@ impl CasCore {
         verdict: Option<&Verification>, findings: &str,
     ) -> Result<Option<String>, McpError> {
         use crate::mcp::tools::core::task::lifecycle::supervisor_push;
-        use cas_types::{FindingSeverity, IssueSeverity, TaskStatus};
+        use cas_types::{IssueSeverity, TaskStatus};
         if let Some(receipt) = &task.deliverables.premerge_repair {
             if receipt.dispatch_id == dispatch.id {
                 // A lost response/wake retries the same queue key, not the decline.
@@ -1262,17 +1420,15 @@ impl CasCore {
         if crate::mcp::tools::core::task::repair_class::class_audit_gap(&self.cas_root, &task.id).is_some() {
             return Ok(None);
         }
-        let eligible = verdict.is_some_and(|row| row.status == VerificationStatus::Rejected
-            && row.issues.iter().any(|issue| issue.severity == IssueSeverity::Blocking)
-            && row.issues.iter().all(|issue|
-                matches!(issue.triage.severity, FindingSeverity::Awkward | FindingSeverity::Cosmetic)
-                && matches!(issue.category.as_str(), "documentation" | "evidence" | "receipt"
-                    | "incomplete_close_reason" | "unnecessary_complexity")));
-        if !eligible || !matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Blocked)
-            || !supervisor_push::premerge_repair_worker_available(&self.cas_root, task).map_err(fail)?
+        // cas-1909: every blocking rejection restarts its owner on the finding;
+        // a dead owner is relaunched. A second rejection still holds.
+        let blocking = verdict.is_some_and(|row| row.status == VerificationStatus::Rejected
+            && row.issues.iter().any(|issue| issue.severity == IssueSeverity::Blocking));
+        if !blocking || !matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::Blocked)
+            || !supervisor_push::returned_task_owner_reachable(&self.cas_root, task).map_err(fail)?
         { return Ok(None); }
         let Some(candidate) = candidate_for_dispatch(&self.cas_root, dispatch).map_err(fail)? else { return Ok(None); };
-        let reason = format!("Automatic non-behavioural repair for dispatch {}.\n{findings}", dispatch.id);
+        let reason = format!("Automatic repair for dispatch {}.\n{findings}", dispatch.id);
         let outcome = cas_store::auto_return_premerge_rejection(&self.cas_root, &task.id,
             &dispatch.owner_agent_id, &reason, &dispatch.id, &candidate.source_sha)
             .map_err(|error| crate::mcp::tools::core::task::repeat_review::transition_error(&self.cas_root, &task.id, error))?;
@@ -1353,23 +1509,20 @@ impl CasCore {
         if let Some(receipt) = &current.deliverables.premerge_repair
             && receipt.repair_cycle == current.deliverables.delivery_cycle
             && git(repo, &["rev-parse", source]).map_err(fail)? == receipt.rejected_anchor
+            && !cas_store::premerge_repair_amended(&self.cas_root, &task.id, receipt).map_err(fail)?
         {
-            let mut error = fail("the automatic repair needs a new source commit before another review");
+            let mut error = fail("the automatic repair needs a new source commit, or amended acceptance criteria followed by a supervisor decision note, before another review");
             error.data = Some(serde_json::json!({"reason": "premerge_repair_requires_new_commit", "dispatch_id": receipt.dispatch_id}));
             return Err(error);
         }
         let config = self.load_config();
         let fast_lane =
             crate::fast_lane::owns_review(&self.cas_root, task, repo, Some((source, target)));
-        use crate::mcp::tools::core::task::lifecycle::report_proof::{ReportGate, require_report_verdict};
-        let report = if task.task_type == cas_types::TaskType::Epic {
-            ReportGate::Exempt
-        } else {
-            require_report_verdict(&self.cas_root, config.verification_enabled(), &current, task)
-                .and_then(|gate| gate.retire_stale(&self.cas_root))
-                .map_err(|message| fail(crate::gates::tag("G-68", message)))?
-        };
-        if task.task_type == cas_types::TaskType::Epic
+        use crate::mcp::tools::core::task::lifecycle::report_proof::require_report_verdict;
+        let report = require_report_verdict(&self.cas_root, config.verification_enabled(), &current, task)
+            .and_then(|gate| gate.retire_stale(&self.cas_root))
+            .map_err(|message| fail(crate::gates::tag("G-68", message)))?;
+        if (task.task_type == cas_types::TaskType::Epic && !report.covered())
             || (task.depth == cas_types::TaskDepth::Light && !fast_lane && !report.covered())
             || !config.verification_enabled()
             || (!report.covered()
@@ -1427,6 +1580,7 @@ impl CasCore {
         }
         let mut inherited_supervisor_call = None;
         let mut drifted_dispatch = None;
+        let mut refreshed_target = false;
         if let Some(dispatch) = latest.as_ref()
             && let Some(candidate) =
                 candidate_for_dispatch(&self.cas_root, dispatch).map_err(fail)?
@@ -1438,6 +1592,13 @@ impl CasCore {
                 && verdict.as_ref().is_some_and(|verdict| {
                     verdict.status == VerificationStatus::Approved && !report.approves(&dispatch.id, &verdict.id)
                 });
+            let approved = dispatch.state == cas_types::VerificationDispatchState::Resolved
+                && verdict.as_ref().is_some_and(|verdict| verdict.status == VerificationStatus::Approved);
+            let target_advance = if approved && !report.covered() && receipt.transaction().is_none() {
+                TargetAdvancePolicy::RequireDisjoint
+            } else {
+                TargetAdvancePolicy::ExistingProof
+            };
             if dispatch.state == cas_types::VerificationDispatchState::Resolved
                 && !unbound_report_approval
                 && candidate.repository == repository
@@ -1453,18 +1614,26 @@ impl CasCore {
                     candidate: candidate.clone(),
                     dispatch_id: dispatch.id.clone(),
                     verdict_id: verdict.id.clone(),
+                    target_advance,
                 };
                 if approval.reconcile_promotion().map_err(fail)? {
                     return Ok(Some(approval));
                 }
             }
-            if candidate.context_digest == digest
-                && !unbound_report_approval
-                && dispatch.state != cas_types::VerificationDispatchState::Invalidated
+            let same_boundary = candidate.context_digest == digest
                 && candidate.repository == repository
                 && candidate.source_branch == source
-                && candidate.target_branch == target
-                && (candidate.validate(&self.cas_root, task).is_ok()
+                && candidate.target_branch == target;
+            if same_boundary && target_advance == TargetAdvancePolicy::RequireDisjoint
+                && task.delivery_mode != cas_types::DeliveryMode::LocalMerge
+            {
+                refresh_review_target(repo, target).map_err(fail)?;
+                refreshed_target = true;
+            }
+            if same_boundary
+                && !unbound_report_approval
+                && dispatch.state != cas_types::VerificationDispatchState::Invalidated
+                && (candidate.validate_on_target(&self.cas_root, task, target_advance).is_ok()
                     || (receipt.transaction().is_some()
                         && repository_proof::verify_repository_proof(&candidate.proof).is_ok()))
             {
@@ -1472,31 +1641,19 @@ impl CasCore {
                     && let Some(verdict) =
                         verdict.filter(|verdict| verdict.status == VerificationStatus::Approved)
                 {
-                    let target_sha = review_target(repo, target).map_err(fail)?;
-                    if target_sha != candidate.target_sha {
-                        let base = git(repo, &["merge-base", &candidate.target_sha, &candidate.source_sha])
-                            .map_err(fail)?;
-                        if repository_proof::delivery_paths_changed(repo, &base,
-                            &candidate.source_sha, &candidate.target_sha, &target_sha)
-                            .map_err(fail)?.is_empty()
-                        {
-                            let receipt = format!(
-                                "approval carried: disjoint train delta; dispatch={} verdict={} target={} -> {}.",
-                                dispatch.id, verdict.id, candidate.target_sha, target_sha,
-                            );
-                            let store = self.open_task_store()?;
-                            if !store.get(&task.id).map_err(fail)?.notes.lines().any(|line| line == receipt) {
-                                store.append_note(&task.id, &receipt).map_err(fail)?;
-                            }
-                        }
-                    }
                     return Ok(Some(Approval {
                         candidate,
                         dispatch_id: dispatch.id.clone(),
                         verdict_id: verdict.id,
+                        target_advance,
                     }));
                 }
-                let dispatch = automatic::recover_expired_claim(self, dispatch).map_err(fail)?;
+                let dispatch = automatic::recover_expired_claim(self, dispatch).map_err(|error| {
+                    premerge_verification_refusal(format!(
+                        "task {}: merge held on verification dispatch {} ({:?}); its expired hold was not recovered: {error}. {}",
+                        task.id, dispatch.id, dispatch.state, automatic::recovery(&self.cas_root, dispatch),
+                    ))
+                })?;
                 let dispatch = &dispatch;
                 if matches!(
                     dispatch.state,
@@ -1526,8 +1683,15 @@ impl CasCore {
                         task.id,
                     )));
                 }
+                // GH #2405: an expired hold names the supervisor's route; the
+                // retry already tried to reclaim it.
+                let route = if dispatch.deadline_at <= chrono::Utc::now() {
+                    format!(" {}", automatic::direct_verdict(dispatch))
+                } else {
+                    String::new()
+                };
                 return Err(premerge_verification_refusal(format!(
-                    "task {}: merge held on verification dispatch {} ({:?}); finish this exact verdict before retrying the merge",
+                    "task {}: merge held on verification dispatch {} ({:?}); finish this exact verdict before retrying the merge.{route}",
                     task.id, dispatch.id, dispatch.state
                 )));
             }
@@ -1553,8 +1717,9 @@ impl CasCore {
             true,
         )
         .map_err(fail)?;
-        // Only a new review reads origin before the merge lock.
-        refresh_review_target(repo, target).map_err(fail)?;
+        if !refreshed_target {
+            refresh_review_target(repo, target).map_err(fail)?;
+        }
         let candidate = self.build_verification_candidate(
             task,
             repo,
@@ -1651,6 +1816,12 @@ impl CasCore {
         )?;
         candidate.validate(&self.cas_root, task).map_err(fail)?;
         Ok(candidate)
+    }
+
+    pub(super) fn build_verification_candidate_for_batch(
+        &self, task: &Task, repo: &Path, source: &str, target: &str,
+    ) -> Result<Candidate, McpError> {
+        self.build_verification_candidate(task, repo, source, target, context_digest(&self.cas_root, task).map_err(fail)?, None)
     }
 
     fn build_verification_candidate(
@@ -1880,7 +2051,7 @@ impl CasCore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn inheritance_candidate(task_id: &str, source: &str, target: &str) -> Candidate {
@@ -2076,11 +2247,11 @@ mod tests {
         .is_none(), "changed delivery content must require a fresh supervisor decision");
     }
 
-    pub(super) fn run(repo: &Path, args: &[&str]) -> String {
+    pub(crate) fn run(repo: &Path, args: &[&str]) -> String {
         git(repo, &["-c", "user.name=t", "-c", "user.email=t@example.invalid"].iter().chain(args).copied().collect::<Vec<_>>()).unwrap()
     }
 
-    pub(super) fn commit_file(repo: &Path, path: &str, body: &str, message: &str) -> String {
+    pub(crate) fn commit_file(repo: &Path, path: &str, body: &str, message: &str) -> String {
         let file = repo.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, body).unwrap();
@@ -2109,7 +2280,7 @@ mod tests {
 
     #[test]
     fn expired_dead_claim_merge_retry_preserves_candidate_cas_de6d() {
-        for case in ["dead", "timedout-dead", "live", "unreadable", "mismatch", "shutdown", "unknown", "foreign", "unexpired", "other-owner", "stale-heartbeat"] {
+        for case in ["dead", "timedout-dead", "timedout-unclaimed", "timedout-retired-owner", "live", "unreadable", "mismatch", "shutdown", "unknown", "foreign", "unexpired", "other-owner", "stale-heartbeat", "question-sibling"] {
             let mut env = crate::test_support::TestEnvGuard::temp_home();
             crate::store::known_repos::ensure_host_schema().unwrap();
             let dir = tempfile::tempdir().unwrap();
@@ -2131,6 +2302,7 @@ mod tests {
             let core = CasCore::with_daemon(root.clone(), None, None);
             let mut owner = cas_types::Agent::new_with_role("owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
             owner.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
+            if case == "question-sibling" { owner.factory_session = Some("ready-session".into()); }
             let agents = core.open_agent_store().unwrap();
             agents.register(&owner).unwrap();
             core.bind_agent_identity(owner.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
@@ -2154,16 +2326,18 @@ mod tests {
             let mut process = std::process::Command::new("true").spawn().unwrap();
             child.pid = Some(process.id());
             process.wait().unwrap();
-            if matches!(case, "live" | "unreadable" | "mismatch" | "shutdown" | "stale-heartbeat") {
+            if matches!(case, "live" | "unreadable" | "mismatch" | "shutdown" | "stale-heartbeat" | "question-sibling") {
                 child.pid = Some(std::process::id());
                 crate::mcp::daemon::stamp_pid_fingerprint(&mut child, std::process::id());
                 if case == "mismatch" { child.pid_starttime = Some(child.pid_starttime.expect("readable fixture fingerprint") + 1); }
             }
             if case == "unknown" { child.pid = None; }
             if case == "foreign" { child.machine_id = Some("peer-machine".into()); }
-            let old_capability = cas_store::issue_and_bind_server_verifier_handoff(
+            // GH #2492: an expired hold that never bound a verifier is the
+            // state a close retry leaves behind; it has no capability to bind.
+            let old_capability = (!matches!(case, "timedout-unclaimed" | "timedout-retired-owner")).then(|| cas_store::issue_and_bind_server_verifier_handoff(
                 &root, &task.id, &dispatch.id, "old-attempt", &child,
-            ).unwrap();
+            ).unwrap());
             if case == "stale-heartbeat" {
                 let before = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
                 assert_eq!(before.state, cas_types::VerificationDispatchState::Claimed);
@@ -2172,13 +2346,25 @@ mod tests {
                 agents.heartbeat(&child.id).unwrap();
                 assert!(agents.get(&child.id).unwrap().last_heartbeat > observed_child.last_heartbeat);
                 let fenced = cas_store::recover_expired_dead_verifier_dispatch(
-                    &root, &dispatch.id, &observed_owner, &observed_child,
+                    &root, &dispatch.id, &observed_owner, Some(&observed_child),
                     before.deadline_at + chrono::Duration::seconds(1),
                 ).unwrap();
                 assert_eq!(serde_json::to_value(fenced).unwrap(), serde_json::to_value(before).unwrap(), "{case}");
                 continue;
             }
-            if case == "shutdown" {
+            if case == "question-sibling" {
+                // GH #2405: the verifier asked its question and exited, so the
+                // expired claim holds a supervisor_call, not a verdict.
+                let asker = CasCore::with_daemon(root.clone(), None, None);
+                asker.bind_agent_identity(child.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+                let request = serde_json::from_value(serde_json::json!({
+                    "task_id": task.id, "dispatch_id": dispatch.id,
+                    "status": "supervisor_call", "summary": "Is the deferred journey acceptable?",
+                })).unwrap();
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+                    .block_on(asker.cas_verification_add(rmcp::handler::server::wrapper::Parameters(request))).unwrap();
+            }
+            if matches!(case, "shutdown" | "question-sibling") {
                 child.status = cas_types::AgentStatus::Shutdown;
                 agents.update(&child).unwrap();
             }
@@ -2187,14 +2373,38 @@ mod tests {
                 conn.execute("UPDATE verification_dispatches SET deadline_at=?2 WHERE id=?1",
                     rusqlite::params![dispatch.id, (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()]).unwrap();
             }
-            if case == "timedout-dead" {
+            if matches!(case, "timedout-dead" | "timedout-unclaimed" | "timedout-retired-owner") {
                 cas_store::timeout_verification_dispatch(&root, &task.id, chrono::Utc::now()).unwrap().unwrap();
             }
+            let mut expected_owner = owner.id.clone();
             let retry_core = if case == "other-owner" {
                 let peer = cas_types::Agent::new_with_role("peer-owner".into(), "peer".into(), cas_types::AgentRole::Supervisor);
                 agents.register(&peer).unwrap();
                 let retry = CasCore::with_daemon(root.clone(), None, None);
                 retry.bind_agent_identity(peer.id, crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+                retry
+            } else if case == "question-sibling" {
+                // The retry arrives on another live identity of the owner's session.
+                // A distinct name: registering a same-named supervisor retires its predecessor.
+                let mut sibling = cas_types::Agent::new_with_role("sibling-owner".into(), "sibling".into(), cas_types::AgentRole::Supervisor);
+                sibling.machine_id = owner.machine_id.clone();
+                sibling.factory_session = owner.factory_session.clone();
+                agents.register(&sibling).unwrap();
+                let retry = CasCore::with_daemon(root.clone(), None, None);
+                retry.bind_agent_identity(sibling.id, crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+                retry
+            } else if case == "timedout-retired-owner" {
+                // GH #2363: the owner's session ended and a claimed local
+                // successor retries; the retry adopts the expired hold.
+                agents.unregister(&owner.id).unwrap();
+                let mut next = cas_types::Agent::new_with_role("successor".into(), "successor".into(), cas_types::AgentRole::Supervisor);
+                next.machine_id = owner.machine_id.clone();
+                next.factory_session = Some("successor-session".into());
+                agents.register(&next).unwrap();
+                cas_store::SqliteAgentStore::open(&root).unwrap().claim_supervisor_handoffs(&next).unwrap();
+                expected_owner = next.id.clone();
+                let retry = CasCore::with_daemon(root.clone(), None, None);
+                retry.bind_agent_identity(next.id, crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
                 retry
             } else { core.clone() };
             let before = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
@@ -2209,7 +2419,7 @@ mod tests {
                 stale_legacy.metadata.insert("pid_starttime".into(), "456".into());
                 for (observed_owner, observed_child) in [(&stale_owner, &child), (&owner, &stale_child), (&owner, &stale_legacy)] {
                     let fenced = cas_store::recover_expired_dead_verifier_dispatch(&root, &dispatch.id,
-                        observed_owner, observed_child, chrono::Utc::now()).unwrap();
+                        observed_owner, Some(observed_child), chrono::Utc::now()).unwrap();
                     assert_eq!(serde_json::to_value(fenced).unwrap(), serde_json::to_value(&before).unwrap());
                 }
             }
@@ -2224,15 +2434,19 @@ mod tests {
             assert!(held.is_err(), "retry must still await an independent verdict");
             let current = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
             assert_eq!(current.id, dispatch.id, "{case}");
-            assert_eq!(current.owner_agent_id, owner.id);
+            assert_eq!(current.owner_agent_id, expected_owner, "{case}");
             assert_eq!(current.repository, dispatch.repository);
             assert_eq!(current.requested_at, dispatch.requested_at);
             assert_eq!(current.receipt_id, dispatch.receipt_id);
-            assert!(cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().is_none());
-            let recover = matches!(case, "dead" | "timedout-dead" | "mismatch" | "shutdown");
+            assert_eq!(
+                cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().map(|verdict| verdict.status),
+                (case == "question-sibling").then_some(VerificationStatus::SupervisorCall), "{case}",
+            );
+            let recover = matches!(case, "dead" | "timedout-dead" | "timedout-unclaimed" | "timedout-retired-owner" | "mismatch" | "shutdown" | "question-sibling");
+            let audit_code = if case == "timedout-retired-owner" { "verification_owner_adopted" } else { "expired_verifier_claim_recovered" };
             let audits: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM events WHERE json_extract(metadata,'$.code')='expired_verifier_claim_recovered' AND json_extract(metadata,'$.dispatch_id')=?1",
-                [&dispatch.id], |row| row.get(0),
+                "SELECT COUNT(*) FROM events WHERE json_extract(metadata,'$.code')=?2 AND json_extract(metadata,'$.dispatch_id')=?1",
+                rusqlite::params![dispatch.id, audit_code], |row| row.get(0),
             ).unwrap();
             assert_eq!(audits, i64::from(recover), "{case}");
             if !recover {
@@ -2242,19 +2456,90 @@ mod tests {
             assert_eq!(current.state, cas_types::VerificationDispatchState::Pending, "{case}: {held:?}");
             assert!(current.deadline_at > chrono::Utc::now());
             assert!(current.verifier_agent_id.is_none() && current.capability_id.is_none());
-            let consumed: (Option<String>, String) = conn.query_row(
-                "SELECT c.consumed_at,h.state FROM verification_capabilities c JOIN verification_handoffs h ON h.capability_id=c.id WHERE c.id=?1",
-                [&old_capability.id], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).unwrap();
-            assert!(consumed.0.is_some());
-            assert_eq!(consumed.1, "consumed");
-            let replacement = cas_types::Agent::new_sub_agent("replacement".into(), "task-verifier".into(), owner.id.clone());
+            if let Some(old_capability) = &old_capability {
+                let consumed: (Option<String>, String) = conn.query_row(
+                    "SELECT c.consumed_at,h.state FROM verification_capabilities c JOIN verification_handoffs h ON h.capability_id=c.id WHERE c.id=?1",
+                    [&old_capability.id], |row| Ok((row.get(0)?, row.get(1)?)),
+                ).unwrap();
+                assert!(consumed.0.is_some());
+                assert_eq!(consumed.1, "consumed");
+            }
+            let replacement = cas_types::Agent::new_sub_agent("replacement".into(), "task-verifier".into(), current.owner_agent_id.clone());
             let new_capability = cas_store::issue_and_bind_server_verifier_handoff(&root, &task.id, &dispatch.id, "replacement-attempt", &replacement).unwrap();
-            assert_ne!(old_capability.id, new_capability.id);
-            assert!(cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, &child.id, Some(&old_capability.id), false).is_err());
-            core.prepare_premerge_verification(&task, repo, "factory/worker", "epic/train").unwrap_err();
+            if let Some(old_capability) = &old_capability {
+                assert_ne!(old_capability.id, new_capability.id);
+                assert!(cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, &child.id, Some(&old_capability.id), false).is_err());
+            }
+            retry_core.prepare_premerge_verification(&task, repo, "factory/worker", "epic/train").unwrap_err();
             assert_eq!(cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap().verifier_agent_id.as_deref(), Some(replacement.id.as_str()));
         }
+    }
+
+    #[tokio::test]
+    async fn carried_review_uses_the_live_production_qa_candidate() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        crate::store::known_repos::ensure_host_schema().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        run(repo, &["config", "user.name", "Fixture"]);
+        run(repo, &["config", "user.email", "fixture@example.invalid"]);
+        let base = commit_file(repo, ".gitignore", ".cas/\n", "base");
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        env.set("CAS_ROOT", &root);
+        env.set("CAS_CLONE_PATH", repo);
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='carry-production'\n[verification]\nenabled=true\n").unwrap();
+        let branch = "factory/worker";
+        let checkout = root.join("worktrees/worker");
+        run(repo, &["worktree", "add", "-qb", branch, checkout.to_str().unwrap(), "main"]);
+        let source = commit_file(&checkout, "index.html", "<h1>Delivery</h1>\n", "delivery");
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        let agents = core.open_agent_store().unwrap();
+        let owner = cas_types::Agent::new_with_role("owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+        agents.register(&owner).unwrap();
+        core.bind_agent_identity(owner.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+        let mut worker = cas_types::Agent::new_with_role("worker".into(), "worker".into(), cas_types::AgentRole::Worker);
+        worker.metadata.insert("clone_path".into(), checkout.to_string_lossy().into_owned());
+        agents.register(&worker).unwrap();
+        let mut task = Task::new("cas-cafe".into(), "Rendered delivery".into());
+        task.origin_project = Some("carry-production".into());
+        task.depth = cas_types::TaskDepth::Deep;
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.assignee = Some(worker.name);
+        task.delivery_mode = cas_types::DeliveryMode::LocalMerge;
+        let target = cas_types::WorkTarget { repo_selector: "project:carry-production".into(), target_branch: "main".into() };
+        task.deliverables.work_target = Some(target.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: target, assignee: "worker".into(), branch: branch.into(), base_sha: base.clone(),
+        });
+        task.deliverables.record_park(Some(branch), Some(&source), Some("worker"));
+        core.open_task_store().unwrap().add(&task).unwrap();
+        cas_store::defer_qa_batch_evidence(&root, &task.id, &source).unwrap();
+        let held = core.prepare_premerge_verification(&task, repo, branch, "main").unwrap_err();
+        let dispatch = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap()
+            .unwrap_or_else(|| panic!("verification was not dispatched: {held:?}"));
+        let initial = candidate_for_dispatch(&root, &dispatch).unwrap().unwrap();
+        rusqlite::Connection::open(root.join("cas.db")).unwrap().execute(
+            "UPDATE verification_dispatches SET deadline_at = ?2 WHERE id = ?1",
+            rusqlite::params![dispatch.id, (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()],
+        ).unwrap();
+        cas_store::timeout_verification_dispatch(&root, &task.id, chrono::Utc::now()).unwrap().unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "task_id": task.id, "dispatch_id": dispatch.id, "status": "approved",
+            "summary": "Reviewed the exact candidate", "issues": "[]",
+        })).unwrap();
+        let approved = core.cas_verification_add(rmcp::handler::server::wrapper::Parameters(request)).await.unwrap();
+        assert_ne!(approved.is_error, Some(true), "{approved:?}");
+        run(repo, &["commit", "--allow-empty", "-qm", "advance production"]);
+        let moved = run(repo, &["rev-parse", "main"]);
+        let fresh = core.build_verification_candidate_for_batch(&task, repo, branch, "main").unwrap();
+        assert_ne!(fresh.proof.head_commit, initial.proof.head_commit);
+        assert_eq!(fresh.target_sha, moved);
+        let refused = core.worktree_merge(branch, false, Some(&task.id), true, Some(false), false, None).await.unwrap_err();
+        let mut fields = refused.message.split_ascii_whitespace();
+        assert_eq!(fields.next(), Some("PRODUCTION_BATCH_QA_REQUIRED"), "{refused:?}");
+        assert_eq!(fields.next().and_then(|field| field.strip_prefix("candidate_sha=")), Some(fresh.proof.head_commit.as_str()));
     }
 
     #[test]
@@ -2506,7 +2791,7 @@ mod tests {
     }
 
     async fn replay_premerge_rejection(transactional: bool) {
-        use cas_types::{FindingSeverity, IssueSeverity, VerificationIssue};
+        use cas_types::{IssueSeverity, VerificationIssue};
 
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
@@ -2533,6 +2818,17 @@ mod tests {
         worker.factory_session = Some("ed08-fixture".into());
         worker.pid = Some(std::process::id());
         core.open_agent_store().unwrap().register(&worker).unwrap();
+        // cas-1909: a retired owner still bound to its task.
+        let mut retired = cas_types::Agent::new_with_role("retired-id".into(), "retired-worker".into(), cas_types::AgentRole::Worker);
+        retired.factory_session = Some("ed08-fixture".into());
+        retired.status = cas_types::AgentStatus::Shutdown;
+        core.open_agent_store().unwrap().register(&retired).unwrap();
+        // cas-24ce: a running process with a late heartbeat, registered in its own factory session.
+        let mut stale = cas_types::Agent::new_with_role("stale-id".into(), "stale-worker".into(), cas_types::AgentRole::Worker);
+        stale.factory_session = Some("stale-fixture".into());
+        stale.pid = Some(std::process::id());
+        stale.last_heartbeat = chrono::Utc::now() - chrono::Duration::hours(1);
+        core.open_agent_store().unwrap().register(&stale).unwrap();
         let repo = dir.path();
         run(repo, &["init", "-q", "-b", "main"]);
         run(repo, &["config", "user.name", "Fixture"]);
@@ -2541,48 +2837,39 @@ mod tests {
         run(repo, &["checkout", "-q", "-b", "factory/w"]);
         let source = commit_file(repo, "work.txt", "delivery\n", "delivery");
         std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='fixture'\n[verification]\nenabled=true\n").unwrap();
+        // cas-1909: every blocking rejection returns to its owner for the one
+        // repair round, behavioural findings and a dead owner included.
+        let mut warning = simplicity.clone();
+        warning.severity = IssueSeverity::Warning;
         let mut cases = vec![
             ("cas-2f46", vec![simplicity.clone()], true),
-            ("cas-d740", vec![data_loss], false),
+            ("cas-d740", vec![data_loss], true),
+            ("dead_owner", vec![simplicity.clone()], true),
+            ("stale_owner", vec![simplicity.clone()], true),
             ("empty", vec![], false),
             ("unavailable", vec![simplicity.clone()], false),
             ("blocked", vec![simplicity.clone()], false),
             // cas-fd7b: recorded failing tests with no class audit hold for the
-            // supervisor even on an otherwise eligible paperwork finding.
+            // supervisor even on an otherwise eligible finding.
             ("failing_tests", vec![simplicity.clone()], false),
+            ("warnings_only", vec![warning], false),
         ];
-        // Only explicit proof, paperwork, documentation and simplicity
-        // categories qualify. Runtime validation and duplication are ambiguous.
-        for category in ["documentation", "evidence", "receipt", "incomplete_close_reason"] {
+        for category in ["documentation", "evidence"] {
             let mut issue = simplicity.clone();
             issue.category = category.into();
+            issue.problem = "AC3 evidence is missing".into();
             cases.push((category, vec![issue], true));
         }
-        for category in ["missing_validation", "code_duplication", "correctness", "security", "unknown"] {
-            let mut issue = simplicity.clone();
-            issue.category = category.into();
-            cases.push((category, vec![issue], false));
-        }
-        let mut warning = simplicity.clone();
-        warning.severity = IssueSeverity::Warning;
-        cases.push(("warnings_only", vec![warning.clone()], false));
-        for (name, severity) in [("broken", FindingSeverity::Broken), ("data_loss", FindingSeverity::DataLoss), ("money", FindingSeverity::Money)] {
-            warning.triage.severity = severity;
-            cases.push((name, vec![simplicity.clone(), warning.clone()], false));
-        }
-        let missing_triage: VerificationIssue = serde_json::from_value(serde_json::json!({
-            "file": "proof", "category": "evidence", "problem": "missing receipt",
-            "triage": {"reach": "secondary", "repro": "replayed on the delivery"}
-        })).unwrap();
-        cases.push(("missing_triage", vec![missing_triage], false));
-
         if transactional { cases = vec![("transactional", vec![simplicity.clone()], true)]; }
-        let mut expected_worker_prompts = 0;
+        let mut expected_worker_prompts = std::collections::HashMap::<&str, usize>::new();
         for (name, issues, eligible) in cases {
+            let owner_name = match name {
+                "unavailable" => "absent", "dead_owner" => retired.name.as_str(), "stale_owner" => stale.name.as_str(), _ => worker.name.as_str(),
+            };
             run(repo, &["checkout", "-q", "--detach", &source]);
             run(repo, &["update-ref", "refs/heads/factory/w", &source]);
             let mut task = Task::new(name.into(), "Review".into());
-            task.assignee = Some(if name == "unavailable" { "absent".into() } else { worker.name.clone() });
+            task.assignee = Some(owner_name.into());
             task.origin_project = Some("fixture".into());
             task.status = if name == "blocked" { cas_types::TaskStatus::Blocked } else { cas_types::TaskStatus::AwaitingMerge };
             task.deliverables.factory_branch_anchor = Some(source.clone());
@@ -2598,6 +2885,13 @@ mod tests {
                 task.deliverables.work_target = task.deliverables.factory_branch_start.as_ref().map(|start| start.work_target.clone());
             }
             core.open_task_store().unwrap().add(&task).unwrap();
+            let decide = |note: &str| core.cas_task_notes(rmcp::handler::server::wrapper::Parameters(
+                crate::mcp::tools::TaskNotesRequest {
+                    id: task.id.clone(), note_type: "decision".into(), note: note.into(), reason: None, supervisor_override: None,
+                }
+            ));
+            // A ruling the reviewer already had does not amend anything afterwards.
+            if name == "documentation" { decide("AC3 reads by its outcome").await.unwrap(); }
             if name == "failing_tests" {
                 crate::mcp::tools::core::task::repair_class::record_failing_tests(&root, &task.id, &["ui::list::sorts".into()]);
             }
@@ -2642,10 +2936,20 @@ mod tests {
             assert_eq!(current.status, if eligible { cas_types::TaskStatus::Open } else { task.status }, "{name}");
             assert_eq!(current.assignee, task.assignee);
             let prompts = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(200).unwrap();
-            let worker_prompts: Vec<_> = prompts.iter().filter(|p| p.target == worker.name).collect();
+            let worker_prompts: Vec<_> = prompts.iter().filter(|p| p.target == owner_name).collect();
             // Each eligible dispatch adds exactly one worker prompt, even on replay.
-            expected_worker_prompts += usize::from(eligible);
-            assert_eq!(worker_prompts.len(), expected_worker_prompts, "{name}");
+            let expected = expected_worker_prompts.entry(owner_name).or_default();
+            *expected += usize::from(eligible);
+            assert_eq!(worker_prompts.len(), *expected, "{name}");
+            // A dead owner is relaunched once, so the prompt has a worker to reach;
+            // a running one is woken in its own session and never recycled.
+            let session = if name == "stale_owner" { "stale-fixture" } else { "ed08-fixture" };
+            let relaunch_pending = crate::store::open_spawn_queue_store(&root).unwrap()
+                .has_pending_spawn(owner_name, Some(session)).unwrap();
+            assert_eq!(relaunch_pending, name == "dead_owner", "{name}");
+            if name == "stale_owner" {
+                assert!(worker_prompts.iter().all(|p| p.factory_session.as_deref() == Some(session)), "{worker_prompts:?}");
+            }
             if eligible {
                 assert!(worker_prompts.iter().any(|p| p.prompt.contains(&serde_json::to_string(&issues).unwrap())), "{name}");
                 let receipt = serde_json::to_value(&current.deliverables).unwrap();
@@ -2671,6 +2975,34 @@ mod tests {
                 let stale = restarted.prepare_premerge_verification(&task, repo, "factory/w", "main").unwrap_err();
                 assert_eq!(stale.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit");
                 assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id);
+                if matches!(name, "documentation" | "evidence") {
+                    // cas-e54c: the unchanged tip reopens only for a live supervisor's decision
+                    // made on amended criteria. Naming the rejected review is not enough.
+                    let refuses = |current: &Task, step: &str| {
+                        let refused = restarted.prepare_premerge_verification(current, repo, "factory/w", "main").unwrap_err();
+                        assert_eq!(refused.data.as_ref().unwrap()["reason"], "premerge_repair_requires_new_commit", "{name} {step}");
+                        let minted = cas_store::create_verification_dispatch(&root, &task.id, &worker.id, &owner.id,
+                            chrono::Utc::now() + chrono::Duration::minutes(10)).unwrap_err();
+                        assert!(matches!(minted, cas_store::StoreError::PremergeRepairRequiresNewCommit { .. }), "{name} {step}: {minted:?}");
+                    };
+                    decide(&format!("AC3 requirements unchanged, review {} stands", dispatch.id)).await.unwrap();
+                    refuses(&current, "restated");
+                    // Amending the criteria alone, with no ruling made on them, changes nothing.
+                    let original = std::mem::replace(&mut current.acceptance_criteria, "AC3 reads by its outcome".into());
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    refuses(&current, "unattested");
+                    decide("AC3 amended to read by its outcome").await.unwrap();
+                    // Restoring the rejected criteria withdraws the amendment the ruling covered.
+                    let amended = std::mem::replace(&mut current.acceptance_criteria, original);
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    refuses(&current, "restored");
+                    current.acceptance_criteria = amended;
+                    core.open_task_store().unwrap().update(&current).unwrap();
+                    let held = core.prepare_premerge_verification(&current, repo, "factory/w", "main").unwrap_err();
+                    assert_ne!(held.data.as_ref().map(|data| &data["reason"]), Some(&serde_json::json!("premerge_repair_requires_new_commit")), "{name}");
+                    let reviewed = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+                    assert_ne!(reviewed.id, dispatch.id, "{name}");
+                }
                 if name != "cas-2f46" { continue; }
                 // A corrected delivery in this repair cycle gets review, but
                 // another rejection consumes no new automatic repair budget.
@@ -2691,7 +3023,7 @@ mod tests {
                 assert!(crate::mcp::tools::core::task::repeat_review::settle(&root, &task.id).unwrap().is_some());
                 assert_eq!(core.open_task_store().unwrap().get(&task.id).unwrap().status, task.status);
                 let after = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(200).unwrap();
-                assert_eq!(after.iter().filter(|p| p.target == worker.name).count(), worker_prompts.len());
+                assert_eq!(after.iter().filter(|p| p.target == owner_name).count(), worker_prompts.len());
             }
             let notices = crate::store::open_supervisor_queue_store(&root).unwrap().poll(&owner.id, 20).unwrap();
             assert_eq!(notices.len(), 1, "{name}");
@@ -2733,7 +3065,7 @@ mod tests {
         task.deliverables.delivery_cycle = 1;
         task.deliverables.premerge_repair = Some(cas_types::PremergeRepair {
             dispatch_id: "declined-dispatch".into(), rejected_anchor: source.clone(),
-            repair_cycle: task.deliverables.delivery_cycle,
+            repair_cycle: task.deliverables.delivery_cycle, acceptance: None,
         });
         let tasks = core.open_task_store().unwrap();
         tasks.add(&task).unwrap();
@@ -2988,11 +3320,11 @@ mod tests {
         format!("{heading}\n{}{body}\n{}footer\n", "filler\n".repeat(8), "filler\n".repeat(8))
     }
 
-    fn approved_train_delivery() -> ApprovedTrainDelivery {
+    fn approved_train_delivery(target: &str) -> ApprovedTrainDelivery {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        run(repo, &["init", "-q", "-b", "epic/train"]);
+        run(repo, &["init", "-q", "-b", target]);
         run(repo, &["config", "user.name", "Fixture"]);
         run(repo, &["config", "user.email", "fixture@example.invalid"]);
         let root = crate::store::init_cas_dir(repo).unwrap();
@@ -3015,15 +3347,15 @@ mod tests {
         task.deliverables.parked_branch = Some("factory/worker".into());
         let mut epic = Task::new("cas-f638-epic".into(), "Train".into());
         epic.task_type = cas_types::TaskType::Epic;
-        epic.branch = Some("epic/train".into());
+        epic.branch = Some(target.into());
         let tasks = core.open_task_store().unwrap();
         tasks.add(&epic).unwrap();
         tasks.add(&task).unwrap();
         tasks.add_dependency(&cas_types::Dependency::new(task.id.clone(), epic.id.clone(),
             cas_types::DependencyType::ParentChild)).unwrap();
         core.open_worktree_store().unwrap().add(&cas_types::Worktree::new("factory/worker".into(),
-            "factory/worker".into(), "epic/train".into(), lane)).unwrap();
-        let candidate = core.build_verification_candidate_sync(&task, repo, "factory/worker", "epic/train",
+            "factory/worker".into(), target.into(), lane)).unwrap();
+        let candidate = core.build_verification_candidate_sync(&task, repo, "factory/worker", target,
             context_digest(&root, &task).unwrap(), None).unwrap();
         let dispatch = cas_store::create_verification_dispatch_bound(&root, &task.id, &owner.id, &owner.id,
             &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()),
@@ -3039,9 +3371,61 @@ mod tests {
     }
 
     #[test]
+    fn approved_delivery_carries_only_across_disjoint_main_commits_cas_4045() {
+        for (overlap, revert) in [(false, false), (true, false), (true, true)] {
+            let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } =
+                approved_train_delivery("main");
+            let parent = core.open_task_store().unwrap().get_parent_epic(&task.id).unwrap();
+            review_scope::inputs(&core, &task, parent.as_ref(), &dispatch).unwrap();
+            let repo = dir.path();
+            let moved = if overlap {
+                let edit = commit_file(repo, "README.md", &train_readme("new heading", "base"), "edit delivered file");
+                if revert {
+                    run(repo, &["revert", "--no-edit", &edit]);
+                    run(repo, &["rev-parse", "HEAD"])
+                } else {
+                    edit
+                }
+            } else {
+                commit_file(repo, "sibling.txt", "unrelated\n", "land sibling delivery")
+            };
+            let tree = run(repo, &["merge-tree", "--write-tree", &moved, &source]);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let result = runtime.block_on(core.worktree_merge("factory/worker", false, Some(&task.id),
+                true, Some(false), false, None));
+            let latest = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+            let audit = candidate.directory().unwrap().join(format!("advance-{moved}.json"));
+            if overlap {
+                assert!(result.is_err(), "overlap={overlap} revert={revert}: {result:?}");
+                assert_ne!(latest.id, dispatch.id);
+                assert_eq!(run(repo, &["rev-parse", "main"]), moved);
+                assert!(!audit.exists());
+                let fresh = original_candidate_for_dispatch(&root, &latest).unwrap().unwrap();
+                assert_eq!(fresh.target_sha, moved);
+                let mut repaired = task.clone();
+                repaired.notes.push_str(cas_store::REQUEST_CHANGES_AUDIT_PREFIX);
+                let review = review_scope::inputs(&core, &repaired, parent.as_ref(), &latest).unwrap();
+                assert_eq!(review["mode"], "full");
+            } else {
+                let result = result.unwrap();
+                assert_ne!(result.is_error, Some(true), "{result:?}");
+                assert_eq!(latest.id, dispatch.id);
+                assert_eq!(run(repo, &["rev-parse", "main^{tree}"]), tree);
+                run(repo, &["merge-base", "--is-ancestor", &source, "main"]);
+                let receipt: TargetAdvance = serde_json::from_slice(&std::fs::read(audit).unwrap()).unwrap();
+                assert_eq!(receipt.dispatch_id, dispatch.id);
+                assert_eq!(receipt.reviewed_candidate_sha, candidate.proof.head_commit);
+                assert_ne!(receipt.rebuilt_candidate_sha, receipt.reviewed_candidate_sha);
+                assert_eq!(run(repo, &["show", "-s", "--format=%T %P", &receipt.rebuilt_candidate_sha]),
+                    format!("{tree} {moved} {source}"));
+            }
+        }
+    }
+
+    #[test]
     fn approved_merge_continues_when_candidate_preparation_finishes_cas_f638() {
         use std::time::Duration;
-        let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } = approved_train_delivery();
+        let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } = approved_train_delivery("epic/train");
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let (notice_core, notice_task) = (core.clone(), task.clone());
         let CandidatePreparation::Pending(Some(job)) = bounded_candidate_preparation(
@@ -3064,7 +3448,7 @@ mod tests {
 
     #[test]
     fn landed_approved_delivery_closes_without_another_review_cas_f638() {
-        let ApprovedTrainDelivery { _env, dir, root, core, task, dispatch, .. } = approved_train_delivery();
+        let ApprovedTrainDelivery { _env, dir, root, core, task, dispatch, .. } = approved_train_delivery("epic/train");
         let repo = dir.path();
         commit_file(repo, "README.md", &train_readme("new heading", "base"), "target edits a delivered file");
         run(repo, &["merge", "-q", "--no-ff", "factory/worker", "-m", "Merge pull request"]);
@@ -3228,6 +3612,7 @@ mod tests {
         let source = commit_file(repo, "work.txt", "delivery\n", "delivery");
         run(repo, &["checkout", "-q", "main"]);
         let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='fixture'\n[qa]\nmode='batch'\n[verification]\nenabled=true\n").unwrap();
         env.set("CAS_ROOT", &root);
         let core = CasCore::with_daemon(root.clone(), None, None);
         core.set_agent_id_for_testing("merge-owner".into());
@@ -3235,8 +3620,13 @@ mod tests {
             "merge-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
         )).unwrap();
         let mut task = Task::new("cas-f39e".into(), "Slow merge candidate".into());
+        task.origin_project = Some("fixture".into());
         task.status = cas_types::TaskStatus::AwaitingMerge;
         task.deliverables.factory_branch_anchor = Some(source.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() },
+            branch: "factory/w".into(), assignee: "worker".into(), base_sha: target.clone(),
+        });
         core.open_task_store().unwrap().add(&task).unwrap();
         let digest = context_digest(&root, &task).unwrap();
         let key = bound_candidate_key(&task.id, &repo.canonicalize().unwrap(),
@@ -3252,10 +3642,8 @@ mod tests {
         let (done, finished) = tokio::sync::oneshot::channel();
         let future = async move {
             crate::mcp::tools::service::mutation_receipt::run_on_blocking_pool(async move {
-                let result = worker.build_verification_candidate_sync(&task, &build_repo,
-                    "factory/w", "main", digest, None).map(|candidate| {
-                    rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(candidate.source_sha)])
-                });
+                let result = worker.prepare_premerge_verification(&task, &build_repo, "factory/w", "main")
+                    .map(|_| rmcp::model::CallToolResult::success(vec![]));
                 let _ = done.send(());
                 result
             }).await.unwrap()
@@ -3278,8 +3666,10 @@ mod tests {
         assert_eq!(pending["receipt_id"], data["receipt_id"]);
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(
             data["receipt_path"].as_str().unwrap()).unwrap()).unwrap();
-        assert_eq!(stored["state"], "completed");
-        assert_eq!(stored["result"]["ok"]["content"][0]["text"], source);
+        assert_eq!(stored["state"], "held");
+        assert_eq!(stored["mutation_outcome"], "NOT_COMMITTED");
+        let hold = stored["result"]["error"]["message"].as_str().unwrap();
+        assert!(crate::gates::codes_in(hold).contains(&"G-104"));
         let rows = crate::store::open_supervisor_queue_store(&root).unwrap().poll("merge-owner", 10).unwrap();
         let notices: Vec<serde_json::Value> = rows.iter().map(|row| serde_json::from_str(&row.payload).unwrap()).collect();
         assert!(notices.iter().any(|notice| notice["kind"] == "merge_outcome"

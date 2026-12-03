@@ -203,6 +203,13 @@ pub struct SqliteTaskStore {
     heads_rows_read: AtomicUsize,
 }
 
+const TASK_LIST_COLUMNS: &str = "id, title, description, design, acceptance_criteria, notes,
+    status, priority, task_type, assignee, labels, created_at, updated_at,
+    closed_at, close_reason, external_ref, content_hash, branch, worktree_id,
+    pending_verification, pending_worktree_merge, epic_verification_owner, team_id, deliverables,
+    demo_statement, execution_note, share, depth, terminal_outcome, origin_project,
+    delivery_mode, risk, proof_targets, door";
+
 /// The header columns of a task, in `task_from_row` order, for the director's
 /// refresh read (see [`SqliteTaskStore::list_heads_with_parent_deps_and_start_gates`]).
 const TASK_HEADS_SELECT: &str = "SELECT id, title, '', '', '', '',
@@ -250,6 +257,38 @@ impl SqliteTaskStore {
             heads_cache: Mutex::new(HashMap::new()),
             heads_rows_read: AtomicUsize::new(0),
         })
+    }
+
+    pub fn list_for_retention(&self) -> Result<Vec<Task>> {
+        self.read_task_list(None, true)
+    }
+
+    fn read_task_list(
+        &self,
+        status: Option<TaskStatus>,
+        allow_pre_dispatch_schema: bool,
+    ) -> Result<Vec<Task>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        let has_dispatch_column = !allow_pre_dispatch_schema
+            || conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'review_dispatch_id')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?;
+        let dispatch = if has_dispatch_column {
+            "review_dispatch_id"
+        } else {
+            "NULL"
+        };
+        let filter = if status.is_some() { " WHERE status = ?" } else { "" };
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {TASK_LIST_COLUMNS}, {dispatch} FROM tasks{filter} ORDER BY priority, created_at DESC"
+        ))?;
+        let params = rusqlite::params_from_iter(status.map(|status| status.to_string()));
+        let tasks = stmt
+            .query_map(params, Self::task_from_row)?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(tasks)
     }
 
     fn update_checked(
@@ -646,7 +685,8 @@ impl SqliteTaskStore {
                     replacement = Some(crate::task_note_markers::replace_rendered_provenance(&notes, formatted_note));
                 } else {
                     replacement = crate::task_note_markers::replace_raw_artifact_note(&notes, formatted_note)
-                        .or_else(|| crate::task_note_markers::replace_evidence_sync(&notes, formatted_note));
+                        .or_else(|| crate::task_note_markers::replace_evidence_sync(&notes, formatted_note))
+                        .or_else(|| crate::task_note_markers::replace_compaction(&notes, formatted_note));
                 }
                 if replacement.as_deref() == Some(notes.as_str())
                     || (replacement.is_none()
@@ -1639,38 +1679,7 @@ impl TaskStore for SqliteTaskStore {
     }
 
     fn list(&self, status: Option<TaskStatus>) -> Result<Vec<Task>> {
-        let conn = crate::shared_db::lock_connection(&self.conn)?;
-        let (sql, params): (&str, Vec<String>) = match status {
-            Some(s) => (
-                "SELECT id, title, description, design, acceptance_criteria, notes,
-                 status, priority, task_type, assignee, labels, created_at, updated_at,
-                 closed_at, close_reason, external_ref, content_hash, branch, worktree_id,
-                 pending_verification, pending_worktree_merge, epic_verification_owner, team_id, deliverables, demo_statement, execution_note, share, depth, terminal_outcome, origin_project, delivery_mode, risk, proof_targets, door, review_dispatch_id
-                 FROM tasks WHERE status = ? ORDER BY priority, created_at DESC",
-                vec![s.to_string()],
-            ),
-            None => (
-                "SELECT id, title, description, design, acceptance_criteria, notes,
-                 status, priority, task_type, assignee, labels, created_at, updated_at,
-                 closed_at, close_reason, external_ref, content_hash, branch, worktree_id,
-                 pending_verification, pending_worktree_merge, epic_verification_owner, team_id, deliverables, demo_statement, execution_note, share, depth, terminal_outcome, origin_project, delivery_mode, risk, proof_targets, door, review_dispatch_id
-                 FROM tasks ORDER BY priority, created_at DESC",
-                vec![],
-            ),
-        };
-
-        let mut stmt = conn.prepare_cached(sql)?;
-        let tasks = if params.is_empty() {
-            stmt.query_map([], Self::task_from_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        } else {
-            stmt.query_map(params![params[0]], Self::task_from_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-
-        // Internal ownership, close and recovery checks need every parked row.
-        // Project holds suppress invitations at the presentation boundary.
-        Ok(tasks)
+        self.read_task_list(status, false)
     }
 
     fn ids_by_assignees_and_statuses(

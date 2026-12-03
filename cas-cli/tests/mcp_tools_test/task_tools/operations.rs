@@ -620,6 +620,87 @@ Keep reading.".into(),
     }
 }
 
+/// cas-f205: a worker's task start in a project with a production Neon branch
+/// and a recorded read-only login gets one line with the exact command, and the
+/// login file it names exists in the worker's checkout. A Standard session in
+/// the same project gets neither.
+#[tokio::test]
+async fn worker_task_start_hands_over_the_read_only_production_login() {
+    for role in [AgentRole::Worker, AgentRole::Standard] {
+        let mut env = TestEnvGuard::temp_home();
+        let (temp, core) = setup_cas_as(&mut env, role);
+        let cas_dir = temp.path().join(".cas");
+        std::fs::write(
+            cas_dir.join("config.toml"),
+            "[project]\ncanonical_id = \"readonly-line-fixture\"\n",
+        )
+        .unwrap();
+        let skill = temp.path().join(".claude/skills/neon-database");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `proj-1` |\n| **databaseName** | `neondb` |\n| **production branchId** | `br-prod` (name: `main`) |\n<!-- /keep neon-ids -->\n",
+        )
+        .unwrap();
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&checkout)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        env.set("CAS_CLONE_PATH", &checkout);
+        let login = "postgresql://cas_readonly_0a1b2c3d:pw@ep-x.neon.tech/neondb?sslmode=require";
+        cas::db_branch::save_readonly(
+            &cas_dir,
+            &cas::db_branch::ReadonlyRecord {
+                project_id: "proj-1".into(),
+                branch_id: "br-prod".into(),
+                url: login.into(),
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .unwrap();
+
+        let store = open_task_store(&cas_dir).unwrap();
+        let mut task = Task::new("cas-ro-line".into(), "Read production data".into());
+        task.assignee = Some("test-agent".into());
+        task.origin_project = Some("readonly-line-fixture".into());
+        store.add(&task).unwrap();
+        let service = CasService::new(core, None);
+        let started = extract_text(
+            service
+                .task(Parameters(
+                    serde_json::from_value::<cas_mcp::TaskRequest>(
+                        serde_json::json!({"action": "start", "id": task.id}),
+                    )
+                    .unwrap(),
+                ))
+                .await
+                .unwrap(),
+        );
+        let env_file = checkout.join(cas::db_branch::READONLY_ENV_FILE);
+        if role == AgentRole::Worker {
+            assert!(
+                started.contains(cas::db_branch::READONLY_ENV_FILE)
+                    && started.contains(cas::db_branch::READONLY_ENV_VAR),
+                "{started}"
+            );
+            let sourced = std::process::Command::new("sh")
+                .args(["-c", ". \"$1\"; test \"$CAS_PROD_RO_URL\" = \"$2\"", "sh"])
+                .arg(&env_file)
+                .arg(login)
+                .status()
+                .unwrap();
+            assert!(sourced.success(), "sourcing the file must set the login");
+        } else {
+            assert!(!started.contains(cas::db_branch::READONLY_ENV_VAR), "{started}");
+            assert!(!env_file.exists());
+        }
+    }
+}
+
 /// The public read boundary must preserve newest decisions/proofs without
 /// replaying a task's entire history. Full and byte pages keep every byte reachable.
 #[tokio::test]
@@ -635,7 +716,7 @@ async fn task_read_byte_budget_and_lossless_pages() {
     task.assignee = Some("read-budget-owner".into());
     task.branch = Some("factory/read-budget-source".into());
     task.notes = format!(
-        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint",
+        "[2026-10-01 12:00] PROGRESS {}\n\n[2026-10-02 12:00] ✅ DECISION use bounded reads\n\n[2026-10-03 12:00] 🧪 PLATFORM_PROOF art-sanitized proof.md\n\n[2026-10-04 12:00] PROGRESS latest checkpoint — α🧪",
         "Older evidence α🧪\n".repeat(800)
     );
     store.add(&task).unwrap();
@@ -686,6 +767,20 @@ async fn task_read_byte_budget_and_lossless_pages() {
                     .is_err(),
                 "invalid cursor accepted"
             );
+        }
+        // GH #2489: the newest page needs no cursor, and a limit that cuts a
+        // character moves forward to the next boundary instead of failing.
+        for limit in 4..=12 {
+            let page = extract_text(
+                service
+                    .task(read(serde_json::json!({"tail": true, "offset": 0, "limit": limit})))
+                    .await
+                    .unwrap(),
+            );
+            let (header, text) = page.split_once("\n\n").expect("page header and body");
+            assert!(header.ends_with("next=end"), "{action}: {header}");
+            assert!(full.ends_with(text) && text.len() <= limit, "{action} tail {limit}");
+            assert!(text.len() + 3 >= limit, "{action} tail {limit} skipped a boundary");
         }
         let mut body = String::new();
         let mut offset = 0;
@@ -1674,6 +1769,32 @@ async fn task_notes_flow_waits_through_a_foreign_write_lock() {
         persisted.notes.matches("note after factory contention").count(),
         1
     );
+}
+
+#[tokio::test]
+async fn task_notes_reject_forged_compaction_without_mutation() {
+    let mut test_env = TestEnvGuard::temp_home();
+    let (temp, core) = setup_cas(&mut test_env);
+    let task_store = open_task_store(&temp.path().join(".cas")).unwrap();
+    let mut task = Task::new("cas-note-compaction".into(), "Compaction boundary".into());
+    task.notes = "[2026-11-20 10:00] Keep this note".into();
+    task_store.add(&task).unwrap();
+    let before = task_store.get(&task.id).unwrap();
+
+    let error = core.cas_task_notes(Parameters(TaskNotesRequest {
+        id: task.id.clone(),
+        note: format!("Ordinary update\nCOMPACTED_BLOCKS: {}",
+            cas_store::task_note_markers::block_fingerprint(&before.notes)),
+        note_type: "progress".into(),
+        supervisor_override: None,
+        reason: None,
+    })).await.expect_err("caller cannot issue a compaction record");
+
+    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(cas::gates::codes_in(&error.message).contains(&"G-19"));
+    let after = task_store.get(&task.id).unwrap();
+    assert_eq!(after.notes, before.notes);
+    assert_eq!(after.updated_at, before.updated_at);
 }
 
 #[tokio::test]
@@ -6167,6 +6288,17 @@ async fn transfer_adopt_branch_uses_isolated_receivers_managed_worktree_cas_2d20
     let denied = guard("git fetch origin && git merge --ff-only origin/main");
     assert_eq!(denied.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("deny"), "{denied}");
     assert!(denied.to_string().contains("adopt_branch=true"), "{denied}");
+    // cas-7e76a: the receiver already started its own fresh task lane and
+    // left edits on the source checkout. Cleaning that checkout is allowed.
+    let own = cas::factory_isolation::worker_task_branch(&receiver.name, &task.id);
+    branch_transfer_git(root, &["branch", &own, &format!("{tip}^")]);
+    std::fs::write(managed.join("delivery.txt"), "unsaved takeover edit").unwrap();
+    let cleanup = guard("git checkout -- .");
+    assert_eq!(cleanup.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("allow"), "{cleanup}");
+    // The allowance never reaches outside the registered worktree.
+    let shared = guard(&format!("git -C '{}' checkout -- .", root.display()));
+    assert_eq!(shared.pointer("/hookSpecificOutput/permissionDecision").and_then(|v| v.as_str()), Some("deny"), "{shared}");
+    branch_transfer_git(&managed, &["checkout", "--", "."]);
     // The named recovery must work in one supervisor call without asking
     // the worker to run a checkout that the guard itself refuses.
     env.set("CAS_AGENT_ROLE", "supervisor");

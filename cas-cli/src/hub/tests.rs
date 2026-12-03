@@ -4786,10 +4786,14 @@ async fn cas_ab04_write_grants_refuse_unauthenticated_and_unscoped_callers() {
 /// A supervisor `kind=secret` turn, recorded the way `coordination message
 /// target=operator kind=secret` records it (cas-1996).
 fn record_secret_request(cas_dir: &std::path::Path, kind: crate::ui::factory::OperatorTurnKind, name: &str) -> i64 {
+    record_secret_request_because(cas_dir, kind, name, "Needed to publish. Create one at the provider's API keys page.")
+}
+
+fn record_secret_request_because(cas_dir: &std::path::Path, kind: crate::ui::factory::OperatorTurnKind, name: &str, reason: &str) -> i64 {
     let payload = serde_json::to_string(&crate::ui::factory::OperatorReplyPayload {
         schema_version: 2,
         reply_to: None,
-        message: "Needed to publish. Create one at the provider's API keys page.".into(),
+        message: reason.into(),
         summary: name.into(),
         device_id: "*".into(),
         operator_label: None,
@@ -4919,21 +4923,102 @@ async fn cas_1996_secret_answer_saves_a_private_file_and_sends_only_its_path() {
     assert!(!saved.exists());
 }
 
-/// cas-1996: only a factory:manage device answers, only an open secret
-/// request of that session, and nothing is written when refused.
+/// cas-bd5d: a pairing with only message:send (the incident's had no
+/// factory:manage) saves a requested secret. The save settles the request and
+/// its identical repeat, in the queue and in a fresh thread's open attention;
+/// the same request asked again stays settled; a new reason asks again.
+#[tokio::test]
+async fn cas_bd5d_provide_from_a_message_send_pairing_settles_the_request_and_its_repeats() {
+    use crate::ui::factory::OperatorTurnKind::Secret;
+    let fixture = ops_fixture(control_scopes());
+    let mut config = crate::config::Config::load(&fixture.cas_dir).unwrap();
+    config.set("secrets.destination", &fixture._temp.path().join("creds").display().to_string()).unwrap();
+    config.save(&fixture.cas_dir).unwrap();
+    let request = record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY");
+    let repeat = record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY");
+    let other = record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_URL");
+    let queue = crate::store::open_prompt_queue_store(&fixture.cas_dir).unwrap();
+    let open = || -> Vec<i64> { queue.conversation_open_attention(OPS_SESSION, "*").unwrap().into_iter().map(|row| row.id).collect() };
+    assert_eq!(open(), [request, repeat, other]);
+
+    let (status, body) = fixture
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{request}"), Some(serde_json::json!({"value": "sob-value"})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(fixture._temp.path().join("creds/SCHOOL_OF_BOTS_API_KEY").exists());
+    for id in [request, repeat] {
+        assert!(queue.queued_prompt(id).unwrap().unwrap().acked_at.is_some(), "request {id} is settled");
+    }
+    assert_eq!(open(), [other]);
+    record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY");
+    assert_eq!(open(), [other], "the same request asked again stays settled");
+    let new_reason = record_secret_request_because(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY", "Staging needs it too.");
+    assert_eq!(open(), [other, new_reason]);
+}
+
+/// cas-948d7: a Save whose file the hub has since deleted no longer settles
+/// the same request asked again; a Decline keeps settling it.
+#[tokio::test]
+async fn cas_948d7_an_auto_deleted_save_stops_settling_repeats_but_a_decline_keeps_settling() {
+    use crate::ui::factory::OperatorTurnKind::Secret;
+    let fixture = ops_fixture(control_scopes());
+    let mut config = crate::config::Config::load(&fixture.cas_dir).unwrap();
+    config.set("secrets.destination", &fixture._temp.path().join("creds").display().to_string()).unwrap();
+    config.save(&fixture.cas_dir).unwrap();
+    let saved = record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY");
+    let declined = record_secret_request(&fixture.cas_dir, Secret, "NPM_TOKEN");
+    let queue = crate::store::open_prompt_queue_store(&fixture.cas_dir).unwrap();
+    let open = || -> Vec<i64> {
+        let released = crate::hub::secret_auto_delete::released_requests(&fixture.cas_dir, OPS_SESSION);
+        queue.conversation_open_attention_released(OPS_SESSION, "*", &released).unwrap().into_iter().map(|row| row.id).collect()
+    };
+    let (status, body) = fixture
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{saved}"), Some(serde_json::json!({"value": "sob-value", "auto_delete": "1h"})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = fixture
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{declined}"), Some(serde_json::json!({"decline": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    record_secret_request(&fixture.cas_dir, Secret, "NPM_TOKEN");
+    assert!(open().is_empty(), "a repeat of a declined request stays settled");
+
+    let file = fixture._temp.path().join("creds/SCHOOL_OF_BOTS_API_KEY");
+    assert_eq!(
+        crate::hub::secret_auto_delete::sweep_due(&fixture.cas_dir, chrono::Utc::now() + chrono::Duration::hours(2)).unwrap(),
+        ["SCHOOL_OF_BOTS_API_KEY"]
+    );
+    assert!(!file.exists());
+    let reasked = record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY");
+    assert_eq!(open(), [reasked], "the re-ask after the file is gone waits; the declined request stays settled");
+}
+
+/// cas-1996: a read-only pairing cannot answer, only an open secret request
+/// of that session is answered, and nothing is written when refused.
+/// cas-bd5d: a message:send pairing declines, and the decline answers the
+/// request (the incident's pairing could not, so the card stayed forever).
 #[tokio::test]
 async fn cas_1996_secret_answer_refuses_unscoped_devices_and_other_turns() {
-    let unscoped = ops_fixture(control_scopes());
-    let request = record_secret_request(&unscoped.cas_dir, crate::ui::factory::OperatorTurnKind::Secret, "STRIPE_KEY");
-    let (status, body) = unscoped
-        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{request}"), Some(serde_json::json!({"value": "sk"})))
+    let read_only = ops_fixture(Scope::default_read_only());
+    let request = record_secret_request(&read_only.cas_dir, crate::ui::factory::OperatorTurnKind::Secret, "STRIPE_KEY");
+    let (status, body) = read_only
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{request}"), Some(serde_json::json!({"decline": true})))
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(body["required_scope"], "factory:manage");
+    assert_eq!(body["required_scope"], "message:send");
 
-    let mut scopes = control_scopes();
-    scopes.insert(Scope::FactoryManage);
-    let fixture = ops_fixture(scopes);
+    let declining = ops_fixture(control_scopes());
+    let request = record_secret_request(&declining.cas_dir, crate::ui::factory::OperatorTurnKind::Secret, "NPM_TOKEN");
+    let (status, body) = declining
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{request}"), Some(serde_json::json!({"decline": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let queue = crate::store::open_prompt_queue_store(&declining.cas_dir).unwrap();
+    assert!(queue.queued_prompt(request).unwrap().unwrap().acked_at.is_some(), "the decline answers the request");
+    let reply = declining.queued().into_iter().find(|row| row.target == "supervisor").expect("the supervisor hears the decline");
+    assert!(reply.prompt.starts_with(&format!("[CAS reply: explicitly acknowledges notification_id={request}]\n")), "{}", reply.prompt);
+
+    let fixture = ops_fixture(control_scopes());
     let destination = fixture._temp.path().join("creds");
     let mut config = crate::config::Config::load(&fixture.cas_dir).unwrap();
     config.set("secrets.destination", &destination.display().to_string()).unwrap();
@@ -6545,7 +6630,7 @@ fn supervisor_mcp_versions_stay_bound_to_the_live_session_cas_8125() {
         is_running: true, socket_exists: true,
     };
     let observed = ServerVersion { name: "lead".into(), role: AgentRole::Supervisor,
-        session: Some("badge-session".into()), pid: 42, version: Some("9.99.1".into()), build: None, older: true };
+        session: Some("badge-session".into()), pid: 42, version: Some("9.99.1".into()), build: None, front_version: None, older: true };
     for (name, role, owner, version, duplicate, live, expected) in [
         ("lead", AgentRole::Supervisor, "badge-session", Some("9.99.1"), None, true, Some("9.99.1")),
         ("lead", AgentRole::Supervisor, "another-session", Some("9.99.1"), None, true, None),

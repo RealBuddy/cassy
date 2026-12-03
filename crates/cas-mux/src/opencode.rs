@@ -233,6 +233,10 @@ fn render_agent(role: OpenCodeRole, spec: &OpenCodeProjectionSpec) -> Value {
     serde_json::to_value(agent).expect("agent config is serializable")
 }
 
+pub fn opencode_supervisor_role_prompt() -> String {
+    role_prompt(OpenCodeRole::Supervisor, "")
+}
+
 fn role_prompt(role: OpenCodeRole, name: &str) -> String {
     // Reuse the canonical role contract from the leaf PTY crate so the
     // generated primary-agent prompt cannot drift from Claude/Codex/Grok.

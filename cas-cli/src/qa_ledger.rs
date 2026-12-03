@@ -229,7 +229,7 @@ pub fn parse(body: &str, min_rows: usize) -> Report {
     // without accepting a URL suffix or a clock time as a citation.
     let cited = regex::Regex::new(r#"(?x)
         (?:^|[\s(\[`"'])
-        /?(?:[A-Za-z0-9_.-]+/)*
+        /?(?:(?:[A-Za-z0-9_.-]+|\([A-Za-z0-9_.-]+\)|\[[A-Za-z0-9_.-]+\])/)*
         [A-Za-z0-9_.-]*[A-Za-z_][A-Za-z0-9_.-]*:[1-9][0-9]*
         (?:$|[\s)\]`"',.;])
     "#).unwrap();
@@ -537,6 +537,52 @@ pub fn check_for_task(path: &Path, task: &cas_types::Task) -> Report {
     report
 }
 
+pub(crate) fn check_visual_capture(
+    dir: &Path,
+    task: &cas_types::Task,
+    screenshots: &[crate::qa_evidence::BatchVisualCapture],
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let dir = dir.canonicalize().map_err(|error| error.to_string())?;
+    let ledger = crate::qa_evidence::resolve_bundle_file(&dir, "ledger", "LEDGER.md")
+        .map_err(|refusal| refusal.problem)?;
+    let report = check_for_task(&ledger, task);
+    if !report.ok {
+        return Err(report.refusal());
+    }
+    let capture = report.rows.iter().find_map(|row| {
+        if !matches!(row.verdict, Verdict::Pass | Verdict::Fail) {
+            return None;
+        }
+        let path = evidence_cell_path(&dir, &row.evidence_path)?;
+        screenshots.iter().any(|shot| shot.path == path && shot.cell == row.cell && capture_matches(&path, &shot.sha256))
+            .then_some(path)
+    });
+    capture.map(|path| vec![ledger, path]).ok_or_else(|| {
+        "LEDGER.md needs a PASS or FAIL row citing a readable screenshot of the changed state from the delivered run".into()
+    })
+}
+
+pub(crate) fn capture_matches(path: &Path, sha256: &str) -> bool {
+    use std::io::{Cursor, Read};
+
+    const LIMIT: usize = 25 * 1024 * 1024;
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut bytes = Vec::new();
+    if file.take((LIMIT + 1) as u64).read_to_end(&mut bytes).is_err()
+        || bytes.len() > LIMIT
+        || format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes)) != sha256
+    {
+        return false;
+    }
+    let decoder = png::Decoder::new_with_limits(Cursor::new(bytes.as_slice()), png::Limits { bytes: LIMIT });
+    let Ok(mut reader) = decoder.read_info() else { return false };
+    let Some(size) = reader.output_buffer_size().filter(|size| *size <= LIMIT) else { return false };
+    reader.next_frame(&mut vec![0; size]).is_ok() && reader.finish().is_ok()
+}
+
 /// The same parser plus safe readable PASS captures, relative to the ledger.
 pub fn check(path: &Path, min_rows: usize) -> Report {
     let body = match std::fs::read_to_string(path) {
@@ -761,9 +807,11 @@ mod tests {
             ("schema: 2", "Usage [source: docs/cli.md:3]", "terminal: Usage: app", "PASS", None),
             ("schema: 2", "Usage (skills/local-image/scripts/gen:213)", "terminal: Usage: app", "PASS", None),
             ("schema: 2", "Usage [source: README:3]", "terminal: Usage: app", "PASS", None),
+            ("schema: 2", "Updated task [source: app/explorer/(protected)/tasks/[id]/TaskDetailClient.tsx:638]", "visible: task updated", "PASS", None),
             ("schema: 2", "Usage (skills/local-image/scripts/gen:0)", "terminal: Usage: app", "PASS", Some("expectation_source")),
             ("schema: 2", "Usage at 12:30", "terminal: Usage: app", "PASS", Some("expectation_source")),
             ("schema: 2", "Usage https://example.com/scripts/gen.py:213", "terminal: Usage: app", "PASS", Some("expectation_source")),
+            ("schema: 2", "Updated task [source: https://example.com/app/explorer/(protected)/tasks/[id]/TaskDetailClient.tsx:638]", "visible: task updated", "PASS", Some("expectation_source")),
             ("schema: 2", "Hook [source: docs/guide.md:0]", "visible: revised card", "PASS", Some("expectation_source")),
             ("schema: 3", "Hook", "database: row saved", "PASS", Some("ledger_schema")),
             ("schema: 1", "Legacy expectation", "database: row saved", "PASS", None),

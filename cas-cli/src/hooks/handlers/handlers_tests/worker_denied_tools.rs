@@ -117,6 +117,11 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
         "vercel ls; neonctl projects delete demo",
         "npx -y neonctl@latest projects delete demo",
         "sh -c 'neonctl databases delete --name app'",
+        "neonctl --project-id demo connection-string main",
+        "sh -c 'neonctl connection-string main'",
+        "neonctl cs br-recorded-production --pooled",
+        "neonctl connection-string",
+        "neonctl roles get-password --role-name app --branch main",
     ] {
         assert!(refused(bash(command, home.path()), Some(&cas_root)).contains(&"H-17"), "{command}");
     }
@@ -130,8 +135,6 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
         "neonctl branches list --project-id=demo --output json",
         "neonctl branches schema-diff main br-qa",
         "neonctl --project-id demo branches schema-diff main br-qa",
-        "neonctl --project-id demo connection-string main",
-        "sh -c 'neonctl connection-string main'",
         "npx -y neonctl@latest --project-id demo branches list",
     ] {
         assert!(flagged(handle_pre_tool_use(&bash(command, home.path()), Some(&cas_root)).unwrap()), "{command}: only a production mutation is the rail");
@@ -169,6 +172,97 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
     assert!(denial(handle_pre_tool_use(&read, Some(&cas_root)).unwrap()).is_none());
 }
 
+/// Production database reach: a credential fetch, and a client aimed at a Neon endpoint without
+/// the read-only login, however quoted or encoded. The login is the role in a URL, in the shape
+/// Cassy makes (`cas_readonly_` and eight hex digits): another user, a look-alike role, a host
+/// option or a bare host is not it.
+const PRODUCTION_REACH: &[&str] = &[
+    "neonctl connection-string main",
+    "psql 'postgresql://app:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
+    "pg_dump -h ep-prod-1.us-east-2.aws.neon\".\"tech -U app neondb",
+    "pg_restore -d postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon%2Etech/neondb dump.sql",
+    "psql 'postgresql://app:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
+    "dropdb -h ep-prod-1.us-east-2.aws.neon.tech neondb",
+    "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
+    "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?user=app' -c 'select 1'",
+    "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
+    "psql -h ep-prod-1.us-east-2.aws.neon.tech -U cas_readonly_0a1b2c3d neondb",
+    "psql 'host=ep-prod-1.us-east-2.aws.neon.tech user=cas_readonly_0a1b2c3d dbname=neondb'",
+    "psql 'postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' -c 'select 1'",
+    "psql 'postgresql://cas_readonly_admin:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' -c 'select 1'",
+];
+
+/// cas-f205: Postgres, not the hook, keeps the read-only role from writing, so a worker may point
+/// a client at a production endpoint only with that role's URL (task start writes it to
+/// `.env.cas-prod-ro`). The owner's URL is refused. A worker also reaches the copy the
+/// supervisor's ledger records for its worktree, directly or through its unedited `.env.cas-db`;
+/// inert text naming a production host is not the rail.
+#[test]
+fn a_worker_reaches_production_only_through_the_read_only_login() {
+    let (_env, _home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    let env_file = worktree.path().join(".env.cas-db");
+    let body = "DATABASE_URL='postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'\nCAS_DB_BRANCH=cas-cas-1d65-1\nCAS_DB_BRANCH_ID=br-copy-2\n";
+    std::fs::write(&env_file, body).unwrap();
+    let now = chrono::Utc::now();
+    let record = crate::db_branch::DbBranchRecord {
+        task_id: "cas-1d65".into(),
+        name: "cas-cas-1d65-1".into(),
+        branch_id: "br-copy-2".into(),
+        project_id: "demo".into(),
+        parent_id: "br-dev".into(),
+        parent_name: "dev".into(),
+        worktree: worktree.path().to_path_buf(),
+        env_file: env_file.clone(),
+        created_at: now,
+        expires_at: now + chrono::Duration::hours(1),
+        state: crate::db_branch::DbBranchState::Live,
+        deleted_at: None,
+        last_attempt_at: None,
+        last_error: None,
+        env_sha256: Some(crate::db_branch::env_digest(body.as_bytes())),
+    };
+    crate::db_branch::save(&cas_root, "cas-1d65", &[record]).unwrap();
+    let cwd = worktree.path().join("web");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let refused = |command: &str, cwd: &std::path::Path| {
+        denial(handle_pre_tool_use(&bash(command, cwd), Some(&cas_root)).unwrap())
+            .is_some_and(|reason| crate::gates::codes_in(&reason).contains(&"H-17"))
+    };
+    for command in PRODUCTION_REACH {
+        assert!(refused(command, cwd.as_path()), "{command}");
+    }
+    for command in [
+        "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require' -c 'select count(*) from t'",
+        "pg_dump --schema-only postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
+        "CAS_PROD_RO_URL='postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?sslmode=require' psql \"$CAS_PROD_RO_URL\" -Atc 'select 1'",
+        ". ../.env.cas-prod-ro && psql \"$CAS_PROD_RO_URL\"",
+        ". '/tmp/a worktree/.env.cas-prod-ro' && psql \"$CAS_PROD_RO_URL\" -f report.sql",
+        "neonctl connection-string cas-cas-1d65-1 --pooled",
+        "neonctl cs br-copy-2",
+        "psql 'postgresql://app:fixture@ep-copy-2-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
+        "set -a; . ../.env.cas-db; set +a; psql \"${DATABASE_URL}?sslmode=require\" -Atc 'select $1'",
+        ". ../.env.cas-db && psql \"$DATABASE_URL\" -f migrations/001.sql",
+        "psql postgresql://app:fixture@localhost/app -c 'delete from t'",
+        "printf '%s\\n' 'postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'",
+        "cat <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
+    ] {
+        let output = handle_pre_tool_use(&bash(command, &cwd), Some(&cas_root)).unwrap();
+        assert!(denial(output).is_none(), "{command}");
+    }
+    // The ledger, not a worktree file, names the copy: a forged or edited env file is refused.
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join(".env.cas-db"), body).unwrap();
+    assert!(refused("neonctl cs br-copy-2", elsewhere.path()), "another worktree's copy is not this worker's");
+    std::fs::write(&env_file, format!("{body}DATABASE_URL='postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'\n")).unwrap();
+    assert!(
+        refused("psql 'postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'", &cwd),
+        "an edited env file no longer vouches for the copy's endpoint"
+    );
+}
+
 /// Supervisors and non-factory sessions are unaffected.
 #[test]
 fn a_supervisor_and_a_plain_session_may_run_default_denied_clis() {
@@ -178,9 +272,9 @@ fn a_supervisor_and_a_plain_session_may_run_default_denied_clis() {
             env.remove("CAS_AGENT_ROLE");
             env.remove("CAS_FACTORY_SESSION");
         }
-        for (_, command) in WRAPPED_CLIS {
+        for command in WRAPPED_CLIS.iter().map(|(_, command)| command).chain(PRODUCTION_REACH) {
             let output = handle_pre_tool_use(&bash(command, home.path()), None).unwrap();
-            assert!(denial(output).is_none());
+            assert!(denial(output).is_none(), "{command}");
         }
         let output = handle_pre_tool_use(
             &input("mcp__claude_ai_Vercel__list_deployments", json!({}), home.path()),
@@ -372,6 +466,37 @@ p.write_text(s.replace('old', new))"#;
             handle_pre_tool_use(&bash(&command, cwd.path()), None).unwrap(),
             &command,
         );
+    }
+}
+
+/// GH #2556: `apply_patch` reads a quoted heredoc body as patch text and runs
+/// nothing, so a fixture that spells a store path is data. An expanded body, a
+/// different consumer and a later real read stay refused.
+#[test]
+fn worker_apply_patch_fixture_text_is_data_gh_2556() {
+    let (_env, cwd) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let patch = r#"*** Begin Patch
+*** Add File: replay/driver.py
++import json
++CASE = {"tool_name": "Read", "tool_input": {"file_path": "~/.config/neonctl/credentials.json"}}
++print(json.dumps(CASE))
+*** End Patch"#;
+    let run = |command: &str| denial(handle_pre_tool_use(&bash(command, cwd.path()), Some(&cas_root)).unwrap());
+    for command in [
+        format!("apply_patch <<'PATCH'\n{patch}\nPATCH"),
+        format!("cd '{}' && apply_patch <<'PATCH'\n{patch}\nPATCH", project.path().display()),
+    ] {
+        assert_eq!(run(&command), None, "{command}");
+    }
+    for command in [
+        format!("apply_patch <<PATCH\n{patch}\nPATCH"),
+        format!("cat <<'PATCH' > replay.txt\n{patch}\nPATCH"),
+        format!("apply_patch <<'PATCH'\n{patch}\nPATCH\ncat ~/.config/neonctl/credentials.json"),
+    ] {
+        let reason = run(&command).unwrap_or_else(|| panic!("allowed: {command}"));
+        assert!(reason.contains("[H-09]"), "{command}: {reason}");
     }
 }
 
@@ -706,6 +831,34 @@ fn worker_backgrounded_local_journey_launcher_is_allowed_gh_2458() {
         artifacts.display(),
     );
     assert_operator_credential_refusal(run(&reading), &reading);
+}
+
+#[test]
+fn worker_generated_artifact_preview_preserves_credential_guard_gh_2487() {
+    let (mut env, config_home) = role_env("worker");
+    let project = tempfile::tempdir().unwrap();
+    env.set("CAS_CLONE_PATH", project.path());
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
+    let [artifact_root, _] =
+        crate::config::resolved_factory_artifact_paths(&cas_root, None).task_dirs("cas-4425");
+    std::fs::create_dir_all(&artifact_root).unwrap();
+    let run = |command: &str| handle_pre_tool_use(&bash(command, project.path()), Some(&cas_root)).unwrap();
+    let init = format!("scratch=$(mktemp -d '{}/preview.XXXXXX')", artifact_root.display());
+    let extracts = r#"git show HEAD:README.md > "$scratch/README.md" && git show HEAD:Cargo.toml > "$scratch/Cargo.toml""#;
+    let preview = r#"(cd "$scratch" && bash -c 'head -n 1 ./README.md && wc -c ./Cargo.toml')"#;
+    for assignment in [init.clone(), format!("scratch=$(mktemp -d -p '{}' preview.XXXXXX)", artifact_root.display())] {
+        assert_eq!(denial(run(&format!("{assignment} && {extracts} && {preview}"))), None);
+    }
+
+    let outside = format!("scratch=$(mktemp -d '{}/preview.XXXXXX')", config_home.path().display());
+    for command in [
+        format!("{outside} && {extracts} && {preview}"),
+        format!("{init}; {extracts} && {preview}"),
+    ] {
+        assert!(denial(run(&command)).is_some(), "{command}");
+    }
+    let protected_read = format!("{init} && {extracts} && (cd \"$scratch\" && cat ~/.config/neonctl/credentials.json)");
+    assert_operator_credential_refusal(run(&protected_read), &protected_read);
 }
 
 #[test]

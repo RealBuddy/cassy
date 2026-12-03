@@ -41,6 +41,8 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
+from ci_download import retry_download
+
 WORKFLOWS = ".github/workflows"
 ACTIONLINT_CONFIG = ".github/actionlint.yaml"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -171,9 +173,12 @@ def pinned_actionlint():
         return [str(binary)]
     asset = f"actionlint_{ACTIONLINT_VERSION}_{key[0]}_{key[1]}.tar.gz"
     url = f"https://github.com/rhysd/actionlint/releases/download/v{ACTIONLINT_VERSION}/{asset}"
-    try:
+    def read_archive():
         with urllib.request.urlopen(url, timeout=60) as response:
-            archive = response.read()
+            return response.read()
+
+    try:
+        archive = retry_download(read_archive)
     except OSError as error:
         raise Unavailable(f"cannot download {url}: {error}")
     if hashlib.sha256(archive).hexdigest() != ACTIONLINT_SHA256[key]:

@@ -1,5 +1,7 @@
 # Factory Worker — Discipline
 
+**Workers never build or run tests locally. Commit and push: branch CI builds once and runs the suite before merge; red CI comes back to you.** The capped-check guidance below is suspended.
+
 Capped check and test evidence, browser suites and capacity waits.
 
 ## Scope and test design
@@ -19,6 +21,13 @@ are not a pass. Report a subset by what it ran (`412 tests, 38 files`), never as
 "the full suite".
 
 ## Check the committed change before parking
+
+Address fixture contract hints when running changed tests. Follow [the real
+producer](../../cas-writing-tests/references/mocking.md#choose-the-boundary)
+before fixing a cast or untyped mock. Add the fixture and producer source locations
+to the existing proof when they matter to the result, using the same evidence as
+[Fake seams](../../cas-qa-craft/references/verifier-evidence-gate.md#fake-seams).
+A hint is not a verdict and does not request another review.
 
 <!-- cas-src:begin -->
 Workers may run exactly `cargo check -p <crate> [-p <crate> ...] --lib` or

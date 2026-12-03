@@ -194,14 +194,10 @@ fn preview_scope(root: &Path, repo: &Path, scope: ReleaseScope) -> Result<Releas
 fn cut_scope(root: &Path, repo: &Path, commit: &str, version: &str, train: Option<&str>, inputs: Option<&Path>) -> Result<ReleaseScope> {
     ensure!(version_ok(version), "expected version x.y.z");
     ensure!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()), "release commit must be a full SHA");
-    let mut scope = super::release_adapters::tag_scope(root, repo, None, train.unwrap_or(""), &format!("v{version}"), commit)?;
+    let audit = inputs.map(|path| read_cut_inputs(path, repo, commit)).transpose()?;
+    let mut scope = super::release_adapters::tag_scope(root, repo, None, train.unwrap_or(""), &format!("v{version}"), commit, audit.as_ref())?;
     scope.release_tag = None;
     scope.constituent_epic_ids = train.map(|id| vec![id.to_string()]).unwrap_or_default();
-    if let Some(path) = inputs {
-        let audit = read_cut_inputs(path, repo, commit)?;
-        scope.included_task_ids = audit.included_task_ids;
-    }
-    scope.bind_reports(root).map_err(anyhow::Error::msg)?;
     Ok(scope)
 }
 
@@ -359,11 +355,11 @@ fn is_release_train_task(task: &cas_types::Task) -> bool {
             || task.effective_epic_branch().is_some_and(|lane| lane.starts_with("epic/release-train-")))
 }
 
-fn delivery_is_shipped(repo: &Path, child: &cas_types::Task, tag_sha: &str) -> bool {
+fn delivery_is_shipped(root: &Path, repo: &Path, child: &cas_types::Task, tag_sha: &str) -> bool {
     let Some(anchor) = crate::qa_batch::delivery_anchor(repo, child) else {
         return false;
     };
-    crate::qa_batch::release_tag_ships_delivery(repo, child.deliverables.factory_branch_start.as_ref().map(|start| start.base_sha.as_str()), &anchor, tag_sha, &child.id)
+    crate::qa_batch::release_tag_ships_delivery(root, repo, child, &anchor, tag_sha)
 }
 
 fn published_later_tags(repo: &Path, tag: &str) -> Result<Vec<(String, String)>> {
@@ -420,13 +416,13 @@ fn preview_shipped_train(root: &Path, train_id: &str, tag: &str) -> Result<Strin
     let children = store.get_subtasks(train_id)?;
     let needs_later_tags = children.iter().any(|child| !child.is_terminal()
         && crate::qa_batch::delivery_anchor(&repo, child).is_some()
-        && !delivery_is_shipped(&repo, child, &tag_sha));
+        && !delivery_is_shipped(root, &repo, child, &tag_sha));
     let later_tags = if needs_later_tags { published_later_tags(&repo, tag)? } else { Vec::new() };
     let shipped_tags: std::collections::BTreeMap<_, _> = children.iter().filter_map(|child| {
-        if delivery_is_shipped(&repo, child, &tag_sha) {
+        if delivery_is_shipped(root, &repo, child, &tag_sha) {
             Some((child.id.clone(), tag.to_string()))
         } else {
-            later_tags.iter().find(|(_, sha)| delivery_is_shipped(&repo, child, sha))
+            later_tags.iter().find(|(_, sha)| delivery_is_shipped(root, &repo, child, sha))
                 .map(|(later_tag, _)| (child.id.clone(), later_tag.clone()))
         }
     }).collect();
@@ -890,6 +886,7 @@ pub(super) mod tests {
                     release_tag: is_tag.then(|| "v9.99.2".into()),
                     ledger_author_id: None,
                     ledger_author_role: None,
+                    production_candidate: None,
                     author_overrides: Default::default(),
                     imported: false,
                 },
@@ -1025,6 +1022,133 @@ pub(super) mod tests {
         assert!(crate::qa_batch::resolve_release_inventory(&root, repo, &wrong).is_err());
     }
 
+
+    #[test]
+    fn audited_preview_proves_authorized_assembly_after_fragment_folding_cas_ae1f() {
+        use crate::mcp::tools::core::task::lifecycle::merge_close::CassyMergeClose;
+        use crate::qa_batch::ReleaseInventoryCode;
+        use cas_types::{AuthorizedMergeSource, FactoryBranchStart, PortablePremergeApproval};
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, train, owner, track) = fixture();
+        let repo = temp.path();
+        let git = |args: &[&str]| super::git(repo, args).unwrap();
+        let write = |path: &str, contents: &str| {
+            let path = repo.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        };
+        let product = "first_run.rs";
+        write(product, "fn first_run() { baseline(); }\n");
+        write("docs/PRODUCT_OVERVIEW.md", "# Product\n\n## Primary Journeys\n\nBaseline.\n");
+        write("docs/qa/journeys.yaml", "version: 1\nbug_families: {}\njourneys: []\ninvariants: {}\n");
+        git(&["add", product, "docs"]);
+        git(&["commit", "-qm", "baseline"]);
+        let source_base = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-qb", "source"]);
+        write(product, "fn first_run() { delivered(); }\n");
+        git(&["commit", "-qam", "source delivery"]);
+        write("docs/product-overview.d/cas-source.md", "## Primary Journeys\n\nNew first-run behavior.\n");
+        write("docs/qa/bug-families/first-run.yaml", "title: First run\ntasks: [cas-source]\n");
+        git(&["add", "docs"]);
+        git(&["commit", "-qm", "source fragments"]);
+        let source_head = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", train.branch.as_deref().unwrap()]);
+        git(&["commit", "-qm", "assembly baseline", "--allow-empty"]);
+        let assembly_base = git(&["rev-parse", "HEAD"]);
+        git(&["merge", "--no-ff", "-qm", "authorized source import", "source"]);
+        let assembly_head = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "-qm", "freeze train", "--allow-empty"]);
+        let audited = git(&["rev-parse", "HEAD"]);
+        let fold = Command::new("python3")
+            .args(["-c", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/doc-fragments.py")), "compile", "--root"])
+            .arg(repo).output().unwrap();
+        assert!(fold.status.success(), "{fold:?}");
+        assert!(!repo.join("docs/product-overview.d/cas-source.md").exists());
+        assert!(!repo.join("docs/qa/bug-families/first-run.yaml").exists());
+        git(&["add", "docs"]);
+        git(&["commit", "-qm", &format!("release: v{}", track.version)]);
+        let prepared = git(&["rev-parse", "HEAD"]);
+
+        let tasks = open_task_store(&root).unwrap();
+        let project = crate::cloud::resolve_canonical_id(&root).unwrap();
+        let target = WorkTarget { repo_selector: format!("project:{project}"), target_branch: "main".into() };
+        let delivery = |id: &str, base, head: &str, status| {
+            let mut task = Task::new(id.into(), id.into());
+            task.origin_project = Some(project.clone());
+            task.status = status;
+            task.labels.push("force-verifier".into());
+            task.deliverables.work_target = Some(target.clone());
+            task.deliverables.factory_branch_start = Some(FactoryBranchStart {
+                work_target: target.clone(), base_sha: base, branch: id.into(), assignee: "worker".into(),
+            });
+            task.deliverables.factory_branch_anchor = Some(head.into());
+            task.deliverables.premerge_approval = Some(PortablePremergeApproval {
+                verdict_id: format!("verdict-{id}"), dispatch_id: format!("dispatch-{id}"),
+                approved_anchor: head.into(), delivery_cycle: task.deliverables.delivery_cycle,
+            });
+            task
+        };
+        let source = delivery("cas-source", source_base.clone(), &source_head, TaskStatus::Closed);
+        let mut assembly = delivery("cas-assembly", assembly_base, &assembly_head, TaskStatus::AwaitingMerge);
+        assembly.deliverables.authorized_merge_sources.push(AuthorizedMergeSource {
+            commit: source_head, supervisor_id: owner.id, work_target: target,
+        });
+        tasks.add(&source).unwrap();
+        tasks.add(&assembly).unwrap();
+        let inputs = root.join("release-inputs.json");
+        fs::write(&inputs, serde_json::to_vec(&serde_json::json!({
+            "checked_sha": audited, "included_task_ids": [source.id, assembly.id],
+        })).unwrap()).unwrap();
+        let record_proof = |id: &str, staging_sha, schema_version| {
+            cas_store::import_qa_batch_receipt(&root, &cas_store::QaBatchReceipt {
+                id: id.into(), staging_sha, schema_version, project_id: project.clone(),
+                ledger_artifact_id: format!("art-{id}"), ledger_path: "/peer/qa.md".into(),
+                ledger_sha256: "a".repeat(64), ledger_size_bytes: 10,
+                task_heads: BTreeMap::from([(assembly.id.clone(), assembly_head.clone())]),
+                recorder_agent_id: "supervisor".into(), recorded_at: "2026-11-11T00:00:00Z".into(),
+                release_tag: None, ledger_author_id: Some("reviewer".into()), ledger_author_role: Some("sub_agent".into()),
+                author_overrides: BTreeMap::new(), imported: true,
+                production_candidate: None,
+            }).unwrap();
+        };
+        record_proof("qrel-stale", source_base.clone(), cas_store::RELEASE_VERDICT_SCHEMA);
+        let mut args = PreviewArgs { scope: None, commit: Some(prepared), version: Some(track.version),
+            inputs: Some(inputs), train: Some(train.id) };
+        let _cwd = env.enter_dir(repo);
+        let missing = preview_release_close(&args, &root).unwrap();
+        assert_eq!(missing.scope.reviewed_sha, audited);
+        assert!(missing.scope.proof_refs.is_empty());
+        record_proof("qab-current", audited.clone(), cas_store::QA_BATCH_RECEIPT_SCHEMA);
+        let preview = preview_release_close(&args, &root).unwrap();
+        assert_eq!(preview.scope.reviewed_sha, audited);
+        assert_eq!(preview.scope.proof_refs.iter().map(|proof| proof.receipt_id.as_deref()).collect::<Vec<_>>(), [Some("qab-current")]);
+        assert!(matches!(preview.members_by_id.get(&source.id), Some(CassyMergeClose::AlreadyClosed)));
+        assert!(matches!(preview.members_by_id.get(&assembly.id), Some(CassyMergeClose::Closed { .. })), "{:?}", preview.members_by_id);
+        args.inputs = None;
+        assert_eq!(preview_release_close(&args, &root).unwrap().scope.reviewed_sha, source_base);
+
+        let expect_hold = |scope, code: ReleaseInventoryCode| {
+            let preview = preview_scope(&root, repo, scope).unwrap();
+            assert!(matches!(preview.members_by_id.get(&assembly.id), Some(CassyMergeClose::Held(gate))
+                if *gate == code.close_gate()), "{:?}", preview.members_by_id);
+        };
+        let mut no_grant = assembly.clone();
+        no_grant.deliverables.authorized_merge_sources.clear();
+        tasks.update(&no_grant).unwrap();
+        expect_hold(preview.scope.clone(), ReleaseInventoryCode::UnprovenContent);
+        tasks.update(&assembly).unwrap();
+        let mut stale_review = source.clone();
+        stale_review.deliverables.premerge_approval.as_mut().unwrap().delivery_cycle += 1;
+        tasks.update(&stale_review).unwrap();
+        expect_hold(preview.scope.clone(), ReleaseInventoryCode::UnprovenContent);
+        tasks.update(&source).unwrap();
+        git(&["restore", "--source", &source_base, "--", product]);
+        git(&["commit", "-qam", "restore pre-delivery source"]);
+        let mut dropped = preview.scope;
+        dropped.final_release_sha = git(&["rev-parse", "HEAD"]);
+        expect_hold(dropped, ReleaseInventoryCode::Reverted);
+    }
 
     /// cas-8e1b: a candidate one additive column ahead of the live store, as in
     /// the 4.28 cut, previews exactly what it previews on a current store and

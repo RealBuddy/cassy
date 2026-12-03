@@ -24,16 +24,6 @@ fn integrated_recovery(root: &Path, agent_id: &str, deadline: std::time::Instant
     use cas_types::{TaskStatus, VerificationStatus};
     let Some(project) = crate::cloud::resolve_canonical_id(root) else { return Ok(String::new()) };
     let tasks = crate::store::open_task_store(root)?;
-    // Replays the incidents: recovery stalled in a subprocess (git) while it
-    // holds its store access.
-    #[cfg(test)]
-    let stall = STALL_HOLDING_STORE.lock().unwrap().clone();
-    #[cfg(test)]
-    if let Some((stalled, wait)) = stall.filter(|(path, _)| path.as_path() == root) {
-        let conn = cas_store::shared_db::shared_connection(&stalled.join("cas.db"))?;
-        let _held = conn.lock().unwrap();
-        std::process::Command::new("sleep").arg(wait.as_secs().to_string()).status()?;
-    }
     let core = crate::mcp::CasCore::with_daemon(root.to_path_buf(), None, None);
     let verifications = crate::store::open_verification_store(root)?;
     let mut parked = tasks.list(Some(TaskStatus::AwaitingMerge))?;
@@ -369,10 +359,6 @@ pub(crate) fn bounded_recovery(root: &Path, agent_id: &str, budget: std::time::D
         "Integrated delivery recovery unavailable: {error}. The supervisor handoff is retained; inspect recovery metadata before retrying.\n"
     )))
 }
-
-#[cfg(test)]
-pub(crate) static STALL_HOLDING_STORE: std::sync::Mutex<Option<(std::path::PathBuf, std::time::Duration)>> =
-    std::sync::Mutex::new(None);
 
 pub(crate) fn startup_context(root: &Path, id: &str) -> anyhow::Result<String> {
     startup_context_within(root, id, RECOVERY_BUDGET)

@@ -6,6 +6,7 @@ pub(crate) mod account_picker;
 mod auth;
 pub(crate) mod bridge;
 mod changelog;
+mod ci_audit;
 pub(crate) mod claude;
 mod claude_md;
 pub(crate) mod codex;
@@ -93,6 +94,7 @@ mod sync;
 mod update;
 pub mod update_transaction;
 mod violet_cmd;
+mod wait;
 pub(crate) use violet_cmd::hub as violet_hub;
 pub(crate) use violet_cmd::channels::session_start_summary as session_start_channels;
 
@@ -114,6 +116,8 @@ pub use factory::{AttachArgs, FactoryArgs, KillAllArgs, KillArgs};
 pub use hook::HookArgs;
 pub use hub::HubArgs;
 pub use init::InitArgs;
+#[cfg(test)]
+pub(crate) use init::build_cas_section;
 pub use limits::LimitsArgs;
 pub use list::ListArgs;
 pub use mcp_cmd::McpCommands;
@@ -429,6 +433,10 @@ pub enum Commands {
     #[command(subcommand)]
     History(history_cmd::HistoryCommands),
 
+    /// GitHub Actions history audit: CI pitfalls, top fixes first (read-only)
+    #[command(subcommand)]
+    Ci(ci_audit::CiCommands),
+
     /// Build local search indexes on demand (`cas index code`)
     #[command(subcommand)]
     Index(index_cmd::IndexCommands),
@@ -476,6 +484,9 @@ pub enum Commands {
     /// Capture and replay memory-retrieval baselines
     #[command(name = "retrieval-parity", subcommand, hide = true)]
     RetrievalParity(retrieval_parity::RetrievalParityCommands),
+
+    /// Wait until a process exits or a log line appears (never matches itself)
+    Wait(wait::WaitArgs),
 }
 
 #[derive(Subcommand)]
@@ -561,6 +572,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Codemap(_)
         | Commands::Gates(_)
         | Commands::History(_)
+        | Commands::Ci(_)
         | Commands::Index(_)
         | Commands::Artifact(_)
         | Commands::Knowledge(_)
@@ -573,7 +585,8 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Worktree(_)
         | Commands::SweepAll(_)
         | Commands::Sync(_)
-        | Commands::RetrievalParity(_) => AuthRequirement::NotRequired,
+        | Commands::RetrievalParity(_)
+        | Commands::Wait(_) => AuthRequirement::NotRequired,
 
         Commands::Serve(_) => AuthRequirement::NotRequired,
 
@@ -769,19 +782,13 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 
     initialize_telemetry();
 
-    // Machine-scoped config follows HOME and does not require an initialized
-    // project. Project telemetry/tracing retain their own discovery paths.
-    let cas_root: Option<PathBuf> = match &cli.command {
-        Some(Commands::Config(cmd)) => config::host_root_for_command(cmd)
-            .or_else(|| find_cas_root().ok()),
+    let cas_root = match (&cli.command, command_store_guard(&cli.command)) {
+        (_, Some((command, choice))) => store_choice::write_root(command, choice)?,
+        (Some(Commands::Config(cmd)), None) => {
+            config::host_root_for_command(cmd).or_else(|| find_cas_root().ok())
+        }
         _ => find_cas_root().ok(),
     };
-
-    // cas-e1c7: a command that would rewrite another store's identity or
-    // config is refused before anything else runs (sign-in included).
-    if let (Some(guard), Some(root)) = (command_store_guard(&cli.command), cas_root.as_deref()) {
-        guarded_write_root(Some(guard), root)?;
-    }
 
     if auth_requirement(&cli.command) == AuthRequirement::Required {
         ensure_authenticated()?;
@@ -919,6 +926,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Codemap(_) => "codemap".to_string(),
         Commands::Gates(_) => "gates".to_string(),
         Commands::History(_) => "history".to_string(),
+        Commands::Ci(_) => "ci".to_string(),
         Commands::Index(_) => "index".to_string(),
         Commands::Artifact(_) => "artifact".to_string(),
         Commands::Knowledge(_) => "knowledge".to_string(),
@@ -931,6 +939,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Worktree(_) => "worktree".to_string(),
         Commands::SweepAll(_) => "sweep-all".to_string(),
         Commands::RetrievalParity(_) => "retrieval-parity".to_string(),
+        Commands::Wait(_) => "wait".to_string(),
     }
 }
 
@@ -985,18 +994,6 @@ pub fn silence_notice_for_explicit_store(command: &Option<Commands>) {
     }
 }
 
-fn guarded_write_root(guard: StoreGuard, resolved: &Path) -> anyhow::Result<PathBuf> {
-    match guard {
-        Some((command, choice)) => store_choice::write_root(
-            command,
-            resolved,
-            choice,
-            crate::store::detect::root_conflict(),
-        ),
-        None => Ok(resolved.to_path_buf()),
-    }
-}
-
 fn require_cas_root(cas_root: Option<&Path>) -> anyhow::Result<&Path> {
     cas_root.ok_or_else(|| anyhow::anyhow!("no Cassy store here; run `cas init`"))
 }
@@ -1045,10 +1042,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Serve(args) => serve_execute(args),
         Commands::Doctor(args) => doctor::execute(args, cli, cas_root),
         Commands::Violet(args) => violet_cmd::execute(args, cli, cas_root),
-        Commands::Config(cmd) => {
-            let root = guarded_write_root(config_store_guard(cmd), require_cas_root(cas_root)?)?;
-            config::execute_subcommand(cmd, cli, &root)
-        }
+        Commands::Config(cmd) => config::execute_subcommand(cmd, cli, require_cas_root(cas_root)?),
         Commands::Status(args) => status::execute(args, cli, require_cas_root(cas_root)?),
         Commands::Peers(args) => peers::execute(args, cli, require_cas_root(cas_root)?),
         Commands::Coordination(command) => coordination::execute(command, cli, require_cas_root(cas_root)?),
@@ -1088,10 +1082,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Deliverable(cmd) => deliverable::execute(cmd, cli),
         Commands::Mcp(cmd) => mcp_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Queue(cmd) => queue::execute(cmd, cli),
-        Commands::Cloud(cmd) => {
-            let root = guarded_write_root(cloud_store_guard(cmd), require_cas_root(cas_root)?)?;
-            cloud::execute(cmd, cli, &root)
-        }
+        Commands::Cloud(cmd) => cloud::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Device(cmd) => device::execute(cmd, cli),
         Commands::Sync(cmd) => sync::execute(cmd, cli),
         Commands::ClaudeMd(args) => claude_md::execute(args, cli),
@@ -1100,6 +1091,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Codemap(cmd) => codemap_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Gates(cmd) => gates_cmd::execute(cmd, cli, cas_root),
         Commands::History(cmd) => history_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
+        Commands::Ci(cmd) => ci_audit::execute(cmd, cli),
         Commands::Index(cmd) => index_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Artifact(cmd) => artifact_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Knowledge(cmd) => knowledge_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
@@ -1116,6 +1108,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Worktree(cmd) => worktree::execute(cmd),
         Commands::SweepAll(args) => sweep::execute_sweep_all(args),
         Commands::RetrievalParity(cmd) => retrieval_parity::execute(cmd, cas_root),
+        Commands::Wait(args) => wait::execute(args),
     }
 }
 

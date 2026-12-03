@@ -2,6 +2,7 @@
 //! the explicit trusted append used by artifact publication and attested
 //! proposal rendering.
 
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -107,6 +108,70 @@ pub(crate) fn replace_raw_artifact_note(notes: &str, receipt: &str) -> Option<St
             next.replace_range(range, receipt);
             enriched_exists = true;
         }
+    }
+    Some(next)
+}
+
+const COMPACTED_BLOCKS: &str = "COMPACTED_BLOCKS: ";
+
+/// Identity of one note block across machines (GH #2309).
+pub fn block_fingerprint(block: &str) -> String {
+    format!("{:x}", Sha256::digest(block.trim().as_bytes()))[..16].to_string()
+}
+
+pub fn is_compaction_note(block: &str) -> bool {
+    is_timestamped_note(block) && block.lines().any(|line| line.starts_with(COMPACTED_BLOCKS))
+}
+
+/// The retained record of a notes compaction: where the removed blocks were
+/// archived, and a fingerprint for each so any copy of them is recognized.
+pub fn compaction_note(at: &str, archive_sha256: &str, archive: &str, archived: &[&str]) -> String {
+    let bytes: usize = archived.iter().map(|block| block.len()).sum();
+    let fingerprints = archived.iter().map(|block| block_fingerprint(block)).collect::<Vec<_>>();
+    format!(
+        "[{at}] 🗜 NOTES_COMPACTED: archived {} blocks ({bytes} bytes) sha256={archive_sha256} archive={archive}\n{COMPACTED_BLOCKS}{}",
+        archived.len(),
+        fingerprints.join(" "),
+    )
+}
+
+/// Fingerprints of every block that a compaction in `notes` archived.
+pub fn compacted_fingerprints(notes: &str) -> HashSet<String> {
+    note_blocks(notes).into_iter().filter(|block| is_compaction_note(block))
+        .flat_map(|block| block.lines())
+        .filter_map(|line| line.strip_prefix(COMPACTED_BLOCKS))
+        .flat_map(str::split_whitespace)
+        .map(str::to_string)
+        .collect()
+}
+
+/// A block an earlier compaction archived: a peer's older copy must not bring
+/// it back. Proof lines and the compaction records themselves are never dropped.
+pub fn is_compacted_away(block: &str, archived: &HashSet<String>) -> bool {
+    !archived.is_empty()
+        && !is_compaction_note(block)
+        && !block.lines().any(is_reserved_line)
+        && archived.contains(&block_fingerprint(block))
+}
+
+/// GH #2309: a trusted compaction record removes the blocks it archived in the
+/// same write, leaving every other block (a concurrent append) in place.
+pub(crate) fn replace_compaction(notes: &str, note: &str) -> Option<String> {
+    if !is_compaction_note(note) {
+        return None;
+    }
+    let archived = compacted_fingerprints(note);
+    let blocks = note_blocks(notes);
+    let kept = blocks.iter().copied().filter(|block| !is_compacted_away(block, &archived)).collect::<Vec<_>>();
+    if kept.len() == blocks.len() && blocks.contains(&note) {
+        return Some(notes.to_string());
+    }
+    let mut next = kept.join("\n\n");
+    if !kept.contains(&note) {
+        if !next.is_empty() {
+            next.push_str("\n\n");
+        }
+        next.push_str(note);
     }
     Some(next)
 }

@@ -171,11 +171,17 @@ pub fn main_worktree_path(cas_root: &Path) -> Option<PathBuf> {
 
 /// Run `git status --porcelain=v1` in `repo` and parse the output.
 ///
+/// Optional locks are off: this is a read-only probe that session-end and
+/// inventory callers can have killed mid-run, and a killed default `git status`
+/// leaves a holderless `index.lock` that blocks every later fast-forward of
+/// that checkout (G-110, cas-ef98).
+///
 /// Returns `None` if git is unavailable, the directory is not a repo,
 /// or the command fails. On success, returns an empty vec for a clean
 /// tree.
 pub fn porcelain_status(repo: &Path) -> Option<Vec<PorcelainEntry>> {
     let out = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(repo)
         .args(["status", "--porcelain=v1"])
@@ -202,21 +208,38 @@ pub fn porcelain_status(repo: &Path) -> Option<Vec<PorcelainEntry>> {
     Some(entries)
 }
 
+/// The worktree this process's factory worker is bound to (`CAS_CLONE_PATH`).
+///
+/// A worker shares the main checkout's `.cas`, so `cas_root` alone resolves to
+/// the main checkout; this is the only handle on the worker's own tree.
+pub fn worker_worktree_from_env() -> Option<PathBuf> {
+    std::env::var_os("CAS_CLONE_PATH")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Append a summarized session-end event to
 /// `<cas_root>/logs/factory-session-{YYYY-MM-DD}.log`.
 ///
 /// The event records dirty counts rather than an unbounded list of paths. It
 /// uses the same JSON-lines append path as mid-session factory events.
 ///
+/// A worker passes its own `worker_worktree`, which is inspected and recorded
+/// instead of the main checkout; `None` inspects the main checkout.
+///
 /// Returns the log path on success, or `None` if the worktree could not be
 /// resolved or the git probe failed. I/O errors are swallowed by design.
 pub fn write_session_end_manifest(
     cas_root: &Path,
+    worker_worktree: Option<&Path>,
     session_id: &str,
     agent_name: Option<&str>,
     agent_role: Option<&str>,
 ) -> Option<PathBuf> {
-    let repo = main_worktree_path(cas_root)?;
+    let repo = match worker_worktree {
+        Some(worktree) => worktree.to_path_buf(),
+        None => main_worktree_path(cas_root)?,
+    };
     let entries = porcelain_status(&repo)?;
     let total = entries.len().to_string();
     let untracked = entries
@@ -1187,6 +1210,7 @@ mod tests {
 
         let path = write_session_end_manifest(
             &cas_root,
+            None,
             "session-abc",
             Some("lively-pelican-94"),
             Some("worker"),
@@ -1206,6 +1230,77 @@ mod tests {
         assert!(
             !contents.contains("leftover.txt"),
             "session-end summary must not dump individual paths"
+        );
+    }
+
+    /// G-110 (cas-ef98): a worker's session end shares the main checkout's
+    /// `.cas`, so it used to inspect and record the main checkout, and a killed
+    /// default `git status` there left a holderless `index.lock` that blocked
+    /// every fast-forward of main. It must report its own worktree, leave main's
+    /// index alone, and not rewrite even its own index (optional locks off).
+    #[test]
+    fn worker_session_end_inspects_own_worktree_and_takes_no_index_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        fs::create_dir_all(&main).unwrap();
+        init_repo(&main);
+        fs::write(main.join("seed.txt"), "seed").unwrap();
+        for args in [vec!["add", "seed.txt"], vec!["commit", "-q", "-m", "seed"]] {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&main)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let linked = tmp.path().join("linked");
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&main)
+                .args(["worktree", "add", "-q", "-b", "feature"])
+                .arg(&linked)
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Main carries unrelated WIP; the worker's tree is clean but its index
+        // stat data is stale, which a default `git status` would rewrite.
+        fs::write(main.join("main-wip.txt"), "wip").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(linked.join("seed.txt"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        let linked_index = main.join(".git/worktrees/linked/index");
+        let index_before = fs::read(&linked_index).unwrap();
+
+        let cas_root = main.join(".cas");
+        let log = write_session_end_manifest(
+            &cas_root,
+            Some(&linked),
+            "sess-worker",
+            Some("true-fox-41"),
+            Some("worker"),
+        )
+        .expect("manifest written");
+
+        let event: serde_json::Value =
+            serde_json::from_str(fs::read_to_string(log).unwrap().trim()).unwrap();
+        assert_eq!(event["worktree"], linked.display().to_string());
+        assert_eq!(event["git_status"], "clean", "main's WIP must not be counted");
+        assert!(
+            !main.join(".git/index.lock").exists(),
+            "session end must leave no index.lock in the main checkout"
+        );
+        assert_eq!(
+            fs::read(&linked_index).unwrap(),
+            index_before,
+            "the probe must not rewrite the index, or a killed probe could leave a lock"
         );
     }
 
@@ -1241,7 +1336,7 @@ mod tests {
         }
         let cas_root = repo.join(".cas");
 
-        let log = write_session_end_manifest(&cas_root, "sess-large", None, None)
+        let log = write_session_end_manifest(&cas_root, None, "sess-large", None, None)
             .expect("summary written");
         let body = fs::read_to_string(log).unwrap();
         let event: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
@@ -1311,9 +1406,9 @@ mod tests {
         let cas_root = repo.join(".cas");
         fs::create_dir_all(&cas_root).unwrap();
 
-        let p1 = write_session_end_manifest(&cas_root, "sess-one", None, None)
+        let p1 = write_session_end_manifest(&cas_root, None, "sess-one", None, None)
             .expect("first manifest");
-        let p2 = write_session_end_manifest(&cas_root, "sess-two", Some("worker-b"), Some("worker"))
+        let p2 = write_session_end_manifest(&cas_root, None, "sess-two", Some("worker-b"), Some("worker"))
             .expect("second manifest");
         assert_eq!(p1, p2, "same daily log path expected");
 
@@ -1356,7 +1451,7 @@ mod tests {
 
         let cas_root = repo.join(".cas");
         fs::create_dir_all(&cas_root).unwrap();
-        let log = write_session_end_manifest(&cas_root, "sess-clean", None, None)
+        let log = write_session_end_manifest(&cas_root, None, "sess-clean", None, None)
             .expect("manifest written");
         let body = fs::read_to_string(&log).unwrap();
         let event: serde_json::Value = serde_json::from_str(body.trim()).unwrap();

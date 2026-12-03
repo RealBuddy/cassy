@@ -1169,16 +1169,11 @@ pub(crate) fn refresh_ci_merge_signal(
                 .as_ref()
                 .is_some_and(|anchor| task.status == TaskStatus::AwaitingMerge && anchor != &original.factory_tip)
         {
-            prompt.text = format!(
-                "Superseded delivery {} for task {}. The delivery was declined or replaced by a later task cycle; no merge action is pending for this tip.",
-                original.factory_tip, original.task_id,
-            );
-            // Keep the original identity so subsequent release checks preserve
-            // this informational label instead of checking the mutable worker lane.
+            // cas-3e412: a declined or replaced tip asks nothing; drop it.
             tracing::info!(target: "cas::coordination", status = "superseded",
                 task_id = %original.task_id, delivery_tip = %original.factory_tip,
                 "CI-completed merge signal superseded before release");
-            return true;
+            return false;
         }
         if !matches!(task.status, TaskStatus::AwaitingMerge | TaskStatus::InProgress | TaskStatus::Blocked) {
             return false;

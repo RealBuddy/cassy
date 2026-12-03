@@ -29,6 +29,8 @@ enum BranchCiState {
     Red {
         sha: String,
         url: Option<String>,
+        /// Name of the failing check run, when GitHub reported one.
+        job: Option<String>,
     },
     Pending {
         sha: String,
@@ -101,10 +103,11 @@ fn admit_branch_ci(state: &BranchCiState) -> Result<(), String> {
             "CODE CI REQUIRED: refusing worktree_merge for {sha}: {reason}. Require code CI or a local validation receipt for this code delivery. No merge was attempted."
         )));
     }
-    if let BranchCiState::Red { sha, url } = state {
+    if let BranchCiState::Red { sha, url, job } = state {
         return Err(crate::gates::tag("G-108", format!(
-            "CI RED: refusing worktree_merge for {sha}. Failing run: {}. Rerun CI if infrastructure failed, or repair the failure and wait for green CI. No merge was attempted.",
-            url.as_deref().unwrap_or("unavailable")
+            "CI RED: refusing worktree_merge for {sha}. Failing job: {} ({}). Rerun CI if infrastructure failed, or repair the failure and wait for green CI. No merge was attempted.",
+            job.as_deref().unwrap_or("unnamed"),
+            url.as_deref().unwrap_or("run URL unavailable")
         )));
     }
     // cas-6c13: never merge code on pending lane CI. A pending run can still
@@ -407,14 +410,16 @@ pub(crate) fn delivery_tip_ci_reading(sha: &str, cwd: &Path) -> (&'static str, S
 }
 
 /// GH #2320: the exact tip's lane CI verdict, and whether a lane job that
-/// runs this delivery's Rust tests passed there (the slim lane's impact own
-/// tests, or a full-suite shard). A lint, typecheck or docs check never counts.
+/// runs this delivery's Rust tests passed there (a slim lane's impact test
+/// shard, its older own-tests job, or a full-suite shard). A lint, typecheck,
+/// docs check or the impact build never counts.
 pub(crate) fn delivery_tip_rust_tests(sha: &str, cwd: &Path) -> (&'static str, bool) {
     match delivery_tip_ci_runs(sha, cwd) {
         Ok((conclusion, runs)) => (conclusion, conclusion == "success" && runs.iter().any(|run|
             run.get("conclusion").and_then(serde_json::Value::as_str) == Some("success")
                 && run.get("name").and_then(serde_json::Value::as_str).is_some_and(|name|
-                    name.contains("Scoped Validation — impact own tests") || name.contains("Fast Validation — suite shard")))),
+                    ["Scoped Validation — impact tests", "Scoped Validation — impact own tests", "Fast Validation — suite shard"]
+                        .iter().any(|job| name.contains(job))))),
         Err(_) => ("unknown", false),
     }
 }
@@ -722,7 +727,11 @@ fn fast_lane_ci(lane: &crate::fast_lane::FastLaneConfig, sha: &str, cwd: &Path) 
     let state = match crate::fast_lane::merge_gate(lane, &crate::fast_lane::check_runs(&response)) {
         crate::fast_lane::Gate::Green(test_checks) => BranchCiState::Green { sha, url: None, test_checks },
         crate::fast_lane::Gate::Pending(_) => BranchCiState::CodePending { sha, url: None, waiting_for_rerun: false },
-        crate::fast_lane::Gate::Red { url, .. } => BranchCiState::Red { sha, url },
+        crate::fast_lane::Gate::Red { name, url } => BranchCiState::Red {
+            sha,
+            url,
+            job: Some(name),
+        },
     };
     Some(BranchCiLookup { state, repo: Some(repo), repository_lookup_attempted: true, gh_failed: false })
 }
@@ -904,6 +913,10 @@ fn classify_branch_ci_response(_branch: &str, sha: &str, output: GhApiOutput) ->
                 sha: sha.to_string(),
                 url: run
                     .get("html_url")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                job: run
+                    .get("name")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string),
             };
@@ -1142,7 +1155,7 @@ fn describe_branch_ci_state(branch: &str, state: &BranchCiState) -> String {
             "CI check-run (green)",
             url.as_deref().unwrap_or("unavailable"),
         ),
-        BranchCiState::Red { sha, url } => (
+        BranchCiState::Red { sha, url, .. } => (
             sha,
             format!(
                 "⚠️ CI RED — checks for {sha} failed{}.",
@@ -5113,7 +5126,8 @@ impl CasCore {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
-                data,
+                data: data.or_else(|| matches!(branch_ci_state, BranchCiState::CodePending { .. })
+                    .then(|| serde_json::json!({"reason": crate::factory_ci_retry::CI_PENDING}))),
             });
         }
         let ci_policy_notice = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
@@ -5150,6 +5164,7 @@ impl CasCore {
         let mut pushed_source_note = String::new();
         let mut unpublished_merge_base = None;
         let mut early_target_push = None;
+        let mut production_batch_checked = false;
         let mut merge_commit = {
             reject_closed_epic_merge_target(
                 self.open_task_store()?.as_ref(),
@@ -5251,8 +5266,51 @@ impl CasCore {
                 approval.validate_for_merge(&cas_root, &current)
                     .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
             }
+            let production_batch = if crate::qa_batch::production::branch(&cas_root, &cwd).as_deref()
+                == Some(worktree.parent_branch.as_str())
+            {
+                let target = &worktree.parent_branch;
+                let source = parked_source_tip.as_deref().or(observed_source_tip.as_deref())
+                    .and_then(|sha| manager.git().resolve_commit(sha))
+                    .or_else(|| manager.git().resolve_commit(&worktree.branch));
+                let base = manager.git().resolve_commit(target);
+                if let (Some(source), Some(base)) = (source, base)
+                {
+                    let scope = crate::qa_batch::production::affected_deliveries(&cas_root, &cwd, target, &base, &source)
+                        .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, format!("PRODUCTION_BATCH_QA_SCOPE_UNRESOLVED candidate_sha={source}: {error}")))?;
+                    if scope.is_empty() {
+                        None
+                    } else {
+                        let refusal = |head| Self::error(ErrorCode::INVALID_PARAMS, format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={head}"));
+                        let built;
+                        let reviewed = match premerge_approval.as_ref().filter(|approval| {
+                            approval.candidate.source_sha == source && approval.candidate.target_sha == base
+                        }) {
+                            Some(approval) => &approval.candidate,
+                            None => {
+                                let task = scoped_task.as_deref().ok_or_else(|| refusal(&source))?;
+                                built = self.build_verification_candidate_for_batch(task, &cwd, &worktree.branch, target)?;
+                                &built
+                            }
+                        };
+                        let head = &reviewed.proof.head_commit;
+                        if reviewed.source_sha != source || reviewed.target_sha != base {
+                            return Err(refusal(head));
+                        }
+                        let candidate = cas_store::ProductionCandidate { source_sha: source, base_sha: base, tree: reviewed.tree.clone() };
+                        crate::qa_batch::production::admit_scoped(&cas_root, &candidate, Some(head), task_id, &scope)
+                            .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
+                        Some((candidate, head.clone()))
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             // A confirmed default-branch queue requires a PR. Route it before
             // target mutation, after the same review/CI/source admission as a merge.
+            production_batch_checked = production_batch.is_some();
             let default_target = worktree.parent_branch == manager.git().detect_default_branch();
             // cas-662e: no slug is "not GitHub" only when origin says so. A
             // GitHub origin whose canonical lookup (or the CI walk before it)
@@ -5291,6 +5349,12 @@ impl CasCore {
                 ).map_err(|error| Self::error(ErrorCode::INVALID_PARAMS,
                     crate::gates::tag("G-111", format!("PROTECTED_DEFAULT_BRANCH_REQUIRES_PR: {error}. Local target and source retained."))))?;
                 if let Some(pr) = pr {
+                    if let Some((candidate, head)) = &production_batch
+                        && (source != candidate.source_sha || manager.git().fetch_merge_target(&worktree.parent_branch)
+                            .ok().flatten().as_deref() != Some(candidate.base_sha.as_str()))
+                    {
+                        return Err(Self::error(ErrorCode::INVALID_PARAMS, format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={head}")));
+                    }
                     if manager.git().resolve_commit(&worktree.branch).is_some_and(|head| head != source) {
                         return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-111", "PR source moved before auto-merge; no auto-merge was enabled")));
                     }
@@ -5327,11 +5391,9 @@ impl CasCore {
                         "{ci_prefix}PR queued: {} (source {} at {source}, target {}). Auto-merge enabled for this exact head; no local merge or default-branch push was attempted. Source worktree retained. The merge queue owns landing; Cassy reconciles the task after publication.",
                         pr.url, worktree.branch, worktree.parent_branch,
                     ));
-                    if expected_delivery.is_some() {
-                        result.structured_content = Some(serde_json::json!({
-                            "reason": crate::factory_ci_retry::PR_MERGE_QUEUED,
-                        }));
-                    }
+                    result.structured_content = Some(serde_json::json!({
+                        "reason": crate::factory_ci_retry::PR_MERGE_QUEUED,
+                    }));
                     return Ok(result);
                 }
             }
@@ -5374,10 +5436,17 @@ impl CasCore {
             };
             let attempted_target_tip = manager.git().resolve_commit(&worktree.parent_branch);
             unpublished_merge_base = attempted_target_tip.clone();
-            let merge_result = if publish_before_ref {
+            let merge_result = if publish_before_ref || production_batch.is_some() {
                 let branch = worktree.parent_branch.clone();
                 let publication_source = parked_source_tip.as_deref().unwrap_or(&worktree.branch).to_string();
                 let mut publish = |head: &str, base: &str| {
+                    if let Some((candidate, reviewed)) = &production_batch {
+                        crate::qa_batch::production::validate_landing(&cwd, candidate, reviewed, head, base)
+                            .map_err(crate::worktree::GitError::CommandFailed)?;
+                        if !publish_before_ref {
+                            return Ok(head.to_string());
+                        }
+                    }
 
                     if let Some(approval) = premerge_approval.as_ref() {
                         approval.verify_landing(head).map_err(crate::worktree::GitError::CommandFailed)?;
@@ -5390,7 +5459,7 @@ impl CasCore {
                         return Err(crate::worktree::GitError::CommandFailed(crate::gates::tag("G-110", message)));
                     }
                     let outcome = manager.git().publish_merge_candidate(
-                        &branch, head, premerge_approval.is_none(),
+                        &branch, head, premerge_approval.is_none() && production_batch.is_none(),
                     );
                     let published = match &outcome {
                         crate::worktree::git::TargetPushOutcome::Pushed { sha }
@@ -5543,7 +5612,7 @@ impl CasCore {
             let branch = worktree.parent_branch.clone();
             // Peer reconciliation would change the reviewed tree. A reviewed
             // candidate publishes exactly once; a raced push holds its lane.
-            let outcome = if premerge_approval.is_some() {
+            let outcome = if premerge_approval.is_some() || production_batch_checked {
                 manager.git().publish_branch_to_origin(&branch)
             } else {
                 manager.git().publish_merge_target_with_retry(&branch)
@@ -6182,7 +6251,14 @@ mod tests {
             let (repo, code_sha, _tip) = delivery_ci_fixture_with(true, &checks.to_string(), "");
             env.set(crate::github_issue_attach::GH_BIN_ENV, repo.path().join("gh-fixture"));
             let normal = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-            assert!(matches!(normal, BranchCiState::Red { .. }), "{normal:?}");
+            let BranchCiState::Red { job: Some(job), .. } = &normal else {
+                panic!("{normal:?}")
+            };
+            assert!(
+                admit_branch_ci(&normal)
+                    .expect_err("red CI refuses")
+                    .contains(job.as_str())
+            );
             let state = super::fast_lane_ci(&lane, &code_sha, repo.path()).expect("GitHub readable").state;
             if expected_green {
                 assert!(
@@ -6191,8 +6267,15 @@ mod tests {
                 );
                 assert_eq!(admit_branch_ci(&state), Ok(()));
             } else {
-                assert!(matches!(state, BranchCiState::Red { .. }), "{state:?}");
-                assert!(admit_branch_ci(&state).is_err());
+                let BranchCiState::Red { job: Some(job), .. } = &state else {
+                    panic!("{state:?}")
+                };
+                assert_eq!(job, &lane.merge_checks[0]);
+                assert!(
+                    admit_branch_ci(&state)
+                        .expect_err("red gate refuses")
+                        .contains(job.as_str())
+                );
             }
         }
     }

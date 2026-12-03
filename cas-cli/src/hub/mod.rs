@@ -520,6 +520,8 @@ pub struct HubSession {
     pub installed_version: Option<String>,
     #[serde(default)]
     pub mcp_reload_needed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_build: Option<crate::factory_binary_skew::SupervisorBuildBadge>,
     /// The recorded supervisor harness, normalized to its backend name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -777,14 +779,15 @@ impl LocalSessionReadModel {
                 });
                 projected.project_name = cas_root.as_deref().and_then(project_display_name);
                 if !projected.dormant && projected.liveness == DaemonLiveness::Live
-                    && let Some((snapshot, build)) = cas_root.as_deref().and_then(|root| self.mcp_versions(root))
+                    && let Some(root) = cas_root.as_deref()
                 {
-                    projected.installed_version = Some(snapshot.installed.clone()).filter(|version| version != "unknown");
-                    let matches: Vec<_> = snapshot.servers.iter().filter(|server| {
-                        server.role == cas_types::AgentRole::Supervisor
-                            && server.session.as_deref() == Some(session.name.as_str())
-                            && server.name == projected.supervisor
-                    }).collect();
+                    let snapshot = self.mcp_versions(root);
+                    let matches = snapshot.as_ref().map_or_else(Vec::new, |(snapshot, _)| {
+                        projected.installed_version = Some(snapshot.installed.clone()).filter(|version| version != "unknown");
+                        snapshot.supervisor_servers(&session.name, &projected.supervisor)
+                    });
+                    let server = match matches.as_slice() { [server] => Some(*server), _ => None };
+                    projected.supervisor_build = Some(crate::factory_binary_skew::supervisor_runtime(root, &session.metadata, server).badge());
                     // Reconnecting can briefly leave two live MCP processes.
                     // Different observations are unknown, never an arbitrary version.
                     projected.mcp_version = matches.first().and_then(|server| server.version.clone())
@@ -792,11 +795,11 @@ impl LocalSessionReadModel {
                     projected.mcp_loaded_at = projected.mcp_version.as_ref().and(matches.as_slice().first())
                         .filter(|_| matches.len() == 1)
                         .and_then(|server| crate::factory_binary_skew::process_started_at(server.pid));
-                    if let [server] = matches.as_slice()
+                    if let Some(server) = server
                         && server.version.as_deref().is_some_and(|version| !version.trim().is_empty() && version != "unknown")
                         && let Some(installed) = projected.installed_version.as_deref()
                     {
-                        projected.mcp_reload_needed = !server.is_installed_build(installed, build.as_deref());
+                        projected.mcp_reload_needed = !server.is_installed_build(installed, snapshot.as_ref().and_then(|(_, build)| build.as_deref()));
                     }
                 }
                 if let Some((at, label)) = self.last_activity(session) {
@@ -837,6 +840,7 @@ impl LocalSessionReadModel {
                 mcp_loaded_at: None,
                 installed_version: None,
                 mcp_reload_needed: false,
+                supervisor_build: None,
                 harness: identity.harness,
                 model: identity.model,
                 effort: identity.effort,
@@ -996,6 +1000,7 @@ fn hub_session(session: &SessionInfo) -> HubSession {
         mcp_loaded_at: None,
         installed_version: None,
         mcp_reload_needed: false,
+        supervisor_build: None,
         harness,
         model,
         effort,
@@ -1288,6 +1293,7 @@ pub fn fixture_session(name: &str) -> HubSession {
         mcp_loaded_at: None,
         installed_version: None,
         mcp_reload_needed: false,
+        supervisor_build: None,
         harness: None,
         model: None,
         effort: None,

@@ -15,8 +15,16 @@ use crate::mcp::server::CasCore;
 use crate::mcp::tools::service::CasService;
 
 /// Always injected by the client, and cut at 2 KB by Claude Code: keep it to
-/// routing guidance, well under 200 characters.
-pub(crate) const SERVER_INSTRUCTIONS: &str = "Cassy: tasks, memory, search and factory coordination. If these tools are deferred, load task, coordination, search and memory together before first use.";
+/// routing guidance, well under 200 characters. The load lists are the role
+/// lists the CLAUDE.md block and launch contracts name (cas-b538).
+pub(crate) fn server_instructions() -> String {
+    use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TOOLS};
+    format!(
+        "Cassy: tasks, memory, search and factory coordination. If these tools are deferred, load {} together before first use; supervisors add {}.",
+        WORKER_TOOLS.join(", "),
+        SUPERVISOR_TOOLS[WORKER_TOOLS.len()..].join(", ")
+    )
+}
 
 /// Newest MCP revision Cassy negotiates. rmcp would otherwise echo any newer
 /// revision a client requests; the ceiling keeps the handshake and result
@@ -24,6 +32,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = "Cassy: tasks, memory, search and f
 pub(crate) const MCP_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V_2025_03_26;
 
 const WORKER_MCP_ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const MCP_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Reserve before any identity/store lookup, without holding a mutex across
 /// SQLite. Concurrent clones skip an in-progress attempt; a failed attempt
@@ -55,27 +64,55 @@ impl Drop for WorkerMcpActivityPermit<'_> {
     }
 }
 
-/// Activity belongs to this server's authenticated caller, never a subject
-/// named by a tool payload. Heartbeat/registration telemetry is not progress.
-fn record_worker_mcp_activity(core: &CasCore, tool: &str, action: &str) {
-    use crate::mcp::server::AgentIdentitySource;
-    use cas_types::{AgentRole, AgentStatus, Event, EventEntityType, EventType};
-    if matches!(tool, "coordination" | "agent")
+/// Heartbeat/registration telemetry is neither progress nor proof of life.
+fn is_lifecycle_call(tool: &str, action: &str) -> bool {
+    matches!(tool, "coordination" | "agent")
         && matches!(action, "heartbeat" | "register" | "unregister" | "session_start" | "session_end")
-    {
-        return;
-    }
-    let Some(mut permit) = WorkerMcpActivityPermit::acquire(core) else { return };
+}
+
+/// The registered agent this server authenticated, never a subject named by a
+/// tool payload.
+fn authenticated_caller(core: &CasCore) -> Option<(std::sync::Arc<dyn crate::store::AgentStore>, cas_types::Agent)> {
+    use crate::mcp::server::AgentIdentitySource;
     let already_bound = core.agent_id.get().is_some();
-    let Ok(id) = core.get_registered_agent_id_read_only() else { return };
+    let id = core.get_registered_agent_id_read_only().ok()?;
     // A first request can resolve the registered server session from its
     // environment/PID mapping. Public registration must never rebind it.
     if !already_bound {
         let _ = core.bind_agent_identity(id.clone(), AgentIdentitySource::ServerInternal);
     }
-    if !core.has_server_internal_identity(&id) { return; }
-    let Ok(agents) = core.open_agent_store() else { return };
-    let Ok(agent) = agents.get(&id) else { return };
+    if !core.has_server_internal_identity(&id) { return None; }
+    let agents = core.open_agent_store().ok()?;
+    let agent = agents.get(&id).ok()?;
+    Some((agents, agent))
+}
+
+/// G-113 / cas-d800: train and CI-retry authority read the caller's heartbeat,
+/// but a supervisor that only makes MCP calls never ran the daemon tick that
+/// refreshes it. Any call from the authenticated caller is proof of life.
+fn refresh_caller_heartbeat(core: &CasCore, tool: &str, action: &str) {
+    if is_lifecycle_call(tool, action) { return; }
+    {
+        let Ok(mut state) = core.worker_mcp_activity.lock() else { return };
+        if state.last_heartbeat_at.is_some_and(|at| at.elapsed() < MCP_HEARTBEAT_INTERVAL) { return; }
+        state.last_heartbeat_at = Some(std::time::Instant::now());
+    }
+    let refreshed = authenticated_caller(core)
+        .is_some_and(|(agents, agent)| agents.heartbeat(&agent.id).is_ok());
+    if !refreshed
+        && let Ok(mut state) = core.worker_mcp_activity.lock() {
+        state.last_heartbeat_at = None;
+    }
+}
+
+/// Activity belongs to this server's authenticated caller, never a subject
+/// named by a tool payload. Heartbeat/registration telemetry is not progress.
+fn record_worker_mcp_activity(core: &CasCore, tool: &str, action: &str) {
+    use cas_types::{AgentRole, AgentStatus, Event, EventEntityType, EventType};
+    if is_lifecycle_call(tool, action) { return; }
+    let Some(mut permit) = WorkerMcpActivityPermit::acquire(core) else { return };
+    let Some((_, agent)) = authenticated_caller(core) else { return };
+    let id = agent.id.clone();
     if agent.role != AgentRole::Worker {
         // Standard is a bootstrap role: registration can reconcile the same
         // caller to Worker after this request. Only stable factory roles cache.
@@ -112,7 +149,7 @@ impl ServerHandler for CasService {
         info.server_info = Implementation::new("cas", env!("CARGO_PKG_VERSION"))
             .with_title("Coding Agent System")
             .with_description("Unified context system for AI agents: persistent memory, tasks, rules, and skills across sessions.");
-        info.instructions = Some(SERVER_INSTRUCTIONS.to_string());
+        info.instructions = Some(server_instructions());
         info
     }
 
@@ -570,11 +607,16 @@ impl CasService {
         let send = tool_name == "coordination" && matches!(action, "message" | "interrupt");
         let merge = tool_name == "factory" && action == "worktree_merge";
         let spawn = tool_name == "factory" && action == "spawn_workers";
+        // cas-c475 (GH #2323): a record slower than the budget answered a bare UNKNOWN.
+        let record = tool_name == "factory" && action == "record_test_receipt";
         // Candidate/Git/CI waits have separate local bounds, not a bound on
         // their combined duration. Persist before starting non-cancellable work.
-        let durable_receipt = if merge || spawn {
-            let (operation, name) = if spawn { ("Spawn", "spawn") } else { ("Merge", "merge") };
-            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, spawn)
+        let durable_receipt = if merge || spawn || record {
+            use super::merge_response::Kind;
+            let (kind, operation, name) = if spawn { (Kind::Spawn, "Spawn", "spawn") }
+                else if record { (Kind::Record, "Test receipt", "record") }
+                else { (Kind::Merge, "Merge", "merge") };
+            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, kind)
                 .map_err(|error| rmcp::ErrorData {
                     code: if error.kind() == std::io::ErrorKind::InvalidInput {
                         rmcp::model::ErrorCode::INVALID_PARAMS
@@ -594,6 +636,7 @@ impl CasService {
         };
         // Before spawning the handler: a call in flight is already activity.
         // This universal boundary also covers factory and proxy tool calls.
+        refresh_caller_heartbeat(&self.inner, tool_name, action);
         record_worker_mcp_activity(&self.inner, tool_name, action);
         let task_id_key = if tool_name == "verification" || spawn { "task_id" } else { "id" };
         let task_id = arguments
@@ -672,9 +715,9 @@ impl CasService {
                 }
                 if let Some(durable) = &durable_receipt {
                     let saved = durable.finish(&joined, &receipt, None);
-                    if spawn {
+                    if spawn || record {
                         if let Err(error) = saved {
-                            warn!(%error, "Spawn outcome receipt could not be updated");
+                            warn!(%error, "Outcome receipt could not be updated");
                         }
                         if receipt.spawn_request_id.get().is_some()
                             && !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true))
@@ -1762,6 +1805,33 @@ mod tests {
             assert!((chrono::Utc::now() - activity.created_at).num_seconds() < 5);
             Ok(CallToolResult::success(vec![]))
         }).await.unwrap();
+    }
+
+    /// cas-d800 (G-113): a supervisor whose only activity is MCP calls reads as
+    /// live to train authority once any non-lifecycle call goes through dispatch.
+    #[tokio::test]
+    async fn cas_d800_any_mcp_call_keeps_a_registered_supervisor_live_for_train_authority() {
+        use crate::mcp::tools::service::CasService;
+        use cas_types::{Agent, AgentRole};
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        let core = crate::mcp::server::CasCore::with_daemon(root.clone(), None, None);
+        let mut supervisor = Agent::new_with_role("supervisor-session".into(), "supervisor".into(), AgentRole::Supervisor);
+        supervisor.last_heartbeat = chrono::Utc::now()
+            - chrono::Duration::seconds(crate::factory_supervisor_overlap::SUPERVISOR_LIVE_SECS + 120);
+        let agents = core.open_agent_store().unwrap();
+        agents.register(&supervisor).unwrap();
+        agents.update(&supervisor).unwrap();
+        core.bind_agent_identity(supervisor.id.clone(), crate::mcp::server::AgentIdentitySource::ServerInternal).unwrap();
+        assert!(!crate::supervisor_notices::is_live(&agents.get(&supervisor.id).unwrap()), "fixture heartbeat must be stale");
+
+        let service = CasService::new(core, #[cfg(feature = "mcp-proxy")] None);
+        service.call_with_deadline_and_grace("task", None, std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5), async { Ok(rmcp::model::CallToolResult::success(vec![])) }).await.unwrap();
+
+        assert!(crate::supervisor_notices::is_live(&agents.get(&supervisor.id).unwrap()),
+            "an MCP call from the registered supervisor must refresh the heartbeat train authority reads");
     }
 
     fn result_text(result: &rmcp::model::CallToolResult) -> String {
@@ -3676,6 +3746,48 @@ mod tests {
         assert!(potentially_mutating_call("unknown_future_tool", "anything"));
         for action in ["observe", "retrieval_feedback", "entity_extract", "future_action"] {
             assert!(potentially_mutating_call("search", action), "{action}");
+        }
+    }
+
+    /// cas-b538: the CLAUDE.md block, these server instructions and the worker
+    /// launch contract name one tool list per role. Each surface's list is
+    /// read back from its rendered text, in order.
+    #[test]
+    fn every_surface_names_the_same_role_tool_lists() {
+        use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TOOLS};
+        let prefixed = |text: &str, prefix: &str| -> Vec<String> {
+            text.split(prefix)
+                .skip(1)
+                .map(|rest| rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect())
+                .collect()
+        };
+
+        let block = crate::cli::build_cas_section();
+        let queries: Vec<Vec<String>> = block
+            .split("ToolSearch(query=\"select:")
+            .skip(1)
+            .map(|rest| prefixed(rest.split('"').next().unwrap_or_default(), "mcp__cas__"))
+            .collect();
+        assert_eq!(queries, [WORKER_TOOLS.to_vec(), SUPERVISOR_TOOLS.to_vec()], "{block}");
+
+        let contract = cas_pty::claude_worker_contract("worker-a");
+        let load = contract.split(" Load ").nth(1).and_then(|rest| rest.split(';').next()).unwrap_or_default();
+        assert_eq!(prefixed(load, "mcp__cas__"), WORKER_TOOLS, "{contract}");
+
+        let instructions = super::server_instructions();
+        let listed = |segment: &str| -> Vec<String> {
+            segment.split([',', ' ']).filter(|word| !word.is_empty() && *word != "and").map(str::to_string).collect()
+        };
+        let worker = instructions.split(" load ").nth(1).and_then(|rest| rest.split(" together").next()).unwrap_or_default();
+        let added = instructions.split("supervisors add ").nth(1).map(|rest| rest.trim_end_matches('.')).unwrap_or_default();
+        assert_eq!(listed(worker), WORKER_TOOLS, "{instructions}");
+        assert_eq!([listed(worker), listed(added)].concat(), SUPERVISOR_TOOLS, "{instructions}");
+
+        // No published tool description sends agents to a Grep tool they lack.
+        let grep_tool = regex::Regex::new(r"\bGrep\b").unwrap();
+        for tool in crate::mcp::tools::service::CasService::tool_definitions_for_build() {
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(!grep_tool.is_match(description), "{}: {description}", tool.name);
         }
     }
 }

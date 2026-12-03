@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { askOptions, installAttentionObjects, renderAskObject, renderBlockerObject, renderSecretObject } from "./attention-objects";
 import { ConversationHistory, RECEIPT_TIMEOUT_MS } from "./conversation-history";
 import { ConversationView, type TurnRenderContext } from "./conversation-view";
+import { waitingOnOperator } from "./context-rail";
 import type { ThreadTurn } from "./thread-model";
 import type { OperatorReply } from "./types";
 
@@ -95,6 +96,36 @@ describe("secret request (cas-1996)", () => {
     declined.querySelector<HTMLButtonElement>("button.secret-decline")!.click();
     await vi.waitFor(() => expect(declined.querySelector(".chip.sent")?.textContent).toBeTruthy());
     expect(answerSecret).toHaveBeenLastCalledWith(other, { decline: true });
+  });
+
+  it("leaves the rail once answered, with every identical request; only a new reason asks again (cas-bd5d)", () => {
+    const history = new ConversationHistory();
+    const session = "patient-cobra-61";
+    const key = (id: number, why = "The prod backend needs it.") => reply(id, "secret", why, { summary: "SCHOOL_OF_BOTS_API_KEY" });
+    history.reply(key(80), at(9, 0), session);
+    history.reply(reply(81, "secret", "The prod backend needs it.", { summary: "SCHOOL_OF_BOTS_API_URL" }), at(9, 0), session);
+    history.reply(key(82), at(9, 1), session);
+    expect(waitingOnOperator(history)).toBe(3);
+    // The hub's reply to the Save or Decline carries the request's id.
+    history.hydrateSend({ notification_id: 90, target: "atlas-sup", text: "Declined the secret SCHOOL_OF_BOTS_API_KEY. Nothing was saved.", state: "acknowledged", stamped: true, reply_to: 80, device_id: "d", session, at: new Date(at(9, 2)).toISOString() });
+    expect(history.waiting().map((item) => item.notification_id)).toEqual([81]);
+    history.reply(key(83), at(9, 3), session);
+    expect(history.waiting().map((item) => item.notification_id)).toEqual([81]);
+    history.reply(key(84, "Staging needs it too."), at(9, 4), session);
+    expect(history.waiting().map((item) => item.notification_id)).toEqual([81, 84]);
+  });
+
+  it("waits for a re-ask the hub sends after the answer; a repeat asked before it stays settled (cas-948d7)", () => {
+    const history = new ConversationHistory();
+    const session = "patient-cobra-61";
+    const key = (id: number) => reply(id, "secret", "The prod backend needs it.", { summary: "SCHOOL_OF_BOTS_API_KEY" });
+    history.reply(key(80), at(9, 0), session);
+    history.reply(key(81), at(9, 1), session);
+    history.hydrateSend({ notification_id: 90, target: "atlas-sup", text: "Secret SCHOOL_OF_BOTS_API_KEY saved.", state: "acknowledged", stamped: true, reply_to: 80, device_id: "d", session, at: new Date(at(9, 2)).toISOString() });
+    expect(history.waiting()).toEqual([]);
+    // The saved file was auto-deleted, so the hub lets the agent's re-ask through.
+    history.reply(key(100), at(10, 0), session);
+    expect(history.waiting().map((item) => item.notification_id)).toEqual([100]);
   });
 
   it("keeps the file unless the operator chooses deletion, then says when it is deleted (cas-2f55)", async () => {
