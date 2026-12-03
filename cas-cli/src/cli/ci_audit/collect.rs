@@ -1,0 +1,465 @@
+//! Read-only collector: GitHub Actions history through `gh api` into a [`Snapshot`].
+
+use std::collections::{BTreeMap, HashSet};
+use std::process::Command;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anyhow::{Context, bail};
+use chrono::{Duration, NaiveDate};
+use rayon::prelude::*;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::detect::{self, Heur};
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Snapshot {
+    pub repo: String,
+    pub since: String,
+    pub until: String,
+    pub default_branch: String,
+    pub private: bool,
+    pub runs: Vec<Run>,
+    #[serde(default)]
+    pub cache: CacheUsage,
+    #[serde(default)]
+    pub fixes: Vec<Fix>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Run {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    pub event: String,
+    pub branch: Option<String>,
+    pub sha: String,
+    pub tree: Option<String>,
+    pub conclusion: Option<String>,
+    pub created_at: String,
+    pub started_at: String,
+    pub jobs: Vec<Job>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Job {
+    pub id: u64,
+    pub name: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub annotations: Vec<Annotation>,
+    /// Interesting log lines, each `<UTC second>Z <text>` (stamp may be empty).
+    #[serde(default)]
+    pub log: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Step {
+    pub name: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Annotation {
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
+pub struct CacheUsage {
+    pub used_bytes: u64,
+    pub limit_bytes: u64,
+}
+
+/// The commit that turned one red default-branch job green again.
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Fix {
+    pub run_id: u64,
+    pub job: String,
+    /// Name of the first failing step.
+    pub step: Option<String>,
+    pub error: Option<String>,
+    pub file: Option<String>,
+    pub green_sha: Option<String>,
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub commit_files: Vec<String>,
+    #[serde(default)]
+    pub changed: Vec<String>,
+    #[serde(default)]
+    pub range_files: Vec<String>,
+}
+
+struct Gh {
+    repo: String,
+    calls: AtomicUsize,
+}
+
+static RATE_LIMITED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)rate limit exceeded|secondary rate limit").expect("regex"));
+
+impl Gh {
+    fn run(&self, args: &[&str]) -> anyhow::Result<Option<String>> {
+        for _ in 0..3 {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let out = Command::new("gh").arg("api").args(args).output().context("run `gh api` (install GitHub CLI and `gh auth login`)")?;
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            if out.status.success() {
+                return Ok(Some(stdout));
+            }
+            let last = format!("{}{}", String::from_utf8_lossy(&out.stderr), stdout);
+            if RATE_LIMITED.is_match(&last) {
+                bail!("GitHub API rate limit reached after {} calls; rerun after it resets (`gh api rate_limit`)", self.calls());
+            }
+            if last.contains("unknown flag") || last.contains("Not Found") || last.contains("HTTP 404") || last.contains("HTTP 410") {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    fn json(&self, path: &str) -> anyhow::Result<Option<Value>> {
+        Ok(match self.run(&[path])? {
+            Some(text) => serde_json::from_str(&text).ok(),
+            None => None,
+        })
+    }
+
+    /// Job logs; gh 2.106 refuses raw escape bytes without the flag older gh lacks.
+    fn raw(&self, path: &str) -> anyhow::Result<Option<String>> {
+        match self.run(&["--allow-escape-sequences", path])? {
+            Some(text) => Ok(Some(text)),
+            None => self.run(&[path]),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
+    }
+}
+
+fn par<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> anyhow::Result<R> + Sync + Send) -> anyhow::Result<Vec<R>> {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(12).build()?;
+    pool.install(|| items.par_iter().map(f).collect())
+}
+
+fn s(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\x1b|\^\[)\[[0-9;]*[A-Za-z]").expect("regex"));
+static STAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z) ?(.*)$").expect("regex"));
+static INTEREST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(##\[error\]|error|panicked at|assert|FAIL|Traceback|File "|-->|defer|skipp|reus|nothing to|hit rate|hits|peak|resident|Starting \d+ tests|test result:|tests? (passed|run)|Ran \d+ tests|Tests:|passed|Cache (restored|not found)|exceeded|exit code)"#)
+        .expect("regex")
+});
+
+/// Keep only lines a detector reads, dropping the echoed script of each `run:` step.
+pub fn log_lines(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_run = false;
+    for line in raw.lines() {
+        let line = ANSI.replace_all(line, "");
+        let line = line.trim_start_matches('\u{feff}');
+        let (stamp, text) = match STAMP.captures(line) {
+            Some(c) => (format!("{}Z", c[1].get(..19).unwrap_or(&c[1])), c[2].to_string()),
+            None => (String::new(), line.to_string()),
+        };
+        if text.starts_with("##[group]Run ") {
+            in_run = true;
+            continue;
+        }
+        if text.starts_with("##[endgroup]") {
+            in_run = false;
+            continue;
+        }
+        if !in_run && INTEREST.is_match(&text) {
+            let text: String = text.trim().chars().take(300).collect();
+            out.push(format!("{stamp} {text}"));
+            if out.len() >= 4000 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Fetch every run created in `[since, until]` (UTC days), its jobs, the
+/// annotations and logs the detectors need, cache usage, and fixes of reds.
+pub fn collect(repo: &str, since: NaiveDate, until: NaiveDate) -> anyhow::Result<(Snapshot, usize)> {
+    let gh = Gh { repo: repo.to_string(), calls: AtomicUsize::new(0) };
+    let meta = gh.json(&format!("repos/{repo}"))?.with_context(|| format!("cannot read repository {repo} (check `gh auth status` and the name)"))?;
+    let mut raw_runs = Vec::new();
+    let mut day = since;
+    while day <= until {
+        for page in 1..=10 {
+            let d = gh
+                .json(&format!("repos/{repo}/actions/runs?created={day}&per_page=100&page={page}&exclude_pull_requests=true"))?
+                .context("list workflow runs")?;
+            let batch = d["workflow_runs"].as_array().cloned().unwrap_or_default();
+            let n = batch.len();
+            raw_runs.extend(batch);
+            if n < 100 {
+                break;
+            }
+        }
+        day += Duration::days(1);
+    }
+    let budget = remaining_calls(&gh);
+    if let Some((left, reset)) = budget {
+        let need = raw_runs.len() + raw_runs.len() / 3 + 100;
+        if left < need {
+            bail!(
+                "needs about {need} GitHub API calls for {} runs; {left} left until {reset}. Shorten --days or rerun after the reset",
+                raw_runs.len()
+            );
+        }
+    }
+    let jobs = par(&raw_runs, |r| -> anyhow::Result<Vec<Value>> {
+        if r["status"].as_str() != Some("completed") {
+            return Ok(Vec::new());
+        }
+        let id = r["id"].as_u64().unwrap_or(0);
+        Ok(gh
+            .json(&format!("repos/{}/actions/runs/{id}/jobs?per_page=100&filter=latest", gh.repo))?
+            .and_then(|d| d["jobs"].as_array().cloned())
+            .unwrap_or_default())
+    })?;
+    let mut snap = Snapshot {
+        repo: repo.to_string(),
+        since: since.to_string(),
+        until: until.to_string(),
+        default_branch: s(&meta, "default_branch").unwrap_or_else(|| "main".into()),
+        private: meta["private"].as_bool().unwrap_or(false),
+        ..Snapshot::default()
+    };
+    for (r, jobs) in raw_runs.iter().zip(jobs) {
+        snap.runs.push(Run {
+            id: r["id"].as_u64().unwrap_or(0),
+            name: s(r, "name").unwrap_or_default(),
+            path: s(r, "path").unwrap_or_default(),
+            event: s(r, "event").unwrap_or_default(),
+            branch: s(r, "head_branch"),
+            sha: s(r, "head_sha").unwrap_or_default(),
+            tree: r.get("head_commit").and_then(|c| s(c, "tree_id")),
+            conclusion: s(r, "conclusion"),
+            created_at: s(r, "created_at").unwrap_or_default(),
+            started_at: s(r, "run_started_at").or_else(|| s(r, "created_at")).unwrap_or_default(),
+            jobs: jobs
+                .iter()
+                .map(|j| Job {
+                    id: j["id"].as_u64().unwrap_or(0),
+                    name: s(j, "name").unwrap_or_default(),
+                    conclusion: s(j, "conclusion"),
+                    started_at: s(j, "started_at"),
+                    completed_at: s(j, "completed_at"),
+                    labels: j["labels"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                    steps: j["steps"]
+                        .as_array()
+                        .map(|st| {
+                            st.iter()
+                                .map(|x| Step {
+                                    name: s(x, "name").unwrap_or_default(),
+                                    conclusion: s(x, "conclusion"),
+                                    started_at: s(x, "started_at"),
+                                    completed_at: s(x, "completed_at"),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    ..Job::default()
+                })
+                .collect(),
+        });
+    }
+    annotate(&gh, &mut snap)?;
+    fetch_logs(&gh, &mut snap)?;
+    let usage = gh.json(&format!("repos/{repo}/actions/cache/usage"))?.unwrap_or_default();
+    let limit = gh.json(&format!("repos/{repo}/actions/cache/storage-limit"))?.unwrap_or_default();
+    snap.cache = CacheUsage {
+        used_bytes: usage["active_caches_size_in_bytes"].as_u64().unwrap_or(0),
+        limit_bytes: limit["max_cache_size_gb"].as_u64().unwrap_or(10) * 1024 * 1024 * 1024,
+    };
+    snap.fixes = find_fixes(&gh, &snap)?;
+    let calls = gh.calls();
+    Ok((snap, calls))
+}
+
+fn remaining_calls(gh: &Gh) -> Option<(usize, String)> {
+    let v = gh.json("rate_limit").ok()??;
+    let core = &v["resources"]["core"];
+    let left = core["remaining"].as_u64()? as usize;
+    let reset = chrono::DateTime::from_timestamp(core["reset"].as_i64()?, 0)?.with_timezone(&chrono::Local).format("%-I:%M %p").to_string();
+    Some((left, reset))
+}
+
+/// Annotations of every failed, cancelled or timed-out job that ran, plus the
+/// 12 newest successes over a minute per job identity (false greens, cache rates).
+fn annotate(gh: &Gh, snap: &mut Snapshot) -> anyhow::Result<()> {
+    let mut want: Vec<(usize, usize)> = Vec::new();
+    let mut per_ident: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    for (ri, r) in snap.runs.iter().enumerate() {
+        for (ji, j) in r.jobs.iter().enumerate() {
+            let dur = detect::job_secs(j);
+            match j.conclusion.as_deref() {
+                Some("failure" | "timed_out" | "cancelled") if !j.steps.is_empty() && dur > 0.0 => want.push((ri, ji)),
+                Some("success") if dur > 60.0 => per_ident.entry(detect::ident(&j.name)).or_default().push((ri, ji)),
+                _ => {}
+            }
+        }
+    }
+    for mut list in per_ident.into_values() {
+        list.sort_by(|a, b| snap.runs[b.0].jobs[b.1].completed_at.cmp(&snap.runs[a.0].jobs[a.1].completed_at));
+        want.extend(list.into_iter().take(12));
+    }
+    let got = par(&want, |&(ri, ji)| -> anyhow::Result<Vec<Annotation>> {
+        let id = snap.runs[ri].jobs[ji].id;
+        let v = gh.json(&format!("repos/{}/check-runs/{id}/annotations?per_page=100", gh.repo))?;
+        Ok(v.and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|a| Annotation {
+                level: s(a, "annotation_level").unwrap_or_default(),
+                message: s(a, "message").unwrap_or_default().chars().take(400).collect(),
+            })
+            .collect())
+    })?;
+    for ((ri, ji), a) in want.into_iter().zip(got) {
+        snap.runs[ri].jobs[ji].annotations = a;
+    }
+    Ok(())
+}
+
+fn fetch_logs(gh: &Gh, snap: &mut Snapshot) -> anyhow::Result<()> {
+    let h = Heur::new(snap);
+    let mut want: Vec<(usize, usize)> = Vec::new();
+    let mut seen_gate: HashSet<(String, String)> = HashSet::new();
+    let mut heavy: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    for (ri, r) in snap.runs.iter().enumerate() {
+        let fan = detect::fan_in(r);
+        if h.is_default_push(r) && r.conclusion.as_deref() == Some("failure") {
+            for (ji, j) in r.jobs.iter().enumerate() {
+                if j.conclusion.as_deref() == Some("failure") && Some(ji) != fan {
+                    want.push((ri, ji));
+                }
+            }
+        }
+        if let Some(f) = fan
+            && detect::gate_candidate(r, f)
+            && seen_gate.insert((detect::ident(&r.jobs[f].name), r.event.clone()))
+        {
+            want.push((ri, f));
+        }
+        for (ji, j) in r.jobs.iter().enumerate() {
+            if j.conclusion.as_deref() == Some("success") {
+                heavy.entry(detect::ident(&j.name)).or_default().push((ri, ji));
+            }
+        }
+    }
+    // Peak memory: for each job that ever ran 5+ minutes, its slowest success
+    // of each day and its newest success (step names may hide the heavy work).
+    let runs = &snap.runs;
+    let job = |&(ri, ji): &(usize, usize)| &runs[ri].jobs[ji];
+    for list in heavy.into_values() {
+        if !list.iter().any(|k| detect::job_secs(job(k)) >= 300.0) {
+            continue;
+        }
+        let mut days: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for k in &list {
+            let day = job(k).completed_at.as_deref().unwrap_or("").chars().take(10).collect::<String>();
+            if days.get(&day).is_none_or(|d| detect::job_secs(job(k)) > detect::job_secs(job(d))) {
+                days.insert(day, *k);
+            }
+        }
+        want.extend(days.into_values());
+        want.extend(list.iter().copied().max_by(|a, b| job(a).completed_at.cmp(&job(b).completed_at)));
+    }
+    let mut greens: Vec<usize> =
+        (0..snap.runs.len()).filter(|&ri| h.is_default_push(&snap.runs[ri]) && snap.runs[ri].conclusion.as_deref() == Some("success")).collect();
+    greens.sort_by(|a, b| snap.runs[*b].created_at.cmp(&snap.runs[*a].created_at));
+    for ri in greens.into_iter().take(5) {
+        for (ji, j) in snap.runs[ri].jobs.iter().enumerate() {
+            if j.conclusion.as_deref() == Some("success") && !detect::test_steps(j).is_empty() {
+                want.push((ri, ji));
+            }
+        }
+    }
+    want.sort_unstable();
+    want.dedup();
+    let got = par(&want, |&(ri, ji)| -> anyhow::Result<Vec<String>> {
+        let id = snap.runs[ri].jobs[ji].id;
+        Ok(gh.raw(&format!("repos/{}/actions/jobs/{id}/logs", gh.repo))?.map(|t| log_lines(&t)).unwrap_or_default())
+    })?;
+    for ((ri, ji), l) in want.into_iter().zip(got) {
+        snap.runs[ri].jobs[ji].log = l;
+    }
+    Ok(())
+}
+
+/// For each failed job of a red default-branch push, the next green run of
+/// the same workflow and the commit in between that touched the failing file.
+fn find_fixes(gh: &Gh, snap: &Snapshot) -> anyhow::Result<Vec<Fix>> {
+    let h = Heur::new(snap);
+    let mut dflt: Vec<&Run> = snap.runs.iter().filter(|r| h.is_default_push(r)).collect();
+    dflt.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    let mut todo = Vec::new();
+    for r in &dflt {
+        if r.conclusion.as_deref() != Some("failure") {
+            continue;
+        }
+        let fan = detect::fan_in(r);
+        for (ji, j) in r.jobs.iter().enumerate() {
+            if j.conclusion.as_deref() != Some("failure") || Some(ji) == fan || detect::is_infra(j) {
+                continue;
+            }
+            let id = detect::ident(&j.name);
+            let green = dflt.iter().find(|g| {
+                g.created_at > r.created_at
+                    && g.path == r.path
+                    && g.jobs.iter().any(|x| detect::ident(&x.name) == id && x.conclusion.as_deref() == Some("success"))
+            });
+            todo.push((*r, j, green.map(|g| g.sha.clone())));
+        }
+    }
+    par(&todo, |(r, j, green)| -> anyhow::Result<Fix> {
+        let (error, file) = detect::first_error(j);
+        let step = j.steps.iter().find(|s| s.conclusion.as_deref() == Some("failure")).map(|s| s.name.clone());
+        let mut fix = Fix { run_id: r.id, job: j.name.clone(), step, error, file: file.clone(), green_sha: green.clone(), ..Fix::default() };
+        let Some(green) = green else { return Ok(fix) };
+        let cmp = gh.json(&format!("repos/{}/compare/{}...{green}", gh.repo, r.sha))?.unwrap_or_default();
+        let files: Vec<String> = cmp["files"].as_array().map(|f| f.iter().filter_map(|x| s(x, "filename")).collect()).unwrap_or_default();
+        let shas: Vec<String> = cmp["commits"].as_array().map(|c| c.iter().filter_map(|x| s(x, "sha")).collect()).unwrap_or_default();
+        fix.range_files = files.clone();
+        let hit = file.as_deref().and_then(|p| files.iter().find(|f| *f == p || f.ends_with(&format!("/{p}")) || p.ends_with(&format!("/{f}"))));
+        if let Some(hit) = hit {
+            let touching = gh.json(&format!("repos/{}/commits?sha={green}&path={hit}&per_page=100", gh.repo))?.unwrap_or_default();
+            let oldest = touching.as_array().into_iter().flatten().filter_map(|c| s(c, "sha")).filter(|c| shas.contains(c)).last();
+            if let Some(sha) = oldest {
+                let c = gh.json(&format!("repos/{}/commits/{sha}", gh.repo))?.unwrap_or_default();
+                let cfiles = c["files"].as_array().cloned().unwrap_or_default();
+                fix.commit = Some(sha);
+                fix.commit_files = cfiles.iter().filter_map(|f| s(f, "filename")).collect();
+                fix.changed = cfiles
+                    .iter()
+                    .filter_map(|f| s(f, "patch"))
+                    .flat_map(|p| p.lines().map(str::to_string).collect::<Vec<_>>())
+                    .filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---"))
+                    .map(|l| l[1..].trim().chars().take(200).collect::<String>())
+                    .filter(|l| !l.is_empty())
+                    .take(200)
+                    .collect();
+            }
+        }
+        Ok(fix)
+    })
+}

@@ -1,0 +1,318 @@
+//! `cas ci audit`: read-only GitHub Actions history analyzer (cas-3cb68).
+//!
+//! Reads runs, jobs, steps, annotations and selected logs through `gh api`,
+//! changes nothing, and reports nine language-agnostic CI pitfalls with the
+//! three costliest fixes first.
+
+mod collect;
+mod detect;
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use anyhow::Context;
+use chrono::{Duration, NaiveDate, Utc};
+use clap::{Args, Subcommand};
+use serde::Serialize;
+
+use super::Cli;
+use collect::Snapshot;
+use detect::Findings;
+
+#[derive(Subcommand)]
+pub enum CiCommands {
+    /// Report CI pitfalls from a repository's GitHub Actions history (read-only)
+    Audit(AuditArgs),
+}
+
+#[derive(Args)]
+pub struct AuditArgs {
+    /// GitHub repository as owner/name; defaults to this checkout's repository
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// Days of history to read, ending at --until
+    #[arg(long, default_value_t = 7)]
+    pub days: u32,
+    /// Last UTC day to read, YYYY-MM-DD; defaults to today
+    #[arg(long)]
+    pub until: Option<NaiveDate>,
+    /// Write the collected snapshot JSON to this path
+    #[arg(long, hide = true)]
+    pub save: Option<PathBuf>,
+    /// Analyze a saved snapshot instead of calling GitHub
+    #[arg(long, hide = true)]
+    pub load: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct TopFix {
+    detector: &'static str,
+    minutes: f64,
+    fix: String,
+}
+
+#[derive(Serialize)]
+struct Report {
+    repo: String,
+    since: String,
+    until: String,
+    runs: usize,
+    jobs: usize,
+    api_calls: usize,
+    top_fixes: Vec<TopFix>,
+    findings: Findings,
+}
+
+pub fn execute(cmd: &CiCommands, cli: &Cli) -> anyhow::Result<()> {
+    let CiCommands::Audit(args) = cmd;
+    let (snap, calls) = match &args.load {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+            (serde_json::from_str::<Snapshot>(&text).context("parse snapshot")?, 0)
+        }
+        None => {
+            let repo = match &args.repo {
+                Some(repo) => repo.clone(),
+                None => current_repo()?,
+            };
+            let until = args.until.unwrap_or_else(|| Utc::now().date_naive());
+            let since = until - Duration::days(i64::from(args.days.max(1)) - 1);
+            eprintln!("Reading GitHub Actions history of {repo}, {since} to {until} (read-only)...");
+            collect::collect(&repo, since, until)?
+        }
+    };
+    if let Some(path) = &args.save {
+        std::fs::write(path, serde_json::to_string(&snap)?).with_context(|| format!("write {}", path.display()))?;
+    }
+    let report = report(&snap, calls);
+    if cli.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", render(&report));
+    }
+    Ok(())
+}
+
+fn current_repo() -> anyhow::Result<String> {
+    let out = Command::new("gh")
+        .args(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
+        .output()
+        .context("run `gh repo view` (install GitHub CLI)")?;
+    let repo = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    anyhow::ensure!(out.status.success() && !repo.is_empty(), "no GitHub repository here; pass --repo owner/name");
+    Ok(repo)
+}
+
+fn report(snap: &Snapshot, api_calls: usize) -> Report {
+    let findings = detect::analyze(snap);
+    Report {
+        repo: snap.repo.clone(),
+        since: snap.since.clone(),
+        until: snap.until.clone(),
+        runs: snap.runs.len(),
+        jobs: snap.runs.iter().map(|r| r.jobs.len()).sum(),
+        api_calls,
+        top_fixes: top_fixes(&findings),
+        findings,
+    }
+}
+
+/// Gates and greens that let breaks through rank first; then job-minutes.
+fn top_fixes(f: &Findings) -> Vec<TopFix> {
+    let mut trust = Vec::new();
+    if let Some(g) = f.vacuous_gates.first() {
+        trust.push(TopFix {
+            detector: "vacuous_gates",
+            minutes: 0.0,
+            fix: format!(
+                "{} passed {}x on {} with {} of {} jobs skipped; make it fail when its work is skipped",
+                g.job, g.vacuous, g.event, g.jobs_skipped, g.jobs_gated
+            ),
+        });
+    }
+    if let Some(g) = f.false_greens.first() {
+        trust.push(TopFix {
+            detector: "false_greens",
+            minutes: 0.0,
+            fix: format!("{} went green {} of {} times with an error; fail the job on it", g.job, g.with_errors, g.sampled),
+        });
+    }
+    let mut cost = Vec::new();
+    let b = &f.duplicate_builds;
+    if b.extra_minutes > 0.0 {
+        cost.push(TopFix {
+            detector: "duplicate_builds",
+            minutes: b.extra_minutes,
+            fix: format!("up to {} jobs build one push; build once and share the output", b.max_jobs),
+        });
+    }
+    let t = &f.duplicate_tests;
+    if t.extra_minutes > 0.0 {
+        cost.push(TopFix {
+            detector: "duplicate_tests",
+            minutes: t.extra_minutes,
+            fix: format!("{} trees tested more than once; reuse a passing result for the same tree", t.retested),
+        });
+    }
+    if let Some(z) = f.zero_catch.zero.first() {
+        let total: f64 = f.zero_catch.zero.iter().map(|z| z.minutes).sum();
+        cost.push(TopFix {
+            detector: "zero_catch",
+            minutes: total,
+            fix: format!("{} jobs never alone caught a real break ({} {} min); drop or demote them", f.zero_catch.zero.len(), z.job, z.minutes),
+        });
+    }
+    let d = &f.runner_deaths;
+    if d.total > 0 {
+        cost.push(TopFix {
+            detector: "runner_deaths",
+            minutes: d.minutes,
+            fix: format!("{} jobs died on the runner (memory, timeout, lost runner); split or size up the heaviest", d.total),
+        });
+    }
+    let r = &f.default_branch_reds;
+    if r.stale_test > 0 {
+        cost.push(TopFix {
+            detector: "default_branch_reds",
+            minutes: r.stale_minutes,
+            fix: format!("{} of {} red default-branch pushes were stale tests; run changed tests before merge", r.stale_test, r.total),
+        });
+    }
+    let c = &f.cache;
+    if c.timeout_minutes > 0.0 {
+        cost.push(TopFix {
+            detector: "cache",
+            minutes: c.timeout_minutes,
+            fix: format!("jobs timed out on a cold cache ({}% full); trim cache keys", percent(c.used_bytes, c.limit_bytes)),
+        });
+    }
+    cost.sort_by(|a, b| b.minutes.total_cmp(&a.minutes));
+    trust.into_iter().chain(cost).take(3).collect()
+}
+
+fn percent(part: u64, whole: u64) -> u64 {
+    if whole == 0 { 0 } else { part.saturating_mul(100) / whole }
+}
+
+fn n(x: f64) -> String {
+    let digits = format!("{:.0}", x.max(0.0));
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Wrap a line at word boundaries to 80 columns, indenting continuations.
+fn fit(line: String) -> String {
+    let body = line.trim_start_matches(' ');
+    let mut out = " ".repeat(line.len() - body.len());
+    let mut width = out.len();
+    for (i, word) in body.split(' ').enumerate() {
+        let len = word.chars().count();
+        if i > 0 && width + 1 + len > 80 {
+            out.push_str("\n            ");
+            width = 12;
+        } else if i > 0 {
+            out.push(' ');
+            width += 1;
+        }
+        out.push_str(word);
+        width += len;
+    }
+    out
+}
+
+fn render(r: &Report) -> String {
+    let f = &r.findings;
+    let mut lines = Vec::new();
+    let minutes: f64 = r.top_fixes.iter().map(|t| t.minutes).sum();
+    let word = if r.top_fixes.is_empty() { "clean" } else { "fix" };
+    lines.push(format!("{word}: {} top fixes, {} job-minutes, {} {}..{}", r.top_fixes.len(), n(minutes), r.repo, r.since, r.until));
+    for (i, t) in r.top_fixes.iter().enumerate() {
+        let cost = if t.minutes > 0.0 { format!("{} min", n(t.minutes)) } else { "lets breaks in".to_string() };
+        lines.push(format!("{}. {cost}: {}", i + 1, t.fix));
+    }
+    lines.push(String::new());
+    let b = &f.duplicate_builds;
+    lines.push(format!(
+        "a builds    {} pushes built; median {} jobs build a push, max {}; {} extra min",
+        b.pushes, b.median_jobs, b.max_jobs, n(b.extra_minutes)
+    ));
+    let t = &f.duplicate_tests;
+    let selected = t.tests_selected.iter().max().copied().unwrap_or(0);
+    lines.push(format!(
+        "b retests   {} of {} trees tested twice, {} extra min; {} of {} tests run",
+        t.retested, t.trees, n(t.extra_minutes), selected, t.tests_known
+    ));
+    match f.vacuous_gates.first() {
+        Some(g) => lines.push(format!(
+            "c gates     {} passed {} of {} times on {} doing nothing{}",
+            g.job,
+            g.vacuous,
+            g.passes,
+            g.event,
+            g.evidence.as_deref().map(|e| format!(": \"{e}\"")).unwrap_or_default()
+        )),
+        None => lines.push("c gates     0 vacuous passes".to_string()),
+    }
+    for g in f.false_greens.iter().take(2) {
+        lines.push(format!("d greens    {} green {} of {} with \"{}\"", g.job, g.with_errors, g.sampled, g.example));
+    }
+    if f.false_greens.is_empty() {
+        lines.push("d greens    0 green jobs with errors".to_string());
+    }
+    let z = &f.zero_catch;
+    let names: Vec<&str> = z.zero.iter().take(3).map(|j| j.job.as_str()).collect();
+    lines.push(format!("e catches   {} real breaks; 0 unique catches: {}", z.real_reds, names.join(", ")));
+    let d = &f.runner_deaths;
+    let kinds: Vec<String> = d.by_kind.iter().take(3).map(|k| format!("{} {}x {}", k.kind, k.count, k.job)).collect();
+    lines.push(format!("f deaths    {} jobs, {} min: {}", d.total, n(d.minutes), kinds.join("; ")));
+    for p in d.peaks.iter().take(2) {
+        let runner = p.runner_gb.map(|gb| format!(" of a {gb} GB runner")).unwrap_or_else(|| " (self-hosted)".to_string());
+        lines.push(format!("  peak      {} GB{runner} in {}, {} min", p.gb, p.job, p.minutes));
+    }
+    let g = &f.default_branch_reds;
+    lines.push(format!(
+        "g reds      {} red pushes: {} real, {} stale test, {} infra, {} unresolved",
+        g.total, g.real, g.stale_test, g.infra, g.unresolved
+    ));
+    for c in f.critical_path.iter().take(2) {
+        lines.push(format!(
+            "h path      {} {} min (slowest {}); {} sets the wall, {} min",
+            c.workflow.rsplit('/').next().unwrap_or(&c.workflow),
+            c.median_wall_minutes,
+            c.runs,
+            c.wall_job,
+            c.wall_job_median_minutes
+        ));
+    }
+    if f.critical_path.is_empty() {
+        lines.push("h path      no green run".to_string());
+    }
+    let c = &f.cache;
+    let worst = c.jobs.first().map(|j| format!("; {} median {}% hits", j.job, j.median)).unwrap_or_default();
+    lines.push(format!("i cache     {}% full{worst}", percent(c.used_bytes, c.limit_bytes)));
+    lines.push(String::new());
+    lines.push(format!("{} runs, {} jobs, {} API calls, read-only. Details: --json", r.runs, r.jobs, r.api_calls));
+    let mut out: String = lines.into_iter().map(fit).collect::<Vec<_>>().join("\n");
+    out.push('\n');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_fixes_put_gates_that_let_breaks_in_before_minutes() {
+        let r = report(&detect::tests::cassy(), 0);
+        let order: Vec<&str> = r.top_fixes.iter().map(|t| t.detector).collect();
+        assert_eq!(order[..2], ["vacuous_gates", "false_greens"]);
+        assert_eq!(order.len(), 3);
+        assert!(render(&r).lines().all(|l| l.chars().count() <= 80));
+    }
+}
