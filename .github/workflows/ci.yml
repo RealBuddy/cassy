@@ -103,6 +103,7 @@ jobs:
       script-tests-needed: ${{ steps.script-tests.outputs.needed }}
       fast-admission: ${{ steps.classify-diff.outputs.fast-admission }}
       fast-admission-reason: ${{ steps.classify-diff.outputs.fast-admission-reason }}
+      release-pr: ${{ steps.release-pr.outputs.matched }}
       archive-mode: ${{ steps.route.outputs.archive-mode }}
       heavy-pickup-seconds: ${{ steps.route.outputs.heavy-pickup-seconds }}
       run-fast-validation: ${{ steps.tree-dedupe.outputs.run-fast-validation }}
@@ -135,11 +136,25 @@ jobs:
           python3 scripts/ci-script-tests-for-diff.py "${comparison[@]}" \
             --provisioned --github-output "$GITHUB_OUTPUT"
 
+      # cas-3169: the one pull_request that runs the real Fast Validation
+      # pipeline, like a main push, is a release PR (release/v* from this
+      # repository into the default branch). No merge queue vouches for its
+      # tree any more, and the ruleset requires the check. Every other pull
+      # request keeps the cheap admission receipt.
+      - id: release-pr
+        if: >-
+          github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.base_ref == github.event.repository.default_branch
+          && startsWith(github.head_ref, 'release/v')
+        run: echo 'matched=true' >> "$GITHUB_OUTPUT"
+
       - id: route
         if: >-
           steps.classify-diff.outputs.class != 'docs-only'
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
           || github.event_name == 'merge_group'
+          || steps.release-pr.outputs.matched == 'true'
           || (github.event_name == 'push'
           && (github.ref == 'refs/heads/main'
           || startsWith(github.ref, 'refs/heads/factory/')
@@ -148,6 +163,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REPOSITORY: ${{ github.repository }}
+          RELEASE_PR: ${{ steps.release-pr.outputs.matched }}
           SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
           GH_TOKEN: ${{ github.token }}
         # cas-dab7: only the suite archive may use the soundwave heavy slots;
@@ -155,9 +171,11 @@ jobs:
         # canonical main push routes there, a queue entry opts in, and either
         # goes hosted at once while another run holds the slot. cas-ceca: a
         # factory push routes there only while no run holds it, and a main
-        # push waits out a factory build, which yields to it.
+        # push waits out a factory build, which yields to it. cas-3169: a
+        # release PR routes like a main push.
         run: |
-          if [[ ( "$EVENT_NAME:$REF" == push:refs/heads/main || "$EVENT_NAME:$REF" == push:refs/heads/factory/* ) \
+          if [[ ( "$EVENT_NAME:$REF" == push:refs/heads/main || "$EVENT_NAME:$REF" == push:refs/heads/factory/* \
+                  || "$EVENT_NAME:$RELEASE_PR" == pull_request:true ) \
                 && "$REPOSITORY" == Richards-LLC/cassy ]] \
               || [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == local ]]; then
             ./scripts/heavy-suite-archive.sh route
@@ -175,6 +193,7 @@ jobs:
           steps.classify-diff.outputs.class != 'docs-only'
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
           || github.event_name == 'merge_group'
+          || steps.release-pr.outputs.matched == 'true'
           || (github.event_name == 'push'
           && (github.ref == 'refs/heads/main'
           || startsWith(github.ref, 'refs/heads/factory/')
@@ -747,6 +766,7 @@ jobs:
       && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
+      || needs.ci-diff.outputs.release-pr == 'true'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/heads/factory/')
@@ -903,6 +923,7 @@ jobs:
       && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
+      || needs.ci-diff.outputs.release-pr == 'true'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/heads/factory/')
@@ -998,6 +1019,7 @@ jobs:
       && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
+      || needs.ci-diff.outputs.release-pr == 'true'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/heads/factory/')
@@ -1262,21 +1284,24 @@ jobs:
       CARGO_PROFILE_DEV_STRIP: debuginfo
       CARGO_PROFILE_TEST_STRIP: debuginfo
     steps:
+      # cas-3169: a release PR builds the head the shards test, not the merge ref.
       - uses: actions/checkout@v5
         with:
           submodules: recursive
           fetch-depth: 0
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Verify self-hosted archive trust boundary
         env:
           SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
+          RELEASE_PR: ${{ needs.ci-diff.outputs.release-pr }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
             push:refs/heads/main | push:refs/heads/factory/*) ;;
             merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = local ;;
+            pull_request:refs/pull/*) test "$RELEASE_PR" = true ;;
             *) echo "self-hosted route received an untrusted run: $GITHUB_EVENT_NAME $GITHUB_REF" >&2; exit 1 ;;
           esac
           ./scripts/check-cassy-actions-runner-isolation.sh
@@ -1375,6 +1400,7 @@ jobs:
       && needs.ci-diff.outputs.run-fast-validation == 'true'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || github.event_name == 'merge_group'
+      || needs.ci-diff.outputs.release-pr == 'true'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
       || startsWith(github.ref, 'refs/heads/factory/')
@@ -1657,13 +1683,15 @@ jobs:
             *) echo "::error::Selected script suites did not pass: $SCOPED"; exit 1 ;;
           esac
 
-      - name: Admit protected PR to merge-queue validation
-        if: github.event_name == 'pull_request' || needs.ci-diff.result != 'success'
+      # cas-3169: only a release PR runs the real pipeline; there is no merge
+      # queue to validate any other pull request's tree.
+      - name: Admit a pull request that is not a release PR
+        if: (github.event_name == 'pull_request' && needs.ci-diff.outputs.release-pr != 'true') || needs.ci-diff.result != 'success'
         env:
           CI_DIFF: ${{ needs.ci-diff.result }}
         run: |
           test "$CI_DIFF" = success
-          echo "Fast Validation is deferred to the canonical merge-queue tree."
+          echo "Fast Validation runs the real pipeline only for release PRs and pushes; this pull request is admitted without it."
 
       - name: Reject failed docs-only dependencies
         if: >-
@@ -1685,7 +1713,7 @@ jobs:
 
       - name: Require every Fast Validation lane to pass
         if: >-
-          github.event_name != 'pull_request'
+          (github.event_name != 'pull_request' || needs.ci-diff.outputs.release-pr == 'true')
           && needs.ci-diff.outputs.class != 'docs-only'
           && needs.ci-diff.outputs.run-fast-validation == 'true'
         env:
