@@ -202,10 +202,13 @@ impl ReviewedDelivery {
             || (crate::qa_batch::release_close::delivery_base(repo, &candidate.source_sha, target).is_some()
                 && task.deliverables.factory_branch_start.as_ref().is_some_and(|start|
                     start.work_target.target_branch == candidate.target_branch));
+        // cas-b811: a correction pushed onto the parked lane is what the
+        // candidate reviewed and the merge landed. The parked anchor must sit
+        // inside that reviewed source; a later or unrelated anchor still refuses.
         if candidate.task_id != task.id
             || !target_matches
-            || task.deliverables.factory_branch_anchor.as_deref()
-                != Some(candidate.source_sha.as_str())
+            || !task.deliverables.factory_branch_anchor.as_deref()
+                .is_some_and(|anchor| git_commit_is_ancestor(repo, anchor, &candidate.source_sha))
             || !git_commit_is_ancestor(repo, &candidate.source_sha, &landed)
             || !git_stdout_lines(
                 repo,

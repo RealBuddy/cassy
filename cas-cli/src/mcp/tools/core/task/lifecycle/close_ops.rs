@@ -30142,7 +30142,7 @@ mod merge_state_gate_tests {
     async fn queue_landed_premerge_candidate_closes_cas_192b0() {
         use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store, open_worktree_store};
         use cas_types::{Agent, AgentRole, VerificationProofBoundary, WorkTarget, Worktree};
-        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate"] {
+        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate", "corrected-after-park"] {
             let mut env = TestEnvGuard::temp_home();
             let (dir, _bare) = handoff_repo();
             let p = dir.path();
@@ -30175,6 +30175,14 @@ mod merge_state_gate_tests {
                 std::fs::write(p.join("changelog.d/cas-fee3.md"), "### Fixed\n- proof entry\n").unwrap();
                 git(p, &["add", ".claude/CODEMAP.md", "changelog.d/cas-fee3.md"]);
             }
+            // cas-b811: the worker parked A, then pushed correction B onto
+            // the lane; the candidate reviewed and the merge landed B.
+            let parked = (row == "corrected-after-park").then(|| {
+                std::fs::write(p.join("first.rs"), "// first parked delivery\n").unwrap();
+                git(p, &["add", "first.rs"]);
+                git(p, &["commit", "-qm", "fix(cas-fee3): first parked delivery"]);
+                head_sha(p)
+            });
             std::fs::write(p.join("seed.txt"), "new\nmiddle\nbase\n").unwrap();
             git(p, &["add", "seed.txt"]);
             std::fs::write(p.join(".gitignore"), ".cas/\n").unwrap();
@@ -30219,7 +30227,7 @@ mod merge_state_gate_tests {
             let mut task = worker_task("worker");
             task.id = "cas-fee3".into(); task.status = TaskStatus::AwaitingMerge;
             task.risk = vec![TaskRisk::None]; task.worktree_id = Some(worktree.id.clone());
-            task.deliverables.factory_branch_anchor = Some(source.clone());
+            task.deliverables.factory_branch_anchor = Some(parked.clone().unwrap_or_else(|| source.clone()));
             task.deliverables.parked_branch = Some("factory/worker".into());
             task.deliverables.work_target = Some(WorkTarget { repo_selector: "project:cas-192b0-fixture".into(), target_branch: "main".into() });
             if row == "methodology-cleared" { task.execution_note = Some("no-code".into()); }
@@ -30283,7 +30291,11 @@ mod merge_state_gate_tests {
                 tasks.update(&task).unwrap();
             }
             assert_ne!(landed, candidate.proof.head_commit);
-            if matches!(row, "queue-landed" | "methodology-cleared" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target") {
+            if row == "corrected-after-park" {
+                let parents = |sha: &str| (1..=2).map(|n| resolve_branch_sha(p, &format!("{sha}^{n}"))).collect::<Vec<_>>();
+                assert_eq!(parents(&landed), parents(&candidate.proof.head_commit));
+            }
+            if matches!(row, "queue-landed" | "methodology-cleared" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park") {
                 assert_eq!(resolve_branch_sha(p, &format!("{landed}^{{tree}}")).unwrap(), candidate.tree);
             }
             if row == "queue-target-progress" {
@@ -30362,7 +30374,7 @@ mod merge_state_gate_tests {
                     }
                     assert_eq!(
                         reviewed.merge_refusal(p, &task, "main", Some(&landed)).is_none(),
-                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target"), "containment guard: {row}",
+                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park"), "containment guard: {row}",
                     );
                 },
                 _ => panic!("missing task-bound review: {row}"),
@@ -30439,7 +30451,7 @@ mod merge_state_gate_tests {
             req.supervisor_override = Some(true); req.reason = Some("Reviewed queue delivery; scoped proof deferred to fixture assembly".into());
             let result = core.cas_task_close(Parameters(req)).await;
             let closed = tasks.get(&task.id).unwrap();
-            assert_eq!(closed.status == TaskStatus::Closed, matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target"), "{row}: {result:?}");
+            assert_eq!(closed.status == TaskStatus::Closed, matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park"), "{row}: {result:?}");
             assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id,
                 "close cannot silently replace the reviewed dispatch: {row}");
         }
