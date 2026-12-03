@@ -1623,6 +1623,18 @@ fn collect_script(
                     }
                 }
             }
+            // Directories this command only adds children to: the destination
+            // of mv/cp/install, or what mkdir is asked to make. Expanded as the
+            // targets are, so `"$HOME/Downloads/"` is a sink as `~/Downloads/` is.
+            let sink_words: Vec<&String> = match name {
+                Some("mv" | "cp" | "install") => words.last().into_iter().collect(),
+                Some("mkdir") => words.iter().collect(),
+                _ => Vec::new(),
+            };
+            let sinks: Vec<String> = sink_words
+                .into_iter()
+                .flat_map(|word| expand_factory_shell_word(word, &values))
+                .collect();
             for directory in &statement_dirs {
                 let base = directory.as_deref();
                 for raw in bash_write_targets(&command) {
@@ -1630,9 +1642,7 @@ fn collect_script(
                         let path = rooted(&raw, base, original)?;
                         let redirection = (!Path::new(&path).is_absolute()
                             && relative_redirections.contains(&raw)).then(|| raw.clone());
-                        if matches!(name, Some("mv" | "cp" | "install"))
-                            && words.last().is_some_and(|destination| destination == &raw)
-                        {
+                        if sinks.contains(&raw) {
                             effects.directory_sinks.insert(path.clone());
                         }
                         effects.writes.push((path, redirection));

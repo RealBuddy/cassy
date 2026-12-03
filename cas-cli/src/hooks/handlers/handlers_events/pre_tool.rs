@@ -8556,6 +8556,27 @@ mod workspace_contract_tests {
                 && line.contains(&format!("\"root\":\"{}\"", downloads.display()))), "{mode}: {log}");
         }
 
+        // GH #2509: the folder the denial lists as a create root admits the
+        // documented copy however the shell spells it. A folder that is no root
+        // stays refused through the same spellings.
+        let documents = home.join("Documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        for command in [
+            "cp report.pdf notes.md ~/Downloads/",
+            "cp report.pdf notes.md \"$HOME/Downloads/\"",
+            "cp report.pdf notes.md ${HOME}/Downloads",
+            "mkdir -p \"$HOME/Downloads\" && cp report.pdf \"$HOME/Downloads/\"",
+            "mkdir -p ~/Downloads",
+        ] {
+            assert_ne!(decision(&bash_input(command, &worktree)), "deny", "{command}");
+        }
+        for command in [
+            "cp report.pdf notes.md \"$HOME/Documents/\"",
+            "mkdir -p \"$HOME/Documents\"",
+        ] {
+            assert_eq!(decision(&bash_input(command, &worktree)), "deny", "{command}");
+        }
+
         // The operator's `cas config set` from $HOME resolves the user store.
         crate::cli::config::operator_ops::set_project_write_roots(
             "~/.cas/qa-rig", &home.join(".cas"), "0::/user.slice/tab.scope",
