@@ -12,7 +12,10 @@
 //!    the recorded `delivery_pr_number` or a bounded `gh pr view`, then applies
 //!    the same [`merge_gate`] at the PR's head commit. Raw `gh pr merge`
 //!    commands additionally refuse observed pending/failed PR-head checks,
-//!    independently of QA settings and GitHub branch protection.
+//!    independently of QA settings and GitHub branch protection. A raw merge
+//!    into the production branch also needs the exact-candidate batch-QA
+//!    receipt for the PR's current base and head, with the head pinned
+//!    (cas-fbe2, code G-173).
 //! 2. **Repository side (opt-in, `qa.github_status`).** Cassy publishes the
 //!    commit status [`QA_STATUS_CONTEXT`] on every delivered head: pending
 //!    while a round is open, success once it passes or is waived (or when the
@@ -545,18 +548,170 @@ fn pr_ci_refusal(cwd: &Path, merge: &GithubMerge) -> Option<String> {
     )))
 }
 
+/// A pull request's base branch, base commit and head commit, as GitHub reports them now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrBase {
+    target: String,
+    base_sha: String,
+    head_sha: String,
+}
+
+fn gh_pr_base(cwd: &Path, repo: Option<&str>, selector: Option<&str>) -> Result<PrBase, String> {
+    let mut command = Command::new(gh_bin());
+    command.args(["pr", "view"]);
+    if let Some(selector) = selector {
+        command.arg(selector);
+    }
+    if let Some(repo) = repo {
+        command.args(["--repo", repo]);
+    }
+    command
+        .args(["--json", "baseRefName,baseRefOid,headRefOid"])
+        .current_dir(cwd);
+    let stdout = run_bounded_detailed(command, GH_LOOKUP_TIMEOUT)?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout)
+        .map_err(|error| format!("`gh pr view` returned unreadable JSON: {error}"))?;
+    let field = |name: &str| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(|field| field.trim().to_string())
+            .filter(|field| !field.is_empty())
+    };
+    match (field("baseRefName"), field("baseRefOid"), field("headRefOid")) {
+        (Some(target), Some(base_sha), Some(head_sha)) => Ok(PrBase { target, base_sha, head_sha }),
+        _ => Err("`gh pr view` returned no baseRefName/baseRefOid/headRefOid".to_string()),
+    }
+}
+
+/// The one static full SHA a numbered REST merge pins with a `sha=<40 hex>`
+/// field. Duplicate, dynamic, `@file` and request-body pins resolve to nothing.
+fn rest_sha_pin(statement: &str) -> Option<String> {
+    let mut pins = statement.split_whitespace().filter_map(|token| {
+        token
+            .trim_matches(|ch: char| matches!(ch, '\'' | '"' | '`'))
+            .strip_prefix("sha=")
+    });
+    let pin = pins.next()?;
+    (pins.next().is_none() && pin.len() == 40 && pin.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| pin.to_ascii_lowercase())
+}
+
+fn production_refusal(detail: &str) -> String {
+    crate::gates::tag(
+        "G-173",
+        format!(
+            "{detail}\nA raw GitHub merge of a production-branch PR that carries a deferred rendered \
+             delivery needs the browser-walk PASS receipt for this exact source, base and merged tree, \
+             and must pin the PR head it was walked at (`gh pr merge --match-head-commit <head sha>`, \
+             or `-f sha=<head sha>` on the REST merge)."
+        ),
+    )
+}
+
+/// cas-fbe2: a raw merge into the production branch needs the same exact-candidate
+/// batch-QA admission as `worktree_merge` (`production::admit_scoped`), computed from the
+/// PR's current base and head, and must pin the head it was admitted at. Only a project
+/// with deferred rendered deliveries has a candidate to admit; a PR into any other
+/// branch, or one carrying none of them, is untouched. A merge Cassy cannot map to a PR
+/// or read the base of fails closed, because it could be the production merge. Unreadable
+/// Cassy state fails open to the close backstop, like the rest of this guard.
+// gate[G-173 pre-tool]: Raw PR merge into production needs the exact-candidate browser-walk receipt and a head pin
+fn production_candidate_refusal(cas_root: &Path, cwd: &Path, merge: &GithubMerge) -> Option<String> {
+    let Ok(deferred) = cas_store::production_qa_batch_deferrals(cas_root) else {
+        return None;
+    };
+    if deferred.is_empty() {
+        return None;
+    }
+    if let (Some(named), Some(origin)) = (merge.repo.as_deref().and_then(repo_slug), origin_slug(cwd))
+        && named != origin
+    {
+        return None;
+    }
+    let selector = match &merge.selector {
+        MergeSelector::Number(number) => Some(number.to_string()),
+        MergeSelector::Branch(branch) => Some(branch.clone()),
+        MergeSelector::CurrentBranch => None,
+        MergeSelector::Unresolvable(why) => {
+            return Some(production_refusal(&format!(
+                "PRODUCTION_BATCH_QA_SCOPE_UNRESOLVED: `{}` merges a PR Cassy cannot map to a candidate ({why}); name the PR by number.",
+                merge.statement
+            )));
+        }
+    };
+    let pr = match gh_pr_base(cwd, merge.repo.as_deref(), selector.as_deref()) {
+        Ok(pr) => pr,
+        Err(error) => {
+            return Some(production_refusal(&format!(
+                "PRODUCTION_BATCH_QA_SCOPE_UNRESOLVED: could not read the base and head of the PR `{}` merges ({error}).",
+                merge.statement
+            )));
+        }
+    };
+    let scope = match crate::qa_batch::production::affected(
+        cas_root,
+        cwd,
+        &pr.target,
+        &pr.base_sha,
+        &pr.head_sha,
+    ) {
+        Ok(scope) if scope.is_empty() => return None,
+        Ok(scope) => scope,
+        Err(error) => {
+            return Some(production_refusal(&format!(
+                "PRODUCTION_BATCH_QA_SCOPE_UNRESOLVED candidate_sha={}: {error}. Fetch the PR's base and head into this checkout and retry.",
+                pr.head_sha
+            )));
+        }
+    };
+    let candidate = match crate::qa_batch::production::merge_tree_candidate(cwd, &pr.base_sha, &pr.head_sha) {
+        Ok(candidate) => candidate,
+        Err(error) => return Some(production_refusal(&error)),
+    };
+    if let Err(error) =
+        crate::qa_batch::production::admit_scoped(cas_root, &candidate, None, None, &scope)
+    {
+        return Some(production_refusal(&error));
+    }
+    let pinned = match merge.transport {
+        MergeTransport::PrCommand => merge.match_head.clone(),
+        MergeTransport::Api => rest_sha_pin(&merge.statement),
+    };
+    if !pinned.is_some_and(|pin| pin.eq_ignore_ascii_case(&pr.head_sha)) {
+        return Some(production_refusal(&format!(
+            "PRODUCTION_RAW_MERGE_PIN_REQUIRED head_sha={}: this command does not pin the PR head the receipt covers.",
+            pr.head_sha
+        )));
+    }
+    None
+}
+
 /// Pre-tool guard for raw GitHub merges, for every role: the refusal when a
 /// merge would integrate a QA-bound delivery whose PR head has no passed or
 /// waived round. Raw PR merge commands also read current-head CI, even when
 /// independent QA is disabled; API merges retain their existing QA policy.
-/// Unreadable Cassy state fails open to the close backstop, like the git
-/// guard; a PR that cannot be mapped while a round is open fails closed.
+/// A production-branch merge also needs its exact-candidate receipt
+/// ([`production_candidate_refusal`]) whatever the QA settings. Unreadable Cassy state
+/// fails open to the close backstop, like the git guard; a PR that cannot be mapped
+/// while a round is open fails closed.
 pub fn github_merge_refusal(cas_root: &Path, cwd: &Path, command: &str) -> Option<String> {
     let merges = github_merges_in(command);
     if merges.is_empty() {
         return None;
     }
-    if let Some(refusal) = merges.iter().find_map(|merge| pr_ci_refusal(cwd, merge)) {
+    let ci = merges.iter().find_map(|merge| pr_ci_refusal(cwd, merge));
+    // The CI refusal only warns, so a production refusal travels with it, not behind it.
+    if let Some(production) = merges
+        .iter()
+        .find_map(|merge| production_candidate_refusal(cas_root, cwd, merge))
+    {
+        return Some(match ci {
+            Some(ci) => format!("{ci}\n\n{production}"),
+            None => production,
+        });
+    }
+    if let Some(refusal) = ci {
         return Some(refusal);
     }
     let config = crate::config::Config::load(cas_root).ok()?;
