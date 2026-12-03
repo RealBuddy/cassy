@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Route ci.yml's macOS Check and Commander journeys (cas-e870). Writes
+# Route ci.yml's Commander journeys (cas-e870). Writes
 # mac-runner=true to $GITHUB_OUTPUT only when one of prowl's cas-mac-runner
 # slots starts a no-op probe run (mac-ci-runner-probe.yml) within
 # MAC_PROBE_WAIT_SECONDS. GitHub never reassigns a job queued on an offline

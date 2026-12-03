@@ -1,7 +1,7 @@
 name: Mac CI runner probe
 
 # cas-e870: ci.yml's ci-diff dispatches this no-op (scripts/mac-ci-route.sh)
-# and routes the macOS Check and Commander journeys to prowl's cas-mac-runner
+# and routes the Commander journeys to prowl's cas-mac-runner
 # slots only if a slot starts it in time. GitHub never reassigns a job queued
 # on an offline self-hosted runner, so an unstarted probe is cancelled and
 # those lanes stay hosted.

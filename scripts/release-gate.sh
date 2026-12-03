@@ -272,11 +272,13 @@ case "$integration_proof" in
         ;;
 esac
 [[ "$no_reuse" == true ]] || integration_proof=''
-# Rows the merge queue's successful run executed on its exact tree: the CI
-# script tiers and Commander web checks (preflight), the workspace suite from
-# an archive in a plain checkout (shards), and doctests. macOS Check no longer
-# runs on merge_group; the standalone gate must prove macos-check itself.
-readonly merge_queue_rows=' ci-script-tests hub-web-tests hub-web-dist-drift hub-web-visual-qa fixture-paths nextest doctests archive-mode '
+# Rows the merge queue's successful run executed on its exact tree: the
+# Commander web checks (light lane) and the workspace suite from an archive in
+# a plain checkout (shards). macOS Check no longer runs on merge_group; the
+# standalone gate must prove macos-check itself. cas-4d76: CI deleted the
+# doctests job and made the CI-tier script suites advisory, so a green queue
+# run proves neither; the gate runs doctests and ci-script-tests itself.
+readonly merge_queue_rows=' hub-web-tests hub-web-dist-drift hub-web-visual-qa fixture-paths nextest archive-mode '
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 

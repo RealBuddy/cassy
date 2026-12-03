@@ -381,7 +381,7 @@ else
 fi
 rm -f "$bridge_untouched_output"
 
-required_pr_jobs=(fast-validation macos-check)
+required_pr_jobs=(fast-validation)
 
 if [[ -x "$verified" ]]; then
     printf 'ok   verified-test receipt wrapper is executable\n'

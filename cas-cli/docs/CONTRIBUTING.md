@@ -3556,8 +3556,8 @@ inside the unchanged forty-five-minute job. Interrupted or failed preparation
 leaves explicit unresolved identities and keeps the lane red. Lane receipts are
 published as `lane-impact-*`, outside the selector's failure history.
 The merge queue calls `full-validation.yml` and its reusable `ci.yml` graph:
-preflight, one job for script/CI tiers, Commander web and the Slack bridge,
-changed-web journeys in two shards, doctests and the Rust archive with three
+advisory preflight, one job for script/CI tiers, Commander web and the Slack bridge,
+changed-web journeys in two shards and the Rust archive with three
 disjoint shards (cas-9037: a run fits GitHub Free's 20 concurrent hosted jobs). Every selected producer, the default-feature
 queue check and repair-publication step must pass. The outer `Fast Validation`
 context passes only when the graph succeeds. Complete native logs and repair
@@ -3586,7 +3586,9 @@ is `local` (the operator's manual last resort) do the slim jobs, the impact
 build and its test shards run on the local light lane slots (cas-14e0): runner
 slots 3 and 4 (cas-3b5e) carry only the `cas-lane-light` label, so merge-queue
 and release Rust jobs keep slots 1 and 2 (`cas-ci-32core`). The same variable
-sends the merge queue's suite archive build to those heavy slots. The light units run at
+sends the merge queue's suite archive build to the heavy slot, which every
+canonical main push also uses while it is idle (cas-4d76); a busy slot sends
+the run's archive build hosted at once. The light units run at
 `Nice=10`, `CPUWeight=25`, `CPUQuota=200%` and `CARGO_BUILD_JOBS=2`, with no
 sccache; `scripts/install-cassy-actions-runner.sh` provisions them
 (`RUNNER_SLOT=3|4`). `lane.yml` has no pull request trigger, so forks
@@ -3909,9 +3911,9 @@ proof fresh once, recording `integration_proof.source=assembly`.
 The from-main full gate still reuses no row cache, sweep receipt or row proof
 (cas-846f), and refuses `--reuse` and `--only`. It reuses only the recorded
 integration proof, through `CAS_RELEASE_GATE_INTEGRATION_PROOF`. A
-`merge-queue` proof stands for the rows the queue ran: `ci-script-tests`,
-`hub-web-tests`, `hub-web-dist-drift`, `hub-web-visual-qa`,
-`fixture-paths`, `nextest`, `doctests` and `archive-mode`. The gate's offline
+`merge-queue` proof stands for the rows the queue ran: `hub-web-tests`,
+`hub-web-dist-drift`, `hub-web-visual-qa`, `fixture-paths`, `nextest` and
+`archive-mode`; the gate runs `ci-script-tests` and `doctests` itself (cas-4d76). The gate's offline
 `assembly-proof.py check-merge-queue` revalidates the receipt: same repository
 and code input, under 24 hours old, the queue-proved commit's tree and code
 input, and that commit an ancestor of HEAD. An `assembly` proof stands for its
@@ -4397,22 +4399,18 @@ Each native shard's first result still independently gates Fast Validation.
 Local script tests exercise runner and HTTP fixtures without creating live issues.
 
 When the queue's successful tree is pushed unchanged to main, the main-push Fast Validation lane
-reuses that receipt and names the validating run. `macOS Check` is advisory and
-never runs on `merge_group` (cas-04c3): GitHub-hosted runner non-acquisition
-must not eject a green release. Its existing non-queue routes remain: a cheap
-protected-PR notice, main-push Darwin cache maintenance, tag pushes, schedules
-and dispatches. On a queue-proven main tree, a dependency-cache hit skips Cargo;
-a miss compiles to seed the cache. This does not prove every landed source change
-on Darwin. Release Prebuild's `build-macos` remains the pre-publish macOS proof;
+reuses that receipt and names the validating run. There is no `macOS Check`
+job (cas-04c3 removed it from the queue; cas-4d76 deleted it). Release
+Prebuild's `build-macos` is the pre-publish macOS proof;
 its queue builds are non-required and publication still requires packaged-asset
 audits (see the [release-flow map](../../docs/ci/release-fast-publication.md)).
 Direct pushes, bypass merges, receipt lookup failures, and changed trees still
-run every lane. The non-required full/heavy tier (Clippy, Build Benchmark, and
-both Panic Isolation profiles) belongs only to supervisor-controlled main pushes,
-schedules, or manual dispatches—never factory/*, epic/*, tags, or pull requests.
-Test Compile Guard is the one workspace compile check: it also runs on queue
-entries, and Fast Validation requires it on main pushes and queue entries,
-whose suites run only the affected tests. Keep this policy pinned by
+run every lane. The non-required full/heavy tier (Build Benchmark and both Panic
+Isolation profiles) runs only on schedules or manual dispatches—never factory/*,
+epic/*, tags, or pull requests. Test Compile Guard is the workspace compile check
+for queue entries, whose suites run only the affected tests, and Fast Validation
+requires it there. A main push compiles cas once: its suite archive holds every
+workspace test target (cas-4d76). Keep this policy pinned by
 `scripts/test-ci-test-tiers.sh`, rather than relying on convention.
 [Change-scoped CI](../../docs/ci/test-impact.md) describes selection, additive
 failure history, count/time receipts and full-suite recall measurements. Docs-only

@@ -17,8 +17,8 @@ import tempfile
 ARTIFACT = 'full-gate-receipt'
 WORKFLOW = 'full-validation.yml'
 # fast-validation-light also runs the Slack bridge whenever bridge inputs changed.
-REQUIRED_JOBS = ('fast-validation-preflight', 'fast-validation-light',
-                 'fast-validation-suite-build', 'fast-validation-suite-shards', 'fast-validation-docs')
+# cas-4d76: preflight is advisory and the doctests job is gone.
+REQUIRED_JOBS = ('fast-validation-light', 'fast-validation-suite-build', 'fast-validation-suite-shards')
 
 
 def command(args, cwd=None, output=None):

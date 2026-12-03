@@ -140,8 +140,7 @@ class FullGateReceipts(unittest.TestCase):
 
     def test_full_set_requires_each_producer_and_current_tree(self):
         jobs={name:{'result':'success'} for name in (
-            'fast-validation-preflight','fast-validation-light',
-            'fast-validation-suite-build','fast-validation-suite-shards','fast-validation-docs')}
+            'fast-validation-light','fast-validation-suite-build','fast-validation-suite-shards')}
         evidence=self.root/'evidence'
         def collect(expected=0):
             return self.run_cli('full-collect','--repo',self.repo,'--evidence',evidence,
