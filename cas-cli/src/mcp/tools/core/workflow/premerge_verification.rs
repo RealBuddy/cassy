@@ -297,6 +297,7 @@ mod automatic;
 pub(crate) use automatic::{direct_verdict, waiting_on_exhausted_accounts};
 pub(crate) mod self_review;
 mod review_scope;
+mod lane_ci_results;
 #[cfg(test)]
 pub(crate) use automatic::{launch_with_preparation as launch_verifier_with, prompt as verifier_prompt};
 #[cfg(unix)]
