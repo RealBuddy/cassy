@@ -1065,4 +1065,43 @@ mod tests {
                 .contains(&format!("msg {id},"))
         );
     }
+
+    /// cas-582dd: the daemon types only a wake line for a peer supervisor's
+    /// reply (untyped, daemon-admitted). The turn-start hook must still put
+    /// the reply's body in front of the supervisor; it used to treat the wake
+    /// line as the whole message, receipt the row, and drop the body.
+    #[test]
+    fn peer_answer_woken_by_its_wake_line_surfaces_its_body() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = env(temp.path());
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let body = "I set factory.supervisor_wake_input_budget = 500000 on soundwave";
+        let prompt = format!(
+            "<cas-peer-message v=\"1\" id=\"43a0bfeb\" from=\"agile-hawk-33\" from_agent=\"a1\" \
+             machine=\"soundwave\" repo=\"cas-src\" in_reply_to=\"db4ae45a\" kind=\"answer\" scope=\"user\"/>\n\
+             Supervisor agile-hawk-33@soundwave of another project of your account.\n\n{body}"
+        );
+        let id = match queue
+            .enqueue_idempotent(
+                "peer:agile-hawk-33@soundwave",
+                "snapshot-supervisor",
+                &prompt,
+                Some("snapshot-factory"),
+                Some("peer agile-hawk-33@soundwave: Done"),
+                None,
+                "peer:43a0bfeb",
+                Some(&QueueOrigin::Daemon),
+            )
+            .unwrap()
+        {
+            cas_store::EnqueueIdempotentResult::Created(id) => id,
+            other => panic!("{other:?}"),
+        };
+        let row = queue.peek_all(10).unwrap().into_iter().find(|row| row.id == id).unwrap();
+        let mut hook = input("UserPromptSubmit");
+        hook.user_prompt = Some(wake_line(&row));
+        let surfaced = surface_factory_inbox(Some(&root), &hook).unwrap_or_default();
+        assert!(surfaced.contains(body), "{surfaced}");
+    }
 }
