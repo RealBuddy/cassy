@@ -4956,6 +4956,43 @@ async fn cas_bd5d_provide_from_a_message_send_pairing_settles_the_request_and_it
     assert_eq!(open(), [other, new_reason]);
 }
 
+/// cas-948d7: a Save whose file the hub has since deleted no longer settles
+/// the same request asked again; a Decline keeps settling it.
+#[tokio::test]
+async fn cas_948d7_an_auto_deleted_save_stops_settling_repeats_but_a_decline_keeps_settling() {
+    use crate::ui::factory::OperatorTurnKind::Secret;
+    let fixture = ops_fixture(control_scopes());
+    let mut config = crate::config::Config::load(&fixture.cas_dir).unwrap();
+    config.set("secrets.destination", &fixture._temp.path().join("creds").display().to_string()).unwrap();
+    config.save(&fixture.cas_dir).unwrap();
+    let saved = record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY");
+    let declined = record_secret_request(&fixture.cas_dir, Secret, "NPM_TOKEN");
+    let queue = crate::store::open_prompt_queue_store(&fixture.cas_dir).unwrap();
+    let open = || -> Vec<i64> {
+        let released = crate::hub::secret_auto_delete::released_requests(&fixture.cas_dir, OPS_SESSION);
+        queue.conversation_open_attention_released(OPS_SESSION, "*", &released).unwrap().into_iter().map(|row| row.id).collect()
+    };
+    let (status, body) = fixture
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{saved}"), Some(serde_json::json!({"value": "sob-value", "auto_delete": "1h"})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = fixture
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{declined}"), Some(serde_json::json!({"decline": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    record_secret_request(&fixture.cas_dir, Secret, "NPM_TOKEN");
+    assert!(open().is_empty(), "a repeat of a declined request stays settled");
+
+    let file = fixture._temp.path().join("creds/SCHOOL_OF_BOTS_API_KEY");
+    assert_eq!(
+        crate::hub::secret_auto_delete::sweep_due(&fixture.cas_dir, chrono::Utc::now() + chrono::Duration::hours(2)).unwrap(),
+        ["SCHOOL_OF_BOTS_API_KEY"]
+    );
+    assert!(!file.exists());
+    let reasked = record_secret_request(&fixture.cas_dir, Secret, "SCHOOL_OF_BOTS_API_KEY");
+    assert_eq!(open(), [reasked], "the re-ask after the file is gone waits; the declined request stays settled");
+}
+
 /// cas-1996: a read-only pairing cannot answer, only an open secret request
 /// of that session is answered, and nothing is written when refused.
 /// cas-bd5d: a message:send pairing declines, and the decline answers the

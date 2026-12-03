@@ -269,8 +269,9 @@ fn save(
     // cas-bd5d: the same name and reason asked again in this session is the
     // same request; this answer settles every open copy of it too.
     let key = cas_store::secret_request_key(&request);
+    let released = secret_auto_delete::released_requests(&cas_dir, session);
     let repeats: Vec<i64> = queue
-        .conversation_open_attention(session, "*")
+        .conversation_open_attention_released(session, "*", &released)
         .map_err(|error| Refusal::Storage(error.into()))?
         .into_iter()
         .filter(|row| row.id != notification_id && key.is_some() && cas_store::secret_request_key(row) == key)
