@@ -651,12 +651,13 @@ async fn worker_task_start_hands_over_the_read_only_production_login() {
             .unwrap();
         assert!(init.success());
         env.set("CAS_CLONE_PATH", &checkout);
+        let login = "postgresql://cas_readonly:pw@ep-x.neon.tech/neondb?sslmode=require";
         cas::db_branch::save_readonly(
             &cas_dir,
             &cas::db_branch::ReadonlyRecord {
                 project_id: "proj-1".into(),
                 branch_id: "br-prod".into(),
-                url: "postgresql://cas_readonly:pw@ep-x.neon.tech/neondb?sslmode=require".into(),
+                url: login.into(),
                 created_at: chrono::Utc::now(),
             },
         )
@@ -686,7 +687,13 @@ async fn worker_task_start_hands_over_the_read_only_production_login() {
                     && started.contains(cas::db_branch::READONLY_ENV_VAR),
                 "{started}"
             );
-            assert!(std::fs::read_to_string(&env_file).unwrap().contains("cas_readonly:pw@"));
+            let sourced = std::process::Command::new("sh")
+                .args(["-c", ". \"$1\"; test \"$CAS_PROD_RO_URL\" = \"$2\"", "sh"])
+                .arg(&env_file)
+                .arg(login)
+                .status()
+                .unwrap();
+            assert!(sourced.success(), "sourcing the file must set the login");
         } else {
             assert!(!started.contains(cas::db_branch::READONLY_ENV_VAR), "{started}");
             assert!(!env_file.exists());
