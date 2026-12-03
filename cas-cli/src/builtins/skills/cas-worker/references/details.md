@@ -42,6 +42,11 @@ Fields are `phase`, `receipts`, `files_touched`, `decisions` and `next_step`;
 For a database branch, ask the supervisor with `blocker=true`, task ID and
 reason. The supervisor writes `DATABASE_URL` to `.env.cas-db`; source it without
 printing or committing it.
+To read production data, do not ask: in a project with a production Neon branch,
+task start gives the line `. <worktree>/.env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`.
+That login is a read-only Postgres role, so Postgres refuses every write; owner
+URLs, `neonctl` credentials and `NEON_API_KEY` stay refused. Use it for SELECT
+only and never print or commit it.
 For an assigned QA-pass task, load `verification` and record your verdict with
 `verification action=qa_record task_id=<delivery-id>` and the round's ledger;
 that closes the QA task. `server_start`/`server_list`/`server_stop` (owned

@@ -108,6 +108,48 @@ impl CasService {
         Ok(db_branch::NeonCli { program, api_key })
     }
 
+    /// cas-f205: the production branch to give a read-only login, when the
+    /// project has one and none is recorded yet.
+    fn db_readonly_due(&self) -> Option<db_branch::NeonProjectBinding> {
+        let binding = db_branch::project_binding(self.inner.cas_root.parent()?).ok()?;
+        db_branch::readonly_due(db_branch::load_readonly(&self.inner.cas_root).as_ref(), &binding)
+            .then_some(binding)
+    }
+
+    /// cas-f205: create the read-only production login with the supervisor's
+    /// Neon credential. Runs in the background of a supervisor call and never
+    /// fails it; one attempt per `RETRY_AFTER_SECS`.
+    async fn db_readonly_ensure(&self, binding: db_branch::NeonProjectBinding) {
+        static RESTING_UNTIL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        {
+            let mut resting = RESTING_UNTIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = std::time::Instant::now();
+            if resting.is_some_and(|until| now < until) {
+                return;
+            }
+            *resting = Some(now + std::time::Duration::from_secs(db_branch::RETRY_AFTER_SECS.unsigned_abs()));
+        }
+        let api = match self.db_branch_api() {
+            Ok(api) => api,
+            Err(error) => {
+                tracing::warn!(error = %error.message, "cas-f205: no read-only production login: Neon is not reachable");
+                return;
+            }
+        };
+        let made = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            db_branch::provision_readonly(&api, &self.inner.cas_root, &binding, chrono::Utc::now()),
+        )
+        .await;
+        match made {
+            Ok(Ok(record)) => {
+                tracing::info!(project = %record.project_id, branch = %record.branch_id, "cas-f205: read-only production login ready");
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "cas-f205: no read-only production login yet"),
+            Err(_) => tracing::warn!("cas-f205: read-only production login timed out"),
+        }
+    }
+
     /// Provision a disposable branch for a task.
     pub(super) async fn db_branch_create(
         &self,
@@ -368,11 +410,16 @@ impl CasService {
     }
 
     /// Supervisor-side sweep: delete queued branches, branches whose task has
-    /// ended, and branches whose worktree is gone (after `worktree_cleanup`).
-    /// Cheap when nothing is due; a failure waits `RETRY_AFTER_SECS`.
+    /// ended, and branches whose worktree is gone (after `worktree_cleanup`);
+    /// also starts the read-only production login when it is due. Cheap when
+    /// nothing is due; a failure waits `RETRY_AFTER_SECS`.
     pub(super) async fn db_branch_sweep(&self) {
         if !crate::harness_policy::is_supervisor_from_env() {
             return;
+        }
+        if let Some(binding) = self.db_readonly_due() {
+            let this = self.clone();
+            tokio::spawn(async move { this.db_readonly_ensure(binding).await });
         }
         let all = db_branch::load_all(&self.inner.cas_root);
         if all

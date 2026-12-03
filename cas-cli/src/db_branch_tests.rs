@@ -10,6 +10,8 @@ struct StubNeon {
     connection: Option<String>,
     fail_connection: bool,
     fail_delete: bool,
+    /// Every script `run_sql` was handed, with the connection it ran on.
+    sql: Mutex<Vec<(String, String)>>,
 }
 
 const CONNECTION: &str = "postgresql://owner:s3cret@ep-x.neon.tech/neondb?sslmode=require";
@@ -64,6 +66,10 @@ impl NeonBranchApi for StubNeon {
         } else {
             Ok(self.connection.clone().unwrap_or_else(|| CONNECTION.to_string()))
         }
+    }
+    async fn run_sql(&self, connection: &str, sql: &str) -> Result<(), String> {
+        self.sql.lock().unwrap().push((connection.to_string(), sql.to_string()));
+        Ok(())
     }
     async fn delete_branch(&self, _project_id: &str, branch_id: &str) -> Result<(), String> {
         if self.fail_delete {
@@ -615,4 +621,102 @@ async fn cas_6a52_no_key_and_no_stored_login_refuses_before_neonctl_launches() {
     std::fs::write(login.join("credentials.json"), "{}").unwrap();
     assert!(cli.list_branches("proj").await.unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "1");
+}
+
+#[tokio::test]
+async fn the_read_only_login_grants_select_only_and_keeps_no_owner_connection() {
+    let (_tmp, cas_root, _worktree) = setup();
+    let api = neon();
+    let now = Utc::now();
+    assert!(readonly_due(None, &binding()));
+    let record = provision_readonly(&api, &cas_root, &binding(), now).await.unwrap();
+
+    // The script ran once, as the owner, and grants nothing but SELECT, USAGE and CONNECT.
+    let ran = api.sql.lock().unwrap().clone();
+    assert_eq!(ran.len(), 1);
+    let (connection, sql) = &ran[0];
+    assert_eq!(connection, CONNECTION);
+    let verbs: Vec<&str> = sql
+        .match_indices("GRANT ")
+        .filter_map(|(at, _)| sql[at + "GRANT ".len()..].split_whitespace().next())
+        .collect();
+    assert!(
+        verbs.contains(&"SELECT") && verbs.iter().all(|verb| matches!(*verb, "SELECT" | "USAGE" | "CONNECT")),
+        "{verbs:?}"
+    );
+    assert!(sql.contains("SET default_transaction_read_only = on"));
+    assert!(sql.contains("RAISE EXCEPTION"), "the script verifies the role before it commits");
+
+    // The record is the read-only login on the owner's host, never the owner's login.
+    let login = url::Url::parse(&record.url).unwrap();
+    assert_eq!((login.username(), login.host_str()), (READONLY_ROLE, Some("ep-x.neon.tech")));
+    assert_eq!(login.query(), Some("sslmode=require"));
+    assert!(sql.contains(login.password().unwrap()), "the script sets the password the record holds");
+    assert_eq!(load_readonly(&cas_root), Some(record.clone()));
+    let stored = std::fs::read_to_string(cas_root.join("db-readonly.json")).unwrap();
+    assert!(!stored.contains("s3cret") && !stored.contains("owner"), "{stored}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(cas_root.join("db-readonly.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(load_all(&cas_root).is_empty(), "the login is not read as a task ledger");
+
+    // One login per production branch; a project with none gets nothing.
+    assert!(!readonly_due(Some(&record), &binding()));
+    let other_project = NeonProjectBinding { project_id: "proj-2".into(), ..binding() };
+    assert!(readonly_due(Some(&record), &other_project));
+    let no_production = NeonProjectBinding { labels: vec![("staging".into(), "br-staging".into())], ..binding() };
+    assert!(!readonly_due(None, &no_production));
+    assert!(provision_readonly(&api, &cas_root, &no_production, now).await.is_err());
+    assert_eq!(api.sql.lock().unwrap().len(), 1, "no production branch, no script");
+}
+
+#[test]
+fn the_start_line_hands_over_a_private_git_excluded_env_file_for_a_production_project_only() {
+    let (tmp, cas_root, worktree) = setup();
+    let record = ReadonlyRecord {
+        project_id: "proj-1".into(),
+        branch_id: "br-prod".into(),
+        url: "postgresql://cas_readonly:pw1@ep-x.neon.tech/neondb?sslmode=require".into(),
+        created_at: Utc::now(),
+    };
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree);
+    assert_eq!(start_line(), None, "a project that records no Neon project gets no line");
+    let skill = tmp.path().join(".claude/skills/neon-database");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `proj-1` |\n| **databaseName** | `neondb` |\n| **production branchId** | `br-prod` (name: `main`) |\n<!-- /keep neon-ids -->\n",
+    )
+    .unwrap();
+    assert_eq!(start_line(), None, "no login is recorded yet");
+    save_readonly(&cas_root, &record).unwrap();
+
+    let line = start_line().expect("a production project with a recorded login");
+    let env = worktree.join(READONLY_ENV_FILE);
+    assert!(line.contains(&env.display().to_string()) && line.contains("$CAS_PROD_RO_URL"), "{line}");
+    let sourced = std::process::Command::new("sh")
+        .args(["-c", ". \"$1\"; test \"$CAS_PROD_RO_URL\" = \"$2\"", "sh"])
+        .arg(&env)
+        .arg(&record.url)
+        .status()
+        .unwrap();
+    assert!(sourced.success());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&env).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let ignored = std::process::Command::new("git")
+        .args(["check-ignore", "-q", READONLY_ENV_FILE])
+        .current_dir(&worktree)
+        .status()
+        .unwrap();
+    assert!(ignored.success(), "{READONLY_ENV_FILE} must be git-ignored");
+
+    // A login for another production branch is stale, not handed out.
+    save_readonly(&cas_root, &ReadonlyRecord { branch_id: "br-old".into(), ..record }).unwrap();
+    assert_eq!(start_line(), None);
 }
