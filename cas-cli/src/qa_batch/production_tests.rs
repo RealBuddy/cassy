@@ -119,6 +119,11 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let pinned = format!("gh pr merge 7 --squash --match-head-commit {source}");
     configure("[qa]\napi_paths=['index.html']\n");
     admit().unwrap();
+    // cas-ab22: a delivery outside qa.user_facing_paths, or under a `!` exclusion, is not rendered work.
+    configure("[qa]\nuser_facing_paths=['web/**']\n");
+    admit().unwrap();
+    configure("[qa]\nuser_facing_paths=['**/*.html', '!index.html']\n");
+    admit().unwrap();
     configure("[factory]\nepic_base_branch='staging'\n");
     admit().unwrap();
     configure("");
@@ -129,6 +134,9 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         assert_eq!(fields.next(), Some(format!("candidate_sha={source}").as_str()));
     };
     refused();
+    configure("[qa]\nuser_facing_paths=['*.html', '!dist/**']\n");
+    refused();
+    configure("");
     for role in ["supervisor", "worker"] {
         assert_eq!(raw_merge(role, "main", &base, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"), "{role}");
     }
