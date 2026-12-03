@@ -258,6 +258,7 @@ async fn provision_writes_a_private_git_excluded_env_file_and_records_the_branch
 
     let env = worktree.join(ENV_FILE);
     assert_eq!(record.env_file, env);
+    assert!(record.verified_env().is_some(), "the ledger trusts the env file it wrote");
     let body = std::fs::read_to_string(&env).unwrap();
     // Both dotenv consumers and a sourced shell must use the disposable
     // branch, including projects whose datasource reads DIRECT_URL.
@@ -485,6 +486,7 @@ fn a_worker_close_queues_the_deletion_for_the_supervisor() {
         deleted_at: None,
         last_attempt_at: None,
         last_error: None,
+        env_sha256: None,
     };
     save(&cas_root, "cas-0033", &[record.clone()]).unwrap();
     assert!(

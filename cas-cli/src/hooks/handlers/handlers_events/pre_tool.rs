@@ -6512,6 +6512,11 @@ pub(super) fn shell_invocations(command: &str) -> Vec<(String, Vec<String>)> {
     scan_shell_invocations(command).commands
 }
 
+/// Every statement's raw words, assignment prefixes included, that [`shell_invocations`] reads.
+pub(super) fn shell_invocation_statements(command: &str) -> Vec<Vec<String>> {
+    scan_shell_invocations(command).statements
+}
+
 /// What one scan of a shell command line reaches. `commands` are the
 /// executables after wrapper unwrapping; `statements` are every statement's
 /// raw words, including assignment prefixes, in the line itself and in every
