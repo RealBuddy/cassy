@@ -7,6 +7,37 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.71.0] - 2026-12-03
+
+### Security — Factory guards
+
+- **Workers cannot reach the production database** — Was: a worker could fetch
+  a production Neon connection string with `neonctl connection-string` and write
+  with `psql` or `pg_dump`, unguarded. Now: fetching production credentials is
+  refused, and so is any PostgreSQL client aimed at a Neon endpoint other than
+  the copy the supervisor's ledger records for the worker's worktree, however
+  quoted or encoded, or at a target the hook cannot resolve (xargs, other
+  sourced files, `read`/`export`). The copy, used directly or through its
+  unedited `.env.cas-db`, stays usable.
+- **Raw production merges need the walked candidate** — Was: a raw `gh pr merge` (or the REST merge) of a pull request into the production branch skipped the browser-walk PASS that `worktree_merge` requires, so a rendered change could land unwalked. Now: when the project has deferred rendered deliveries, a raw merge into production is refused until the exact source, base and merged tree has a PASS receipt, and it must pin the PR head it was walked at (`--match-head-commit <sha>`, or `-f sha=<sha>` on the REST merge). A merge Cassy cannot map to a PR, such as a GraphQL `mergePullRequest`, is refused with the same code; a PR into any other branch is untouched. The refusal carries gate code G-173 and denies for every role.
+
+### Added — CLI
+
+- **`cas ci audit` finds the CI pitfalls in any project's GitHub Actions history** — Was: diagnosing slow or untrustworthy CI meant reading run pages by hand; duplicate builds, gates that passed while doing nothing, green jobs with errors and stale-test reds on main went unnoticed for days. Now: `cas ci audit [--repo owner/name] [--days N] [--json]` reads the history read-only through `gh api` and reports nine language-agnostic findings (duplicate builds, retested trees, vacuous gates, false greens, jobs with zero unique catches, runner deaths and memory peaks, default-branch reds split into real, stale test and infrastructure, the critical path, cache health) with the three costliest fixes first. The new `cas-ci-audit` skill tells an agent when to run it and how to act on it.
+
+### Fixed — Commander
+
+- **Secret requests settle only while their answer stands** — Was: once a secret request was answered, the same name and reason stayed settled for the whole session, so an agent that asked again after its auto-deleted key was gone was hidden and waited forever; and after a Commander reload in a long session, a settled repeat showed live in Needs-you. Now: a Save whose file the hub has since deleted no longer settles a repeat asked after it (a Decline still does), and the hub drops a settled repeat before it reaches the live rail, so a reload no longer matters.
+- **Supervisor build badge** — Was: every live supervisor card showed "Build unverified", because the hub runs as a user service whose PATH has no `cas` and so never found the installed build. Now: when `cas` is not on PATH, the hub uses its own absolute launch path, which is the installed binary, and a supervisor running that build reads as current.
+
+### Fixed — Factory merge
+
+- **An expired verification hold recovers on the owner's retry** — Was: a pre-merge verification that timed out before any verifier started, or whose owning supervisor had retired, stayed held. The retry refused with "the supervisor must recover it, then retry", which sent the supervisor back to the same retry. Now: the owner's retry reopens a timed-out hold that never had a verifier, and a retired owner's claimed successor adopts the hold, so exactly one replacement verifier can claim it. A live or unreadable verifier keeps its claim, and a refused retry names the dispatch, its state and the recovery action.
+
+### Fixed — Quality gates
+
+- **Production batch QA scopes rendered work by `qa.user_facing_paths`** — Was: a production candidate counted every non-test, non-API path (backend `cas-cli/src/**`, `scripts/**`, rebuilt `hub-web/dist/**`) as rendered, so a backend-only release demanded an exact-candidate browser receipt. Now: only paths matching `qa.user_facing_paths` count, and a `!glob` entry excludes a generated bundle directory (`hub-web/**`, `!hub-web/dist/**`; the last matching entry wins). A project's UI under `src/**` still needs the walked candidate.
+
 ## [4.70.1] - 2026-12-03
 
 ### Changed — CI and release
