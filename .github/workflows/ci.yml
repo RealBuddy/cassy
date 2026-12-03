@@ -1226,6 +1226,9 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_STRIP: debuginfo
       CARGO_PROFILE_TEST_STRIP: debuginfo
+      # cas-bc38: the 16 GB hosted runner peaked at 13.85 GB RSS compiling the
+      # cas lib (test) and cas lib together (exit 143). One job at a time.
+      CARGO_BUILD_JOBS: "1"
     outputs:
       producer-run: ${{ steps.job-receipt.outputs.producer_run || github.run_id }}
       # cas-9b47: an unselected run (reused, adopted, scheduled, dispatched or

@@ -777,7 +777,11 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         build = next(step for step in archive['steps'] if step.get('name') == 'Build full suite archive')
         # The heavy slot's archive is adopted in place of the hosted build: same inputs.
         self.assertEqual(next(step for step in heavy['steps'] if step.get('name') == 'Build full suite archive')['run'], build['run'])
-        self.assertEqual({k: heavy['env'][k] for k in archive['env']}, archive['env'])
+        # cas-bc38: the hosted 16 GB runner builds one rustc at a time so the two
+        # cas lib compiles stop overlapping; the slot keeps its own, wider cap.
+        self.assertEqual(archive['env']['CARGO_BUILD_JOBS'], '1')
+        shared = {k: v for k, v in archive['env'].items() if k != 'CARGO_BUILD_JOBS'}
+        self.assertEqual({k: heavy['env'][k] for k in shared}, shared)
         self.assertEqual(heavy['env']['CARGO_INCREMENTAL'], '1')
         self.assertLess(int(heavy['env']['CARGO_BUILD_JOBS']), 32)
         self.assertEqual(heavy['runs-on'], ['self-hosted', 'Linux', 'X64', 'cas-ci-32core'])
