@@ -336,7 +336,11 @@ class QueueHealth(Fixture):
                 # Exercise the printed transform offline, never its gh PUT.
                 words = shlex.split(result.stderr.split("Run: ", 1)[1])
                 transform = words[words.index("jq") + 1]
-                before = json.loads((SCRIPTS.parent / "docs/branch-protection/main-ruleset.json").read_text())
+                before = {"name": "queue", "target": "branch", "enforcement": "active", "bypass_actors": [],
+                          "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                          "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Fast Validation"}]}},
+                                    {"type": "merge_queue", "parameters": {"check_response_timeout_minutes": 30, "grouping_strategy": "ALLGREEN", "max_entries_to_build": 5, "max_entries_to_merge": 1, "merge_method": "MERGE", "min_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0}},
+                                    {"type": "deletion"}, {"type": "non_fast_forward"}]}
                 original = json.loads(json.dumps(before))
                 queue_rule = next(r for r in before["rules"] if r["type"] == "merge_queue")
                 queue_rule["parameters"].update(max_entries_to_build=build, max_entries_to_merge=merge, min_entries_to_merge=merge, grouping_strategy=grouping)

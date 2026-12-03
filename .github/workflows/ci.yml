@@ -1564,8 +1564,9 @@ jobs:
   # reports success only after the suite archive build, its nextest shards,
   # the light lane and the journeys pass. cas-4d76: preflight and the CI-tiers
   # script suites are advisory; doctests, Clippy and macOS Check are gone
-  # (cas-3222 measured 0 unique catches). On a main PR it is a cheap hosted admission receipt; the
-  # canonical merged tree receives the exhaustive validation before it lands.
+  # (cas-3222 measured 0 unique catches). cas-3169: on a release PR it passes
+  # only when the main commit the PR was cut from has a green main-push run and
+  # the PR changes only release files; any other main PR is admitted unvalidated.
   fast-validation:
     name: ${{ inputs.full-set && 'Full-set gate' || 'Fast Validation' }}
     if: >-
@@ -1613,6 +1614,12 @@ jobs:
       FACTORY_TREE_RECEIPT: >-
         ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/')
         && needs.ci-diff.outputs.class != 'docs-only' && needs.ci-diff.outputs.run-fast-validation == 'true' }}
+      # cas-3169: a release/v* PR from this repository into the default branch.
+      RELEASE_PR: >-
+        ${{ github.event_name == 'pull_request'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && github.base_ref == github.event.repository.default_branch
+        && startsWith(github.head_ref, 'release/v') }}
     steps:
       # Collection and repair publication share this hosted rollup. Writable
       # credentials never enter the shard/test jobs or checkout's Git config.
@@ -1657,13 +1664,36 @@ jobs:
             *) echo "::error::Selected script suites did not pass: $SCOPED"; exit 1 ;;
           esac
 
-      - name: Admit protected PR to merge-queue validation
-        if: github.event_name == 'pull_request' || needs.ci-diff.result != 'success'
+      # cas-3169: no merge queue validates a pull request's tree, so nothing
+      # vouches for an ordinary PR before it lands; main's own run does after.
+      - name: Admit a pull request that is not a release PR
+        if: (github.event_name == 'pull_request' && env.RELEASE_PR != 'true') || needs.ci-diff.result != 'success'
         env:
           CI_DIFF: ${{ needs.ci-diff.result }}
         run: |
           test "$CI_DIFF" = success
-          echo "Fast Validation is deferred to the canonical merge-queue tree."
+          echo "Not a release PR: Fast Validation validates nothing here; main's run validates the merged tree."
+
+      # cas-3169: a release PR changes only release files, so its code is the
+      # main commit it was cut from. It passes only when that commit's own main
+      # push built and tested green; it never rebuilds the same code. The
+      # script comes from the base revision, not the PR head.
+      - name: Check out main for the release PR admission
+        if: env.RELEASE_PR == 'true' && needs.ci-diff.result == 'success'
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Admit a release PR whose main base is validated
+        if: env.RELEASE_PR == 'true' && needs.ci-diff.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # The full-history checkout fetched every branch, so the PR head is on
+        # release/v*; a head that moved on is not found and the check fails.
+        run: scripts/check-release-pr-admission.sh "$PR_BASE_SHA" "$PR_HEAD_SHA"
 
       - name: Reject failed docs-only dependencies
         if: >-

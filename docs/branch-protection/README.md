@@ -10,20 +10,22 @@ The sole required context is `Fast Validation` (operator decision, November 4, 2
 
 | Required context | Unique protection | Steady-state wall | Verdict |
 | --- | --- | --- | --- |
-| `Fast Validation` | On the canonical `merge_group` tree, the folded full-set gate rejects a failed archive build, any of six exhaustive nextest shards, repair publication and the queue check when selected. | Queue receipt 32367317728: 3m38 from merge-group start to the rollup. | Required; a main PR reports a cheap hosted admission context, then the merged tree receives the exhaustive check. |
+| `Fast Validation` | On the canonical `merge_group` tree, the folded full-set gate rejects a failed archive build, any of six exhaustive nextest shards, repair publication and the queue check when selected. | Queue receipt 32367317728: 3m38 from merge-group start to the rollup. | Required; a release PR passes only when the main commit it was cut from has a green main-push run and the PR changes only release files (`scripts/check-release-pr-admission.sh`); any other main PR reports a cheap hosted admission context; main's own run then receives the exhaustive check. |
 
 There is no `Fast Validation — doctests` job (cas-4d76): the release gate runs
 `cargo test -p cas --doc` before every release.
 
 ## 2. Merge queue
 
-[`main-ruleset.json`](main-ruleset.json) requires `Fast Validation`, blocks branch
-deletion and force-pushes, and requires GitHub's merge queue. The queue permits at
-least five concurrent builds and exactly one entry per merge group, with a minimum
-of one entry and zero fill wait. It uses `ALLGREEN`, so each entry must pass its
-required checks. Parallel builds remain enabled; singleton landing keeps a
-release's landed tree identical to its prebuilt archives, even when other PRs
-are queued (cas-d637). Higher build limits remain valid.
+[`main-ruleset.json`](main-ruleset.json) is the live ruleset (id 20698019): it requires
+`Fast Validation` and blocks branch deletion and force-pushes. It has no merge-queue rule
+(cas-0433). The repository admin role bypasses it (`RepositoryRole` 5, always), so the
+factory's direct pushes keep working. A release PR has no bypass: its `Fast Validation`
+finishes in about a minute because it never rebuilds the code a main push already
+tested (cas-3169). It fails, naming the reason, when main's run for the commit the PR was
+cut from is missing, red or cancelled, or when the PR changes anything but version
+fields, `Cargo.lock`, the changelog and folded fragments, release notes and the generated
+Commander assets. Re-run it once main's run is green.
 
 `cas setup --project <dir>` and `cas doctor` read the default branch's active queue
 rules and report drift below five parallel builds, away from singleton landing,
@@ -81,7 +83,7 @@ These CI jobs illustrate the required-set boundary. Their triggers decide eligib
 
 | Job (`name:`) | Triggers | Required? |
 | --- | --- | --- |
-| `Fast Validation` | Cheap hosted admission on `pull_request`; exhaustive rollup on `merge_group`, push to `main`, schedule, dispatch | **Yes — the full-set wrapper reports the folded gate's result** |
+| `Fast Validation` | Main-base admission on a release PR (`release/v*` from this repo) and a cheap hosted admission on any other `pull_request`; exhaustive rollup on `merge_group`, push to `main`, schedule, dispatch | **Yes — the full-set wrapper reports the folded gate's result** |
 | `Test Compile Guard (compile-only, executes nothing)` | Push to `staging`, schedule, dispatch; never `pull_request`, push to `main` or the full set | **No — must not be required** |
 | `Panic Isolation — …` and `Build Benchmark & Timings …` | Schedule and dispatch only | **No — must not be required** |
 
@@ -126,8 +128,8 @@ the failing required context. Record the PR URL and queue entry; do not retry ma
 | Force-push / branch deletion on `main` | Blocked by the `non_fast_forward` and `deletion` rules. Intended. |
 
 **Repository admins do not bypass rulesets automatically.** Bypass requires an explicit
-`bypass_actors` entry. `bypass_actors` is deliberately left `[]`, so this rule applies to
-repository admins as well.
+`bypass_actors` entry: the admin role (`RepositoryRole` 5, `bypass_mode: always`), so the
+factory's direct pushes land without a PR. Release PRs still need a passing `Fast Validation`.
 
 ### Queue ejections: wake, diagnose, re-enqueue once (cas-e369)
 
