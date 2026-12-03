@@ -6,8 +6,8 @@
 # heavy slot (hosted takeover when the slot is busy or offline), the hosted
 # shards and journeys, then the Fast Validation fan-in. worktree_merge admits
 # the delivery only when that tip is green. A main push keeps priority on the
-# heavy slot (scripts/heavy-suite-archive.sh). Lane runners stay off: nothing
-# here routes to cas-lane-light. scripts/ci_tiers/test-policy.py pins this.
+# heavy slot (scripts/heavy-suite-archive.sh). The lane runners stay off.
+# scripts/ci_tiers/test-policy.py pins this.
 #
 # The workflow name stays "CI": ci_completed reminders and the factory CI
 # watcher select runs by that name.

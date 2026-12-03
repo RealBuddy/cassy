@@ -1084,12 +1084,11 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
                            'needs.ci-diff.outputs.class': 'docs-only',
                            'needs.ci-diff.outputs.script-tests-needed': signals['needed']}
                 self.assertEqual(self.gh_expr(admission['if'], routing), expected)
-                self.assertFalse(self.gh_expr(admission['env']['LEGACY_SCOPED'], routing))
-                # Reusing the job for PR suites must not start its legacy Rust
-                # or release checks for events that previously skipped them.
+                # Reusing the job for PR suites must not start the factory
+                # release rows for events that previously skipped them.
                 for step in admission['steps'][1:]:
                     if step.get('uses') != f'./{action}':
-                        self.assertFalse(self.gh_expr(step['if'], {**routing, 'env.LEGACY_SCOPED': 'false'}))
+                        self.assertFalse(self.gh_expr(step['if'], routing))
                 # Unrelated PRs select no setup, install, or suite step.
                 for step in steps[1:]:
                     self.assertEqual(self.gh_expr(step['if'], context),
