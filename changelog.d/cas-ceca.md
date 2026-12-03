@@ -10,7 +10,8 @@
   ignores factory holders and the factory build yields to a waiting main build.
   A green factory run publishes the exact-tree receipt, so main skips Fast
   Validation for an identical merged tree. The `CAS_LANE_SLIM` variable no
-  longer does anything.
+  longer does anything. A red-CI merge refusal now names the failing job
+  beside its run link.
 
 <!-- ci-jobs-removed: ci-diff -->
 <!-- ci-jobs-removed: docs-lint -->
