@@ -30,9 +30,13 @@ pub(super) fn rendered_journeys(
         Some(paths) => paths,
         None => crate::qa_evidence::content_paths(repo, &format!("{anchor}^1"), anchor)?,
     };
+    // Rendered scope is the project's own `qa.user_facing_paths` (a trailing `!glob` drops a
+    // generated bundle dir); backend and tooling paths outside it need no browser receipt.
     let rendered_paths: Vec<_> = paths.iter().filter(|path| {
+        let one = std::slice::from_ref(*path);
         !crate::qa_pass::is_non_surface_path(path)
-            && crate::qa_pass::first_user_facing_path(std::slice::from_ref(*path), &qa.api_paths).is_none()
+            && crate::qa_pass::first_user_facing_path(one, &qa.api_paths).is_none()
+            && crate::qa_pass::first_user_facing_path(one, &qa.user_facing_paths).is_some()
     }).cloned().collect();
     if rendered_paths.is_empty() {
         return Ok(None);

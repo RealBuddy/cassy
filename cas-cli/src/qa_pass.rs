@@ -680,6 +680,8 @@ pub fn carry_verdict(
 }
 
 /// First changed path matching a configured glob, with the glob it matched.
+/// Globs are ordered filters: the last entry matching a path decides, and a
+/// `!glob` entry excludes it (`["hub-web/**", "!hub-web/dist/**"]`).
 pub fn first_user_facing_path<'a>(
     changed_paths: &'a [String],
     globs: &'a [String],
@@ -693,18 +695,21 @@ pub fn first_user_facing_path<'a>(
         .iter()
         .filter_map(|raw| {
             let raw = raw.trim();
-            glob::Pattern::new(raw).ok().map(|pattern| (pattern, raw))
+            glob::Pattern::new(raw.strip_prefix('!').unwrap_or(raw)).ok().map(|pattern| (pattern, raw))
         })
         .collect();
     changed_paths.iter().find_map(|path| {
-        patterns.iter().find_map(|(pattern, raw)| {
+        patterns.iter().rev().find_map(|(pattern, raw)| {
             // `**/x` must also match `x` at the repository root.
             let root_match = raw
+                .strip_prefix('!')
+                .unwrap_or(*raw)
                 .strip_prefix("**/")
                 .and_then(|rest| glob::Pattern::new(rest).ok())
                 .is_some_and(|rest| rest.matches_with(path, options));
             (pattern.matches_with(path, options) || root_match).then_some((path.as_str(), *raw))
         })
+        .filter(|(_, raw)| !raw.starts_with('!'))
     })
 }
 
@@ -2704,6 +2709,17 @@ mod tests {
         );
         assert_eq!(first_user_facing_path(&paths(&["cas-cli/src/lib.rs"]), &globs), None);
         assert_eq!(first_user_facing_path(&paths(&["a.css"]), &[]), None);
+    }
+
+    #[test]
+    fn a_later_negated_glob_excludes_a_path_an_earlier_glob_matched() {
+        let globs = paths(&["hub-web/**", "!hub-web/dist/**", "**/*.css", "!**/private.css"]);
+        assert_eq!(first_user_facing_path(&paths(&["hub-web/dist/app.js"]), &globs), None);
+        assert_eq!(first_user_facing_path(&paths(&["private.css"]), &globs), None);
+        assert_eq!(
+            first_user_facing_path(&paths(&["hub-web/dist/app.js", "hub-web/src/a.ts"]), &globs),
+            Some(("hub-web/src/a.ts", "hub-web/**"))
+        );
     }
 
     /// A repo where `factory/worker` changes the composer source and the

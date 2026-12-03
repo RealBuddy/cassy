@@ -1,3 +1,0 @@
-### Security — Factory guards
-
-- **Raw production merges need the walked candidate** — Was: a raw `gh pr merge` (or the REST merge) of a pull request into the production branch skipped the browser-walk PASS that `worktree_merge` requires, so a rendered change could land unwalked. Now: when the project has deferred rendered deliveries, a raw merge into production is refused until the exact source, base and merged tree has a PASS receipt, and it must pin the PR head it was walked at (`--match-head-commit <sha>`, or `-f sha=<sha>` on the REST merge). A merge Cassy cannot map to a PR, such as a GraphQL `mergePullRequest`, is refused with the same code; a PR into any other branch is untouched. The refusal carries gate code G-173 and denies for every role.

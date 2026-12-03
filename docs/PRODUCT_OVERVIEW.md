@@ -1379,6 +1379,19 @@ failing job when it is red, and refuses while CI is pending. When the merged
 tree is identical to the green branch tree, main CI reuses that result instead
 of running again.
 
+### CI audit
+
+`cas ci audit` is a read-only analyzer for any repository's GitHub Actions history. It reads runs, jobs, steps, annotations and a sample of logs through `gh api`, judges them only by names, durations, conclusions, log lines and annotations (so it is language-agnostic), and prints a one-page report: the three costliest fixes first, gates and green jobs that let breaks in ranked above job-minutes, then one line for each of nine detectors. `--json` carries every finding with run IDs. The `cas-ci-audit` skill turns accepted fixes into tasks with a measured baseline.
+
+A raw GitHub merge into the production branch (`gh pr merge`, or the REST merge
+API) needs the same exact-candidate browser-walk PASS receipt as
+`worktree_merge`, for any role. The guard reads the PR's current base and head
+from GitHub, admits the merged tree against the batch-QA receipts, and requires
+the merge to pin that head (`--match-head-commit`, or `-f sha=` on the REST
+call). It applies only when the project has deferred rendered deliveries; a PR
+into another branch is untouched, and a merge Cassy cannot map to a PR (a
+GraphQL mutation) is refused (gate G-173).
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
