@@ -884,6 +884,22 @@ const COMMANDER_HISTORY_COLUMNS: &str = "id, source, target, prompt, created_at,
                     operator_device_id, operator_device_label, operator_scopes,
                     operator_verified, recipient_device_id, kind, attachments";
 
+/// What makes two supervisor secret requests the same request (cas-bd5d): the
+/// secret's name and the reason given. `None` for any other row. Callers
+/// compare it within one factory session.
+pub fn secret_request_key(row: &QueuedPrompt) -> Option<(String, String)> {
+    if !row.target.eq_ignore_ascii_case("operator") {
+        return None;
+    }
+    let payload = serde_json::from_str::<serde_json::Value>(&row.prompt).ok();
+    let field = |name: &str| payload.as_ref().and_then(|value| value.get(name)).and_then(|value| value.as_str());
+    if row.kind.as_deref().or_else(|| field("kind")) != Some("secret") {
+        return None;
+    }
+    let name = row.summary.as_deref().or_else(|| field("summary"))?.trim().to_owned();
+    Some((name, field("message").unwrap_or_default().trim().to_owned()))
+}
+
 /// One descending indexed session scan; later accepted sends retire decisions
 /// in Rust without restarting the same suffix search for each unanswered ask.
 fn conversation_open_attention_sql() -> String {
@@ -9782,10 +9798,12 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         })?;
         let mut later_operator = false;
         let mut acknowledged = std::collections::HashSet::new();
+        let mut secrets = Vec::new();
         let mut open = Vec::new();
         for row in rows {
             let (row, kind) = row?;
             if row.target.eq_ignore_ascii_case("operator") {
+                if let Some(key) = secret_request_key(&row) { secrets.push((row.id, key)); }
                 let closed = if kind.as_deref() == Some("blocker") { later_operator } else { acknowledged.contains(&row.id) };
                 if !closed { open.push(row); }
             } else {
@@ -9799,6 +9817,14 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                 }
             }
         }
+        // cas-bd5d: an answered secret request settles every request in the
+        // session with its name and reason, earlier or asked again later.
+        let answered: std::collections::HashSet<_> = secrets
+            .iter()
+            .filter(|(id, _)| acknowledged.contains(id))
+            .map(|(_, key)| key.clone())
+            .collect();
+        open.retain(|row| secret_request_key(row).is_none_or(|key| !answered.contains(&key)));
         open.reverse();
         Ok(open)
     }

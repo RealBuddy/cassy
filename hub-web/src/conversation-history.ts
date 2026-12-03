@@ -571,7 +571,9 @@ export class ConversationHistory {
     const direct = this.answeredDirectly(notificationId);
     if (direct) return direct;
     // cas-bd5d: one Save or Decline settles every identical secret request
-    // (same name and reason) from the same session, earlier or re-asked.
+    // (same name and reason) from the same session, earlier or re-asked, as
+    // the hub's open attention does after a reload. The hub's reply names
+    // only the request answered, so the live thread matches the rest here.
     // A re-ask with a new reason is a new request and waits on its own.
     const request = this.events.find((event) => event.kind === "reply" && event.value.notification_id === notificationId);
     if (request?.kind !== "reply" || request.value.kind !== "secret") return undefined;

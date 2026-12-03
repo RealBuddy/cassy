@@ -53,7 +53,9 @@ pub(super) async fn answer<R: SessionReadModel>(
     let headers = request.headers().clone();
     let uri = request.uri().path().to_owned();
     // cas-bd5d: Decline saves nothing and only replies, like answering an
-    // ask, so it needs message:send. Saving a value is checked below.
+    // ask, so it needs message:send. Saving is checked below: it writes a
+    // file, an additive and reversible operation (factory:operate). Requiring
+    // factory:manage left an operate pairing unable to clear the request.
     let scope_denied = |scope: Scope| {
         with_cors(
             (
@@ -120,8 +122,12 @@ pub(super) async fn answer<R: SessionReadModel>(
         }
     };
     drop(bytes);
-    // Handing an agent a credential is a management action.
-    let scope = if answer.is_some() { Scope::FactoryManage } else { Scope::MessageSend };
+    // factory:manage, the old requirement, still saves.
+    let scope = match answer {
+        None => Scope::MessageSend,
+        Some(_) if context.has(Scope::FactoryManage) => Scope::FactoryManage,
+        Some(_) => Scope::FactoryOperate,
+    };
     if !context.has(scope) {
         return scope_denied(scope);
     }
@@ -271,10 +277,25 @@ fn save(
             format!("Secret {name} declined"),
         ),
     };
+    // cas-bd5d: the same name and reason asked again in this session is the
+    // same request; this answer settles every open copy of it too.
+    let key = cas_store::secret_request_key(&request);
+    let repeats: Vec<i64> = queue
+        .conversation_open_attention(session, "*")
+        .map_err(|error| Refusal::Storage(error.into()))?
+        .into_iter()
+        .filter(|row| row.id != notification_id && key.is_some() && cas_store::secret_request_key(row) == key)
+        .map(|row| row.id)
+        .collect();
     let reply = crate::ops::fleet::enqueue_commander_message_with_client_ref(
         &cas_dir, session, "supervisor", &text, Some(&summary), false, Some(notification_id), None, attribution,
     )
     .map_err(Refusal::Storage)?;
+    for repeat in repeats {
+        if let Err(error) = queue.ack(repeat) {
+            tracing::warn!(%error, %session, repeat, "cas-bd5d: a repeated secret request could not be settled");
+        }
+    }
     if let Outcome::Saved(_, AutoDelete::AfterUse) = outcome
         && let Err(error) = secret_auto_delete::bind_reply(&cas_dir, notification_id, reply.id())
     {

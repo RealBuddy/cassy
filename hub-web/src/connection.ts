@@ -990,7 +990,7 @@ export class HubConnectionSupervisor {
   }
 
   /**
-   * Answer an agent's secret request (cas-1996). Needs factory:manage. The
+   * Answer an agent's secret request (cas-1996). Saving needs factory:operate (cas-bd5d), declining message:send. The
    * hub writes the value to a private file on its machine and replies to the
    * supervisor with the path; the value never travels as a message.
    */
