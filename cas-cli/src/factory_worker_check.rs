@@ -5392,33 +5392,14 @@ printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n'"#
             agent_role: Some("worker".into()),
             ..Default::default()
         };
-        let prior_refusal = "Waiting for build admission: max_concurrent_builders=2 slots are occupied.\n";
-        std::fs::write(repo.join("target/worker-check.log"), prior_refusal).unwrap();
-        let output = crate::hooks::handlers::handle_pre_tool_use(&request, Some(&root)).unwrap();
-        let value = serde_json::to_value(output).unwrap();
-        let rewritten = value
-            .pointer("/hookSpecificOutput/updatedInput/command")
-            .and_then(|value| value.as_str())
-            .unwrap();
-        assert!(rewritten.contains("factory worker-check"));
-        // cas-3d04: backgrounded runs detach instead of keeping the shell `&`.
-        assert!(rewritten.contains("--detach --"), "{rewritten}");
-        assert!(rewritten.ends_with(">> target/worker-check.log 2>&1"), "{rewritten}");
+        // cas-b538: the worker hook refuses cargo instead of rewriting it into
+        // this runner; the runner itself stays for supervisors and JS checks.
+        let decision = |request: &HookInput| {
+            let output = crate::hooks::handlers::handle_pre_tool_use(request, Some(&root)).unwrap();
+            serde_json::to_value(output).unwrap().pointer("/hookSpecificOutput/permissionDecision").and_then(|value| value.as_str()).map(str::to_string)
+        };
+        assert_eq!(decision(&request).as_deref(), Some("deny"));
         let head = fixture_head(&repo);
-        // Execute the admitted shell suffix before invoking the real runner
-        // boundary. The Cargo stand-in exits zero and compiles nothing.
-        let suffix = rewritten.split_once('>').unwrap().1;
-        assert!(
-            Command::new("sh")
-                .args(["-c", &format!(": >{suffix}")])
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        // pin: a retry must preserve the complete prior refusal receipt byte-for-byte.
-        assert_eq!(std::fs::read_to_string(repo.join("target/worker-check.log")).unwrap(), prior_refusal,
-            "a retry's admitted shell redirect must preserve the earlier refusal receipt");
         assert_eq!(clean_head(&repo).unwrap(), head);
         let fake = dir.path().join("fake-cargo");
         std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
@@ -5442,11 +5423,7 @@ printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n'"#
             request.tool_input = Some(serde_json::json!({
                 "command":"cargo check -p cas --lib --no-default-features > target/no-default.log 2>&1 &"
             }));
-            let output = crate::hooks::handlers::handle_pre_tool_use(&request, Some(&root)).unwrap();
-            let value = serde_json::to_value(output).unwrap();
-            let command = value.pointer("/hookSpecificOutput/updatedInput/command").and_then(|value| value.as_str());
-            assert!(command.is_some(), "{harness}: {value}");
-            assert!(command.unwrap().contains("-- -p cas --lib --no-default-features"));
+            assert_eq!(decision(&request).as_deref(), Some("deny"), "{harness}");
             execute_at(&root, &no_default, &repo, &fake).unwrap();
             assert_eq!(std::fs::read_to_string(repo.join("target/forwarded-check")).unwrap().lines().collect::<Vec<_>>(),
                 ["check", "-p", "cas", "--lib", "--no-default-features"]);
@@ -6868,7 +6845,6 @@ JEST_PROBE"#, serde_json::to_string(&url).unwrap()));
     #[cfg(unix)]
     #[test]
     fn isolated_home_prefix_reaches_capped_test_child_gh1694() {
-        use clap::Parser;
         let mut env = crate::test_support::TestEnvGuard::with_vars(&[("CAS_FACTORY_BUILD_GUARD", "off")]);
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(".cas");
@@ -6902,44 +6878,22 @@ printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n'
 "#, home=home.to_str().unwrap()));
         let scope = dir.path().join("scope");
         fake_scope(&scope, "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"");
-        for (harness, prefix) in [
-            ("claude", format!("env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL HOME='{}'", home.display())),
-            ("codex", format!("HOME='{}' GIT_AUTHOR_NAME='' GIT_AUTHOR_EMAIL=''", home.display())),
-        ] {
-            env.set("CAS_HOOK_HARNESS", harness);
-            let command = format!("{prefix} CARGO_HOME=/fixture/cargo RUSTUP_HOME=/fixture/rustup GIT_CONFIG_GLOBAL=/dev/null CI=true cargo nextest run -p cas --lib -E 'test(worker)' > target/tests.log 2>&1 &");
-            let request = cas_core::hooks::types::HookInput {
-                cwd: repo.display().to_string(), hook_event_name: "PreToolUse".into(),
-                tool_name: Some("Bash".into()), agent_role: Some("worker".into()),
-                tool_input: Some(serde_json::json!({"command": command})), ..Default::default()
-            };
-            let output = crate::hooks::handlers::handle_pre_tool_use(&request, Some(&root)).unwrap();
-            let value = serde_json::to_value(output).unwrap();
-            let decision = value.pointer("/hookSpecificOutput/permissionDecision").and_then(|value| value.as_str());
-            assert_ne!(decision, Some("deny"));
-            if harness == "codex" { assert_eq!(decision, Some("allow")); }
-            let rewritten = value.pointer("/hookSpecificOutput/updatedInput/command")
-                .and_then(|value| value.as_str()).expect("capped command rewrite");
-            let cli = crate::cli::Cli::try_parse_from(shell_words::split(rewritten.split_once(" >>").unwrap().0).unwrap()).unwrap();
-            let Some(crate::cli::Commands::Factory(factory)) = cli.command else { panic!("factory command") };
-            let Some(crate::cli::factory::FactoryCommands::WorkerCheck {
-                cas_root, cargo_args, isolated_test_env, test_env, detach, ..
-            }) = factory.command else { panic!("worker-check command") };
-            assert!(detach);
-            assert_eq!(cas_root, root);
-            assert_eq!(cargo_args, ["nextest", "run", "-p", "cas", "--lib", "-E", "test(worker)"]);
-            assert!(test_env.contains(&format!("HOME={}", home.display())));
-            assert!(test_env.contains(&if harness == "claude" { "-GIT_AUTHOR_NAME" } else { "GIT_AUTHOR_NAME=" }.to_string()));
-            let detached = detached_runner_command_with_run(Path::new("cas"), &root, &cargo_args, isolated_test_env.as_deref(), None, &test_env);
-            let detached_args = detached.get_args().collect::<Vec<_>>();
-            for spec in &test_env {
-                assert!(detached_args.windows(2).any(|pair| pair == [std::ffi::OsStr::new("--test-env"), std::ffi::OsStr::new(spec)]));
-            }
-            for scope in [None, Some(scope.as_path())] {
-                execute_at_with_scope_and_environment(&root, &cargo_args, &repo, &fake, scope, isolated_test_env.as_deref(), &test_env).unwrap();
-            }
-            assert!(repo.join("target/isolated-home-observed").is_file());
+        // cas-b538: workers no longer reach this runner through the hook; the
+        // `--test-env` specs the CLI accepts still reach the capped child.
+        let cargo_args = ["nextest", "run", "-p", "cas", "--lib", "-E", "test(worker)"].map(str::to_string);
+        let test_env: Vec<String> = [
+            format!("HOME={}", home.display()), "CARGO_HOME=/fixture/cargo".into(), "RUSTUP_HOME=/fixture/rustup".into(),
+            "GIT_CONFIG_GLOBAL=/dev/null".into(), "CI=true".into(), "-GIT_AUTHOR_NAME".into(), "GIT_AUTHOR_EMAIL=".into(),
+        ].into();
+        let detached = detached_runner_command_with_run(Path::new("cas"), &root, &cargo_args, None, None, &test_env);
+        let detached_args = detached.get_args().collect::<Vec<_>>();
+        for spec in &test_env {
+            assert!(detached_args.windows(2).any(|pair| pair == [std::ffi::OsStr::new("--test-env"), std::ffi::OsStr::new(spec)]));
         }
+        for scope in [None, Some(scope.as_path())] {
+            execute_at_with_scope_and_environment(&root, &cargo_args, &repo, &fake, scope, None, &test_env).unwrap();
+        }
+        assert!(repo.join("target/isolated-home-observed").is_file());
         assert_eq!(std::env::var_os("HOME"), inherited_home);
         assert_eq!(std::env::var("CAS_SESSION_ID").unwrap(), "worker-home-fixture");
         assert_eq!(std::env::var("GIT_AUTHOR_NAME").unwrap(), "inherited author");
@@ -6994,8 +6948,8 @@ printf '     Summary [ 0.01s] 2 tests run: 2 passed, 0 skipped\n'"#,
             "test(worker)".into(),
         ];
         let head = fixture_head(&repo);
-        // Real hook/CLI transport plus the normal capped runner, after the
-        // runtime has already inherited provider credentials.
+        // The capped runner, after the runtime has already inherited provider
+        // credentials.
         let xdg = dir.path().join("private-xdg");
         std::fs::create_dir(&xdg).unwrap();
         for key in ISOLATED_TEST_CREDENTIALS { env.set(key, "fixture-provider-sentinel"); }
@@ -7003,25 +6957,10 @@ printf '     Summary [ 0.01s] 2 tests run: 2 passed, 0 skipped\n'"#,
         env.set("CAS_SESSION_ID", "worker-env-fixture");
         env.set("CAS_CLONE_PATH", &repo);
         env.set("CAS_HOOK_HARNESS", "claude");
-        let request = cas_core::hooks::types::HookInput {
-            cwd: repo.display().to_string(),
-            hook_event_name: "PreToolUse".into(),
-            tool_name: Some("Bash".into()), agent_role: Some("worker".into()),
-            tool_input: Some(serde_json::json!({"command": format!(
-                "env -u NEON_API_KEY -u NEON_TOKEN -u VERCEL_TOKEN -u VERCEL_API_TOKEN XDG_CONFIG_HOME={} cargo nextest run -p cas -E 'test(worker)' > target/tests.log 2>&1 &", xdg.display())})),
-            ..Default::default()
-        };
-        let output = crate::hooks::handlers::handle_pre_tool_use(&request, Some(&root)).unwrap();
-        let value = serde_json::to_value(output).unwrap();
-        let rewritten = value.pointer("/hookSpecificOutput/updatedInput/command").and_then(|v| v.as_str()).expect("isolated request is rewritten");
-        use clap::Parser;
-        let cli = crate::cli::Cli::try_parse_from(shell_words::split(rewritten.split_once(" >>").unwrap().0).unwrap()).unwrap();
-        let Some(crate::cli::Commands::Factory(factory)) = cli.command else { panic!("factory command") };
-        let Some(crate::cli::factory::FactoryCommands::WorkerCheck { cas_root, cargo_args, isolated_test_env, detach, .. }) = factory.command else { panic!("worker-check command") };
-        assert!(detach);
-        assert_eq!(cas_root, root);
-        assert_eq!(cargo_args, args);
-        assert_eq!(isolated_test_env.as_deref(), Some(xdg.as_path()));
+        // cas-b538: workers no longer reach this runner through the hook; the
+        // CLI's isolated runner still strips credentials from the child.
+        let cargo_args = args.clone();
+        let isolated_test_env = Some(xdg.clone());
         let detached = detached_runner_command(Path::new("cas"), &root, &cargo_args, isolated_test_env.as_deref());
         let detached_args = detached.get_args().collect::<Vec<_>>();
         assert!(detached_args.windows(2).any(|pair| pair == [std::ffi::OsStr::new("--isolated-test-env"), xdg.as_os_str()]));
