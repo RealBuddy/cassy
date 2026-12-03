@@ -19,14 +19,30 @@ case "$*" in
         state="$(head -n 1 "$FAKE_STATES")"
         (( $(wc -l <"$FAKE_STATES") > 1 )) && sed -i 1d "$FAKE_STATES"
         [[ "$state" == error ]] && exit 1
-        IFS=' ' read -r status conclusion age <<<"$state"
+        # <status> <conclusion|-> <seconds since queued> [<seconds queued before pickup>]
+        IFS=' ' read -r status conclusion age pickup <<<"$state"
         [[ "$conclusion" == - ]] && conclusion=null || conclusion="\"$conclusion\""
-        created="$(date -u -d "@$(( $(date -u +%s) - age ))" +%Y-%m-%dT%H:%M:%SZ)"
+        now="$(date -u +%s)"
+        created="$(date -u -d "@$(( now - age ))" +%Y-%m-%dT%H:%M:%SZ)"
+        started="$(date -u -d "@$(( now - age + ${pickup:-0} ))" +%Y-%m-%dT%H:%M:%SZ)"
         printf '{"jobs":[{"name":"Fast Validation — suite archive build","status":"completed","conclusion":"success","created_at":"2000-01-01T00:00:00Z"},'
-        printf '{"name":"%sFast Validation — suite archive build (heavy slot)","status":"%s","conclusion":%s,"created_at":"%s"}]}\n' \
-            "${FAKE_PREFIX:-}" "$status" "$conclusion" "$created"
+        printf '{"name":"%sFast Validation — suite archive build (heavy slot)","status":"%s","conclusion":%s,"created_at":"%s","started_at":"%s"}]}\n' \
+            "${FAKE_PREFIX:-}" "$status" "$conclusion" "$created" "$started"
         ;;
     *'/runs/77/artifacts?name=fast-validation-suite-archive'*) printf '{"total_count":%s}\n' "$FAKE_ARTIFACTS" ;;
+    *'actions/runs?event=push&branch=main&status=in_progress'*)
+        [[ "${FAKE_RUNS:-}" == error ]] && exit 1
+        printf '{"workflow_runs":[{"id":77,"created_at":"2026-01-01T00:00:03Z"}'
+        for run in ${FAKE_RUNS:-}; do printf ',{"id":%s,"created_at":"2026-01-01T00:00:0%sZ"}' "${run%%:*}" "${run%%:*}"; done
+        printf ']}\n' ;;
+    *'actions/runs?event=merge_group&status=in_progress'*)
+        printf '{"workflow_runs":[{"id":9,"created_at":"2026-01-01T00:00:09Z"}]}\n' ;;
+    *'/actions/runs/'*'/jobs?filter=latest'*)
+        args="$*"; id="${args#*actions/runs/}"; id="${id%%/*}"
+        heavy=queued
+        for run in ${FAKE_RUNS:-} ${FAKE_QUEUE_RUN:-}; do [[ "${run%%:*}" == "$id" ]] && heavy="${run#*:}"; done
+        [[ "$heavy" == error ]] && exit 1
+        printf '{"jobs":[{"name":"Classify CI diff","status":"in_progress"},{"name":"Merge queue proof / Fast Validation — suite archive build (heavy slot)","status":"%s"}]}\n' "$heavy" ;;
     *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -62,19 +78,33 @@ expect 'takes over when the heavy build failed' 'adopted=false' \
     "$(run adopt 1 'completed failure 120')"
 expect 'takes over when the heavy job was skipped' 'adopted=false' \
     "$(run adopt 0 'completed skipped 5')"
-expect 'waits for a slot inside the pickup budget' 'adopted=true' \
-    "$(run adopt 1 'queued - 110' 'completed success 400')"
-expect 'takes over a job still queued after the pickup budget' 'adopted=false' \
-    "$(run adopt 1 'queued - 120')"
+expect 'waits for a slot inside the pickup grace' 'adopted=true' \
+    "$(run adopt 1 'queued - 10' 'completed success 400 5')"
+expect 'takes over at once from a busy or offline slot' 'adopted=false' \
+    "$(run adopt 1 'queued - 15')"
+expect 'takes over a job picked up after the grace (the slot skips it)' 'adopted=false' \
+    "$(run adopt 1 'in_progress - 40 20')"
 expect 'reads the heavy job under a merge-queue caller prefix' 'adopted=true' \
-    "$(FAKE_PREFIX='Merge queue proof / ' run adopt 1 'completed success 200')"
+    "$(FAKE_PREFIX='Merge queue proof / ' run adopt 1 'completed success 200 3')"
 expect 'takes over a job still running after the total budget' 'adopted=false' \
-    "$(run adopt 1 'in_progress - 600')"
+    "$(run adopt 1 'in_progress - 600 3')"
 expect 'keeps polling through API errors, then takes over' 'adopted=false' \
     "$(HEAVY_PICKUP_SECONDS=1 run adopt 1 error)"
-expect 'builds when picked up early' 'skip=false' "$(run late 0 'in_progress - 30')"
-expect 'skips when picked up near the takeover deadline' 'skip=true' "$(run late 0 'in_progress - 90')"
+expect 'builds when picked up inside the grace' 'skip=false' "$(run late 0 'in_progress - 30 5')"
+expect 'skips a pickup after the grace' 'skip=true' "$(run late 0 'in_progress - 300 200')"
 expect 'skips when its own state is unreadable' 'skip=true' "$(run late 0 error)"
+expect 'routes to an idle slot (only its own and finished runs active)' 'archive-mode=self-hosted' \
+    "$(FAKE_RUNS='5:completed 6:completed' run route 0)"
+expect 'routes hosted while another main push builds on the slot' 'archive-mode=hosted' \
+    "$(FAKE_RUNS='5:completed 6:in_progress' run route 0)"
+expect 'routes hosted while another run waits for the slot' 'archive-mode=hosted' \
+    "$(FAKE_RUNS='6:queued' run route 0)"
+expect 'routes hosted while an opted-in queue run holds the slot' 'archive-mode=hosted' \
+    "$(SELF_HOSTED_ENABLED=local FAKE_QUEUE_RUN='9:in_progress' run route 0)"
+expect 'ignores queue runs unless the queue opted in' 'archive-mode=self-hosted' \
+    "$(FAKE_QUEUE_RUN='9:in_progress' run route 0)"
+expect 'routes hosted when the run list is unreadable' 'archive-mode=hosted' "$(FAKE_RUNS=error run route 0)"
+expect 'routes hosted when a run'"'"'s jobs are unreadable' 'archive-mode=hosted' "$(FAKE_RUNS='6:error' run route 0)"
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 (( fail == 0 ))

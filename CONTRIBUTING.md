@@ -64,8 +64,8 @@ If you rename a required CI job, update that JSON in the same commit. A required
 name no longer exists is never reported, so it never passes and every affected branch stays
 unmergeable until the name is fixed.
 
-Currently required: `Fast Validation`. `macOS Check` is advisory and excluded
-from merge-group events; Release Prebuild retains pre-publish macOS proof.
+Currently required: `Fast Validation`. There is no `macOS Check` job (cas-4d76);
+Release Prebuild retains pre-publish macOS proof.
 
 The heavy-tier guards (`Test Compile Guard`, `Panic Isolation`, `Build Benchmark & Timings`)
 are deliberately not required: their `if:` conditions skip pull requests and merge-group trees,

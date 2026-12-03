@@ -2,12 +2,12 @@
 
 Factory pushes and epic-targeted PRs run import/dependency-selected nextest tests
 in the existing Scoped Validation lanes. Default-branch PRs run the required
-Fast Validation admission lane and an advisory macOS notice. macOS Check does
-not run on merge-group events; Release Prebuild proves macOS before publication. The fast-admission gate decides
-which factory lane executes; it does not change the test selector. Main pushes and
-merge-queue entries also select their suite tests (see "Main suite selection" below).
-Doctests, non-queue Darwin checks, snapshot-input routing and protected main-push
-receipt reuse retain their existing gates. The weekly schedule and manual dispatches
+Fast Validation admission lane and an advisory macOS notice. Release Prebuild
+proves macOS before publication. The fast-admission gate decides
+which factory lane executes; it does not change the test selector. Merge-queue
+entries also select their suite tests (see "Main suite selection" below); a main
+push archives and runs the whole suite (cas-4d76). Snapshot-input routing and
+protected main-push receipt reuse retain their existing gates. The weekly schedule and manual dispatches
 run the whole workspace suite.
 
 `python3 scripts/ci-test-impact.py plan --base-sha <base> --out plan.json`
@@ -66,14 +66,13 @@ for Git/transport/execution fixtures without compiling Rust.
 
 ## Main suite selection
 
-On a main push or merge-queue entry, the Fast Validation suite build runs
-`python3 scripts/ci-test-impact.py lane --phase suite`. The base is the push's own
-`github.event.before`, or `merge_group.base_sha` in the queue, and it is trusted on
-main. The job builds one archive of only the selected test targets. It runs those
+On a merge-queue entry, the Fast Validation suite build runs
+`python3 scripts/ci-test-impact.py lane --phase suite` against
+`merge_group.base_sha`. A main push skips selection: its suite archive, built once
+on the heavy slot or hosted (cas-4d76), holds every workspace test target. The job builds one archive of only the selected test targets. It runs those
 tests in one shard per 500 tests, with at most three shards. The Test Compile Guard
-job runs `cargo check --workspace --tests` on every non-docs main push and queue
-entry, whatever its diff class (a version bump included), and Fast Validation
-requires it. When nothing is selected, no shard runs. The job summary and a notice
+job runs `cargo check --workspace --tests` on every non-docs queue entry, whatever
+its diff class (a version bump included), and Fast Validation requires it there. When nothing is selected, no shard runs. The job summary and a notice
 state the scope, the reason, the base, the test count and the nextest filter.
 
 The plan ignores two kinds of change:

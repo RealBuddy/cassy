@@ -5,8 +5,9 @@
   preflight, doctests, Clippy, macOS Check, Test Compile Guard), each from a
   cold incremental-off cache. Now: the suite archive is the one compile, on one
   soundwave heavy slot with a kept target directory and incremental builds,
-  one build at a time, falling back to a hosted runner within two minutes when
-  the slot is busy or offline. Doctests, Clippy and macOS Check (no unique
+  one build at a time. A push never waits on the slot: while another run holds
+  it, the push builds hosted at once, and an offline slot hands over within 15
+  seconds. Doctests, Clippy and macOS Check (no unique
   catches) are deleted; preflight and the CI-tier script suites are advisory;
   the release gate runs doctests and the script suites itself.
 

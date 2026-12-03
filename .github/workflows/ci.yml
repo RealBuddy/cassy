@@ -147,13 +147,15 @@ jobs:
           REF: ${{ github.ref }}
           REPOSITORY: ${{ github.repository }}
           SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
+          GH_TOKEN: ${{ github.token }}
         # cas-dab7: only the suite archive may use the soundwave heavy slots;
         # every other job, and the archive's takeover, is hosted. cas-4d76: a
-        # canonical main push always routes there; a queue entry opts in.
+        # canonical main push routes there, a queue entry opts in, and either
+        # goes hosted at once while another run holds the slot.
         run: |
           if [[ "$EVENT_NAME:$REF" == push:refs/heads/main && "$REPOSITORY" == Richards-LLC/cassy ]] \
               || [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == local ]]; then
-            echo 'archive-mode=self-hosted' >> "$GITHUB_OUTPUT"
+            ./scripts/heavy-suite-archive.sh route
           else
             echo 'archive-mode=hosted' >> "$GITHUB_OUTPUT"
           fi
@@ -1213,7 +1215,7 @@ jobs:
     runs-on: ubuntu-latest
     # Both routes allow 25 min: hosted p99 was 14.8 min, and 2 of 31 main
     # builds hit the old 15 min limit. The heavy-slot route can spend up to
-    # 10 min waiting for a slot before takeover. The daemon requeues builds
+    # 10 min on its own slot build before takeover. The daemon requeues builds
     # stopped by GitHub's "exceeded the maximum execution time" annotation.
     timeout-minutes: 25
     # Profile inputs must be visible when rust-cache computes its key, not
@@ -1265,8 +1267,9 @@ jobs:
         run: echo "Rust suite archive build skipped for $DIFF_CLASS diff."
 
       # cas-dab7 / cas-4d76: a main push or merge-queue run routed to the
-      # heavy slot adopts its upload. A slot not picked up within 2 minutes,
-      # not done within 10, or ending without the archive is taken over here.
+      # heavy slot adopts its upload. A slot not picked up within 15 seconds
+      # (busy or offline), not done within 10 minutes, or ending without the
+      # archive is taken over here.
       - name: Adopt the heavy-slot archive
         id: heavy
         if: >-
@@ -1428,7 +1431,9 @@ jobs:
   # whose persistent target directory is the warm cache, with incremental
   # compilation on so a cas-cli/src edit recompiles only what changed. It is
   # the single cas compile of a main push. One build at a time (concurrency),
-  # Nice=10 from the runner unit, CARGO_BUILD_JOBS capped. Fast Validation
+  # Nice=10 from the runner unit, CARGO_BUILD_JOBS capped. ci-diff routes a run
+  # here only while no other run holds the slot, so it never queues a backlog;
+  # a burst's other pushes build hosted at once. Fast Validation
   # does not need this job, so a slot that is busy, offline, slow or red never
   # holds the required check: fast-validation-suite-build adopts this upload
   # or builds the archive hosted itself (scripts/heavy-suite-archive.sh).

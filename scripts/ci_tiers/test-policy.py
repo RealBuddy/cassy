@@ -26,7 +26,7 @@ class PolicyTests(unittest.TestCase):
         # Workflow sources the behavioural cases below read beyond the registry.
         cls.files.update(['.github/actions/setup-rust-linux/action.yml', '.github/workflows/release.yml', '.github/workflows/lane.yml', '.github/workflows/full-validation.yml', '.github/actions/run-script-suite-tests/action.yml'])
         cls.files.update(['.github/actions/setup-linux-linker/action.yml', '.github/workflows/release-prebuild.yml'])
-        cls.files.add('scripts/ci-retry.sh')
+        cls.files.update(['scripts/ci-retry.sh', 'scripts/heavy-suite-archive.sh'])
 
     def setUp(self):
         self.owner = tempfile.TemporaryDirectory(prefix='ci-policy-')
@@ -40,6 +40,20 @@ class PolicyTests(unittest.TestCase):
     def write(self, file, data):
         (self.root / file).write_text(policy.yaml.safe_dump(data, sort_keys=False, indent=4, width=1000))
         policy.load.cache_clear()
+
+    def route_env(self, busy=False):
+        """A fake gh for ci-diff's route step: no other active run, or one whose
+        heavy job holds the slot."""
+        bin_dir = self.root / 'route-bin'; bin_dir.mkdir(exist_ok=True)
+        gh = bin_dir / 'gh'
+        runs = '{"id":5,"created_at":"2026-01-01T00:00:00Z"}' if busy else ''
+        gh.write_text('#!/usr/bin/env bash\ncase "$*" in\n'
+                      '  *"/jobs?"*) echo \'{"jobs":[{"name":"Fast Validation — suite archive build (heavy slot)","status":"in_progress"}]}\' ;;\n'
+                      '  *) echo \'{"workflow_runs":[' + runs + ']}\' ;;\n'
+                      'esac\n')
+        gh.chmod(0o755)
+        (self.root / 'scripts/heavy-suite-archive.sh').chmod(0o755)
+        return {'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'GITHUB_RUN_ID': '77', 'GITHUB_REPOSITORY': 'Richards-LLC/cassy'}
 
     def ci(self):
         return copy.deepcopy(policy.load(self.root / '.github/workflows/ci.yml'))
@@ -774,10 +788,18 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         self.assertTrue({'fast-validation-docs', 'clippy', 'macos-check', 'fast-validation-suite-cache'}.isdisjoint(jobs))
         route = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == 'route')['run']
         output = self.root / 'route.output'; output.write_text('')
-        result = self.run_body(route, {'EVENT_NAME': 'push', 'REF': 'refs/heads/main', 'REPOSITORY': 'Richards-LLC/cassy',
-                                       'SELF_HOSTED_ENABLED': '', 'GITHUB_OUTPUT': str(output)})
+        main_push = {'EVENT_NAME': 'push', 'REF': 'refs/heads/main', 'REPOSITORY': 'Richards-LLC/cassy',
+                     'SELF_HOSTED_ENABLED': '', 'GITHUB_OUTPUT': str(output)}
+        result = self.run_body(route, {**main_push, **self.route_env()})
         self.assertEqual(result.returncode, 0, result.stderr)
         mode = dict(line.split('=', 1) for line in output.read_text().splitlines())['archive-mode']
+        self.assertEqual(mode, 'self-hosted')
+        # Operator, 9:30 AM ET Dec 3: no push waits on the slot. While another
+        # run holds it, this push builds hosted at once.
+        output.write_text('')
+        result = self.run_body(route, {**main_push, **self.route_env(busy=True)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.read_text(), 'archive-mode=hosted\n')
         context = {'github.event_name': 'push', 'github.ref': 'refs/heads/main', 'github.repository': 'Richards-LLC/cassy',
                    'github.event.repository.fork': False, 'github.event.repository.default_branch': 'main',
                    'inputs.full-set': False, 'needs.ci-diff.result': 'success',
@@ -1362,7 +1384,7 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
             with self.subTest(event=event, ref=ref, queue=queue, repository=repository):
                 output = self.root / 'route.output';output.write_text('')
                 values = dict(EVENT_NAME=event, REF=ref, REPOSITORY=repository, SELF_HOSTED_ENABLED=queue)
-                result = self.run_body(route, dict(values, GITHUB_OUTPUT=str(output)))
+                result = self.run_body(route, dict(values, GITHUB_OUTPUT=str(output), **self.route_env()))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 canonical = repository == 'Richards-LLC/cassy'
                 # The heavy job itself refuses every non-canonical repository.

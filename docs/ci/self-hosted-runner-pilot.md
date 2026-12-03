@@ -1,14 +1,14 @@
 # Self-hosted Fast Validation pilot
 
-> **Current route (cas-dab7).** cas-f95b deleted
+> **Current route (cas-dab7, cas-4d76).** cas-f95b deleted
 > `.github/workflows/self-hosted-fast-validation.yml` and the release lanes'
-> self-hosted routing. With `CI_RUNNER_ROUTE=local` (unset by default, so every
-> job runs GitHub-hosted), a
-> `merge_group` run sends only the suite archive build to the two
-> `cas-ci-32core` slots, as `full-validation.yml`'s
-> `suite-archive-heavy` job. Preflight and doctests stay hosted. The hosted
-> archive job adopts the slot's upload, or builds the archive itself when the
-> slot job is still queued at 5 minutes or unfinished at 10
+> self-hosted routing. Every canonical push to `main`, and a `merge_group` run
+> while `CI_RUNNER_ROUTE=local`, sends only the suite archive build to one
+> `cas-ci-32core` slot as `ci.yml`'s `suite-archive-heavy` job (warm,
+> incremental). It routes there only while no other run holds the slot; a
+> busy slot sends the run hosted at once. The hosted archive job adopts the
+> slot's upload, or builds the archive itself when the slot job is not picked
+> up within 15 seconds or unfinished at 10 minutes
 > (`scripts/heavy-suite-archive.sh`). The sections below record the pilot's
 > original design and measurements.
 
