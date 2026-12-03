@@ -206,14 +206,23 @@ fn n(x: f64) -> String {
     out
 }
 
-/// One line, at most 80 columns, cut with "..." when longer.
+/// Wrap a line at word boundaries to 80 columns, indenting continuations.
 fn fit(line: String) -> String {
-    if line.chars().count() <= 80 {
-        return line;
+    let mut out = String::new();
+    let mut width = 0;
+    for word in line.split(' ') {
+        let len = word.chars().count();
+        if width > 0 && width + 1 + len > 80 {
+            out.push_str("\n            ");
+            width = 12;
+        } else if width > 0 {
+            out.push(' ');
+            width += 1;
+        }
+        out.push_str(word);
+        width += len;
     }
-    let mut cut: String = line.chars().take(77).collect();
-    cut.push_str("...");
-    cut
+    out
 }
 
 fn render(r: &Report) -> String {
@@ -240,7 +249,7 @@ fn render(r: &Report) -> String {
     ));
     match f.vacuous_gates.first() {
         Some(g) => lines.push(format!(
-            "c gates     {} passed {} of {}x on {} doing nothing{}",
+            "c gates     {} passed {} of {} times on {} doing nothing{}",
             g.job,
             g.vacuous,
             g.passes,
