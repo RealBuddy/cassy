@@ -952,6 +952,9 @@ struct ShutdownWorkerSnapshot {
     unsafe_worktree: bool,
     /// The worker's checkout, when it is on disk (cas-2879 rescue).
     clone_path: Option<std::path::PathBuf>,
+    /// The checkout is the project's own working tree, shared with the
+    /// supervisor, not a worker worktree (GH #2515).
+    shared_checkout: bool,
 }
 
 /// The task rows the shutdown safety check judges, or why they are unreadable.
@@ -1011,6 +1014,15 @@ impl ShutdownWorkerSnapshot {
         let Some(path) = self.clone_path.as_deref() else {
             return Some(format!("{worker}: no worktree on disk; nothing to preserve"));
         };
+        // GH #2515: the project's own checkout holds the operator's and the
+        // supervisor's files too, and shutdown never removes it. A rescue ref
+        // would publish all of them to origin, so the work stays where it is.
+        if self.shared_checkout {
+            return Some(format!(
+                "{worker}: shared project checkout {} is kept on disk; no rescue ref was written or pushed",
+                path.display()
+            ));
+        }
         let git = crate::worktree::GitOperations::new(path.to_path_buf());
         Some(match git.rescue_unpushed_work(worker, None, "HEAD", Some(path)) {
             Ok(Some(work)) => format!("{worker}: {}", work.describe()),
@@ -1076,27 +1088,29 @@ fn shutdown_worker_snapshot(
         .map(str::to_string)
         .collect::<Vec<_>>();
 
-    let (worktree_state, worktree_cleanup_verdict, unsafe_worktree, clone_path) =
+    let (worktree_state, worktree_cleanup_verdict, unsafe_worktree, clone_path, shared_checkout) =
         match resolve_worker_clone_path(cas_root, worker) {
             WorkerClonePathResolve::Ready(path) => {
                 let (state, unsafe_worktree) =
                     shutdown_worktree_safety(&path, local_merge_delivery, &target_branches);
                 // Non-isolated workers share the project checkout; teardown
                 // only removes manager-owned worker worktrees.
-                let verdict = if cas_root.parent().is_some_and(|project| {
+                let shared_checkout = cas_root.parent().is_some_and(|project| {
                     project.canonicalize().ok() == path.canonicalize().ok()
-                }) {
+                });
+                let verdict = if shared_checkout {
                     format!("worktree {} kept (shared checkout)", path.display())
                 } else {
                     shutdown_worktree_cleanup_verdict(cas_root, &path, !assigned.is_empty())
                 };
-                (state, verdict, unsafe_worktree, Some(path))
+                (state, verdict, unsafe_worktree, Some(path), shared_checkout)
             }
             WorkerClonePathResolve::NotOnDisk { candidate, .. } => (
                 format!("worktree={} (not present)", candidate.display()),
                 "worktree absent (nothing to remove)".to_string(),
                 false,
                 None,
+                false,
             ),
         };
 
@@ -1109,6 +1123,7 @@ fn shutdown_worker_snapshot(
         worktree_cleanup_verdict,
         unsafe_worktree,
         clone_path,
+        shared_checkout,
     }
 }
 
@@ -15561,6 +15576,7 @@ mod tests {
             worktree_cleanup_verdict: shutdown_worktree_cleanup_verdict(&cas_root, repo.path(), false),
             unsafe_worktree: false,
             clone_path: None,
+            shared_checkout: false,
         };
         assert!(snapshot.render().contains("will be removed at shutdown"));
         std::fs::write(repo.path().join("unfinished.txt"), "work").expect("write dirty file");
@@ -16444,6 +16460,7 @@ mod tests {
             worktree_cleanup_verdict: "worktree /tmp/w will be removed at shutdown".into(),
             unsafe_worktree: false,
             clone_path: None,
+            shared_checkout: false,
         };
         assert!(!snapshot.requires_force());
         snapshot.mark_task_state_unknown(&error);
@@ -16482,6 +16499,7 @@ mod tests {
             worktree_cleanup_verdict: String::new(),
             unsafe_worktree,
             clone_path: Some(repo.to_path_buf()),
+            shared_checkout: false,
         };
         assert!(snapshot.requires_force());
         assert!(snapshot.remedy().contains("message held-work to commit, push"), "{}", snapshot.remedy());
@@ -16491,6 +16509,32 @@ mod tests {
         assert!(line.contains("pushed to origin"), "{line}");
         let refname = line.split(" at ").nth(1).unwrap().split(' ').next().unwrap();
         assert_eq!(run_git(origin.path(), &["rev-parse", refname]).unwrap(), head, "{line}");
+    }
+
+    /// GH #2515: a non-isolated worker's checkout is the project's own working
+    /// tree. A forced shutdown must not publish its dirty and untracked files
+    /// (the session's customer-derived docs) to origin as a rescue ref.
+    #[test]
+    fn forced_shutdown_never_pushes_a_rescue_of_the_shared_checkout_gh_2515() {
+        let origin = tempfile::tempdir().unwrap();
+        run_git_ok(origin.path(), &["init", "--bare", "-b", "main"]);
+        let (tmp, _) = setup_git_repo_with_factory_branch("shared-worker");
+        let repo = tmp.path();
+        run_git_ok(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+        run_git_ok(repo, &["push", "origin", "main", "factory/shared-worker"]);
+        let untracked = repo.join("customer-notes.md");
+        std::fs::write(&untracked, "customer-derived text\n").unwrap();
+
+        let mut worker = worker_named("shared-worker", "shared-id");
+        worker.metadata.insert("clone_path".into(), repo.display().to_string());
+        let snapshot = shutdown_worker_snapshot(&repo.join(".cas"), &worker, &[], false, None);
+        assert!(snapshot.requires_force(), "dirty shared checkout needs force");
+
+        assert!(snapshot.rescue_for_forced_shutdown().is_some());
+        for place in [origin.path(), repo] {
+            assert_eq!(run_git(place, &["for-each-ref", "refs/cas/rescue"]).unwrap(), "");
+        }
+        assert!(untracked.is_file(), "the work stays on disk");
     }
 
     #[tokio::test]
