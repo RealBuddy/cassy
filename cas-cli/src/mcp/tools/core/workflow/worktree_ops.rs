@@ -6267,11 +6267,15 @@ mod tests {
                 );
                 assert_eq!(admit_branch_ci(&state), Ok(()));
             } else {
+                let BranchCiState::Red { job: Some(job), .. } = &state else {
+                    panic!("{state:?}")
+                };
+                assert_eq!(job, &lane.merge_checks[0]);
                 assert!(
-                    matches!(&state, BranchCiState::Red { job: Some(job), .. } if job == "PR gate"),
-                    "{state:?}"
+                    admit_branch_ci(&state)
+                        .expect_err("red gate refuses")
+                        .contains(job.as_str())
                 );
-                assert!(admit_branch_ci(&state).expect_err("red gate refuses").contains("PR gate"));
             }
         }
     }
