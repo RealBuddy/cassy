@@ -3731,7 +3731,7 @@ mod tests {
                 .collect()
         };
 
-        let block = crate::cli::init::build_cas_section();
+        let block = crate::cli::build_cas_section();
         let queries: Vec<Vec<String>> = block
             .split("ToolSearch(query=\"select:")
             .skip(1)
@@ -3743,7 +3743,7 @@ mod tests {
         let load = contract.split(" Load ").nth(1).and_then(|rest| rest.split(';').next()).unwrap_or_default();
         assert_eq!(prefixed(load, "mcp__cas__"), WORKER_TOOLS, "{contract}");
 
-        let instructions = server_instructions();
+        let instructions = super::server_instructions();
         let listed = |segment: &str| -> Vec<String> {
             segment.split([',', ' ']).filter(|word| !word.is_empty() && *word != "and").map(str::to_string).collect()
         };
