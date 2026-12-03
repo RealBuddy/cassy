@@ -289,7 +289,7 @@ pub(super) fn register_qa(registry: &mut ConfigRegistry) {
         key: "qa.user_facing_paths",
         section: "qa",
         name: "User-Facing Paths",
-        description: "Comma-separated repo-relative globs. A factory delivery whose diff touches one needs the independent QA pass even without a label or demo_statement.",
+        description: "Comma-separated repo-relative globs. A factory delivery whose diff touches one needs the independent QA pass even without a label or demo_statement, and production batch QA treats only matching paths as rendered work. A `!glob` entry excludes paths (last match wins), e.g. `hub-web/**,!hub-web/dist/**`.",
         value_type: ConfigType::StringList,
         default: "**/*.html,**/*.css,**/*.scss,**/*.vue,**/*.svelte,**/*.tsx,**/*.jsx,**/locales/**,**/locale/**,**/localizations/**,**/i18n/**,**/*.ftl,**/*.po,**/*.mjml,**/*.hbs,**/*.handlebars,**/*.liquid,**/*.mustache",
         constraint: Constraint::None,
