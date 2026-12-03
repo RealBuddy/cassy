@@ -19,43 +19,16 @@ pub fn toolsearch_query(prefix: &str, tools: &[&str]) -> String {
     format!("select:{}", names.join(","))
 }
 
-/// The one targeted Rust test command shape a factory worker may run.
-#[macro_export]
-macro_rules! worker_test_command {
-    () => {
-        "cargo nextest run -p <crate> --lib -E 'test(<module::name>)'"
-    };
-}
-
-/// The one Rust build check a factory worker may run.
-#[macro_export]
-macro_rules! worker_check_command {
-    () => {
-        "cargo check -p <crate> --lib"
-    };
-}
-
 /// The worker test rule as a literal, so `concat!` callers embed the same
-/// bytes as [`WORKER_TEST_RULE`]. It matches what the H-03 pre-tool hook
-/// admits: the targeted nextest shape and the capped package check.
+/// bytes as [`WORKER_TEST_RULE`]. The H-03 pre-tool hook enforces it by
+/// refusing every worker cargo build or test.
 #[macro_export]
 macro_rules! worker_test_rule {
     () => {
-        concat!(
-            "Workers run only the tests covering the lines they touched, before park. Rust: exactly `",
-            $crate::worker_test_command!(),
-            "` (`--test <harness>` instead of `--lib` for an integration test), and `",
-            $crate::worker_check_command!(),
-            "` (`--tests` when test files changed) as the only build; every other cargo build or test command is refused. ",
-            "The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic."
-        )
+        "Workers never build or run tests locally. Commit and push: branch CI builds once and runs the suite before merge; red CI comes back to you."
     };
 }
 
-/// The one targeted Rust test command shape a factory worker may run.
-pub const WORKER_TEST_COMMAND: &str = worker_test_command!();
-/// The one Rust build check a factory worker may run.
-pub const WORKER_CHECK_COMMAND: &str = worker_check_command!();
 /// The worker test rule, worded once for AGENTS.md, the assignment brief and
 /// the H-03 refusal.
 pub const WORKER_TEST_RULE: &str = worker_test_rule!();
