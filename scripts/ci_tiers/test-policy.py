@@ -799,7 +799,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         output.write_text('')
         result = self.run_body(route, {**main_push, **self.route_env(busy=True)})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output.read_text(), 'archive-mode=hosted\n')
+        self.assertEqual(dict(line.split('=', 1) for line in output.read_text().splitlines()), {'archive-mode': 'hosted'})
         context = {'github.event_name': 'push', 'github.ref': 'refs/heads/main', 'github.repository': 'Richards-LLC/cassy',
                    'github.event.repository.fork': False, 'github.event.repository.default_branch': 'main',
                    'inputs.full-set': False, 'needs.ci-diff.result': 'success',
