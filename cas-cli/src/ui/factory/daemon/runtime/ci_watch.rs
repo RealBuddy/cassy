@@ -42,6 +42,8 @@ pub(crate) fn ci_watch_interval(ci_wake_pending: bool, tracked_pr_queued: bool) 
 }
 const EXTERNAL_GIT_TIMEOUT: Duration = Duration::from_secs(2);
 const GH_CALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// A whole run log is megabytes (16 MB, 6 s for a six-shard lane run).
+const RUN_LOG_TIMEOUT: Duration = Duration::from_secs(45);
 /// One open-PR merge-queue listing per repo per minute, machine-wide.
 const MERGE_QUEUE_PROBE_TTL: Duration = Duration::from_secs(60);
 pub(crate) const REQUIRED_PR_LANE_CHECK: &str = "Scoped Validation (factory/PR)";
@@ -1299,6 +1301,24 @@ impl GhCiTransport {
         Ok(response.data.repository.pull_requests.nodes)
     }
 
+    /// cas-5308: the id and whole log (`gh run view --log`) of the newest
+    /// completed green `CI` run at exactly `sha`; the verifier reads test lines there.
+    #[track_caller]
+    pub(crate) fn green_run_log(&self, sha: &str) -> Result<(u64, String), CiWatchError> {
+        let run = self.runs_for_sha(sha)?.into_iter().filter(|run| run.head_sha == sha && run.name == "CI"
+            && run.status == "completed" && run.conclusion.as_deref() == Some("success"))
+            .max_by_key(|run| run.id)
+            .ok_or_else(|| CiWatchError::Unavailable("no completed green CI run at this commit".to_string()))?;
+        let mut command = Command::new(&self.gh_binary);
+        command.args(["run", "view", &run.id.to_string(), "--repo", &self.repo, "--log"]).current_dir(&self.cwd);
+        let output = run_command(&mut command, Deadline::after(RUN_LOG_TIMEOUT), RUN_LOG_TIMEOUT)
+            .map_err(|_| CiWatchError::Unavailable(format!("gh could not read the log of CI run {}", run.id)))?;
+        if !output.status.success() {
+            return Err(CiWatchError::Unavailable(format!("gh could not read the log of CI run {}", run.id)));
+        }
+        Ok((run.id, String::from_utf8_lossy(&output.stdout).into_owned()))
+    }
+
     /// cas-dab7: put a PR back in the merge queue at exactly `head`, as
     /// delivery arms it.
     pub(crate) fn requeue(&self, pr: u64, head: &str) -> Result<(), CiWatchError> {
@@ -2278,7 +2298,7 @@ fn passed_on_retry(text: &str) -> Option<String> {
 /// cas-d5f6: a `gh run view --log-failed` line is `job<TAB>step<TAB>timestamp
 /// text`, with colour codes as ESC bytes or gh's caret form `^[[31;1m`.
 /// Return the text alone.
-pub(super) fn log_text(line: &str) -> String {
+pub(crate) fn log_text(line: &str) -> String {
     let mut text = line;
     let mut columns = line.splitn(3, '\t');
     if let (Some(_), Some(_), Some(rest)) = (columns.next(), columns.next(), columns.next()) {

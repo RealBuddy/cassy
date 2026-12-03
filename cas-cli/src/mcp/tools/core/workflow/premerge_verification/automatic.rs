@@ -124,6 +124,8 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         "qa": {"mode": qa.mode, "evidence_gate": qa.evidence_gate, "rendered_surface": rendered_surface, "visual_evidence_present": visual_evidence_present},
         "supervisor_calls": supervisor_calls,
         "supervisor_decisions": supervisor_decisions,
+        "lane_ci_test_results": candidate.as_ref().map(|candidate| super::lane_ci_results::evidence(
+            &candidate.repository, &candidate.source_sha, &candidate.target_sha)),
         "artifacts": artifacts,
     });
     let mut input = serde_json::to_string(&inputs).map_err(|e| e.to_string())?;
@@ -143,7 +145,7 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         evidence_dir.display(),
         input,
     );
-    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\nThe supervisor_decisions array holds the task's DECISION notes written by a live registered supervisor, oldest first, in full and delta reviews alike. A decision that revises or interprets an acceptance criterion is the authorized revision the criterion check asks for: judge the delivery against it instead of the superseded wording, and still verify the implementation independently.\n"))
+    Ok(format!("{body}\nThe supervisor_calls array is this dispatch's persisted questions and answers. Apply supervisor_direct answers as scope context, then independently review and return the final verdict; an answer is not an approval.\nThe lane_ci_test_results input holds the PASS or FAIL lines that the green lane CI run at the delivery's exact tip logged for each test the delivery adds or changes, with run id, shard job and timestamp; a PASS line is that test's execution receipt, a FAIL line rejects, and absent means the log names no such test. Do not ask the supervisor for a receipt it already holds.\nThe supervisor_decisions array holds the task's DECISION notes written by a live registered supervisor, oldest first, in full and delta reviews alike. A decision that revises or interprets an acceptance criterion is the authorized revision the criterion check asks for: judge the delivery against it instead of the superseded wording, and still verify the implementation independently.\n"))
 }
 
 /// The account spawn_workers would launch (cas-c386). With no eligible home,
