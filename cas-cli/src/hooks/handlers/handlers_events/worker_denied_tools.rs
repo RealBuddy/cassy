@@ -217,6 +217,10 @@ fn reaches_foreign_database(command: &str, invocations: &[(String, Vec<String>)]
         .map(|(name, args)| (runs_cli(name, args), args.as_slice()))
         .filter(|(client, _)| DB_CLIENTS.contains(&client.as_str()))
         .collect();
+    // A client with no explicit target follows the environment the worker's shell inherits.
+    if !clients.is_empty() && DB_TARGET_VARS.iter().any(|name| std::env::var(name).is_ok_and(|value| foreign(&value))) {
+        return true;
+    }
     for word in super::pre_tool::shell_invocation_statements(command).iter().flatten() {
         let Some((name, value)) = word.split_once('=') else { continue };
         let variable = !name.is_empty()
