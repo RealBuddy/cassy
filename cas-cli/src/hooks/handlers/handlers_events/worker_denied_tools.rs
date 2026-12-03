@@ -208,7 +208,7 @@ const DB_CLIENTS: [&str; 15] = [
 fn is_read_only_uri(word: &str) -> bool {
     let Ok(url) = url::Url::parse(word) else { return false };
     matches!(url.scheme(), "postgres" | "postgresql")
-        && url.username() == crate::db_branch::READONLY_ROLE
+        && crate::db_branch::is_readonly_role(url.username())
         && !word.contains(char::is_whitespace)
         && url.query_pairs().all(|(key, _)| matches!(&*key, "sslmode" | "channel_binding"))
 }

@@ -707,8 +707,10 @@ pub fn remove_env_file(record: &DbBranchRecord) {
 // The read-only production login (cas-f205)
 // ---------------------------------------------------------------------------
 
-/// The Postgres role Cassy creates on a project's production branch.
-pub const READONLY_ROLE: &str = "cas_readonly";
+/// Every Cassy root makes its own role on a project's production branch: `cas_readonly_` and an
+/// eight-digit hex tag of this machine and root. One shared name let each root's provision
+/// re-key the others' password and break their recorded logins (cas-c70f).
+pub const READONLY_ROLE_PREFIX: &str = "cas_readonly_";
 /// The env file that hands the read-only login to a worker's worktree.
 pub const READONLY_ENV_FILE: &str = ".env.cas-prod-ro";
 /// The variable that file sets.
@@ -722,6 +724,20 @@ pub struct ReadonlyRecord {
     pub branch_id: String,
     pub url: String,
     pub created_at: DateTime<Utc>,
+}
+
+/// The role `cas_root` provisions: stable for this machine and root, different for any other.
+fn readonly_role(cas_root: &Path) -> String {
+    let host = hostname::get().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let root = cas_root.canonicalize().unwrap_or_else(|_| cas_root.to_path_buf());
+    let digest = env_digest(format!("{host}\0{}", root.display()).as_bytes());
+    format!("{READONLY_ROLE_PREFIX}{}", &digest[..8])
+}
+
+/// Whether `name` has the exact shape [`readonly_role`] makes.
+pub fn is_readonly_role(name: &str) -> bool {
+    name.strip_prefix(READONLY_ROLE_PREFIX)
+        .is_some_and(|tag| tag.len() == 8 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// Outside `db-branches/`, so [`load_all`] never reads it as a task ledger.
@@ -749,8 +765,12 @@ pub fn production_branch_id(binding: &NeonProjectBinding) -> Option<&str> {
 
 /// Whether `record` is the login for this binding's explicit production branch:
 /// a project with no production branch, or another project or branch, has none.
+/// A record on any other role is not one either: cas-f205's first release made the
+/// shared `cas_readonly`, which [`is_readonly_role`] and the worker hook refuse.
 fn login_matches(record: &ReadonlyRecord, binding: &NeonProjectBinding) -> bool {
-    record.project_id == binding.project_id && production_branch_id(binding) == Some(record.branch_id.as_str())
+    record.project_id == binding.project_id
+        && production_branch_id(binding) == Some(record.branch_id.as_str())
+        && url::Url::parse(&record.url).is_ok_and(|url| is_readonly_role(url.username()))
 }
 
 /// Whether the project has a production branch whose read-only login is not
@@ -763,7 +783,7 @@ pub fn readonly_due(record: Option<&ReadonlyRecord>, binding: &NeonProjectBindin
 /// grant SELECT and nothing else, then refuse (rolling everything back) if the
 /// role could write or create anything. Grants are what keep a session from
 /// switching `default_transaction_read_only` off.
-fn readonly_role_sql(password: &str) -> String {
+fn readonly_role_sql(role: &str, password: &str) -> String {
     format!(
         r"DO $cas$
 DECLARE
@@ -807,17 +827,16 @@ BEGIN
 END
 $cas$;
 ",
-        role = READONLY_ROLE,
         password = password.replace('\'', "''"),
     )
 }
 
 /// `owner` with the read-only role and its password: same host, database and
 /// connection options.
-fn readonly_url(owner: &str, password: &str) -> Result<String, String> {
+fn readonly_url(owner: &str, role: &str, password: &str) -> Result<String, String> {
     let mut url = url::Url::parse(owner)
         .map_err(|_| "the production connection string is not a URL".to_string())?;
-    url.set_username(READONLY_ROLE)
+    url.set_username(role)
         .and_then(|()| url.set_password(Some(password)))
         .map_err(|()| "the production connection string cannot carry a login".to_string())?;
     Ok(url.to_string())
@@ -840,13 +859,14 @@ pub async fn provision_readonly<A: NeonBranchApi>(
         .await
         .map_err(redact)?;
     let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-    api.run_sql(&owner, &readonly_role_sql(&password))
+    let role = readonly_role(cas_root);
+    api.run_sql(&owner, &readonly_role_sql(&role, &password))
         .await
         .map_err(redact)?;
     let record = ReadonlyRecord {
         project_id: binding.project_id.clone(),
         branch_id: branch_id.to_string(),
-        url: readonly_url(&owner, &password)?,
+        url: readonly_url(&owner, &role, &password)?,
         created_at: now,
     };
     save_readonly(cas_root, &record)?;
@@ -879,7 +899,7 @@ pub fn readonly_start_line(project_root: &Path, cas_root: &Path, worktree: &Path
     };
     Some(match write_readonly_env(worktree, &record) {
         Ok(path) => format!(
-            "Production data is readable: run `. {} && psql \"${READONLY_ENV_VAR}\"`. The login is the read-only {READONLY_ROLE} role, so Postgres refuses writes; owner logins and neonctl credentials stay refused.",
+            "Production data is readable: run `. {} && psql \"${READONLY_ENV_VAR}\"`. The login is a read-only role, so Postgres refuses writes; owner logins and neonctl credentials stay refused.",
             shell_quoted(&path.display().to_string())
         ),
         Err(error) => format!(

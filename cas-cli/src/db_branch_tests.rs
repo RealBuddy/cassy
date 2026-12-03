@@ -649,7 +649,8 @@ async fn the_read_only_login_grants_select_only_and_keeps_no_owner_connection() 
 
     // The record is the read-only login on the owner's host, never the owner's login.
     let login = url::Url::parse(&record.url).unwrap();
-    assert_eq!((login.username(), login.host_str()), (READONLY_ROLE, Some("ep-x.neon.tech")));
+    assert!(is_readonly_role(login.username()), "{}", login.username());
+    assert_eq!(login.host_str(), Some("ep-x.neon.tech"));
     assert_eq!(login.query(), Some("sslmode=require"));
     assert!(sql.contains(login.password().unwrap()), "the script sets the password the record holds");
     assert_eq!(load_readonly(&cas_root), Some(record.clone()));
@@ -665,12 +666,48 @@ async fn the_read_only_login_grants_select_only_and_keeps_no_owner_connection() 
 
     // One login per production branch; a project with none gets nothing.
     assert!(!readonly_due(Some(&record), &binding()));
+    // A login made before per-root roles is on the shared `cas_readonly` the hook refuses: made again.
+    let shared = ReadonlyRecord { url: record.url.replacen(login.username(), "cas_readonly", 1), ..record.clone() };
+    assert!(readonly_due(Some(&shared), &binding()));
     let other_project = NeonProjectBinding { project_id: "proj-2".into(), ..binding() };
     assert!(readonly_due(Some(&record), &other_project));
     let no_production = NeonProjectBinding { labels: vec![("staging".into(), "br-staging".into())], ..binding() };
     assert!(!readonly_due(None, &no_production));
     assert!(provision_readonly(&api, &cas_root, &no_production, now).await.is_err());
     assert_eq!(api.sql.lock().unwrap().len(), 1, "no production branch, no script");
+}
+
+/// cas-c70f: soundwave and prowl each provision the same production branch. A shared role name
+/// let the second `ALTER ROLE` re-key the first's password, so its recorded login stopped
+/// authenticating. The stub's server is the scripts replayed: each role holds the password the
+/// last script set on it.
+#[tokio::test]
+async fn a_second_roots_provision_leaves_the_first_roots_read_only_login_valid() {
+    let (_first_tmp, first_root, _) = setup();
+    let (_second_tmp, second_root, _) = setup();
+    let api = neon();
+    let now = Utc::now();
+    let first = provision_readonly(&api, &first_root, &binding(), now).await.unwrap();
+    let second = provision_readonly(&api, &second_root, &binding(), now).await.unwrap();
+
+    let constant = |sql: &str, name: &str| {
+        let after = sql.split_once(&format!("{name} constant text := '")).unwrap().1;
+        after[..after.find('\'').unwrap()].to_string()
+    };
+    let held: std::collections::HashMap<String, String> = api
+        .sql
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, sql)| (constant(sql, "ro"), constant(sql, "pw")))
+        .collect();
+    let login = |record: &ReadonlyRecord| url::Url::parse(&record.url).unwrap();
+    assert_eq!(held.len(), 2, "each root has its own role");
+    for record in [&first, &second] {
+        let url = login(record);
+        assert!(is_readonly_role(url.username()), "{}", url.username());
+        assert_eq!(held.get(url.username()).map(String::as_str), url.password(), "{}", url.username());
+    }
 }
 
 /// Write the generated Neon skill file's id block with the given branch rows.
@@ -691,7 +728,7 @@ fn production_login() -> ReadonlyRecord {
     ReadonlyRecord {
         project_id: "proj-1".into(),
         branch_id: "br-prod".into(),
-        url: "postgresql://cas_readonly:pw1@ep-x.neon.tech/neondb?sslmode=require".into(),
+        url: "postgresql://cas_readonly_0a1b2c3d:pw1@ep-x.neon.tech/neondb?sslmode=require".into(),
         created_at: Utc::now(),
     }
 }
