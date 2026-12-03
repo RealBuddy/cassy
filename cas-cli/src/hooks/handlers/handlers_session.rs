@@ -561,6 +561,17 @@ pub fn handle_session_start(
         }
     }
 
+    // cas-b538: the supervisor learns the project's Neon database from the
+    // recorded neon-ids keep block, instead of reaching for credentials.
+    if is_supervisor
+        && let Some(binding) = cas_root.parent().and_then(|root| crate::db_branch::project_binding(root).ok())
+    {
+        assembler.append_protected(format!(
+            "DB: Neon {}; workers get copies via db_branch_create",
+            binding.project_id
+        ));
+    }
+
     // Phase 3 / cas-3efe: opt-in integrations staleness banner. Default
     // off — only fires when `[integrations] session_start_warn = true` in
     // .cas/config.toml *and* at least one platform reports a `Stale` ID.

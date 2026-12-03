@@ -2431,6 +2431,27 @@ mod tests {
         assert_eq!(fc.cargo_build_jobs, "3");
     }
 
+    /// cas-b538: configs saved before the Neon default froze `["vercel"]` and
+    /// `["*vercel*"]`; they now read as the current default, which is no
+    /// longer written out. An operator's own list stays as set.
+    #[test]
+    fn frozen_pre_neon_worker_deny_lists_read_as_the_current_default() {
+        let parse = |toml_str: &str| -> FactoryConfig {
+            let mut parsed: std::collections::HashMap<String, FactoryConfig> =
+                toml::from_str(toml_str).expect("valid toml");
+            parsed.remove("factory").expect("section present")
+        };
+        let frozen = parse("[factory]\nworker_denied_clis = [\"vercel\"]\nworker_denied_mcp_tools = [\"*vercel*\"]\n");
+        assert_eq!(frozen.worker_denied_clis, default_worker_denied_clis());
+        assert_eq!(frozen.worker_denied_mcp_tools, default_worker_denied_mcp_tools());
+        let saved = toml::to_string(&frozen).unwrap();
+        assert!(!saved.contains("worker_denied"), "{saved}");
+
+        let custom = parse("[factory]\nworker_denied_clis = [\"gh\"]\nworker_denied_mcp_tools = []\n");
+        assert_eq!(custom.worker_denied_clis, ["gh"]);
+        assert!(custom.worker_denied_mcp_tools.is_empty());
+    }
+
     /// cas-9829: `stall_threshold_secs` defaults to a few minutes
     /// (`cas_factory::DEFAULT_STALL_THRESHOLD_SECS`) and is overridable via
     /// `.cas/config.toml`. A regression that silently ignored the TOML
