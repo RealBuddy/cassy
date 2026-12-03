@@ -2279,7 +2279,7 @@ pub(crate) mod tests {
 
     #[test]
     fn expired_dead_claim_merge_retry_preserves_candidate_cas_de6d() {
-        for case in ["dead", "timedout-dead", "live", "unreadable", "mismatch", "shutdown", "unknown", "foreign", "unexpired", "other-owner", "stale-heartbeat", "question-sibling"] {
+        for case in ["dead", "timedout-dead", "timedout-unclaimed", "timedout-retired-owner", "live", "unreadable", "mismatch", "shutdown", "unknown", "foreign", "unexpired", "other-owner", "stale-heartbeat", "question-sibling"] {
             let mut env = crate::test_support::TestEnvGuard::temp_home();
             crate::store::known_repos::ensure_host_schema().unwrap();
             let dir = tempfile::tempdir().unwrap();
@@ -2332,9 +2332,11 @@ pub(crate) mod tests {
             }
             if case == "unknown" { child.pid = None; }
             if case == "foreign" { child.machine_id = Some("peer-machine".into()); }
-            let old_capability = cas_store::issue_and_bind_server_verifier_handoff(
+            // GH #2492: an expired hold that never bound a verifier is the
+            // state a close retry leaves behind; it has no capability to bind.
+            let old_capability = (!matches!(case, "timedout-unclaimed" | "timedout-retired-owner")).then(|| cas_store::issue_and_bind_server_verifier_handoff(
                 &root, &task.id, &dispatch.id, "old-attempt", &child,
-            ).unwrap();
+            ).unwrap());
             if case == "stale-heartbeat" {
                 let before = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
                 assert_eq!(before.state, cas_types::VerificationDispatchState::Claimed);
@@ -2370,9 +2372,10 @@ pub(crate) mod tests {
                 conn.execute("UPDATE verification_dispatches SET deadline_at=?2 WHERE id=?1",
                     rusqlite::params![dispatch.id, (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()]).unwrap();
             }
-            if case == "timedout-dead" {
+            if matches!(case, "timedout-dead" | "timedout-unclaimed" | "timedout-retired-owner") {
                 cas_store::timeout_verification_dispatch(&root, &task.id, chrono::Utc::now()).unwrap().unwrap();
             }
+            let mut expected_owner = owner.id.clone();
             let retry_core = if case == "other-owner" {
                 let peer = cas_types::Agent::new_with_role("peer-owner".into(), "peer".into(), cas_types::AgentRole::Supervisor);
                 agents.register(&peer).unwrap();
@@ -2388,6 +2391,19 @@ pub(crate) mod tests {
                 agents.register(&sibling).unwrap();
                 let retry = CasCore::with_daemon(root.clone(), None, None);
                 retry.bind_agent_identity(sibling.id, crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+                retry
+            } else if case == "timedout-retired-owner" {
+                // GH #2363: the owner's session ended and a claimed local
+                // successor retries; the retry adopts the expired hold.
+                agents.unregister(&owner.id).unwrap();
+                let mut next = cas_types::Agent::new_with_role("successor".into(), "successor".into(), cas_types::AgentRole::Supervisor);
+                next.machine_id = owner.machine_id.clone();
+                next.factory_session = Some("successor-session".into());
+                agents.register(&next).unwrap();
+                cas_store::SqliteAgentStore::open(&root).unwrap().claim_supervisor_handoffs(&next).unwrap();
+                expected_owner = next.id.clone();
+                let retry = CasCore::with_daemon(root.clone(), None, None);
+                retry.bind_agent_identity(next.id, crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
                 retry
             } else { core.clone() };
             let before = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
@@ -2417,7 +2433,7 @@ pub(crate) mod tests {
             assert!(held.is_err(), "retry must still await an independent verdict");
             let current = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
             assert_eq!(current.id, dispatch.id, "{case}");
-            assert_eq!(current.owner_agent_id, owner.id);
+            assert_eq!(current.owner_agent_id, expected_owner, "{case}");
             assert_eq!(current.repository, dispatch.repository);
             assert_eq!(current.requested_at, dispatch.requested_at);
             assert_eq!(current.receipt_id, dispatch.receipt_id);
@@ -2425,10 +2441,11 @@ pub(crate) mod tests {
                 cas_store::get_verification_for_dispatch(&root, &dispatch.id).unwrap().map(|verdict| verdict.status),
                 (case == "question-sibling").then_some(VerificationStatus::SupervisorCall), "{case}",
             );
-            let recover = matches!(case, "dead" | "timedout-dead" | "mismatch" | "shutdown" | "question-sibling");
+            let recover = matches!(case, "dead" | "timedout-dead" | "timedout-unclaimed" | "timedout-retired-owner" | "mismatch" | "shutdown" | "question-sibling");
+            let audit_code = if case == "timedout-retired-owner" { "verification_owner_adopted" } else { "expired_verifier_claim_recovered" };
             let audits: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM events WHERE json_extract(metadata,'$.code')='expired_verifier_claim_recovered' AND json_extract(metadata,'$.dispatch_id')=?1",
-                [&dispatch.id], |row| row.get(0),
+                "SELECT COUNT(*) FROM events WHERE json_extract(metadata,'$.code')=?2 AND json_extract(metadata,'$.dispatch_id')=?1",
+                rusqlite::params![dispatch.id, audit_code], |row| row.get(0),
             ).unwrap();
             assert_eq!(audits, i64::from(recover), "{case}");
             if !recover {
@@ -2438,17 +2455,21 @@ pub(crate) mod tests {
             assert_eq!(current.state, cas_types::VerificationDispatchState::Pending, "{case}: {held:?}");
             assert!(current.deadline_at > chrono::Utc::now());
             assert!(current.verifier_agent_id.is_none() && current.capability_id.is_none());
-            let consumed: (Option<String>, String) = conn.query_row(
-                "SELECT c.consumed_at,h.state FROM verification_capabilities c JOIN verification_handoffs h ON h.capability_id=c.id WHERE c.id=?1",
-                [&old_capability.id], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).unwrap();
-            assert!(consumed.0.is_some());
-            assert_eq!(consumed.1, "consumed");
-            let replacement = cas_types::Agent::new_sub_agent("replacement".into(), "task-verifier".into(), owner.id.clone());
+            if let Some(old_capability) = &old_capability {
+                let consumed: (Option<String>, String) = conn.query_row(
+                    "SELECT c.consumed_at,h.state FROM verification_capabilities c JOIN verification_handoffs h ON h.capability_id=c.id WHERE c.id=?1",
+                    [&old_capability.id], |row| Ok((row.get(0)?, row.get(1)?)),
+                ).unwrap();
+                assert!(consumed.0.is_some());
+                assert_eq!(consumed.1, "consumed");
+            }
+            let replacement = cas_types::Agent::new_sub_agent("replacement".into(), "task-verifier".into(), current.owner_agent_id.clone());
             let new_capability = cas_store::issue_and_bind_server_verifier_handoff(&root, &task.id, &dispatch.id, "replacement-attempt", &replacement).unwrap();
-            assert_ne!(old_capability.id, new_capability.id);
-            assert!(cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, &child.id, Some(&old_capability.id), false).is_err());
-            core.prepare_premerge_verification(&task, repo, "factory/worker", "epic/train").unwrap_err();
+            if let Some(old_capability) = &old_capability {
+                assert_ne!(old_capability.id, new_capability.id);
+                assert!(cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, &child.id, Some(&old_capability.id), false).is_err());
+            }
+            retry_core.prepare_premerge_verification(&task, repo, "factory/worker", "epic/train").unwrap_err();
             assert_eq!(cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap().verifier_agent_id.as_deref(), Some(replacement.id.as_str()));
         }
     }
