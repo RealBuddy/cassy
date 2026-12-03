@@ -8,7 +8,9 @@
   `default_transaction_read_only` on, no CREATE, no ownership), stores its
   login under `.cas/db-readonly.json`, and every worker's task start writes it
   to a git-excluded `.env.cas-prod-ro` and prints the one command that uses it
-  (`. .env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`). Postgres refuses writes and
+  (`. .env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`). A worker that starts
+  before the login exists is told it is being prepared and to start the task
+  again in a minute, with no supervisor request. Postgres refuses writes and
   DDL on that role, so the hook now only checks that a production connection
   uses it: the owner URL and a `?user=` override are refused with that command
   named. Workers still hold no owner role and no `NEON_API_KEY`.

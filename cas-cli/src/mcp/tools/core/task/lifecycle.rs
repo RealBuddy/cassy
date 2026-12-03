@@ -4146,7 +4146,7 @@ impl CasCore {
             && let Ok(worktree) = std::env::var("CAS_CLONE_PATH")
             && std::path::Path::new(&worktree).is_dir()
         {
-            crate::db_branch::readonly_start_line(project_root, &self.cas_root, std::path::Path::new(&worktree))
+            crate::db_branch::readonly_start_line(project_root, &self.cas_root, std::path::Path::new(&worktree), &task.id)
                 .map(|line| format!("\n\n{line}"))
                 .unwrap_or_default()
         } else {
