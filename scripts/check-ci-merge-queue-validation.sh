@@ -33,11 +33,18 @@ for run_id in "${run_ids[@]}"; do
     if ! run="$(gh api "/repos/$repository/actions/runs/$run_id" 2>/dev/null)"; then
         continue
     fi
-    if jq -e '.event == "merge_group" and .status == "completed" and .conclusion == "success"' <<<"$run" >/dev/null; then
-        run_url="$(jq -r '.html_url' <<<"$run")"
-        [[ "$run_url" == https://* ]] || continue
-        printf 'run-fast-validation=false\nreuse-source=merge-queue\nvalidating-run-id=%s\nprior-run-url=%s\n' "$run_id" "$run_url" >>"$output"
-        echo "::notice title=Fast Validation deduplicated::Tree $tree_hash already passed successful merge-queue run $run_id ($run_url); skipping duplicate main-push Fast Validation and macOS work."
+    # cas-ceca: a green factory push publishes the same receipt; any other
+    # push run never vouches for a tree.
+    if ! source="$(jq -er 'select(.status == "completed" and .conclusion == "success")
+            | if .event == "merge_group" then "merge-queue"
+              elif .event == "push" and ((.head_branch // "") | startswith("factory/")) then "factory"
+              else empty end' <<<"$run")"; then
+        continue
+    fi
+    run_url="$(jq -r '.html_url' <<<"$run")"
+    if [[ "$run_url" == https://* ]]; then
+        printf 'run-fast-validation=false\nreuse-source=%s\nvalidating-run-id=%s\nprior-run-url=%s\n' "$source" "$run_id" "$run_url" >>"$output"
+        echo "::notice title=Fast Validation deduplicated::Tree $tree_hash already passed successful $source run $run_id ($run_url); skipping duplicate main-push Fast Validation and macOS work."
         exit 0
     fi
 done

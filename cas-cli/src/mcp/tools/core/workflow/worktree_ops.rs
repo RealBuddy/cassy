@@ -29,6 +29,8 @@ enum BranchCiState {
     Red {
         sha: String,
         url: Option<String>,
+        /// Name of the failing check run, when GitHub reported one.
+        job: Option<String>,
     },
     Pending {
         sha: String,
@@ -101,10 +103,11 @@ fn admit_branch_ci(state: &BranchCiState) -> Result<(), String> {
             "CODE CI REQUIRED: refusing worktree_merge for {sha}: {reason}. Require code CI or a local validation receipt for this code delivery. No merge was attempted."
         )));
     }
-    if let BranchCiState::Red { sha, url } = state {
+    if let BranchCiState::Red { sha, url, job } = state {
         return Err(crate::gates::tag("G-108", format!(
-            "CI RED: refusing worktree_merge for {sha}. Failing run: {}. Rerun CI if infrastructure failed, or repair the failure and wait for green CI. No merge was attempted.",
-            url.as_deref().unwrap_or("unavailable")
+            "CI RED: refusing worktree_merge for {sha}. Failing job: {} ({}). Rerun CI if infrastructure failed, or repair the failure and wait for green CI. No merge was attempted.",
+            job.as_deref().unwrap_or("unnamed"),
+            url.as_deref().unwrap_or("run URL unavailable")
         )));
     }
     // cas-6c13: never merge code on pending lane CI. A pending run can still
@@ -724,7 +727,11 @@ fn fast_lane_ci(lane: &crate::fast_lane::FastLaneConfig, sha: &str, cwd: &Path) 
     let state = match crate::fast_lane::merge_gate(lane, &crate::fast_lane::check_runs(&response)) {
         crate::fast_lane::Gate::Green(test_checks) => BranchCiState::Green { sha, url: None, test_checks },
         crate::fast_lane::Gate::Pending(_) => BranchCiState::CodePending { sha, url: None, waiting_for_rerun: false },
-        crate::fast_lane::Gate::Red { url, .. } => BranchCiState::Red { sha, url },
+        crate::fast_lane::Gate::Red { name, url } => BranchCiState::Red {
+            sha,
+            url,
+            job: Some(name),
+        },
     };
     Some(BranchCiLookup { state, repo: Some(repo), repository_lookup_attempted: true, gh_failed: false })
 }
@@ -906,6 +913,10 @@ fn classify_branch_ci_response(_branch: &str, sha: &str, output: GhApiOutput) ->
                 sha: sha.to_string(),
                 url: run
                     .get("html_url")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                job: run
+                    .get("name")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string),
             };
@@ -1144,7 +1155,7 @@ fn describe_branch_ci_state(branch: &str, state: &BranchCiState) -> String {
             "CI check-run (green)",
             url.as_deref().unwrap_or("unavailable"),
         ),
-        BranchCiState::Red { sha, url } => (
+        BranchCiState::Red { sha, url, .. } => (
             sha,
             format!(
                 "⚠️ CI RED — checks for {sha} failed{}.",
@@ -6240,7 +6251,14 @@ mod tests {
             let (repo, code_sha, _tip) = delivery_ci_fixture_with(true, &checks.to_string(), "");
             env.set(crate::github_issue_attach::GH_BIN_ENV, repo.path().join("gh-fixture"));
             let normal = super::lookup_branch_ci("factory/ci-fixture", "main", repo.path()).state;
-            assert!(matches!(normal, BranchCiState::Red { .. }), "{normal:?}");
+            let BranchCiState::Red { job: Some(job), .. } = &normal else {
+                panic!("{normal:?}")
+            };
+            assert!(
+                admit_branch_ci(&normal)
+                    .expect_err("red CI refuses")
+                    .contains(job.as_str())
+            );
             let state = super::fast_lane_ci(&lane, &code_sha, repo.path()).expect("GitHub readable").state;
             if expected_green {
                 assert!(
@@ -6249,8 +6267,15 @@ mod tests {
                 );
                 assert_eq!(admit_branch_ci(&state), Ok(()));
             } else {
-                assert!(matches!(state, BranchCiState::Red { .. }), "{state:?}");
-                assert!(admit_branch_ci(&state).is_err());
+                let BranchCiState::Red { job: Some(job), .. } = &state else {
+                    panic!("{state:?}")
+                };
+                assert_eq!(job, &lane.merge_checks[0]);
+                assert!(
+                    admit_branch_ci(&state)
+                        .expect_err("red gate refuses")
+                        .contains(job.as_str())
+                );
             }
         }
     }

@@ -3511,50 +3511,14 @@ instead of the replaced tip, so a train's dist rebuild is never owed by a lane
 attempts print a retained log directory under the Git common directory's
 `cas/fast-rows/<sha>.logs.*`, containing `gate.log`, detailed row logs and timings.
 Each attempt has its own directory so a later push preserves the original failure.
-With the repository variable `CAS_LANE_SLIM` set to `true`, lane CI runs the
-fast rows once in `lane.yml`'s classification job, for both docs and code;
-non-slim lanes retain their existing fast-row steps in `ci.yml`. The merge
+Factory pushes run these fast rows in `Scoped Validation (fast)`; the merge
 queue does not add another fast-row run. CI is authoritative for these checks;
 local PASS receipts are reusable pre-push feedback, never a park requirement.
-Slim lanes omit broad Rust tests for factory pushes, but run the train's
-impact selection (`scripts/ci-test-impact.py`) for the delivery's range on hosted
-runners (cas-2e1b). Selection compares the pushed head with its merge-base with
-the live target, as resolved by the classifier. Content merged in from the
-train is excluded. Failure attribution uses that same merge-base: the newest
-target commit already contained in the delivery, including train merges after
-task start. The recorded start base in `refs/cas/delivery-base/<branch>` is a
-fallback only when the target cannot be resolved and the record is an ancestor
-of HEAD. The plan logs selection and attribution bases separately.
-`Scoped Validation — impact build` compiles the selection once into a nextest
-archive on a lane slot (cas-260e). Up to four `impact tests` shards, one per
-500 tests, then run on the lane slots in parallel from that archive. Each shard
-runs its partition of own tests and the rest of the selection together. Own
-tests are the changed modules' unit tests, edited integration suites, directly
-changed crates and explicit file-reading contracts. A workspace plan's shards
-run own tests only; the train's full set owns the rest. The plan's `own` expression is lane
-CI's (regex and `or` included); the plan also logs `Worker proof`, one admitted
-named-filter `worker-check` command per package and harness covering each own
-part, and `lane CI only` for parts no named filter can express, such as a whole
-crate or integration binary (GH #2140). Agent/config roots `.claude/`,
-`.codex/`, `.grok/`, `docs/` and `changelog.d/` select no Rust tests. Script and
-workflow inputs use their existing script/CI contract tier plus Rust test
-functions with matching file literals, including local helper/constant reads.
-Cargo manifests/lockfiles, nextest configuration, `.cargo/`, `vendor/` and
-unmapped code retain conservative workspace/crate selection. No Rust match
-produces an explicit empty selection and invokes no Cargo. A failed test fails the lane only when it passes (or
-does not exist) at the delivery's base. The failing shard first looks for explicit
-failure receipts from existing CI runs at that exact SHA, matching package,
-binary, test, compiler, nextest, runner image and profile/configuration. A prior
-lane's explicit base replay can supply this proof even when its own head differs.
-It reuses matching failures without preparing or compiling the base, then checks
-out the base and reruns only identities without proof. Missing, expired,
-configuration-mismatched or legacy receipts are misses. Tests that fail at the
-base are named in the job summary as inherited and do not fail the delivery.
-Named failure receipts are uploaded before attribution. Attribution records
-lookup, worktree, build and test times, with a twenty-minute total replay budget
-inside the unchanged forty-five-minute job. Interrupted or failed preparation
-leaves explicit unresolved identities and keeps the lane red. Lane receipts are
-published as `lane-impact-*`, outside the selector's failure history.
+A factory push selects Rust tests the way a main push does: the suite build
+runs `scripts/ci-test-impact.py lane --phase suite` against the push base and
+the hosted shards run that selection (cas-ceca). The slim lane's own-test
+impact jobs and their base-failure attribution no longer run, so a test that
+already fails on the base also fails the factory push.
 The merge queue calls `full-validation.yml` and its reusable `ci.yml` graph:
 advisory preflight, one job for script/CI tiers, Commander web and the Slack bridge,
 changed-web journeys in two shards and the Rust archive with up to six
@@ -3576,28 +3540,20 @@ park. The full suite runs once on the landing tree in the merge queue. Ordinary
 lane CI and pre-merge verification remain delivery gates.
 
 Factory pushes start in `.github/workflows/lane.yml` (cas-32e9), also named
-`CI`. With `CAS_LANE_SLIM=true` it runs only Classify CI diff, the two Scoped
-Validation checks (Docs Lint for a docs-only diff) and the hosted impact jobs
-above under their usual names, so a
-lane is not held up by dozens of skipped `ci.yml` jobs. Unset, it calls `ci.yml`
-and the lane runs exactly as before. Every lane job runs on GitHub-hosted
-`ubuntu-latest` by default. Only when the repository variable `CI_RUNNER_ROUTE`
-is `local` (the operator's manual last resort) do the slim jobs, the impact
-build and its test shards run on the local light lane slots (cas-14e0): runner
-slots 3 and 4 (cas-3b5e) carry only the `cas-lane-light` label, so merge-queue
-and release Rust jobs keep slots 1 and 2 (`cas-ci-32core`). The same variable
-sends the merge queue's suite archive build to the heavy slot, which every
-canonical main push also uses while it is idle (cas-4d76); a busy slot sends
-the run's archive build hosted at once. The light units run at
-`Nice=10`, `CPUWeight=25`, `CPUQuota=200%` and `CARGO_BUILD_JOBS=2`, with no
-sccache; `scripts/install-cassy-actions-runner.sh` provisions them
-(`RUNNER_SLOT=3|4`). `lane.yml` has no pull request trigger, so forks
-never reach those runners; `scripts/ci_tiers/test-policy.py` pins the routing.
-Rollback is one setting: `gh variable delete CI_RUNNER_ROUTE --repo
-Richards-LLC/cassy` returns the lane to hosted runners, and unsetting
-`CAS_LANE_SLIM` restores the full lane. Retiring the light slots also means
-`systemctl disable --now cassy-actions-runner-3 cassy-actions-runner-4` and
-reverting `lane.yml`'s label.
+`CI`. Its one job calls `ci.yml`, so a factory push runs the same build-once
+pipeline as a main push (cas-ceca): the suite archive on the soundwave heavy
+slot, the hosted shards and journeys, then the `Fast Validation` fan-in. A
+newer push to the branch cancels its older run (`lane-<ref>` concurrency).
+`scripts/heavy-suite-archive.sh` keeps main first on the one heavy slot: a
+factory run takes the slot only when no main, queue or factory run holds it;
+a main push ignores factory holders and waits a longer pickup grace, and a
+factory build on the slot yields (stops and reports `yielded`) when a main
+heavy job queues, so its own run finishes hosted. `worktree_merge` admits a
+factory code delivery only on green checks at its tip and names the failing
+job when red. A green factory push publishes the same exact-tree marker as
+the merge queue, so main CI reuses its receipts when the merged tree is
+identical. The lane light slots (3 to 8) stay off; `lane.yml` has no pull
+request trigger, and `scripts/ci_tiers/test-policy.py` pins the routing.
 
 The normal epic close follows the green queue landing. In downstream repositories
 without a merge queue, epic close requires successful required CI checks on the
@@ -3643,7 +3599,7 @@ row. A changed `hub-web/package.json` runs the one named worker-memory weight
 assertion (0.001 s) rather than the full worker-memory suite.
 
 The provisioned script cohort in `scripts/ci-script-tests-for-diff.py` runs
-inside the existing scoped validation jobs in both `ci.yml` and slim `lane.yml`.
+inside the existing scoped validation jobs in `ci.yml`.
 The shared `run-script-suite-tests` action installs only selected suites'
 dependencies; unrelated inputs run no suite, Node setup, pip or npm install.
 These suites are deferred out of the bounded fast rows, then included in the

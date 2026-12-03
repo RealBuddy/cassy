@@ -47,7 +47,7 @@
       "file": ".github/workflows/ci.yml",
       "job": "suite-archive-heavy",
       "step": {
-        "run_contains": "python3 scripts/cas-test-targets.py cas-cli --check"
+        "run_contains": "./scripts/heavy-suite-archive.sh build"
       }
     }
   ],

@@ -123,9 +123,9 @@ changing runner routing or retiring the merge-queue acceleration.
 ### Light lane slots
 
 Slots 3 through 8 (`soundwave-cas-lane-3` through `soundwave-cas-lane-8`) provide
-six light listeners and run only the
-slim factory lane in `.github/workflows/lane.yml`, which has a single `push`
-trigger for `factory/**` and no pull-request event. They carry the
+six light listeners. They ran the slim factory lane, which cas-ceca retired:
+`.github/workflows/lane.yml` now calls `ci.yml`, so no job selects these slots
+and they stay off. They carry the
 `cas-lane-light` label and never `cas-ci-32core`, so merge-queue and release
 jobs cannot select them. Slots 3 and 4 were registered on 2026-10-19 with a repository
 registration token (`RUNNER_REGISTRATION=repo`), because the available token
