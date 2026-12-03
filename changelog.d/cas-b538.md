@@ -6,7 +6,9 @@
   `cargo check`/`cargo nextest` runs. Now: they all say "Workers never build or
   run tests locally. Commit and push: branch CI builds once and runs the suite
   before merge; red CI comes back to you", and the hook refuses every worker
-  cargo build or test.
+  cargo build or test. Park advisories for changed tests and untested crates
+  now tell a worker to push and let lane CI on the exact tip prove them; only
+  the supervisor's capped-runner command is still printed.
 - **One tool list per role** — Was: the CLAUDE.md block, the MCP server
   instructions and the launch contract named different Cassy tools to load.
   Now: workers load task, memory, search and coordination; supervisors add
