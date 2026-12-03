@@ -7,6 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.70.1] - 2026-12-03
+
+### Changed — CI and release
+
+- **Release PRs pass Fast Validation by their validated main base** — Was: a release PR's required check passed by deferring to a merge queue that no longer exists, so it was green without validating anything. Now: a `release/v*` PR from this repository passes only when the main commit it was cut from has a successful main-push run that built or reused an exact-tree receipt (or only documentation and release files changed since one that did), and the PR changes nothing but version fields, `Cargo.lock`, the changelog and folded fragments, release notes and the generated Commander assets. It never rebuilds the same code and finishes in about a minute. Other pull requests are unchanged.
+- **Ruleset doc matches the live main ruleset** — Was: the doc still listed a merge queue and no admin bypass. Now: required `Fast Validation`, deletion and non-fast-forward blocks, and the admin bypass actor, as live.
+
+### Fixed — Factory messaging
+
+- **Peer supervisor replies reach the recipient with their text** — Was: when another project's supervisor replied, the recipient's pane got only a one-line wake naming the message; the turn-start hook treated that line as the whole message, marked it read and dropped the body, so `inbox_poll` then reported no unread mail and the reply looked empty. Now: a peer supervisor's message is delivered with its full body in the turn its wake starts; Cassy's own bounded wake events still show only their wake line.
+
+### Fixed — Factory close
+
+- **A reviewed correction that merged now closes its task** — Was: when a worker pushed a correction after parking, pre-merge review approved the corrected lane and the merge landed it, yet close refused with MERGE REQUIRED [G-65] because the task still pointed at the earlier parked commit, so the merged delivery stayed stuck awaiting merge. Now: close accepts the reviewed, landed delivery when the parked commit is part of it; an anchor outside the reviewed source, or a landing that differs from the reviewed tree, still refuses.
+
+### Fixed — Commander
+
+- **Any paired device can answer a secret request, and one answer clears its repeats** — Was: Save securely and Decline both needed a pairing with `factory:manage`, so on a device paired without it every answer was refused, the request stayed open and its card never left Needs you. Now: Save and Decline need only `message:send`, the scope a pairing needs to send any message, and one Save or Decline settles every identical request (same name and reason) from that session, in the queue and after a reload, including the same request asked again afterwards. A request with a new reason still asks again.
+
 ## [4.70.0] - 2026-12-03
 
 ### Changed — CI
