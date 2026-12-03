@@ -763,12 +763,16 @@ pub fn production_branch_id(binding: &NeonProjectBinding) -> Option<&str> {
         .map(|(_, id)| id.as_str())
 }
 
+/// Whether `record` is the login for this binding's explicit production branch:
+/// a project with no production branch, or another project or branch, has none.
+fn login_matches(record: &ReadonlyRecord, binding: &NeonProjectBinding) -> bool {
+    record.project_id == binding.project_id && production_branch_id(binding) == Some(record.branch_id.as_str())
+}
+
 /// Whether the project has a production branch whose read-only login is not
 /// recorded yet.
 pub fn readonly_due(record: Option<&ReadonlyRecord>, binding: &NeonProjectBinding) -> bool {
-    production_branch_id(binding).is_some_and(|branch_id| {
-        !record.is_some_and(|record| record.project_id == binding.project_id && record.branch_id == branch_id)
-    })
+    production_branch_id(binding).is_some() && !record.is_some_and(|record| login_matches(record, binding))
 }
 
 /// One transaction, run as the production owner: create or re-key the role,
@@ -877,17 +881,27 @@ fn write_readonly_env(worktree: &Path, record: &ReadonlyRecord) -> Result<PathBu
     Ok(path)
 }
 
-/// The one task-start line for a worker whose project has a production branch
-/// with a recorded read-only login: it writes the env file into `worktree` and
-/// returns the exact command. `None` for any other project.
-pub fn readonly_start_line(project_root: &Path, cas_root: &Path, worktree: &Path) -> Option<String> {
+/// The one task-start line for a worker whose project records a production
+/// branch. With that branch's read-only login recorded it writes the env file
+/// into `worktree` and returns the exact command; before the login exists it
+/// says so and how to pick it up. `None` for any other project.
+pub fn readonly_start_line(project_root: &Path, cas_root: &Path, worktree: &Path, task_id: &str) -> Option<String> {
     let binding = project_binding(project_root).ok()?;
-    let record = load_readonly(cas_root).filter(|record| !readonly_due(Some(record), &binding))?;
-    let path = write_readonly_env(worktree, &record).ok()?;
-    Some(format!(
-        "Production data is readable: run `. {} && psql \"${READONLY_ENV_VAR}\"`. The login is a read-only role, so Postgres refuses writes; owner logins and neonctl credentials stay refused.",
-        shell_quoted(&path.display().to_string())
-    ))
+    production_branch_id(&binding)?;
+    let Some(record) = load_readonly(cas_root).filter(|record| login_matches(record, &binding)) else {
+        return Some(format!(
+            "Production data will be readable, read-only, once the supervisor finishes preparing the login (usually within a minute): run `task action=start id={task_id}` again then, no request needed. If this line is still here after ten minutes, tell the supervisor."
+        ));
+    };
+    Some(match write_readonly_env(worktree, &record) {
+        Ok(path) => format!(
+            "Production data is readable: run `. {} && psql \"${READONLY_ENV_VAR}\"`. The login is a read-only role, so Postgres refuses writes; owner logins and neonctl credentials stay refused.",
+            shell_quoted(&path.display().to_string())
+        ),
+        Err(error) => format!(
+            "The read-only production login is ready but could not be written to your worktree ({error}); tell the supervisor."
+        ),
+    })
 }
 
 // ---------------------------------------------------------------------------

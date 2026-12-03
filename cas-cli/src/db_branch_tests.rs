@@ -707,25 +707,36 @@ async fn a_second_roots_provision_leaves_the_first_roots_read_only_login_valid()
     }
 }
 
-#[test]
-fn the_start_line_hands_over_a_private_git_excluded_env_file_for_a_production_project_only() {
-    let (tmp, cas_root, worktree) = setup();
-    let record = ReadonlyRecord {
+/// Write the generated Neon skill file's id block with the given branch rows.
+fn write_neon_skill(root: &Path, branch_rows: &str) {
+    let skill = root.join(".claude/skills/neon-database");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `proj-1` |\n| **databaseName** | `neondb` |\n{branch_rows}<!-- /keep neon-ids -->\n"),
+    )
+    .unwrap();
+}
+
+const PRODUCTION_ROW: &str = "| **production branchId** | `br-prod` (name: `main`) |\n";
+const TASK: &str = "cas-t1";
+
+fn production_login() -> ReadonlyRecord {
+    ReadonlyRecord {
         project_id: "proj-1".into(),
         branch_id: "br-prod".into(),
         url: "postgresql://cas_readonly:pw1@ep-x.neon.tech/neondb?sslmode=require".into(),
         created_at: Utc::now(),
-    };
-    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree);
+    }
+}
+
+#[test]
+fn the_start_line_hands_over_a_private_git_excluded_env_file_for_a_production_project_only() {
+    let (tmp, cas_root, worktree) = setup();
+    let record = production_login();
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree, TASK);
     assert_eq!(start_line(), None, "a project that records no Neon project gets no line");
-    let skill = tmp.path().join(".claude/skills/neon-database");
-    std::fs::create_dir_all(&skill).unwrap();
-    std::fs::write(
-        skill.join("SKILL.md"),
-        "<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `proj-1` |\n| **databaseName** | `neondb` |\n| **production branchId** | `br-prod` (name: `main`) |\n<!-- /keep neon-ids -->\n",
-    )
-    .unwrap();
-    assert_eq!(start_line(), None, "no login is recorded yet");
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
     save_readonly(&cas_root, &record).unwrap();
 
     let line = start_line().expect("a production project with a recorded login");
@@ -749,8 +760,52 @@ fn the_start_line_hands_over_a_private_git_excluded_env_file_for_a_production_pr
         .status()
         .unwrap();
     assert!(ignored.success(), "{READONLY_ENV_FILE} must be git-ignored");
+}
 
-    // A login for another production branch is stale, not handed out.
-    save_readonly(&cas_root, &ReadonlyRecord { branch_id: "br-old".into(), ..record }).unwrap();
+/// cas-f205 (2): a cached login is handed over only when the project's explicit
+/// production branch is the one it was made for.
+#[test]
+fn a_cached_login_is_not_handed_over_without_a_matching_explicit_production_branch() {
+    let (tmp, cas_root, worktree) = setup();
+    save_readonly(&cas_root, &production_login()).unwrap();
+    let env = worktree.join(READONLY_ENV_FILE);
+    let handed_over = |line: Option<String>| {
+        line.is_some_and(|line| line.contains(READONLY_ENV_VAR)) || env.exists()
+    };
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree, TASK);
+
+    // A project that records only a staging branch gets no line and no file, whatever is cached.
+    write_neon_skill(tmp.path(), "| **staging branchId** | `br-prod` (name: `staging`) |\n");
     assert_eq!(start_line(), None);
+    assert!(!env.exists());
+    assert!(!readonly_due(load_readonly(&cas_root).as_ref(), &project_binding(tmp.path()).unwrap()));
+
+    // A login made for another production branch, or another project, is not this project's.
+    write_neon_skill(tmp.path(), "| **production branchId** | `br-new` (name: `main`) |\n");
+    assert!(!handed_over(start_line()), "another production branch");
+    save_readonly(&cas_root, &ReadonlyRecord { project_id: "proj-2".into(), ..production_login() }).unwrap();
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
+    assert!(!handed_over(start_line()), "another project");
+
+    // The matching login is handed over.
+    save_readonly(&cas_root, &production_login()).unwrap();
+    assert!(handed_over(start_line()));
+}
+
+/// cas-f205 (3): a worker that starts before the login exists is told, and the
+/// next start of the same task hands the login over with no supervisor request.
+#[test]
+fn a_start_before_the_login_exists_says_so_and_a_restart_picks_it_up() {
+    let (tmp, cas_root, worktree) = setup();
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
+    let env = worktree.join(READONLY_ENV_FILE);
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree, TASK).expect("a production project always gets a line");
+
+    let waiting = start_line();
+    assert!(waiting.contains(TASK), "the line names the task to start again: {waiting}");
+    assert!(!waiting.contains(READONLY_ENV_VAR) && !env.exists(), "nothing is handed over before the login exists");
+
+    save_readonly(&cas_root, &production_login()).unwrap();
+    let ready = start_line();
+    assert!(ready.contains(READONLY_ENV_VAR) && env.exists());
 }
