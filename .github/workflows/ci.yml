@@ -1280,6 +1280,18 @@ jobs:
         if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
         uses: taiki-e/install-action@nextest
 
+      # cas-da88: measure the archive build, both the selected one below and the
+      # full one. A `cargo` shim runs `nextest archive` under `time -v` with
+      # --timings and writes wall seconds, peak RSS and the slowest crates to
+      # the job summary. It returns the build's own status and never fails.
+      - name: Measure archive build
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
+        run: |
+          # Version skew (cas-3e14): the checkout may predate this script.
+          if [[ -f scripts/ci-archive-measure.py ]]; then
+            python3 scripts/ci-archive-measure.py install
+          fi
+
       # cas-9b47: a main push or merge-queue entry (a release cut included)
       # archives only the tests scripts/ci-test-impact.py selects against its
       # own base, trusted on main. A workspace plan, or a selection that counts
@@ -1357,6 +1369,19 @@ jobs:
           retention-days: 1
           compression-level: 0
           # A takeover replaces any late heavy-slot upload of the same tree.
+          overwrite: true
+
+      - name: Upload archive build timings
+        if: "${{ steps.job-receipt.outputs.reused != 'true' && (always() && steps.classify-diff.outputs.rust-unaffected != 'true' && steps.heavy.outputs.adopted != 'true') }}"
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: suite-archive-build-timings
+          path: |
+            ${{ runner.temp }}/archive-measure/*.html
+            ${{ runner.temp }}/archive-measure/*.time
+          if-no-files-found: ignore
+          retention-days: 14
           overwrite: true
 
       # This lane compiles the whole workspace test graph, so its hit rate is

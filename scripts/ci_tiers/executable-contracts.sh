@@ -151,6 +151,17 @@ else
 fi
 rm -f "$impact_fixture_log"
 
+measure_log="$(mktemp)"
+if python3 "$repo_root/scripts/test-ci-archive-measure.py" >"$measure_log" 2>&1; then
+    printf 'ok   archive build measurement reports and keeps the build status\n'
+    pass=$((pass + 1))
+else
+    printf 'FAIL archive build measurement\n'
+    cat "$measure_log"
+    fail=$((fail + 1))
+fi
+rm -f "$measure_log"
+
 
 if [[ -x "$scoped_surface" ]]; then
     printf 'ok   scoped test surface checker is executable\n'
