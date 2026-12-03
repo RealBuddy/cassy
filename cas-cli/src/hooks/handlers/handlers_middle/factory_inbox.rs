@@ -528,6 +528,7 @@ fn surface_factory_inbox_with_transport_delivery(
     let mut carried: Vec<QueuedPrompt> = Vec::new();
     // cas-6ccb: a turn-start hook runs as its turn begins.
     let turn_started = chrono::Utc::now();
+    let compact = crate::state_snapshot::enabled(input);
     let mut drain_failed = false;
     for alias in &aliases {
         let drains = match &surfacing {
@@ -637,8 +638,13 @@ fn surface_factory_inbox_with_transport_delivery(
                 {
                     continue;
                 }
-                // cas-7aca: so is a row whose typed wake line started it.
-                if turn_prompt.is_some_and(|prompt| prompt.contains(&crate::state_snapshot::wake_line(&row))) {
+                // cas-7aca: so is a row whose typed wake line started it,
+                // when that line is its whole rendering here. cas-582dd: an
+                // untyped row (a peer supervisor's reply) keeps its body.
+                if compact
+                    && crate::state_snapshot::wake(&row).is_some()
+                    && turn_prompt.is_some_and(|prompt| prompt.contains(&crate::state_snapshot::wake_line(&row)))
+                {
                     carried.push(row);
                     continue;
                 }
@@ -766,7 +772,6 @@ fn surface_factory_inbox_with_transport_delivery(
     // cas-bfef: those receipts say hook_surfaced, but a wake line is not the
     // body. Mark them, so the first inbox_poll that renders the body reads as
     // the first delivery. A repeat of a polled row had its body from that poll.
-    let compact = crate::state_snapshot::enabled(input);
     for row in carried.iter().chain(rows.iter().filter(|row| {
         compact && !polled_unacked.contains(&row.id) && crate::state_snapshot::wake(row).is_some()
     })) {
