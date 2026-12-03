@@ -4923,16 +4923,14 @@ async fn cas_1996_secret_answer_saves_a_private_file_and_sends_only_its_path() {
     assert!(!saved.exists());
 }
 
-/// cas-bd5d: the incident's pairing (message:send and factory:operate, no
+/// cas-bd5d: a pairing with only message:send (the incident's had no
 /// factory:manage) saves a requested secret. The save settles the request and
 /// its identical repeat, in the queue and in a fresh thread's open attention;
 /// the same request asked again stays settled; a new reason asks again.
 #[tokio::test]
-async fn cas_bd5d_provide_from_an_operate_pairing_settles_the_request_and_its_repeats() {
+async fn cas_bd5d_provide_from_a_message_send_pairing_settles_the_request_and_its_repeats() {
     use crate::ui::factory::OperatorTurnKind::Secret;
-    let mut scopes = control_scopes();
-    scopes.insert(Scope::FactoryOperate);
-    let fixture = ops_fixture(scopes);
+    let fixture = ops_fixture(control_scopes());
     let mut config = crate::config::Config::load(&fixture.cas_dir).unwrap();
     config.set("secrets.destination", &fixture._temp.path().join("creds").display().to_string()).unwrap();
     config.save(&fixture.cas_dir).unwrap();
@@ -4958,29 +4956,32 @@ async fn cas_bd5d_provide_from_an_operate_pairing_settles_the_request_and_its_re
     assert_eq!(open(), [other, new_reason]);
 }
 
-/// cas-1996: only a factory:operate or factory:manage device saves a value,
-/// only an open secret request of that session, and nothing is written when
-/// refused. cas-bd5d: a message:send device still declines, and the decline
-/// answers the request (the incident's pairing could do neither, so the card
-/// stayed forever).
+/// cas-1996: a read-only pairing cannot answer, only an open secret request
+/// of that session is answered, and nothing is written when refused.
+/// cas-bd5d: a message:send pairing declines, and the decline answers the
+/// request (the incident's pairing could not, so the card stayed forever).
 #[tokio::test]
 async fn cas_1996_secret_answer_refuses_unscoped_devices_and_other_turns() {
-    let unscoped = ops_fixture(control_scopes());
-    let request = record_secret_request(&unscoped.cas_dir, crate::ui::factory::OperatorTurnKind::Secret, "STRIPE_KEY");
-    let uri = format!("/v1/sessions/{OPS_SESSION}/secrets/{request}");
-    let (status, body) = unscoped.call("POST", &uri, Some(serde_json::json!({"value": "sk"}))).await;
+    let read_only = ops_fixture(Scope::default_read_only());
+    let request = record_secret_request(&read_only.cas_dir, crate::ui::factory::OperatorTurnKind::Secret, "STRIPE_KEY");
+    let (status, body) = read_only
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{request}"), Some(serde_json::json!({"decline": true})))
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(body["required_scope"], "factory:operate");
-    let (status, body) = unscoped.call("POST", &uri, Some(serde_json::json!({"decline": true}))).await;
+    assert_eq!(body["required_scope"], "message:send");
+
+    let declining = ops_fixture(control_scopes());
+    let request = record_secret_request(&declining.cas_dir, crate::ui::factory::OperatorTurnKind::Secret, "NPM_TOKEN");
+    let (status, body) = declining
+        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{request}"), Some(serde_json::json!({"decline": true})))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let queue = crate::store::open_prompt_queue_store(&unscoped.cas_dir).unwrap();
+    let queue = crate::store::open_prompt_queue_store(&declining.cas_dir).unwrap();
     assert!(queue.queued_prompt(request).unwrap().unwrap().acked_at.is_some(), "the decline answers the request");
-    let reply = unscoped.queued().into_iter().find(|row| row.target == "supervisor").expect("the supervisor hears the decline");
+    let reply = declining.queued().into_iter().find(|row| row.target == "supervisor").expect("the supervisor hears the decline");
     assert!(reply.prompt.starts_with(&format!("[CAS reply: explicitly acknowledges notification_id={request}]\n")), "{}", reply.prompt);
 
-    let mut scopes = control_scopes();
-    scopes.insert(Scope::FactoryManage);
-    let fixture = ops_fixture(scopes);
+    let fixture = ops_fixture(control_scopes());
     let destination = fixture._temp.path().join("creds");
     let mut config = crate::config::Config::load(&fixture.cas_dir).unwrap();
     config.set("secrets.destination", &destination.display().to_string()).unwrap();

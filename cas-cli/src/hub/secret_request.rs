@@ -52,24 +52,22 @@ pub(super) async fn answer<R: SessionReadModel>(
 ) -> Response {
     let headers = request.headers().clone();
     let uri = request.uri().path().to_owned();
-    // cas-bd5d: Decline saves nothing and only replies, like answering an
-    // ask, so it needs message:send. Saving is checked below: it writes a
-    // file, an additive and reversible operation (factory:operate). Requiring
-    // factory:manage left an operate pairing unable to clear the request.
-    let scope_denied = |scope: Scope| {
-        with_cors(
-            (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({"error":"scope_denied", "required_scope":scope.as_str()})),
-            )
-                .into_response(),
-            &headers,
-        )
-    };
-    let context = match authorize(&state, HubAction::Mutation, Scope::MessageSend, &headers, "POST", &uri) {
+    // cas-bd5d: every paired device may answer, as it may send any message:
+    // Save and Decline need message:send, the scope every pairing holds.
+    let scope = Scope::MessageSend;
+    let context = match authorize(&state, HubAction::Mutation, scope, &headers, "POST", &uri) {
         Ok(Some(context)) => context,
         Ok(None) => return with_cors(unauthorized(), &headers),
-        Err(error) if error.to_string() == "scope denied" => return scope_denied(Scope::MessageSend),
+        Err(error) if error.to_string() == "scope denied" => {
+            return with_cors(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({"error":"scope_denied", "required_scope":scope.as_str()})),
+                )
+                    .into_response(),
+                &headers,
+            );
+        }
         Err(error) => return with_cors(unauthorized_for(&error), &headers),
     };
     let Some(auth) = state.auth.clone() else {
@@ -122,15 +120,6 @@ pub(super) async fn answer<R: SessionReadModel>(
         }
     };
     drop(bytes);
-    // factory:manage, the old requirement, still saves.
-    let scope = match answer {
-        None => Scope::MessageSend,
-        Some(_) if context.has(Scope::FactoryManage) => Scope::FactoryManage,
-        Some(_) => Scope::FactoryOperate,
-    };
-    if !context.has(scope) {
-        return scope_denied(scope);
-    }
     let action = if answer.is_some() { "secret_save" } else { "secret_decline" };
     let subject = format!("notification={notification_id}");
     if let Err(error) = auth.audit_operation(

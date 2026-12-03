@@ -655,7 +655,7 @@ function mountConversation(key: string, mount: HTMLElement): void {
           return await connection.answerSecret(threadSession, request.notification_id, answer);
         } catch (error) {
           if (error instanceof HubRequestError && error.detail) throw new Error(error.detail);
-          if (error instanceof AuthenticationError && error.kind === "scope-mismatch") throw new Error("This device cannot save secrets: its pairing needs factory:operate. Decline still works.");
+          if (error instanceof AuthenticationError && error.kind === "scope-mismatch") throw new Error("This device cannot answer secret requests: its pairing needs message:send.");
           throw error;
         }
       },
