@@ -1282,8 +1282,11 @@ impl CasCore {
         else {
             return Ok(());
         };
-        if task.deliverables.factory_branch_anchor.as_deref() != Some(candidate.source_sha.as_str())
-        {
+        // cas-b811: a parked anchor inside the reviewed source (a correction
+        // pushed after park) is this delivery; any other anchor is not.
+        if !task.deliverables.factory_branch_anchor.as_deref().is_some_and(|anchor| {
+            git(&candidate.repository, &["merge-base", "--is-ancestor", anchor, &candidate.source_sha]).is_ok()
+        }) {
             return Err(fail("landed candidate does not match this task delivery"));
         }
         let approval = Approval {
