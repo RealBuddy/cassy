@@ -1362,6 +1362,23 @@ it changed. The supervisor waits for a clean, idle boundary, resumes its
 handoff, and leaves existing workers, tasks, and leases in place. A supervisor
 launched before digest support keeps running until its next normal restart.
 
+A push to `main` compiles cas once: its suite archive builds on one soundwave
+`cas-ci-32core` slot with a warm, incremental target directory while that slot
+is idle. While another run holds the slot, or the slot is offline, the push
+builds the archive on a hosted runner at once, so no push waits on the slot.
+The doctests, Clippy and macOS Check jobs no longer exist; the release gate
+runs doctests itself and Release Prebuild proves macOS.
+
+A factory delivery runs the same build-once CI as a push to `main` before it
+can merge: the suite archive on the soundwave heavy slot (hosted when the slot
+is busy or offline), the hosted test shards and journeys, then the
+`Fast Validation` fan-in. A newer push to the same branch cancels the older
+run, and a `main` push always keeps first claim on the heavy slot.
+`worktree_merge` admits a code delivery only when its tip is green, names the
+failing job when it is red, and refuses while CI is pending. When the merged
+tree is identical to the green branch tree, main CI reuses that result instead
+of running again.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.

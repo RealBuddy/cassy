@@ -7,6 +7,55 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.70.0] - 2026-12-03
+
+### Changed — CI
+
+- **A main push compiles cas once, on a warm machine** — Was: every push to
+  main compiled the cas crate about six times in parallel (suite archive,
+  preflight, doctests, Clippy, macOS Check, Test Compile Guard), each from a
+  cold incremental-off cache. Now: the suite archive is the one compile, on one
+  soundwave heavy slot with a kept target directory and incremental builds,
+  one build at a time. A push never waits on the slot: while another run holds
+  it, the push builds hosted at once, and an offline slot hands over within 15
+  seconds. Doctests, Clippy and macOS Check (no unique
+  catches) are deleted; preflight and the CI-tier script suites are advisory;
+  the release gate runs doctests and the script suites itself.
+
+<!-- ci-jobs-removed: ci.yml:fast-validation-docs, ci.yml:clippy, ci.yml:macos-check, ci.yml:fast-validation-suite-cache, ci.yml:fail-fast-docs, ci.yml:fail-fast-preflight, full-validation.yml:suite-archive-heavy -->
+<!-- ci-steps-moved: ci.yml:fast-validation-suite-cache, full-validation.yml:suite-archive-heavy -->
+
+- **The suite runs on up to six hosted shards** — Was: a main run split the suite
+  across at most three hosted shards, which took 6.5–7.2 minutes and were the
+  longest stage after the archive build. Now: the cap is six (still one shard
+  per 500 selected tests), and an unselected run uses all six; each shard
+  downloads the archive once.
+- **Factory deliveries run main's pipeline before they merge** — Was: a factory
+  push ran a slim lane (fast rows, impact-selected tests on lane runners that
+  are now offline), so a stale test first failed on main and cost a full lap.
+  Now: lane.yml calls ci.yml, so a factory push builds the suite archive once
+  on the soundwave heavy slot (hosted takeover when it is busy or offline),
+  runs the hosted shards and journeys, then the Fast Validation fan-in. A
+  newer push cancels the branch's older run. A main push keeps the slot: it
+  ignores factory holders and the factory build yields to a waiting main build.
+  A green factory run publishes the exact-tree receipt, so main skips Fast
+  Validation for an identical merged tree. The `CAS_LANE_SLIM` variable no
+  longer does anything. A red-CI merge refusal now names the failing job
+  beside its run link.
+
+<!-- ci-jobs-removed: ci-diff -->
+<!-- ci-jobs-removed: docs-lint -->
+<!-- ci-jobs-removed: scoped-validation-fast -->
+<!-- ci-jobs-removed: scoped-validation -->
+<!-- ci-jobs-removed: lane-impact -->
+<!-- ci-jobs-removed: lane-impact-overrun -->
+<!-- ci-jobs-removed: lane-impact-tests -->
+<!-- ci-jobs-removed: lane-journeys -->
+
+### Fixed — Factory
+
+- **No Neon sign-in pages from `db_branch_create`** — Was: with no Neon key and no stored `neonctl` login, `db_branch_create` ran `neonctl`, which opened a Neon browser sign-in page on the desktop and hung until it timed out. Now: it refuses at once with `neon_credential_missing` naming where Cassy looks for the key, and `neonctl` runs only with a key or a stored login, never with interactive auth.
+
 ## [4.69.0] - 2026-12-02
 
 ### Fixed — Releases
