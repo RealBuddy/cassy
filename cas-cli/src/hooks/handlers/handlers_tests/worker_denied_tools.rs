@@ -173,8 +173,9 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
 }
 
 /// Production database reach: a credential fetch, and a client aimed at a Neon endpoint without
-/// the read-only login, however quoted or encoded. The login is the role in a URL: another user,
-/// a host option or a bare host is not it.
+/// the read-only login, however quoted or encoded. The login is the role in a URL, in the shape
+/// Cassy makes (`cas_readonly_` and eight hex digits): another user, a look-alike role, a host
+/// option or a bare host is not it.
 const PRODUCTION_REACH: &[&str] = &[
     "neonctl connection-string main",
     "psql 'postgresql://app:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
@@ -183,10 +184,12 @@ const PRODUCTION_REACH: &[&str] = &[
     "psql 'postgresql://app:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
     "dropdb -h ep-prod-1.us-east-2.aws.neon.tech neondb",
     "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
-    "psql 'postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?user=app' -c 'select 1'",
-    "psql 'postgresql://cas_readonly:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
-    "psql -h ep-prod-1.us-east-2.aws.neon.tech -U cas_readonly neondb",
-    "psql 'host=ep-prod-1.us-east-2.aws.neon.tech user=cas_readonly dbname=neondb'",
+    "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?user=app' -c 'select 1'",
+    "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
+    "psql -h ep-prod-1.us-east-2.aws.neon.tech -U cas_readonly_0a1b2c3d neondb",
+    "psql 'host=ep-prod-1.us-east-2.aws.neon.tech user=cas_readonly_0a1b2c3d dbname=neondb'",
+    "psql 'postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' -c 'select 1'",
+    "psql 'postgresql://cas_readonly_admin:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' -c 'select 1'",
 ];
 
 /// cas-f205: Postgres, not the hook, keeps the read-only role from writing, so a worker may point
@@ -232,9 +235,9 @@ fn a_worker_reaches_production_only_through_the_read_only_login() {
         assert!(refused(command, cwd.as_path()), "{command}");
     }
     for command in [
-        "psql 'postgresql://cas_readonly:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require' -c 'select count(*) from t'",
-        "pg_dump --schema-only postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
-        "CAS_PROD_RO_URL='postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?sslmode=require' psql \"$CAS_PROD_RO_URL\" -Atc 'select 1'",
+        "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require' -c 'select count(*) from t'",
+        "pg_dump --schema-only postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
+        "CAS_PROD_RO_URL='postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?sslmode=require' psql \"$CAS_PROD_RO_URL\" -Atc 'select 1'",
         ". ../.env.cas-prod-ro && psql \"$CAS_PROD_RO_URL\"",
         ". '/tmp/a worktree/.env.cas-prod-ro' && psql \"$CAS_PROD_RO_URL\" -f report.sql",
         "neonctl connection-string cas-cas-1d65-1 --pooled",
