@@ -87,12 +87,31 @@ pub struct DbBranchRecord {
     pub last_attempt_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// SHA-256 of the env file as written, so the worker guard can trust an
+    /// unedited copy and refuse an edited one (cas-1d65).
+    #[serde(default)]
+    pub env_sha256: Option<String>,
 }
 
 impl DbBranchRecord {
     pub fn is_open(&self) -> bool {
         self.state != DbBranchState::Deleted
     }
+
+    /// The env file's body when it is still exactly what provisioning wrote.
+    pub fn verified_env(&self) -> Option<String> {
+        let body = std::fs::read(&self.env_file).ok()?;
+        if self.env_sha256.as_deref() != Some(env_digest(&body).as_str()) {
+            return None;
+        }
+        String::from_utf8(body).ok()
+    }
+}
+
+/// The digest [`DbBranchRecord::env_sha256`] records.
+pub fn env_digest(body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(body))
 }
 
 // ---------------------------------------------------------------------------
@@ -671,6 +690,7 @@ pub async fn provision<A: NeonBranchApi>(
             return Err(format!("{}; {cleanup}", redact_connection_strings(&error)));
         }
     };
+    let env_sha256 = std::fs::read(&env_file).ok().map(|body| env_digest(&body));
     let record = DbBranchRecord {
         task_id: task_id.to_string(),
         name: created.name.clone(),
@@ -686,6 +706,7 @@ pub async fn provision<A: NeonBranchApi>(
         deleted_at: None,
         last_attempt_at: None,
         last_error: None,
+        env_sha256,
     };
     records.push(record.clone());
     save(cas_root, task_id, &records)?;

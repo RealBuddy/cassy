@@ -179,43 +179,78 @@ const PRODUCTION_REACH: &[&str] = &[
     "psql 'postgresql://app:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
     "pg_dump -h ep-prod-1.us-east-2.aws.neon\".\"tech -U app neondb",
     "pg_restore -d postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon%2Etech/neondb dump.sql",
+    "psql 'postgresql://app:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
+    "dropdb -h ep-prod-1.us-east-2.aws.neon.tech neondb",
     "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
     "psql \"$PROD_DATABASE_URL\" -c 'select 1'",
+    "cat urls.txt | xargs -I{} psql {} -c 'select 1'",
 ];
 
-/// cas-1d65: a worker reaches only the copy db_branch_create wrote to its `.env.cas-db`. A
-/// production credential fetch and a client aimed at another or an unresolved target are the
-/// H-17 rail; inert text naming a production host is not.
+/// cas-1d65: a worker reaches only the copy the supervisor's ledger records for its worktree,
+/// directly or through the unedited `.env.cas-db` it wrote. Everything else that can point a
+/// client at a database is the H-17 rail; inert text naming a production host is not.
 #[test]
 fn a_worker_reaches_only_its_own_database_copy() {
-    let (_env, home) = role_env("worker");
+    let (mut env, _home) = role_env("worker");
+    // The harness may hand a worker a production DATABASE_URL; the copy stays usable.
+    env.set("DATABASE_URL", "postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb");
+    let project = tempfile::tempdir().unwrap();
+    let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
     let worktree = tempfile::tempdir().unwrap();
-    std::fs::write(
-        worktree.path().join(".env.cas-db"),
-        "DATABASE_URL='postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'\nCAS_DB_BRANCH=cas-cas-1d65-1\nCAS_DB_BRANCH_ID=br-copy-2\n",
-    )
-    .unwrap();
+    let env_file = worktree.path().join(".env.cas-db");
+    let body = "DATABASE_URL='postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'\nCAS_DB_BRANCH=cas-cas-1d65-1\nCAS_DB_BRANCH_ID=br-copy-2\n";
+    std::fs::write(&env_file, body).unwrap();
+    let now = chrono::Utc::now();
+    let record = crate::db_branch::DbBranchRecord {
+        task_id: "cas-1d65".into(),
+        name: "cas-cas-1d65-1".into(),
+        branch_id: "br-copy-2".into(),
+        project_id: "demo".into(),
+        parent_id: "br-dev".into(),
+        parent_name: "dev".into(),
+        worktree: worktree.path().to_path_buf(),
+        env_file: env_file.clone(),
+        created_at: now,
+        expires_at: now + chrono::Duration::hours(1),
+        state: crate::db_branch::DbBranchState::Live,
+        deleted_at: None,
+        last_attempt_at: None,
+        last_error: None,
+        env_sha256: Some(crate::db_branch::env_digest(body.as_bytes())),
+    };
+    crate::db_branch::save(&cas_root, "cas-1d65", &[record]).unwrap();
     let cwd = worktree.path().join("web");
     std::fs::create_dir_all(&cwd).unwrap();
-    for command in PRODUCTION_REACH.iter().chain(&["psql \"$DATABASE_URL\" -c 'select 1'"]) {
-        let reason = denial(handle_pre_tool_use(&bash(command, &cwd), None).unwrap()).expect(command);
-        assert!(crate::gates::codes_in(&reason).contains(&"H-17"), "{command}");
+    let refused = |command: &str, cwd: &std::path::Path| {
+        denial(handle_pre_tool_use(&bash(command, cwd), Some(&cas_root)).unwrap())
+            .is_some_and(|reason| crate::gates::codes_in(&reason).contains(&"H-17"))
+    };
+    for command in PRODUCTION_REACH.iter().chain(&[
+        "psql \"$DATABASE_URL\" -c 'select 1'",
+        ". ../.env.cas-db; . ../.env.production; psql \"$DATABASE_URL\"",
+        ". ../.env.cas-db; read -r DATABASE_URL < url.txt; psql \"$DATABASE_URL\"",
+    ]) {
+        assert!(refused(command, cwd.as_path()), "{command}");
     }
     for command in [
         "neonctl connection-string cas-cas-1d65-1 --pooled",
         "neonctl cs br-copy-2",
         "psql 'postgresql://app:fixture@ep-copy-2-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
-        "set -a; . ../.env.cas-db; set +a; psql \"$DATABASE_URL\" -Atc 'select $1'",
+        "set -a; . ../.env.cas-db; set +a; psql \"${DATABASE_URL}?sslmode=require\" -Atc 'select $1'",
+        ". ../.env.cas-db && psql \"$DATABASE_URL\" -f migrations/001.sql",
         "psql postgresql://app:fixture@localhost/app -c 'delete from t'",
-        "printf '%s' 'postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' > fixture.txt",
-        "cat > fixture.sql <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
+        "printf '%s\\n' 'postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'",
+        "cat <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
     ] {
-        let output = handle_pre_tool_use(&bash(command, &cwd), None).unwrap();
+        let output = handle_pre_tool_use(&bash(command, &cwd), Some(&cas_root)).unwrap();
         assert!(denial(output).is_none(), "{command}");
     }
+    // The ledger, not a worktree file, names the copy: a forged or edited env file is refused.
     let elsewhere = tempfile::tempdir().unwrap();
-    let output = handle_pre_tool_use(&bash("neonctl cs br-copy-2", elsewhere.path()), None).unwrap();
-    assert!(denial(output).is_some(), "another worktree's copy is not this worker's");
+    std::fs::write(elsewhere.path().join(".env.cas-db"), body).unwrap();
+    assert!(refused("neonctl cs br-copy-2", elsewhere.path()), "another worktree's copy is not this worker's");
+    std::fs::write(&env_file, format!("{body}DATABASE_URL='postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'\n")).unwrap();
+    assert!(refused(". ../.env.cas-db && psql \"$DATABASE_URL\"", &cwd), "an edited env file binds production");
 }
 
 /// Supervisors and non-factory sessions are unaffected.
