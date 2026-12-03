@@ -277,7 +277,7 @@ pub fn run() { nested::launch(); }
         with patch.dict(os.environ, quiet):
             self.assertEqual(impact.suite(self.root, args), 0)
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        self.assertEqual((values["scope"], values["shards"]), ("full", "[1, 2, 3]"))
+        self.assertEqual((values["scope"], values["shards"]), ("full", "[1, 2, 3, 4, 5, 6]"))
 
     # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
     def test_script_paths_select_only_referencing_rust_contracts(self):

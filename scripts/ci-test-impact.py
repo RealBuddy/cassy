@@ -939,8 +939,8 @@ def lane_overrun(root, args):
     return 1
 
 
-# cas-9b47: the main suite keeps its three hosted shards at most.
-SUITE_SHARDS = 3
+# cas-9b47: the main suite keeps its six hosted shards at most (cas-6758: was three).
+SUITE_SHARDS = 6
 
 
 def suite(root, args):

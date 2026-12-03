@@ -70,7 +70,7 @@ On a merge-queue entry, the Fast Validation suite build runs
 `python3 scripts/ci-test-impact.py lane --phase suite` against
 `merge_group.base_sha`. A main push skips selection: its suite archive, built once
 on the heavy slot or hosted (cas-4d76), holds every workspace test target. The job builds one archive of only the selected test targets. It runs those
-tests in one shard per 500 tests, with at most three shards. The Test Compile Guard
+tests in one shard per 500 tests, with at most six shards. The Test Compile Guard
 job runs `cargo check --workspace --tests` on every non-docs queue entry, whatever
 its diff class (a version bump included), and Fast Validation requires it there. When nothing is selected, no shard runs. The job summary and a notice
 state the scope, the reason, the base, the test count and the nextest filter.
@@ -82,7 +82,7 @@ The plan ignores two kinds of change:
 - Changes under `hub-web/dist/`, like other contract paths. A Rust test that names one
   is still selected.
 
-A workspace plan keeps the full archive and three shards. So does a non-empty
+A workspace plan keeps the full archive and six shards. So does a non-empty
 selection that counts zero tests, or one that cannot be counted. It never becomes
 an empty passing run. A selected run does not save a reusable full-gate receipt and
 skips the MCP store-untouched guard. Its recall receipts record `role=selected`.

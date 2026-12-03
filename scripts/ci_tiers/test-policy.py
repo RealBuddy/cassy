@@ -208,7 +208,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(self.gh_expr(guard['if'], {'github.event_name': 'merge_group', 'github.ref': queue,
                                                     'needs.ci-diff.outputs.class': 'docs-only'}))
         self.assertEqual((self.gh_value(build['outputs']['suite-scope'], {}), self.gh_value(build['outputs']['shards'], {})),
-                         ('full', '[1, 2, 3]'))
+                         ('full', '[1, 2, 3, 4, 5, 6]'))
         push = {'needs.ci-diff.outputs.class': 'rust-touched', 'needs.ci-diff.outputs.run-fast-validation': 'true',
                 'github.event_name': 'push', 'github.ref': 'refs/heads/main'}
         self.assertTrue(self.gh_expr(shards['if'], {**push, 'needs.fast-validation-suite-build.outputs.shards': '[1]'}))
@@ -247,7 +247,7 @@ class PolicyTests(unittest.TestCase):
         for lane in ('WEB_NEEDED','BRIDGE_NEEDED'):
             self.assertIn('!cancelled()',gated[lane][0]['if'])
 
-    def test_three_shards_and_folded_plumbing_preserve_failure_protocol(self):
+    def test_six_shards_and_folded_plumbing_preserve_failure_protocol(self):
         jobs=self.ci()['jobs']
         removed={'fast-validation-runner-route','fast-validation-main-push-dedupe',
                  'fast-validation-suite','queue-flake-publication'}
@@ -267,8 +267,8 @@ class PolicyTests(unittest.TestCase):
             'reuse-source'}.issubset(jobs['ci-diff']['outputs']))
         shards=jobs['fast-validation-suite-shards']
         matrix=shards['strategy']['matrix']['shard']
-        # An unselected build (reused, adopted, scheduled, full-set) keeps three shards.
-        self.assertEqual(self.gh_value(matrix,{}),list(range(1,4)))
+        # An unselected build (reused, adopted, scheduled, full-set) keeps six shards.
+        self.assertEqual(self.gh_value(matrix,{}),list(range(1,7)))
         self.assertEqual(self.gh_value(matrix,{'needs.fast-validation-suite-build.outputs.shards':'[1]'}),[1])
         body=next(s['run'] for s in shards['steps'] if 'SHARD' in s.get('env',{}) and 'INSTA_WORKSPACE_ROOT' in s.get('env',{}))
         bin_dir=self.root/'bin';bin_dir.mkdir()
