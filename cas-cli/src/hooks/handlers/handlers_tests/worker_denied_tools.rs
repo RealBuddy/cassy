@@ -172,31 +172,32 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
     assert!(denial(handle_pre_tool_use(&read, Some(&cas_root)).unwrap()).is_none());
 }
 
-/// Production database reach: a credential fetch and a client aimed at a foreign Neon endpoint.
+/// Production database reach: a credential fetch, a client aimed at a foreign Neon endpoint
+/// however quoted or encoded, and a client target the hook cannot resolve.
 const PRODUCTION_REACH: &[&str] = &[
     "neonctl connection-string main",
     "psql 'postgresql://app:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
-    "pg_dump -h ep-prod-1.us-east-2.aws.neon.tech -U app neondb",
+    "pg_dump -h ep-prod-1.us-east-2.aws.neon\".\"tech -U app neondb",
+    "pg_restore -d postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon%2Etech/neondb dump.sql",
     "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
+    "psql \"$PROD_DATABASE_URL\" -c 'select 1'",
 ];
 
 /// cas-1d65: a worker reaches only the copy db_branch_create wrote to its `.env.cas-db`. A
-/// production credential fetch and a client aimed at another Neon endpoint are the H-17 rail.
+/// production credential fetch and a client aimed at another or an unresolved target are the
+/// H-17 rail; inert text naming a production host is not.
 #[test]
 fn a_worker_reaches_only_its_own_database_copy() {
     let (_env, home) = role_env("worker");
     let worktree = tempfile::tempdir().unwrap();
     std::fs::write(
         worktree.path().join(".env.cas-db"),
-        "DATABASE_URL='postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'
-CAS_DB_BRANCH=cas-cas-1d65-1
-CAS_DB_BRANCH_ID=br-copy-2
-",
+        "DATABASE_URL='postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'\nCAS_DB_BRANCH=cas-cas-1d65-1\nCAS_DB_BRANCH_ID=br-copy-2\n",
     )
     .unwrap();
     let cwd = worktree.path().join("web");
     std::fs::create_dir_all(&cwd).unwrap();
-    for command in PRODUCTION_REACH {
+    for command in PRODUCTION_REACH.iter().chain(&["psql \"$DATABASE_URL\" -c 'select 1'"]) {
         let reason = denial(handle_pre_tool_use(&bash(command, &cwd), None).unwrap()).expect(command);
         assert!(crate::gates::codes_in(&reason).contains(&"H-17"), "{command}");
     }
@@ -204,7 +205,10 @@ CAS_DB_BRANCH_ID=br-copy-2
         "neonctl connection-string cas-cas-1d65-1 --pooled",
         "neonctl cs br-copy-2",
         "psql 'postgresql://app:fixture@ep-copy-2-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
+        "set -a; . ../.env.cas-db; set +a; psql \"$DATABASE_URL\" -Atc 'select $1'",
         "psql postgresql://app:fixture@localhost/app -c 'delete from t'",
+        "printf '%s' 'postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' > fixture.txt",
+        "cat > fixture.sql <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
     ] {
         let output = handle_pre_tool_use(&bash(command, &cwd), None).unwrap();
         assert!(denial(output).is_none(), "{command}");
