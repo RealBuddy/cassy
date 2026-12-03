@@ -15,8 +15,16 @@ use crate::mcp::server::CasCore;
 use crate::mcp::tools::service::CasService;
 
 /// Always injected by the client, and cut at 2 KB by Claude Code: keep it to
-/// routing guidance, well under 200 characters.
-pub(crate) const SERVER_INSTRUCTIONS: &str = "Cassy: tasks, memory, search and factory coordination. If these tools are deferred, load task, coordination, search and memory together before first use.";
+/// routing guidance, well under 200 characters. The load lists are the role
+/// lists the CLAUDE.md block and launch contracts name (cas-b538).
+pub(crate) fn server_instructions() -> String {
+    use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TOOLS};
+    format!(
+        "Cassy: tasks, memory, search and factory coordination. If these tools are deferred, load {} together before first use; supervisors add {}.",
+        WORKER_TOOLS.join(", "),
+        SUPERVISOR_TOOLS[WORKER_TOOLS.len()..].join(", ")
+    )
+}
 
 /// Newest MCP revision Cassy negotiates. rmcp would otherwise echo any newer
 /// revision a client requests; the ceiling keeps the handshake and result
@@ -141,7 +149,7 @@ impl ServerHandler for CasService {
         info.server_info = Implementation::new("cas", env!("CARGO_PKG_VERSION"))
             .with_title("Coding Agent System")
             .with_description("Unified context system for AI agents: persistent memory, tasks, rules, and skills across sessions.");
-        info.instructions = Some(SERVER_INSTRUCTIONS.to_string());
+        info.instructions = Some(server_instructions());
         info
     }
 
@@ -3707,6 +3715,48 @@ mod tests {
         assert!(potentially_mutating_call("unknown_future_tool", "anything"));
         for action in ["observe", "retrieval_feedback", "entity_extract", "future_action"] {
             assert!(potentially_mutating_call("search", action), "{action}");
+        }
+    }
+
+    /// cas-b538: the CLAUDE.md block, these server instructions and the worker
+    /// launch contract name one tool list per role. Each surface's list is
+    /// read back from its rendered text, in order.
+    #[test]
+    fn every_surface_names_the_same_role_tool_lists() {
+        use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TOOLS};
+        let prefixed = |text: &str, prefix: &str| -> Vec<String> {
+            text.split(prefix)
+                .skip(1)
+                .map(|rest| rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect())
+                .collect()
+        };
+
+        let block = crate::cli::build_cas_section();
+        let queries: Vec<Vec<String>> = block
+            .split("ToolSearch(query=\"select:")
+            .skip(1)
+            .map(|rest| prefixed(rest.split('"').next().unwrap_or_default(), "mcp__cas__"))
+            .collect();
+        assert_eq!(queries, [WORKER_TOOLS.to_vec(), SUPERVISOR_TOOLS.to_vec()], "{block}");
+
+        let contract = cas_pty::claude_worker_contract("worker-a");
+        let load = contract.split(" Load ").nth(1).and_then(|rest| rest.split(';').next()).unwrap_or_default();
+        assert_eq!(prefixed(load, "mcp__cas__"), WORKER_TOOLS, "{contract}");
+
+        let instructions = super::server_instructions();
+        let listed = |segment: &str| -> Vec<String> {
+            segment.split([',', ' ']).filter(|word| !word.is_empty() && *word != "and").map(str::to_string).collect()
+        };
+        let worker = instructions.split(" load ").nth(1).and_then(|rest| rest.split(" together").next()).unwrap_or_default();
+        let added = instructions.split("supervisors add ").nth(1).map(|rest| rest.trim_end_matches('.')).unwrap_or_default();
+        assert_eq!(listed(worker), WORKER_TOOLS, "{instructions}");
+        assert_eq!([listed(worker), listed(added)].concat(), SUPERVISOR_TOOLS, "{instructions}");
+
+        // No published tool description sends agents to a Grep tool they lack.
+        let grep_tool = regex::Regex::new(r"\bGrep\b").unwrap();
+        for tool in crate::mcp::tools::service::CasService::tool_definitions_for_build() {
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(!grep_tool.is_match(description), "{}: {description}", tool.name);
         }
     }
 }

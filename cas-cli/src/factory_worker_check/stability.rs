@@ -315,14 +315,12 @@ pub(crate) fn rerun_commands(cas_root: &Path, repo: &Path, head: &str, tests: &[
     commands.extend(named.into_iter().map(|((package, harness), names)| {
         let target = harness.map_or("--lib".to_owned(), |harness| format!("--test {harness}"));
         let filter = names.into_iter().map(|name| format!("test(={name})")).collect::<Vec<_>>().join(" | ");
-        // cas-e751: outside the worker hook the capped runner needs --cas-root.
-        format!("`cargo nextest run -p {package} {target} -E '{filter}'` (the worker hook caps it; elsewhere {})",
-            command(&format!("nextest run -p {package} {target} -E"), &format!("'{filter}'")))
+        // cas-b538: workers run no cargo (H-03); this is the supervisor's
+        // capped-runner form. cas-e751: it needs --cas-root.
+        command(&format!("nextest run -p {package} {target} -E"), &format!("'{filter}'"))
     }));
     if rust {
-        // cas-e751: outside the worker hook the capped runner needs --cas-root.
-        commands.push(format!("`cargo nextest run -p <crate> --lib -E 'test(<name>)'` (the worker hook caps it; elsewhere {})",
-            command("nextest run -p <crate> --lib -E", "'test(<name>)'")));
+        commands.push(command("nextest run -p <crate> --lib -E", "'test(<name>)'"));
     }
     commands
 }

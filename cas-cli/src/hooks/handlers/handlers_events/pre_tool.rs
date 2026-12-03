@@ -55,73 +55,7 @@ pub fn handle_pre_tool_use(
     }
     let input = execution_input.as_ref().unwrap_or(input);
 
-    // Select the literal capped Cargo route before policy stores or provider
-    // lookups. Every protection still evaluates the rewritten command below.
-    // gate[H-02 pre-tool]: Worker-check cargo rewrite
-    if worker_cargo_request(input) {
-        let command = input
-            .tool_input
-            .as_ref()
-            .and_then(|v| v.get("command"))
-            .and_then(|v| v.as_str())
-            .unwrap();
-        let (args, suffix, isolated_test_env, test_env) = worker_check_command(command).expect("route was selected");
-        let Some(root) = cas_root else {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &crate::gates::tag("H-02", "Worker check needs a Cassy root for max_concurrent_builders admission"),
-            ));
-        };
-        if let Some(reason) = worker_check_log_denial(input, &suffix) {
-            return Ok(HookOutput::with_pre_tool_permission("deny", &crate::gates::tag("H-02", reason)));
-        }
-        // cas-3d04: a shell `&` job dies with its caller under Codex, whose
-        // exec_command SIGKILLs the shell's process group on exit. Run the
-        // runner in the foreground with `--detach` instead; it starts the
-        // check in its own session and returns. The log redirect stays on
-        // the shell so the workspace guard still sees the write.
-        let (detach, suffix) = match suffix.trim_end().strip_suffix('&') {
-            Some(redirect) => (true, redirect.trim_end().to_string()),
-            None => (false, suffix),
-        };
-        if detach && !suffix.contains('>') {
-            return Ok(HookOutput::with_pre_tool_permission(
-                "deny",
-                &crate::gates::tag("H-02", "WORKER CHECK BACKGROUND: a backgrounded check needs a log, or its output and receipt line are lost. Use `... > target/worker-check.log 2>&1 &` (create target/ first) or your task artifacts directory."),
-            ));
-        }
-        // The shell opens this log before the runner starts. Preserve every
-        // attempt's refusal/receipt even when the caller retries with `>`.
-        let suffix = if suffix.trim_start().starts_with('>')
-            && !suffix.trim_start().starts_with(">>")
-        {
-            suffix.replacen('>', ">>", 1)
-        } else {
-            suffix
-        };
-        let executable = std::env::current_exe()?;
-        let rewritten = format!(
-            "{} factory worker-check --cas-root {}{}{}{} -- {}{}",
-            shell_quote_path(&executable),
-            shell_quote_path(root),
-            if detach { " --detach" } else { "" },
-            isolated_test_env.as_ref().map(|path| format!(" --isolated-test-env {}", shell_quote_path(path))).unwrap_or_default(),
-            test_env.iter().map(|spec| format!(" --test-env '{}'", spec.replace('\'', "'\"'\"'"))).collect::<String>(),
-            args.iter()
-                .map(|arg| if arg.trim_start().starts_with("test(") {
-                    format!("'{arg}'")
-                } else {
-                    arg.clone()
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-            suffix
-        );
-        let mut updated = input.tool_input.clone().unwrap_or_default();
-        updated["command"] = serde_json::Value::String(rewritten);
-        return handle_pre_tool_use_inner(input, cas_root, Some(updated), turn_cwd);
-    }
-    let mut output = handle_pre_tool_use_inner(input, cas_root, None, turn_cwd)?;
+    let mut output = handle_pre_tool_use_inner(input, cas_root, turn_cwd)?;
     // cas-8dbe: only an edit the policy above allows takes a file lease.
     let denied = matches!(
         &output.hook_specific_output,
@@ -547,8 +481,8 @@ fn shadowed_by_sandbox(input: &HookInput, tool_name: &str, cas_root: Option<&Pat
 
 /// Pre-tool guards that keep denying: the census KEEP rows. Every other guard
 /// records a fact and warns, whatever its code family.
-const BLOCKING_GUARDS: [&str; 36] = [
-    "H-02", "H-03", "H-04", "H-06", "H-09", "H-11", "H-12", "H-14", "H-16", "H-17", "H-22", "H-23",
+const BLOCKING_GUARDS: [&str; 35] = [
+    "H-03", "H-04", "H-06", "H-09", "H-11", "H-12", "H-14", "H-16", "H-17", "H-22", "H-23",
     "H-28", "H-29", "H-31", "H-33", "G-19", "G-36", "G-59", "G-73", "G-92", "G-104", "G-111", "G-135",
     "G-136", "G-137", "G-138", "G-139", "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165",
     "G-173",
@@ -621,28 +555,15 @@ pub(crate) fn pre_tool_without_stores(input: &HookInput) -> HookOutput {
     output
 }
 
-/// Pure admission selection; safe before logging, DB discovery or telemetry.
-pub(crate) fn worker_cargo_request(input: &HookInput) -> bool {
-    crate::harness_policy::is_worker(input)
-        && input.tool_name.as_deref() == Some("Bash")
-        && input
-            .tool_input
-            .as_ref()
-            .and_then(|v| v.get("command"))
-            .and_then(|v| v.as_str())
-            .and_then(worker_check_command)
-            .is_some()
-}
 // gate-audit[git_push_bypasses_required_hooks]: selector A detector result used to reject skipped hooks; never authorizes skipping them.
 fn handle_pre_tool_use_inner(
     input: &HookInput,
     cas_root: Option<&Path>,
-    prepared_cargo_input: Option<serde_json::Value>,
     turn_cwd: &Path,
 ) -> Result<HookOutput, MemError> {
     let mut accepted_override_codes = Vec::new();
     let mut warnings = Vec::new();
-    let mut output = handle_pre_tool_use_checked(input, cas_root, prepared_cargo_input, turn_cwd, &mut accepted_override_codes, &mut warnings)?;
+    let mut output = handle_pre_tool_use_checked(input, cas_root, turn_cwd, &mut accepted_override_codes, &mut warnings)?;
     for warning in &warnings {
         output.append_pre_tool_context(warning);
     }
@@ -659,7 +580,6 @@ fn handle_pre_tool_use_inner(
 fn handle_pre_tool_use_checked(
     input: &HookInput,
     cas_root: Option<&Path>,
-    prepared_cargo_input: Option<serde_json::Value>,
     turn_cwd: &Path,
     accepted_override_codes: &mut Vec<&'static str>,
     warnings: &mut Vec<String>,
@@ -834,8 +754,8 @@ fn handle_pre_tool_use_checked(
     // A mutating `cargo fmt` selects Cargo targets rather than source paths,
     // and direct rustfmt follows child modules unless skip_children is set.
     // In a workspace that is not fmt-clean, either shape spills unrelated
-    // changes. Workers use scoped format commands and may run only capped,
-    // package-scoped cargo check --lib or --tests (cas-3efd, cas-3051).
+    // changes. Workers use scoped format commands and run no cargo build or
+    // test at all: branch CI builds and tests their pushed tip (cas-b538).
     // Hoist this before the cas_root early return and factory Bash auto-allow so
     // an unscoped run always gets the loud, actionable refusal.
     // ========================================================================
@@ -857,13 +777,6 @@ fn handle_pre_tool_use_checked(
         {
             return Ok(denial);
         }
-        if let Some(updated) = prepared_cargo_input {
-            let mut rewritten_input = input.clone();
-            rewritten_input.tool_input = Some(updated.clone());
-            let mut output = handle_pre_tool_use_inner(&rewritten_input, cas_root, None, turn_cwd)?;
-            output.rewrite_pre_tool_input(updated);
-            return Ok(output);
-        }
         // gate[H-03 pre-tool]: NO WORKER RUST BUILDS
         if let Some(what) = command.and_then(|command| worker_command_rust_build(command, Path::new(&input.cwd))) {
             // A binary is not a worker build: the daemon builds one at an exact SHA.
@@ -877,12 +790,8 @@ fn handle_pre_tool_use_checked(
             return Ok(HookOutput::with_pre_tool_permission(
                 "deny",
                 &crate::gates::tag("H-03", format!(
-                    "🚫 NO WORKER RUST BUILDS: `{what}` is outside the capped worker exceptions.{candidate} \
-                     Use exactly `cargo check -p <crate> [-p <crate> ...] --lib` for lib-only edits or `--tests` when test files changed. Choose one target flag; only --lib also accepts --no-default-features. \
-                     The hook runs it under max_concurrent_builders. \
-                     Commit first so a successful check records `check: PASS <sha>`. \
-                     Targeted tests use exactly `cargo nextest run -p <crate> [--lib|--test <harness>] -E 'test(module::name)'`; an omitted target selects --lib. Empty/all() filters, repeated packages, broad flags and compound commands are refused (cas-4cbb). \
-                     Workers run only the tests covering the lines they touched, before park. The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic."
+                    "🚫 NO WORKER RUST BUILDS: `{what}`.{candidate} {rule} (cas-4cbb)",
+                    rule = cas_types::tool_contract::WORKER_TEST_RULE,
                 )),
             ));
         }
@@ -1902,123 +1811,6 @@ fn handle_pre_tool_use_checked(
     Ok(HookOutput::empty())
 }
 
-/// Accept a literal check/targeted nextest plus a simple log/background suffix.
-/// Test prefixes are metadata for the capped child, never runner bootstrap
-/// assignments. Shell substitutions, identity and build overrides stay refused.
-fn worker_check_command(command: &str) -> Option<(Vec<String>, String, Option<std::path::PathBuf>, Vec<String>)> {
-    let command = command.trim();
-    if command.contains(['\n', '\r']) { return None; }
-    if let Some((args, suffix)) = literal_worker_check_command(command) {
-        return Some((args, suffix, None, vec![]));
-    }
-    let lexed = factory_shell_lex(command, true, 0);
-    let cargo = lexed.tokens.iter().position(|token| matches!(token, ShellToken::Word(word) if word == "cargo"))?;
-    let split = *lexed.ends.get(cargo.checked_sub(1)?)?;
-    let prefix = &command[..split];
-    if prefix.contains(['$', '`', ';', '|', '&', '>', '<', '(', ')', '\0']) { return None; }
-    let (args, suffix) = literal_worker_check_command(command[split..].trim_start())?;
-    if args.first().map(String::as_str) != Some("nextest") { return None; }
-    // Preserve the existing complete provider-isolation profile.
-    let isolated = (|| {
-        let words = prefix.split_whitespace().collect::<Vec<_>>();
-        let (assignment, prefix) = words.split_last()?;
-        let directory = assignment.strip_prefix("XDG_CONFIG_HOME=")?;
-        // A literal path, never a shell expansion or arbitrary assignment.
-        if !Path::new(directory).is_absolute()
-            || !directory.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_/.-".contains(&byte))
-            || prefix.first() != Some(&"env")
-        { return None; }
-        let mut removed = std::collections::BTreeSet::new();
-        for pair in prefix[1..].chunks(2) {
-            if pair.len() != 2 || pair[0] != "-u"
-                || !crate::factory_worker_check::ISOLATED_TEST_CREDENTIALS.contains(&pair[1])
-                || !removed.insert(pair[1])
-            { return None; }
-        }
-        if removed.len() != crate::factory_worker_check::ISOLATED_TEST_CREDENTIALS.len() { return None; }
-        Some(std::path::PathBuf::from(directory))
-    })();
-    if isolated.is_some() { return Some((args, suffix, isolated, vec![])); }
-    let words = shell_words::split(prefix).ok()?;
-    let mut index = usize::from(words.first().is_some_and(|word| word == "env"));
-    let mut test_env = vec![];
-    while let Some(word) = words.get(index) {
-        let spec = if matches!(word.as_str(), "-u" | "--unset") {
-            index += 1;
-            format!("-{}", words.get(index)?)
-        } else if let Some(key) = word.strip_prefix("--unset=") {
-            format!("-{key}")
-        } else { word.clone() };
-        crate::factory_worker_check::test_environment_spec(&spec)?;
-        test_env.push(spec);
-        index += 1;
-    }
-    Some((args, suffix, None, test_env))
-}
-
-fn literal_worker_check_command(command: &str) -> Option<(Vec<String>, String)> {
-    let command = command.trim();
-    if command.contains(['\n', '\r']) {
-        return None;
-    }
-    // Single quotes make the mandatory filter a literal shell argument. Match
-    // the suffix after the filter so '&' within a filter is not backgrounding.
-    if command.starts_with("cargo nextest ") {
-        let pattern = regex::Regex::new(r"^cargo\s+nextest\s+run\s+-p\s+([A-Za-z0-9_@.+-]+)(?:\s+(--lib)|\s+--test\s+([A-Za-z0-9_-]+))?\s+-E\s+'([^'\n]+)'(?:\s+--manifest-path\s+([A-Za-z0-9_/.-]+))?(\s*(?:>{1,2}\s*[A-Za-z0-9_/.-]+\s*(?:2>&1\s*)?)?&?\s*)$").ok()?;
-        let matched = pattern.captures(command)?;
-        let mut args = vec![
-            "nextest".into(),
-            "run".into(),
-            "-p".into(),
-            matched[1].into(),
-        ];
-        if matched.get(2).is_some() {
-            args.push("--lib".into());
-        }
-        if let Some(harness) = matched.get(3) {
-            args.extend(["--test".into(), harness.as_str().into()]);
-        }
-        args.extend(["-E".into(), matched[4].into()]);
-        if let Some(path) = matched.get(5) {
-            args.extend(["--manifest-path".into(), path.as_str().into()]);
-        }
-        if !crate::factory_worker_check::allowed_args(&args) {
-            return None;
-        }
-        let suffix = matched.get(6)?.as_str();
-        return Some((
-            args,
-            if suffix.trim().is_empty() {
-                String::new()
-            } else {
-                format!(" {}", suffix.trim_start())
-            },
-        ));
-    }
-    let split = command.find(['>', '&']).unwrap_or(command.len());
-    let (body, suffix) = command.split_at(split);
-    let suffix_pattern =
-        regex::Regex::new(r"^\s*(?:>{1,2}\s*[A-Za-z0-9_/.-]+\s*(?:2>&1\s*)?)?&?\s*$").ok()?;
-    if !suffix_pattern.is_match(suffix) {
-        return None;
-    }
-    let words = body.split_whitespace().collect::<Vec<_>>();
-    if words.get(..2)? != ["cargo", "check"] {
-        return None;
-    }
-    let args = words[2..]
-        .iter()
-        .map(|word| word.to_string())
-        .collect::<Vec<_>>();
-    crate::factory_worker_check::check_packages(&args)?;
-    let suffix = if suffix.is_empty() {
-        String::new()
-    } else {
-        format!(" {suffix}")
-    };
-    Some((args, suffix))
-}
-
 fn shell_quote_path(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
 }
@@ -2036,44 +1828,6 @@ fn literal_task_artifact_assignment(
         return None;
     }
     Some(format!("ARTIFACT_DIR={}", shell_quote_path(&path)))
-}
-
-/// The shell creates the log before the runner can inspect HEAD. An ignored
-/// outbox is compatible with its clean-commit evidence; an untracked source
-/// file is not. External logs still pass through the workspace guard below.
-fn worker_check_log_denial(input: &HookInput, suffix: &str) -> Option<String> {
-    let pattern = regex::Regex::new(r"^\s*>{1,2}\s*([A-Za-z0-9_/.-]+)").ok()?;
-    let matched = pattern.captures(suffix)?;
-    let cwd = std::path::PathBuf::from(&input.cwd);
-    let path = canonicalize_for_containment(&cwd.join(&matched[1]))?;
-    if is_non_creation_stream_device(&path) {
-        return None;
-    }
-    let root = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| {
-            canonicalize_for_containment(std::path::Path::new(
-                String::from_utf8(output.stdout).ok()?.trim(),
-            ))
-        })
-        .or_else(|| canonicalize_for_containment(&cwd))?;
-    if !path.starts_with(&root) {
-        return None;
-    }
-    let ignored = std::process::Command::new("git")
-        .args(["check-ignore", "--quiet", "--"])
-        .arg(&path)
-        .current_dir(&cwd)
-        .output()
-        .is_ok_and(|output| output.status.success());
-    (!ignored).then(|| format!(
-        "WORKER CHECK LOG: {} would dirty the checkout before the clean-commit gate. Use an ignored target/worker-check.log (create target/ first) or your task artifacts directory. Tracked and untracked source changes still require a commit.",
-        path.display()
-    ))
 }
 
 /// The Rust build a worker command would start, if any (cas-4cbb): a cargo
@@ -8518,7 +8272,6 @@ mod workspace_contract_tests {
         let output = handle_pre_tool_use_inner(
             &verifier("cargo nextest run -p cas --lib -E 'test(x)'"),
             Some(root.path()),
-            None,
             root.path(),
         )
         .unwrap();
@@ -8526,11 +8279,11 @@ mod workspace_contract_tests {
         assert!(rendered.contains("deny") && rendered.contains("cas factory verifier-test"), "{rendered}");
         // cas-cd6b: a quoted substitution or `eval` is still that build.
         for hidden in ["echo \"$(cargo test -p cas)\"", "eval \"cargo test -p cas\"", "eval eval eval eval 'cargo test -p cas'"] {
-            let output = handle_pre_tool_use_inner(&verifier(hidden), Some(root.path()), None, root.path()).unwrap();
+            let output = handle_pre_tool_use_inner(&verifier(hidden), Some(root.path()), root.path()).unwrap();
             assert!(crate::gates::facts::hook_denial(&output).is_some_and(|reason| crate::gates::codes_in(reason) == ["H-04"]), "{hidden}");
         }
         for literal in ["git log --oneline -3", "echo 'eval eval eval eval cargo test -p cas'"] {
-            let output = handle_pre_tool_use_inner(&verifier(literal), Some(root.path()), None, root.path()).unwrap();
+            let output = handle_pre_tool_use_inner(&verifier(literal), Some(root.path()), root.path()).unwrap();
             assert!(!serde_json::to_string(&output).unwrap().contains("VERIFIER RUST BUILD"), "{literal}");
         }
     }
@@ -9627,7 +9380,7 @@ mod workspace_contract_tests {
             ..bash_input("", project.path())
         };
         let decide = |input: &HookInput| {
-            let output = handle_pre_tool_use_inner(input, Some(&root), None, project.path()).unwrap();
+            let output = handle_pre_tool_use_inner(input, Some(&root), project.path()).unwrap();
             crate::gates::facts::hook_denial(&output).map(crate::gates::codes_in)
         };
 
