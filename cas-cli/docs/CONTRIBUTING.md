@@ -1866,7 +1866,11 @@ is empty. Explicit project credential grants can authorize these names;
 `supervisor_only_env` still wins over grants. Changing a CLI/tool denial list
 does not grant a credential. Workers retain their own `.env.cas-db` and its
 `DATABASE_URL`; the supervisor provisions that disposable task branch with
-`factory action=db_branch_create`. Supervisors retain Neon CLI/MCP access and
+`factory action=db_branch_create`. Production reads use a different route: the
+supervisor sweep (`db_readonly_ensure`) creates one read-only Postgres role with the
+operator's Neon credential, and worker task start hands its login over as
+`.env.cas-prod-ro`; the worker DB hook allows a production client only on that role.
+Supervisors retain Neon CLI/MCP access and
 their credentials. An explicit CLI/tool list replaces its stock defaults,
 including an empty list to disable that check.
 

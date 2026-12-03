@@ -440,6 +440,7 @@ impl NeonBranchApi for NeonCli {
         let mut command = tokio::process::Command::new("psql");
         command
             .args(["--no-psqlrc", "--quiet", "--single-transaction", "--file=-", "-v", "ON_ERROR_STOP=1"])
+            .env_remove("NEON_API_KEY")
             .envs(libpq_env(connection)?)
             .env("PGCONNECT_TIMEOUT", "15")
             .stdin(std::process::Stdio::piped())
