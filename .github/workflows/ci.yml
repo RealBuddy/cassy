@@ -1217,8 +1217,8 @@ jobs:
     # stopped by GitHub's "exceeded the maximum execution time" annotation.
     timeout-minutes: 25
     # Profile inputs must be visible when rust-cache computes its key, not
-    # only at compile time. The advisory main producer reuses this mapping.
-    env: &suite-archive-profile
+    # only at compile time. suite-archive-heavy repeats this mapping.
+    env:
       ZIG: ${{ github.workspace }}/.context/zig/zig
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
