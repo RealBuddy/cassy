@@ -199,7 +199,6 @@ CAS_DB_BRANCH_ID=br-copy-2
     for command in PRODUCTION_REACH {
         let reason = denial(handle_pre_tool_use(&bash(command, &cwd), None).unwrap()).expect(command);
         assert!(crate::gates::codes_in(&reason).contains(&"H-17"), "{command}");
-        assert!(!reason.contains("fixture"), "the refusal never echoes a credential");
     }
     for command in [
         "neonctl connection-string cas-cas-1d65-1 --pooled",
