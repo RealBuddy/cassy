@@ -765,8 +765,12 @@ pub fn production_branch_id(binding: &NeonProjectBinding) -> Option<&str> {
 
 /// Whether `record` is the login for this binding's explicit production branch:
 /// a project with no production branch, or another project or branch, has none.
+/// A record on any other role is not one either: cas-f205's first release made the
+/// shared `cas_readonly`, which [`is_readonly_role`] and the worker hook refuse.
 fn login_matches(record: &ReadonlyRecord, binding: &NeonProjectBinding) -> bool {
-    record.project_id == binding.project_id && production_branch_id(binding) == Some(record.branch_id.as_str())
+    record.project_id == binding.project_id
+        && production_branch_id(binding) == Some(record.branch_id.as_str())
+        && url::Url::parse(&record.url).is_ok_and(|url| is_readonly_role(url.username()))
 }
 
 /// Whether the project has a production branch whose read-only login is not

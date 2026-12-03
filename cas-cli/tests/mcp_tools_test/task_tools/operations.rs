@@ -651,7 +651,7 @@ async fn worker_task_start_hands_over_the_read_only_production_login() {
             .unwrap();
         assert!(init.success());
         env.set("CAS_CLONE_PATH", &checkout);
-        let login = "postgresql://cas_readonly:pw@ep-x.neon.tech/neondb?sslmode=require";
+        let login = "postgresql://cas_readonly_0a1b2c3d:pw@ep-x.neon.tech/neondb?sslmode=require";
         cas::db_branch::save_readonly(
             &cas_dir,
             &cas::db_branch::ReadonlyRecord {

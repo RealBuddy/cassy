@@ -6,4 +6,6 @@
   password and the first root's recorded login failed with "password
   authentication failed". Now: each root makes its own `cas_readonly_<tag>` role
   (a tag of the machine and the root), so both keep a working login, and the
-  worker database hook accepts exactly that role shape and nothing broader.
+  worker database hook accepts exactly that role shape and nothing broader. A
+  root that already recorded a login on the shared `cas_readonly` role (4.71.0)
+  is treated as having none, so its next supervisor call makes the per-root login.

@@ -666,6 +666,9 @@ async fn the_read_only_login_grants_select_only_and_keeps_no_owner_connection() 
 
     // One login per production branch; a project with none gets nothing.
     assert!(!readonly_due(Some(&record), &binding()));
+    // A login made before per-root roles is on the shared `cas_readonly` the hook refuses: made again.
+    let shared = ReadonlyRecord { url: record.url.replacen(login.username(), "cas_readonly", 1), ..record.clone() };
+    assert!(readonly_due(Some(&shared), &binding()));
     let other_project = NeonProjectBinding { project_id: "proj-2".into(), ..binding() };
     assert!(readonly_due(Some(&record), &other_project));
     let no_production = NeonProjectBinding { labels: vec![("staging".into(), "br-staging".into())], ..binding() };
@@ -725,7 +728,7 @@ fn production_login() -> ReadonlyRecord {
     ReadonlyRecord {
         project_id: "proj-1".into(),
         branch_id: "br-prod".into(),
-        url: "postgresql://cas_readonly:pw1@ep-x.neon.tech/neondb?sslmode=require".into(),
+        url: "postgresql://cas_readonly_0a1b2c3d:pw1@ep-x.neon.tech/neondb?sslmode=require".into(),
         created_at: Utc::now(),
     }
 }
