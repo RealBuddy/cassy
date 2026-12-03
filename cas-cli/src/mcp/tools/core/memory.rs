@@ -467,7 +467,7 @@ impl CasCore {
     pub(super) fn workflow_guidance(&self) -> String {
         format!(
             "\n\n📋 Workflow Guidance:\n\
-         • Search: `{tool_prefix}search` for exploratory queries, Grep for exact patterns\n\
+         • Search: `{tool_prefix}search` for exploratory queries, `grep`/`rg` through Bash for exact patterns\n\
          • Progress: `{tool_prefix}task action=notes` to track discoveries\n\
          • Learnings: `{tool_prefix}memory action=remember` for reusable knowledge",
             tool_prefix = self.guidance_prefix()

@@ -703,7 +703,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Search Cassy context (memories, tasks, rules, skills), code symbols, indexed git history and retrieval metrics. Use Grep for exact text in files."
+        description = "Search Cassy context (memories, tasks, rules, skills), code symbols, indexed git history and retrieval metrics. For exact text in files, run `grep` or `rg` through the Bash tool."
     )]
     pub async fn search(
         &self,

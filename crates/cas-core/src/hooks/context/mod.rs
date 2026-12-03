@@ -523,7 +523,7 @@ impl ContextItem {
 /// lives in the cas-memory-management skill, not here.
 pub(crate) const USAGE_REMINDER: &str = r#"## 📋 CAS Context
 
-Track work with `mcp__cas__task` (not harness todo lists), store learnings with `mcp__cas__memory`, and find prior tasks, memories and code with `mcp__cas__search`; use Grep for exact strings.
+Track work with `mcp__cas__task` (not harness todo lists), store learnings with `mcp__cas__memory`, and find prior tasks, memories and code with `mcp__cas__search`; for exact strings run `grep`/`rg` through Bash.
 "#;
 
 /// Stores required for context building

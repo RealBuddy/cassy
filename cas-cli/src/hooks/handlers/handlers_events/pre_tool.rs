@@ -876,12 +876,10 @@ fn handle_pre_tool_use_checked(
             return Ok(HookOutput::with_pre_tool_permission(
                 "deny",
                 &crate::gates::tag("H-03", format!(
-                    "🚫 NO WORKER RUST BUILDS: `{what}` is outside the capped worker exceptions.{candidate} \
-                     Use exactly `cargo check -p <crate> [-p <crate> ...] --lib` for lib-only edits or `--tests` when test files changed. Choose one target flag; only --lib also accepts --no-default-features. \
-                     The hook runs it under max_concurrent_builders. \
-                     Commit first so a successful check records `check: PASS <sha>`. \
-                     Targeted tests use exactly `cargo nextest run -p <crate> [--lib|--test <harness>] -E 'test(module::name)'`; an omitted target selects --lib. Empty/all() filters, repeated packages, broad flags and compound commands are refused (cas-4cbb). \
-                     Workers run only the tests covering the lines they touched, before park. The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic."
+                    "🚫 NO WORKER RUST BUILDS: `{what}` is outside the capped worker exceptions.{candidate} {rule} \
+                     The hook runs those under max_concurrent_builders; commit first so a successful check records `check: PASS <sha>`. \
+                     Empty/all() filters, repeated packages, broad flags and compound commands are refused (cas-4cbb).",
+                    rule = cas_types::tool_contract::WORKER_TEST_RULE,
                 )),
             ));
         }

@@ -656,3 +656,25 @@ fn codex_nested_exec_command_check_runs_through_the_capped_runner_cas_980d() {
         assert!(deny_reason(&output).is_none(), "{output:?}");
     }
 }
+
+/// cas-b538: every cargo command the H-03 refusal tells a worker to use is one
+/// the hook admits, so following the refusal never earns a second refusal.
+#[test]
+fn h03_refusal_names_only_admitted_cargo_shapes() {
+    let reason = deny_reason(&handle_pre_tool_use(&input("cargo test -p cas", "worker"), None).unwrap())
+        .expect("cargo test is refused");
+    let named: Vec<String> = reason
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|span| span.starts_with("cargo ") && span.contains("-p <crate>"))
+        .map(|span| span.replace("<crate>", "cas").replace("<module::name>", "one"))
+        .collect();
+    assert_eq!(named.len(), 2, "{reason}");
+    for command in named {
+        assert!(
+            crate::hooks::handlers::handlers_events::worker_cargo_request(&input(&command, "worker")),
+            "{command}: {reason}"
+        );
+    }
+}

@@ -906,11 +906,19 @@ pub struct FactoryConfig {
     /// cas-d757 (GH #1219): operator-authenticated CLIs a factory worker's
     /// shell may not run. Without credentials they start a login that pops
     /// up on the operator's screen. Matched on the executable's basename.
-    #[serde(default = "default_worker_denied_clis")]
+    #[serde(
+        default = "default_worker_denied_clis",
+        deserialize_with = "deserialize_worker_denied_clis",
+        skip_serializing_if = "is_default_worker_denied_clis"
+    )]
     pub worker_denied_clis: Vec<String>,
     /// cas-d757 (GH #1219): MCP/connector tool-name patterns a factory worker
     /// may not call. Case-insensitive; `*` matches any run of characters.
-    #[serde(default = "default_worker_denied_mcp_tools")]
+    #[serde(
+        default = "default_worker_denied_mcp_tools",
+        deserialize_with = "deserialize_worker_denied_mcp_tools",
+        skip_serializing_if = "is_default_worker_denied_mcp_tools"
+    )]
     pub worker_denied_mcp_tools: Vec<String>,
     /// Durable, per-task proof/artifact directory. Factory workers may write
     /// under this root/project-key in addition to their worktree. If unset, the hook
@@ -1410,6 +1418,32 @@ fn default_worker_denied_clis() -> Vec<String> {
 
 fn default_worker_denied_mcp_tools() -> Vec<String> {
     vec!["*vercel*".to_string(), "*neon*".to_string()]
+}
+
+/// cas-b538: before cas-9d01 the defaults were `["vercel"]` and `["*vercel*"]`,
+/// and every config save wrote the lists out, so configs saved earlier froze
+/// the pre-Neon default in both the user and project layers. A stored list
+/// equal to that old default reads as the current default; lists equal to the
+/// default are no longer written, so the default applies until an operator
+/// sets a different list.
+fn upgrade_pre_neon_default(stored: Vec<String>, legacy: &str, current: fn() -> Vec<String>) -> Vec<String> {
+    if stored.len() == 1 && stored[0].trim().eq_ignore_ascii_case(legacy) { current() } else { stored }
+}
+
+fn deserialize_worker_denied_clis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(upgrade_pre_neon_default(Vec::deserialize(deserializer)?, "vercel", default_worker_denied_clis))
+}
+
+fn deserialize_worker_denied_mcp_tools<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(upgrade_pre_neon_default(Vec::deserialize(deserializer)?, "*vercel*", default_worker_denied_mcp_tools))
+}
+
+fn is_default_worker_denied_clis(list: &Vec<String>) -> bool {
+    *list == default_worker_denied_clis()
+}
+
+fn is_default_worker_denied_mcp_tools(list: &Vec<String>) -> bool {
+    *list == default_worker_denied_mcp_tools()
 }
 
 fn default_render_max_fps() -> u32 {

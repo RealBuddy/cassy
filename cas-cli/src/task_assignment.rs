@@ -97,9 +97,9 @@ pub(crate) fn test_policy_note(text: &str) -> String {
 /// rather than repeating it, since the task start the worker runs next
 /// carries it (cas-d9db).
 pub(crate) const WORKER_ASSIGNMENT_TEST_POLICY: &str = concat!(
-    "Fewest tests: cas-writing-tests (task start states the principle). Assignment authorizes and requires those ",
-    "tests covering the lines touched, which you run yourself per cas-worker ",
-    "references/discipline.md. The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic. ",
+    "Fewest tests: cas-writing-tests (task start states the principle). ",
+    cas_types::worker_test_rule!(),
+    " ",
     "Docs-only and no-code tasks prove their acceptance check instead (e.g. ",
     "markdownlint, `cas codemap status`, a published artifact); don't add code tests to them. ",
     "Your close parks the delivery; the merge verdict closes it. Never re-close, spawn a verifier or ask anyone to close for you."

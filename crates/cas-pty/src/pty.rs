@@ -243,6 +243,11 @@ pub fn worker_contract(
     harness: WorkerContractHarness,
 ) -> String {
     let role_skills = WORKER_ROLE_SKILLS.join(", ");
+    let load_tools = cas_types::tool_contract::WORKER_TOOLS
+        .iter()
+        .map(|tool| format!("`{prefix}{tool}`"))
+        .collect::<Vec<_>>()
+        .join("/");
     let named = worker_name
         .map(|name| format!(" ({name})"))
         .unwrap_or_default();
@@ -275,7 +280,7 @@ note_type=progress notes=\"...\"`, commit; push once for merge (unless delivery_
 then `{prefix}task action=close id=<task-id> reason=\"...\"` or hand off. Successful task \
 action=start is authoritative assignment acceptance; no prose ACK is required. {ideal} Read the \
 cas-worker skill at startup. Role skills: {role_skills}; `{prefix}skill action=show id=<skill>` \
-loads others. Load `{prefix}task`/`{prefix}coordination`; QA-pass tasks load `{prefix}verification` and record `{prefix}verification action=qa_record`. The \
+loads others. Load {load_tools}; QA-pass tasks load `{prefix}verification` and record `{prefix}verification action=qa_record`. The \
 `{prefix}factory` tool is not yours beyond what an assigned task names. Directed messages wake \
 the recipient (the send result says whether it woke); receipts, acknowledgements, broadcasts and \
 wake=false wait in the inbox on the next turn. Use kind=status for updates that let work \

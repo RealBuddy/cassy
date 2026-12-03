@@ -50,6 +50,7 @@ pub mod factory_scratch;
 pub mod factory_worker_policy;
 pub mod factory_claude;
 pub mod factory_gateway;
+pub mod tool_contract;
 mod prompt;
 pub mod provenance;
 mod public_identifier;
