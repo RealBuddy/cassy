@@ -4139,7 +4139,20 @@ impl CasCore {
         // cas-3e41 (GH #993): the worker's first context for this task carries
         // the domain-matched rules and memories, bounded like the create and
         // spawn receipts. Empty when nothing matches.
-        let start_guidance = format!("{}{}", self.close_requirements(&task), start_guidance(&task));
+        // cas-f205: a worker in a project with a production Neon branch is
+        // told, in its first context, how to read production read-only.
+        let readonly_line = if is_worker
+            && let Some(project_root) = self.cas_root.parent()
+            && let Ok(worktree) = std::env::var("CAS_CLONE_PATH")
+            && std::path::Path::new(&worktree).is_dir()
+        {
+            crate::db_branch::readonly_start_line(project_root, &self.cas_root, std::path::Path::new(&worktree))
+                .map(|line| format!("\n\n{line}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let start_guidance = format!("{}{}{readonly_line}", self.close_requirements(&task), start_guidance(&task));
         // cas-96a7: the predicted QA impact is reference context, not a
         // start-only instruction (bisected: brief starts overflowed from train
         // merge 818665b8ec, which added it here; 9abfce90a2 was green). It is saved and shown, but in a brief start
@@ -4310,7 +4323,7 @@ impl CasCore {
                 let remaining = available - advisory.len();
                 (advisory, remaining)
             } else {
-                let overflow = "\nStart advisories exceed the response budget. Read the saved start advisories below BEFORE acting.".to_string();
+                let overflow = format!("\nStart advisories exceed the response budget. Read the saved start advisories below BEFORE acting.{readonly_line}");
                 let remaining = available.saturating_sub(overflow.len());
                 (overflow, remaining)
             };

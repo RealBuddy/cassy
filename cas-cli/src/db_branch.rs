@@ -703,6 +703,177 @@ pub fn remove_env_file(record: &DbBranchRecord) {
 }
 
 // ---------------------------------------------------------------------------
+// The read-only production login (cas-f205)
+// ---------------------------------------------------------------------------
+
+/// The Postgres role Cassy creates on a project's production branch.
+pub const READONLY_ROLE: &str = "cas_readonly";
+/// The env file that hands the read-only login to a worker's worktree.
+pub const READONLY_ENV_FILE: &str = ".env.cas-prod-ro";
+/// The variable that file sets.
+pub const READONLY_ENV_VAR: &str = "CAS_PROD_RO_URL";
+
+/// The read-only login for one project's production branch. The owner
+/// connection that created it is never stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadonlyRecord {
+    pub project_id: String,
+    pub branch_id: String,
+    pub url: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Outside `db-branches/`, so [`load_all`] never reads it as a task ledger.
+fn readonly_path(cas_root: &Path) -> PathBuf {
+    cas_root.join("db-readonly.json")
+}
+
+pub fn load_readonly(cas_root: &Path) -> Option<ReadonlyRecord> {
+    serde_json::from_str(&std::fs::read_to_string(readonly_path(cas_root)).ok()?).ok()
+}
+
+pub fn save_readonly(cas_root: &Path, record: &ReadonlyRecord) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(record).map_err(|error| error.to_string())?;
+    write_private_file(&readonly_path(cas_root), &body)
+}
+
+/// The branch the skill file labels `production`.
+pub fn production_branch_id(binding: &NeonProjectBinding) -> Option<&str> {
+    binding
+        .labels
+        .iter()
+        .find(|(label, _)| label == "production")
+        .map(|(_, id)| id.as_str())
+}
+
+/// Whether the project has a production branch whose read-only login is not
+/// recorded yet.
+pub fn readonly_due(record: Option<&ReadonlyRecord>, binding: &NeonProjectBinding) -> bool {
+    production_branch_id(binding).is_some_and(|branch_id| {
+        !record.is_some_and(|record| record.project_id == binding.project_id && record.branch_id == branch_id)
+    })
+}
+
+/// One transaction, run as the production owner: create or re-key the role,
+/// grant SELECT and nothing else, then refuse (rolling everything back) if the
+/// role could write or create anything. Grants are what keep a session from
+/// switching `default_transaction_read_only` off.
+fn readonly_role_sql(password: &str) -> String {
+    format!(
+        r"DO $cas$
+DECLARE
+  ro constant text := '{role}';
+  pw constant text := '{password}';
+  item record;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ro) THEN
+    EXECUTE format('ALTER ROLE %I WITH LOGIN PASSWORD %L', ro, pw);
+  ELSE
+    EXECUTE format('CREATE ROLE %I WITH LOGIN PASSWORD %L', ro, pw);
+  END IF;
+  EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', ro);
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), ro);
+  FOR item IN
+    SELECT nspname FROM pg_namespace
+    WHERE nspname NOT LIKE 'pg\_%' AND nspname <> 'information_schema' AND pg_has_role(current_user, nspowner, 'USAGE')
+  LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', item.nspname, ro);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT ON TABLES TO %I', item.nspname, ro);
+  END LOOP;
+  FOR item IN
+    SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+      AND pg_has_role(current_user, c.relowner, 'USAGE')
+  LOOP
+    EXECUTE format('GRANT SELECT ON %I.%I TO %I', item.nspname, item.relname, ro);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ro AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+    OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = (SELECT oid FROM pg_roles WHERE rolname = ro))
+    OR EXISTS (
+      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+        AND (has_table_privilege(ro, c.oid, 'INSERT') OR has_table_privilege(ro, c.oid, 'UPDATE')
+          OR has_table_privilege(ro, c.oid, 'DELETE') OR has_table_privilege(ro, c.oid, 'TRUNCATE')))
+    OR EXISTS (SELECT 1 FROM pg_namespace n WHERE has_schema_privilege(ro, n.oid, 'CREATE'))
+    OR has_database_privilege(ro, current_database(), 'CREATE')
+  THEN
+    RAISE EXCEPTION 'the % role could write or create objects; no read-only login was made', ro;
+  END IF;
+END
+$cas$;
+",
+        role = READONLY_ROLE,
+        password = password.replace('\'', "''"),
+    )
+}
+
+/// `owner` with the read-only role and its password: same host, database and
+/// connection options.
+fn readonly_url(owner: &str, password: &str) -> Result<String, String> {
+    let mut url = url::Url::parse(owner)
+        .map_err(|_| "the production connection string is not a URL".to_string())?;
+    url.set_username(READONLY_ROLE)
+        .and_then(|()| url.set_password(Some(password)))
+        .map_err(|()| "the production connection string cannot carry a login".to_string())?;
+    Ok(url.to_string())
+}
+
+/// Create or re-key the read-only role on the production branch and record its
+/// login. The owner connection is used for this one call and not kept.
+pub async fn provision_readonly<A: NeonBranchApi>(
+    api: &A,
+    cas_root: &Path,
+    binding: &NeonProjectBinding,
+    now: DateTime<Utc>,
+) -> Result<ReadonlyRecord, String> {
+    let branch_id = production_branch_id(binding).ok_or_else(|| {
+        format!("{} records no production branch", binding.source.display())
+    })?;
+    let redact = |error: String| redact_connection_strings(&error);
+    let owner = api
+        .connection_string(&binding.project_id, branch_id)
+        .await
+        .map_err(redact)?;
+    let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    api.run_sql(&owner, &readonly_role_sql(&password))
+        .await
+        .map_err(redact)?;
+    let record = ReadonlyRecord {
+        project_id: binding.project_id.clone(),
+        branch_id: branch_id.to_string(),
+        url: readonly_url(&owner, &password)?,
+        created_at: now,
+    };
+    save_readonly(cas_root, &record)?;
+    Ok(record)
+}
+
+/// Write the read-only env file into `worktree` (owner-only, git-excluded).
+fn write_readonly_env(worktree: &Path, record: &ReadonlyRecord) -> Result<PathBuf, String> {
+    ensure_git_excluded(worktree, READONLY_ENV_FILE)?;
+    let path = worktree.join(READONLY_ENV_FILE);
+    let body = format!(
+        "# Read-only production login (cas-f205). Postgres refuses writes through it.\n{READONLY_ENV_VAR}={}\n",
+        shell_quoted(&record.url)
+    );
+    write_private_file(&path, &body)?;
+    Ok(path)
+}
+
+/// The one task-start line for a worker whose project has a production branch
+/// with a recorded read-only login: it writes the env file into `worktree` and
+/// returns the exact command. `None` for any other project.
+pub fn readonly_start_line(project_root: &Path, cas_root: &Path, worktree: &Path) -> Option<String> {
+    let binding = project_binding(project_root).ok()?;
+    let record = load_readonly(cas_root).filter(|record| !readonly_due(Some(record), &binding))?;
+    let path = write_readonly_env(worktree, &record).ok()?;
+    Some(format!(
+        "Production data is readable: run `. {} && psql \"${READONLY_ENV_VAR}\"`. The login is the read-only {READONLY_ROLE} role, so Postgres refuses writes; owner logins and neonctl credentials stay refused.",
+        shell_quoted(&path.display().to_string())
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Provision and teardown
 // ---------------------------------------------------------------------------
 
