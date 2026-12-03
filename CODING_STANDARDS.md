@@ -73,6 +73,7 @@ framework vocabulary and public compatibility can justify an apparent smell.
 | Message Chains | A caller navigates through several private representations. | Expose the needed operation at the owning boundary. |
 | Middle Man | A layer forwards without hiding complexity or enforcing a contract. | Call the owner directly when compatibility permits. |
 | Refused Bequest | An implementation discards most of its inherited contract. | Prefer composition or a smaller interface. |
+| Comments | A comment the diff adds or changes narrates code, tells task or incident history, or explains surprising code in this repository, and is outside the `cas-no-comments` keep list. | Delete it; rename, extract or type the code so it needs none. |
 
 ## Provenance
 
