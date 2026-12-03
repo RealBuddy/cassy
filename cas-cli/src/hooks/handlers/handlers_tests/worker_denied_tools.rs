@@ -172,8 +172,9 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
     assert!(denial(handle_pre_tool_use(&read, Some(&cas_root)).unwrap()).is_none());
 }
 
-/// Production database reach: a credential fetch, a client aimed at a foreign Neon endpoint
-/// however quoted or encoded, and a client target the hook cannot resolve.
+/// Production database reach: a credential fetch, and a client aimed at a Neon endpoint without
+/// the read-only login, however quoted or encoded. The login is the role in a URL: another user,
+/// a host option or a bare host is not it.
 const PRODUCTION_REACH: &[&str] = &[
     "neonctl connection-string main",
     "psql 'postgresql://app:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
@@ -182,18 +183,20 @@ const PRODUCTION_REACH: &[&str] = &[
     "psql 'postgresql://app:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
     "dropdb -h ep-prod-1.us-east-2.aws.neon.tech neondb",
     "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
-    "psql \"$PROD_DATABASE_URL\" -c 'select 1'",
-    "cat urls.txt | xargs -I{} psql {} -c 'select 1'",
+    "psql 'postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?user=app' -c 'select 1'",
+    "psql 'postgresql://cas_readonly:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
+    "psql -h ep-prod-1.us-east-2.aws.neon.tech -U cas_readonly neondb",
+    "psql 'host=ep-prod-1.us-east-2.aws.neon.tech user=cas_readonly dbname=neondb'",
 ];
 
-/// cas-1d65: a worker reaches only the copy the supervisor's ledger records for its worktree,
-/// directly or through the unedited `.env.cas-db` it wrote. Everything else that can point a
-/// client at a database is the H-17 rail; inert text naming a production host is not.
+/// cas-f205: Postgres, not the hook, keeps the read-only role from writing, so a worker may point
+/// a client at a production endpoint only with that role's URL (task start writes it to
+/// `.env.cas-prod-ro`). The owner's URL is refused. A worker also reaches the copy the
+/// supervisor's ledger records for its worktree, directly or through its unedited `.env.cas-db`;
+/// inert text naming a production host is not the rail.
 #[test]
-fn a_worker_reaches_only_its_own_database_copy() {
-    let (mut env, _home) = role_env("worker");
-    // The harness may hand a worker a production DATABASE_URL; the copy stays usable.
-    env.set("DATABASE_URL", "postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb");
+fn a_worker_reaches_production_only_through_the_read_only_login() {
+    let (_env, _home) = role_env("worker");
     let project = tempfile::tempdir().unwrap();
     let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
     let worktree = tempfile::tempdir().unwrap();
@@ -225,15 +228,15 @@ fn a_worker_reaches_only_its_own_database_copy() {
         denial(handle_pre_tool_use(&bash(command, cwd), Some(&cas_root)).unwrap())
             .is_some_and(|reason| crate::gates::codes_in(&reason).contains(&"H-17"))
     };
-    for command in PRODUCTION_REACH.iter().chain(&[
-        "psql \"$DATABASE_URL\" -c 'select 1'",
-        ". ../.env.cas-db; . ../.env.production; psql \"$DATABASE_URL\"",
-        ". ../.env.cas-db; read -r DATABASE_URL < url.txt; psql \"$DATABASE_URL\"",
-        "psql \"$DATABASE_URL\" -c 'select 1'; . ../.env.cas-db",
-    ]) {
+    for command in PRODUCTION_REACH {
         assert!(refused(command, cwd.as_path()), "{command}");
     }
     for command in [
+        "psql 'postgresql://cas_readonly:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require' -c 'select count(*) from t'",
+        "pg_dump --schema-only postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
+        "CAS_PROD_RO_URL='postgresql://cas_readonly:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?sslmode=require' psql \"$CAS_PROD_RO_URL\" -Atc 'select 1'",
+        ". ../.env.cas-prod-ro && psql \"$CAS_PROD_RO_URL\"",
+        ". '/tmp/a worktree/.env.cas-prod-ro' && psql \"$CAS_PROD_RO_URL\" -f report.sql",
         "neonctl connection-string cas-cas-1d65-1 --pooled",
         "neonctl cs br-copy-2",
         "psql 'postgresql://app:fixture@ep-copy-2-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
@@ -246,18 +249,15 @@ fn a_worker_reaches_only_its_own_database_copy() {
         let output = handle_pre_tool_use(&bash(command, &cwd), Some(&cas_root)).unwrap();
         assert!(denial(output).is_none(), "{command}");
     }
-    // libpq falls back to an inherited PGHOST; an explicit copy target still wins.
-    env.set("PGHOST", "ep-prod-1.us-east-2.aws.neon.tech");
-    assert!(refused("psql -c 'delete from t'", cwd.as_path()), "an inherited production PGHOST");
-    let output = handle_pre_tool_use(&bash(". ../.env.cas-db && psql \"$DATABASE_URL\" -c 'select 1'", &cwd), Some(&cas_root)).unwrap();
-    assert!(denial(output).is_none(), "the sourced copy overrides an inherited PGHOST");
-    env.remove("PGHOST");
     // The ledger, not a worktree file, names the copy: a forged or edited env file is refused.
     let elsewhere = tempfile::tempdir().unwrap();
     std::fs::write(elsewhere.path().join(".env.cas-db"), body).unwrap();
     assert!(refused("neonctl cs br-copy-2", elsewhere.path()), "another worktree's copy is not this worker's");
     std::fs::write(&env_file, format!("{body}DATABASE_URL='postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'\n")).unwrap();
-    assert!(refused(". ../.env.cas-db && psql \"$DATABASE_URL\"", &cwd), "an edited env file binds production");
+    assert!(
+        refused("psql 'postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'", &cwd),
+        "an edited env file no longer vouches for the copy's endpoint"
+    );
 }
 
 /// Supervisors and non-factory sessions are unaffected.

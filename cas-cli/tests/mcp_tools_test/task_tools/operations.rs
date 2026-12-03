@@ -620,6 +620,87 @@ Keep reading.".into(),
     }
 }
 
+/// cas-f205: a worker's task start in a project with a production Neon branch
+/// and a recorded read-only login gets one line with the exact command, and the
+/// login file it names exists in the worker's checkout. A Standard session in
+/// the same project gets neither.
+#[tokio::test]
+async fn worker_task_start_hands_over_the_read_only_production_login() {
+    for role in [AgentRole::Worker, AgentRole::Standard] {
+        let mut env = TestEnvGuard::temp_home();
+        let (temp, core) = setup_cas_as(&mut env, role);
+        let cas_dir = temp.path().join(".cas");
+        std::fs::write(
+            cas_dir.join("config.toml"),
+            "[project]\ncanonical_id = \"readonly-line-fixture\"\n",
+        )
+        .unwrap();
+        let skill = temp.path().join(".claude/skills/neon-database");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "<!-- keep neon-ids -->\n| **org_id** | `org-1` |\n| **projectId** | `proj-1` |\n| **databaseName** | `neondb` |\n| **production branchId** | `br-prod` (name: `main`) |\n<!-- /keep neon-ids -->\n",
+        )
+        .unwrap();
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&checkout)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        env.set("CAS_CLONE_PATH", &checkout);
+        let login = "postgresql://cas_readonly:pw@ep-x.neon.tech/neondb?sslmode=require";
+        cas::db_branch::save_readonly(
+            &cas_dir,
+            &cas::db_branch::ReadonlyRecord {
+                project_id: "proj-1".into(),
+                branch_id: "br-prod".into(),
+                url: login.into(),
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .unwrap();
+
+        let store = open_task_store(&cas_dir).unwrap();
+        let mut task = Task::new("cas-ro-line".into(), "Read production data".into());
+        task.assignee = Some("test-agent".into());
+        task.origin_project = Some("readonly-line-fixture".into());
+        store.add(&task).unwrap();
+        let service = CasService::new(core, None);
+        let started = extract_text(
+            service
+                .task(Parameters(
+                    serde_json::from_value::<cas_mcp::TaskRequest>(
+                        serde_json::json!({"action": "start", "id": task.id}),
+                    )
+                    .unwrap(),
+                ))
+                .await
+                .unwrap(),
+        );
+        let env_file = checkout.join(cas::db_branch::READONLY_ENV_FILE);
+        if role == AgentRole::Worker {
+            assert!(
+                started.contains(cas::db_branch::READONLY_ENV_FILE)
+                    && started.contains(cas::db_branch::READONLY_ENV_VAR),
+                "{started}"
+            );
+            let sourced = std::process::Command::new("sh")
+                .args(["-c", ". \"$1\"; test \"$CAS_PROD_RO_URL\" = \"$2\"", "sh"])
+                .arg(&env_file)
+                .arg(login)
+                .status()
+                .unwrap();
+            assert!(sourced.success(), "sourcing the file must set the login");
+        } else {
+            assert!(!started.contains(cas::db_branch::READONLY_ENV_VAR), "{started}");
+            assert!(!env_file.exists());
+        }
+    }
+}
+
 /// The public read boundary must preserve newest decisions/proofs without
 /// replaying a task's entire history. Full and byte pages keep every byte reachable.
 #[tokio::test]

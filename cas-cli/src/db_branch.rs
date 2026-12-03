@@ -46,6 +46,8 @@ pub trait NeonBranchApi {
     ) -> Result<NeonBranchInfo, String>;
     async fn connection_string(&self, project_id: &str, branch_id: &str) -> Result<String, String>;
     async fn delete_branch(&self, project_id: &str, branch_id: &str) -> Result<(), String>;
+    /// Run `sql` as one transaction on the database `connection` names.
+    async fn run_sql(&self, connection: &str, sql: &str) -> Result<(), String>;
 }
 
 /// One branch as Neon reports it.
@@ -430,6 +432,70 @@ impl NeonBranchApi for NeonCli {
             .await
             .map(|_| ())
     }
+
+    /// cas-f205: `psql` reads the script on stdin and the login from `PG*`
+    /// variables, so neither the SQL nor the connection string is in argv.
+    async fn run_sql(&self, connection: &str, sql: &str) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let mut command = tokio::process::Command::new("psql");
+        command
+            .args(["--no-psqlrc", "--quiet", "--single-transaction", "--file=-", "-v", "ON_ERROR_STOP=1"])
+            .env_remove("NEON_API_KEY")
+            .envs(libpq_env(connection)?)
+            .env("PGCONNECT_TIMEOUT", "15")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("could not run psql (install the PostgreSQL client): {error}"))?;
+        let mut stdin = child.stdin.take().ok_or("psql has no stdin")?;
+        stdin
+            .write_all(sql.as_bytes())
+            .await
+            .map_err(|error| format!("could not write to psql: {error}"))?;
+        drop(stdin);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
+            .await
+            .map_err(|_| "psql timed out after 60s".to_string())?
+            .map_err(|error| format!("could not run psql: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let detail: String = redact_connection_strings(String::from_utf8_lossy(&output.stderr).trim())
+            .chars()
+            .take(400)
+            .collect();
+        Err(format!("psql failed: {detail}"))
+    }
+}
+
+/// The libpq variables for the login a connection string names.
+fn libpq_env(connection: &str) -> Result<Vec<(&'static str, String)>, String> {
+    let url = url::Url::parse(connection).map_err(|_| "the connection string is not a URL".to_string())?;
+    let decode = |part: &str| {
+        urlencoding::decode(part).map_or_else(|_| part.to_string(), |decoded| decoded.into_owned())
+    };
+    let mut env = vec![
+        ("PGHOST", url.host_str().unwrap_or_default().to_string()),
+        ("PGUSER", decode(url.username())),
+        ("PGDATABASE", decode(url.path().trim_start_matches('/'))),
+    ];
+    if let Some(port) = url.port() {
+        env.push(("PGPORT", port.to_string()));
+    }
+    if let Some(password) = url.password() {
+        env.push(("PGPASSWORD", decode(password)));
+    }
+    for (key, value) in url.query_pairs() {
+        match &*key {
+            "sslmode" => env.push(("PGSSLMODE", value.into_owned())),
+            "channel_binding" => env.push(("PGCHANNELBINDING", value.into_owned())),
+            _ => {}
+        }
+    }
+    Ok(env)
 }
 
 // ---------------------------------------------------------------------------
@@ -550,15 +616,15 @@ fn git_exclude_path(worktree: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Keep the env file out of git: add it to the repository's `info/exclude`.
-pub fn ensure_git_excluded(worktree: &Path) -> Result<(), String> {
+/// Keep `file` out of git: add it to the repository's `info/exclude`.
+pub fn ensure_git_excluded(worktree: &Path, file: &str) -> Result<(), String> {
     let exclude = git_exclude_path(worktree)
         .ok_or_else(|| format!("{} is not a git worktree", worktree.display()))?;
-    let pattern = format!("/{ENV_FILE}");
+    let pattern = format!("/{file}");
     let current = std::fs::read_to_string(&exclude).unwrap_or_default();
     if current
         .lines()
-        .any(|line| line.trim() == pattern || line.trim() == ENV_FILE)
+        .any(|line| line.trim() == pattern || line.trim() == file)
     {
         return Ok(());
     }
@@ -570,10 +636,39 @@ pub fn ensure_git_excluded(worktree: &Path) -> Result<(), String> {
     if !body.is_empty() && !body.ends_with('\n') {
         body.push('\n');
     }
-    body.push_str("# cas-0033: disposable database branch credentials\n");
+    body.push_str("# cas-0033: database credentials Cassy hands a worker\n");
     body.push_str(&pattern);
     body.push('\n');
     std::fs::write(&exclude, body).map_err(|error| format!("write {}: {error}", exclude.display()))
+}
+
+/// POSIX shell quoting also parses as dotenv: keep URL query separators,
+/// dollars and apostrophes literal when the worker sources the file.
+fn shell_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Write `body` to `path`, readable by its owner only.
+fn write_private_file(path: &Path, body: &str) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("write {}: {error}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // An existing file keeps its old mode through open(); tighten it.
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("chmod {}: {error}", path.display()))?;
+    }
+    std::io::Write::write_all(&mut file, body.as_bytes())
+        .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 /// Write `.env.cas-db` (owner read/write only) and exclude it from git.
@@ -583,11 +678,9 @@ pub fn write_env_file(
     branch: &NeonBranchInfo,
     connection: &str,
 ) -> Result<PathBuf, String> {
-    ensure_git_excluded(worktree)?;
+    ensure_git_excluded(worktree, ENV_FILE)?;
     let path = worktree.join(ENV_FILE);
-    // POSIX shell quoting also parses as dotenv: keep URL query separators,
-    // dollars and apostrophes literal when the worker sources this file.
-    let connection = format!("'{}'", connection.replace('\'', "'\\''"));
+    let connection = shell_quoted(connection);
     let body = format!(
         "# Disposable Neon branch for {task_id} (cas-0033). It is deleted when the task closes.\n\
          DATABASE_URL={connection}\n\
@@ -596,25 +689,7 @@ pub fn write_env_file(
          CAS_DB_BRANCH_ID={}\n",
         branch.name, branch.id
     );
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&path)
-        .map_err(|error| format!("write {}: {error}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // An existing file keeps its old mode through open(); tighten it.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("chmod {}: {error}", path.display()))?;
-    }
-    std::io::Write::write_all(&mut file, body.as_bytes())
-        .map_err(|error| format!("write {}: {error}", path.display()))?;
+    write_private_file(&path, &body)?;
     Ok(path)
 }
 
@@ -626,6 +701,191 @@ pub fn remove_env_file(record: &DbBranchRecord) {
     if body.contains(&format!("CAS_DB_BRANCH_ID={}\n", record.branch_id)) {
         let _ = std::fs::remove_file(&record.env_file);
     }
+}
+
+// ---------------------------------------------------------------------------
+// The read-only production login (cas-f205)
+// ---------------------------------------------------------------------------
+
+/// The Postgres role Cassy creates on a project's production branch.
+pub const READONLY_ROLE: &str = "cas_readonly";
+/// The env file that hands the read-only login to a worker's worktree.
+pub const READONLY_ENV_FILE: &str = ".env.cas-prod-ro";
+/// The variable that file sets.
+pub const READONLY_ENV_VAR: &str = "CAS_PROD_RO_URL";
+
+/// The read-only login for one project's production branch. The owner
+/// connection that created it is never stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadonlyRecord {
+    pub project_id: String,
+    pub branch_id: String,
+    pub url: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Outside `db-branches/`, so [`load_all`] never reads it as a task ledger.
+fn readonly_path(cas_root: &Path) -> PathBuf {
+    cas_root.join("db-readonly.json")
+}
+
+pub fn load_readonly(cas_root: &Path) -> Option<ReadonlyRecord> {
+    serde_json::from_str(&std::fs::read_to_string(readonly_path(cas_root)).ok()?).ok()
+}
+
+pub fn save_readonly(cas_root: &Path, record: &ReadonlyRecord) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(record).map_err(|error| error.to_string())?;
+    write_private_file(&readonly_path(cas_root), &body)
+}
+
+/// The branch the skill file labels `production`.
+pub fn production_branch_id(binding: &NeonProjectBinding) -> Option<&str> {
+    binding
+        .labels
+        .iter()
+        .find(|(label, _)| label == "production")
+        .map(|(_, id)| id.as_str())
+}
+
+/// Whether `record` is the login for this binding's explicit production branch:
+/// a project with no production branch, or another project or branch, has none.
+fn login_matches(record: &ReadonlyRecord, binding: &NeonProjectBinding) -> bool {
+    record.project_id == binding.project_id && production_branch_id(binding) == Some(record.branch_id.as_str())
+}
+
+/// Whether the project has a production branch whose read-only login is not
+/// recorded yet.
+pub fn readonly_due(record: Option<&ReadonlyRecord>, binding: &NeonProjectBinding) -> bool {
+    production_branch_id(binding).is_some() && !record.is_some_and(|record| login_matches(record, binding))
+}
+
+/// One transaction, run as the production owner: create or re-key the role,
+/// grant SELECT and nothing else, then refuse (rolling everything back) if the
+/// role could write or create anything. Grants are what keep a session from
+/// switching `default_transaction_read_only` off.
+fn readonly_role_sql(password: &str) -> String {
+    format!(
+        r"DO $cas$
+DECLARE
+  ro constant text := '{role}';
+  pw constant text := '{password}';
+  item record;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ro) THEN
+    EXECUTE format('ALTER ROLE %I WITH LOGIN PASSWORD %L', ro, pw);
+  ELSE
+    EXECUTE format('CREATE ROLE %I WITH LOGIN PASSWORD %L', ro, pw);
+  END IF;
+  EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', ro);
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), ro);
+  FOR item IN
+    SELECT nspname FROM pg_namespace
+    WHERE nspname NOT LIKE 'pg\_%' AND nspname <> 'information_schema' AND pg_has_role(current_user, nspowner, 'USAGE')
+  LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', item.nspname, ro);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT ON TABLES TO %I', item.nspname, ro);
+  END LOOP;
+  FOR item IN
+    SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+      AND pg_has_role(current_user, c.relowner, 'USAGE')
+  LOOP
+    EXECUTE format('GRANT SELECT ON %I.%I TO %I', item.nspname, item.relname, ro);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ro AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+    OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = (SELECT oid FROM pg_roles WHERE rolname = ro))
+    OR EXISTS (
+      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+        AND (has_table_privilege(ro, c.oid, 'INSERT') OR has_table_privilege(ro, c.oid, 'UPDATE')
+          OR has_table_privilege(ro, c.oid, 'DELETE') OR has_table_privilege(ro, c.oid, 'TRUNCATE')))
+    OR EXISTS (SELECT 1 FROM pg_namespace n WHERE has_schema_privilege(ro, n.oid, 'CREATE'))
+    OR has_database_privilege(ro, current_database(), 'CREATE')
+  THEN
+    RAISE EXCEPTION 'the % role could write or create objects; no read-only login was made', ro;
+  END IF;
+END
+$cas$;
+",
+        role = READONLY_ROLE,
+        password = password.replace('\'', "''"),
+    )
+}
+
+/// `owner` with the read-only role and its password: same host, database and
+/// connection options.
+fn readonly_url(owner: &str, password: &str) -> Result<String, String> {
+    let mut url = url::Url::parse(owner)
+        .map_err(|_| "the production connection string is not a URL".to_string())?;
+    url.set_username(READONLY_ROLE)
+        .and_then(|()| url.set_password(Some(password)))
+        .map_err(|()| "the production connection string cannot carry a login".to_string())?;
+    Ok(url.to_string())
+}
+
+/// Create or re-key the read-only role on the production branch and record its
+/// login. The owner connection is used for this one call and not kept.
+pub async fn provision_readonly<A: NeonBranchApi>(
+    api: &A,
+    cas_root: &Path,
+    binding: &NeonProjectBinding,
+    now: DateTime<Utc>,
+) -> Result<ReadonlyRecord, String> {
+    let branch_id = production_branch_id(binding).ok_or_else(|| {
+        format!("{} records no production branch", binding.source.display())
+    })?;
+    let redact = |error: String| redact_connection_strings(&error);
+    let owner = api
+        .connection_string(&binding.project_id, branch_id)
+        .await
+        .map_err(redact)?;
+    let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    api.run_sql(&owner, &readonly_role_sql(&password))
+        .await
+        .map_err(redact)?;
+    let record = ReadonlyRecord {
+        project_id: binding.project_id.clone(),
+        branch_id: branch_id.to_string(),
+        url: readonly_url(&owner, &password)?,
+        created_at: now,
+    };
+    save_readonly(cas_root, &record)?;
+    Ok(record)
+}
+
+/// Write the read-only env file into `worktree` (owner-only, git-excluded).
+fn write_readonly_env(worktree: &Path, record: &ReadonlyRecord) -> Result<PathBuf, String> {
+    ensure_git_excluded(worktree, READONLY_ENV_FILE)?;
+    let path = worktree.join(READONLY_ENV_FILE);
+    let body = format!(
+        "# Read-only production login (cas-f205). Postgres refuses writes through it.\n{READONLY_ENV_VAR}={}\n",
+        shell_quoted(&record.url)
+    );
+    write_private_file(&path, &body)?;
+    Ok(path)
+}
+
+/// The one task-start line for a worker whose project records a production
+/// branch. With that branch's read-only login recorded it writes the env file
+/// into `worktree` and returns the exact command; before the login exists it
+/// says so and how to pick it up. `None` for any other project.
+pub fn readonly_start_line(project_root: &Path, cas_root: &Path, worktree: &Path, task_id: &str) -> Option<String> {
+    let binding = project_binding(project_root).ok()?;
+    production_branch_id(&binding)?;
+    let Some(record) = load_readonly(cas_root).filter(|record| login_matches(record, &binding)) else {
+        return Some(format!(
+            "Production data will be readable, read-only, once the supervisor finishes preparing the login (usually within a minute): run `task action=start id={task_id}` again then, no request needed. If this line is still here after ten minutes, tell the supervisor."
+        ));
+    };
+    Some(match write_readonly_env(worktree, &record) {
+        Ok(path) => format!(
+            "Production data is readable: run `. {} && psql \"${READONLY_ENV_VAR}\"`. The login is the read-only {READONLY_ROLE} role, so Postgres refuses writes; owner logins and neonctl credentials stay refused.",
+            shell_quoted(&path.display().to_string())
+        ),
+        Err(error) => format!(
+            "The read-only production login is ready but could not be written to your worktree ({error}); tell the supervisor."
+        ),
+    })
 }
 
 // ---------------------------------------------------------------------------

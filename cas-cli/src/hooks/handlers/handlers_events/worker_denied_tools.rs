@@ -79,10 +79,9 @@ pub(super) fn denial(input: &HookInput, tool: &str, cas_root: Option<&Path>) -> 
     if tool == "Bash" {
         let command = tool_input?.get("command")?.as_str()?;
         let invocations = super::pre_tool::shell_invocations(command);
-        let cwd = Path::new(&input.cwd);
-        let copies = own_copies(cas_root, cwd);
+        let copies = own_copies(cas_root, Path::new(&input.cwd));
         if invocations.iter().any(|(name, args)| neon_cli_reaches_production(name, args, input, cas_root, &copies))
-            || reaches_foreign_database(command, &invocations, cwd, &copies)
+            || reaches_foreign_database(command, &invocations, &copies)
         {
             return Some((true, production_database_refusal()));
         }
@@ -202,133 +201,49 @@ const DB_CLIENTS: [&str; 15] = [
     "psql", "pg_dump", "pg_dumpall", "pg_restore", "pgcli", "usql", "dropdb", "createdb", "pgbench",
     "vacuumdb", "reindexdb", "clusterdb", "createuser", "dropuser", "pg_basebackup",
 ];
-/// Variables that choose a client's server or database.
-const DB_TARGET_VARS: [&str; 6] = ["PGHOST", "PGHOSTADDR", "PGDATABASE", "PGSERVICE", "DATABASE_URL", "DIRECT_URL"];
-/// Builtins that bind variables from input a hook cannot read.
-const VARIABLE_BINDERS: [&str; 6] = ["read", "mapfile", "readarray", "export", "declare", "typeset"];
 
-/// Whether a worker's command can point a database client anywhere but its own copy. A hook
-/// cannot tell which branch an endpoint serves without the operator's credential, so every
-/// endpoint but the copy's counts as production, and so does a target the hook cannot resolve.
-/// Only executed words count: the shell's cooked words, so quoting cannot hide a host, and
-/// never heredoc bodies or other programs' arguments.
+/// Whether `word` is exactly a `postgres(ql)://` URL that logs in as the read-only role Cassy
+/// hands out (cas-f205). Postgres refuses that role's writes, so the hook only checks the role:
+/// a login option the URL could carry (a `user=` or `options=` query key) is not read-only.
+fn is_read_only_uri(word: &str) -> bool {
+    let Ok(url) = url::Url::parse(word) else { return false };
+    matches!(url.scheme(), "postgres" | "postgresql")
+        && url.username() == crate::db_branch::READONLY_ROLE
+        && !word.contains(char::is_whitespace)
+        && url.query_pairs().all(|(key, _)| matches!(&*key, "sslmode" | "channel_binding"))
+}
+
+/// Whether a worker's command names a Neon endpoint that is neither its own database copy nor
+/// the read-only production login: as a variable assignment, or an argument of a database
+/// client. A hook cannot tell which branch an endpoint serves without the operator's
+/// credential, so every other endpoint counts as production. Only executed words count: the
+/// shell's cooked words, so quoting cannot hide a host, and never heredoc bodies or other
+/// programs' arguments. A variable or substitution is not resolved: workers hold no owner
+/// credential, and Postgres refuses the read-only role's writes.
 fn reaches_foreign_database(
     command: &str,
     invocations: &[(String, Vec<String>)],
-    cwd: &Path,
     copies: &[crate::db_branch::DbBranchRecord],
 ) -> bool {
-    let runs_client = invocations.iter().any(|(name, args)| DB_CLIENTS.contains(&runs_cli(name, args).as_str()));
-    let verified: Vec<(&crate::db_branch::DbBranchRecord, String)> =
-        copies.iter().filter_map(|copy| Some((copy, copy.verified_env()?))).collect();
-    let own: Vec<String> = verified.iter().flat_map(|(_, env)| neon_endpoints(env.as_str())).collect();
-    let foreign = |word: &str| neon_endpoints(word).iter().any(|endpoint| !own.contains(endpoint));
-    let unresolved = |word: &str| word.contains('$') || word.contains('`');
-    let canonical = |path: &Path| path.canonicalize().ok();
-    let sources_copy = |path: &str| {
-        canonical(cwd.join(path).as_path())
-            .is_some_and(|path| verified.iter().any(|(copy, _)| canonical(copy.env_file.as_path()).as_ref() == Some(&path)))
-    };
-    let statements = super::pre_tool::shell_invocation_statements(command);
-    // xargs and parallel supply a client's target from input the hook cannot read.
-    let basename = super::pre_tool::shell_word_basename;
-    if statements.iter().any(|words| {
-        words.iter().any(|word| matches!(basename(word), "xargs" | "parallel"))
-            && words.iter().any(|word| DB_CLIENTS.contains(&basename(word)))
-    }) {
-        return true;
-    }
-    for word in statements.iter().flatten() {
-        let Some((name, value)) = word.split_once('=') else { continue };
-        let variable = !name.is_empty()
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if variable
-            && (foreign(value) || (runs_client && DB_TARGET_VARS.contains(&name) && unresolved(value)))
-        {
-            return true;
-        }
-    }
-    if !runs_client {
-        return false;
-    }
-    let copy_reference = |word: &str| {
-        let value = word.strip_prefix("--").and_then(|flag| flag.split_once('=')).map_or(word, |(_, value)| value);
-        let rest = ["${DATABASE_URL}", "${DIRECT_URL}", "$DATABASE_URL", "$DIRECT_URL"]
-            .iter()
-            .find_map(|reference| value.strip_prefix(*reference));
-        rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && !unresolved(rest))
-    };
-    let names_copy = |word: &str| {
-        let endpoints = neon_endpoints(word);
-        !endpoints.is_empty() && endpoints.iter().all(|endpoint| own.contains(endpoint))
-    };
-    // libpq reads these from the inherited environment when a client names no target.
-    let inherited_foreign = ["PGHOST", "PGHOSTADDR", "PGSERVICE", "PGDATABASE"]
+    let own: Vec<String> = copies
         .iter()
-        .any(|name| std::env::var(name).is_ok_and(|value| foreign(value.as_str())));
-    // In execution order: sourced files and binders set variables the hook cannot read, and
-    // only an unedited `.env.cas-db` the ledger recorded, sourced before a client, binds its
-    // `$DATABASE_URL` to the copy.
-    let mut copy_sourced = false;
-    for (name, args) in invocations {
-        if matches!(name.as_str(), "." | "source") {
-            if !args.first().is_some_and(|path| sources_copy(path.as_str())) {
-                return true;
-            }
-            copy_sourced = true;
-            continue;
-        }
-        if VARIABLE_BINDERS.contains(&name.as_str()) {
-            return true;
-        }
-        let client = runs_cli(name, args);
-        if !DB_CLIENTS.contains(&client.as_str()) {
-            continue;
-        }
-        let targets = client_targets(&client, args);
-        let copy_target = |target: &str| (copy_sourced && copy_reference(target)) || names_copy(target);
-        // Every client word counts for a foreign endpoint: psql's `\c <uri>` reconnects from SQL.
-        if args.iter().any(|arg| foreign(arg.as_str()))
-            || targets.iter().copied().any(|target| unresolved(target) && !copy_target(target))
-            || (inherited_foreign && !targets.iter().copied().any(copy_target))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// The arguments of a database client that can name its connection target, judged for
-/// unresolved expansions: every one but psql's SQL (`-c`, `--command`) and variable (`-v`,
-/// `--set`, `--variable`) values, whose `$` is SQL. An unknown flag's value stays in, so a
-/// misparse refuses rather than hides a target.
-fn client_targets<'a>(client: &str, args: &'a [String]) -> Vec<&'a str> {
-    let mut targets = Vec::new();
-    let mut args = args.iter().map(String::as_str);
-    while let Some(arg) = args.next() {
-        if client == "psql" {
-            if matches!(arg, "--command" | "--set" | "--variable") {
-                args.next();
-                continue;
-            }
-            if ["--command=", "--set=", "--variable="].iter().any(|flag| arg.starts_with(flag)) {
-                continue;
-            }
-            // In a short cluster the first option that takes a value takes the rest, else the next word.
-            if let Some(cluster) = arg.strip_prefix('-').filter(|cluster| !cluster.starts_with('-'))
-                && let Some(at) = cluster.find(|c: char| "cdfFhLopPRTUv".contains(c))
-                && matches!(&cluster[at..=at], "c" | "v")
-            {
-                if at + 1 == cluster.len() {
-                    args.next();
-                }
-                continue;
-            }
-        }
-        targets.push(arg);
-    }
-    targets
+        .filter_map(|copy| copy.verified_env())
+        .flat_map(|env| neon_endpoints(&env))
+        .collect();
+    let foreign = |word: &str| !is_read_only_uri(word) && neon_endpoints(word).iter().any(|endpoint| !own.contains(endpoint));
+    let assigns_foreign = super::pre_tool::shell_invocation_statements(command).iter().flatten().any(|word| {
+        word.split_once('=').is_some_and(|(name, value)| {
+            !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && foreign(value)
+        })
+    });
+    // Every client word counts: psql's `\c <uri>` reconnects from SQL.
+    assigns_foreign
+        || invocations.iter().any(|(name, args)| {
+            DB_CLIENTS.contains(&runs_cli(name, args).as_str()) && args.iter().any(|arg| foreign(arg.as_str()))
+        })
 }
 
 /// Whether a worker's `neonctl` call writes to, or fetches credentials for, a branch
@@ -501,11 +416,15 @@ fn cli_refusal(cli: &str) -> String {
 }
 
 fn production_database_refusal() -> String {
+    use crate::db_branch::{READONLY_ENV_FILE, READONLY_ENV_VAR};
     format!(
         "🚫 PRODUCTION DATABASE (GH #907): factory workers do not change a production Neon \
-         branch, fetch its credentials, or connect to any Neon database but their own copy or to a target this hook cannot resolve. \
-         The supervisor's db_branch_create makes that copy and writes its DATABASE_URL to \
-         .env.cas-db in your worktree: run `. ./.env.cas-db` and then `psql \"$DATABASE_URL\"`. {}",
+         branch, fetch its credentials, or point a database client at a Neon endpoint other than \
+         their own copy or the read-only production login. To read production, run \
+         `. ./{READONLY_ENV_FILE} && psql \"${READONLY_ENV_VAR}\"`: task start writes that file into \
+         your worktree, and Postgres refuses writes through it. To write, use your own copy: the \
+         supervisor's db_branch_create writes its DATABASE_URL to .env.cas-db in your worktree, \
+         then `. ./.env.cas-db` and `psql \"$DATABASE_URL\"`. {}",
         blocker_steps("db branch for <task-id>", NEED)
     )
 }
