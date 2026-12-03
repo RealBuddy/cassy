@@ -281,7 +281,24 @@ pub(crate) fn installed_identity() -> Option<(String, Option<String>)> {
     if let Some(version) = INSTALLED_VERSION_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return Some((version, INSTALLED_BUILD_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()).clone()));
     }
-    installed_identity_of(std::ffi::OsStr::new("cas"))
+    installed_identity_of(installed_program()?.as_os_str())
+}
+
+/// The `cas` a supervisor's `cas serve` runs: the first on PATH. A user
+/// service such as the hub runs with a minimal PATH that lacks
+/// `~/.local/bin`; its absolute launch path is then that install (cas-c596b).
+fn installed_program() -> Option<std::path::PathBuf> {
+    installed_program_in(std::env::var_os("PATH"), std::env::args_os().next())
+}
+
+fn installed_program_in(path: Option<std::ffi::OsString>, launched_as: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &Path| path.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+    path.iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join("cas"))
+        .find(|path| executable(path))
+        .or_else(|| launched_as.map(std::path::PathBuf::from).filter(|path| path.is_absolute() && executable(path)))
 }
 
 /// Lib tests may not change process PATH; a fixture names the installed build here.
@@ -389,12 +406,7 @@ impl BuildImage {
     }
 
     fn installed() -> Option<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        std::env::split_paths(&std::env::var_os("PATH")?).find_map(|dir| {
-            let path = dir.join("cas");
-            let meta = path.metadata().ok()?;
-            (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then(|| Self::open(&path)).flatten()
-        })
+        Self::open(&installed_program()?)
     }
 
     fn build(&self) -> Option<BuildIdentity> {
@@ -757,6 +769,27 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\nprintf 'cas 4.52.0 (f28538f-dirty 2026-11-24)\\n'\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(installed_identity_of(program.as_os_str()), Some(("4.52.0".into(), Some("f28538f-dirty".into()))));
+    }
+
+    /// cas-c596b: the hub runs as a user service whose PATH has no `cas`, so
+    /// every supervisor read as "Build unverified". Its absolute launch path
+    /// is the install; a `cas` on PATH still wins.
+    #[test]
+    fn installed_program_falls_back_to_the_service_launch_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let (service_path, on_path, launched) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let launched = launched.path().join("current");
+        for program in [&launched, &on_path.path().join("cas")] {
+            std::fs::write(program, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+        assert_eq!(installed_program_in(path(&[service_path.path()]), Some(launched.clone().into())), Some(launched.clone()));
+        assert_eq!(installed_program_in(path(&[service_path.path()]), Some("cas".into())), None);
+        assert_eq!(
+            installed_program_in(path(&[service_path.path(), on_path.path()]), Some(launched.into())),
+            Some(on_path.path().join("cas"))
+        );
     }
 
     #[test]
