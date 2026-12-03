@@ -568,6 +568,22 @@ export class ConversationHistory {
    * optimistically and gives the ask back if the hub refuses it.
    */
   answered(notificationId: number): ConversationSend | undefined {
+    const direct = this.answeredDirectly(notificationId);
+    if (direct) return direct;
+    // cas-bd5d: one Save or Decline settles every identical secret request
+    // (same name and reason) from the same session, earlier or re-asked.
+    // A re-ask with a new reason is a new request and waits on its own.
+    const request = this.events.find((event) => event.kind === "reply" && event.value.notification_id === notificationId);
+    if (request?.kind !== "reply" || request.value.kind !== "secret") return undefined;
+    for (const twin of this.events) {
+      if (twin.kind !== "reply" || twin.value.kind !== "secret" || twin.value.notification_id === notificationId || twin.session !== request.session
+        || twin.value.summary.trim() !== request.value.summary.trim() || twin.value.message.trim() !== request.value.message.trim()) continue;
+      const answer = this.answeredDirectly(twin.value.notification_id);
+      if (answer) return answer;
+    }
+    return undefined;
+  }
+  private answeredDirectly(notificationId: number): ConversationSend | undefined {
     for (const event of this.events) if (event.kind === "send" && event.value.replyTo === notificationId && event.value.state !== "error") return event.value;
     return undefined;
   }

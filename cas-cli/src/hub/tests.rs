@@ -4919,17 +4919,25 @@ async fn cas_1996_secret_answer_saves_a_private_file_and_sends_only_its_path() {
     assert!(!saved.exists());
 }
 
-/// cas-1996: only a factory:manage device answers, only an open secret
+/// cas-1996: only a factory:manage device saves a value, only an open secret
 /// request of that session, and nothing is written when refused.
+/// cas-bd5d: a message:send device without factory:manage still declines,
+/// and the decline answers the request (the incident's paired browser could
+/// do neither, so the card stayed forever).
 #[tokio::test]
 async fn cas_1996_secret_answer_refuses_unscoped_devices_and_other_turns() {
     let unscoped = ops_fixture(control_scopes());
     let request = record_secret_request(&unscoped.cas_dir, crate::ui::factory::OperatorTurnKind::Secret, "STRIPE_KEY");
-    let (status, body) = unscoped
-        .call("POST", &format!("/v1/sessions/{OPS_SESSION}/secrets/{request}"), Some(serde_json::json!({"value": "sk"})))
-        .await;
+    let uri = format!("/v1/sessions/{OPS_SESSION}/secrets/{request}");
+    let (status, body) = unscoped.call("POST", &uri, Some(serde_json::json!({"value": "sk"}))).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["required_scope"], "factory:manage");
+    let (status, body) = unscoped.call("POST", &uri, Some(serde_json::json!({"decline": true}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let queue = crate::store::open_prompt_queue_store(&unscoped.cas_dir).unwrap();
+    assert!(queue.queued_prompt(request).unwrap().unwrap().acked_at.is_some(), "the decline answers the request");
+    let reply = unscoped.queued().into_iter().find(|row| row.target == "supervisor").expect("the supervisor hears the decline");
+    assert!(reply.prompt.starts_with(&format!("[CAS reply: explicitly acknowledges notification_id={request}]\n")), "{}", reply.prompt);
 
     let mut scopes = control_scopes();
     scopes.insert(Scope::FactoryManage);
