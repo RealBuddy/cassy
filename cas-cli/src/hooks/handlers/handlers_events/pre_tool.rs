@@ -481,10 +481,11 @@ fn shadowed_by_sandbox(input: &HookInput, tool_name: &str, cas_root: Option<&Pat
 
 /// Pre-tool guards that keep denying: the census KEEP rows. Every other guard
 /// records a fact and warns, whatever its code family.
-const BLOCKING_GUARDS: [&str; 34] = [
+const BLOCKING_GUARDS: [&str; 35] = [
     "H-03", "H-04", "H-06", "H-09", "H-11", "H-12", "H-14", "H-16", "H-17", "H-22", "H-23",
     "H-28", "H-29", "H-31", "H-33", "G-19", "G-36", "G-59", "G-73", "G-92", "G-104", "G-111", "G-135",
     "G-136", "G-137", "G-138", "G-139", "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165",
+    "G-173",
 ];
 
 /// `Some(deny)` for a blocking refusal; a demoted guard records its fact, queues a
@@ -6264,6 +6265,11 @@ fn cas_invocations(command: &str) -> Vec<Vec<String>> {
 /// worker-denied CLI guard (GH #1219).
 pub(super) fn shell_invocations(command: &str) -> Vec<(String, Vec<String>)> {
     scan_shell_invocations(command).commands
+}
+
+/// Every statement's raw words, assignment prefixes included, that [`shell_invocations`] reads.
+pub(super) fn shell_invocation_statements(command: &str) -> Vec<Vec<String>> {
+    scan_shell_invocations(command).statements
 }
 
 /// What one scan of a shell command line reaches. `commands` are the

@@ -6,6 +6,7 @@ pub(crate) mod account_picker;
 mod auth;
 pub(crate) mod bridge;
 mod changelog;
+mod ci_audit;
 pub(crate) mod claude;
 mod claude_md;
 pub(crate) mod codex;
@@ -432,6 +433,10 @@ pub enum Commands {
     #[command(subcommand)]
     History(history_cmd::HistoryCommands),
 
+    /// GitHub Actions history audit: CI pitfalls, top fixes first (read-only)
+    #[command(subcommand)]
+    Ci(ci_audit::CiCommands),
+
     /// Build local search indexes on demand (`cas index code`)
     #[command(subcommand)]
     Index(index_cmd::IndexCommands),
@@ -567,6 +572,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Codemap(_)
         | Commands::Gates(_)
         | Commands::History(_)
+        | Commands::Ci(_)
         | Commands::Index(_)
         | Commands::Artifact(_)
         | Commands::Knowledge(_)
@@ -920,6 +926,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Codemap(_) => "codemap".to_string(),
         Commands::Gates(_) => "gates".to_string(),
         Commands::History(_) => "history".to_string(),
+        Commands::Ci(_) => "ci".to_string(),
         Commands::Index(_) => "index".to_string(),
         Commands::Artifact(_) => "artifact".to_string(),
         Commands::Knowledge(_) => "knowledge".to_string(),
@@ -1084,6 +1091,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Codemap(cmd) => codemap_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Gates(cmd) => gates_cmd::execute(cmd, cli, cas_root),
         Commands::History(cmd) => history_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
+        Commands::Ci(cmd) => ci_audit::execute(cmd, cli),
         Commands::Index(cmd) => index_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Artifact(cmd) => artifact_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Knowledge(cmd) => knowledge_cmd::execute(cmd, cli, require_cas_root(cas_root)?),

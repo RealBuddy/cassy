@@ -92,6 +92,31 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     };
     let candidate = production::merge_tree_candidate(repo, &base, &source).unwrap();
     let admit = || production::admit(&root, repo, "main", &candidate, Some(&source), None);
+    // cas-fbe2: a raw `gh pr merge` goes through the real pre-tool entry; a `gh` stub reports
+    // the PR's base and head. Returns the machine code of the denial, or None when it proceeds.
+    let stubs = tempfile::tempdir().unwrap();
+    let (gh, response) = (stubs.path().join("gh"), stubs.path().join("pr.json"));
+    env.set("CAS_FBE2_RESPONSE", &response);
+    crate::test_paths::warm_stub(&gh, "#!/bin/sh\n[ \"$1 $2\" = 'pr view' ] || exit 92\n/bin/cat \"$CAS_FBE2_RESPONSE\"\n");
+    env.set("CAS_QA_GH", &gh);
+    let raw_merge = |role: &str, target: &str, pr_base: &str, command: &str| {
+        std::fs::write(&response, serde_json::json!({
+            "baseRefName": target, "baseRefOid": pr_base, "headRefOid": source,
+        }).to_string()).unwrap();
+        let input = crate::hooks::HookInput {
+            session_id: "raw-production-merge".into(), cwd: repo.display().to_string(),
+            hook_event_name: "PreToolUse".into(), tool_name: Some("Bash".into()),
+            agent_role: Some(role.into()),
+            tool_input: Some(serde_json::json!({"command": command})),
+            ..Default::default()
+        };
+        let output = crate::hooks::handlers::handle_pre_tool_use(&input, Some(&root)).unwrap();
+        crate::gates::facts::hook_denial(&output).map(|reason| {
+            assert!(crate::gates::codes_in(reason).contains(&"G-173"), "{reason}");
+            reason.split_ascii_whitespace().next().unwrap().to_owned()
+        })
+    };
+    let pinned = format!("gh pr merge 7 --squash --match-head-commit {source}");
     configure("[qa]\napi_paths=['index.html']\n");
     admit().unwrap();
     configure("[factory]\nepic_base_branch='staging'\n");
@@ -104,6 +129,10 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         assert_eq!(fields.next(), Some(format!("candidate_sha={source}").as_str()));
     };
     refused();
+    for role in ["supervisor", "worker"] {
+        assert_eq!(raw_merge(role, "main", &base, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"), "{role}");
+    }
+    assert_eq!(raw_merge("supervisor", "staging", &base, &pinned), None);
     assert!(ensure_deferred_close(&root, &task, Some(&source), None).is_err());
     let walked = sweep(&anchor);
     receive(&anchor, &anchor, Some(&walked)).unwrap();
@@ -116,6 +145,20 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     assert_eq!(code(receive(&source, &source, Some("unrelated.png")).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
     receive(&source, &source, Some(&walked)).unwrap();
     admit().unwrap();
+    for role in ["supervisor", "worker"] {
+        assert_eq!(raw_merge(role, "main", &base, &pinned), None, "{role}");
+    }
+    let rest = "gh api -X PUT repos/{owner}/{repo}/pulls/7/merge -f merge_method=squash";
+    assert_eq!(raw_merge("supervisor", "main", &base, &format!("{rest} -f sha={source}")), None);
+    for command in [
+        "gh pr merge 7 --squash".to_string(),
+        format!("gh pr merge 7 --squash --match-head-commit {anchor}"),
+        rest.to_string(),
+        format!("{rest} -f sha={anchor}"),
+        format!("{rest} -f sha={source} -f sha={source}"),
+    ] {
+        assert_eq!(raw_merge("supervisor", "main", &base, &command).as_deref(), Some("PRODUCTION_RAW_MERGE_PIN_REQUIRED"), "{command}");
+    }
     let synthetic = git(repo, &["commit-tree", &candidate.tree, "-p", &base, "-p", &source,
         "-m", &format!("{}fixture", crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX)]);
     let walked = sweep(&synthetic);
@@ -128,6 +171,7 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let moved_candidate = cas_store::ProductionCandidate { base_sha: moved.clone(), ..candidate.clone() };
     let error = production::admit(&root, repo, "main", &moved_candidate, None, None).unwrap_err();
     assert_eq!(code(error), "PRODUCTION_BATCH_QA_REQUIRED");
+    assert_eq!(raw_merge("supervisor", "main", &moved, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
     git(repo, &["update-ref", "refs/heads/main", &base, &moved]);
     git(repo, &["update-ref", "refs/remotes/origin/main", &base, &moved]);
     git(repo, &["checkout", "-q", "main"]);
