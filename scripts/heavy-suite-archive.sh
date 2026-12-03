@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Merge-queue suite archive on the soundwave heavy slots with a hosted
-# takeover (cas-dab7). Both modes read the heavy job's state for this run
+# Main-push and merge-queue suite archive on a soundwave heavy slot with a
+# hosted takeover (cas-dab7, cas-4d76). Both modes read the heavy job's state for this run
 # attempt from the Actions API and fail toward the hosted build.
 #
 #   late   heavy job, first step: skip=true when the slot picked the job up
@@ -16,17 +16,20 @@ mode="${1:-}"
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" "${GITHUB_OUTPUT:?}"
 export HEAVY_JOB='Fast Validation — suite archive build (heavy slot)'
 artifact='fast-validation-suite-archive'
-pickup_seconds="${HEAVY_PICKUP_SECONDS:-300}"
+# cas-4d76: every main push routes here, so an offline or busy slot costs
+# this wait before the hosted build starts; a live slot picks up in seconds.
+pickup_seconds="${HEAVY_PICKUP_SECONDS:-120}"
 total_seconds="${HEAVY_TOTAL_SECONDS:-600}"
 poll_seconds="${HEAVY_POLL_SECONDS:-10}"
 # A pickup this close to the takeover deadline cannot finish before it.
 late_seconds=$((pickup_seconds - 30))
 
-# Prints "status|conclusion|created_at" for the heavy job, or nothing.
+# Prints "status|conclusion|created_at" for the heavy job, or nothing. A
+# merge-queue run calls ci.yml, which prefixes the name ("Merge queue proof / ").
 heavy_state() {
     gh api --paginate \
         "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-        | jq -r '.jobs[] | select(.name == env.HEAVY_JOB)
+        | jq -r '.jobs[] | select(.name == env.HEAVY_JOB or (.name | endswith(" / " + env.HEAVY_JOB)))
                  | [.status, (.conclusion // ""), .created_at] | join("|")' \
         | head -n 1
 }

@@ -19,7 +19,7 @@
   ],
   "Verify private self-hosted sccache": [
     {
-      "file": ".github/workflows/full-validation.yml",
+      "file": ".github/workflows/ci.yml",
       "job": "suite-archive-heavy",
       "step": {
         "run_contains": "sccache rustc -vV"
@@ -28,7 +28,7 @@
   ],
   "Disable sccache for the self-hosted suite archive": [
     {
-      "file": ".github/workflows/full-validation.yml",
+      "file": ".github/workflows/ci.yml",
       "job": "suite-archive-heavy",
       "step": {
         "run_contains": "echo 'RUSTC_WRAPPER=' >> \"$GITHUB_ENV\""
@@ -44,7 +44,7 @@
       }
     },
     {
-      "file": ".github/workflows/full-validation.yml",
+      "file": ".github/workflows/ci.yml",
       "job": "suite-archive-heavy",
       "step": {
         "run_contains": "python3 scripts/cas-test-targets.py cas-cli --check"

@@ -973,9 +973,10 @@ def prove_rows(root, rows=ROW_PROOF_ROWS):
 
 
 # cas-2970: the merge queue is the integration proof. A successful merge_group
-# run of ci.yml proves the exact tree that lands on main (preflight with the CI
-# script tiers and Commander web checks, the sharded workspace suite from an
-# archive in a plain CI checkout, and doctests); it publishes a
+# run of ci.yml proves the exact tree that lands on main (the light lane's
+# Commander web checks and the sharded workspace suite from an archive in a
+# plain CI checkout; cas-4d76 left doctests and the CI script tiers to the
+# release gate); it publishes a
 # `merge-queue-validated-tree-<tree>` artifact only after that fan-in passes.
 # A release cut from main reuses that run for its code input instead of
 # re-running the suite locally. Any missing, failed or ambiguous evidence is a

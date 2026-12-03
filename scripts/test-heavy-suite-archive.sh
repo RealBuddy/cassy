@@ -23,8 +23,8 @@ case "$*" in
         [[ "$conclusion" == - ]] && conclusion=null || conclusion="\"$conclusion\""
         created="$(date -u -d "@$(( $(date -u +%s) - age ))" +%Y-%m-%dT%H:%M:%SZ)"
         printf '{"jobs":[{"name":"Fast Validation — suite archive build","status":"completed","conclusion":"success","created_at":"2000-01-01T00:00:00Z"},'
-        printf '{"name":"Fast Validation — suite archive build (heavy slot)","status":"%s","conclusion":%s,"created_at":"%s"}]}\n' \
-            "$status" "$conclusion" "$created"
+        printf '{"name":"%sFast Validation — suite archive build (heavy slot)","status":"%s","conclusion":%s,"created_at":"%s"}]}\n' \
+            "${FAKE_PREFIX:-}" "$status" "$conclusion" "$created"
         ;;
     *'/runs/77/artifacts?name=fast-validation-suite-archive'*) printf '{"total_count":%s}\n' "$FAKE_ARTIFACTS" ;;
     *) echo "unexpected gh call: $*" >&2; exit 1 ;;
@@ -63,15 +63,17 @@ expect 'takes over when the heavy build failed' 'adopted=false' \
 expect 'takes over when the heavy job was skipped' 'adopted=false' \
     "$(run adopt 0 'completed skipped 5')"
 expect 'waits for a slot inside the pickup budget' 'adopted=true' \
-    "$(run adopt 1 'queued - 290' 'completed success 400')"
+    "$(run adopt 1 'queued - 110' 'completed success 400')"
 expect 'takes over a job still queued after the pickup budget' 'adopted=false' \
-    "$(run adopt 1 'queued - 300')"
+    "$(run adopt 1 'queued - 120')"
+expect 'reads the heavy job under a merge-queue caller prefix' 'adopted=true' \
+    "$(FAKE_PREFIX='Merge queue proof / ' run adopt 1 'completed success 200')"
 expect 'takes over a job still running after the total budget' 'adopted=false' \
     "$(run adopt 1 'in_progress - 600')"
 expect 'keeps polling through API errors, then takes over' 'adopted=false' \
     "$(HEAVY_PICKUP_SECONDS=1 run adopt 1 error)"
 expect 'builds when picked up early' 'skip=false' "$(run late 0 'in_progress - 30')"
-expect 'skips when picked up near the takeover deadline' 'skip=true' "$(run late 0 'in_progress - 270')"
+expect 'skips when picked up near the takeover deadline' 'skip=true' "$(run late 0 'in_progress - 90')"
 expect 'skips when its own state is unreadable' 'skip=true' "$(run late 0 error)"
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
