@@ -214,7 +214,7 @@ fn median(xs: &mut [f64]) -> f64 {
     }
     xs.sort_by(f64::total_cmp);
     let m = xs.len() / 2;
-    if xs.len() % 2 == 1 { xs[m] } else { (xs[m - 1] + xs[m]) / 2.0 }
+    if xs.len().is_multiple_of(2) { (xs[m - 1] + xs[m]) / 2.0 } else { xs[m] }
 }
 
 fn round1(x: f64) -> f64 {
@@ -354,6 +354,7 @@ pub struct Critical {
     pub median_wall_minutes: f64,
     pub chain: Vec<String>,
     pub chain_runs: usize,
+    pub wall_job: String,
     pub wall_job_median_minutes: f64,
 }
 
@@ -385,7 +386,7 @@ pub fn analyze(s: &Snapshot) -> Findings {
         false_greens: false_greens(s),
         zero_catch: zero_catch(&dpush, &reds),
         runner_deaths: runner_deaths(s),
-        critical_path: critical_path(&dpush),
+        critical_path: critical_path(s),
         cache: cache_health(s),
         default_branch_reds: reds,
     }
@@ -535,7 +536,8 @@ fn false_greens(s: &Snapshot) -> Vec<FalseGreen> {
         }
     }
     let mut out: Vec<FalseGreen> = by.into_values().filter(|e| e.with_errors > 0).collect();
-    out.sort_by(|a, b| b.with_errors.cmp(&a.with_errors).then(a.job.cmp(&b.job)));
+    let bare = |e: &FalseGreen| e.example.contains("Process completed with exit code");
+    out.sort_by(|a, b| b.with_errors.cmp(&a.with_errors).then(bare(a).cmp(&bare(b))).then(a.job.cmp(&b.job)));
     out
 }
 
@@ -698,25 +700,31 @@ fn runner_deaths(s: &Snapshot) -> Deaths {
     Deaths { total, minutes: minutes.round(), by_kind, peaks }
 }
 
-/// (h) Over the newest 10 green pushes per workflow, the job chain that ends last.
-fn critical_path(dpush: &[&Run]) -> Vec<Critical> {
-    let mut by_wf: BTreeMap<&str, Vec<&Run>> = BTreeMap::new();
-    for r in dpush.iter().filter(|r| is(&r.conclusion, "success")) {
-        by_wf.entry(&r.path).or_default().push(r);
+fn run_wall(r: &Run) -> Option<f64> {
+    let end = r.jobs.iter().filter(|j| ran(j)).filter_map(|j| j.completed_at.as_deref()).max()?;
+    Some(secs(Some(r.started_at.as_str()), Some(end)) / 60.0)
+}
+
+/// (h) Over the 10 slowest green runs per workflow, the chain of jobs that
+/// ends last, and the chain's longest job: the one that sets the wall time.
+fn critical_path(s: &Snapshot) -> Vec<Critical> {
+    let mut by_wf: BTreeMap<&str, Vec<(f64, &Run)>> = BTreeMap::new();
+    for r in s.runs.iter().filter(|r| is(&r.conclusion, "success")) {
+        if let Some(wall) = run_wall(r) {
+            by_wf.entry(&r.path).or_default().push((wall, r));
+        }
     }
     let mut out = Vec::new();
     for (wf, mut rs) in by_wf {
-        rs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        let mut walls = Vec::new();
-        let mut chains: BTreeMap<Vec<String>, (usize, Vec<f64>)> = BTreeMap::new();
-        for r in rs.into_iter().take(10) {
+        rs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        rs.truncate(10);
+        let mut walls: Vec<f64> = rs.iter().map(|(w, _)| *w).collect();
+        let mut chains: BTreeMap<Vec<String>, Vec<Vec<f64>>> = BTreeMap::new();
+        for (_, r) in &rs {
             let jobs: Vec<&Job> = r.jobs.iter().filter(|j| ran(j)).collect();
-            let Some(end) = jobs.iter().filter_map(|j| j.completed_at.as_deref()).max() else { continue };
-            walls.push(secs(Some(r.started_at.as_str()), Some(end)) / 60.0);
             let fan = fan_in(r).map(|i| &r.jobs[i]);
             let mut cur = *jobs.iter().filter(|j| fan.is_none_or(|f| !std::ptr::eq(**j, f))).max_by(|a, b| a.completed_at.cmp(&b.completed_at)).unwrap_or(&jobs[0]);
-            let wall_job = job_secs(cur) / 60.0;
-            let mut chain = vec![ident(&cur.name)];
+            let mut chain = vec![cur];
             loop {
                 let Some(start) = ts(cur.started_at.as_deref()) else { break };
                 let prev = jobs
@@ -729,24 +737,24 @@ fn critical_path(dpush: &[&Run]) -> Vec<Critical> {
                     .max_by(|a, b| a.completed_at.cmp(&b.completed_at));
                 let Some(p) = prev else { break };
                 cur = *p;
-                chain.insert(0, ident(&cur.name));
+                chain.insert(0, cur);
             }
-            let e = chains.entry(chain).or_default();
-            e.0 += 1;
-            e.1.push(wall_job);
+            let names = chain.iter().map(|j| ident(&j.name)).collect();
+            chains.entry(names).or_default().push(chain.iter().map(|j| job_secs(j) / 60.0).collect());
         }
-        if walls.is_empty() {
-            continue;
-        }
-        let runs = walls.len();
-        let Some((chain, (n, mut wall_jobs))) = chains.into_iter().max_by(|a, b| a.1.0.cmp(&b.1.0)) else { continue };
+        let Some((chain, per_run)) = chains.into_iter().max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0))) else { continue };
+        let (wall_job, wall_job_median) = (0..chain.len())
+            .map(|i| (i, median(&mut per_run.iter().map(|d| d[i]).collect::<Vec<f64>>())))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+            .unwrap_or((0, 0.0));
         out.push(Critical {
             workflow: wf.to_string(),
-            runs,
+            runs: walls.len(),
             median_wall_minutes: round1(median(&mut walls)),
+            chain_runs: per_run.len(),
+            wall_job: chain[wall_job].clone(),
+            wall_job_median_minutes: round1(wall_job_median),
             chain,
-            chain_runs: n,
-            wall_job_median_minutes: round1(median(&mut wall_jobs)),
         });
     }
     out.sort_by(|a, b| b.median_wall_minutes.total_cmp(&a.median_wall_minutes));
@@ -789,4 +797,108 @@ fn cache_health(s: &Snapshot) -> CacheHealth {
         .collect();
     jobs.sort_by(|a, b| b.timeouts_at.len().cmp(&a.timeouts_at.len()).then(a.median.total_cmp(&b.median)));
     CacheHealth { used_bytes: s.cache.used_bytes, limit_bytes: s.cache.limit_bytes, jobs, timeout_minutes: timeout_minutes.round() }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::io::Read;
+
+    /// 39 real Richards-LLC/cassy runs from Dec 1-3, 2026, trimmed to what the
+    /// detectors read: every red main push and its fix, recent greens, PR
+    /// gates, runner deaths, retested trees and the memory-peak jobs.
+    pub(crate) fn cassy() -> Snapshot {
+        let gz: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ci_audit/cassy-2026-12-01-to-03.json.gz"));
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(gz).read_to_string(&mut text).expect("gunzip fixture");
+        serde_json::from_str(&text).expect("parse fixture")
+    }
+
+    fn jobs<T>(items: &[T], name: impl Fn(&T) -> &str) -> Vec<&str> {
+        items.iter().map(name).collect()
+    }
+
+    #[test]
+    fn duplicate_builds_count_jobs_compiling_one_push() {
+        let b = analyze(&cassy()).duplicate_builds;
+        assert_eq!((b.pushes, b.max_jobs, b.median_jobs, b.extra_minutes), (15, 6, 5.0, 179.0));
+    }
+
+    #[test]
+    fn duplicate_tests_find_retested_trees_and_saturated_selection() {
+        let t = analyze(&cassy()).duplicate_tests;
+        assert_eq!((t.retested, t.extra_minutes), (2, 35.0));
+        assert_eq!(t.by_events.get("push+workflow_dispatch"), Some(&2));
+        assert_eq!((t.tests_selected.iter().max().copied(), t.tests_known), (Some(14263), 14333));
+    }
+
+    #[test]
+    fn vacuous_gate_is_the_pr_gate_that_defers_its_work() {
+        let g = analyze(&cassy()).vacuous_gates;
+        let pr = &g[0];
+        assert_eq!((pr.job.as_str(), pr.event.as_str(), pr.passes, pr.vacuous), ("Fast Validation", "pull_request", 4, 4));
+        assert_eq!((pr.jobs_skipped, pr.jobs_gated), (17, 19));
+        assert!(pr.evidence.is_some(), "the deferral log line is the evidence");
+    }
+
+    #[test]
+    fn false_greens_include_macos_check_erroring_while_green() {
+        let f = analyze(&cassy()).false_greens;
+        let mac = f.iter().find(|g| g.job == "macOS Check").expect("macOS Check is a false green");
+        assert_eq!((mac.with_errors, mac.sampled), (2, 2));
+        assert_eq!(f.len(), 3);
+    }
+
+    #[test]
+    fn zero_catch_names_jobs_that_never_alone_caught_a_real_break() {
+        let z = analyze(&cassy()).zero_catch;
+        assert_eq!(z.real_reds, 5);
+        let zero = jobs(&z.zero, |j| j.job.as_str());
+        for job in ["macOS Check", "Clippy (advisory, compiles only — no test suite)", "Fast Validation — doctests"] {
+            assert!(zero.contains(&job), "{job} caught nothing alone: {zero:?}");
+        }
+        assert_eq!(jobs(&z.catchers, |j| j.job.as_str()), ["Fast Validation — Commander journeys */2", "Fast Validation — suite shard */3"]);
+    }
+
+    #[test]
+    fn runner_deaths_and_memory_peaks() {
+        let d = analyze(&cassy()).runner_deaths;
+        assert_eq!((d.total, d.minutes), (10, 195.0));
+        let kinds: HashSet<&str> = d.by_kind.iter().map(|k| k.kind).collect();
+        assert_eq!(kinds, HashSet::from(["exit 143/137", "lost runner", "timeout"]));
+        let peaks: Vec<(f64, Option<u32>)> = d.peaks.iter().map(|p| (p.gb, p.runner_gb)).collect();
+        assert_eq!(peaks, [(15.1, None), (13.21, Some(16))]);
+    }
+
+    #[test]
+    fn default_branch_reds_split_real_stale_and_infra() {
+        let r = analyze(&cassy()).default_branch_reds;
+        assert_eq!((r.total, r.real, r.stale_test, r.infra, r.unresolved), (13, 5, 5, 2, 1));
+        let verdict = |id: u64| r.runs.iter().find(|x| x.run_id == id).map(|x| x.verdict);
+        for id in [46732174984, 46733436411, 46734348363, 46737129254, 46959649068] {
+            assert_eq!(verdict(id), Some("stale test"), "run {id}");
+        }
+        for id in [46746615909, 46766735904, 46933146451] {
+            assert_eq!(verdict(id), Some("real"), "run {id}");
+        }
+        for id in [46551313506, 46554776400] {
+            assert_eq!(verdict(id), Some("infra"), "run {id}");
+        }
+    }
+
+    #[test]
+    fn critical_path_names_the_shard_that_sets_the_wall() {
+        let c = analyze(&cassy()).critical_path;
+        assert_eq!(c[0].workflow, ".github/workflows/full-validation.yml");
+        assert_eq!(c[0].wall_job, "Fast Validation — suite shard */3");
+    }
+
+    #[test]
+    fn cache_health_reports_a_full_cache_and_cold_timeouts() {
+        let c = analyze(&cassy()).cache;
+        assert!(c.used_bytes * 100 >= c.limit_bytes * 98, "cache 98% full");
+        let preflight = c.jobs.iter().find(|j| j.job == "Fast Validation — preflight (no test suite)").expect("preflight rates");
+        assert_eq!(preflight.timeouts_at, [7.0]);
+        assert_eq!(c.timeout_minutes, 36.0);
+    }
 }

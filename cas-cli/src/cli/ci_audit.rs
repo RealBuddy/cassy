@@ -249,9 +249,11 @@ fn render(r: &Report) -> String {
         )),
         None => lines.push("c gates     0 vacuous passes".to_string()),
     }
-    match f.false_greens.first() {
-        Some(g) => lines.push(format!("d greens    {} green {} of {} with \"{}\"", g.job, g.with_errors, g.sampled, g.example)),
-        None => lines.push("d greens    0 green jobs with errors".to_string()),
+    for g in f.false_greens.iter().take(2) {
+        lines.push(format!("d greens    {} green {} of {} with \"{}\"", g.job, g.with_errors, g.sampled, g.example));
+    }
+    if f.false_greens.is_empty() {
+        lines.push("d greens    0 green jobs with errors".to_string());
     }
     let z = &f.zero_catch;
     let names: Vec<&str> = z.zero.iter().take(3).map(|j| j.job.as_str()).collect();
@@ -259,7 +261,7 @@ fn render(r: &Report) -> String {
     let d = &f.runner_deaths;
     let kinds: Vec<String> = d.by_kind.iter().take(3).map(|k| format!("{} {}x {}", k.kind, k.count, k.job)).collect();
     lines.push(format!("f deaths    {} jobs, {} min: {}", d.total, n(d.minutes), kinds.join("; ")));
-    if let Some(p) = d.peaks.first() {
+    for p in d.peaks.iter().take(2) {
         let runner = p.runner_gb.map(|gb| format!(" of a {gb} GB runner")).unwrap_or_else(|| " (self-hosted)".to_string());
         lines.push(format!("  peak      {} GB{runner} in {}, {} min", p.gb, p.job, p.minutes));
     }
@@ -268,15 +270,18 @@ fn render(r: &Report) -> String {
         "g reds      {} red pushes: {} real, {} stale test, {} infra, {} unresolved",
         g.total, g.real, g.stale_test, g.infra, g.unresolved
     ));
-    match f.critical_path.first() {
-        Some(c) => lines.push(format!(
-            "h path      {} {} min median; {} sets the wall ({} min)",
+    for c in f.critical_path.iter().take(2) {
+        lines.push(format!(
+            "h path      {} {} min (slowest {}); {} sets the wall, {} min",
             c.workflow.rsplit('/').next().unwrap_or(&c.workflow),
             c.median_wall_minutes,
-            c.chain.last().map(String::as_str).unwrap_or("?"),
+            c.runs,
+            c.wall_job,
             c.wall_job_median_minutes
-        )),
-        None => lines.push("h path      no green default-branch push".to_string()),
+        ));
+    }
+    if f.critical_path.is_empty() {
+        lines.push("h path      no green run".to_string());
     }
     let c = &f.cache;
     let worst = c.jobs.first().map(|j| format!("; {} median {}% hits", j.job, j.median)).unwrap_or_default();
@@ -286,4 +291,18 @@ fn render(r: &Report) -> String {
     let mut out: String = lines.into_iter().map(fit).collect::<Vec<_>>().join("\n");
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_fixes_put_gates_that_let_breaks_in_before_minutes() {
+        let r = report(&detect::tests::cassy(), 0);
+        let order: Vec<&str> = r.top_fixes.iter().map(|t| t.detector).collect();
+        assert_eq!(order[..2], ["vacuous_gates", "false_greens"]);
+        assert_eq!(order.len(), 3);
+        assert!(render(&r).lines().all(|l| l.chars().count() <= 80));
+    }
 }
