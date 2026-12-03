@@ -30,17 +30,18 @@ case "$*" in
             "${FAKE_PREFIX:-}" "$status" "$conclusion" "$created" "$started"
         ;;
     *'/runs/77/artifacts?name=fast-validation-suite-archive'*) printf '{"total_count":%s}\n' "$FAKE_ARTIFACTS" ;;
-    *'actions/runs?event=push&branch=main&status=in_progress'*)
+    *'actions/runs?event=push&status=in_progress'*)
         [[ "${FAKE_RUNS:-}" == error ]] && exit 1
-        printf '{"workflow_runs":[{"id":77,"created_at":"2026-01-01T00:00:03Z"}'
-        for run in ${FAKE_RUNS:-}; do printf ',{"id":%s,"created_at":"2026-01-01T00:00:0%sZ"}' "${run%%:*}" "${run%%:*}"; done
+        printf '{"workflow_runs":[{"id":77,"event":"push","head_branch":"main"}'
+        for run in ${FAKE_RUNS:-}; do printf ',{"id":%s,"event":"push","head_branch":"main"}' "${run%%:*}"; done
+        for run in ${FAKE_FACTORY_RUNS:-}; do printf ',{"id":%s,"event":"push","head_branch":"factory/x"}' "${run%%:*}"; done
         printf ']}\n' ;;
     *'actions/runs?event=merge_group&status=in_progress'*)
-        printf '{"workflow_runs":[{"id":9,"created_at":"2026-01-01T00:00:09Z"}]}\n' ;;
+        printf '{"workflow_runs":[{"id":9,"event":"merge_group","head_branch":"gh-readonly-queue/main/pr-1"}]}\n' ;;
     *'/actions/runs/'*'/jobs?filter=latest'*)
         args="$*"; id="${args#*actions/runs/}"; id="${id%%/*}"
         heavy=queued
-        for run in ${FAKE_RUNS:-} ${FAKE_QUEUE_RUN:-}; do [[ "${run%%:*}" == "$id" ]] && heavy="${run#*:}"; done
+        for run in ${FAKE_RUNS:-} ${FAKE_FACTORY_RUNS:-} ${FAKE_QUEUE_RUN:-}; do [[ "${run%%:*}" == "$id" ]] && heavy="${run#*:}"; done
         [[ "$heavy" == error ]] && exit 1
         printf '{"jobs":[{"name":"Classify CI diff","status":"in_progress"},{"name":"Merge queue proof / Fast Validation — suite archive build (heavy slot)","status":"%s"}]}\n' "$heavy" ;;
     *) echo "unexpected gh call: $*" >&2; exit 1 ;;
@@ -55,7 +56,7 @@ run() {
     : >"$tmp/output"
     PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 \
         GITHUB_OUTPUT="$tmp/output" FAKE_STATES="$tmp/states" FAKE_ARTIFACTS="$artifacts" \
-        HEAVY_POLL_SECONDS=0 "$script" "$mode" >"$tmp/log" 2>&1
+        HEAVY_POLL_SECONDS="${HEAVY_POLL_SECONDS:-0}" "$script" "$mode" >"$tmp/log" 2>&1
     cat "$tmp/output"
 }
 
@@ -105,6 +106,14 @@ expect 'ignores queue runs unless the queue opted in' 'archive-mode=self-hosted'
     "$(FAKE_QUEUE_RUN='9:in_progress' run route 0)"
 expect 'routes hosted when the run list is unreadable' 'archive-mode=hosted' "$(FAKE_RUNS=error run route 0)"
 expect 'routes hosted when a run'"'"'s jobs are unreadable' 'archive-mode=hosted' "$(FAKE_RUNS='6:error' run route 0)"
+# cas-ceca: a main push keeps priority over factory builds on the one slot.
+expect 'a main push routes to a slot a factory build holds, with the yield grace' \
+    $'archive-mode=self-hosted\nheavy-pickup-seconds=60' "$(FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
+expect 'a factory push routes hosted while another factory build holds the slot' 'archive-mode=hosted' \
+    "$(GITHUB_REF=refs/heads/factory/y FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
+expect 'a factory build yields the slot to a waiting main heavy job' 'yielded=true' \
+    "$(GITHUB_REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_RUNS='6:queued' run build 0)"
+expect 'a main build runs to completion' '' "$(BUILD='true' FAKE_RUNS='6:queued' run build 0)"
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 (( fail == 0 ))

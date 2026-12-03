@@ -46,7 +46,7 @@ class PolicyTests(unittest.TestCase):
         heavy job holds the slot."""
         bin_dir = self.root / 'route-bin'; bin_dir.mkdir(exist_ok=True)
         gh = bin_dir / 'gh'
-        runs = '{"id":5,"created_at":"2026-01-01T00:00:00Z"}' if busy else ''
+        runs = '{"id":5,"event":"push","head_branch":"main"}' if busy else ''
         gh.write_text('#!/usr/bin/env bash\ncase "$*" in\n'
                       '  *"/jobs?"*) echo \'{"jobs":[{"name":"Fast Validation — suite archive build (heavy slot)","status":"in_progress"}]}\' ;;\n'
                       '  *) echo \'{"workflow_runs":[' + runs + ']}\' ;;\n'
@@ -60,7 +60,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_compiler_cache_writes_seed_main_without_branch_quota_churn(self):
         writers = []
-        for name in ('ci', 'lane', 'release-prebuild'):
+        for name in ('ci', 'release-prebuild'):
             workflow = policy.load(self.root / f'.github/workflows/{name}.yml')
             for job_id, job in workflow['jobs'].items():
                 for step in job.get('steps', []):
@@ -74,10 +74,9 @@ class PolicyTests(unittest.TestCase):
                         with self.subTest(workflow=name, job=job_id, ref=ref):
                             self.assertEqual(self.gh_value(env.get('SCCACHE_GHA_RW_MODE', 'READ_WRITE'),
                                                           {'github.ref': ref}),
-                                             'READ_WRITE' if ref == 'refs/heads/main' and name != 'lane' else 'READ_ONLY')
+                                             'READ_WRITE' if ref == 'refs/heads/main' else 'READ_ONLY')
         self.assertIn(('release-prebuild', 'build-macos'), writers)
         self.assertIn(('release-prebuild', 'build'), writers)
-        self.assertIn(('lane', 'lane-impact'), writers)
 
     # cas-rule: rule-176 scope: "(2) Each check runs once per change, at the cheapest point that catches its defect. Running the same check in more places is a defect."
     def test_native_test_deps_install_once_only_in_test_jobs_cas_32b6(self):
@@ -85,15 +84,13 @@ class PolicyTests(unittest.TestCase):
         setup = policy.load(self.root / '.github/actions/setup-rust-linux/action.yml')
         self.assertNotIn(native, [step.get('uses') for step in setup['runs']['steps']])
         wired = {}
-        for name in ('ci', 'lane', 'release', 'release-prebuild', 'full-validation'):
+        for name in ('ci', 'release', 'release-prebuild', 'full-validation'):
             workflow = policy.load(self.root / f'.github/workflows/{name}.yml')
             for job_id, job in workflow['jobs'].items():
                 count = sum(step.get('uses') == native for step in job.get('steps', []))
                 if count:
                     wired[(name, job_id)] = count
-        self.assertEqual(wired, {('ci', 'scoped-validation-fast'): 1, ('ci', 'scoped-validation'): 1,
-                                 ('ci', 'fast-validation-suite-shards'): 1,
-                                 ('lane', 'lane-impact-tests'): 1})
+        self.assertEqual(wired, {('ci', 'scoped-validation'): 1, ('ci', 'fast-validation-suite-shards'): 1})
 
     def test_hosted_precheck_selects_queue_jobs_without_advisory_builds(self):
         jobs = self.ci()['jobs']
@@ -569,46 +566,145 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
             if s.get('with',{}).get('name')=='fast-validation-suite-archive')
         self.assertEqual(download['with']['run-id'], '${{ needs.fast-validation-suite-build.outputs.producer-run || github.run_id }}')
 
-    def test_slim_factory_lanes_run_only_in_lane_yml_on_opted_in_runners_cas_32e9_cas_3b5e(self):
-        """cas-14e0/cas-32e9: factory pushes start in lane.yml. Slim on: only
-        the named lane jobs run, locally only when CI_RUNNER_ROUTE is local.
-        Slim off: the full ci.yml is called. No fork-capable trigger reaches
-        the local runners, and ci.yml routes nothing else there."""
+    def test_factory_push_runs_the_main_pipeline_through_lane_yml_cas_32e9_cas_ceca(self):
+        """cas-ceca: a factory push starts in lane.yml, whose one job calls
+        ci.yml, and selects the same build-once Fast Validation family as a
+        main push. No lane slot is used and no fork-capable trigger reaches a
+        self-hosted runner."""
         lane = policy.load(self.root / '.github/workflows/lane.yml')
         ci = self.ci()
-        local = ['self-hosted', 'Linux', 'X64', 'cas-lane-light']
         self.assertEqual((lane['name'], ci['name']), ('CI', 'CI'), 'ci_completed and the CI watcher select runs by name')
-        # cas-3b5e: the light slots take lanes only; the 12-way Rust jobs of the
-        # merge queue and release never select them.
-        for source in ('ci.yml', 'release.yml'):
-            text = (self.root / '.github/workflows' / source).read_text()
-            self.assertNotIn('cas-lane-light', text, source)
-        self.assertNotIn('cas-ci-32core', json.dumps(lane['jobs']))
+        for source in ('ci.yml', 'release.yml', 'lane.yml'):
+            self.assertNotIn('cas-lane-light', (self.root / '.github/workflows' / source).read_text(), source)
         self.assertEqual(lane['on'], {'push': {'branches': ['factory/**']}})
         self.assertNotIn('factory/**', ci['on']['push']['branches'])
         self.assertIn('workflow_call', ci['on'])
         self.assertNotIn('pull_request_target', ci['on'])
-        jobs = lane['jobs']
-        self.assertEqual(jobs['full']['uses'], './.github/workflows/ci.yml')
+        # A newer push to the same branch cancels that branch's older run.
+        self.assertEqual(lane['concurrency'], {'group': 'lane-${{ github.ref }}', 'cancel-in-progress': True})
+        self.assertEqual(list(lane['jobs']), ['full'])
+        full = lane['jobs']['full']
+        self.assertEqual(full['uses'], './.github/workflows/ci.yml')
+        self.assertNotIn('if', full)
         # GitHub validates every callee job, including jobs skipped on a lane.
         authority = {'none':0,'read':1,'write':2}
-        ceiling = jobs['full']['permissions']
         for name,job in ci['jobs'].items():
             for permission,value in job.get('permissions',ci['permissions']).items():
-                self.assertLessEqual(authority[value],authority[ceiling.get(permission,'none')],
+                self.assertLessEqual(authority[value],authority[full['permissions'].get(permission,'none')],
                                      f'{name} requests {permission}:{value} above the reusable caller ceiling')
-        # All slim factory diffs execute the rows once, in classification,
-        # before either docs or code admission can pass. No worker receipt is trusted.
-        fast_steps = [(name, step) for name, job in jobs.items()
-                      for step in job.get('steps', [])
-                      if './scripts/release-gate.sh --fast-rows' in step.get('run', '')]
-        self.assertEqual(len(fast_steps), 1)
-        name, fast = fast_steps[0]
-        self.assertEqual(name, 'ci-diff')
-        self.assertNotIn('if', fast)
-        self.assertNotIn('--only scripts/terminal-qa.test.mjs', json.dumps(jobs),
-                         'the changed-script row already runs terminal QA')
-        self.assertEqual(fast['env']['BASE_SHA'], '${{ steps.classify-diff.outputs.comparison-base }}')
+        context = {'github.event_name': 'push', 'github.repository': 'Richards-LLC/cassy',
+                   'github.event.repository.fork': False, 'github.event.repository.default_branch': 'main',
+                   'inputs.full-set': False, 'needs.ci-diff.result': 'success',
+                   'needs.fast-validation-suite-build.outputs.shards': '[1, 2, 3, 4, 5, 6]',
+                   **{f'needs.ci-diff.outputs.{key}': value for key, value in {
+                       'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
+                       'journeys-check-needed': 'true', 'bridge-check-needed': 'true', 'script-tests-needed': 'true',
+                       'run-fast-validation': 'true', 'archive-mode': 'self-hosted'}.items()}}
+        def selected(ref):
+            ctx = {**context, 'github.ref': ref}
+            return {name for name, job in ci['jobs'].items() if self.gh_expr(job.get('if', 'true'), ctx)}
+        main, factory = selected('refs/heads/main'), selected('refs/heads/factory/w')
+        self.assertTrue({'suite-archive-heavy', 'fast-validation-suite-build', 'fast-validation-suite-shards',
+                         'fast-validation-light', 'fast-validation-journeys', 'fast-validation'}.issubset(main))
+        # The factory push adds only its no-build rows and script suites.
+        self.assertEqual((factory - main, main - factory), ({'scoped-validation-fast'}, set()))
+        for step_id in ('route', 'tree-dedupe'):
+            step = next(s for s in ci['jobs']['ci-diff']['steps'] if s.get('id') == step_id)
+            self.assertTrue(self.gh_expr(step['if'], {**context, 'github.ref': 'refs/heads/factory/w',
+                                                      'steps.classify-diff.outputs.class': 'rust-touched'}), step_id)
+        # cas-4d76: only the suite archive uses a heavy slot.
+        for name, job in ci['jobs'].items():
+            if name != 'suite-archive-heavy':
+                self.assertNotIn('cas-ci-32core', json.dumps(job.get('runs-on', '')), name)
+
+    def test_main_and_factory_pushes_compile_cas_once_on_one_warm_incremental_heavy_slot_cas_4d76_cas_ceca(self):
+        """cas-4d76: a main push compiled cas about six times in parallel. Now
+        the suite archive is its one compile: on one capped, incremental heavy
+        slot, or on the hosted takeover when the slot is busy or offline.
+        cas-ceca: a factory push compiles the same way."""
+        jobs = self.ci()['jobs']
+        archive, heavy = jobs['fast-validation-suite-build'], jobs['suite-archive-heavy']
+        build = next(step for step in archive['steps'] if step.get('name') == 'Build full suite archive')
+        # The heavy slot's archive is adopted in place of the hosted build: same inputs.
+        self.assertEqual(next(step for step in heavy['steps'] if step.get('name') == 'Build full suite archive')['env']['BUILD'], build['run'])
+        # cas-bc38: the hosted 16 GB runner builds one rustc at a time so the two
+        # cas lib compiles stop overlapping; the slot keeps its own, wider cap.
+        self.assertEqual(archive['env']['CARGO_BUILD_JOBS'], '1')
+        shared = {k: v for k, v in archive['env'].items() if k != 'CARGO_BUILD_JOBS'}
+        self.assertEqual({k: heavy['env'][k] for k in shared}, shared)
+        self.assertEqual(heavy['env']['CARGO_INCREMENTAL'], '1')
+        self.assertLess(int(heavy['env']['CARGO_BUILD_JOBS']), 32)
+        self.assertEqual(heavy['runs-on'], ['self-hosted', 'Linux', 'X64', 'cas-ci-32core'])
+        # One slot-wide group per class, never one per run; a factory build
+        # waits apart so it never replaces a waiting main build.
+        for ref, group in (('refs/heads/main', 'soundwave-suite-archive'),
+                           ('refs/heads/gh-readonly-queue/main/pr-1', 'soundwave-suite-archive'),
+                           ('refs/heads/factory/w', 'soundwave-suite-archive-branch')):
+            self.assertEqual(self.gh_value(heavy['concurrency']['group'], {'github.ref': ref, 'github.run_id': '1'}), group)
+        self.assertIs(heavy['concurrency']['cancel-in-progress'], False)
+        self.assertNotIn('suite-archive-heavy', jobs['fast-validation']['needs'])
+        # Deleted jobs (cas-3222: 0 unique catches) stay deleted.
+        self.assertTrue({'fast-validation-docs', 'clippy', 'macos-check', 'fast-validation-suite-cache'}.isdisjoint(jobs))
+        route = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == 'route')['run']
+        output = self.root / 'route.output'
+        compiles = re.compile(r'\bcargo (build|check|clippy|test|doc|nextest archive)\b|run-verified-tests\.sh test|ci-test-impact\.py lane')
+        for ref in ('refs/heads/main', 'refs/heads/factory/w'):
+            push = {'EVENT_NAME': 'push', 'REF': ref, 'GITHUB_REF': ref, 'REPOSITORY': 'Richards-LLC/cassy',
+                    'SELF_HOSTED_ENABLED': '', 'GITHUB_OUTPUT': str(output)}
+            output.write_text('')
+            result = self.run_body(route, {**push, **self.route_env()})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            mode = dict(line.split('=', 1) for line in output.read_text().splitlines())['archive-mode']
+            self.assertEqual(mode, 'self-hosted', ref)
+            # Operator, 9:30 AM ET Dec 3: no push waits on the slot. While another
+            # run holds it, this push builds hosted at once.
+            output.write_text('')
+            result = self.run_body(route, {**push, **self.route_env(busy=True)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(dict(line.split('=', 1) for line in output.read_text().splitlines()), {'archive-mode': 'hosted'})
+            context = {'github.event_name': 'push', 'github.ref': ref, 'github.repository': 'Richards-LLC/cassy',
+                       'github.event.repository.fork': False, 'github.event.repository.default_branch': 'main',
+                       'inputs.full-set': False, 'needs.ci-diff.result': 'success',
+                       **{f'needs.ci-diff.outputs.{key}': value for key, value in {
+                           'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
+                           'journeys-check-needed': 'true', 'bridge-check-needed': 'true', 'script-tests-needed': 'true',
+                           'run-fast-validation': 'true', 'archive-mode': mode}.items()},
+                       'steps.job-receipt.outputs.reused': 'false', 'steps.classify-diff.outputs.rust-unaffected': 'false',
+                       'steps.late.outputs.skip': 'false', 'steps.cli-restore.outputs.restored': 'false'}
+            def compilers(adopted):
+                ctx = {**context, 'steps.heavy.outputs.adopted': adopted}
+                return {name for name, job in jobs.items() if self.gh_expr(job.get('if', 'true'), ctx)
+                        for step in job.get('steps', [])
+                        if compiles.search(step.get('run', '') + step.get('env', {}).get('BUILD', ''))
+                        and self.gh_expr(step.get('if', 'true'), ctx)}
+            self.assertEqual(compilers('true'), {'suite-archive-heavy'}, ref)
+            self.assertEqual(compilers('false'), {'fast-validation-suite-build', 'suite-archive-heavy'},
+                             'the hosted takeover compiles only when the slot produced no archive')
+
+    def test_factory_push_runs_no_build_rows_once_and_no_scoped_rust_cas_ceca(self):
+        jobs = self.ci()['jobs']
+        def runs(job, name, diff_class, event='push', ref='refs/heads/factory/w'):
+            context = {'needs.ci-diff.outputs.class': diff_class, 'github.event_name': event, 'github.ref': ref,
+                       'needs.ci-diff.outputs.script-tests-needed': 'false',
+                       'needs.ci-diff.outputs.rust-unaffected': 'false', 'inputs.full-set': False,
+                       'github.base_ref': 'epic/x', 'github.event.repository.default_branch': 'main'}
+            step = next(s for s in jobs[job]['steps'] if s.get('name') == name)
+            return self.gh_expr(jobs[job]['if'], context) and self.gh_expr(step.get('if', 'true'), context)
+        rows = 'Run no-build release gate rows'
+        for diff_class, owner in (('docs-only', 'docs-lint'), ('rust-touched', 'scoped-validation-fast')):
+            self.assertEqual([job for job in ('docs-lint', 'scoped-validation-fast', 'scoped-validation')
+                              if runs(job, rows, diff_class)], [owner], diff_class)
+        # A factory push's Rust, web and bridge checks are Fast Validation's.
+        fast = jobs['scoped-validation-fast']['steps']
+        self.assertEqual([s for s in fast if s.get('uses') == './.github/actions/setup-rust-linux'
+                          or s.get('working-directory') or 'cargo ' in s.get('run', '')], [])
+        self.assertTrue(runs('scoped-validation', rows, 'rust-touched', event='pull_request', ref='refs/pull/1/merge'))
+        # Factory fast rows already lint the same Markdown diff. Other events
+        # retain the standalone lint instead of losing their only owner.
+        self.assertFalse(runs('docs-lint', 'Markdown lint', 'docs-only'))
+        for event in ['pull_request', 'merge_group']:
+            self.assertTrue(runs('docs-lint', 'Markdown lint', 'docs-only', event=event, ref='refs/pull/1/merge'))
+        step = next(s for s in fast if s.get('name') == rows)
         bin_dir = self.root / 'bin';bin_dir.mkdir()
         calls = self.root / 'fast-rows.args'
         npm = bin_dir / 'npm'
@@ -621,239 +717,17 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         for base, expected in [('comparison-base', 'comparison-base'),
                                ('', 'origin/main'), ('0' * 40, 'origin/main')]:
             with self.subTest(fast_rows_base=base):
-                result = self.run_body(fast['run'], dict(
+                result = self.run_body(step['run'], dict(
                     PATH=f'{bin_dir}:{os.environ["PATH"]}', CALLS=str(calls),
                     BASE_SHA=base, ZERO_BASE_REF='origin/main'))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(calls.read_text().splitlines(), ['--fast-rows', '--base', expected])
-        failed = self.run_body(fast['run'], dict(
+        failed = self.run_body(step['run'], dict(
             PATH=f'{bin_dir}:{os.environ["PATH"]}', CALLS=str(calls),
             BASE_SHA='comparison-base', ZERO_BASE_REF='origin/main', GATE_STATUS='1'))
         self.assertNotEqual(failed.returncode, 0, 'failed rows must fail CI admission')
-        slim_jobs = {name: job for name, job in jobs.items() if name != 'full'}
-        self.assertEqual(
-            {job['name'] for job in slim_jobs.values()},
-            {'Classify CI diff', 'Docs Lint', 'Scoped Validation (fast)', 'Scoped Validation (factory/PR)',
-             'Scoped Validation — impact build', 'Scoped Validation — impact overrun',
-             'Scoped Validation — impact tests ${{ matrix.shard }}/${{ needs.lane-impact.outputs.shard-total }}',
-             'Scoped Validation — Commander journeys ${{ matrix.shard }}/${{ needs.ci-diff.outputs.journey-shard-total }}'},
-            'merge admission and the CI watchers read these exact check names')
-        # The impact build and its test shards route like every other lane job
-        # (cas-260e); overrun reporting and browser jobs stay hosted.
-        impact = {name: slim_jobs.pop(name) for name in ('lane-impact', 'lane-impact-overrun', 'lane-impact-tests', 'lane-journeys')}
-        self.assertEqual(impact['lane-impact-tests']['needs'], 'lane-impact')
-        local_jobs = ('lane-impact', 'lane-impact-tests')
-        self.assertEqual({job['runs-on'] for name, job in impact.items() if name not in local_jobs}, {'ubuntu-latest'})
-        slim_jobs.update({name: impact[name] for name in local_jobs})
-        for slim, unaffected in itertools.product(('true', ''), ('true', 'false')):
-            ctx = {'vars.CAS_LANE_SLIM': slim, 'needs.ci-diff.outputs.rust-unaffected': unaffected}
-            self.assertEqual(self.gh_expr(impact['lane-impact']['if'], ctx), slim == 'true' and unaffected == 'false')
-        for slim in ('true', '', 'false'):
-            ctx = {'vars.CAS_LANE_SLIM': slim, 'needs.ci-diff.outputs.class': 'rust-touched'}
-            self.assertEqual(self.gh_expr(jobs['full']['if'], ctx), slim != 'true', slim)
-            for name in ('ci-diff', 'scoped-validation-fast', 'scoped-validation'):
-                with self.subTest(job=name, slim=slim):
-                    self.assertEqual(self.gh_expr(slim_jobs[name]['if'], ctx), slim == 'true')
-        for name, job in slim_jobs.items():
-            with self.subTest(job=name):
-                runner = lambda route: self.gh_value(job['runs-on'], {'vars.CI_RUNNER_ROUTE': route})
-                self.assertEqual(runner('local'), local)
-                for off in ('', 'hosted', 'enabled'):
-                    self.assertEqual(runner(off), 'ubuntu-latest')
-        # cas-4d76: only the suite archive uses a heavy slot, and only on a
-        # route ci-diff never gives a factory push.
-        for name, job in ci['jobs'].items():
-            if name != 'suite-archive-heavy':
-                self.assertNotIn('cas-ci-32core', json.dumps(job.get('runs-on', '')), name)
 
-    def test_lane_build_step_retains_both_streams_without_masking_failure(self):
-        job = policy.load(self.root / '.github/workflows/lane.yml')['jobs']['lane-impact']
-        step = next(step for step in job['steps'] if step.get('id') == 'build')
-        self.assertEqual(step.get('shell'), 'bash')
-        body = step['run']
-        commands = self.root / 'bin'
-        commands.mkdir()
-        producer = commands / 'python3'
-        producer.write_text('#!/bin/sh\necho own >> "$CALLS"\nprintf \'%s\\n\' \'{"phase":"compile","seconds":7}\'\nprintf \'%s\\n\' \'{"phase":"tests","count":3}\' >&2\nexit "$FIXTURE_EXIT"\n')
-        producer.chmod(0o755)
-        cargo = commands / 'cargo'
-        cargo.write_text('#!/bin/sh\n[ "$*" = "tree --workspace --locked --target x86_64-unknown-linux-gnu" ]\n')
-        cargo.chmod(0o755)
-        calls = self.root / 'calls'
-        for status in (0, 17):
-            calls.write_text('')
-            result = self.run_body(body, dict(PATH=str(commands) + os.pathsep + os.environ['PATH'],
-                GITHUB_OUTPUT=str(self.root / 'outputs'), FIXTURE_EXIT=str(status), CALLS=str(calls)))
-            self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-            self.assertEqual(calls.read_text().splitlines(), ['own'])
-            log = self.root / 'target/ci-impact/build.log'
-            self.assertEqual(log.read_text().splitlines(),
-                ['{"phase":"compile","seconds":7}', '{"phase":"tests","count":3}'])
-            uploads = [step['with']['path'] for step in job['steps']
-                if step.get('uses', '').startswith('actions/upload-artifact@') and step.get('if') == 'always()']
-            self.assertTrue(any(log.is_relative_to(self.root / path) for path in uploads))
-
-    # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
-    def test_lane_runs_only_selected_commander_journeys_and_names_failures_cas_6a42(self):
-        """cas-6a42: cas-cab9 broke HUB-J12 yet passed its lane; the frozen
-        train's full run found it. A delivery touching hub-web src, e2e or dist
-        now runs the journeys journeys-for-diff.py selects, and a red one is named."""
-        jobs = policy.load(self.root / '.github/workflows/lane.yml')['jobs']
-        plan = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == 'journeys')
-        job = jobs['lane-journeys']
-        self.assertEqual(job['strategy']['matrix']['include'], '${{ fromJSON(needs.ci-diff.outputs.journey-shards) }}')
-        for slim, shards, expected in [('true', '[{"shard": 1}]', True), ('true', '[]', False),
-                                       ('true', '', False), ('', '[{"shard": 1}]', False)]:
-            self.assertEqual(self.gh_expr(job['if'], {'vars.CAS_LANE_SLIM': slim,
-                             'needs.ci-diff.outputs.journey-shards': shards}), expected)
-        environment = os.environ.copy()
-        for key in subprocess.check_output(['git', 'rev-parse', '--local-env-vars'], text=True).splitlines():
-            environment.pop(key, None)
-        git = lambda *args: subprocess.check_output(['git', '-C', str(self.root), *args], env=environment, text=True).strip()
-        calls, output = self.root / 'selector-calls', self.root / 'github-output'
-        files = {'scripts/journeys-for-diff.py': 'import json, os, sys\n'
-                 'open(os.environ["CALLS"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
-                 'print(json.dumps({"journeys": [{"id": i} for i in os.environ["SELECTED"].split()]}))\n',
-                 'hub-web/e2e/journeys/network-switch.journey.ts': 'test("HUB-J12 a", f);\ntest("HUB-J12 b", f);\n',
-                 'hub-web/e2e/journeys/reply-typed.journey.ts': 'test("HUB-J5 typed", f);\n'}
-        for name, text in files.items():
-            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / name).write_text(text)
-        git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'fixture@example.test')
-        git('add', '.'); git('commit', '-qm', 'base')
-        def select(changed, base=True):
-            start = git('rev-parse', 'HEAD')
-            (self.root / changed).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / changed).write_text('change\n')
-            git('add', '.'); git('commit', '-qm', changed)
-            calls.write_text(''); output.write_text('')
-            result = subprocess.run([shutil.which('bash'), '-euo', 'pipefail', '-c', plan['run']], cwd=self.root,
-                                    env={**environment, 'BASE_SHA': start if base else '', 'CALLS': str(calls),
-                                         'SELECTED': 'HUB-J12 HUB-J5', 'GITHUB_OUTPUT': str(output)},
-                                    text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            values = dict(line.split('=', 1) for line in output.read_text().splitlines())
-            return start, calls.read_text().splitlines(), json.loads(values['shards']), int(values['total'])
-        self.assertEqual(select('cas-cli/src/lib.rs')[1:], ([], [], 0), 'a non-web delivery runs no journeys')
-        start, argv, shards, total = select('hub-web/src/view.ts')
-        self.assertEqual((argv, total, [s['journeys'] for s in shards]), ([f'{start} HEAD'], 1, ['HUB-J12 HUB-J5']))
-        self.assertEqual(select('docs/notes.md', base=False)[1], ['--all'], 'an unknown base runs every journey')
-        # The run step passes the shard's filter and names each failing journey.
-        hub = self.root / 'hub-web'
-        bin_dir = self.root / 'bin'; bin_dir.mkdir()
-        for name, body in {'npx': ':', 'node': 'echo /fixture/chrome', 'ldd': 'echo libfixture.so',
-                           'npm': '[[ "$1" == run ]] || exit 0\nprintf "%s\\n" "$@" > "$CALLS"\nmkdir -p e2e/.results\n'
-                                  '[[ -z "$REPORT" ]] || printf %s "$REPORT" > e2e/.results/report.json\nexit "$STATUS"'}.items():
-            (bin_dir / name).write_text('#!/bin/bash\n' + body + '\n'); (bin_dir / name).chmod(0o755)
-        spec = lambda line, status: {'title': f'HUB-J12 part {line}', 'file': 'network-switch.journey.ts',
-                                     'line': line, 'tests': [{'status': status}]}
-        # Each failure is a GitHub ::error annotation: journey IDs in its title,
-        # spec location first in its message. A run without a report is red too.
-        for status, specs, red, named in [
-            (1, [spec(19, 'expected'), spec(593, 'unexpected')], True, [(['HUB-J12'], 'network-switch.journey.ts:593')]),
-            (0, [spec(19, 'expected')], False, []),
-            (1, None, True, [([], None)])]:
-            with self.subTest(status=status, specs=specs):
-                shutil.rmtree(hub / 'e2e/.results', ignore_errors=True)
-                report = json.dumps({'suites': [{'title': 'journeys', 'specs': [], 'suites': [{'specs': specs}]}]}) if specs else ''
-                result = subprocess.run([shutil.which('bash'), '-euo', 'pipefail', '-c', job['steps'][1]['run']], cwd=hub,
-                                        env={**environment, 'PATH': f'{bin_dir}:{environment["PATH"]}', 'CALLS': str(calls),
-                                             'GREP': shards[0]['grep'], 'REPORT': report, 'STATUS': str(status)},
-                                        text=True, capture_output=True)
-                self.assertEqual(result.returncode != 0, red, result.stdout + result.stderr)
-                argv = calls.read_text().splitlines()
-                self.assertEqual(argv[argv.index('--grep') + 1], shards[0]['grep'])
-                errors = [line[len('::error title='):].split('::', 1) for line in result.stdout.splitlines()
-                          if line.startswith('::error ')]
-                ids = [re.findall(r'\b[A-Z]+-J\d+\b', title) for title, _ in errors]
-                self.assertEqual([(i, message.split()[0] if i else None) for i, (_, message) in zip(ids, errors)], named)
-
-    def test_main_push_compiles_cas_once_on_one_warm_incremental_heavy_slot_cas_4d76(self):
-        """cas-4d76: a main push compiled cas about six times in parallel. Now
-        the suite archive is its one compile: on one capped, incremental heavy
-        slot, or on the hosted takeover when the slot is busy or offline."""
-        jobs = self.ci()['jobs']
-        archive, heavy = jobs['fast-validation-suite-build'], jobs['suite-archive-heavy']
-        build = next(step for step in archive['steps'] if step.get('name') == 'Build full suite archive')
-        # The heavy slot's archive is adopted in place of the hosted build: same inputs.
-        self.assertEqual(next(step for step in heavy['steps'] if step.get('name') == 'Build full suite archive')['run'], build['run'])
-        # cas-bc38: the hosted 16 GB runner builds one rustc at a time so the two
-        # cas lib compiles stop overlapping; the slot keeps its own, wider cap.
-        self.assertEqual(archive['env']['CARGO_BUILD_JOBS'], '1')
-        shared = {k: v for k, v in archive['env'].items() if k != 'CARGO_BUILD_JOBS'}
-        self.assertEqual({k: heavy['env'][k] for k in shared}, shared)
-        self.assertEqual(heavy['env']['CARGO_INCREMENTAL'], '1')
-        self.assertLess(int(heavy['env']['CARGO_BUILD_JOBS']), 32)
-        self.assertEqual(heavy['runs-on'], ['self-hosted', 'Linux', 'X64', 'cas-ci-32core'])
-        self.assertNotIn('${{', heavy['concurrency']['group'], 'one slot-wide group, not one per run')
-        self.assertIs(heavy['concurrency']['cancel-in-progress'], False)
-        self.assertNotIn('suite-archive-heavy', jobs['fast-validation']['needs'])
-        # Deleted jobs (cas-3222: 0 unique catches) stay deleted.
-        self.assertTrue({'fast-validation-docs', 'clippy', 'macos-check', 'fast-validation-suite-cache'}.isdisjoint(jobs))
-        route = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == 'route')['run']
-        output = self.root / 'route.output'; output.write_text('')
-        main_push = {'EVENT_NAME': 'push', 'REF': 'refs/heads/main', 'REPOSITORY': 'Richards-LLC/cassy',
-                     'SELF_HOSTED_ENABLED': '', 'GITHUB_OUTPUT': str(output)}
-        result = self.run_body(route, {**main_push, **self.route_env()})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        mode = dict(line.split('=', 1) for line in output.read_text().splitlines())['archive-mode']
-        self.assertEqual(mode, 'self-hosted')
-        # Operator, 9:30 AM ET Dec 3: no push waits on the slot. While another
-        # run holds it, this push builds hosted at once.
-        output.write_text('')
-        result = self.run_body(route, {**main_push, **self.route_env(busy=True)})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(dict(line.split('=', 1) for line in output.read_text().splitlines()), {'archive-mode': 'hosted'})
-        context = {'github.event_name': 'push', 'github.ref': 'refs/heads/main', 'github.repository': 'Richards-LLC/cassy',
-                   'github.event.repository.fork': False, 'github.event.repository.default_branch': 'main',
-                   'inputs.full-set': False, 'needs.ci-diff.result': 'success',
-                   **{f'needs.ci-diff.outputs.{key}': value for key, value in {
-                       'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
-                       'journeys-check-needed': 'true', 'bridge-check-needed': 'true', 'script-tests-needed': 'true',
-                       'run-fast-validation': 'true', 'archive-mode': mode}.items()},
-                   'steps.job-receipt.outputs.reused': 'false', 'steps.classify-diff.outputs.rust-unaffected': 'false',
-                   'steps.late.outputs.skip': 'false', 'steps.cli-restore.outputs.restored': 'false'}
-        compiles = re.compile(r'\bcargo (build|check|clippy|test|doc|nextest archive)\b|run-verified-tests\.sh test|ci-test-impact\.py lane')
-        def compilers(adopted):
-            ctx = {**context, 'steps.heavy.outputs.adopted': adopted}
-            return {name for name, job in jobs.items() if self.gh_expr(job.get('if', 'true'), ctx)
-                    for step in job.get('steps', []) if compiles.search(step.get('run', '')) and self.gh_expr(step.get('if', 'true'), ctx)}
-        self.assertEqual(compilers('true'), {'suite-archive-heavy'})
-        self.assertEqual(compilers('false'), {'fast-validation-suite-build', 'suite-archive-heavy'},
-                         'the hosted takeover compiles only when the slot produced no archive')
-
-    def test_lane_slim_is_off_by_default_and_only_slims_factory_pushes_cas_eac2(self):
-        jobs = self.ci()['jobs']
-        def runs(job, name, slim, fast, event='push', ref='refs/heads/factory/w'):
-            step = next(s for s in jobs[job]['steps'] if s.get('name') == name)
-            context = {
-                'needs.ci-diff.outputs.class': 'rust-touched',
-                'github.event_name': event, 'github.ref': ref, 'vars.CAS_LANE_SLIM': slim,
-                'needs.ci-diff.outputs.fast-admission': fast,
-                'needs.ci-diff.outputs.rust-unaffected': 'false'}
-            for key, value in jobs[job].get('env', {}).items():
-                context[f'env.{key}'] = str(self.gh_value(value, context)).lower()
-            return self.gh_expr(step['if'], context)
-        rust = 'Run change-scoped tests with impact evidence'
-        for job, name, fast in [
-            ('docs-lint', 'Run no-build release gate rows', 'true'),
-            ('scoped-validation-fast', 'Run no-build release gate rows', 'true'),
-            ('scoped-validation-fast', rust, 'true'),
-            ('scoped-validation', rust, 'false'),
-        ]:
-            with self.subTest(job=job, step=name):
-                self.assertTrue(runs(job, name, '', fast), 'unset CAS_LANE_SLIM keeps the lane as it was')
-                self.assertFalse(runs(job, name, 'true', fast))
-        self.assertTrue(runs('scoped-validation', rust, 'true', 'false', event='pull_request', ref='refs/pull/1/merge'))
-        # Factory fast rows already lint the same Markdown diff. Other events
-        # retain the standalone lint instead of losing their only owner.
-        for slim in ['', 'true']:
-            self.assertFalse(runs('docs-lint', 'Markdown lint', slim, 'true'))
-            for event in ['pull_request', 'merge_group']:
-                self.assertTrue(runs('docs-lint', 'Markdown lint', slim, 'true',
-                                     event=event, ref='refs/pull/1/merge'))
-
-    def test_release_fixtures_run_only_for_scripts_changes_in_both_lane_paths(self):
+    def test_release_fixtures_run_only_for_scripts_changes(self):
         scripts = ['test-release.sh', 'test-release-publish.sh', 'test-install-on-publish.sh', 'test-hub-pin.sh']
         calls = self.root / 'fixture-calls'
         for name in scripts:
@@ -862,11 +736,6 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
             script.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "${0##*/}" >> "$CALLS"\n'
                               '[[ "${FAIL_FIXTURE:-}" != "${0##*/}" ]]\n')
             script.chmod(0o755)
-        # Lane CI alone also runs the hosted-Commander deploy fixture (cas-7a33).
-        deploy = 'test-deploy-hub-release.py'
-        (self.root / 'scripts' / deploy).write_text(
-            'import os, sys\nopen(os.environ["CALLS"], "a").write(os.path.basename(__file__) + "\\n")\n'
-            'sys.exit(os.environ.get("FAIL_FIXTURE") == os.path.basename(__file__))\n')
         # Pre-push runs this suite with Git's repository-local variables set.
         # Keep both fixture Git commands and workflow bodies in this repository.
         environment = os.environ.copy()
@@ -892,25 +761,20 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
             path.write_text('fixture\n')
             git('add', changed)
             git('commit', '-qm', changed)
-            for workflow in ['ci.yml', 'lane.yml']:
-                with self.subTest(workflow=workflow, changed=changed):
-                    job = policy.load(self.root / '.github/workflows' / workflow)['jobs']['scoped-validation']
-                    steps = [s for s in job['steps'] if './scripts/test-release.sh' in s.get('run', '')]
-                    self.assertEqual(len(steps), 1, 'release fixtures must be wired once in the existing scoped job')
-                    step = steps[0]
-                    signal = {'steps.pr-dedupe.outputs.covered': 'false'}
-                    self.assertTrue(self.gh_expr(step['if'], signal))
-                    self.assertFalse(self.gh_expr(step['if'], {**signal, 'steps.pr-dedupe.outputs.covered': 'true'}))
+            with self.subTest(changed=changed):
+                job = policy.load(self.root / '.github/workflows/ci.yml')['jobs']['scoped-validation']
+                steps = [s for s in job['steps'] if './scripts/test-release.sh' in s.get('run', '')]
+                self.assertEqual(len(steps), 1, 'release fixtures must be wired once in the existing scoped job')
+                step = steps[0]
+                calls.write_text('')
+                result = run(step, base)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), expected)
+                if expected:
                     calls.write_text('')
-                    result = run(step, base)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    lane_only = [deploy] if expected and workflow == 'lane.yml' else []
-                    self.assertEqual(calls.read_text().splitlines(), expected + lane_only)
-                    if expected:
-                        calls.write_text('')
-                        result = run(step, base, scripts[1])
-                        self.assertNotEqual(result.returncode, 0, 'a red fixture must redden the lane')
-                        self.assertEqual(calls.read_text().splitlines(), scripts[:2])
+                    result = run(step, base, scripts[1])
+                    self.assertNotEqual(result.returncode, 0, 'a red fixture must redden the lane')
+                    self.assertEqual(calls.read_text().splitlines(), scripts[:2])
 
     def test_every_cache_summary_call_has_its_executable_skew_guard(self):
         sources = ['.github/actions/setup-rust-linux/action.yml', '.github/workflows/ci.yml', '.github/workflows/release.yml']
@@ -970,8 +834,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         bodies = [next(s['run'] for s in jobs['fast-validation-light']['steps']
                        if s.get('env', {}).get('VISUAL_QA_ARTIFACT_DIR')),
                   next(s['run'] for s in jobs['fast-validation-journeys']['steps']
-                       if s.get('working-directory') == 'hub-web'),
-                  policy.load(self.root / '.github/workflows/lane.yml')['jobs']['lane-journeys']['steps'][1]['run']]
+                       if s.get('working-directory') == 'hub-web')]
         for body, missing in itertools.product(bodies, (False, True)):
             with self.subTest(missing=missing, body=body[:25]):
                 calls = Path(values['CALLS']); calls.write_text('')
@@ -1164,8 +1027,7 @@ shutil.copyfile(os.environ['FIXTURE_INSTALLER'],sys.argv[sys.argv.index('-o')+1]
     def test_real_script_suite_action_runs_an_input_pr_and_installs_nothing_for_unrelated_pr(self):
         action = '.github/actions/run-script-suite-tests'
         jobs = self.ci()['jobs']
-        lane = policy.load(self.root / '.github/workflows/lane.yml')
-        for job in [jobs['scoped-validation-fast'], lane['jobs']['scoped-validation-fast'], jobs['fast-validation-light']]:
+        for job in [jobs['scoped-validation-fast'], jobs['fast-validation-light']]:
             self.assertEqual(sum(step.get('uses') == f'./{action}' for step in job['steps']), 1)
         admission = jobs['scoped-validation-fast']
         self.assertFalse(any(step.get('uses') == f'./{action}' for step in jobs['ci-diff']['steps']))
@@ -1488,7 +1350,7 @@ done
             self.assertTrue(installed.is_relative_to(temp))
             self.assertEqual(subprocess.run([installed, '--version'], env=env, capture_output=True, timeout=10).returncode, 0)
 
-        sites = [('ci', 'suite-archive-heavy'), ('lane', 'lane-impact'), ('lane', 'lane-impact-tests')]
+        sites = [('ci', 'suite-archive-heavy')] * 3
         with existing.open('r+b'), ThreadPoolExecutor(max_workers=len(sites)) as slots:
             list(slots.map(install, sites))
         self.assertEqual(existing.read_bytes(), Path(shutil.which('false')).read_bytes())

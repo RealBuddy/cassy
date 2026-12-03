@@ -32,9 +32,9 @@ on:
   # The protected-default merge queue creates a synthetic merged-tree ref. Its
   # required contexts must report on that ref or queue entries time out rather
   # than proving the tree that will actually land.
-  # cas-32e9: factory/** pushes start in lane.yml. A slim lane runs there
-  # alone; with CAS_LANE_SLIM unset, lane.yml calls this workflow, so the
-  # factory conditions below still apply to those pushes.
+  # cas-32e9 / cas-ceca: factory/** pushes start in lane.yml, which calls this
+  # workflow, so a factory push runs the same Fast Validation family as a
+  # main push and the factory conditions below apply to it.
   workflow_call:
     inputs:
       full-set:
@@ -104,6 +104,7 @@ jobs:
       fast-admission: ${{ steps.classify-diff.outputs.fast-admission }}
       fast-admission-reason: ${{ steps.classify-diff.outputs.fast-admission-reason }}
       archive-mode: ${{ steps.route.outputs.archive-mode }}
+      heavy-pickup-seconds: ${{ steps.route.outputs.heavy-pickup-seconds }}
       run-fast-validation: ${{ steps.tree-dedupe.outputs.run-fast-validation }}
       validating-run-id: ${{ steps.tree-dedupe.outputs.validating-run-id }}
       prior-run-url: ${{ steps.tree-dedupe.outputs.prior-run-url }}
@@ -141,6 +142,7 @@ jobs:
           || github.event_name == 'merge_group'
           || (github.event_name == 'push'
           && (github.ref == 'refs/heads/main'
+          || startsWith(github.ref, 'refs/heads/factory/')
           || startsWith(github.ref, 'refs/tags/'))))
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -151,9 +153,12 @@ jobs:
         # cas-dab7: only the suite archive may use the soundwave heavy slots;
         # every other job, and the archive's takeover, is hosted. cas-4d76: a
         # canonical main push routes there, a queue entry opts in, and either
-        # goes hosted at once while another run holds the slot.
+        # goes hosted at once while another run holds the slot. cas-ceca: a
+        # factory push routes there only while no run holds it, and a main
+        # push waits out a factory build, which yields to it.
         run: |
-          if [[ "$EVENT_NAME:$REF" == push:refs/heads/main && "$REPOSITORY" == Richards-LLC/cassy ]] \
+          if [[ ( "$EVENT_NAME:$REF" == push:refs/heads/main || "$EVENT_NAME:$REF" == push:refs/heads/factory/* ) \
+                && "$REPOSITORY" == Richards-LLC/cassy ]] \
               || [[ "$EVENT_NAME" == merge_group && "$SELF_HOSTED_ENABLED" == local ]]; then
             ./scripts/heavy-suite-archive.sh route
           else
@@ -172,6 +177,7 @@ jobs:
           || github.event_name == 'merge_group'
           || (github.event_name == 'push'
           && (github.ref == 'refs/heads/main'
+          || startsWith(github.ref, 'refs/heads/factory/')
           || startsWith(github.ref, 'refs/tags/'))))
         name: Check for successful merge-queue validation of this tree
         env:
@@ -224,7 +230,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Run no-build release gate rows
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/') && vars.CAS_LANE_SLIM != 'true'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/')
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
@@ -266,7 +272,6 @@ jobs:
           fi
 
       - name: Validate release-note drafts
-        if: vars.CAS_LANE_SLIM != 'true' || github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/factory/')
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
@@ -327,31 +332,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/cas-x86_64-unknown-linux-gnu.tar.gz" -C "$bin_dir"
           HOME="$RUNNER_TEMP/cas-home" "$bin_dir/cas" sync agents-md --check
 
-  # Factory pushes and PRs that do not target the protected default branch get
-  # one cheap target-scoped lane. Main PRs use the full required lanes below;
-  # do not spend an additional runner on this redundant subset there.
-  #
-  # MERGE-LATENCY CONTRACT (cas-3e14). This lane is not a required check, but it
-  # is the last check to report on a factory PR, so a merge that waits for all
-  # checks waits for this one. Measured on PR #479: the push-event copy of this
-  # job spent 4m39s in `cargo check` and 3m49s in the scoped test binary on a
-  # docs-only diff — 8m28s of Rust work the required lanes had already
-  # classified as unnecessary — and the PR merged 9 seconds after it finished.
-  # Two things keep that from recurring, both fail-closed:
-  #   1. the same shared diff classifier the required lanes use, so a
-  #      Rust-unaffected diff skips Rust work here too; and
-  #   2. a dedupe gate that stands down only when an open PR's head is exactly
-  #      this SHA, i.e. the PR event is validating the identical commit.
-  # The factory/** push trigger itself stays. Factory branches are integrated
-  # into epic branches by a supervisor `git merge --no-ff` with no PR, so this
-  # push lane is the only validation those commits ever get; removing it would
-  # create a merge path with no validation at all.
-  # cas-eac2 (operator D1, D2): repository variable CAS_LANE_SLIM, off by
-  # default. Off, lanes run as before. 'true' runs the no-build fast rows
-  # once in lane.yml and drops broad Rust tests from factory pushes. Park
-  # reads focused-test receipts; local fast-row receipts are only feedback.
-  # PRs are unaffected, and unsetting the variable is the one-setting rollback.
-
+  # Factory pushes get the no-build fast rows and the selected script suites
+  # here; PRs and non-main pushes get the script suites. cas-ceca: Rust, web
+  # and bridge checks for a factory push run in the Fast Validation family
+  # below, exactly as for a main push, so nothing here compiles.
   scoped-validation-fast:
     name: Scoped Validation (fast)
     if: >-
@@ -370,13 +354,9 @@ jobs:
       group: scoped-validation-fast-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    env:
-      LEGACY_SCOPED: ${{ needs.ci-diff.outputs.class != 'docs-only' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/') }}
     steps:
       - uses: actions/checkout@v5
         with:
-          # A slim factory push builds nothing that needs the submodules.
-          submodules: ${{ vars.CAS_LANE_SLIM == 'true' && 'false' || 'recursive' }}
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -385,12 +365,12 @@ jobs:
         with:
           base-sha: ${{ needs.ci-diff.outputs.comparison-base }}
 
-      # This cheap step runs even when builds route to the full tier or a PR.
       - name: Run no-build release gate rows
         if: >-
-          env.LEGACY_SCOPED == 'true' && (vars.CAS_LANE_SLIM != 'true')
+          needs.ci-diff.outputs.class != 'docs-only' && github.event_name == 'push'
+          && startsWith(github.ref, 'refs/heads/factory/')
         env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -402,188 +382,37 @@ jobs:
           fi
           ./scripts/release-gate.sh --fast-rows --base "$comparison_base"
 
-      - name: Detect runner lock fixture changes
-        if: >-
-          env.LEGACY_SCOPED == 'true'
-        id: runner-lock-diff
-        env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          runner_base="$BASE_SHA"
-          if [[ -z "$runner_base" || "$runner_base" =~ ^0+$ ]] \
-            || ! git rev-parse --verify --quiet "$runner_base^{commit}" >/dev/null; then
-            runner_base="$(git merge-base HEAD "origin/$DEFAULT_BRANCH")"
-          fi
-          changed=false
-          changed_paths="$(git diff --name-only "$runner_base" HEAD -- \
-            'scripts/cassy-actions-*' 'scripts/test-cassy-actions-*' \
-            'scripts/install-cassy-actions-runner.sh')"
-          if [[ -n "$changed_paths" ]]; then
-            changed=true
-          fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-
-      - name: Test runner cache job lock lifecycle
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (steps.runner-lock-diff.outputs.changed == 'true')
-        run: ./scripts/test-cassy-actions-cache-job-lock.sh
-
-      - name: Test runner repository registration arguments
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (steps.runner-lock-diff.outputs.changed == 'true')
-        run: ./scripts/test-cassy-actions-runner-registration.sh
-
-      - name: Report full-tier routing
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission != 'true')
-        env:
-          FAST_ADMISSION_REASON: ${{ needs.ci-diff.outputs.fast-admission-reason }}
-        run: >-
-          echo "Fast tier skipped: $FAST_ADMISSION_REASON;
-          Scoped Validation (factory/PR) owns this delta."
-
-      # Node test inputs can live outside the package (e.g. visual-qa.mjs).
-      # Both scoped tiers consume the path signal before accepting a lane.
-      - name: Typecheck and test Commander web assets
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.web-check-needed == 'true')
-        working-directory: hub-web
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
-
-      - name: Build and test the Slack bridge
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.bridge-check-needed == 'true')
-        working-directory: slack-bridge
-        run: |
-          npm ci
-          npm test
-          npm run build
-
-      - uses: ./.github/actions/setup-rust-linux
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-        with:
-          cache-key: scoped-validation-fast
-
-      - uses: ./.github/actions/setup-native-test-deps
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-
-      - name: Install nextest
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-        uses: taiki-e/install-action@nextest
-
-      - name: Run change-scoped tests with impact evidence
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (needs.ci-diff.outputs.fast-admission == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true' && vars.CAS_LANE_SLIM != 'true')
-        env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.before }}
-          ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ github.token }}
-          ZIG: ${{ github.workspace }}/.context/zig/zig
-        run: |
-          if [[ -f scripts/cas-test-targets.py ]]; then
-            python3 scripts/cas-test-targets.py cas-cli --check
-          fi
-          if [[ -x scripts/ci-test-impact.py ]]; then
-            python3 scripts/ci-test-impact.py history
-            python3 scripts/ci-test-impact.py run
-          else
-            scripts/run-verified-tests.sh nextest run --workspace --no-fail-fast
-          fi
-          mkdir -p target/ci-impact
-          cargo tree --workspace --locked --target x86_64-unknown-linux-gnu > target/ci-impact/aws-lc.log 2>&1
-          if grep -q 'aws-lc-rs v' target/ci-impact/aws-lc.log; then cat target/ci-impact/aws-lc.log; exit 1; fi
-
-      - name: Publish CI impact evidence
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (always())
-        uses: actions/upload-artifact@v6
-        with:
-          name: ci-test-impact-${{ github.run_id }}-scoped-fast
-          path: target/ci-impact/
-          if-no-files-found: ignore
-
-      - name: Report Rust test ownership
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (vars.CAS_LANE_SLIM == 'true' && needs.ci-diff.outputs.rust-unaffected != 'true')
-        run: >-
-          echo "No Rust tests ran here: worker focused-test receipts at this
-          SHA (checked at park) and the merge-queue full suite own them."
-          >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Report sccache stats
-        # A slim factory push compiles nothing; there is no cache to report.
-        if: >-
-          env.LEGACY_SCOPED == 'true' && (always() && vars.CAS_LANE_SLIM != 'true')
-        run: |
-          if [[ -x ./scripts/ci-sccache-summary.sh ]]; then
-            ./scripts/ci-sccache-summary.sh "Scoped Validation (fast)"
-          else
-            echo "::notice title=sccache stats::scripts/ci-sccache-summary.sh is absent at this checkout; skipping cache reporting."
-          fi
-
+  # PRs that do not target the protected default branch get one cheap
+  # target-scoped lane. Main PRs use the full required lanes below; do not
+  # spend an additional runner on this redundant subset there. Factory pushes
+  # stopped running it with cas-ceca: Fast Validation covers them.
   scoped-validation:
     name: Scoped Validation (factory/PR)
     if: >-
       !inputs.full-set && (needs.ci-diff.outputs.class != 'docs-only'
-      && ((github.event_name == 'pull_request'
+      && github.event_name == 'pull_request'
       && github.base_ref != github.event.repository.default_branch)
-      || (github.event_name == 'push'
-      && startsWith(github.ref, 'refs/heads/factory/'))))
     needs: ci-diff
     permissions:
       contents: read
       actions: read
-      # Read-only PR metadata for the dedupe gate below. Nothing writes.
-      pull-requests: read
-    # cas-59d3: key on the PULL REQUEST (falling back to the branch ref for
-    # push events) and cancel superseded runs. Keying on the head SHA put every
-    # push in its own group, so a rapid second push left the first run's full
-    # validation consuming runners for work that could never be merged —
-    # measured on PR #482, where macOS Check sat queued ~5min and the suite
-    # archive build ~8min behind superseded runs of the same PR. Cancelling is
-    # safe for required checks: merging requires the checks on the PR's CURRENT
-    # head, which the newest run supplies, and a cancelled run always belonged
-    # to a head that can no longer be merged. Keying by ref for pushes means a
-    # factory branch only ever cancels its own older commit, never another
-    # branch's.
+    # cas-59d3: key on the PULL REQUEST and cancel superseded runs. Keying on
+    # the head SHA put every push in its own group, so a rapid second push left
+    # the first run's validation consuming runners for work that could never
+    # be merged (PR #482). Merging requires the checks on the PR's CURRENT head,
+    # which the newest run supplies.
     concurrency:
-      group: scoped-validation-${{ github.event.pull_request.number || github.ref }}
+      group: scoped-validation-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
-          # A slim factory push builds nothing that needs the submodules.
-          submodules: ${{ (github.event_name == 'push' && vars.CAS_LANE_SLIM == 'true') && 'false' || 'recursive' }}
+          submodules: recursive
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      # Stand down only when the PR event is already validating this exact
-      # commit: for a default-branch PR that is the strictly stronger required
-      # Fast Validation tier, and for an epic-targeted PR it is this same lane.
-      # Anything else — no PR, a PR whose head has moved on, an unparseable
-      # answer, or an API failure — runs the lane. The guard absorbs those cases
-      # itself and always exits 0, so it deliberately does NOT fail open with
-      # `continue-on-error`: a guard that genuinely broke should redden this
-      # lane rather than quietly decide for itself.
-      - id: pr-dedupe
-        name: Skip when a pull request event validates this head SHA
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/check-ci-pr-event-coverage.sh
-
-      # Every factory push is already admitted in the fast job, independently
-      # of build routing and PR deduplication. This copy serves scoped PRs.
       - name: Run no-build release gate rows
-        if: github.event_name != 'push'
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
@@ -598,13 +427,9 @@ jobs:
           ./scripts/release-gate.sh --fast-rows --base "$comparison_base"
 
       - name: Test portable installer fixtures
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
         run: ./scripts/test-cas-install.sh
 
       - name: Test release and install script fixtures
-        if: steps.pr-dedupe.outputs.covered != 'true'
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base }}
         run: |
@@ -626,7 +451,6 @@ jobs:
 
       - name: Detect runner lock fixture changes
         id: runner-lock-diff
-        if: github.event_name != 'push' && steps.pr-dedupe.outputs.covered != 'true'
         env:
           BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.before }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -649,13 +473,8 @@ jobs:
         if: steps.runner-lock-diff.outputs.changed == 'true'
         run: ./scripts/test-cassy-actions-cache-job-lock.sh
 
-      # PRs and larger pushes own these checks here; small factory pushes
-      # already ran them in scoped-validation-fast.
       - name: Typecheck and test Commander web assets
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.web-check-needed == 'true'
+        if: needs.ci-diff.outputs.web-check-needed == 'true'
         working-directory: hub-web
         run: |
           npm ci
@@ -663,10 +482,7 @@ jobs:
           npm test
 
       - name: Build and test the Slack bridge
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.bridge-check-needed == 'true'
+        if: needs.ci-diff.outputs.bridge-check-needed == 'true'
         working-directory: slack-bridge
         run: |
           npm ci
@@ -674,37 +490,21 @@ jobs:
           npm run build
 
       - uses: ./.github/actions/setup-rust-linux
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
         with:
           cache-key: scoped-validation
 
       - uses: ./.github/actions/setup-native-test-deps
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
 
       - name: Install nextest
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
         uses: taiki-e/install-action@nextest
 
       - name: Run change-scoped tests with impact evidence
-        if: >-
-          steps.pr-dedupe.outputs.covered != 'true'
-          && (github.event_name != 'push' || needs.ci-diff.outputs.fast-admission != 'true')
-          && needs.ci-diff.outputs.rust-unaffected != 'true'
-          && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: needs.ci-diff.outputs.rust-unaffected != 'true'
         env:
-          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BASE_SHA: ${{ needs.ci-diff.outputs.comparison-base || github.event.pull_request.base.sha }}
           ZERO_BASE_REF: origin/${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
           ZIG: ${{ github.workspace }}/.context/zig/zig
@@ -731,26 +531,14 @@ jobs:
           if-no-files-found: ignore
 
       - name: Report why no Rust work ran
-        if: >-
-          steps.pr-dedupe.outputs.covered == 'true'
-          || needs.ci-diff.outputs.rust-unaffected == 'true'
-          || (github.event_name == 'push' && vars.CAS_LANE_SLIM == 'true')
+        if: needs.ci-diff.outputs.rust-unaffected == 'true'
         env:
-          PR_COVERED: ${{ steps.pr-dedupe.outputs.covered }}
           DIFF_CLASS: ${{ needs.ci-diff.outputs.class }}
-          LANE_SLIM: ${{ vars.CAS_LANE_SLIM }}
         run: |
-          if [[ "$PR_COVERED" == "true" ]]; then
-            echo "Skipped: a pull request event is validating this exact head SHA." >> "$GITHUB_STEP_SUMMARY"
-          elif [[ "$LANE_SLIM" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then
-            echo "Skipped: CAS_LANE_SLIM; worker focused-test receipts (checked at park) and the merge-queue full suite own Rust." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Skipped: diff class '$DIFF_CLASS' is Rust-unaffected." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "Skipped: diff class '$DIFF_CLASS' is Rust-unaffected." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report sccache stats
-        # A slim factory push compiles nothing; there is no cache to report.
-        if: always() && (github.event_name != 'push' || vars.CAS_LANE_SLIM != 'true')
+        if: always()
         run: |
           # Version skew (cas-3e14): the workflow can come from a newer main
           # while the checkout is an older head that predates this script.
@@ -961,6 +749,7 @@ jobs:
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
@@ -1116,6 +905,7 @@ jobs:
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     permissions:
@@ -1210,6 +1000,7 @@ jobs:
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
     needs: [ci-diff]
     runs-on: ubuntu-latest
@@ -1269,8 +1060,8 @@ jobs:
           DIFF_CLASS: ${{ steps.classify-diff.outputs.class }}
         run: echo "Rust suite archive build skipped for $DIFF_CLASS diff."
 
-      # cas-dab7 / cas-4d76: a main push or merge-queue run routed to the
-      # heavy slot adopts its upload. A slot not picked up within 15 seconds
+      # cas-dab7 / cas-4d76 / cas-ceca: a main, factory or merge-queue run
+      # routed to the heavy slot adopts its upload. A slot not picked up within 15 seconds
       # (busy or offline), not done within 10 minutes, or ending without the
       # archive is taken over here.
       - name: Adopt the heavy-slot archive
@@ -1280,6 +1071,7 @@ jobs:
           && needs.ci-diff.outputs.archive-mode == 'self-hosted') }}
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAVY_PICKUP_SECONDS: ${{ needs.ci-diff.outputs.heavy-pickup-seconds }}
         run: ./scripts/heavy-suite-archive.sh adopt
 
       - if: >-
@@ -1433,10 +1225,12 @@ jobs:
   # cas-dab7 / cas-4d76: the suite archive builds on ONE soundwave heavy slot,
   # whose persistent target directory is the warm cache, with incremental
   # compilation on so a cas-cli/src edit recompiles only what changed. It is
-  # the single cas compile of a main push. One build at a time (concurrency),
-  # Nice=10 from the runner unit, CARGO_BUILD_JOBS capped. ci-diff routes a run
-  # here only while no other run holds the slot, so it never queues a backlog;
-  # a burst's other pushes build hosted at once. Fast Validation
+  # the single cas compile of a main or factory push. One build at a time
+  # (concurrency), Nice=10 from the runner unit, CARGO_BUILD_JOBS capped.
+  # ci-diff routes a run here only while no other run holds the slot, so it
+  # never queues a backlog; a burst's other pushes build hosted at once.
+  # cas-ceca: a main push ignores a factory holder, and the factory build
+  # yields the slot to it (scripts/heavy-suite-archive.sh build). Fast Validation
   # does not need this job, so a slot that is busy, offline, slow or red never
   # holds the required check: fast-validation-suite-build adopts this upload
   # or builds the archive hosted itself (scripts/heavy-suite-archive.sh).
@@ -1450,8 +1244,10 @@ jobs:
       && github.event.repository.fork == false
     needs: [ci-diff]
     runs-on: [self-hosted, Linux, X64, cas-ci-32core]
+    # cas-ceca: factory runs wait in their own group, so a pending factory
+    # build never replaces a pending main build (one pending job per group).
     concurrency:
-      group: soundwave-suite-archive
+      group: ${{ startsWith(github.ref, 'refs/heads/factory/') && 'soundwave-suite-archive-branch' || 'soundwave-suite-archive' }}
       cancel-in-progress: false
     timeout-minutes: 10
     continue-on-error: true
@@ -1479,7 +1275,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Richards-LLC/cassy
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
-            push:refs/heads/main) ;;
+            push:refs/heads/main | push:refs/heads/factory/*) ;;
             merge_group:refs/heads/gh-readonly-queue/*) test "$SELF_HOSTED_ENABLED" = local ;;
             *) echo "self-hosted route received an untrusted run: $GITHUB_EVENT_NAME $GITHUB_REF" >&2; exit 1 ;;
           esac
@@ -1490,6 +1286,7 @@ jobs:
         id: late
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAVY_PICKUP_SECONDS: ${{ needs.ci-diff.outputs.heavy-pickup-seconds }}
         run: ./scripts/heavy-suite-archive.sh late
 
       - name: Set up shared self-hosted Rust toolchain
@@ -1529,19 +1326,26 @@ jobs:
             python3 scripts/ci-archive-measure.py install
           fi
 
+      # cas-ceca: a factory build stops as soon as a main or queue heavy job
+      # waits for the slot; this run's hosted job then builds its archive.
       - name: Build full suite archive
+        id: build
         if: steps.late.outputs.skip != 'true'
-        run: *suite-archive-command
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELF_HOSTED_ENABLED: ${{ vars.CI_RUNNER_ROUTE }}
+          BUILD: *suite-archive-command
+        run: ./scripts/heavy-suite-archive.sh build
 
       - name: Package CLI runner
-        if: steps.late.outputs.skip != 'true'
+        if: steps.late.outputs.skip != 'true' && steps.build.outputs.yielded != 'true'
         run: |
           tar -C "${CARGO_TARGET_DIR:-target}/debug" \
             --transform='s,^cas$,target/debug/cas,' \
             -czf fast-validation-suite-runner.tar.gz cas
 
       - name: Upload full suite archive and CLI runner
-        if: steps.late.outputs.skip != 'true'
+        if: steps.late.outputs.skip != 'true' && steps.build.outputs.yielded != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: fast-validation-suite-archive
@@ -1573,6 +1377,7 @@ jobs:
       || github.event_name == 'merge_group'
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
       && needs.fast-validation-suite-build.outputs.shards != '[]'
     needs: [ci-diff, fast-validation-suite-build]
@@ -1773,6 +1578,7 @@ jobs:
       && github.base_ref == github.event.repository.default_branch)
       || (github.event_name == 'push'
       && (github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/heads/factory/')
       || startsWith(github.ref, 'refs/tags/'))))
     needs:
       - ci-diff
@@ -1803,11 +1609,15 @@ jobs:
       statuses: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      FACTORY_TREE_RECEIPT: >-
+        ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/factory/')
+        && needs.ci-diff.outputs.class != 'docs-only' && needs.ci-diff.outputs.run-fast-validation == 'true' }}
     steps:
       # Collection and repair publication share this hosted rollup. Writable
       # credentials never enter the shard/test jobs or checkout's Git config.
       - uses: actions/checkout@v5
-        if: inputs.full-set || github.event_name == 'merge_group'
+        if: inputs.full-set || github.event_name == 'merge_group' || env.FACTORY_TREE_RECEIPT == 'true'
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
@@ -1946,13 +1756,17 @@ jobs:
         env:
           VALIDATING_RUN_ID: ${{ needs.ci-diff.outputs.validating-run-id }}
           PRIOR_RUN_URL: ${{ needs.ci-diff.outputs.prior-run-url }}
+          REUSE_SOURCE: ${{ needs.ci-diff.outputs.reuse-source }}
         run: |
-          echo "::notice title=Fast Validation deduplicated::Skipped the main-push suite because merge-queue run $VALIDATING_RUN_ID already validated this exact tree: $PRIOR_RUN_URL"
-          echo "Fast Validation reused successful merge-queue run [$VALIDATING_RUN_ID]($PRIOR_RUN_URL)." >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Fast Validation deduplicated::Skipped the main-push suite because $REUSE_SOURCE run $VALIDATING_RUN_ID already validated this exact tree: $PRIOR_RUN_URL"
+          echo "Fast Validation reused successful $REUSE_SOURCE run [$VALIDATING_RUN_ID]($PRIOR_RUN_URL)." >> "$GITHUB_STEP_SUMMARY"
 
+      # cas-ceca: a green factory push publishes the same exact-tree receipt,
+      # so the main push of an identical merged tree reuses it. The factory
+      # tree carries the workflow that validated it, as a queue tree does.
       - id: merge-queue-tree
         name: Compute successful merge-queue tree receipt
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || env.FACTORY_TREE_RECEIPT == 'true'
         run: |
           tree_hash="$(git rev-parse 'HEAD^{tree}')"
           echo "hash=$tree_hash" >> "$GITHUB_OUTPUT"
@@ -1962,7 +1776,7 @@ jobs:
             > merge-queue-validation-receipt.txt
 
       - name: Publish successful merge-queue tree receipt
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || env.FACTORY_TREE_RECEIPT == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: merge-queue-validated-tree-${{ steps.merge-queue-tree.outputs.hash }}

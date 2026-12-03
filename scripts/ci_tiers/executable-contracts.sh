@@ -178,60 +178,6 @@ else
     fail=$((fail + 1))
 fi
 
-coverage_guard="$repo_root/scripts/check-ci-pr-event-coverage.sh"
-if [[ -x "$coverage_guard" ]]; then
-    coverage_tmp="$(mktemp -d)"
-    mkdir -p "$coverage_tmp/bin"
-    cat >"$coverage_tmp/bin/gh" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"${FAKE_GH_LOG:?}"
-case "${FAKE_GH_MODE:?}" in
-  hit) printf '%s\n' '479' ;;
-  miss) printf '\n' ;;
-  garbage) printf '%s\n' 'not-a-number' ;;
-  error) exit 1 ;;
-  *) exit 2 ;;
-esac
-EOF
-    chmod +x "$coverage_tmp/bin/gh"
-
-    run_coverage() {
-        local mode="$1" event="${2:-push}"
-        local output="$coverage_tmp/$mode.$event.output"
-        : >"$output"
-        GITHUB_OUTPUT="$output" GITHUB_EVENT_NAME="$event" GITHUB_SHA=deadbeefcafe \
-            GITHUB_REPOSITORY=example/repo FAKE_GH_MODE="$mode" \
-            FAKE_GH_LOG="$coverage_tmp/gh.log" \
-            PATH="$coverage_tmp/bin:$PATH" "$coverage_guard" >/dev/null
-        cat "$output"
-    }
-
-    : >"$coverage_tmp/gh.log"
-    hit_coverage="$(run_coverage hit)"
-    require_text "$hit_coverage" 'covered=true' 'an open PR on this exact head SHA dedupes the push copy'
-    require_text "$hit_coverage" 'pr-number=479' 'dedupe records which pull request covers the commit'
-    require_text "$(<"$coverage_tmp/gh.log")" 'commits/deadbeefcafe/pulls' 'coverage lookup asks about the exact head commit'
-    require_text "$(<"$coverage_tmp/gh.log")" 'select(.head.sha == "deadbeefcafe")' 'coverage lookup accepts only a PR whose head is this commit'
-    require_text "$(<"$coverage_tmp/gh.log")" 'select(.state == "open")' 'coverage lookup ignores closed pull requests'
-
-    for mode in miss garbage error; do
-        require_absent "$(run_coverage "$mode")" 'covered=true' "$mode pull-request evidence fails closed to running the lane"
-    done
-    require_absent "$(run_coverage hit pull_request)" 'covered=true' 'a pull request event never dedupes itself'
-
-    no_repo_output="$coverage_tmp/no-repo.output"
-    : >"$no_repo_output"
-    GITHUB_OUTPUT="$no_repo_output" GITHUB_EVENT_NAME=push GITHUB_SHA=deadbeefcafe \
-        GITHUB_REPOSITORY="" FAKE_GH_MODE=hit FAKE_GH_LOG="$coverage_tmp/gh.log" \
-        PATH="$coverage_tmp/bin:$PATH" "$coverage_guard" >/dev/null
-    require_absent "$(<"$no_repo_output")" 'covered=true' 'a missing repository slug fails closed to running the lane'
-
-    rm -rf "$coverage_tmp"
-else
-    printf 'FAIL PR event coverage guard is executable\n'
-    fail=$((fail + 1))
-fi
-
 classifier="$repo_root/scripts/classify-ci-diff.sh"
 fast_classifier="$repo_root/scripts/classify-fast-admission.sh"
 if [[ -x "$fast_classifier" ]]; then
@@ -474,6 +420,8 @@ case "${FAKE_GH_MODE:?}:$*" in
   merge-in-progress:*actions/runs/790*) printf '%s\n' '{"event":"merge_group","status":"in_progress","conclusion":null,"html_url":"https://example.test/actions/runs/790"}' ;;
   merge-wrong-event:*actions/artifacts*) printf '%s\n' '{"artifacts":[{"expired":false,"workflow_run":{"id":791}}]}' ;;
   merge-wrong-event:*actions/runs/791*) printf '%s\n' '{"event":"push","status":"completed","conclusion":"success","html_url":"https://example.test/actions/runs/791"}' ;;
+  factory-hit:*actions/artifacts*) printf '%s\n' '{"artifacts":[{"expired":false,"workflow_run":{"id":792}}]}' ;;
+  factory-hit:*actions/runs/792*) printf '%s\n' '{"event":"push","head_branch":"factory/loyal-owl-35","status":"completed","conclusion":"success","html_url":"https://example.test/actions/runs/792"}' ;;
   miss:*actions/artifacts*) printf '%s\n' '{"artifacts":[]}' ;;
   error:*) exit 1 ;;
   *) exit 2 ;;
@@ -524,6 +472,9 @@ for mode in miss merge-in-progress merge-wrong-event error; do
 done
 
 require_text "$merge_hit_output" 'reuse-source=merge-queue' 'main-push reuse names the merge-queue receipt'
+factory_hit_output="$(run_merge_queue_guard factory-hit)"
+require_text "$factory_hit_output" 'run-fast-validation=false' 'a green factory push of the same tree skips main-push Fast Validation'
+require_text "$factory_hit_output" 'reuse-source=factory' 'main-push reuse names the factory receipt'
 
 non_queue_output="$guard_tmp/queue-non-pr-ref.output"
 : >"$non_queue_output"
