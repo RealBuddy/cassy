@@ -52,8 +52,9 @@ pub(super) async fn answer<R: SessionReadModel>(
 ) -> Response {
     let headers = request.headers().clone();
     let uri = request.uri().path().to_owned();
-    // Handing an agent a credential is a management action.
-    let scope = Scope::FactoryManage;
+    // cas-bd5d: every paired device may answer, as it may send any message:
+    // Save and Decline need message:send, the scope every pairing holds.
+    let scope = Scope::MessageSend;
     let context = match authorize(&state, HubAction::Mutation, scope, &headers, "POST", &uri) {
         Ok(Some(context)) => context,
         Ok(None) => return with_cors(unauthorized(), &headers),
@@ -265,10 +266,25 @@ fn save(
             format!("Secret {name} declined"),
         ),
     };
+    // cas-bd5d: the same name and reason asked again in this session is the
+    // same request; this answer settles every open copy of it too.
+    let key = cas_store::secret_request_key(&request);
+    let repeats: Vec<i64> = queue
+        .conversation_open_attention(session, "*")
+        .map_err(|error| Refusal::Storage(error.into()))?
+        .into_iter()
+        .filter(|row| row.id != notification_id && key.is_some() && cas_store::secret_request_key(row) == key)
+        .map(|row| row.id)
+        .collect();
     let reply = crate::ops::fleet::enqueue_commander_message_with_client_ref(
         &cas_dir, session, "supervisor", &text, Some(&summary), false, Some(notification_id), None, attribution,
     )
     .map_err(Refusal::Storage)?;
+    for repeat in repeats {
+        if let Err(error) = queue.ack(repeat) {
+            tracing::warn!(%error, %session, repeat, "cas-bd5d: a repeated secret request could not be settled");
+        }
+    }
     if let Outcome::Saved(_, AutoDelete::AfterUse) = outcome
         && let Err(error) = secret_auto_delete::bind_reply(&cas_dir, notification_id, reply.id())
     {

@@ -1,0 +1,3 @@
+### Fixed — Commander
+
+- **Any paired device can answer a secret request, and one answer clears its repeats** — Was: Save securely and Decline both needed a pairing with `factory:manage`, so on a device paired without it every answer was refused, the request stayed open and its card never left Needs you. Now: Save and Decline need only `message:send`, the scope a pairing needs to send any message, and one Save or Decline settles every identical request (same name and reason) from that session, in the queue and after a reload, including the same request asked again afterwards. A request with a new reason still asks again.

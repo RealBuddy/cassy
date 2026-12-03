@@ -326,7 +326,7 @@ pub use prompt_queue_store::{
     PROMPT_RETRY_MAX_AGE_SECS, PendingReason, PromptQueueStore, PromptRetentionSweep,
     PromptRetryDisposition, QUIET_MESSAGE_MARKER, QueueOrigin, QueuedPrompt,
     RELAY_OPERATOR_ESCALATION_DEDUPE_PREFIX, RelayAlertState, RetriedPrompt,
-    SqlitePromptQueueStore, SurfacingSource, UndeliveredLifecycleRelay,
+    SqlitePromptQueueStore, SurfacingSource, secret_request_key, UndeliveredLifecycleRelay,
     WORKER_PEER_MESSAGE_BURST_LIMIT, WakeAttempt, WorkerPeerMessageEnqueue, fits_hook_surface,
     hook_surface_cost, inbox_signal_file_name, is_routing_id, missing_prompt_queue_columns,
     read_inbox_signal, repair_legacy_prompt_queue_schema, reply_confirms_delivered_message,
