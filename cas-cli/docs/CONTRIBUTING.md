@@ -3557,8 +3557,8 @@ leaves explicit unresolved identities and keeps the lane red. Lane receipts are
 published as `lane-impact-*`, outside the selector's failure history.
 The merge queue calls `full-validation.yml` and its reusable `ci.yml` graph:
 advisory preflight, one job for script/CI tiers, Commander web and the Slack bridge,
-changed-web journeys in two shards and the Rust archive with three
-disjoint shards (cas-9037: a run fits GitHub Free's 20 concurrent hosted jobs). Every selected producer, the default-feature
+changed-web journeys in two shards and the Rust archive with up to six
+disjoint shards (cas-6758). Every selected producer, the default-feature
 queue check and repair-publication step must pass. The outer `Fast Validation`
 context passes only when the graph succeeds. Complete native logs and repair
 issues preserve the first failure without retries or test exclusions.
