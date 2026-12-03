@@ -74,9 +74,8 @@ pub fn check(project_root: &Path, user_cas_dir: Option<&Path>) -> Vec<Contradict
         }
     }
 
-    let load = |cas_dir: &Path| crate::config::Config::load(cas_dir).ok().map(|config| config.factory());
-    let project = load(project_root.join(".cas").as_path());
-    if let (Some(project), Some(user)) = (&project, user_cas_dir.filter(|dir| dir.join("config.toml").exists()).and_then(load)) {
+    let project = stored_factory(project_root.join(".cas").as_path());
+    if let (Some(project), Some(user)) = (&project, user_cas_dir.filter(|dir| dir.join("config.toml").exists()).and_then(stored_factory)) {
         for (key, user_list, project_list) in [
             ("factory.worker_denied_clis", &user.worker_denied_clis, &project.worker_denied_clis),
             ("factory.worker_denied_mcp_tools", &user.worker_denied_mcp_tools, &project.worker_denied_mcp_tools),
@@ -103,6 +102,27 @@ pub fn check(project_root: &Path, user_cas_dir: Option<&Path>) -> Vec<Contradict
         }
     }
     found
+}
+
+/// The factory settings a `.cas` directory holds, read the way `Config::load`
+/// resolves them (TOML, YAML-only keys merged in, else YAML, else defaults)
+/// but without its YAML migration, merged save or rename: the doctor writes
+/// nothing. `None` when the stored config does not parse.
+fn stored_factory(cas_dir: &Path) -> Option<crate::config::FactoryConfig> {
+    use crate::config::Config;
+    let read = |name: &str| std::fs::read_to_string(cas_dir.join(name)).ok();
+    let config = match (read("config.toml"), read("config.yaml")) {
+        (Some(toml_text), yaml_text) => {
+            let mut config: Config = toml::from_str(&toml_text).ok()?;
+            if let Some(yaml) = yaml_text.and_then(|text| serde_yaml::from_str::<Config>(&text).ok()) {
+                config.merge_missing(&yaml);
+            }
+            config
+        }
+        (None, Some(yaml_text)) => serde_yaml::from_str(&yaml_text).ok()?,
+        (None, None) => Config::default(),
+    };
+    Some(config.factory())
 }
 
 /// CLI entry: print each contradiction; fail when there is any.
@@ -132,6 +152,23 @@ mod tests {
         found.iter().map(|c| (c.kind, c.source.clone())).collect()
     }
 
+    /// Every file under `dir` with its bytes, so a run can be shown to write nothing.
+    fn snapshot(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(next) = pending.pop() {
+            for entry in std::fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        files
+    }
+
     #[test]
     fn doctor_flags_planted_contradictions_and_passes_cassy_own_files() {
         let _env = crate::test_support::TestEnvGuard::temp_home();
@@ -144,6 +181,10 @@ mod tests {
         std::fs::create_dir(root.join(".cas")).unwrap();
         std::fs::write(root.join(".cas/config.toml"), "[factory]\nworker_denied_clis = [\"gh\"]\nworker_denied_mcp_tools = [\"*vercel*\", \"mcp__github__*\"]\n").unwrap();
         std::fs::write(user.path().join("config.toml"), "[factory]\n").unwrap();
+        // A stale YAML beside TOML is what `Config::load` merges, saves and renames.
+        for cas_dir in [root.join(".cas"), user.path().to_path_buf()] {
+            std::fs::write(cas_dir.join("config.yaml"), "theme:\n  variant: minions\n").unwrap();
+        }
         std::fs::create_dir_all(root.join(".claude/skills/neon-database")).unwrap();
         std::fs::write(
             root.join(".claude/skills/neon-database/SKILL.md"),
@@ -151,7 +192,9 @@ mod tests {
         )
         .unwrap();
 
+        let before = (snapshot(root), snapshot(user.path()));
         let found = check(root, Some(user.path()));
+        assert_eq!((snapshot(root), snapshot(user.path())), before, "the doctor wrote to a config directory");
         assert_eq!(
             kinds(&found),
             [
