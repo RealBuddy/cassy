@@ -430,7 +430,15 @@ pub(super) fn recover_expired_claim_with_probes(
     let agents = core.open_agent_store().map_err(|e| e.to_string())?;
     let caller = agents.get(&core.get_agent_id().map_err(|e| e.to_string())?).map_err(|e| store_refusal(&e))?;
     let Ok(owner) = agents.get(&dispatch.owner_agent_id) else {
-        return Ok(dispatch.clone());
+        // GH #2363: a retired owner's expired hold is adopted by its claimed
+        // local successor here, before the retry reads the dispatch, so a
+        // TimedOut hold is not left to a retry that never launches it and the
+        // retry's refusal names the dispatch's real state.
+        return if caller.role == cas_types::AgentRole::Supervisor {
+            launch_dispatch(&core.cas_root, &dispatch.id, None)
+        } else {
+            Ok(dispatch.clone())
+        };
     };
     // GH #2405: one supervisor's session can hold several live identities. The
     // owner stays the dispatch's owner; a live sibling of the same factory
@@ -447,7 +455,16 @@ pub(super) fn recover_expired_claim_with_probes(
         return Ok(dispatch.clone());
     }
     let Some(child) = dispatch.verifier_agent_id.as_deref().and_then(|id| agents.get(id).ok()) else {
-        return Ok(dispatch.clone());
+        // GH #2492/#2453: a hold that never bound a verifier (an expired
+        // Pending dispatch that a close retry persisted as TimedOut) has no
+        // verifier to protect, so the owner's retry reopens it. A recorded
+        // verifier that is unreadable keeps its claim.
+        return if dispatch.verifier_agent_id.is_none() {
+            cas_store::recover_expired_dead_verifier_dispatch(&core.cas_root, &dispatch.id, &owner, None, now)
+                .map_err(|e| store_refusal(&e))
+        } else {
+            Ok(dispatch.clone())
+        };
     };
     let machine = cas_types::Agent::get_or_generate_machine_id();
     let daemon_owned = child.metadata.get(OWNER_KEY) == Some(&dispatch.id);
@@ -466,7 +483,7 @@ pub(super) fn recover_expired_claim_with_probes(
                 .is_some_and(|expected| read_starttime(pid).is_some_and(|actual| actual != expected))
         });
     if !confirmed_dead { return Ok(dispatch.clone()); }
-    cas_store::recover_expired_dead_verifier_dispatch(&core.cas_root, &dispatch.id, &owner, &child, now)
+    cas_store::recover_expired_dead_verifier_dispatch(&core.cas_root, &dispatch.id, &owner, Some(&child), now)
         .map_err(|e| store_refusal(&e))
 }
 

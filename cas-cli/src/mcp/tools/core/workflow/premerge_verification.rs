@@ -1647,7 +1647,12 @@ impl CasCore {
                         target_advance,
                     }));
                 }
-                let dispatch = automatic::recover_expired_claim(self, dispatch).map_err(fail)?;
+                let dispatch = automatic::recover_expired_claim(self, dispatch).map_err(|error| {
+                    premerge_verification_refusal(format!(
+                        "task {}: merge held on verification dispatch {} ({:?}); its expired hold was not recovered: {error}. {}",
+                        task.id, dispatch.id, dispatch.state, automatic::recovery(&self.cas_root, dispatch),
+                    ))
+                })?;
                 let dispatch = &dispatch;
                 if matches!(
                     dispatch.state,
@@ -2338,7 +2343,7 @@ pub(crate) mod tests {
                 agents.heartbeat(&child.id).unwrap();
                 assert!(agents.get(&child.id).unwrap().last_heartbeat > observed_child.last_heartbeat);
                 let fenced = cas_store::recover_expired_dead_verifier_dispatch(
-                    &root, &dispatch.id, &observed_owner, &observed_child,
+                    &root, &dispatch.id, &observed_owner, Some(&observed_child),
                     before.deadline_at + chrono::Duration::seconds(1),
                 ).unwrap();
                 assert_eq!(serde_json::to_value(fenced).unwrap(), serde_json::to_value(before).unwrap(), "{case}");
@@ -2397,7 +2402,7 @@ pub(crate) mod tests {
                 stale_legacy.metadata.insert("pid_starttime".into(), "456".into());
                 for (observed_owner, observed_child) in [(&stale_owner, &child), (&owner, &stale_child), (&owner, &stale_legacy)] {
                     let fenced = cas_store::recover_expired_dead_verifier_dispatch(&root, &dispatch.id,
-                        observed_owner, observed_child, chrono::Utc::now()).unwrap();
+                        observed_owner, Some(observed_child), chrono::Utc::now()).unwrap();
                     assert_eq!(serde_json::to_value(fenced).unwrap(), serde_json::to_value(&before).unwrap());
                 }
             }
