@@ -68,7 +68,7 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
     true
 }
 
-/// Whether the call is a worker's `neonctl` (the production-database rail) and the refusal for a
+/// Whether the call reaches a production database (the H-17 rail) and the refusal for a
 /// factory worker's tool call, or `None` when it may run.
 pub(super) fn denial(input: &HookInput, tool: &str, cas_root: Option<&Path>) -> Option<(bool, String)> {
     if !crate::harness_policy::is_factory_agent(input) || !crate::harness_policy::is_worker(input) {
@@ -79,8 +79,10 @@ pub(super) fn denial(input: &HookInput, tool: &str, cas_root: Option<&Path>) -> 
     if tool == "Bash" {
         let command = tool_input?.get("command")?.as_str()?;
         let invocations = super::pre_tool::shell_invocations(command);
-        if invocations.iter().any(|(name, args)| neon_cli_writes(name, args, input, cas_root)) {
-            return Some((true, cli_refusal("neonctl")));
+        if invocations.iter().any(|(name, args)| neon_cli_reaches_production(name, args, input, cas_root))
+            || names_foreign_neon_endpoint(command, Path::new(&input.cwd))
+        {
+            return Some((true, production_database_refusal()));
         }
         return denied_cli(&policy, &invocations).map(|cli| (false, cli_refusal(&cli)));
     }
@@ -153,7 +155,40 @@ fn denied_cli(policy: &WorkerDenials, invocations: &[(String, Vec<String>)]) -> 
         .find(|runs| policy.denies_cli(runs))
 }
 
-fn neon_cli_writes(
+/// The `.env.cas-db` that the supervisor's `db_branch_create` wrote into this worker's worktree.
+fn own_copy_env(cwd: &Path) -> Option<String> {
+    cwd.ancestors().find_map(|dir| std::fs::read_to_string(dir.join(crate::db_branch::ENV_FILE)).ok())
+}
+
+/// The Neon compute endpoints (`ep-…` host labels, pooler or direct) that `text` names.
+fn neon_endpoints(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let host_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    lower
+        .match_indices(".neon.tech")
+        .filter_map(|(at, _)| {
+            let host = &lower[lower[..at].trim_end_matches(host_char).len()..at];
+            let label = host.split('.').next()?;
+            label.starts_with("ep-").then(|| label.trim_end_matches("-pooler").to_string())
+        })
+        .collect()
+}
+
+/// Whether a worker's command names a Neon database endpoint other than its own copy's.
+/// Without the operator's credential a hook cannot tell which branch an endpoint serves,
+/// so every other endpoint counts as production: psql, pg_dump, an ORM or a script alike.
+fn names_foreign_neon_endpoint(command: &str, cwd: &Path) -> bool {
+    let named = neon_endpoints(command);
+    if named.is_empty() {
+        return false;
+    }
+    let own = own_copy_env(cwd).map(|env| neon_endpoints(&env)).unwrap_or_default();
+    named.iter().any(|endpoint| !own.contains(endpoint))
+}
+
+/// Whether a worker's `neonctl` call writes to, or fetches credentials for, a branch
+/// that is not known to be non-production.
+fn neon_cli_reaches_production(
     name: &str,
     args: &[String],
     input: &HookInput,
@@ -184,12 +219,13 @@ fn neon_cli_writes(
             continue;
         }
         let (flag, inline) = arg.split_once('=').map_or((arg, None), |(flag, value)| (flag, Some(value)));
-        if matches!(flag, "--yes" | "-y" | "--no-color" | "--debug" | "--verbose") {
+        if matches!(flag, "--yes" | "-y" | "--no-color" | "--debug" | "--verbose"
+            | "--pooled" | "--prisma" | "--extended" | "--psql") {
             continue;
         }
         if !matches!(flag, "--project-id" | "--org-id" | "--branch" | "--branch-id" | "--branch-name"
             | "--name" | "--database-name" | "--role-name" | "--output" | "-o" | "--context"
-            | "--config-dir" | "--api-key" | "--api-host" | "--endpoint-id") {
+            | "--config-dir" | "--api-key" | "--api-host" | "--endpoint-id" | "--endpoint-type" | "--ssl") {
             unresolved = true;
             continue;
         }
@@ -203,11 +239,20 @@ fn neon_cli_writes(
             _ => {}
         }
     }
-    if words.first().is_none_or(|group| matches!(*group, "connection-string" | "schema-diff" | "me" | "completion"))
-        || words.get(1).is_some_and(|verb| matches!(*verb, "list" | "ls" | "get" | "show" | "schema-diff")) {
+    // A connection string carries the branch's password, so fetching one is judged like a write.
+    let group = words.first().copied();
+    let credentials = matches!(group, Some("connection-string" | "cs"));
+    if !credentials
+        && (group.is_none_or(|group| matches!(group, "schema-diff" | "me" | "completion"))
+            || words.get(1).is_some_and(|verb| matches!(*verb, "list" | "ls" | "get" | "show" | "schema-diff")))
+    {
         return false;
     }
-    let positional = (words.first() == Some(&"branches")).then(|| words.get(2).copied()).flatten();
+    let positional = match group {
+        Some("branches") => words.get(2).copied(),
+        Some("connection-string" | "cs") => words.get(1).copied(),
+        _ => None,
+    };
     if unresolved || (positional.is_some() && branch.is_some() && positional != branch) {
         return true;
     }
@@ -233,7 +278,10 @@ fn neon_cli_writes(
             }
         }
     }
-    !known_nonproduction
+    let own_copy = own_copy_env(Path::new(&input.cwd)).is_some_and(|env| {
+        env.lines().any(|line| line == format!("CAS_DB_BRANCH={branch}") || line == format!("CAS_DB_BRANCH_ID={branch}"))
+    });
+    !known_nonproduction && !own_copy
 }
 
 /// The command a package runner executes, if `name` is one.
@@ -305,6 +353,16 @@ fn cli_refusal(cli: &str) -> String {
          supervisor owns this access. {} The list is \
          factory.worker_denied_clis, which only the operator changes.",
         blocker_steps(&format!("need {cli}"), NEED)
+    )
+}
+
+fn production_database_refusal() -> String {
+    format!(
+        "🚫 PRODUCTION DATABASE (GH #907): factory workers do not change a production Neon \
+         branch, fetch its credentials, or connect to any Neon database but their own copy. \
+         The supervisor's db_branch_create makes that copy and writes its DATABASE_URL to \
+         .env.cas-db in your worktree. {}",
+        blocker_steps("db branch for <task-id>", NEED)
     )
 }
 

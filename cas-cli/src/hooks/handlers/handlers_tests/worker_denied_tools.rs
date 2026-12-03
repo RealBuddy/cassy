@@ -117,6 +117,11 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
         "vercel ls; neonctl projects delete demo",
         "npx -y neonctl@latest projects delete demo",
         "sh -c 'neonctl databases delete --name app'",
+        "neonctl --project-id demo connection-string main",
+        "sh -c 'neonctl connection-string main'",
+        "neonctl cs br-recorded-production --pooled",
+        "neonctl connection-string",
+        "neonctl roles get-password --role-name app --branch main",
     ] {
         assert!(refused(bash(command, home.path()), Some(&cas_root)).contains(&"H-17"), "{command}");
     }
@@ -130,8 +135,6 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
         "neonctl branches list --project-id=demo --output json",
         "neonctl branches schema-diff main br-qa",
         "neonctl --project-id demo branches schema-diff main br-qa",
-        "neonctl --project-id demo connection-string main",
-        "sh -c 'neonctl connection-string main'",
         "npx -y neonctl@latest --project-id demo branches list",
     ] {
         assert!(flagged(handle_pre_tool_use(&bash(command, home.path()), Some(&cas_root)).unwrap()), "{command}: only a production mutation is the rail");
@@ -169,6 +172,49 @@ fn a_worker_neonctl_write_is_refused_as_the_production_rail() {
     assert!(denial(handle_pre_tool_use(&read, Some(&cas_root)).unwrap()).is_none());
 }
 
+/// Production database reach: a credential fetch and a client aimed at a foreign Neon endpoint.
+const PRODUCTION_REACH: &[&str] = &[
+    "neonctl connection-string main",
+    "psql 'postgresql://app:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
+    "pg_dump -h ep-prod-1.us-east-2.aws.neon.tech -U app neondb",
+    "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
+];
+
+/// cas-1d65: a worker reaches only the copy db_branch_create wrote to its `.env.cas-db`. A
+/// production credential fetch and a client aimed at another Neon endpoint are the H-17 rail.
+#[test]
+fn a_worker_reaches_only_its_own_database_copy() {
+    let (_env, home) = role_env("worker");
+    let worktree = tempfile::tempdir().unwrap();
+    std::fs::write(
+        worktree.path().join(".env.cas-db"),
+        "DATABASE_URL='postgresql://app:fixture@ep-copy-2.us-east-2.aws.neon.tech/neondb'
+CAS_DB_BRANCH=cas-cas-1d65-1
+CAS_DB_BRANCH_ID=br-copy-2
+",
+    )
+    .unwrap();
+    let cwd = worktree.path().join("web");
+    std::fs::create_dir_all(&cwd).unwrap();
+    for command in PRODUCTION_REACH {
+        let reason = denial(handle_pre_tool_use(&bash(command, &cwd), None).unwrap()).expect(command);
+        assert!(crate::gates::codes_in(&reason).contains(&"H-17"), "{command}");
+        assert!(!reason.contains("fixture"), "the refusal never echoes a credential");
+    }
+    for command in [
+        "neonctl connection-string cas-cas-1d65-1 --pooled",
+        "neonctl cs br-copy-2",
+        "psql 'postgresql://app:fixture@ep-copy-2-pooler.us-east-2.aws.neon.tech/neondb' -c 'insert into t values (1)'",
+        "psql postgresql://app:fixture@localhost/app -c 'delete from t'",
+    ] {
+        let output = handle_pre_tool_use(&bash(command, &cwd), None).unwrap();
+        assert!(denial(output).is_none(), "{command}");
+    }
+    let elsewhere = tempfile::tempdir().unwrap();
+    let output = handle_pre_tool_use(&bash("neonctl cs br-copy-2", elsewhere.path()), None).unwrap();
+    assert!(denial(output).is_some(), "another worktree's copy is not this worker's");
+}
+
 /// Supervisors and non-factory sessions are unaffected.
 #[test]
 fn a_supervisor_and_a_plain_session_may_run_default_denied_clis() {
@@ -178,9 +224,9 @@ fn a_supervisor_and_a_plain_session_may_run_default_denied_clis() {
             env.remove("CAS_AGENT_ROLE");
             env.remove("CAS_FACTORY_SESSION");
         }
-        for (_, command) in WRAPPED_CLIS {
+        for command in WRAPPED_CLIS.iter().map(|(_, command)| command).chain(PRODUCTION_REACH) {
             let output = handle_pre_tool_use(&bash(command, home.path()), None).unwrap();
-            assert!(denial(output).is_none());
+            assert!(denial(output).is_none(), "{command}");
         }
         let output = handle_pre_tool_use(
             &input("mcp__claude_ai_Vercel__list_deployments", json!({}), home.path()),
