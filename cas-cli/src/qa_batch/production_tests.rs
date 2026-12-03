@@ -25,8 +25,9 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     git(repo, &["push", "-q", "origin", "main"]);
     let base = git(repo, &["rev-parse", "HEAD"]);
     git(repo, &["checkout", "-qb", "factory/worker"]);
-    std::fs::write(repo.join("index.html"), "<h1>Ranking</h1>\n").unwrap();
-    git(repo, &["add", "index.html"]);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/index.html"), "<h1>Ranking</h1>\n").unwrap();
+    git(repo, &["add", "src/index.html"]);
     git(repo, &["commit", "-qm", "feat(cas-rendered): ranking"]);
     let anchor = git(repo, &["rev-parse", "HEAD"]);
     git(repo, &["commit", "--allow-empty", "-qm", "refresh candidate"]);
@@ -72,8 +73,8 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let receive = |head: &str, build: &str, cited: Option<&str>| {
         let ledger = repo.join("LEDGER.md");
         let (counts, row) = match cited {
-            Some(path) => ("PASS=1; NOT EXERCISED=0", format!("| M01 | /ranking/ [expanded] | Ranking visible (index.html:1) | visible: Ranking | PASS | real-build | {path} | - |")),
-            None => ("PASS=0; NOT EXERCISED=1", "| M01 | /ranking/ [expanded] | Ranking visible (index.html:1) | not run | NOT EXERCISED: browser unavailable | real-build | - | - |".into()),
+            Some(path) => ("PASS=1; NOT EXERCISED=0", format!("| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | visible: Ranking | PASS | real-build | {path} | - |")),
+            None => ("PASS=0; NOT EXERCISED=1", "| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | not run | NOT EXERCISED: browser unavailable | real-build | - | - |".into()),
         };
         std::fs::write(&ledger, format!(
             "schema: 2\nbuild: {build}\ncovers: cas-rendered\ncells=1; FAIL=0; {counts}\nlabels: real-build=1\n{}\n{row}\n", crate::qa_ledger::HEADER,
@@ -117,12 +118,12 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         })
     };
     let pinned = format!("gh pr merge 7 --squash --match-head-commit {source}");
-    configure("[qa]\napi_paths=['index.html']\n");
+    configure("[qa]\napi_paths=['src/index.html']\n");
     admit().unwrap();
     // cas-ab22: a delivery outside qa.user_facing_paths, or under a `!` exclusion, is not rendered work.
     configure("[qa]\nuser_facing_paths=['web/**']\n");
     admit().unwrap();
-    configure("[qa]\nuser_facing_paths=['**/*.html', '!index.html']\n");
+    configure("[qa]\nuser_facing_paths=['**/*.html', '!src/**']\n");
     admit().unwrap();
     configure("[factory]\nepic_base_branch='staging'\n");
     admit().unwrap();
@@ -134,7 +135,7 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         assert_eq!(fields.next(), Some(format!("candidate_sha={source}").as_str()));
     };
     refused();
-    configure("[qa]\nuser_facing_paths=['*.html', '!dist/**']\n");
+    configure("[qa]\nuser_facing_paths=['src/**']\n");
     refused();
     configure("");
     for role in ["supervisor", "worker"] {
