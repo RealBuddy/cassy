@@ -2081,11 +2081,17 @@ pub fn release_failed_verifier_dispatch(
 
 pub const AUTOMATIC_PREMERGE_OWNER_KEY: &str = "automatic_premerge_dispatch";
 
+/// Release one expired Claimed or TimedOut dispatch back to Pending so a
+/// replacement verifier can claim it. `dead_child` is the positively dead
+/// local verifier snapshot. `None` is a dispatch that never bound a verifier
+/// (an expired Pending hold that a close retry persisted as TimedOut): there
+/// is no verifier whose ownership could be taken. A recorded verifier that
+/// the caller could not read is not `None`; it keeps its claim.
 pub fn recover_expired_dead_verifier_dispatch(
     cas_dir: &Path,
     dispatch_id: &str,
     owner: &Agent,
-    dead_child: &Agent,
+    dead_child: Option<&Agent>,
     now: DateTime<Utc>,
 ) -> Result<VerificationDispatch> {
     let store = SqliteVerificationStore::open(cas_dir)?;
@@ -2101,39 +2107,51 @@ pub fn recover_expired_dead_verifier_dispatch(
             owner.pid_starttime.map(|v| v as i64), owner.factory_session, owner.metadata.get("pid_starttime")],
         |row| row.get(0),
     )?;
-    let child_matches: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND name='task-verifier'
-         AND agent_type='sub_agent' AND role='standard' AND parent_id=?2
-         AND machine_id IS ?3 AND registered_at=?4 AND status=?5 AND pid IS ?6
-         AND pid_starttime IS ?7 AND factory_session IS ?8
-         AND json_extract(metadata,'$.pid_starttime') IS ?9
-         AND json_extract(metadata,'$.automatic_premerge_dispatch') IS ?10
-         AND last_heartbeat=?11)",
-        params![dead_child.id, owner.id, dead_child.machine_id, dead_child.registered_at.to_rfc3339(),
-            dead_child.status.to_string(), dead_child.pid, dead_child.pid_starttime.map(|v| v as i64),
-            dead_child.factory_session, dead_child.metadata.get("pid_starttime"),
-            dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY), dead_child.last_heartbeat.to_rfc3339()],
-        |row| row.get(0),
-    )?;
+    let child_matches: bool = match dead_child {
+        Some(dead_child) => tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND name='task-verifier'
+             AND agent_type='sub_agent' AND role='standard' AND parent_id=?2
+             AND machine_id IS ?3 AND registered_at=?4 AND status=?5 AND pid IS ?6
+             AND pid_starttime IS ?7 AND factory_session IS ?8
+             AND json_extract(metadata,'$.pid_starttime') IS ?9
+             AND json_extract(metadata,'$.automatic_premerge_dispatch') IS ?10
+             AND last_heartbeat=?11)",
+            params![dead_child.id, owner.id, dead_child.machine_id, dead_child.registered_at.to_rfc3339(),
+                dead_child.status.to_string(), dead_child.pid, dead_child.pid_starttime.map(|v| v as i64),
+                dead_child.factory_session, dead_child.metadata.get("pid_starttime"),
+                dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY), dead_child.last_heartbeat.to_rfc3339()],
+            |row| row.get(0),
+        )?,
+        None => true,
+    };
     let task_active: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND status IN ('in_progress','awaiting_merge','blocked'))",
         [&dispatch.task_id], |row| row.get(0),
     )?;
     // GH #2405: the child's own unanswered question is not a verdict. It
     // exited after asking, so its expired claim is as dead as an errored one.
-    let unanswered_question: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM (SELECT status,status_detail,agent_id,provenance FROM verifications
-         WHERE dispatch_id=?1 ORDER BY created_at DESC,id DESC LIMIT 1)
-         WHERE status='error' AND status_detail='supervisor_call' AND agent_id=?2 AND provenance='task_verifier')",
-        params![dispatch_id, dead_child.id], |row| row.get(0),
-    )?;
+    let unanswered_question: bool = match dead_child {
+        Some(dead_child) => tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM (SELECT status,status_detail,agent_id,provenance FROM verifications
+             WHERE dispatch_id=?1 ORDER BY created_at DESC,id DESC LIMIT 1)
+             WHERE status='error' AND status_detail='supervisor_call' AND agent_id=?2 AND provenance='task_verifier')",
+            params![dispatch_id, dead_child.id], |row| row.get(0),
+        )?,
+        None => false,
+    };
+    let verifier_matches = match dead_child {
+        Some(dead_child) => {
+            (dead_child.machine_id.as_deref() == Some(machine.as_str())
+                || (dead_child.machine_id.is_none()
+                    && dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY).map(String::as_str) == Some(dispatch_id)))
+                && dispatch.verifier_agent_id.as_deref() == Some(dead_child.id.as_str())
+        }
+        None => dispatch.verifier_agent_id.is_none(),
+    };
     if !owner_matches || !child_matches || !task_active
         || owner.machine_id.as_deref() != Some(machine.as_str())
-        || !(dead_child.machine_id.as_deref() == Some(machine.as_str())
-            || (dead_child.machine_id.is_none()
-                && dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY).map(String::as_str) == Some(dispatch_id)))
+        || !verifier_matches
         || dispatch.owner_agent_id != owner.id
-        || dispatch.verifier_agent_id.as_deref() != Some(dead_child.id.as_str())
         || !matches!(dispatch.state, VerificationDispatchState::Claimed | VerificationDispatchState::TimedOut)
         || dispatch.deadline_at > now
         || latest_for_dispatch(&tx, &dispatch)?.as_ref().map(|d| d.id.as_str()) != Some(dispatch_id)
@@ -2154,7 +2172,7 @@ pub fn recover_expired_dead_verifier_dispatch(
         "Expired verifier claim released: its local verifier is dead or no longer progressing",
     ).with_metadata(serde_json::json!({
         "code":"expired_verifier_claim_recovered", "dispatch_id":dispatch_id,
-        "owner":owner.id, "previous_verifier":dead_child.id,
+        "owner":owner.id, "previous_verifier":dispatch.verifier_agent_id,
         "previous_capability":dispatch.capability_id, "previous_state":dispatch.state,
         "previous_deadline":dispatch.deadline_at,
     })))?;
