@@ -3751,5 +3751,12 @@ mod tests {
         let added = instructions.split("supervisors add ").nth(1).map(|rest| rest.trim_end_matches('.')).unwrap_or_default();
         assert_eq!(listed(worker), WORKER_TOOLS, "{instructions}");
         assert_eq!([listed(worker), listed(added)].concat(), SUPERVISOR_TOOLS, "{instructions}");
+
+        // No published tool description sends agents to a Grep tool they lack.
+        let grep_tool = regex::Regex::new(r"\bGrep\b").unwrap();
+        for tool in crate::mcp::tools::service::CasService::tool_definitions_for_build() {
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(!grep_tool.is_match(description), "{}: {description}", tool.name);
+        }
     }
 }
