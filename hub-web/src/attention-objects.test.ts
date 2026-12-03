@@ -115,6 +115,19 @@ describe("secret request (cas-1996)", () => {
     expect(history.waiting().map((item) => item.notification_id)).toEqual([81, 84]);
   });
 
+  it("waits for a re-ask the hub sends after the answer; a repeat asked before it stays settled (cas-948d7)", () => {
+    const history = new ConversationHistory();
+    const session = "patient-cobra-61";
+    const key = (id: number) => reply(id, "secret", "The prod backend needs it.", { summary: "SCHOOL_OF_BOTS_API_KEY" });
+    history.reply(key(80), at(9, 0), session);
+    history.reply(key(81), at(9, 1), session);
+    history.hydrateSend({ notification_id: 90, target: "atlas-sup", text: "Secret SCHOOL_OF_BOTS_API_KEY saved.", state: "acknowledged", stamped: true, reply_to: 80, device_id: "d", session, at: new Date(at(9, 2)).toISOString() });
+    expect(history.waiting()).toEqual([]);
+    // The saved file was auto-deleted, so the hub lets the agent's re-ask through.
+    history.reply(key(100), at(10, 0), session);
+    expect(history.waiting().map((item) => item.notification_id)).toEqual([100]);
+  });
+
   it("keeps the file unless the operator chooses deletion, then says when it is deleted (cas-2f55)", async () => {
     const history = new ConversationHistory();
     const request = reply(72, "secret", "For one deploy.", { summary: "DEPLOY_KEY" });

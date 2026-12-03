@@ -188,6 +188,25 @@ pub fn sweep_due(
     })
 }
 
+/// The requests of `session` whose saved file the hub has since removed
+/// (cas-948d7), read from the receipts. An answer to one no longer settles a
+/// repeat of that request: the file is gone, so the agent may ask again.
+pub fn released_requests(cas_dir: &Path, session: &str) -> std::collections::HashSet<i64> {
+    #[derive(Deserialize)]
+    struct Removed {
+        session: String,
+        request_id: i64,
+        outcome: String,
+    }
+    std::fs::read_to_string(cas_dir.join(RECEIPTS))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Removed>(line).ok())
+        .filter(|receipt| receipt.session == session && matches!(receipt.outcome.as_str(), "deleted" | "already_gone"))
+        .map(|receipt| receipt.request_id)
+        .collect()
+}
+
 /// Sweep every registered project, as the hub does each minute.
 pub(crate) fn sweep_registered(now: chrono::DateTime<chrono::Utc>) {
     for repo in super::idle_sync::registered_repos() {

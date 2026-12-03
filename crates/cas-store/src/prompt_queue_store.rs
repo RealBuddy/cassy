@@ -3732,7 +3732,19 @@ pub trait PromptQueueStore: Send + Sync {
 
     /// Open Commander decisions independently of cursor paging. Delivery
     /// consumption does not answer an ask; a linked operator turn does.
-    fn conversation_open_attention(&self, factory_session: &str, device_id: &str) -> Result<Vec<QueuedPrompt>>;
+    fn conversation_open_attention(&self, factory_session: &str, device_id: &str) -> Result<Vec<QueuedPrompt>> {
+        self.conversation_open_attention_released(factory_session, device_id, &std::collections::HashSet::new())
+    }
+
+    /// As [`Self::conversation_open_attention`]. `released` holds the secret
+    /// requests whose saved file the hub has since deleted (cas-948d7): their
+    /// answer no longer settles a repeat asked after it.
+    fn conversation_open_attention_released(
+        &self,
+        factory_session: &str,
+        device_id: &str,
+        released: &std::collections::HashSet<i64>,
+    ) -> Result<Vec<QueuedPrompt>>;
 
     /// The newest Commander-lane rows of this project that belong to any
     /// session other than `factory_session` (including rows with no session
@@ -9778,7 +9790,12 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             .map_err(Into::into)
     }
 
-    fn conversation_open_attention(&self, factory_session: &str, device_id: &str) -> Result<Vec<QueuedPrompt>> {
+    fn conversation_open_attention_released(
+        &self,
+        factory_session: &str,
+        device_id: &str,
+        released: &std::collections::HashSet<i64>,
+    ) -> Result<Vec<QueuedPrompt>> {
         if factory_session.trim().is_empty() || device_id.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -9797,14 +9814,15 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             Ok((queued, kind))
         })?;
         let mut later_operator = false;
-        let mut acknowledged = std::collections::HashSet::new();
+        // Each acknowledged request, with the reply row that answered it.
+        let mut acknowledged = std::collections::HashMap::new();
         let mut secrets = Vec::new();
         let mut open = Vec::new();
         for row in rows {
             let (row, kind) = row?;
             if row.target.eq_ignore_ascii_case("operator") {
                 if let Some(key) = secret_request_key(&row) { secrets.push((row.id, key)); }
-                let closed = if kind.as_deref() == Some("blocker") { later_operator } else { acknowledged.contains(&row.id) };
+                let closed = if kind.as_deref() == Some("blocker") { later_operator } else { acknowledged.contains_key(&row.id) };
                 if !closed { open.push(row); }
             } else {
                 later_operator = true;
@@ -9813,18 +9831,21 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                 if let Some(id) = row.prompt.strip_prefix("[CAS reply: explicitly acknowledges notification_id=")
                     .and_then(|rest| rest.split_once("]\n").map(|(id, _)| id))
                     .and_then(|text| text.parse::<i64>().ok().filter(|id| id.to_string() == text)) {
-                    acknowledged.insert(id);
+                    acknowledged.insert(id, row.id);
                 }
             }
         }
         // cas-bd5d: an answered secret request settles every request in the
         // session with its name and reason, earlier or asked again later.
-        let answered: std::collections::HashSet<_> = secrets
+        // cas-948d7: once its saved file is gone, only those asked before
+        // the answer stay settled; a re-ask after that waits again.
+        let answered: Vec<_> = secrets
             .iter()
-            .filter(|(id, _)| acknowledged.contains(id))
-            .map(|(_, key)| key.clone())
+            .filter_map(|(id, key)| Some((acknowledged.get(id).copied()?, *id, key)))
             .collect();
-        open.retain(|row| secret_request_key(row).is_none_or(|key| !answered.contains(&key)));
+        open.retain(|row| secret_request_key(row).is_none_or(|key| {
+            !answered.iter().any(|(reply, id, answered_key)| **answered_key == key && (row.id < *reply || !released.contains(id)))
+        }));
         open.reverse();
         Ok(open)
     }

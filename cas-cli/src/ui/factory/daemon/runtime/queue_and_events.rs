@@ -3080,6 +3080,16 @@ fn read_operator_replies(
                 continue;
             }
         };
+        // cas-948d7: an identical repeat of a secret request an earlier answer
+        // settled never reaches the rail, however long the session has run.
+        if payload.kind == crate::ui::factory::OperatorTurnKind::Secret && queued.acked_at.is_none() {
+            let released = crate::hub::secret_auto_delete::released_requests(cas_dir, session);
+            let open = queue.conversation_open_attention_released(session, "*", &released);
+            if open.is_ok_and(|open| !open.iter().any(|row| row.id == queued.id)) {
+                let _ = queue.mark_suppressed(queued.id, Some("repeat of a settled secret request"));
+                continue;
+            }
+        }
         let _ = queue.record_selected(queued.id);
         let notice = operator_notices(queue, session, std::slice::from_ref(&queued)).remove(&queued.id);
         reads.push(OperatorReplyRead {
@@ -8239,7 +8249,8 @@ impl FactoryDaemon {
             }
         }
         let open_attention = if before.is_none() && !device_id.trim().is_empty() {
-            let mut decisions = queue.conversation_open_attention(&self.session_name, device_id)?;
+            let released = crate::hub::secret_auto_delete::released_requests(self.app.cas_dir(), &self.session_name);
+            let mut decisions = queue.conversation_open_attention_released(&self.session_name, device_id, &released)?;
             decisions.retain(|row| !is_operator_notice(row));
             Some(commander_history_turns(queue.as_ref(), decisions, &self.session_name, &std::collections::HashMap::new()).1)
         } else {
@@ -15226,6 +15237,52 @@ mod tests {
         assert!(super::operator_notices(queue, "acct-52", &rows)[&alert].resolved);
         let (_, replies) = super::commander_history_turns(queue, rows, "acct-52", &notices);
         assert_eq!(replies.iter().filter(|reply| reply.notice.is_some()).count(), 1);
+    }
+
+    /// cas-948d7: a secret request identical to one an earlier answer settled
+    /// never reaches the live rail, however long the session has run; a new
+    /// reason still does.
+    #[test]
+    fn cas_948d7_a_repeat_of_a_settled_secret_request_is_not_forwarded_live() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let request = |why: &str| {
+            let payload = format!(
+                r#"{{"schema_version":2,"reply_to":null,"message":"{why}","summary":"SOB_KEY","device_id":"*","kind":"secret","attachments":[]}}"#
+            );
+            queue.enqueue_with_session("supervisor", "operator", &payload, "factory-1").unwrap()
+        };
+        let forwarded = || -> Vec<i64> {
+            super::read_operator_replies(&root, queue.as_ref(), "factory-1", false, &Default::default())
+                .unwrap()
+                .into_iter()
+                .map(|read| read.queued.id)
+                .collect()
+        };
+        let first = request("Prod needs it.");
+        assert_eq!(forwarded(), [first]);
+        let attribution = crate::ui::factory::protocol::MessageAttribution {
+            device_id: Some("phone".into()),
+            credential_id: Some("phone-credential".into()),
+            device_label: Some("Ben's phone".into()),
+            operator_label: Some("Ben".into()),
+            controller_origin: None,
+            request_id: None,
+            scopes: vec!["message:send".into()],
+            operator_verified: true,
+        };
+        super::super::delivery::enqueue_commander_message(
+            &root, "factory-1", "supervisor", "Declined the secret SOB_KEY. Nothing was saved.",
+            Some("Secret SOB_KEY declined"), false, Some(first), &attribution,
+        )
+        .unwrap();
+        let repeat = request("Prod needs it.");
+        let new_reason = request("Staging needs it too.");
+        let rail = forwarded();
+        assert!(rail.contains(&new_reason), "a new reason is a new request: {rail:?}");
+        assert!(!rail.contains(&repeat), "the settled repeat never reaches the rail: {rail:?}");
+        assert!(queue.queued_prompt(repeat).unwrap().unwrap().processed_at.is_some(), "and is not retried");
     }
 
     /// cas-55a4: an earlier-session row keeps the session it was written in,
