@@ -46,6 +46,8 @@ pub trait NeonBranchApi {
     ) -> Result<NeonBranchInfo, String>;
     async fn connection_string(&self, project_id: &str, branch_id: &str) -> Result<String, String>;
     async fn delete_branch(&self, project_id: &str, branch_id: &str) -> Result<(), String>;
+    /// Run `sql` as one transaction on the database `connection` names.
+    async fn run_sql(&self, connection: &str, sql: &str) -> Result<(), String>;
 }
 
 /// One branch as Neon reports it.
@@ -430,6 +432,69 @@ impl NeonBranchApi for NeonCli {
             .await
             .map(|_| ())
     }
+
+    /// cas-f205: `psql` reads the script on stdin and the login from `PG*`
+    /// variables, so neither the SQL nor the connection string is in argv.
+    async fn run_sql(&self, connection: &str, sql: &str) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let mut command = tokio::process::Command::new("psql");
+        command
+            .args(["--no-psqlrc", "--quiet", "--single-transaction", "--file=-", "-v", "ON_ERROR_STOP=1"])
+            .envs(libpq_env(connection)?)
+            .env("PGCONNECT_TIMEOUT", "15")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("could not run psql (install the PostgreSQL client): {error}"))?;
+        let mut stdin = child.stdin.take().ok_or("psql has no stdin")?;
+        stdin
+            .write_all(sql.as_bytes())
+            .await
+            .map_err(|error| format!("could not write to psql: {error}"))?;
+        drop(stdin);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
+            .await
+            .map_err(|_| "psql timed out after 60s".to_string())?
+            .map_err(|error| format!("could not run psql: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let detail: String = redact_connection_strings(String::from_utf8_lossy(&output.stderr).trim())
+            .chars()
+            .take(400)
+            .collect();
+        Err(format!("psql failed: {detail}"))
+    }
+}
+
+/// The libpq variables for the login a connection string names.
+fn libpq_env(connection: &str) -> Result<Vec<(&'static str, String)>, String> {
+    let url = url::Url::parse(connection).map_err(|_| "the connection string is not a URL".to_string())?;
+    let decode = |part: &str| {
+        urlencoding::decode(part).map_or_else(|_| part.to_string(), |decoded| decoded.into_owned())
+    };
+    let mut env = vec![
+        ("PGHOST", url.host_str().unwrap_or_default().to_string()),
+        ("PGUSER", decode(url.username())),
+        ("PGDATABASE", decode(url.path().trim_start_matches('/'))),
+    ];
+    if let Some(port) = url.port() {
+        env.push(("PGPORT", port.to_string()));
+    }
+    if let Some(password) = url.password() {
+        env.push(("PGPASSWORD", decode(password)));
+    }
+    for (key, value) in url.query_pairs() {
+        match &*key {
+            "sslmode" => env.push(("PGSSLMODE", value.into_owned())),
+            "channel_binding" => env.push(("PGCHANNELBINDING", value.into_owned())),
+            _ => {}
+        }
+    }
+    Ok(env)
 }
 
 // ---------------------------------------------------------------------------
@@ -550,15 +615,15 @@ fn git_exclude_path(worktree: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Keep the env file out of git: add it to the repository's `info/exclude`.
-pub fn ensure_git_excluded(worktree: &Path) -> Result<(), String> {
+/// Keep `file` out of git: add it to the repository's `info/exclude`.
+pub fn ensure_git_excluded(worktree: &Path, file: &str) -> Result<(), String> {
     let exclude = git_exclude_path(worktree)
         .ok_or_else(|| format!("{} is not a git worktree", worktree.display()))?;
-    let pattern = format!("/{ENV_FILE}");
+    let pattern = format!("/{file}");
     let current = std::fs::read_to_string(&exclude).unwrap_or_default();
     if current
         .lines()
-        .any(|line| line.trim() == pattern || line.trim() == ENV_FILE)
+        .any(|line| line.trim() == pattern || line.trim() == file)
     {
         return Ok(());
     }
@@ -570,10 +635,39 @@ pub fn ensure_git_excluded(worktree: &Path) -> Result<(), String> {
     if !body.is_empty() && !body.ends_with('\n') {
         body.push('\n');
     }
-    body.push_str("# cas-0033: disposable database branch credentials\n");
+    body.push_str("# cas-0033: database credentials Cassy hands a worker\n");
     body.push_str(&pattern);
     body.push('\n');
     std::fs::write(&exclude, body).map_err(|error| format!("write {}: {error}", exclude.display()))
+}
+
+/// POSIX shell quoting also parses as dotenv: keep URL query separators,
+/// dollars and apostrophes literal when the worker sources the file.
+fn shell_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Write `body` to `path`, readable by its owner only.
+fn write_private_file(path: &Path, body: &str) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("write {}: {error}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // An existing file keeps its old mode through open(); tighten it.
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("chmod {}: {error}", path.display()))?;
+    }
+    std::io::Write::write_all(&mut file, body.as_bytes())
+        .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 /// Write `.env.cas-db` (owner read/write only) and exclude it from git.
@@ -583,11 +677,9 @@ pub fn write_env_file(
     branch: &NeonBranchInfo,
     connection: &str,
 ) -> Result<PathBuf, String> {
-    ensure_git_excluded(worktree)?;
+    ensure_git_excluded(worktree, ENV_FILE)?;
     let path = worktree.join(ENV_FILE);
-    // POSIX shell quoting also parses as dotenv: keep URL query separators,
-    // dollars and apostrophes literal when the worker sources this file.
-    let connection = format!("'{}'", connection.replace('\'', "'\\''"));
+    let connection = shell_quoted(connection);
     let body = format!(
         "# Disposable Neon branch for {task_id} (cas-0033). It is deleted when the task closes.\n\
          DATABASE_URL={connection}\n\
@@ -596,25 +688,7 @@ pub fn write_env_file(
          CAS_DB_BRANCH_ID={}\n",
         branch.name, branch.id
     );
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&path)
-        .map_err(|error| format!("write {}: {error}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // An existing file keeps its old mode through open(); tighten it.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("chmod {}: {error}", path.display()))?;
-    }
-    std::io::Write::write_all(&mut file, body.as_bytes())
-        .map_err(|error| format!("write {}: {error}", path.display()))?;
+    write_private_file(&path, &body)?;
     Ok(path)
 }
 

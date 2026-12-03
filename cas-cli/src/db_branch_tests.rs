@@ -10,6 +10,8 @@ struct StubNeon {
     connection: Option<String>,
     fail_connection: bool,
     fail_delete: bool,
+    /// Every script `run_sql` was handed, with the connection it ran on.
+    sql: Mutex<Vec<(String, String)>>,
 }
 
 const CONNECTION: &str = "postgresql://owner:s3cret@ep-x.neon.tech/neondb?sslmode=require";
@@ -64,6 +66,10 @@ impl NeonBranchApi for StubNeon {
         } else {
             Ok(self.connection.clone().unwrap_or_else(|| CONNECTION.to_string()))
         }
+    }
+    async fn run_sql(&self, connection: &str, sql: &str) -> Result<(), String> {
+        self.sql.lock().unwrap().push((connection.to_string(), sql.to_string()));
+        Ok(())
     }
     async fn delete_branch(&self, _project_id: &str, branch_id: &str) -> Result<(), String> {
         if self.fail_delete {
