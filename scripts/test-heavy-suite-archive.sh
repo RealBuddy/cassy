@@ -54,7 +54,8 @@ run() {
     local mode="$1" artifacts="$2"; shift 2
     printf '%s\n' "$@" >"$tmp/states"
     : >"$tmp/output"
-    PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 \
+    # CI runs this suite inside a factory push; pin the ref so it is never inherited.
+    PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 GITHUB_REF="${REF:-refs/heads/main}" \
         GITHUB_OUTPUT="$tmp/output" FAKE_STATES="$tmp/states" FAKE_ARTIFACTS="$artifacts" \
         HEAVY_POLL_SECONDS="${HEAVY_POLL_SECONDS:-0}" "$script" "$mode" >"$tmp/log" 2>&1
     cat "$tmp/output"
@@ -110,9 +111,9 @@ expect 'routes hosted when a run'"'"'s jobs are unreadable' 'archive-mode=hosted
 expect 'a main push routes to a slot a factory build holds, with the yield grace' \
     $'archive-mode=self-hosted\nheavy-pickup-seconds=60' "$(FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
 expect 'a factory push routes hosted while another factory build holds the slot' 'archive-mode=hosted' \
-    "$(GITHUB_REF=refs/heads/factory/y FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
+    "$(REF=refs/heads/factory/y FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
 expect 'a factory build yields the slot to a waiting main heavy job' 'yielded=true' \
-    "$(GITHUB_REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_RUNS='6:queued' run build 0)"
+    "$(REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_RUNS='6:queued' run build 0)"
 expect 'a main build runs to completion' '' "$(BUILD='true' FAKE_RUNS='6:queued' run build 0)"
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
