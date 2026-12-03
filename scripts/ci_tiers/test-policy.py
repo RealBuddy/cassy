@@ -246,7 +246,7 @@ class PolicyTests(unittest.TestCase):
                        **{f'needs.ci-diff.outputs.{key}': value for key, value in {
                            'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
                            'journeys-check-needed': 'true', 'bridge-check-needed': 'true', 'script-tests-needed': 'true',
-                           'run-fast-validation': 'true', 'archive-mode': 'self-hosted', 'release-pr': release}.items()}}
+                           'run-fast-validation': 'true', 'archive-mode': 'self-hosted' if release else '', 'release-pr': release}.items()}}
             pipeline = {'suite-archive-heavy', 'fast-validation-suite-build', 'fast-validation-suite-shards',
                         'fast-validation-light', 'fast-validation-journeys'}
             context['needs.fast-validation-suite-build.outputs.shards'] = '[1, 2, 3, 4, 5, 6]'
