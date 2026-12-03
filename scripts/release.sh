@@ -444,9 +444,8 @@ head_checks() {
     "$gh_bin" api "repos/$repo_slug/commits/$1/check-runs?per_page=100" --paginate --slurp
 }
 
-# 25 minutes, the hosted suite archive job's timeout in ci.yml: the release PR runs the full Fast Validation.
 wait_for_head_checks() {
-    local sha="$1" contexts="$2" deadline=$((SECONDS + 1500)) checks result
+    local sha="$1" contexts="$2" deadline=$((SECONDS + 600)) checks result
     say "waiting for PR #$pr_number required checks at $sha"
     while :; do
         checks="$(head_checks "$sha")" || die "cannot read PR #$pr_number checks at $sha"
@@ -460,7 +459,7 @@ wait_for_head_checks() {
             green) return ;;
             failed) die "PR #$pr_number required checks failed at $sha; repair and rerun" ;;
         esac
-        (( SECONDS < deadline )) || die "PR #$pr_number required checks did not pass in 25 minutes; rerun once they pass"
+        (( SECONDS < deadline )) || die "PR #$pr_number required checks did not pass in 10 minutes; rerun once they pass"
         sleep 10
     done
 }

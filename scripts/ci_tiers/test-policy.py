@@ -210,56 +210,58 @@ class PolicyTests(unittest.TestCase):
                 'github.event_name': 'push', 'github.ref': 'refs/heads/main'}
         self.assertTrue(self.gh_expr(shards['if'], {**push, 'needs.fast-validation-suite-build.outputs.shards': '[1]'}))
         self.assertFalse(self.gh_expr(shards['if'], {**push, 'needs.fast-validation-suite-build.outputs.shards': '[]'}))
-        # Releases gate only on Fast Validation, which a release PR or a main push proves with the real pipeline.
+        # Releases gate only on Fast Validation, which a main push proves with the full graph.
         ruleset = json.loads((self.root / 'docs/branch-protection/main-ruleset.json').read_text())
         self.assertEqual([row['context'] for rule in ruleset['rules'] if rule['type'] == 'required_status_checks'
                           for row in rule['parameters']['required_status_checks']], ['Fast Validation'])
-        # cas-3169: the doc is the live ruleset 20698019: no merge queue, admin bypass for the factory's direct pushes.
+        # cas-3169: the doc is live ruleset 20698019: no merge queue, admin bypass for the factory's direct pushes.
         self.assertEqual(sorted(rule['type'] for rule in ruleset['rules']), ['deletion', 'non_fast_forward', 'required_status_checks'])
         self.assertEqual(ruleset['bypass_actors'], [{'actor_id': 5, 'actor_type': 'RepositoryRole', 'bypass_mode': 'always'}])
-        # release.sh waits for that check as long as the hosted archive job may build.
-        wait = re.search(r'deadline=\$\(\(SECONDS \+ (\d+)\)\)', (policy.ROOT / 'scripts/release.sh').read_text())
-        self.assertEqual(int(wait.group(1)), build['timeout-minutes'] * 60)
 
-    def test_release_pr_runs_the_real_fast_validation_pipeline_and_other_prs_stay_admitted_cas_3169(self):
-        """The ruleset requires Fast Validation and no merge queue vouches for a PR tree:
-        a release/v* PR from this repository runs every lane the way a main push does,
-        and the fan-in requires them; any other pull request keeps the cheap admission."""
+    def test_release_pr_passes_fast_validation_by_its_validated_main_base_never_by_a_rebuild_cas_3169(self):
+        """No merge queue vouches for a PR tree, and a release PR changes only release files:
+        its check is the cheap main-base admission, read from the base revision, and no
+        pipeline lane runs on any pull request."""
         jobs = self.ci()['jobs']
-        marker = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == 'release-pr')
-        for event, head, head_repo, base, marked in [
+        fan_in = jobs['fast-validation']
+        steps = {step['name']: step for step in fan_in['steps'] if 'name' in step}
+        for event, head, head_repo, base, release in [
                 ('pull_request', 'release/v9.9.9', 'Richards-LLC/cassy', 'main', True),
                 ('pull_request', 'release/v9.9.9', 'someone/fork', 'main', False),
                 ('pull_request', 'release/v9.9.9', 'Richards-LLC/cassy', 'staging', False),
                 ('pull_request', 'factory/worker', 'Richards-LLC/cassy', 'main', False),
                 ('push', 'release/v9.9.9', 'Richards-LLC/cassy', 'main', False)]:
             with self.subTest(event=event, head=head, head_repo=head_repo, base=base):
-                self.assertEqual(self.gh_expr(marker['if'], {
-                    'github.event_name': event, 'github.head_ref': head, 'github.base_ref': base,
-                    'github.event.pull_request.head.repo.full_name': head_repo, 'github.repository': 'Richards-LLC/cassy',
-                    'github.event.repository.default_branch': 'main'}), marked)
-        for release in ('true', ''):
-            context = {'github.event_name': 'pull_request', 'github.ref': 'refs/pull/1/merge', 'github.repository': 'Richards-LLC/cassy',
-                       'github.event.repository.fork': False, 'github.event.repository.default_branch': 'main',
-                       'github.base_ref': 'main', 'inputs.full-set': False, 'needs.ci-diff.result': 'success',
-                       'steps.classify-diff.outputs.class': 'rust-touched', 'steps.release-pr.outputs.matched': release,
-                       **{f'needs.ci-diff.outputs.{key}': value for key, value in {
-                           'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
-                           'journeys-check-needed': 'true', 'bridge-check-needed': 'true', 'script-tests-needed': 'true',
-                           'run-fast-validation': 'true', 'archive-mode': 'self-hosted' if release else '', 'release-pr': release}.items()}}
-            pipeline = {'suite-archive-heavy', 'fast-validation-suite-build', 'fast-validation-suite-shards',
-                        'fast-validation-light', 'fast-validation-journeys'}
-            context['needs.fast-validation-suite-build.outputs.shards'] = '[1, 2, 3, 4, 5, 6]'
-            selected = {name for name, job in jobs.items() if self.gh_expr(job.get('if', 'true'), context)}
-            self.assertEqual(pipeline <= selected, release == 'true', release)
-            self.assertEqual(bool(pipeline & selected), release == 'true', release)
-            steps = {step['name']: step for step in jobs['fast-validation']['steps'] if 'name' in step}
-            admit = next(step for name, step in steps.items() if name.startswith('Admit a pull request'))
-            self.assertEqual(self.gh_expr(admit['if'], context), release != 'true')
-            self.assertEqual(self.gh_expr(steps['Require every Fast Validation lane to pass']['if'], context), release == 'true')
-            for step_id in ('route', 'tree-dedupe'):
-                step = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == step_id)
-                self.assertEqual(self.gh_expr(step['if'], context), release == 'true', step_id)
+                context = {'github.event_name': event, 'github.head_ref': head, 'github.base_ref': base,
+                           'github.event.pull_request.head.repo.full_name': head_repo, 'github.repository': 'Richards-LLC/cassy',
+                           'github.event.repository.default_branch': 'main', 'needs.ci-diff.result': 'success'}
+                context['env.RELEASE_PR'] = str(self.gh_expr(fan_in['env']['RELEASE_PR'], context)).lower()
+                self.assertEqual(context['env.RELEASE_PR'], str(release).lower())
+                admit = steps['Admit a release PR whose main base is validated']
+                self.assertEqual(self.gh_expr(admit['if'], context), release)
+                self.assertEqual(self.gh_expr(steps['Check out main for the release PR admission']['if'], context), release)
+                if event == 'pull_request':
+                    self.assertEqual(self.gh_expr(steps['Admit a pull request that is not a release PR']['if'], context), not release)
+                # A failed ci-diff fails the check whatever the PR is.
+                self.assertTrue(self.gh_expr(steps['Admit a pull request that is not a release PR']['if'],
+                                             {**context, 'needs.ci-diff.result': 'failure'}))
+                self.assertFalse(self.gh_expr(admit['if'], {**context, 'needs.ci-diff.result': 'failure'}))
+        # The script comes from the base revision with no credentials; it never rebuilds the PR.
+        checkout = steps['Check out main for the release PR admission']
+        self.assertEqual((checkout['with']['ref'], checkout['with']['persist-credentials']),
+                         ('${{ github.event.pull_request.base.sha }}', False))
+        self.assertIn('scripts/check-release-pr-admission.sh', steps['Admit a release PR whose main base is validated']['run'])
+        pipeline = ('suite-archive-heavy', 'fast-validation-suite-build', 'fast-validation-suite-shards',
+                    'fast-validation-light', 'fast-validation-journeys')
+        context = {'github.event_name': 'pull_request', 'github.ref': 'refs/pull/1/merge', 'github.repository': 'Richards-LLC/cassy',
+                   'github.event.repository.fork': False, 'github.event.repository.default_branch': 'main',
+                   'github.base_ref': 'main', 'github.head_ref': 'release/v9.9.9', 'inputs.full-set': False,
+                   'needs.ci-diff.result': 'success', 'needs.fast-validation-suite-build.outputs.shards': '[1, 2, 3, 4, 5, 6]',
+                   **{f'needs.ci-diff.outputs.{key}': value for key, value in {
+                       'class': 'rust-touched', 'rust-unaffected': 'false', 'web-check-needed': 'true',
+                       'journeys-check-needed': 'true', 'bridge-check-needed': 'true', 'script-tests-needed': 'true',
+                       'run-fast-validation': 'true', 'archive-mode': ''}.items()}}
+        self.assertEqual([name for name in pipeline if self.gh_expr(jobs[name].get('if', 'true'), context)], [])
 
     def test_light_job_keeps_each_folded_lane_gate_and_red_lanes_do_not_hide_later_ones_cas_9037(self):
         """CI tiers, Commander web and Slack bridge share one hosted job; each still
@@ -1278,7 +1280,7 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(log.exists())
 
-    def test_real_runner_route_sends_main_pushes_release_prs_and_opted_in_queue_entries_to_the_heavy_slot(self):
+    def test_real_runner_route_sends_main_pushes_and_opted_in_queue_entries_to_the_heavy_slot(self):
         jobs = self.ci()['jobs']
         route = next(s for s in jobs['ci-diff']['steps'] if s.get('id') == 'route')['run']
         heavy = jobs['suite-archive-heavy']
@@ -1287,22 +1289,19 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
         shutil.copyfile(policy.ROOT / guard_script.relative_to(self.root), guard_script); guard_script.chmod(0o755)
         local = ['self-hosted','Linux','X64','cas-ci-32core']
         self.assertEqual(heavy['runs-on'], local)
-        # cas-3169: the release-pr step marks a release/v* PR from this repository; any other PR is not routed.
-        events = [('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1', ''), ('push', 'refs/heads/main', ''),
-                  ('pull_request', 'refs/pull/1/merge', ''), ('pull_request', 'refs/pull/2/merge', 'true'),
-                  ('schedule', 'refs/heads/main', ''),
-                  ('workflow_dispatch', 'refs/heads/epic/release-train-x', ''), ('workflow_dispatch', 'refs/heads/factory/x', '')]
-        for (event, ref, release), queue, repository in itertools.product(events, ['local', '', 'enabled', 'hosted'],
-                                                                          ['Richards-LLC/cassy', 'someone/fork']):
-            with self.subTest(event=event, ref=ref, release=release, queue=queue, repository=repository):
+        events = [('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1'), ('push', 'refs/heads/main'),
+                  ('pull_request', 'refs/pull/1/merge'), ('schedule', 'refs/heads/main'),
+                  ('workflow_dispatch', 'refs/heads/epic/release-train-x'), ('workflow_dispatch', 'refs/heads/factory/x')]
+        for (event, ref), queue, repository in itertools.product(events, ['local', '', 'enabled', 'hosted'],
+                                                                 ['Richards-LLC/cassy', 'someone/fork']):
+            with self.subTest(event=event, ref=ref, queue=queue, repository=repository):
                 output = self.root / 'route.output';output.write_text('')
-                values = dict(EVENT_NAME=event, REF=ref, REPOSITORY=repository, SELF_HOSTED_ENABLED=queue, RELEASE_PR=release)
+                values = dict(EVENT_NAME=event, REF=ref, REPOSITORY=repository, SELF_HOSTED_ENABLED=queue)
                 result = self.run_body(route, dict(values, GITHUB_OUTPUT=str(output), **self.route_env()))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 canonical = repository == 'Richards-LLC/cassy'
                 # The heavy job itself refuses every non-canonical repository.
-                mode = (((event, ref) == ('push', 'refs/heads/main') or (event == 'pull_request' and release == 'true')) and canonical) \
-                    or (event == 'merge_group' and queue == 'local')
+                mode = ((event, ref) == ('push', 'refs/heads/main') and canonical) or (event == 'merge_group' and queue == 'local')
                 routed = canonical and mode
                 lines = dict(line.split('=', 1) for line in output.read_text().splitlines())
                 self.assertEqual(lines, {'archive-mode': 'self-hosted' if mode else 'hosted'})
@@ -1314,7 +1313,7 @@ sys.exit(17 if name == 'test-release-report-post.py' else 0)
                 self.assertEqual(self.gh_expr(heavy['if'], context), routed)
                 # The archive job re-checks on the machine; it admits exactly the routed runs.
                 slot = dict(GITHUB_EVENT_NAME=event, GITHUB_REF=ref, GITHUB_REPOSITORY=repository,
-                            SELF_HOSTED_ENABLED=queue, RELEASE_PR=release,
+                            SELF_HOSTED_ENABLED=queue,
                             CARGO_TARGET_DIR='/var/lib/cassy-actions/cache/cargo-target',
                             SCCACHE_DIR='/var/lib/cassy-actions/cache/sccache', SCCACHE_SERVER_PORT='4227')
                 self.assertEqual(self.run_body(guard, slot).returncode == 0, routed)

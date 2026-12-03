@@ -36,17 +36,12 @@ case "$*" in
         for run in ${FAKE_RUNS:-}; do printf ',{"id":%s,"event":"push","head_branch":"main"}' "${run%%:*}"; done
         for run in ${FAKE_FACTORY_RUNS:-}; do printf ',{"id":%s,"event":"push","head_branch":"factory/x"}' "${run%%:*}"; done
         printf ']}\n' ;;
-    *'actions/runs?event=pull_request&status=in_progress'*)
-        # An ordinary PR never holds the slot; only a release/v* PR does.
-        printf '{"workflow_runs":[{"id":55,"event":"pull_request","head_branch":"feature/x"}'
-        for run in ${FAKE_PR_RUNS:-}; do printf ',{"id":%s,"event":"pull_request","head_branch":"release/v9.9.9"}' "${run%%:*}"; done
-        printf ']}\n' ;;
     *'actions/runs?event=merge_group&status=in_progress'*)
         printf '{"workflow_runs":[{"id":9,"event":"merge_group","head_branch":"gh-readonly-queue/main/pr-1"}]}\n' ;;
     *'/actions/runs/'*'/jobs?filter=latest'*)
         args="$*"; id="${args#*actions/runs/}"; id="${id%%/*}"
         heavy=queued
-        for run in ${FAKE_RUNS:-} ${FAKE_FACTORY_RUNS:-} ${FAKE_QUEUE_RUN:-} ${FAKE_PR_RUNS:-}; do [[ "${run%%:*}" == "$id" ]] && heavy="${run#*:}"; done
+        for run in ${FAKE_RUNS:-} ${FAKE_FACTORY_RUNS:-} ${FAKE_QUEUE_RUN:-}; do [[ "${run%%:*}" == "$id" ]] && heavy="${run#*:}"; done
         [[ "$heavy" == error ]] && exit 1
         printf '{"jobs":[{"name":"Classify CI diff","status":"in_progress"},{"name":"Merge queue proof / Fast Validation — suite archive build (heavy slot)","status":"%s"}]}\n' "$heavy" ;;
     *) echo "unexpected gh call: $*" >&2; exit 1 ;;
@@ -119,11 +114,6 @@ expect 'a factory push routes hosted while another factory build holds the slot'
     "$(REF=refs/heads/factory/y FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
 expect 'a factory build yields the slot to a waiting main heavy job' 'yielded=true' \
     "$(REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_RUNS='6:queued' run build 0)"
-# cas-3169: a release PR holds the slot like a main push.
-expect 'routes hosted while a release PR holds the slot' 'archive-mode=hosted' \
-    "$(FAKE_PR_RUNS='8:in_progress' run route 0)"
-expect 'a factory build yields the slot to a waiting release PR heavy job' 'yielded=true' \
-    "$(REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_PR_RUNS='8:queued' run build 0)"
 expect 'a main build runs to completion' '' "$(BUILD='true' FAKE_RUNS='6:queued' run build 0)"
 
 printf '%s passed, %s failed\n' "$pass" "$fail"

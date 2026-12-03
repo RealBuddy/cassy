@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Main-push, factory-push, release-PR and merge-queue suite archive on a
-# soundwave heavy slot with a hosted takeover (cas-dab7, cas-4d76, cas-ceca,
-# cas-3169). A release PR counts as a main push below. Every mode reads
+# Main-push, factory-push and merge-queue suite archive on a soundwave heavy
+# slot with a hosted takeover (cas-dab7, cas-4d76, cas-ceca). Every mode reads
 # job state from the Actions API and fails toward the hosted build, so no run
 # waits on the slot.
 #
 #   route  ci-diff: print archive-mode=self-hosted only when no other main-push,
-#          release-PR, factory-push (or, with SELF_HOSTED_ENABLED=local, merge-queue) run
+#          factory-push (or, with SELF_HOSTED_ENABLED=local, merge-queue) run
 #          holds a heavy job that is queued, waiting or running. A busy slot or
 #          an unreadable API routes this run hosted, so the slot never queues a
 #          backlog and the newest idle-time push is the one it builds. A main
@@ -60,18 +59,16 @@ epoch() { date -u -d "$1" +%s; }
 age_of() { echo $(( $(date -u +%s) - $(epoch "$1") )); }
 
 # Prints "<main|factory> <run id> <heavy job status>" for every other active
-# main-push, release-PR, factory-push or (with SELF_HOSTED_ENABLED=local) merge-queue run
+# main-push, factory-push or (with SELF_HOSTED_ENABLED=local) merge-queue run
 # whose heavy job has not completed. Returns 1 when the API cannot say.
 slot_holders() {
     local lists runs id kind jobs
     lists="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=push&status=in_progress&per_page=100")" || return 1
-    lists+="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&status=in_progress&per_page=100")" || return 1
     if [[ "${SELF_HOSTED_ENABLED:-}" == local ]]; then
         lists+="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=merge_group&status=in_progress&per_page=100")" || return 1
     fi
     runs="$(jq -rs --arg self "$GITHUB_RUN_ID" '[.[].workflow_runs[] | select((.id | tostring) != $self)
-        | if .event == "merge_group" or .head_branch == "main"
-              or (.event == "pull_request" and ((.head_branch // "") | startswith("release/v"))) then "main \(.id)"
+        | if .event == "merge_group" or .head_branch == "main" then "main \(.id)"
           elif ((.head_branch // "") | startswith("factory/")) then "factory \(.id)"
           else empty end] | .[]' <<<"$lists")" || return 1
     while read -r kind id; do
