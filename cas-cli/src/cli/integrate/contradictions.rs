@@ -170,8 +170,10 @@ mod tests {
         std::fs::write(fresh.path().join("CLAUDE.md"), crate::cli::init::build_cas_section()).unwrap();
         std::fs::write(fresh.path().join("AGENTS.md"), crate::cli::init::build_agents_section()).unwrap();
         assert!(check(fresh.path(), None).is_empty());
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let own: Vec<_> = check(repo, None).into_iter().filter(|c| c.source.ends_with(".md") || c.source.contains(".md:")).collect();
+        let own = tempfile::tempdir().unwrap();
+        std::fs::write(own.path().join("CLAUDE.md"), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../CLAUDE.md"))).unwrap();
+        std::fs::write(own.path().join("AGENTS.md"), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../AGENTS.md"))).unwrap();
+        let own = check(own.path(), None);
         assert!(own.is_empty(), "{own:#?}");
     }
 }
