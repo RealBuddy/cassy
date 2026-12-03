@@ -229,6 +229,7 @@ fn a_worker_reaches_only_its_own_database_copy() {
         "psql \"$DATABASE_URL\" -c 'select 1'",
         ". ../.env.cas-db; . ../.env.production; psql \"$DATABASE_URL\"",
         ". ../.env.cas-db; read -r DATABASE_URL < url.txt; psql \"$DATABASE_URL\"",
+        "psql \"$DATABASE_URL\" -c 'select 1'; . ../.env.cas-db",
     ]) {
         assert!(refused(command, cwd.as_path()), "{command}");
     }
@@ -245,6 +246,12 @@ fn a_worker_reaches_only_its_own_database_copy() {
         let output = handle_pre_tool_use(&bash(command, &cwd), Some(&cas_root)).unwrap();
         assert!(denial(output).is_none(), "{command}");
     }
+    // libpq falls back to an inherited PGHOST; an explicit copy target still wins.
+    env.set("PGHOST", "ep-prod-1.us-east-2.aws.neon.tech");
+    assert!(refused("psql -c 'delete from t'", cwd.as_path()), "an inherited production PGHOST");
+    let output = handle_pre_tool_use(&bash(". ../.env.cas-db && psql \"$DATABASE_URL\" -c 'select 1'", &cwd), Some(&cas_root)).unwrap();
+    assert!(denial(output).is_none(), "the sourced copy overrides an inherited PGHOST");
+    env.remove("PGHOST");
     // The ledger, not a worktree file, names the copy: a forged or edited env file is refused.
     let elsewhere = tempfile::tempdir().unwrap();
     std::fs::write(elsewhere.path().join(".env.cas-db"), body).unwrap();

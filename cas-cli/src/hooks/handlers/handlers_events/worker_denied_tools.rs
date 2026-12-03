@@ -218,11 +218,7 @@ fn reaches_foreign_database(
     cwd: &Path,
     copies: &[crate::db_branch::DbBranchRecord],
 ) -> bool {
-    let clients: Vec<(String, &[String])> = invocations
-        .iter()
-        .map(|(name, args)| (runs_cli(name, args), args.as_slice()))
-        .filter(|(client, _)| DB_CLIENTS.contains(&client.as_str()))
-        .collect();
+    let runs_client = invocations.iter().any(|(name, args)| DB_CLIENTS.contains(&runs_cli(name, args).as_str()));
     let verified: Vec<(&crate::db_branch::DbBranchRecord, String)> =
         copies.iter().filter_map(|copy| Some((copy, copy.verified_env()?))).collect();
     let own: Vec<String> = verified.iter().flat_map(|(_, env)| neon_endpoints(env.as_str())).collect();
@@ -248,16 +244,32 @@ fn reaches_foreign_database(
             && !name.starts_with(|c: char| c.is_ascii_digit())
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         if variable
-            && (foreign(value) || (!clients.is_empty() && DB_TARGET_VARS.contains(&name) && unresolved(value)))
+            && (foreign(value) || (runs_client && DB_TARGET_VARS.contains(&name) && unresolved(value)))
         {
             return true;
         }
     }
-    if clients.is_empty() {
+    if !runs_client {
         return false;
     }
-    // Sourced files and binders set variables the hook cannot read; only an unedited
-    // `.env.cas-db` the ledger recorded binds the copy.
+    let copy_reference = |word: &str| {
+        let value = word.strip_prefix("--").and_then(|flag| flag.split_once('=')).map_or(word, |(_, value)| value);
+        let rest = ["${DATABASE_URL}", "${DIRECT_URL}", "$DATABASE_URL", "$DIRECT_URL"]
+            .iter()
+            .find_map(|reference| value.strip_prefix(*reference));
+        rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && !unresolved(rest))
+    };
+    let names_copy = |word: &str| {
+        let endpoints = neon_endpoints(word);
+        !endpoints.is_empty() && endpoints.iter().all(|endpoint| own.contains(endpoint))
+    };
+    // libpq reads these from the inherited environment when a client names no target.
+    let inherited_foreign = ["PGHOST", "PGHOSTADDR", "PGSERVICE", "PGDATABASE"]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| foreign(value.as_str())));
+    // In execution order: sourced files and binders set variables the hook cannot read, and
+    // only an unedited `.env.cas-db` the ledger recorded, sourced before a client, binds its
+    // `$DATABASE_URL` to the copy.
     let mut copy_sourced = false;
     for (name, args) in invocations {
         if matches!(name.as_str(), "." | "source") {
@@ -265,23 +277,26 @@ fn reaches_foreign_database(
                 return true;
             }
             copy_sourced = true;
-        } else if VARIABLE_BINDERS.contains(&name.as_str()) {
+            continue;
+        }
+        if VARIABLE_BINDERS.contains(&name.as_str()) {
+            return true;
+        }
+        let client = runs_cli(name, args);
+        if !DB_CLIENTS.contains(&client.as_str()) {
+            continue;
+        }
+        let targets = client_targets(&client, args);
+        let copy_target = |target: &str| (copy_sourced && copy_reference(target)) || names_copy(target);
+        // Every client word counts for a foreign endpoint: psql's `\c <uri>` reconnects from SQL.
+        if args.iter().any(|arg| foreign(arg.as_str()))
+            || targets.iter().copied().any(|target| unresolved(target) && !copy_target(target))
+            || (inherited_foreign && !targets.iter().copied().any(copy_target))
+        {
             return true;
         }
     }
-    let copy_reference = |word: &str| {
-        let value = word.strip_prefix("--").and_then(|flag| flag.split_once('=')).map_or(word, |(_, value)| value);
-        let rest = ["${DATABASE_URL}", "${DIRECT_URL}", "$DATABASE_URL", "$DIRECT_URL"]
-            .iter()
-            .find_map(|reference| value.strip_prefix(*reference));
-        copy_sourced
-            && rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && !unresolved(rest))
-    };
-    // Every client word counts for a foreign endpoint: psql's `\c <uri>` reconnects from SQL.
-    clients.iter().any(|(client, args)| {
-        args.iter().any(|arg| foreign(arg.as_str()))
-            || client_targets(client, args).into_iter().any(|target| unresolved(target) && !copy_reference(target))
-    })
+    false
 }
 
 /// The arguments of a database client that can name its connection target, judged for
