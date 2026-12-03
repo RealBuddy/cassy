@@ -86,7 +86,8 @@ Run `rule action=list` for the project rules. Read each changed file completely.
 - TODO/FIXME/XXX/HACK markers, and `todo!()`, `unimplemented!()`, `raise NotImplementedError`, `throw new Error('Not implemented')`;
 - temporal shortcuts ("for now", "temporarily", "placeholder") that leave an acceptance-criteria item undone;
 - new `@ts-ignore`, `#[allow(dead_code)]`, `# type: ignore` without a stated reason;
-- code that duplicates existing functionality (record as an improvement unless it changes behavior, safety, signals or user experience).
+- code that duplicates existing functionality (record as an improvement unless it changes behavior, safety, signals or user experience);
+- a comment the diff adds or changes that is outside the [cas-no-comments](../../cas-no-comments/references/reviewer.md) keep list (narration, task or incident history, commented-out code): record each as an `improvement` with its `file:line`, never blocking. When it explains surprising code in this repository, `suggestion` is the rename, extraction or type change that removes the need.
 
 ### Step 5: Structural checks with receipts
 

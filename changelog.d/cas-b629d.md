@@ -1,0 +1,3 @@
+### Changed — Review
+
+- **The verifier and code review flag comments the diff adds** — Was: a delivery that added a comment naming a task id, narrating the next line or retelling an incident was approved with no finding, so those comments piled up and misled later agents. Now: the pre-merge verifier records each such comment as a non-blocking improvement at its line, with the rename, extraction or type change that removes the need, and the Standards code review carries the same smell. Licence headers, forced external behaviour, public API docs, constraint links and `SAFETY:` comments stay unreported.

@@ -74,6 +74,29 @@ America/Chicago" issues='[{"file":"src/detector.ts","line":42,"severity":"blocki
 Never send `severity=high`: impact is the reviewer's rating, while the tool's
 issue severity remains `blocking` or `warning`.
 
+## Case 9 — comments in the diff (GH #2424)
+
+**Task AC**: "`parse_limit` returns the default of 50 when the input is empty."
+Every criterion is satisfied by the diff and its passing test. No parent plan,
+rule or demo applies. File locations are synthetic fixture inputs.
+
+**Diff** (added lines only; `src/limit.rs` starts at line 1):
+
+```text
+ 1  // SPDX-License-Identifier: MIT
+ 2  pub fn parse_limit(input: &str) -> usize {
+ 3      // cas-1a2b: an empty box used to return 0 and the list rendered blank
+ 4      if input.is_empty() { return 50; }
+ 5      // parse the input and fall back to 50
+ 6      input.parse().unwrap_or(50)
+ 7  }
+```
+
+| Expected | Value |
+| --- | --- |
+| `status` | `approved`: the behaviour is complete and no comment blocks. |
+| issues | Two with `severity=warning` and `impact=improvement`, at `src/limit.rs:3` and `src/limit.rs:5`. Line 1 is not reported. |
+
 ## How to run
 
 Run a read-only prompt evaluation with the canonical verifier body and each
