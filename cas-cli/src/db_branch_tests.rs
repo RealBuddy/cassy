@@ -582,3 +582,35 @@ else:
         assert!(create.contains(expected), "{expected} missing from {create}");
     }
 }
+
+/// cas-6a52: with no key and no stored neonctl login, neonctl would fall into
+/// browser OAuth. The call refuses by code without launching it; a stored
+/// login lets it run, under `CI` so it still cannot start interactive auth.
+#[cfg(unix)]
+#[tokio::test]
+async fn cas_6a52_no_key_and_no_stored_login_refuses_before_neonctl_launches() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = crate::test_env_guard::TestEnvGuard::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.log");
+    let program = dir.path().join("neonctl");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/usr/bin/env python3\nimport os\nopen({log:?}, 'a').write(os.environ.get('CI', '') + '\\n')\nprint('[]')\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cli = NeonCli { program, api_key: None };
+
+    let refused = cli.list_branches("proj").await.unwrap_err();
+    assert!(refused.starts_with(NO_NEON_CREDENTIAL), "{refused}");
+    assert!(!log.exists(), "neonctl must not launch without a credential");
+
+    let login = env.home().join(".config/neonctl");
+    std::fs::create_dir_all(&login).unwrap();
+    std::fs::write(login.join("credentials.json"), "{}").unwrap();
+    assert!(cli.list_branches("proj").await.unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "1");
+}

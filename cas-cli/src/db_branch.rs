@@ -282,9 +282,23 @@ pub fn redact_connection_strings(text: &str) -> String {
     out
 }
 
+/// Machine code that opens the refusal for a missing Neon credential.
+pub const NO_NEON_CREDENTIAL: &str = "neon_credential_missing";
+
+/// Where neonctl keeps its stored login: `$XDG_CONFIG_HOME/neonctl`, else
+/// `~/.config/neonctl` (neonctl's own `defaultDir`).
+fn neonctl_login_path() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let base = set("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("neonctl").join("credentials.json"))
+}
+
 /// cas-b3b4a: [`NeonBranchApi`] over the `neonctl` CLI, so Cassy's own
 /// branch work needs no Neon MCP upstream. The key travels in
-/// `NEON_API_KEY`, never in argv; without one, neonctl uses its own login.
+/// `NEON_API_KEY`, never in argv; without one, neonctl uses its own stored
+/// login, and with neither [`NeonCli::run`] refuses before launching it.
 pub struct NeonCli {
     pub program: PathBuf,
     pub api_key: Option<String>,
@@ -308,11 +322,30 @@ impl NeonCli {
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, String> {
+        // cas-6a52: with no key and no stored login neonctl starts browser
+        // OAuth, which opens a sign-in page on the operator's desktop and
+        // hangs. Refuse before it launches.
+        if self.api_key.is_none() {
+            let stored = neonctl_login_path();
+            if !stored.as_deref().is_some_and(Path::is_file) {
+                let looked = stored.map_or_else(
+                    || "$XDG_CONFIG_HOME/neonctl".to_string(),
+                    |path| path.display().to_string(),
+                );
+                return Err(format!(
+                    "{NO_NEON_CREDENTIAL}: no Neon key in NEON_API_KEY and no neonctl login at {looked}; set NEON_API_KEY in the supervisor's environment or run `neonctl auth` there"
+                ));
+            }
+        }
         let mut command = tokio::process::Command::new(&self.program);
         command
             .args(args)
             .args(["--output", "json", "--no-color", "--no-analytics"])
             .env_remove("NEON_API_KEY")
+            // Defence in depth: neonctl refuses interactive auth under CI, and
+            // a no-op browser opens nothing if it ever tries.
+            .env("CI", "1")
+            .env("BROWSER", "true")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         if let Some(key) = &self.api_key {
