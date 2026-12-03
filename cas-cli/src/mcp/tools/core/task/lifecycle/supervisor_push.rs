@@ -475,6 +475,9 @@ pub(crate) fn queue_merged_lane_parked_notice(
 enum OwnerRoute {
     /// Registered with a fresh heartbeat: the prompt wakes it.
     Live(String),
+    /// A late heartbeat, but its process is proven running: the prompt wakes it
+    /// in its registered factory session, and its pane is never recycled.
+    Running(cas_types::Agent),
     /// Dead or retired but still bound to the task: the prompt follows a
     /// same-name relaunch of its recorded recipe.
     Relaunch(cas_types::Agent, cas_mux::WorkerSpec),
@@ -498,9 +501,14 @@ fn owner_route(cas_root: &Path, task: &cas_types::Task) -> Result<OwnerRoute, St
         .filter(|agent| agent.role == AgentRole::Worker && (agent.name == assignee || agent.id == assignee))
         .collect::<Vec<_>>();
     // A late heartbeat or a same-name successor is not a dead owner: a running
-    // harness keeps its unsaved work, and the daemon refuses to stop it.
-    if named.iter().any(|agent| crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live()) {
-        return Ok(OwnerRoute::Unreachable);
+    // harness keeps its unsaved work, so it is woken, never relaunched.
+    let is_live = |agent: &cas_types::Agent| crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent).is_live();
+    if named.iter().any(is_live) {
+        return Ok(named
+            .iter()
+            .filter(|agent| is_live(*agent) && agent.factory_session.is_some())
+            .max_by_key(|agent| agent.registered_at)
+            .map_or(OwnerRoute::Unreachable, |agent| OwnerRoute::Running(agent.clone())));
     }
     let Some(owner) = named
         .into_iter()
@@ -549,7 +557,7 @@ pub(crate) fn relaunch_dead_task_owner(cas_root: &Path, task: &cas_types::Task) 
     Ok(true)
 }
 
-/// Whether a task Cassy returns can reach its owner: live, or relaunchable.
+/// Whether a task Cassy returns can reach its owner: live, running or relaunchable.
 pub(crate) fn returned_task_owner_reachable(cas_root: &Path, task: &cas_types::Task) -> Result<bool, String> {
     Ok(task.assignee.is_some() && !matches!(owner_route(cas_root, task)?, OwnerRoute::Unreachable))
 }
@@ -564,6 +572,9 @@ fn queue_returned_task_notice(
 ) -> Result<Option<i64>, String> {
     match owner_route(cas_root, task)? {
         OwnerRoute::Live(worker_name) => enqueue_worker_notice(cas_root, task, &worker_name, content).map(Some),
+        OwnerRoute::Running(owner) => {
+            enqueue_worker_notice_in(cas_root, task, &owner.name, owner.factory_session.as_deref(), content).map(Some)
+        }
         OwnerRoute::Relaunch(owner, spec) => {
             queue_owner_relaunch(cas_root, &owner, &spec)?;
             enqueue_worker_notice_in(cas_root, task, &owner.name, owner.factory_session.as_deref(), content).map(Some)

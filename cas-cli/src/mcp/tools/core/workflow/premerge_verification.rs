@@ -2822,6 +2822,12 @@ pub(crate) mod tests {
         retired.factory_session = Some("ed08-fixture".into());
         retired.status = cas_types::AgentStatus::Shutdown;
         core.open_agent_store().unwrap().register(&retired).unwrap();
+        // cas-24ce: a running process with a late heartbeat, registered in its own factory session.
+        let mut stale = cas_types::Agent::new_with_role("stale-id".into(), "stale-worker".into(), cas_types::AgentRole::Worker);
+        stale.factory_session = Some("stale-fixture".into());
+        stale.pid = Some(std::process::id());
+        stale.last_heartbeat = chrono::Utc::now() - chrono::Duration::hours(1);
+        core.open_agent_store().unwrap().register(&stale).unwrap();
         let repo = dir.path();
         run(repo, &["init", "-q", "-b", "main"]);
         run(repo, &["config", "user.name", "Fixture"]);
@@ -2838,6 +2844,7 @@ pub(crate) mod tests {
             ("cas-2f46", vec![simplicity.clone()], true),
             ("cas-d740", vec![data_loss], true),
             ("dead_owner", vec![simplicity.clone()], true),
+            ("stale_owner", vec![simplicity.clone()], true),
             ("empty", vec![], false),
             ("unavailable", vec![simplicity.clone()], false),
             ("blocked", vec![simplicity.clone()], false),
@@ -2855,7 +2862,9 @@ pub(crate) mod tests {
         if transactional { cases = vec![("transactional", vec![simplicity.clone()], true)]; }
         let mut expected_worker_prompts = std::collections::HashMap::<&str, usize>::new();
         for (name, issues, eligible) in cases {
-            let owner_name = match name { "unavailable" => "absent", "dead_owner" => retired.name.as_str(), _ => worker.name.as_str() };
+            let owner_name = match name {
+                "unavailable" => "absent", "dead_owner" => retired.name.as_str(), "stale_owner" => stale.name.as_str(), _ => worker.name.as_str(),
+            };
             run(repo, &["checkout", "-q", "--detach", &source]);
             run(repo, &["update-ref", "refs/heads/factory/w", &source]);
             let mut task = Task::new(name.into(), "Review".into());
@@ -2931,10 +2940,15 @@ pub(crate) mod tests {
             let expected = expected_worker_prompts.entry(owner_name).or_default();
             *expected += usize::from(eligible);
             assert_eq!(worker_prompts.len(), *expected, "{name}");
-            // A dead owner is relaunched once, so the prompt has a worker to reach.
+            // A dead owner is relaunched once, so the prompt has a worker to reach;
+            // a running one is woken in its own session and never recycled.
+            let session = if name == "stale_owner" { "stale-fixture" } else { "ed08-fixture" };
             let relaunch_pending = crate::store::open_spawn_queue_store(&root).unwrap()
-                .has_pending_spawn(owner_name, Some("ed08-fixture")).unwrap();
+                .has_pending_spawn(owner_name, Some(session)).unwrap();
             assert_eq!(relaunch_pending, name == "dead_owner", "{name}");
+            if name == "stale_owner" {
+                assert!(worker_prompts.iter().all(|p| p.factory_session.as_deref() == Some(session)), "{worker_prompts:?}");
+            }
             if eligible {
                 assert!(worker_prompts.iter().any(|p| p.prompt.contains(&serde_json::to_string(&issues).unwrap())), "{name}");
                 let receipt = serde_json::to_value(&current.deliverables).unwrap();

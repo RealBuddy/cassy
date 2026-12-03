@@ -1219,9 +1219,10 @@ enum PrLaneReturn {
 
 /// cas-1909: a red required lane on a parked delivery returns the task Open to
 /// its own worker, which is woken with the failing run (a dead owner is
-/// relaunched first). Once per task, like rule-176(5)'s queue repair: a later
-/// red lane, a repeat-review hold or a stale head stays with the supervisor.
-/// A replay after the return only repeats the idempotent worker wake.
+/// relaunched first). Once per failed head, so a corrected delivery that goes
+/// red returns again; a repeat of a returned head, a repeat-review hold or a
+/// stale head stays with the supervisor. A replay after the return only
+/// repeats the idempotent worker wake.
 fn return_pr_lane_failure_to_worker(
     cas_dir: &std::path::Path,
     failure: &super::ci_watch::PrLaneFailure,
@@ -1247,15 +1248,16 @@ fn return_pr_lane_failure_to_worker(
     }
     let head = &failure.head_sha;
     let reason = format!(
-        "pr_lane_failed: Delivery PR #{} for {} failed required check {} in run {} at {} ({MARKER}{head}). Reproduce it locally in the runner's environment, fix every failure in one batch, then re-deliver. A later red lane goes to the supervisor.",
+        "pr_lane_failed: Delivery PR #{} for {} failed required check {} in run {} at {} ({MARKER}{head}). Reproduce it locally in the runner's environment, fix every failure in one batch, then re-deliver. Cassy returns each failed head once; after that the supervisor decides.",
         failure.pr_number, failure.task_id, failure.check_name, failure.run_id, failure.run_url,
     );
-    let brief = if task.status == TaskStatus::Open && task.notes.contains(&format!("{MARKER}{head}")) {
+    let head_returned = task.notes.contains(&format!("{MARKER}{head}"));
+    let brief = if task.status == TaskStatus::Open && head_returned {
         reason
     } else {
         let current_tip = task.deliverables.factory_branch_anchor.as_deref()
             .is_none_or(|anchor| anchor.starts_with(head.as_str()) || head.starts_with(anchor));
-        if task.status != TaskStatus::AwaitingMerge || !current_tip || task.notes.contains(MARKER) {
+        if task.status != TaskStatus::AwaitingMerge || !current_tip || head_returned {
             return PrLaneReturn::Left;
         }
         let actor = resolve_notice_recipient(agents.as_ref(), Some(&session)).id;
@@ -4165,6 +4167,28 @@ pub(super) mod worker_attention_tests {
             let relaunch = crate::store::open_spawn_queue_store(&cas_dir).unwrap()
                 .has_pending_spawn(&worker.name, Some("delivery-owner")).unwrap();
             assert_eq!(relaunch, retired);
+
+            // A corrected head that goes red returns once more, once; the same
+            // head re-parked and red again stays with the supervisor.
+            let second = crate::ui::factory::daemon::runtime::ci_watch::PrLaneFailure {
+                head_sha: "2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb".into(), run_id: 44436155392, ..failure.clone()
+            };
+            let repark = || {
+                let mut parked = tasks.get(&task.id).unwrap();
+                (parked.status, parked.deliverables.factory_branch_anchor) =
+                    (cas_types::TaskStatus::AwaitingMerge, Some(second.head_sha.clone()));
+                tasks.update(&parked).unwrap();
+            };
+            repark();
+            for _ in 0..2 {
+                assert!(matches!(enqueue_pr_lane_failure_relay(&cas_dir, &second), WorkerAttentionRelayOutcome::Persisted { .. }));
+            }
+            assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::Open, "retired={retired}");
+            let rows = crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(20).unwrap();
+            assert_eq!(rows.iter().filter(|row| row.target == worker.name && row.prompt.contains("44436155392")).count(), 1, "{rows:?}");
+            repark();
+            enqueue_pr_lane_failure_relay(&cas_dir, &second);
+            assert_eq!(tasks.get(&task.id).unwrap().status, cas_types::TaskStatus::AwaitingMerge, "retired={retired}");
         }
     }
 
