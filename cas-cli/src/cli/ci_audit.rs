@@ -208,14 +208,15 @@ fn n(x: f64) -> String {
 
 /// Wrap a line at word boundaries to 80 columns, indenting continuations.
 fn fit(line: String) -> String {
-    let mut out = String::new();
-    let mut width = 0;
-    for word in line.split(' ') {
+    let body = line.trim_start_matches(' ');
+    let mut out = " ".repeat(line.len() - body.len());
+    let mut width = out.len();
+    for (i, word) in body.split(' ').enumerate() {
         let len = word.chars().count();
-        if width > 0 && width + 1 + len > 80 {
+        if i > 0 && width + 1 + len > 80 {
             out.push_str("\n            ");
             width = 12;
-        } else if width > 0 {
+        } else if i > 0 {
             out.push(' ');
             width += 1;
         }
