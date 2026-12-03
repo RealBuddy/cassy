@@ -1392,6 +1392,20 @@ call). It applies only when the project has deferred rendered deliveries; a PR
 into another branch is untouched, and a merge Cassy cannot map to a PR (a
 GraphQL mutation) is refused (gate G-173).
 
+**One tool contract (cas-b538).** Cassy states its tool instructions once, in
+`cas_types::tool_contract`: the per-role tool lists (workers: task, memory,
+search, coordination; supervisors add factory) and the worker test rule
+("Workers never build or run tests locally. Commit and push: branch CI builds
+once and runs the suite before merge; red CI comes back to you"). The CLAUDE.md
+block, MCP server instructions, launch contract, assignment brief and the H-03
+refusal render from it; H-03 refuses every worker cargo build or test.
+`cas integrate doctor` reports where a project's CLAUDE.md, AGENTS.md or
+factory deny lists contradict it.
+
+### Read-only production login for workers
+
+In a project with a production Neon branch, the supervisor's sweep creates one read-only Postgres role per Cassy root (`cas_readonly_<tag>`: SELECT only, writes refused by Postgres) with the operator's Neon credential. Each worker's task start writes that login to a git-excluded `.env.cas-prod-ro` in its checkout and names the command, `. .env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`. The worker database hook allows a client to reach a production endpoint only on that role; owner URLs and `neonctl` credentials stay refused, and workers never hold the owner role or `NEON_API_KEY`.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1642,6 +1656,8 @@ Host-wide disk cleanup can read projects created before task review dispatch tra
 Factory merge receipts and their supervisor notices distinguish held or refused attempts from completed merges. Only a recorded merge commit is reported as completed.
 
 Commander supervisor cards and headers mark a restart only when MCP deferred its upgrade. A compatible older MCP relay can keep serving the current backend without a restart, and an older launch build alone does not change the badge. `coordination action=whoami` lists the installed build and the builds for the factory daemon, MCP front end, MCP backend, and supervisor launch prompt.
+
+- **Red-lane and review returns per head, live owners woken** — A red required PR-lane check returns the parked task to its worker once per failed head, so a corrected delivery that goes red returns again; this replaces "once per task" above. An owner whose process is proven running but whose heartbeat lags is woken in its registered factory session with the finding, and its pane is never recycled.
 
 ## Authoritative Sources
 

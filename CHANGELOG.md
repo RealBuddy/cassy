@@ -7,6 +7,85 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.71.1] - 2026-12-03
+
+### Fixed — Factory auto-return
+
+- **A corrected delivery that goes red returns to its worker again** — Was: after one red required lane, every later red head of the same task skipped the automatic return and waited on the supervisor. Now: each failed head returns the task to its worker once.
+- **A running owner with a late heartbeat gets the finding** — Was: a pre-merge finding for an owner whose process was proven running but whose heartbeat lagged was left with the supervisor. Now: the finding wakes that owner in its registered factory session, and its pane is never recycled.
+
+### Changed — Factory
+
+- **One worker test rule everywhere** — Was: AGENTS.md, the assignment brief,
+  the worker launch contract and the build-refusal hook each described a
+  different local build/test policy, and the hook quietly rewrote some worker
+  `cargo check`/`cargo nextest` runs. Now: they all say "Workers never build or
+  run tests locally. Commit and push: branch CI builds once and runs the suite
+  before merge; red CI comes back to you", and the hook refuses every worker
+  cargo build or test. Park advisories for changed tests and untested crates
+  now tell a worker to push and let lane CI on the exact tip prove them; only
+  the supervisor's capped-runner command is still printed.
+- **One tool list per role** — Was: the CLAUDE.md block, the MCP server
+  instructions and the launch contract named different Cassy tools to load.
+  Now: workers load task, memory, search and coordination; supervisors add
+  factory, on every surface.
+- **No Grep-tool advice** — Was: the search tool description and session
+  context told agents to use a Grep tool they do not have. Now: they say to run
+  `grep`/`rg` through Bash.
+
+### Fixed — Factory
+
+- **Neon stays denied to workers** — Was: configs saved before the Neon default
+  froze the old Vercel-only worker deny lists, so workers could run `neonctl`.
+  Now: a saved list equal to that old default reads as the current default, and
+  default lists are no longer written out.
+- **Supervisors see the project's database** — Was: nothing at session start
+  named the recorded Neon project. Now: supervisors get "DB: Neon <project>;
+  workers get copies via db_branch_create".
+
+### Added — CLI
+
+- **`cas integrate doctor`** — Was: nothing checked project instructions
+  against Cassy's own. Now: a read-only check reports Grep-tool advice, stale
+  ToolSearch lists, a conflicting worker test rule, and drifted or Neon-less
+  worker deny lists, and exits non-zero on any.
+
+### Fixed — Factory guards
+
+- **Two machines no longer break each other's read-only production login** — Was:
+  every Cassy root created the same `cas_readonly` role on a project's production
+  branch, so a second machine's (or a fresh clone's) provisioning re-keyed its
+  password and the first root's recorded login failed with "password
+  authentication failed". Now: each root makes its own `cas_readonly_<tag>` role
+  (a tag of the machine and the root), so both keep a working login, and the
+  worker database hook accepts exactly that role shape and nothing broader. A
+  root that already recorded a login on the shared `cas_readonly` role (4.71.0)
+  is treated as having none, so its next supervisor call makes the per-root login.
+
+### Security — Factory guards
+
+- **Workers read production through a read-only login** — Was: a worker had no
+  way to read production data, and the hook that kept it away parsed shell
+  commands (xargs, sourced files, variables, quoting), so each review round
+  found another bypass. Now: the supervisor's sweep creates one Postgres role
+  per production branch with the operator's Neon credential (SELECT only,
+  `default_transaction_read_only` on, no CREATE, no ownership), stores its
+  login under `.cas/db-readonly.json`, and every worker's task start writes it
+  to a git-excluded `.env.cas-prod-ro` and prints the one command that uses it
+  (`. .env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`). A worker that starts
+  before the login exists is told it is being prepared and to start the task
+  again in a minute, with no supervisor request. Postgres refuses writes and
+  DDL on that role, so the hook now only checks that a production connection
+  uses it: the owner URL and a `?user=` override are refused with that command
+  named. Workers still hold no owner role and no `NEON_API_KEY`.
+- **Smaller worker database hook** — Was: rules for xargs, unresolved targets,
+  variable binders, sourced files and copy-ownership sat beside the new check.
+  Now: they are deleted. Residual: an owner URL a worker finds in a repo file and
+  passes through a variable is no longer refused by the hook, so the
+  protection for it is that workers are never handed an owner credential. The
+  read-only role can still call functions that `PUBLIC` may execute, and on
+  Postgres 14 a public-schema `CREATE` makes provisioning fail closed.
+
 ## [4.71.0] - 2026-12-03
 
 ### Security — Factory guards
