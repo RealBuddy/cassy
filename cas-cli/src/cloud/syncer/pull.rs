@@ -833,14 +833,37 @@ impl CloudSyncer {
         team_id: Option<&str>,
         project_id: &str,
     ) -> Result<Vec<serde_json::Value>, CasError> {
-        self.fetch_collection_snapshot(team_id, project_id, "task_dependencies")
+        self.fetch_collection_snapshot(team_id, project_id, "task_dependencies", None)
     }
     pub(crate) fn fetch_task_snapshot(
         &self,
         team_id: Option<&str>,
         project_id: &str,
     ) -> Result<Vec<serde_json::Value>, CasError> {
-        self.fetch_collection_snapshot(team_id, project_id, "tasks")
+        self.fetch_collection_snapshot(team_id, project_id, "tasks", None)
+    }
+
+    /// Rows of `collection` that changed after this team scope's last
+    /// completed pull. That pull already filled the local store, so a reader
+    /// that merges these rows over it sees Cloud's current inventory without
+    /// downloading the whole project history (172 MB of tasks on cas-src,
+    /// GH #2560). A scope that has never pulled has no local mirror and reads
+    /// the full collection.
+    pub(crate) fn fetch_changes_since_last_pull(
+        &self,
+        team_id: Option<&str>,
+        project_id: &str,
+        collection: &str,
+    ) -> Result<Vec<serde_json::Value>, CasError> {
+        // An unreadable watermark reads as none: the full collection is the
+        // safe superset, never a narrower answer.
+        let since = team_id.and_then(|team_id| {
+            self.queue
+                .get_metadata(&team_pull_watermark_key(team_id, project_id))
+                .ok()
+                .flatten()
+        });
+        self.fetch_collection_snapshot(team_id, project_id, collection, since.as_deref())
     }
 
     fn fetch_collection_snapshot(
@@ -848,6 +871,7 @@ impl CloudSyncer {
         team_id: Option<&str>,
         project_id: &str,
         collection: &str,
+        since: Option<&str>,
     ) -> Result<Vec<serde_json::Value>, CasError> {
         let body = match team_id {
             Some(team_id) => {
@@ -856,28 +880,48 @@ impl CloudSyncer {
                     .token
                     .as_ref()
                     .ok_or_else(|| CasError::Other("Not logged in".to_string()))?;
+                let since = since
+                    .map(|since| format!("&since={since}"))
+                    .unwrap_or_default();
                 let url = format!(
-                    "{}/api/teams/{}/sync/pull?project_id={}&types={collection}",
+                    "{}/api/teams/{}/sync/pull?project_id={}&types={collection}{since}",
                     self.cloud_config.endpoint,
                     team_id,
                     project_id.replace('/', "%2F")
                 );
+                // These messages reach the epic-admission warning, so they
+                // carry the failure's kind and status but never the request
+                // URL (team id) or the response body.
+                let mode = if since.is_empty() { "full" } else { "delta" };
+                let fail = |detail: String| {
+                    CasError::Other(format!("{collection} read={mode} {detail}"))
+                };
+                let timeout = format!("timeout={}s", self.config.timeout.as_secs());
                 match ureq::get(&url)
                     .timeout(self.config.timeout)
                     .set("Authorization", &format!("Bearer {token}"))
                     .call()
                 {
                     Ok(response) => response.into_json::<serde_json::Value>().map_err(|error| {
-                        CasError::Other(format!("Failed to parse dependency snapshot: {error}"))
+                        fail(match error.kind() {
+                            std::io::ErrorKind::TimedOut => timeout,
+                            _ => "invalid_json".to_string(),
+                        })
                     })?,
-                    Err(ureq::Error::Status(code, response)) => {
-                        let body = response.into_string().unwrap_or_default();
-                        return Err(CasError::Other(format!(
-                            "Dependency snapshot failed with status {code}: {body}"
-                        )));
+                    Err(ureq::Error::Status(code, _)) => {
+                        return Err(fail(format!("http_status={code}")));
                     }
                     Err(ureq::Error::Transport(error)) => {
-                        return Err(CasError::Other(format!("Network error: {error}")));
+                        use std::error::Error as _;
+                        let timed_out = error
+                            .source()
+                            .and_then(|source| source.downcast_ref::<std::io::Error>())
+                            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
+                        return Err(fail(if timed_out {
+                            timeout
+                        } else {
+                            format!("network_error={:?}", error.kind())
+                        }));
                     }
                 }
             }
@@ -911,6 +955,11 @@ fn materialized_from_cloud(
         .keys()
         .filter(|entity_id| !before.contains_key(*entity_id))
         .count()
+}
+
+/// Metadata key of a team scope's last completed pull (cas-53d5).
+fn team_pull_watermark_key(team_id: &str, project_id: &str) -> String {
+    format!("last_team_pull_at_{team_id}_{project_id}")
 }
 
 fn dependency_reconcile_key(team_id: Option<&str>, project_id: &str) -> String {
@@ -3781,7 +3830,7 @@ impl CloudSyncer {
         // This is the bug fix: previously the global-per-team watermark
         // leaked across projects, causing the second project to skip its
         // historical backfill.
-        let since_key = format!("last_team_pull_at_{team_id}_{project_id}");
+        let since_key = team_pull_watermark_key(team_id, project_id);
         let since = self.queue.get_metadata(&since_key)?;
 
         let mut pull_url = format!(
