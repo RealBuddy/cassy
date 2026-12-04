@@ -121,12 +121,6 @@ fn admit_branch_ci(state: &BranchCiState) -> Result<(), String> {
     Ok(())
 }
 
-/// cas-98b7: a verifier reads the tip's lane-CI test results, so it starts only
-/// once a running code CI has finished. Red stays with the existing CI-red path.
-fn lane_ci_holds_verifier(state: &BranchCiState) -> bool {
-    matches!(state, BranchCiState::CodePending { .. })
-}
-
 impl BranchCiState {
     /// The commit this state describes.
     fn sha(&self) -> &str {
@@ -4914,32 +4908,10 @@ impl CasCore {
             } else { worktree.parent_branch.as_str() };
             !bound && manager.git().is_ancestor(&worktree.branch, target)
         } else { false };
-        // cas-98b7: a pending code CI holds the verifier back. The gate keeps its
-        // lookup, and the lane-CI admission below refuses with it and arms the
-        // retry, so green CI later starts the verifier on the tip's test results.
-        let pending_ci = std::cell::RefCell::new(None::<BranchCiLookup>);
         let premerge_approval = if deferred_contained_review {
             None
         } else if let Some(task) = scoped_task.as_deref() {
-            let lane_ci_gate = || -> Result<(), McpError> {
-                let tip = manager.git().resolve_commit(&worktree.branch);
-                let ci_source = remote_source.as_ref()
-                    .map(|source| source.anchor.as_str())
-                    .or(tip.as_deref())
-                    .unwrap_or(worktree.branch.as_str());
-                let lookup = lookup_branch_ci(ci_source, &worktree.parent_branch, &cwd);
-                if !lane_ci_holds_verifier(&lookup.state) {
-                    return Ok(());
-                }
-                *pending_ci.borrow_mut() = Some(lookup);
-                Err(Self::error(ErrorCode::INVALID_PARAMS, "lane CI is still running"))
-            };
-            match self.prepare_premerge_verification_with_ci_gate(
-                task, &cwd, &worktree.branch, &worktree.parent_branch, &lane_ci_gate,
-            ) {
-                Err(_) if pending_ci.borrow().is_some() => None,
-                prepared => prepared?,
-            }
+            self.prepare_premerge_verification(task, &cwd, &worktree.branch, &worktree.parent_branch)?
         } else {
             None
         };
@@ -5085,7 +5057,6 @@ impl CasCore {
             .map(|(_, _, _, note)| format!("{note}\n\n"))
             .unwrap_or_default();
         let branch_ci_lookup = fast_lane_lookup
-            .or_else(|| pending_ci.take())
             .unwrap_or_else(|| lookup_branch_ci(ci_source, &worktree.parent_branch, &cwd));
         let unparked_notice = scoped_task.as_deref()
             .filter(|task| task.status == cas_types::TaskStatus::InProgress
@@ -6307,32 +6278,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// cas-98b7: the verifier waits for a running code CI, including a cancelled
-    /// run awaiting its rerun. Red and every state with nothing to wait for keep
-    /// the existing path, so the CI-red refusal and today's verdicts are unchanged.
-    #[test]
-    fn only_a_running_code_ci_holds_the_verifier_cas_98b7() {
-        let sha = || "a".repeat(40);
-        let reason = || "fixture".to_string();
-        let holds = [
-            BranchCiState::CodePending { sha: sha(), url: None, waiting_for_rerun: false },
-            BranchCiState::CodePending { sha: sha(), url: None, waiting_for_rerun: true },
-        ];
-        let proceeds = [
-            BranchCiState::Green { sha: sha(), url: None, test_checks: Vec::new() },
-            BranchCiState::Red { sha: sha(), url: None, job: None },
-            BranchCiState::Pending { sha: sha(), url: None, waiting_for_rerun: false },
-            BranchCiState::NoChecks { sha: sha(), reason: reason(), stderr: None },
-            BranchCiState::GhFailure { sha: sha(), status: reason(), stderr: reason() },
-            BranchCiState::Unknown { sha: sha(), reason: reason() },
-            BranchCiState::UnvalidatedCode { sha: sha(), reason: reason() },
-            BranchCiState::CodeValidationUnconfirmed { sha: sha(), reason: reason() },
-            BranchCiState::MissingCommit { sha: sha(), reason: reason() },
-        ];
-        assert!(holds.iter().all(super::lane_ci_holds_verifier));
-        assert!(!proceeds.iter().any(super::lane_ci_holds_verifier));
     }
 
     /// cas-c59e: a newer push cancels the code commit's lane run, and the docs tip
