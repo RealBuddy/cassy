@@ -19,7 +19,6 @@ struct Lock {
 struct World {
     now: DateTime<Utc>,
     crown: Option<Lock>,
-    bestowal: Option<Lock>,
     epochs: u64,
     online: Vec<Supervisor>,
 }
@@ -36,7 +35,6 @@ impl FakeCloud {
             world: Arc::new(Mutex::new(World {
                 now: Utc.with_ymd_and_hms(2026, 12, 4, 18, 0, 0).unwrap(),
                 crown: None,
-                bestowal: None,
                 epochs: 0,
                 online: Vec::new(),
             })),
@@ -156,29 +154,6 @@ impl CrownCloud for FakeCloud {
     fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
         Ok(self.world.lock().unwrap().online.clone())
     }
-
-    fn bestowal(&self, _reader: &str) -> Result<Option<TaskLease>, CasError> {
-        let world = self.world.lock().unwrap();
-        Ok(world.bestowal.as_ref().filter(|lock| lock.expires_at > world.now).map(lease))
-    }
-
-    fn claim_bestowal(&self, agent: &str, reason: &str) -> Result<bool, CasError> {
-        let mut world = self.world.lock().unwrap();
-        let now = world.now;
-        let World { bestowal, epochs, .. } = &mut *world;
-        Ok(matches!(
-            grant(bestowal, epochs, now, 300, &self.account, agent, reason),
-            ClaimResult::Success(_)
-        ))
-    }
-
-    fn clear_bestowal(&self, agent: &str) -> Result<(), CasError> {
-        let mut world = self.world.lock().unwrap();
-        if world.bestowal.as_ref().is_some_and(|lock| lock.agent == agent) {
-            world.bestowal = None;
-        }
-        Ok(())
-    }
 }
 
 fn me(id: &str, name: &str) -> Me {
@@ -245,32 +220,17 @@ fn only_the_non_holder_is_refused_and_the_refusal_names_the_holder() {
     let cloud = FakeCloud::new();
     let held = tick(&cloud, &me("a1", "soundwave")).unwrap();
     let other = tick(&cloud, &me("b1", "prowl")).unwrap();
-    let now = cloud.world.lock().unwrap().now;
 
-    assert_eq!(refusal_from(Ok(held), None, "a1", "worktree_merge", now), None);
-    let refused = refusal_from(Ok(other), None, "b1", "worktree_merge", now).unwrap();
+    assert_eq!(refusal_from(Ok(held), "worktree_merge"), None);
+    let refused = refusal_from(Ok(other), "worktree_merge").unwrap();
     assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
     assert!(refused.contains("soundwave"));
 }
 
 #[test]
-fn a_supervisor_that_cannot_reach_cloud_acts_only_on_its_own_live_observation() {
-    let cloud = FakeCloud::new();
-    let held = tick(&cloud, &me("a1", "soundwave")).unwrap();
-    let now = cloud.world.lock().unwrap().now;
-    let observed = |expires_in: i64| Snapshot {
-        v: 1,
-        project: "github.com/o/r".to_string(),
-        observed_at: now,
-        holder: Holder { expires_at: now + Duration::minutes(expires_in), ..held.holder().clone() },
-    };
-    let unreachable = || Err::<Standing, _>(CasError::Other("timeout".to_string()));
-
-    assert_eq!(refusal_from(unreachable(), Some(observed(5)), "a1", "release cut", now), None);
-    for (seen, agent) in [(Some(observed(5)), "b1"), (Some(observed(-1)), "a1"), (None, "a1")] {
-        let refused = refusal_from(unreachable(), seen, agent, "release cut", now).unwrap();
-        assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
-    }
+fn a_supervisor_that_cannot_reach_cloud_is_refused() {
+    let refused = refusal_from(Err(CasError::Other("timeout".to_string())), "release cut").unwrap();
+    assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
 }
 
 #[test]
@@ -306,26 +266,15 @@ fn bestow_moves_the_crown_to_an_online_supervisor_and_refuses_an_offline_one() {
 }
 
 #[test]
-fn bestow_across_accounts_waits_for_the_owning_account_to_hand_the_crown_over() {
+fn bestow_leaves_a_crown_another_account_owns_where_it_is() {
     let cloud = FakeCloud::new();
     cloud.online("a1", "soundwave");
     cloud.online("b1", "prowl");
-    let (alice, bob) = (cloud.account("alice"), cloud.account("bob"));
-    tick(&alice, &me("a1", "soundwave")).unwrap();
+    tick(&cloud.account("alice"), &me("a1", "soundwave")).unwrap();
 
-    let requested = bestow(&bob, "github.com/o/r", "b1", "prowl").unwrap();
-    assert!(matches!(&requested, Bestowed::Requested { holder, target }
-        if holder.agent_id == "a1" && target == "prowl"));
+    let refused = bestow(&cloud.account("bob"), "github.com/o/r", "b1", "prowl");
+    assert!(matches!(refused, Err(BestowError::Unavailable(_))));
     assert_eq!(cloud.lock("b1").unwrap().unwrap().agent_id, "a1");
-
-    let third = tick(&bob, &me("c1", "tf2")).unwrap();
-    assert_eq!(holder_name(&third), "soundwave");
-
-    let yielded = tick(&alice, &me("a1", "soundwave")).unwrap();
-    assert!(matches!(&yielded, Standing::Other(holder) if holder.agent_id == "b1"));
-    assert!(matches!(tick(&bob, &me("b1", "prowl")).unwrap(), Standing::Held(_)));
-    assert!(matches!(tick(&alice, &me("a1", "soundwave")).unwrap(), Standing::Other(_)));
-    assert!(cloud.bestowal("a1").unwrap().is_none());
 }
 
 #[test]

@@ -412,21 +412,17 @@ pub(crate) fn bestow_crown(root: &Path, factory_session: &str) -> Result<serde_j
     use crate::cloud::crown::{BestowError, Bestowed, bestow_local, session_supervisor};
     let supervisor = session_supervisor(root, factory_session)
         .ok_or_else(|| OperationError::NotFound(format!("session {factory_session} has no supervisor")))?;
-    let (holder, machine, unchanged, pending_for) = match bestow_local(root, &supervisor) {
-        Ok(Bestowed::Moved(holder)) => (holder.name, holder.machine, false, None),
-        Ok(Bestowed::Unchanged(holder)) => (holder.name, holder.machine, true, None),
-        Ok(Bestowed::Requested { holder, target }) => (holder.name, holder.machine, false, Some(target)),
-        Err(error @ (BestowError::Offline { .. } | BestowError::Pending)) => {
-            return Err(OperationError::Invalid(error.to_string()));
-        }
+    let (bestowed, unchanged) = match bestow_local(root, &supervisor) {
+        Ok(Bestowed::Moved(holder)) => (holder, false),
+        Ok(Bestowed::Unchanged(holder)) => (holder, true),
+        Err(error @ BestowError::Offline { .. }) => return Err(OperationError::Invalid(error.to_string())),
         Err(error) => return Err(OperationError::Failed(error.to_string())),
     };
     Ok(serde_json::json!({
         "kind": "bestow_crown",
-        "holder": holder,
-        "machine": machine,
+        "holder": bestowed.name,
+        "machine": bestowed.machine,
         "unchanged": unchanged,
-        "pending_for": pending_for,
     }))
 }
 

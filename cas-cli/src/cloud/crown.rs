@@ -17,9 +17,7 @@ use crate::error::CasError;
 use crate::types::{AgentRole, AgentStatus, ClaimResult, TaskLease};
 
 pub const CROWN_SECS: u32 = 900;
-const BESTOW_SECS: u32 = 300;
 const CROWN_KEY: &str = "crown";
-const BESTOW_KEY: &str = "crown-bestow";
 const CACHE_FILE: &str = "crown.json";
 const CLOUD_TIMEOUT: Duration = Duration::from_secs(5);
 const SILENT_AFTER_SECS: i64 = 240;
@@ -94,9 +92,6 @@ pub trait CrownCloud {
     fn lock(&self, reader: &str) -> Result<Option<TaskLease>, CasError>;
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError>;
     fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError>;
-    fn bestowal(&self, reader: &str) -> Result<Option<TaskLease>, CasError>;
-    fn claim_bestowal(&self, agent: &str, reason: &str) -> Result<bool, CasError>;
-    fn clear_bestowal(&self, agent: &str) -> Result<(), CasError>;
 }
 
 fn holder_of(lease: &TaskLease) -> Holder {
@@ -119,37 +114,8 @@ fn held(cloud: &dyn CrownCloud, agent: &str) -> Result<Standing, CasError> {
 
 /// Claim the crown if it is free, renew it if it is mine, else name its holder.
 /// A holder of my own name on my own machine under an older agent id is my
-/// previous session: it hands the crown to me. While the operator's bestowal
-/// names another supervisor, I hand the crown over if I hold it and take
-/// nothing if I do not.
+/// previous session: it hands the crown to me.
 pub fn tick(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
-    let intent = cloud.bestowal(&me.id)?;
-    if let Some(target) = intent.as_ref().filter(|lease| lease.agent_id != me.id) {
-        return yield_crown(cloud, me, holder_of(target));
-    }
-    let standing = claim_or_renew(cloud, me)?;
-    if intent.is_some() && matches!(standing, Standing::Held(_)) {
-        let _ = cloud.clear_bestowal(&me.id);
-    }
-    Ok(standing)
-}
-
-fn yield_crown(cloud: &dyn CrownCloud, me: &Me, target: Holder) -> Result<Standing, CasError> {
-    match cloud.lock(&me.id)? {
-        Some(lease) if lease.agent_id == me.id => {
-            let mine = holder_of(&lease);
-            if cloud.release_expecting(&me.id, mine.epoch, mine.renewal_count)? {
-                Ok(Standing::Other(target))
-            } else {
-                Ok(Standing::Held(mine))
-            }
-        }
-        Some(lease) => Ok(Standing::Other(holder_of(&lease))),
-        None => Ok(Standing::Other(target)),
-    }
-}
-
-fn claim_or_renew(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
     let reason = Reason::json(&me.name, &me.machine, &me.project);
     for _ in 0..3 {
         match cloud.claim(&me.id, &reason)? {
@@ -181,14 +147,12 @@ fn claim_or_renew(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError>
 pub enum Bestowed {
     Moved(Holder),
     Unchanged(Holder),
-    Requested { holder: Holder, target: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BestowError {
     Offline { name: String },
     Lost,
-    Pending,
     Unavailable(String),
 }
 
@@ -197,7 +161,6 @@ impl std::fmt::Display for BestowError {
         match self {
             Self::Offline { name } => write!(f, "{name} is not online, so the crown cannot go to it"),
             Self::Lost => write!(f, "the crown changed hands while moving it; try again"),
-            Self::Pending => write!(f, "another bestowal is already waiting for the holder to hand over; try again shortly"),
             Self::Unavailable(cause) => write!(f, "the crown could not be moved: {cause}"),
         }
     }
@@ -211,9 +174,7 @@ impl From<CasError> for BestowError {
 
 /// Move the crown to the live supervisor `target_id`. The holder's lock is
 /// released only at the epoch and renewal count read here, so a renewal or
-/// takeover in between leaves the crown where it is. A lock Cloud will not
-/// release for this account stays with its owner, who is asked to hand it
-/// over at its next heartbeat.
+/// takeover in between leaves the crown where it is.
 pub fn bestow(
     cloud: &dyn CrownCloud,
     project: &str,
@@ -232,15 +193,8 @@ pub fn bestow(
         if holder.agent_id == target_id {
             return Ok(Bestowed::Unchanged(holder));
         }
-        match cloud.release_expecting(&holder.agent_id, holder.epoch, holder.renewal_count) {
-            Ok(true) => {}
-            Ok(false) => return Err(BestowError::Lost),
-            Err(_) => {
-                if !cloud.claim_bestowal(target_id, &reason)? {
-                    return Err(BestowError::Pending);
-                }
-                return Ok(Bestowed::Requested { holder, target: target.name });
-            }
+        if !cloud.release_expecting(&holder.agent_id, holder.epoch, holder.renewal_count)? {
+            return Err(BestowError::Lost);
         }
     }
     match cloud.claim(target_id, &reason)? {
@@ -340,34 +294,30 @@ impl HttpCrown {
             .with_canonical_id(Some(self.project.clone())))
     }
 
-    fn key(&self, name: &str) -> String {
-        super::peer_claims::claim_key(&self.project, name)
-    }
-
-    fn live_lock(&self, reader: &str, name: &str) -> Result<Option<TaskLease>, CasError> {
-        Ok(self
-            .coordinator(reader)?
-            .get_visible_lock(&self.key(name))?
-            .map(|(info, _foreign)| lock_info_to_lease(&info))
-            .filter(|lease| !lease.is_expired()))
+    fn key(&self) -> String {
+        super::peer_claims::claim_key(&self.project, CROWN_KEY)
     }
 }
 
 impl CrownCloud for HttpCrown {
     fn claim(&self, agent: &str, reason: &str) -> Result<ClaimResult, CasError> {
-        self.coordinator(agent)?.claim(&self.key(CROWN_KEY), CROWN_SECS, Some(reason))
+        self.coordinator(agent)?.claim(&self.key(), CROWN_SECS, Some(reason))
     }
 
     fn renew(&self, agent: &str) -> Result<TaskLease, CasError> {
-        self.coordinator(agent)?.renew(&self.key(CROWN_KEY), CROWN_SECS)
+        self.coordinator(agent)?.renew(&self.key(), CROWN_SECS)
     }
 
     fn lock(&self, reader: &str) -> Result<Option<TaskLease>, CasError> {
-        self.live_lock(reader, CROWN_KEY)
+        Ok(self
+            .coordinator(reader)?
+            .get_visible_lock(&self.key())?
+            .map(|(info, _foreign)| lock_info_to_lease(&info))
+            .filter(|lease| !lease.is_expired()))
     }
 
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError> {
-        self.coordinator(agent)?.release_expecting(&self.key(CROWN_KEY), epoch, renewal_count)
+        self.coordinator(agent)?.release_expecting(&self.key(), epoch, renewal_count)
     }
 
     fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
@@ -379,21 +329,6 @@ impl CrownCloud for HttpCrown {
             .collect())
     }
 
-    fn bestowal(&self, reader: &str) -> Result<Option<TaskLease>, CasError> {
-        self.live_lock(reader, BESTOW_KEY)
-    }
-
-    fn claim_bestowal(&self, agent: &str, reason: &str) -> Result<bool, CasError> {
-        Ok(match self.coordinator(agent)?.claim(&self.key(BESTOW_KEY), BESTOW_SECS, Some(reason))? {
-            ClaimResult::Success(_) => true,
-            ClaimResult::AlreadyClaimed { held_by, .. } => held_by == agent,
-            _ => false,
-        })
-    }
-
-    fn clear_bestowal(&self, agent: &str) -> Result<(), CasError> {
-        self.coordinator(agent)?.release(&self.key(BESTOW_KEY))
-    }
 }
 
 fn http(cas_root: &Path) -> Option<HttpCrown> {
@@ -444,44 +379,26 @@ pub fn observe(cas_root: &Path, agent_id: &str) -> Option<Standing> {
 
 fn refusal_text(action: &str, cause: String) -> String {
     // gate[G-177 crown]: Lead-only action refused for a supervisor that does not hold the project crown
-    crate::gates::tag("G-177", format!("{action} is lead-only and {cause}"))
-}
-
-fn holder_cause(holder: &Holder) -> String {
-    format!(
-        "{} on {} holds the project crown. Ask them to do it, or have the operator bestow the crown to you from Commander.",
-        holder.name, holder.machine
-    )
+    crate::gates::tag("G-177", format!("{action} is lead-only: {cause}"))
 }
 
 /// The refusal a lead-only `action` earns `agent_id`, or `None` when it may go
 /// ahead: the agent holds the crown (a free crown is taken here) or no crown
 /// applies to it (not a supervisor, or a project that does not reach Cloud).
 pub fn refusal(cas_root: &Path, agent_id: Option<&str>, action: &str) -> Option<String> {
-    let agent_id = agent_id?;
-    let outcome = check(cas_root, agent_id)?;
-    refusal_from(outcome, snapshot(cas_root), agent_id, action, Utc::now())
+    refusal_from(check(cas_root, agent_id?)?, action)
 }
 
-pub(crate) fn refusal_from(
-    outcome: Result<Standing, CasError>,
-    last_observed: Option<Snapshot>,
-    agent_id: &str,
-    action: &str,
-    now: DateTime<Utc>,
-) -> Option<String> {
-    match outcome {
-        Ok(Standing::Held(_)) => None,
-        Ok(Standing::Other(holder)) => Some(refusal_text(action, holder_cause(&holder))),
-        Err(error) => match last_observed.filter(|snapshot| snapshot.holder.expires_at > now) {
-            Some(snapshot) if snapshot.holder.agent_id == agent_id => None,
-            Some(snapshot) => Some(refusal_text(action, holder_cause(&snapshot.holder))),
-            None => Some(refusal_text(
-                action,
-                format!("the project crown could not be checked ({error}). Retry when Cloud is reachable."),
-            )),
-        },
-    }
+pub(crate) fn refusal_from(outcome: Result<Standing, CasError>, action: &str) -> Option<String> {
+    let cause = match outcome {
+        Ok(Standing::Held(_)) => return None,
+        Ok(Standing::Other(holder)) => format!(
+            "{} on {} holds the project crown. Ask them to do it, or have the operator bestow the crown to you from Commander.",
+            holder.name, holder.machine
+        ),
+        Err(error) => format!("crown unverifiable (Cloud unreachable): {error}"),
+    };
+    Some(refusal_text(action, cause))
 }
 
 /// Move the crown to the local supervisor `target_id` on behalf of the operator.
@@ -490,9 +407,8 @@ pub fn bestow_local(cas_root: &Path, target_id: &str) -> Result<Bestowed, Bestow
         .ok_or_else(|| BestowError::Offline { name: target_id.to_string() })?;
     let cloud = http(cas_root).ok_or_else(|| BestowError::Unavailable("not logged in to Cassy Cloud".into()))?;
     let bestowed = bestow(&cloud, &target.project, &target.id, &target.name)?;
-    if let Bestowed::Moved(holder) | Bestowed::Unchanged(holder) = &bestowed
-        && let Err(error) = record(cas_root, &target.project, holder, Utc::now())
-    {
+    let (Bestowed::Moved(holder) | Bestowed::Unchanged(holder)) = &bestowed;
+    if let Err(error) = record(cas_root, &target.project, holder, Utc::now()) {
         tracing::warn!(%error, "crown observation could not be recorded");
     }
     Ok(bestowed)
