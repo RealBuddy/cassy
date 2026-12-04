@@ -18,7 +18,7 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "lifecycle_relay:task_blocked" | "worker_attention:progress_stalled"
         | "supervisor_unread" | "director_ci_failed"
         | "premerge_candidate_ready" | "director_ready_to_merge" | "task_awaiting_merge"
-        | "task_started" | "task_closed"
+        | "task_closed"
         | "reminder_fired:time" | "peer_message:ask" | "peer_message:answer" | "peer_message:blocker" | "peer_message:secret"
         | "agent_msg:ask" | "agent_msg:answer"
         | "task_assignment" | "lifecycle:reopened" | "worker_stall_nudge"
@@ -31,6 +31,9 @@ pub(super) fn explicit_class(kind: &str) -> Option<DeliveryClass> {
         | "delivery_stalled_notice" | "batch_close_hold" | "repeat-review-train-detached"
         | "auto_clear_done" | "supervisor_boot_prompt"
         | "release_train_cut" | "worker_boot_prompt"
+        // cas-f5dc: task start is the acceptance itself, and an approved merge held on
+        // pending CI with its retry armed lands on green; neither has a supervisor action.
+        | "task_started" | "premerge_retry_armed"
         | "peer_message:status" | "peer_message:receipt" | "peer_message:quiet" | "agent_msg:status"
         | "supervisor-wake-cap"
         | "state" | "notice_digest" | "supervisor_digest" | "worker_peer_copy" => State,
@@ -102,10 +105,9 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
     } else if daemon && prompt.starts_with("<cas-supervisor-notice ") {
         let tag = prompt.lines().next().unwrap_or_default();
         let notice = attribute(tag, "kind").unwrap_or_default();
-        if notice != "premerge_candidate_ready" {
+        if !matches!(notice, "premerge_candidate_ready" | "premerge_verification") {
             return Ok(Event { kind: format!("notice:{notice}"), boundary });
         }
-        // The merge-ready boundary folds a repeat candidate into the one wake.
         let id = attribute(tag, "notification_id").and_then(|id| id.parse::<i64>().ok());
         let payload: Option<String> = if let Some(id) = id
             && table_exists(conn, "supervisor_queue")? {
@@ -113,6 +115,12 @@ pub(super) fn event(conn: &Connection, source: &str, prompt: &str, daemon: bool)
         } else { None };
         let payload: serde_json::Value = payload.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
         let context = &payload["context"];
+        if notice == "premerge_verification" {
+            let armed = context["reason"].as_str() == Some(cas_types::CI_PENDING_RETRY_ARMED);
+            let kind = if armed { "premerge_retry_armed".to_string() } else { format!("notice:{notice}") };
+            return Ok(Event { kind, boundary });
+        }
+        // The merge-ready boundary folds a repeat candidate into the one wake.
         boundary = context["task_id"].as_str().zip(context["branch_tip"].as_str())
             .map(|(task, tip)| (task.into(), tip.into()));
         notice.into()
@@ -252,6 +260,8 @@ mod tests {
             ("director", "batch receipt".into(), Some(("batch_receipt_offer", serde_json::json!({}))), DeliveryClass::Wake),
             ("director", "merge refused".into(), Some(("merge_outcome", serde_json::json!({"task_status":"awaiting_merge"}))), DeliveryClass::Wake),
             ("director", "sync".into(), Some(("train_main_sync", serde_json::json!({"rebase_required":true}))), DeliveryClass::Wake),
+            // cas-f5dc: the task start is the acceptance, so its relay is state.
+            ("director", format!("<task-lifecycle transition=\"task_started\" task_id=\"cas-x\" old=\"open\" new=\"in_progress\" actor=\"w\" occurrence=\"{at}\">started</task-lifecycle>"), None, DeliveryClass::State),
         ];
         for (kind, class) in [
             ("ask", DeliveryClass::Wake),

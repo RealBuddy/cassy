@@ -117,6 +117,12 @@ pub fn parse_ci_red_run_envelope(prompt: &str) -> Option<CiRedRunEnvelope> {
     })
 }
 
+/// The refusal reason of a merge held on pending CI whose automatic retry is
+/// armed. The producer stamps it on the approved-but-held `premerge_verification`
+/// notice and the store classifier reads it back: Cassy lands the merge on green,
+/// so that notice is state. Red CI and a moved lane send their own notices.
+pub const CI_PENDING_RETRY_ARMED: &str = "ci_pending_retry_armed";
+
 /// A worker-attention snapshot, optionally scoped to a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerAttentionEnvelope {
