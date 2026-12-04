@@ -932,3 +932,55 @@ fn pending_ci_or_merge_reminder_quiets_the_stall_for_its_delivery_cas_03ff() {
         assert!(state(&unrelated).is_some(), "{label} reminder holds nothing");
     }
 }
+
+/// cas-47d4: a supervisor sat silent for 11.5 hours with no workers and ready
+/// work under two long reminders of its own, and nothing woke it.
+#[test]
+fn idle_factory_with_ready_work_wakes_under_the_supervisors_own_reminder_cas_47d4() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 4, 7, 0, 0).unwrap();
+    let idle_state = |snapshot: &DirectorData, focus| {
+        supervisor_actionable_state(snapshot, focus, "supervisor", &HashSet::new(), |_| None)
+    };
+    let mut snapshot = data();
+    snapshot.agents.push(worker("supervisor", now));
+    snapshot.ready_tasks.push(task("cas-ready", TaskStatus::Open, None, None));
+
+    // Focused or not, the supervisor alone with ready work is the state.
+    for focus in [None, Some("cas-epic")] {
+        assert_eq!(idle_state(&snapshot, focus), Some(SupervisorActionableState::IdleFactoryReadyWork));
+    }
+
+    // A live worker, or nothing a worker could start, is not.
+    let mut staffed = snapshot.clone();
+    staffed.agents.push(worker("gold-fox", now));
+    assert_eq!(idle_state(&staffed, None), None);
+    let mut unstartable = data();
+    let mut gate = task("cas-gate", TaskStatus::Open, None, None);
+    gate.task_type = TaskType::Gate;
+    unstartable.ready_tasks = vec![
+        task("cas-taken", TaskStatus::Open, Some("gold-fox"), None),
+        task("cas-gated", TaskStatus::Open, None, None),
+        task("cas-waiting", TaskStatus::Blocked, None, None),
+        gate,
+    ];
+    unstartable.start_gated_task_ids.insert("cas-gated".into());
+    assert_eq!(idle_state(&unstartable, None), None);
+
+    // The covering reminder that silences every other state does not silence
+    // this one, and it repeats on the stall cadence until the state clears.
+    let silent_since = Some(now - Duration::seconds(3600));
+    let mut tracker = SupervisorStallTracker::default();
+    let mut woke = |seconds: i64| {
+        tracker
+            .observe(
+                Some(SupervisorActionableState::IdleFactoryReadyWork),
+                silent_since,
+                true,
+                now + Duration::seconds(seconds),
+                600,
+            )
+            .wake
+            .is_some()
+    };
+    assert_eq!([0, 600, 1199, 1200].map(&mut woke), [false, true, false, true]);
+}

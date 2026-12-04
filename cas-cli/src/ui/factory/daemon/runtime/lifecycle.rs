@@ -341,6 +341,15 @@ pub(super) fn escalate_expired_verification_dispatches(
         .count()
 }
 
+/// cas-47d4: an idle-factory wake asks the supervisor to spawn workers, so it
+/// waits for a free machine and project slot. A census that cannot be read
+/// wakes anyway: a refused spawn names the limit, a missed wake names nothing.
+fn worker_slot_free(cas_dir: &std::path::Path) -> bool {
+    let config = crate::config::Config::load(cas_dir).unwrap_or_default();
+    crate::factory_build_routing::live_workers(cas_dir)
+        .map_or(true, |live| live.remaining(&config) > 0)
+}
+
 fn enqueue_worker_attention_relay_for_episode(
     cas_dir: &std::path::Path,
     event: &crate::ui::factory::director::DirectorEvent,
@@ -354,6 +363,11 @@ fn enqueue_worker_attention_relay_for_episode(
     } = event
     {
         if cas_store::project_hold::is_held(cas_dir) {
+            return WorkerAttentionRelayOutcome::NotApplicable;
+        }
+        if matches!(next_step, crate::ui::factory::director::SupervisorActionableState::IdleFactoryReadyWork)
+            && !worker_slot_free(cas_dir)
+        {
             return WorkerAttentionRelayOutcome::NotApplicable;
         }
         if let Some(episode) = operator_page_episode {
@@ -2164,6 +2178,37 @@ pub(super) mod worker_attention_tests {
             2,
             "each episode reaches the real supervisor lane once"
         );
+    }
+
+    #[test]
+    fn idle_factory_wake_waits_for_a_free_worker_slot_cas_47d4() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", "idle-factory");
+        let temp = tempfile::TempDir::new().unwrap();
+        let cas_dir = crate::store::init_cas_dir(temp.path()).unwrap();
+        register_supervisor(&cas_dir, "idle-factory");
+        let agents = crate::store::open_agent_store(&cas_dir).unwrap();
+        let mut live = Agent::new("other-id".into(), "other-worker".into());
+        live.role = AgentRole::Worker;
+        live.pid = Some(std::process::id());
+        agents.register(&live).unwrap();
+        let set_project_cap = |cap| {
+            let mut config = crate::config::Config::load(&cas_dir).unwrap();
+            config.factory.get_or_insert_with(Default::default).max_workers = Some(cap);
+            config.save(&cas_dir).unwrap();
+        };
+        let event = crate::ui::factory::director::DirectorEvent::SupervisorStalled {
+            next_step: crate::ui::factory::director::SupervisorActionableState::IdleFactoryReadyWork,
+            occurrence: chrono::Utc::now().to_rfc3339(),
+            actionable_idle_secs: 600,
+            operator_page_episode: None,
+        };
+        let relay = || enqueue_worker_attention_relay_for_episode(&cas_dir, &event, Some(chrono::Utc::now()));
+
+        set_project_cap(1);
+        assert_eq!(relay(), WorkerAttentionRelayOutcome::NotApplicable);
+        set_project_cap(2);
+        assert!(matches!(relay(), WorkerAttentionRelayOutcome::Persisted { .. }));
     }
 
     #[test]
