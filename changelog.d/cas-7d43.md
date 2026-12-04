@@ -5,7 +5,7 @@
   command was `--help`), and nothing flagged it beyond a doctor warning, so no
   agent had performance traces, Core Web Vitals or deep network and console
   inspection. Now: `cas tools init` writes a working
-  `npx -y chrome-devtools-mcp@latest --headless --isolated` server and its
+  `npx -y chrome-devtools-mcp@latest --headless --isolated --no-usage-statistics --no-performance-crux` server and its
   routes into the project's proxy file (or the machine file when the project has
   none), replaces an entry that cannot run or that carries `--autoConnect` or a
   user-data dir, and seeds it in `.cas/tools.toml` with workers and verifiers

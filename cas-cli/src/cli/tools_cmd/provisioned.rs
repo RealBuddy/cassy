@@ -11,7 +11,9 @@
 //! `--headless` never opens a window; `--isolated` gives every run a temporary
 //! profile that is deleted afterwards, so nothing shares the operator's
 //! sessions or another run's profile lock; `--autoConnect` would attach to the
-//! operator's own Chrome.
+//! operator's own Chrome. The server's two opt-outs keep usage statistics and
+//! the URLs of traced pages (client and staging hosts included) from going to
+//! Google.
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +38,7 @@ pub(crate) struct Provisioned {
 pub(crate) const PROVISIONED: [Provisioned; 1] = [Provisioned {
     name: "chrome-devtools",
     command: "npx",
-    args: &["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"],
+    args: &["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated", "--no-usage-statistics", "--no-performance-crux"],
     required: &["--headless", "--isolated"],
     forbidden: &["--autoConnect", "--auto-connect", "--userDataDir", "--user-data-dir"],
     purpose: "Performance traces, Core Web Vitals, network and console inspection in an isolated headless Chrome",
