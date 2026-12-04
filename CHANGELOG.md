@@ -7,6 +7,69 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.72.0] - 2026-12-04
+
+### Added — CLI
+
+- **`cas tools init` writes the project's tool manifest** — Was: which tools a project offers, who may use them and how far lived in `.mcp.json`, the Codex config, `proxy.toml`, the `[factory]` deny lists and the `cas integrate` skill files, and nothing showed where they disagreed. Now: `cas tools init` seeds `.cas/tools.toml` from those sources with each tool's purpose, access per role (none, read, copy or write), paved command and level, adds only tools the file lacks so hand edits stay, and prints every contradiction it finds (deny lists that drift between the user and project layers, a Neon project workers are not denied, a Neon or Vercel MCP server registered with a harness, a proxy server whose command cannot run) without writing any other file.
+
+### Fixed — Factory supervisor
+
+- **An idle supervisor with no workers and ready work is woken, even under its own reminders** — Was: with every worker gone and ready tasks or epics waiting, nothing woke a silent supervisor; the focused-epic stall wake had no state for it and skipped any supervisor holding a reminder. A supervisor sat idle from 7:58 PM to 7:27 AM ET with five ready items. Now: once the supervisor has been silent past the stall threshold, the director sends the same `supervisor_stalled` wake naming the ready queue, repeats it every ten minutes (and pages the operator after two hours) while it holds, and the supervisor's own reminders no longer suppress it. No wake when no task is startable, any worker is live, the project or machine worker limit is reached, the operator has an open question, or the project is held.
+
+### Fixed — Pre-merge verifier
+
+- **Verifier reads lane-CI test results itself** — Was: workers run no tests
+  locally, so the pre-merge verifier saw no test receipt and asked the
+  supervisor for one, who pasted PASS lines out of the CI log by hand. Now: when
+  the delivery's exact tip has a completed green lane CI run, the verifier's
+  input lists each test the delivery adds or changes with its PASS or FAIL line
+  from that run's log (run id, shard job, timestamp), shows a test the log never
+  names as absent, and treats a PASS line as the execution receipt.
+
+### Added — Factory
+
+- **A tool card at session start** — Was: supervisors and workers started
+  without a short list of the tools they can call, so sessions guessed names
+  (`bash`, `Grep`), re-ran `ToolSearch`, searched the web outside `exa-search`
+  and asked for tests they may not run. Now: supervisors and workers each get
+  their own card of at most 600 characters in Claude Code, Codex and Grok. It
+  lists the role's Cassy tools under the harness's own prefix, the worker test
+  rule, `exa-search` when it is installed, `Bash` and the `ToolSearch` reminder
+  on Claude Code, and the recorded Neon database with its branch-copy path. It
+  never names a tool the role cannot call, and it carries the supervisor's DB
+  line from before.
+
+### Fixed — Factory workspace guard
+
+- **A listed write root admits a copy however the shell spells it** — Was:
+  `cp report.md notes.md "$HOME/Downloads/"` was refused as file creation in
+  `~/Downloads`, though the same refusal listed `~/Downloads` as an effective
+  create, edit and delete root; only the `~/Downloads/` and literal-path
+  spellings passed. Now: a destination spelled with `$HOME`, `${HOME}` or a
+  variable counts as the same existing folder, and `mkdir -p` of a listed root
+  that already exists is accepted. A folder that is not a root stays refused.
+
+### Fixed — Factory
+
+- **Supervisor near its context budget clears itself** — Was: a supervisor
+  that stopped just under its context budget (596K of 600K) told the operator
+  its refresh was due, ended its turn and slept 11 hours, because the automatic
+  clear only fired once a turn crossed the budget. Now: a supervisor turn that
+  ends at an idle boundary at or above 90% of the budget saves its handoff and
+  restarts, the same path as an over-budget turn. The supervisor's state block
+  no longer shows its own context fill, so there is nothing to announce.
+- **Forced shutdown no longer publishes the project checkout** — Was: forcing
+  down a worker that shared the project checkout (spawned without
+  `isolate=true`) pushed a rescue ref of every dirty and untracked file in it,
+  customer-derived docs included, to `origin`. Now: the shared checkout stays on
+  disk and no rescue ref is written or pushed for it; isolated worker worktrees
+  are still rescued as before.
+
+### Changed — Review
+
+- **The verifier and code review flag comments the diff adds** — Was: a delivery that added a comment naming a task id, narrating the next line or retelling an incident was approved with no finding, so those comments piled up and misled later agents. Now: the pre-merge verifier records each such comment as a non-blocking improvement at its line, with the rename, extraction or type change that removes the need, and the Standards code review carries the same smell. Licence headers, forced external behaviour, public API docs, constraint links and `SAFETY:` comments stay unreported.
+
 ## [4.71.1] - 2026-12-03
 
 ### Fixed — Factory auto-return

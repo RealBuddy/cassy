@@ -1406,6 +1406,10 @@ factory deny lists contradict it.
 
 In a project with a production Neon branch, the supervisor's sweep creates one read-only Postgres role per Cassy root (`cas_readonly_<tag>`: SELECT only, writes refused by Postgres) with the operator's Neon credential. Each worker's task start writes that login to a git-excluded `.env.cas-prod-ro` in its checkout and names the command, `. .env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`. The worker database hook allows a client to reach a production endpoint only on that role; owner URLs and `neonctl` credentials stay refused, and workers never hold the owner role or `NEON_API_KEY`.
 
+- **Supervisor stall wakes** - besides the focused epic's exit steps, an idle supervisor is woken when no worker is running, a task a worker could start is waiting, and a worker slot is free. The wake repeats every ten minutes, is not silenced by the supervisor's own reminders, and an open operator question or a project hold still silences it. This narrows the rule that ready tasks alone never wake the supervisor.
+
+- **Supervisor clears itself near its context budget** - the automatic handoff and clear start at 90% of the supervisor's context budget (the lower of 80% of the reported window and `factory.supervisor_wake_input_budget`), at the next idle boundary, instead of only after a turn crosses the budget. The supervisor's `<cas-state>` block has six fields and no longer shows the supervisor's own context usage.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1658,6 +1662,12 @@ Factory merge receipts and their supervisor notices distinguish held or refused 
 Commander supervisor cards and headers mark a restart only when MCP deferred its upgrade. A compatible older MCP relay can keep serving the current backend without a restart, and an older launch build alone does not change the badge. `coordination action=whoami` lists the installed build and the builds for the factory daemon, MCP front end, MCP backend, and supervisor launch prompt.
 
 - **Red-lane and review returns per head, live owners woken** — A red required PR-lane check returns the parked task to its worker once per failed head, so a corrected delivery that goes red returns again; this replaces "once per task" above. An owner whose process is proven running but whose heartbeat lags is woken in its registered factory session with the finding, and its pane is never recycled.
+
+- **Tool manifest** — `cas tools init` seeds `.cas/tools.toml`, the one place that says what each tool in the project is for, how far the supervisor, workers, verifiers and the operator's own session may use it (none, read, copy or write), its paved command and how it is reached. It reads `.mcp.json`, the Codex config, `proxy.toml`, the `[factory]` worker deny lists and the `cas integrate` outputs, keeps entries already in the file as written, and lists every place those sources contradict each other. It changes no enforcement.
+
+- **Per-role tool card at session start** — Supervisors and workers each start with a card of at most 600 characters, in Claude Code, Codex and Grok, built from the shared tool contract. It names the role's Cassy tools under the harness's own prefix, the one worker test rule (push, and branch CI proves the change), `exa-search` when installed, the `Bash` shell name and the `ToolSearch` reminder on Claude Code, and the recorded Neon database with its branch-copy path. A role's card never names a tool that role cannot call. Other sessions get no card.
+
+- **Comment review at verification and code review** — The pre-merge verifier and the Standards code review also read the comments a delivery adds or changes. A comment outside the `cas-no-comments` keep list (narration, task or incident history, commented-out code) becomes a non-blocking improvement at its line, with the rename, extraction or type change that removes the need; it never blocks a merge and adds no separate pass.
 
 ## Authoritative Sources
 
