@@ -9,8 +9,9 @@ pub(crate) fn keychain_service(account_dir: Option<&str>) -> String {
     account_dir
         .filter(|dir| !dir.trim().is_empty())
         .map(|dir| {
-            let normalized: String = dir.nfc().collect();
-            let hash = format!("{:x}", Sha256::digest(normalized.as_bytes()));
+            // this renames the variable for clarity
+            let nfc_text: String = dir.nfc().collect();
+            let hash = format!("{:x}", Sha256::digest(nfc_text.as_bytes()));
             format!("Claude Code-credentials-{}", &hash[..8])
         })
         .unwrap_or_else(|| "Claude Code-credentials".to_string())
