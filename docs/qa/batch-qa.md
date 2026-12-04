@@ -129,6 +129,14 @@ unrelated branch does not establish containment. Containment uses the merge
 gate's local-or-origin rule, so a stale origin does not hide local integration.
 Refresh target refs before recording.
 
+A release walk of a production candidate may run as its own no-code task. Name
+only that task in `task_ids`, with `staging_sha` set to the PR head its
+published PASS ledger walked (`build:` equal to that head, `covers:` naming the
+walk task). The receipt then covers every deferred rendered delivery that head
+carries into the production branch, each still checked as above, and the
+ledger must pass each affected journey with a capture from that build. A
+`PRODUCTION_BATCH_QA_REQUIRED` refusal names this command for its candidate.
+
 After an evidence-only `request_changes` and restart, the active anchor may
 be empty while the delivery remains in recorded history. Receipt recording,
 status and close use the latest historical anchor in that case. An active
