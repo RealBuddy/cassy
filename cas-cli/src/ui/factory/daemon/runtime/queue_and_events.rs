@@ -6756,6 +6756,27 @@ impl FactoryDaemon {
         );
     }
 
+    /// cas-83b8: why a recycle request for `name` has nothing left to do,
+    /// because a different request already took the worker's old process down
+    /// and is relaunching it, or its replacement is still booting.
+    fn recycle_already_underway(&self, name: &str, request_id: i64) -> Option<String> {
+        let sibling_relaunching = self.pending_spawns.iter().any(|pending| {
+            matches!(pending, PendingSpawn::Recycle { name: other, request_id: id, stopped: true, .. }
+                if other == name && *id != request_id)
+        });
+        if sibling_relaunching {
+            return Some(format!(
+                "Another recycle request already stopped {name} and is relaunching it"
+            ));
+        }
+        let replacement_booting = self.spawn_verifications.get(name).is_some_and(|verification| {
+            verification.registered_at.is_none()
+                && verification.request_id.is_some_and(|id| id != request_id)
+        }) && self.app.mux.get(name).is_some_and(|pane| !pane.has_exited());
+        replacement_booting
+            .then(|| format!("Another recycle request already launched a replacement for {name}"))
+    }
+
     pub(super) async fn reconcile_spawn_verifications(&mut self) {
         if self.spawn_verifications.is_empty() {
             return;
@@ -13029,6 +13050,22 @@ impl FactoryDaemon {
                 dead_worker_recovery,
                 stopped,
             } => {
+                // cas-83b8: an auto checkpoint recycle and the worker's own
+                // respawn request both queue a recycle for one worker. A second
+                // request must not stop, fail on or release the bindings of the
+                // replacement the first one is already bringing up.
+                if !stopped && let Some(why) = self.recycle_already_underway(&name, request_id) {
+                    append_spawn_audit(
+                        self.app.cas_dir(),
+                        &self.session_name,
+                        Some(request_id),
+                        Some(&name),
+                        "register",
+                        "confirmed",
+                        &format!("{why}; this request stopped and started nothing."),
+                    );
+                    return;
+                }
                 // cas-c1a2 (GH #1178): the replacement reuses this pane name,
                 // and pane buffers are keyed by name and append-only. Without
                 // this, its register-timeout detail quoted the previous
@@ -13155,9 +13192,17 @@ impl FactoryDaemon {
                             "Worker recycled in place with its existing worktree and recipe.",
                         );
                         // cas-a622: the fresh conversation knows nothing; tell
-                        // it what it still holds and how to resume.
-                        if let Err(error) = crate::ui::factory::app::render_and_ops::epic_workers::enqueue_recycle_resume_brief(self.app.cas_dir(), self.app.supervisor_name(), &self.session_name, &name) {
-                            tracing::warn!(worker = %name, %error, "recycle resume brief could not be queued");
+                        // it what it still holds and how to resume. cas-83b8:
+                        // every harness but Codex already took that brief as
+                        // its launch prompt; only Codex, which has no Cassy
+                        // tools at launch, gets it through the gated queue.
+                        use crate::ui::factory::app::render_and_ops::epic_workers::{
+                            enqueue_recycle_resume_brief, startup_handoff, StartupHandoff,
+                        };
+                        if startup_handoff(self.app.harness_for(&name)) == StartupHandoff::GatedQueue {
+                            if let Err(error) = enqueue_recycle_resume_brief(self.app.cas_dir(), self.app.supervisor_name(), &self.session_name, &name) {
+                                tracing::warn!(worker = %name, %error, "recycle resume brief could not be queued");
+                            }
                         }
                         if self.app.record_enabled() {
                             if let Err(e) = self.app.start_recording_for_pane(&name).await {
