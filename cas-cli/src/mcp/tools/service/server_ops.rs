@@ -115,6 +115,41 @@ pub(super) fn render_server_line(
     compact_server_text(&line, SERVER_LINE_BYTES)
 }
 
+/// A port the caller may not take, and where it can go instead (cas-1163).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PortConflict {
+    pub held_by: String,
+    pub suggestion: Option<u16>,
+}
+
+/// Whether `caller` may expect a server on `port`. The port is refused when it
+/// sits in another worker's range (`cas_mux::port_slots`) or when a live server
+/// of another owner already expects it; `claimed` holds `(expected port, owner)`
+/// for every live running registry server. The suggestion is the first port of
+/// the caller's own range that no live server expects.
+pub(super) fn port_conflict(
+    cas_root: &std::path::Path,
+    caller: Option<&str>,
+    port: u16,
+    claimed: &[(u16, String)],
+) -> Option<PortConflict> {
+    let held_by = cas_mux::port_slots::owner_of(cas_root, port)
+        .map(|slot| slot.worker)
+        .filter(|worker| Some(worker.as_str()) != caller)
+        .or_else(|| {
+            claimed
+                .iter()
+                .find(|(expected, owner)| *expected == port && Some(owner.as_str()) != caller)
+                .map(|(_, owner)| owner.clone())
+        })?;
+    let suggestion = caller
+        .and_then(|worker| cas_mux::port_slots::slot_of(cas_root, worker))
+        .and_then(|slot| {
+            (slot.base()..=slot.last()).find(|free| !claimed.iter().any(|(expected, _)| expected == free))
+        });
+    Some(PortConflict { held_by, suggestion })
+}
+
 /// New entries bind registered identity; legacy entries use name + session.
 fn owns_server(record: &RegisteredServer, caller: &crate::types::Agent) -> bool {
     if let Some(owner) = &record.owner_agent_id {
@@ -256,6 +291,38 @@ impl CasService {
             owner_agent_id: caller.as_ref().map(|a| a.id.clone()),
             shared,
         };
+
+        if let Some(port) = port {
+            let claimed: Vec<(u16, String)> = server_registry::list(&self.inner.cas_root)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|record| {
+                    record.state == ServerState::Running
+                        && matches!(server_registry::liveness(record), ServerLiveness::Live)
+                })
+                .filter_map(|record| {
+                    Some((record.expected_port?, record.owner_worker.unwrap_or(record.name)))
+                })
+                .collect();
+            if let Some(conflict) =
+                port_conflict(&self.inner.cas_root, spec.owner_worker.as_deref(), port, &claimed)
+            {
+                let advice = match conflict.suggestion {
+                    Some(free) => format!("Use port {free} from your range instead."),
+                    None => "Pick another port.".to_string(),
+                };
+                let mut error = Self::error(
+                    ErrorCode::INVALID_PARAMS,
+                    format!("server_start port {port} is taken by {}. {advice}", conflict.held_by),
+                );
+                error.data = Some(serde_json::json!({
+                    "code": "port_owned_by_another_worker",
+                    "held_by": conflict.held_by,
+                    "suggested_port": conflict.suggestion,
+                }));
+                return Err(error);
+            }
+        }
 
         let record = server_registry::start(&self.inner.cas_root, &spec).map_err(|e| {
             Self::error(
