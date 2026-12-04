@@ -4073,6 +4073,10 @@ impl FactoryApp {
         // before the kill leaves that later lease blocking its replacement.
         // Retire every captured same-name row, including nested sessions.
         let release_claims = !preserve_worktree && teardown == cas_mux::WorkerTeardown::Completed;
+        if release_claims {
+            // A recycle keeps the name and so the port range (cas-1163).
+            cas_mux::port_slots::release(&cas_dir, name);
+        }
         let (retirement_detail, retired_claims) =
             retire_worker_identities(&cas_dir, agent_store.as_ref(), name, &identities, release_claims);
         if let Some(detail) = retirement_detail {

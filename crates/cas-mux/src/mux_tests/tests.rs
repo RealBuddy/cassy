@@ -4322,3 +4322,23 @@ fn cas_940c_inherit_refuses_denials_and_needs_no_strict_capability() {
         }
     }
 }
+
+/// cas-1163: each worker is launched with its own port range; a recycle of the
+/// same worker gets the same range back.
+#[test]
+fn workers_launch_with_disjoint_port_ranges_cas_1163() {
+    let _env = TestEnvGuard::temp_home();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().join(".cas");
+    std::fs::create_dir_all(&root).unwrap();
+    let mux = Mux::new(24, 80);
+    let range = |name: &str| {
+        let pane = mux.build_add_worker_config(name, project.path().into(), Some(&root), "supervisor", None, None);
+        let base: u16 = env_value(&pane, crate::port_slots::BASE_ENV).unwrap().parse().unwrap();
+        let count: u16 = env_value(&pane, crate::port_slots::COUNT_ENV).unwrap().parse().unwrap();
+        base..base + count
+    };
+    let (first, second) = (range("worker-a"), range("worker-b"));
+    assert!(first.end <= second.start || second.end <= first.start, "{first:?} overlaps {second:?}");
+    assert_eq!(range("worker-a"), first);
+}

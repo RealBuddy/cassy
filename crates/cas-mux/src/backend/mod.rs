@@ -127,6 +127,22 @@ fn push_worker_target_env(config: &mut PtyConfig) {
     }
 }
 
+/// Export the worker's port range (cas-1163). A claim failure leaves the worker
+/// without a range; it still spawns, and `server_start` stays advisory for it.
+fn push_worker_port_env(config: &mut PtyConfig, cas_root: Option<&PathBuf>) {
+    let Some(cas_root) = cas_root else { return };
+    let Some(worker) = config.env.iter().rev().find_map(|(key, value)| (key == "CAS_AGENT_NAME").then_some(value.clone())) else {
+        return;
+    };
+    match crate::port_slots::claim(cas_root, &worker, config.cwd.as_deref()) {
+        Ok(slot) => config.env.extend([
+            (crate::port_slots::BASE_ENV.to_string(), slot.base().to_string()),
+            (crate::port_slots::COUNT_ENV.to_string(), crate::port_slots::RANGE_SIZE.to_string()),
+        ]),
+        Err(error) => tracing::warn!(worker, %error, "worker port range not assigned"),
+    }
+}
+
 // gate-audit[forward]: H-43/H-45 Projects denied credential policy into worker launch state; spawn preflight owns the coded refusal.
 pub(super) fn finish_worker_config(
     config: &mut PtyConfig,
@@ -137,6 +153,7 @@ pub(super) fn finish_worker_config(
 ) {
     config.apply_worker_build_concurrency(active_workers);
     push_worker_target_env(config);
+    push_worker_port_env(config, cas_root);
     config.env.push((
         "CAS_FACTORY_SUPERVISOR_CLI".to_string(),
         supervisor_cli.backend().name().to_string(),
