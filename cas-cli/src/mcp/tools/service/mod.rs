@@ -506,6 +506,11 @@ impl CasService {
             // Notify client of resource changes (Claude Code 2.1.0+)
             if is_mutating && result.is_ok() {
                 this.inner.notify_resources_changed().await;
+                // A task linked to Fixy writes its status and close note back
+                // in the background; failures never reach this call.
+                if !event_task_id.is_empty() {
+                    crate::fixy::after_task_change(&this.inner.cas_root, &event_task_id);
+                }
             }
 
             // Track MCP tool usage
