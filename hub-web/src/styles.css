@@ -3531,7 +3531,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card .conversation-marks { grid-column: 4; grid-row: 1; display: inline-flex; align-items: center; gap: var(--space-1); }
 .project-card .conversation-preview { grid-column: 2 / -1; -webkit-line-clamp: 1; line-clamp: 1; max-height: 1.4em; font-size: var(--fs-xs); }
 /* Project crown: the holder's one mark, the only accent on its row. The countdown is evidence until under two minutes. */
-.project-crown { position: relative; top: -2px; flex: none; width: 14px; height: 14px; color: var(--color-verdict); }
+.project-crown { position: relative; top: -3px; flex: none; width: 14px; height: 14px; color: var(--color-verdict); }
 .crown-countdown { flex: none; color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-ui); white-space: nowrap; }
 .crown-countdown::before { content: "· "; color: var(--ink-mid); font-weight: var(--weight-regular); }
 .crown-countdown[data-crown-state="quiet"] { display: none; }
@@ -3559,12 +3559,12 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-bestow-ask:hover { background: var(--bg-hover); color: var(--ink); }
 .conversation-bestow[data-state="idle"] { position: relative; height: 0; margin: 0; }
 .conversation-bestow[data-state="idle"] .conversation-bestow-ask { position: absolute; right: var(--space-2); bottom: var(--space-1); }
-/* A card that offers Bestow keeps every row to one line at any width: End session is its power glyph in a trailing column, as on a phone, and steps aside while Bestow asks its question. */
-.project-card-rows:has(.conversation-bestow) .conversation-row.endable { padding-right: 56px; }
-.project-card-rows:has(.conversation-bestow) .conversation-row.bestowable.endable { padding-right: 124px; }
-.conversation-row.endable + .conversation-bestow[data-state="idle"] .conversation-bestow-ask { right: 56px; }
+/* A card that offers Bestow keeps every row to one line at any width: End session is its power glyph in a trailing column, as on a phone, and steps aside while Bestow asks its question. With a pointer the glyph's target is 32px, so the narrower desktop card keeps room for the machine name. */
+.project-card-rows:has(.conversation-bestow) .conversation-row.endable { padding-right: 48px; }
+.project-card-rows:has(.conversation-bestow) .conversation-row.bestowable.endable { padding-right: 112px; }
+.conversation-row.endable + .conversation-bestow[data-state="idle"] .conversation-bestow-ask { right: 44px; }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] { position: relative; height: 0; margin: calc(-1 * var(--space-1)) 0 0; }
-.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask { position: absolute; right: 6px; bottom: var(--space-1); display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: var(--radius-pill); color: var(--ink-mid); }
+.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask { position: absolute; right: var(--space-2); bottom: 5px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-pill); color: var(--ink-mid); }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask:hover { background: var(--bg-hover); color: var(--state-crit); }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-icon { display: block; }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-label { display: none; }
@@ -3575,6 +3575,10 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-bestow-error { flex-basis: 100%; color: var(--state-crit); }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   .conversation-bestow[data-state="idle"] .conversation-bestow-ask { min-width: 60px; min-height: var(--rail-item-min); }
+  .project-card-rows:has(.conversation-bestow) .conversation-row.endable { padding-right: 56px; }
+  .project-card-rows:has(.conversation-bestow) .conversation-row.bestowable.endable { padding-right: 124px; }
+  .conversation-row.endable + .conversation-bestow[data-state="idle"] .conversation-bestow-ask { right: 56px; }
+  .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask { right: 6px; bottom: var(--space-1); width: 44px; height: 44px; }
   .conversation-bestow-cancel, .conversation-bestow-confirm { min-height: 36px; padding-inline: 14px; }
 }
 @media (forced-colors: none) and (prefers-reduced-motion: no-preference) {
