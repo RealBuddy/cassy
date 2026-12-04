@@ -175,6 +175,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryConfig>,
 
+    /// `[fixy]` — Fixy workspace and project this project syncs (cas-bab2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixy: Option<FixyConfig>,
+
     /// `[memory]` — opt-in auto-extraction via the `session-learn` skill
     /// (cas-39f5, EPIC cas-ebea). Defaults to `None` (i.e. the auto-trigger
     /// from the `Stop` hook is disabled); set `session_learn_auto = true`
@@ -315,6 +319,7 @@ impl Config {
         merge_option!(integrations);
         merge_option!(issues);
         merge_option!(history);
+        merge_option!(fixy);
         merge_option!(memory);
         merge_option!(hub);
         merge_option!(secrets);

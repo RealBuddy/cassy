@@ -780,6 +780,8 @@ pub const OPERATOR_ONLY_CONFIG_KEYS: &[&str] = &[
     "secrets.auto_delete",
     // cas-fee3: every worker push runs this shell command.
     "factory.worker_local_gate",
+    // cas-bab2: every Fixy request sends the saved API key to this URL.
+    "fixy.base_url",
 ];
 
 /// Whether `key` is operator-only (cas-0d4f0), including `factory.write_roots`.

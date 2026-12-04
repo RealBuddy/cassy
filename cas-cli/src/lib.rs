@@ -48,6 +48,7 @@ pub mod error;
 pub(crate) mod epic_design_review;
 pub mod extraction;
 pub mod fast_lane;
+pub mod fixy;
 pub(crate) mod fast_lane_walk;
 mod light_lane;
 #[doc(hidden)]

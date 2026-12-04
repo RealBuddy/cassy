@@ -4,6 +4,7 @@ mod accounts;
 mod coordination;
 mod daemon;
 mod fast_lane;
+mod fixy;
 mod history;
 mod hub;
 mod hooks_and_code;
@@ -28,6 +29,7 @@ pub(crate) fn populate_registry(registry: &mut ConfigRegistry) {
     daemon::register_daemon(registry);
     fast_lane::register_fast_lane(registry);
     history::register_history(registry);
+    fixy::register_fixy(registry);
     issues::register_issues(registry);
     notifications::register_notifications(registry);
     qa::register_qa(registry);

@@ -12,6 +12,7 @@ mod claude_md;
 pub(crate) mod codex;
 mod codemap_cmd;
 pub(crate) mod gates_cmd;
+mod fixy_cmd;
 mod history_cmd;
 mod install_on_publish;
 mod artifact_cmd;
@@ -434,6 +435,10 @@ pub enum Commands {
     #[command(subcommand)]
     History(history_cmd::HistoryCommands),
 
+    /// Fixy tickets assigned to you, pulled into Cassy tasks
+    #[command(subcommand)]
+    Fixy(fixy_cmd::FixyCommands),
+
     /// GitHub Actions history audit: CI pitfalls, top fixes first (read-only)
     #[command(subcommand)]
     Ci(ci_audit::CiCommands),
@@ -577,6 +582,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Codemap(_)
         | Commands::Gates(_)
         | Commands::History(_)
+        | Commands::Fixy(_)
         | Commands::Ci(_)
         | Commands::Index(_)
         | Commands::Artifact(_)
@@ -932,6 +938,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::Codemap(_) => "codemap".to_string(),
         Commands::Gates(_) => "gates".to_string(),
         Commands::History(_) => "history".to_string(),
+        Commands::Fixy(_) => "fixy".to_string(),
         Commands::Ci(_) => "ci".to_string(),
         Commands::Index(_) => "index".to_string(),
         Commands::Artifact(_) => "artifact".to_string(),
@@ -1098,6 +1105,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::Codemap(cmd) => codemap_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Gates(cmd) => gates_cmd::execute(cmd, cli, cas_root),
         Commands::History(cmd) => history_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
+        Commands::Fixy(cmd) => fixy_cmd::execute(cmd, require_cas_root(cas_root)?),
         Commands::Ci(cmd) => ci_audit::execute(cmd, cli),
         Commands::Index(cmd) => index_cmd::execute(cmd, cli, require_cas_root(cas_root)?),
         Commands::Artifact(cmd) => artifact_cmd::execute(cmd, cli, require_cas_root(cas_root)?),

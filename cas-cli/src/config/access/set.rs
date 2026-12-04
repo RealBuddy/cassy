@@ -1367,6 +1367,19 @@ impl Config {
                     Some(value.trim().to_string())
                 };
             }
+            "fixy.base_url" | "fixy.workspace" | "fixy.project" => {
+                let value = value.trim();
+                if key == "fixy.base_url" && !value.is_empty() {
+                    crate::fixy::FixyClient::check_base_url(value).map_err(|error| MemError::Parse(error.to_string()))?;
+                }
+                let fixy = self.fixy.get_or_insert_with(FixyConfig::default);
+                let slot = match key {
+                    "fixy.base_url" => &mut fixy.base_url,
+                    "fixy.workspace" => &mut fixy.workspace,
+                    _ => &mut fixy.project,
+                };
+                *slot = (!value.is_empty()).then(|| value.to_string());
+            }
             "fast_lane.enabled" | "fast_lane.paths" | "fast_lane.deny" | "fast_lane.max_files"
             | "fast_lane.max_lines" | "fast_lane.merge_checks" | "fast_lane.receipt_checks"
             | "fast_lane.receipt_statuses" | "fast_lane.receipt_window_mins" => {

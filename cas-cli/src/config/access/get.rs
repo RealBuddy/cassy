@@ -361,6 +361,9 @@ impl Config {
             ),
             // History section
             "history.github_repo" => Some(history.github_repo.unwrap_or_default()),
+            "fixy.base_url" => Some(crate::fixy::base_url(self)),
+            "fixy.workspace" => Some(self.fixy.as_ref().and_then(|fixy| fixy.workspace.clone()).unwrap_or_default()),
+            "fixy.project" => Some(self.fixy.as_ref().and_then(|fixy| fixy.project.clone()).unwrap_or_default()),
             // Release section
             "release.claude_account_allowlist" => Some(release.claude_account_allowlist.join(",")),
             // Notifications section
