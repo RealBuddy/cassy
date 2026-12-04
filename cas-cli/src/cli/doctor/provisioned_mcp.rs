@@ -59,6 +59,11 @@ fn absent(command: &str, args: &[String], on_path: impl Fn(&str) -> bool) -> Vec
     found
 }
 
+/// Whether a provisioned row reports on `name`.
+pub(super) fn owns(name: &str) -> bool {
+    PROVISIONED.iter().any(|row| row.name == name)
+}
+
 fn fix(problem: &Problem, row: &Provisioned) -> String {
     match problem {
         Problem::NotStdio | Problem::Unrunnable => format!("{} must be a stdio server with a runnable command", row.name),

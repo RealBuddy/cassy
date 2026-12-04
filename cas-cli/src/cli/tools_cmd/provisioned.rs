@@ -26,7 +26,7 @@ pub(crate) struct Provisioned {
     pub name: &'static str,
     pub command: &'static str,
     pub args: &'static [&'static str],
-    /// Flags every registration must carry.
+    /// Flags every registration must resolve to on.
     pub required: &'static [&'static str],
     /// Flags no registration may carry.
     pub forbidden: &'static [&'static str],
@@ -54,8 +54,24 @@ pub(crate) enum Problem {
     Forbidden(&'static str),
 }
 
-fn carries(args: &[String], flag: &str) -> bool {
-    args.iter().any(|arg| arg == flag || *arg == format!("{flag}=true"))
+/// Whether the server resolves boolean `flag` to on. Its parser keeps the last
+/// argument naming the flag and reads only a literal `true` as on: `--no-flag`,
+/// `--flag=false`, `--flag false` and any other value turn it off, so one
+/// positive occurrence proves nothing (verified against chrome-devtools-mcp 1.15).
+fn enabled(args: &[String], flag: &str) -> bool {
+    let negated = flag.replacen("--", "--no-", 1);
+    let mut on = false;
+    let mut rest = args.iter().peekable();
+    while let Some(arg) = rest.next() {
+        if arg == flag {
+            on = rest.next_if(|value| matches!(value.as_str(), "true" | "false")).is_none_or(|value| value == "true");
+        } else if let Some(value) = arg.strip_prefix(flag).and_then(|tail| tail.strip_prefix('=')) {
+            on = value == "true";
+        } else if arg.strip_prefix(negated.as_str()).is_some_and(|tail| tail.is_empty() || tail.starts_with('=')) {
+            on = false;
+        }
+    }
+    on
 }
 
 fn names(args: &[String], flag: &str) -> bool {
@@ -74,7 +90,7 @@ impl Provisioned {
         if !super::runnable(command) {
             found.push(Problem::Unrunnable);
         }
-        found.extend(self.required.iter().filter(|flag| !carries(args, flag)).map(|flag| Problem::Missing(*flag)));
+        found.extend(self.required.iter().filter(|flag| !enabled(args, flag)).map(|flag| Problem::Missing(*flag)));
         found.extend(self.forbidden.iter().filter(|flag| names(args, flag)).map(|flag| Problem::Forbidden(*flag)));
         found
     }
@@ -153,15 +169,19 @@ mod tests {
         assert!(row.problems(&config.servers[row.name]).is_empty());
         assert_eq!(config.allowlist.iter().map(|r| (r.server.as_str(), r.tool.as_str())).collect::<Vec<_>>(), [(row.name, "*")]);
         let ServerConfig::Stdio { args, .. } = &config.servers[row.name] else { panic!("stdio") };
-        assert!(carries(args, "--headless") && carries(args, "--isolated") && !names(args, "--autoConnect"));
+        assert!(enabled(args, "--headless") && enabled(args, "--isolated") && !names(args, "--autoConnect"));
         let before = std::fs::read(&machine).unwrap();
         assert!(provision(project.path(), Some(&machine)).unwrap().is_empty(), "second run registers nothing");
         assert_eq!(std::fs::read(&machine).unwrap(), before);
 
-        // A project proxy file is authoritative: its broken entry is replaced in place and
-        // its own allowlist keeps the routes it already had.
+        // A project proxy file is authoritative: an entry that names both safety flags yet
+        // ends with `--no-headless` is replaced in place and its own allowlist keeps the routes
+        // it already had.
         let proxy = project.path().join(".cas/proxy.toml");
-        write(&proxy, "allowlist = [\"violet.violet_read\"]\n\n[servers.chrome-devtools]\ntransport = \"stdio\"\ncommand = \"--help\"\nargs = []\n");
+        write(
+            &proxy,
+            "allowlist = [\"violet.violet_read\"]\n\n[servers.chrome-devtools]\ntransport = \"stdio\"\ncommand = \"npx\"\nargs = [\"-y\", \"chrome-devtools-mcp@latest\", \"--headless\", \"--isolated\", \"--no-headless\"]\n",
+        );
         let done = provision(project.path(), Some(&machine)).unwrap();
         assert_eq!(done.iter().map(|r| r.file.clone()).collect::<Vec<_>>(), [proxy.clone()]);
         let config = registered(&proxy);
@@ -208,6 +228,19 @@ mod tests {
         assert!(row.problems(&stdio("npx", &["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"])).is_empty());
         assert_eq!(row.problems(&stdio("npx", &["chrome-devtools-mcp@latest"])), [Problem::Missing("--headless"), Problem::Missing("--isolated")]);
         assert_eq!(row.problems(&stdio("npx", &["--headless=false", "--isolated"])), [Problem::Missing("--headless")]);
+        // The server keeps the last argument naming a flag and reads only a literal `true` as on.
+        let disabled: [(&[&str], &str); 6] = [
+            (&["--headless", "--isolated", "--no-headless"], "--headless"),
+            (&["--headless", "--isolated", "--no-isolated"], "--isolated"),
+            (&["--headless", "--isolated", "--headless=false"], "--headless"),
+            (&["--headless", "--isolated", "--isolated", "false"], "--isolated"),
+            (&["--headless=TRUE", "--isolated"], "--headless"),
+            (&["--headless", "--isolated=1"], "--isolated"),
+        ];
+        for (args, missing) in disabled {
+            assert_eq!(row.problems(&stdio("npx", args)), [Problem::Missing(missing)], "{args:?}");
+        }
+        assert!(row.problems(&stdio("npx", &["--no-headless", "--headless", "true", "--isolated=false", "--isolated"])).is_empty());
         assert_eq!(
             row.problems(&stdio("npx", &["--headless", "--isolated", "--autoConnect", "--user-data-dir=/home/me/profile"])),
             [Problem::Forbidden("--autoConnect"), Problem::Forbidden("--user-data-dir")]
