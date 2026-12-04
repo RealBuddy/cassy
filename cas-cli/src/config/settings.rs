@@ -267,6 +267,19 @@ pub struct HistoryConfig {
     pub github_repo: Option<String>,
 }
 
+/// Fixy task-assignment mapping (cas-bab2). Lives at `[fixy]`. The API key is
+/// a saved secret (`FIXY_API_KEY`), never config. Unset workspace and project
+/// are inferred from the project name at sync time, never written back.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FixyConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
 impl IssueComponentsConfig {
     fn resolved_value(value: Option<&String>, default: &'static str) -> String {
         value

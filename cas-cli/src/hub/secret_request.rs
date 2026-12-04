@@ -300,17 +300,6 @@ fn save(
 /// The project's `secrets.destination`, else the user default in
 /// `~/.cas/config.toml`, else `~/.cas/private/creds/<project>`.
 fn destination(cas_dir: &FsPath, project: &FsPath) -> anyhow::Result<PathBuf> {
-    let configured = |dir: &FsPath| {
-        crate::config::Config::load(dir)
-            .ok()
-            .and_then(|config| config.secrets)
-            .and_then(|secrets| secrets.destination)
-            .filter(|value| !value.trim().is_empty())
-    };
-    let host = crate::config::host_config_dir();
-    let raw = configured(cas_dir)
-        .or_else(|| (host != cas_dir && host.join("config.toml").exists()).then(|| configured(&host)).flatten())
-        .unwrap_or_else(|| crate::config::DEFAULT_SECRETS_DESTINATION.to_owned());
     let project_name: String = project
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -319,18 +308,80 @@ fn destination(cas_dir: &FsPath, project: &FsPath) -> anyhow::Result<PathBuf> {
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .collect();
     anyhow::ensure!(!project_name.is_empty() && !project_name.starts_with('.'), "project has no usable name");
-    let raw = raw.trim().replace("<project>", &project_name);
+    expand_destination(&destination_template(cas_dir).replace("<project>", &project_name))
+}
+
+/// The destination before `<project>` is filled in.
+fn destination_template(cas_dir: &FsPath) -> String {
+    let configured = |dir: &FsPath| {
+        crate::config::Config::load(dir)
+            .ok()
+            .and_then(|config| config.secrets)
+            .and_then(|secrets| secrets.destination)
+            .filter(|value| !value.trim().is_empty())
+    };
+    let host = crate::config::host_config_dir();
+    configured(cas_dir)
+        .or_else(|| (host != cas_dir && host.join("config.toml").exists()).then(|| configured(&host)).flatten())
+        .unwrap_or_else(|| crate::config::DEFAULT_SECRETS_DESTINATION.to_owned())
+        .trim()
+        .to_owned()
+}
+
+fn expand_destination(raw: &str) -> anyhow::Result<PathBuf> {
     let path = match raw.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
             dirs::home_dir().context("no home directory")?.join(rest.trim_start_matches('/'))
         }
-        _ => PathBuf::from(&raw),
+        _ => PathBuf::from(raw),
     };
     anyhow::ensure!(
         path.is_absolute() && path.components().all(|part| !matches!(part, std::path::Component::ParentDir)),
         "secrets.destination must be an absolute path"
     );
     Ok(path)
+}
+
+/// The file holding secret `name` for this project. When the project has
+/// none and the destination keeps one folder per project (`<project>` is a
+/// whole folder of it), the copy saved for another project serves, so an
+/// account-wide key pasted once works everywhere (cas-bab2). Copies that
+/// differ are refused, never guessed between.
+pub(crate) fn find_saved_secret(cas_dir: &FsPath, project: &FsPath, name: &str) -> anyhow::Result<Option<PathBuf>> {
+    let own = destination(cas_dir, project)?.join(name);
+    if own.is_file() {
+        return Ok(Some(own));
+    }
+    let template = destination_template(cas_dir);
+    let Some((head, tail)) = template.split_once("<project>") else { return Ok(None) };
+    if !head.ends_with('/') || !(tail.is_empty() || tail.starts_with('/')) || tail.contains("<project>") {
+        return Ok(None);
+    }
+    let Ok(folders) = expand_destination(head.trim_end_matches('/')).and_then(|parent| Ok(std::fs::read_dir(parent)?))
+    else {
+        return Ok(None);
+    };
+    let mut copies: Vec<(String, PathBuf)> = folders
+        .flatten()
+        .map(|folder| folder.path().join(tail.trim_start_matches('/')).join(name))
+        .filter_map(|path| Some((std::fs::read_to_string(&path).ok()?.trim().to_owned(), path)))
+        .filter(|(value, _)| !value.is_empty())
+        .collect();
+    copies.sort();
+    copies.dedup_by(|a, b| a.0 == b.0);
+    match copies.len() {
+        0 | 1 => Ok(copies.pop().map(|(_, path)| path)),
+        _ => anyhow::bail!(
+            "{name} is saved for several projects with different values ({}); save this project's own in {}",
+            copies.iter().map(|(_, path)| path.display().to_string()).collect::<Vec<_>>().join(", "),
+            own.parent().map(FsPath::display).map(|dir| dir.to_string()).unwrap_or_default()
+        ),
+    }
+}
+
+/// Save secret `name` for this project the way Commander does (cas-bab2).
+pub(crate) fn save_secret(cas_dir: &FsPath, project: &FsPath, name: &str, value: &str) -> anyhow::Result<PathBuf> {
+    write_secret(&destination(cas_dir, project)?, name, value)
 }
 
 /// Create missing folders mode 700, then write `<directory>/<name>` mode 600

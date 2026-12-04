@@ -591,6 +591,9 @@ impl Config {
                 "history.github_repo".to_string(),
                 history.github_repo.unwrap_or_default(),
             ),
+            ("fixy.base_url".to_string(), self.get("fixy.base_url").unwrap_or_default()),
+            ("fixy.workspace".to_string(), self.get("fixy.workspace").unwrap_or_default()),
+            ("fixy.project".to_string(), self.get("fixy.project").unwrap_or_default()),
             // Notifications section
             (
                 "notifications.enabled".to_string(),

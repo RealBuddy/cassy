@@ -41,6 +41,7 @@ pub mod usage;
 mod worker_gate;
 
 pub(crate) use attention::spawn_attention_enricher;
+pub(crate) use server::secret_request::{find_saved_secret, save_secret};
 pub use auth::{
     AUDIT_HEALTH_FILE, AUDIT_LOG_FILE, AuditHealth, AuditWriterReport, AuthRefusal, AuthStoreUnavailable,
     audit_writer_report,
