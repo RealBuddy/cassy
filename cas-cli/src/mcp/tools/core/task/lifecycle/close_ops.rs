@@ -27,6 +27,7 @@ mod doc_fragment_gate;
 mod merge_queue_proof;
 mod verified_delivery;
 mod epic_autoclose;
+mod epic_spec_acceptance;
 mod release_parent;
 // cas-269ab: the Git evidence probes and the epic-measurement deadline live
 // in `crate::git_evidence`; these re-exports keep every existing path valid.
@@ -7766,6 +7767,10 @@ impl CasCore {
                 ))),
                 data: None,
             })?;
+            if let Some(message) = epic_spec_acceptance::at_close(&self.cas_root, &task, &subtasks) {
+                return Ok(close_refusal::gate("epic_spec_acceptance_unbound", "bind_spec_criteria",
+                    gate_preflight::refusal_reply(gate_refusals, message)));
+            }
             // gate[G-127 epic-close integrity]: Gone epic branch fallback and child retarget
             let published = (task.delivery_mode != cas_types::DeliveryMode::LocalMerge)
                 .then(|| epic_autoclose::published_retired_epic_target(
