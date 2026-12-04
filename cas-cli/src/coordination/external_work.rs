@@ -27,6 +27,14 @@ pub const RECONCILE_LEASE: Duration = Duration::from_secs(
 // A daemon reconciliation job has the shared eight-second budget. Reconcile
 // one operation per job so a multi-row batch cannot multiply that wait.
 pub const RECONCILE_BATCH_LIMIT: usize = 1;
+/// cas-6628: how often the daemon renews a thread claim its supervisor holds.
+/// Cloud's idle lease is 300 s and "renewed by the client about every 100
+/// seconds", which leaves two missed ticks of slack.
+pub const CLAIM_RENEW_EVERY: Duration = Duration::from_secs(100);
+/// cas-6628: the newest claim-family rows one renewal check replays. A claim
+/// not extended within its lease has expired, so a bounded tail still covers
+/// every claim that can be held while renewals add a row each.
+const CLAIM_REPLAY_ROWS: i64 = 256;
 
 pub const EXTERNAL_WORK_SCHEMA_STATEMENTS: &[&str] = &[
     r#"
@@ -71,6 +79,13 @@ pub struct JournalOperation {
     pub response_json: Option<String>,
     pub attempts: u32,
     pub next_retry_ms: Option<i64>,
+}
+
+/// cas-6628: a held thread claim whose next renewal is due.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueRenewal {
+    pub resource_id: String,
+    pub generation: u64,
 }
 
 #[derive(Clone)]
@@ -478,6 +493,100 @@ impl SqliteRequestJournal {
             |row| row.get(0),
         )
         .map_err(|error| JournalError::Storage(error.to_string()))
+    }
+
+    /// cas-6628: the thread claims `registration_id` (any registration for
+    /// `None`) still holds that are due to renew at `now`, most urgent first.
+    ///
+    /// A claim qualifies only while the newest operation on its newest
+    /// generation is a settled claim, renew or accept that left it owned by
+    /// that registration, unexpired and at least [`CLAIM_RENEW_EVERY`] old. A
+    /// release, a handoff offer, a newer claim by anyone, a refusal (a refused
+    /// renewal is never retried) and an operation still in flight therefore
+    /// all end renewal. A settled operation with no resource (a lookup that
+    /// found nothing) never happened and is skipped, so an outage that lost
+    /// one renewal does not end the next.
+    pub fn claims_due_for_renewal(
+        &self,
+        registration_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<DueRenewal>, JournalError> {
+        let rows: Vec<(String, String, String, Option<String>)> = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| JournalError::Storage("connection lock poisoned".into()))?;
+            let mut query = conn
+                .prepare(
+                    "SELECT kind, stage, input_json, response_json FROM external_work_operations
+                     WHERE kind IN ('claim','renew_claim','release_claim','transfer_claim','accept_claim')
+                       AND (?1 IS NULL OR json_extract(input_json, '$.actor.registration_id') = ?1)
+                     ORDER BY rowid DESC LIMIT ?2",
+                )
+                .map_err(|error| JournalError::Storage(error.to_string()))?;
+            query
+                .query_map(params![registration_id, CLAIM_REPLAY_ROWS], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .map_err(|error| JournalError::Storage(error.to_string()))?
+                .collect::<Result<_, _>>()
+                .map_err(|error| JournalError::Storage(error.to_string()))?
+        };
+        let date = |value: &Value| {
+            value
+                .as_str()
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.with_timezone(&Utc))
+        };
+        // resource id -> (generation, order) of its newest operation, and the
+        // (observed, expires) of that operation when it is a live extension.
+        type Newest = ((u64, usize), Option<(DateTime<Utc>, DateTime<Utc>)>);
+        let mut newest: std::collections::HashMap<String, Newest> =
+            std::collections::HashMap::new();
+        for (order, (kind, stage, input, response)) in rows.into_iter().rev().enumerate() {
+            let Ok(input) = serde_json::from_str::<Value>(&input) else { continue };
+            let response = response
+                .and_then(|saved| serde_json::from_str::<Value>(&saved).ok())
+                .unwrap_or(Value::Null);
+            let receipt = &response["receipt"];
+            let settled = stage == "terminal";
+            let Some(resource) = receipt["resource"]["id"]
+                .as_str()
+                .or(input["resource_id"].as_str().filter(|_| !settled))
+            else {
+                continue;
+            };
+            let generation = receipt["generation"]
+                .as_u64()
+                .or(input["expected_generation"].as_u64())
+                .unwrap_or(0);
+            let owner = receipt["visible_owner"]["registration_id"].as_str();
+            let live = (settled
+                && matches!(kind.as_str(), "claim" | "renew_claim" | "accept_claim")
+                && matches!(response["code"].as_str(), Some("acquired" | "completed"))
+                && receipt["resource"]["state"] == "claimed"
+                && owner.is_some()
+                && owner == input["actor"]["registration_id"].as_str())
+            .then(|| date(&receipt["observed_at"]).zip(date(&receipt["expires_at"])))
+            .flatten();
+            let rank = (generation, order);
+            if newest.get(resource).is_none_or(|(held, _)| rank > *held) {
+                newest.insert(resource.to_string(), (rank, live));
+            }
+        }
+        let mut due: Vec<(DateTime<Utc>, DueRenewal)> = newest
+            .into_iter()
+            .filter_map(|(resource_id, ((generation, _), live))| {
+                let (observed, expires) = live?;
+                let aged = (now - observed)
+                    .to_std()
+                    .is_ok_and(|age| age >= CLAIM_RENEW_EVERY);
+                (aged && now < expires && generation > 0 && Uuid::parse_str(&resource_id).is_ok())
+                    .then_some((expires, DueRenewal { resource_id, generation }))
+            })
+            .collect();
+        due.sort_by(|a, b| (a.0, &a.1.resource_id).cmp(&(b.0, &b.1.resource_id)));
+        Ok(due.into_iter().map(|(_, claim)| claim).collect())
     }
 
     /// Atomically lease a bounded batch of due reconciliation operations.
@@ -1630,6 +1739,28 @@ impl ExternalWorkService {
             results.push(result);
         }
         Ok(results)
+    }
+
+    /// cas-6628: renew the held claim most due, through the same generation-
+    /// checked `renew_claim` an explicit command uses. One renewal per call
+    /// keeps a daemon job inside its single remote budget, like
+    /// [`Self::reconcile_due`]; the next pass takes the next claim. A refused
+    /// or still-unresolved renewal is never repeated: the journal replay in
+    /// [`SqliteRequestJournal::claims_due_for_renewal`] stops at it.
+    pub fn renew_due(&self) -> Result<Vec<Value>, ExternalWorkError> {
+        let due = self
+            .journal
+            .claims_due_for_renewal(Some(self.context.registration_id.as_str()), (self.now)())
+            .map_err(journal_error)?;
+        let Some(claim) = due.into_iter().next() else {
+            return Ok(Vec::new());
+        };
+        self.execute(ExternalWorkCommand::RenewClaim {
+            resource_id: claim.resource_id,
+            expected_generation: claim.generation,
+            request_id: None,
+        })
+        .map(|result| vec![result])
     }
 }
 
