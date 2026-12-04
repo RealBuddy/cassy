@@ -231,6 +231,17 @@ struct HandlerClose {
 /// override.
 #[cfg(unix)]
 async fn close_finished_epic(child_on_main: bool, declared: Option<bool>) -> HandlerClose {
+    close_finished_epic_with_spec(child_on_main, declared, &[]).await
+}
+
+/// `close_finished_epic` with a live spec linked to the epic, one acceptance
+/// criterion per entry of `spec_criteria`.
+#[cfg(unix)]
+async fn close_finished_epic_with_spec(
+    child_on_main: bool,
+    declared: Option<bool>,
+    spec_criteria: &[&str],
+) -> HandlerClose {
     use crate::mcp::CasService;
     use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store};
     use cas_types::{Agent, AgentRole, AgentStatus, Dependency, DependencyType};
@@ -311,6 +322,15 @@ async fn close_finished_epic(child_on_main: bool, declared: Option<bool>) -> Han
         });
     }
     store.add(&epic).unwrap();
+    if !spec_criteria.is_empty() {
+        use cas_store::{SpecStore, SqliteSpecStore};
+        let specs = SqliteSpecStore::open(&cas_dir).unwrap();
+        specs.init().unwrap();
+        let mut spec = cas_types::Spec::epic("spec-0001".into(), "naming spec".into());
+        spec.task_id = Some(epic.id.clone());
+        spec.acceptance_criteria = spec_criteria.iter().map(ToString::to_string).collect();
+        specs.add(&spec).unwrap();
+    }
     let mut child = Task {
         id: "cas-7f60-child".to_string(),
         title: "shipped child".to_string(),
@@ -387,6 +407,20 @@ async fn cas_7f60_finished_epic_closes_with_dead_owner_and_gone_branch() {
     assert!(run.task.notes.contains("adopted") && run.task.notes.contains("old-sup"), "{}", run.task.notes);
     // pin: the gone epic branch is judged on the default branch, on the record.
     assert!(run.task.notes.contains("epic/gone"), "{}", run.task.notes);
+}
+
+/// GH #2377: spec criteria no delivered child or supervisor ruling names warn
+/// in the close response; the epic still closes.
+#[cfg(unix)]
+#[tokio::test]
+async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
+    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"]).await;
+    assert!(!run.is_error, "{}", run.text);
+    assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
+    for needle in ["G-175", "SC1", "SC2"] {
+        assert!(run.text.contains(needle), "{needle}: {}", run.text);
+    }
+    assert!(run.task.notes.contains("G-175"), "{}", run.task.notes);
 }
 
 #[cfg(unix)]
