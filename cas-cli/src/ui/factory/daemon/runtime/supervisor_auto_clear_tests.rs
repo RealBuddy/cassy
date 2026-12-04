@@ -137,10 +137,12 @@ fn codex_window_pressure_hands_off_silently_at_first_idle_boundary() {
             writeln!(file, "{}", json!({"timestamp":at,"type":"event_msg","payload":{"type":"task_complete","turn_id":turn_id,
                 "error":hard_limit.then(|| json!({"codex_error_info":"context_window_exceeded"}))}})).unwrap();
         };
-        append(&lane, 1, threshold - 1, false);
+        // The clear starts at 90% of the budget: one token under waits, the floor clears.
+        let floor = threshold * 9 / 10;
+        append(&lane, 1, floor - 1, false);
         lane.scan();
         assert!(lane.handoffs().is_empty());
-        append(&lane, 2, if hard_limit { threshold - 1 } else { threshold }, hard_limit);
+        append(&lane, 2, if hard_limit { floor - 1 } else { floor }, hard_limit);
         lane.scan();
         assert_eq!(lane.handoffs().len(), 1);
         let request = crate::factory_daemon_health::take_supervisor_restart(&lane.root, SESSION, chrono::Utc::now()).unwrap();
@@ -240,12 +242,14 @@ fn cached_wake_replay_uses_latest_call_and_reported_window() {
 
 /// cas-27e3: Claude compacted a 1M-window supervisor at ~967k while Cassy
 /// waited for its 1,000,000 cap; Claude transcripts carry no window. With the
-/// window from Claude's statusline input, the handoff starts at 80%, below
-/// Claude's own compaction point (about the window less 33k) at either size.
+/// window from Claude's statusline input, the budget is 80% of it and the
+/// handoff starts at 90% of that budget, below Claude's own compaction point
+/// (about the window less 33k) at either size. cas-9fc7: a supervisor that
+/// stopped at 596K of a 600K budget slept there for 11 hours.
 #[test]
-fn claude_statusline_window_starts_handoff_at_80_percent_before_compaction() {
+fn claude_statusline_window_starts_handoff_near_budget_before_compaction() {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
-    for (window, below, above) in [(200_000, 159_000, 161_000), (1_000_000, 799_000, 801_000)] {
+    for (window, below, above) in [(200_000, 143_999, 144_000), (1_000_000, 719_999, 720_000)] {
         let mut lane = Lane::new();
         let input = json!({"session_id":"native-5f67","context_window":{"context_window_size":window}});
         let info = crate::cli::statusline::parse_claude_code_input(&input.to_string()).unwrap();
@@ -254,10 +258,11 @@ fn claude_statusline_window_starts_handoff_at_80_percent_before_compaction() {
         );
         lane.turn(below, true);
         lane.scan();
-        assert!(lane.handoffs().is_empty(), "{window}: {below} is under 80%");
+        assert!(lane.handoffs().is_empty(), "{window}: {below} is under the floor");
         lane.turn(above, true);
         lane.scan();
-        assert_eq!(lane.handoffs().len(), 1, "{window}: {above} is over 80%");
+        assert_eq!(lane.handoffs().len(), 1, "{window}: {above} is at the floor");
+        assert!(lane.restart_path().is_file(), "{window}: restart queued");
     }
 }
 

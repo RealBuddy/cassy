@@ -98,31 +98,13 @@ fn ci_resolved(
 }
 
 
-pub(crate) fn state_snapshot(
-    root: &Path,
-    session: &str,
-    recipient: &str,
-    input: &HookInput,
-) -> anyhow::Result<Snapshot> {
-    render(
-        root,
-        session,
-        recipient,
-        input.transcript_path.as_deref().map(Path::new),
-        cas_mux::SupervisorCli::Claude,
-        &input.session_id,
-    )
-}
-
-/// cas-7aca: the snapshot for any harness; `transcript` and `harness_session`
-/// feed only the context line.
+/// The supervisor's one-block state. It never shows the supervisor its own
+/// context fill: it announced the figure instead of acting, and the daemon
+/// clears it at the idle boundary (`supervisor_auto_clear`).
 pub(crate) fn render(
     root: &Path,
     session: &str,
     recipient: &str,
-    transcript: Option<&Path>,
-    cli: cas_mux::SupervisorCli,
-    harness_session: &str,
 ) -> anyhow::Result<Snapshot> {
     let db = Connection::open_with_flags(root.join("cas.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_millis(50))?;
@@ -342,22 +324,8 @@ pub(crate) fn render(
         })
         .into_iter()
         .collect();
-    let config = crate::config::Config::load(root).unwrap_or_default();
-    let context = transcript
-        .and_then(|path| {
-            crate::mcp::tools::service::factory_ops::read_context_usage_from_tail_for_cli(path, cli)
-        })
-        .map(|usage| {
-            let window = usage
-                .model_context_window
-                .or_else(|| crate::supervisor_auto_clear::harness_window(root, harness_session));
-            let cap = config.factory().supervisor_wake_input_budget;
-            let threshold = crate::supervisor_auto_clear::context_budget(cap, window);
-            format!("{}K of {}K", usage.input_tokens / 1000, threshold / 1000)
-        })
-        .unwrap_or_else(|| "unknown".into());
     let text = format!(
-        "<cas-state>\n{}\n{}\n{}\nworkers: {executing} executing · {idle} idle · {blocked} blocked · {stalled} stalled\n{}\n{}\ncontext: {context}\n</cas-state>",
+        "<cas-state>\n{}\n{}\n{}\nworkers: {executing} executing · {idle} idle · {blocked} blocked · {stalled} stalled\n{}\n{}\n</cas-state>",
         line("asks", &asks, 240),
         merge_error
             .map(|error| format!("merge: unavailable ({error})"))
@@ -390,16 +358,8 @@ fn unavailable(error: anyhow::Error) -> String {
 }
 
 /// cas-7aca: the snapshot text a pane wake carries, or why it is unavailable.
-pub(crate) fn for_pane(
-    root: &Path,
-    session: &str,
-    recipient: &str,
-    transcript: Option<&Path>,
-    cli: cas_mux::SupervisorCli,
-    harness_session: &str,
-) -> String {
-    render(root, session, recipient, transcript, cli, harness_session)
-        .map_or_else(unavailable, |snapshot| snapshot.text)
+pub(crate) fn for_pane(root: &Path, session: &str, recipient: &str) -> String {
+    render(root, session, recipient).map_or_else(unavailable, |snapshot| snapshot.text)
 }
 
 pub(crate) fn reset(root: &Path, input: &HookInput) -> Option<String> {
@@ -431,7 +391,7 @@ pub(crate) fn surface(root: &Path, input: &HookInput) -> Option<String> {
 fn surface_result(root: &Path, input: &HookInput) -> anyhow::Result<Option<String>> {
     let recipient = std::env::var("CAS_AGENT_NAME").context("recipient")?;
     let session = std::env::var("CAS_FACTORY_SESSION").context("session")?;
-    let snapshot = state_snapshot(root, &session, &recipient, input).context("snapshot_render")?;
+    let snapshot = render(root, &session, &recipient).context("snapshot_render")?;
     let path = receipt_path(root, &input.session_id, &recipient);
     let generation = match fs::read_to_string(reset_path(root, &path)) {
         Ok(generation) => generation,
@@ -673,7 +633,7 @@ mod tests {
         );
         assert_eq!(
             snapshot.lines().filter(|line| line.contains(':')).count(),
-            7
+            6
         );
         let again = surface_factory_inbox(Some(&root), &prompt);
         assert!(!again.as_deref().unwrap_or("").contains("<cas-state>"));
@@ -684,16 +644,8 @@ mod tests {
                 .unwrap()
                 .contains(&format!("reminder {reminder}"))
         );
-        assert_eq!(
-            snapshot
-                .lines()
-                .find(|line| line.starts_with("context:"))
-                .unwrap()
-                .split(|c: char| !c.is_ascii_digit())
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>(),
-            ["225", "300"]
-        );
+        // The transcript above carries 225K of input, which the snapshot must not echo.
+        assert!(!snapshot.lines().any(|line| line.starts_with("context:")));
         let mut tool = input("PostToolUse");
         tool.transcript_path = Some(transcript.display().to_string());
         assert!(
@@ -847,7 +799,7 @@ mod tests {
             .unwrap();
         let prompt = input("UserPromptSubmit");
         let before =
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+            render(&root, "snapshot-factory", "snapshot-supervisor").unwrap();
         assert!(
             before.text.contains(&format!("msg {ask},")),
             "{}",
@@ -864,7 +816,7 @@ mod tests {
         assert!(surfaced.contains(&format!("(msg {ask})")));
         assert!(!surfaced.contains("choose retry"));
         let after =
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+            render(&root, "snapshot-factory", "snapshot-supervisor").unwrap();
         assert_eq!(
             before.hash, after.hash,
             "a display receipt cannot answer an ask"
@@ -876,7 +828,7 @@ mod tests {
             .acknowledge_for_recipients(ask, &["supervisor".into()], Some(reply))
             .unwrap();
         let answered =
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+            render(&root, "snapshot-factory", "snapshot-supervisor").unwrap();
         assert_ne!(answered.hash, before.hash);
         assert!(!answered.text.contains(&format!("msg {ask},")));
         task.status = TaskStatus::Blocked;
@@ -884,7 +836,7 @@ mod tests {
         task.status = TaskStatus::InProgress;
         tasks.update(&task).unwrap();
         let resumed =
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+            render(&root, "snapshot-factory", "snapshot-supervisor").unwrap();
         assert_ne!(resumed.hash, answered.hash);
         assert!(resumed.text.lines().any(|line| line == "asks: none"));
         let stop: HookInput = serde_json::from_value(serde_json::json!({
@@ -908,7 +860,7 @@ mod tests {
         .unwrap();
         let notice: i64 = db.query_row("SELECT id FROM prompt_queue WHERE source LIKE 'supervisor-notice:%' ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
         let outstanding =
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt).unwrap();
+            render(&root, "snapshot-factory", "snapshot-supervisor").unwrap();
         assert!(
             outstanding.text.contains(&format!("msg {notice},")),
             "{}",
@@ -979,7 +931,7 @@ mod tests {
         let shown = surface_factory_inbox(Some(&root), &prompt).unwrap();
         assert!(shown.contains(&relay.prompt));
         assert!(
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+            render(&root, "snapshot-factory", "snapshot-supervisor")
                 .unwrap()
                 .text
                 .contains(&format!("msg {},", relay.id))
@@ -1014,7 +966,7 @@ mod tests {
             .unwrap();
         queue.ack(id).unwrap();
         assert!(
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+            render(&root, "snapshot-factory", "snapshot-supervisor")
                 .unwrap()
                 .text
                 .contains(&format!("msg {id},"))
@@ -1045,7 +997,7 @@ mod tests {
             message
         );
         assert!(
-            state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+            render(&root, "snapshot-factory", "snapshot-supervisor")
                 .unwrap()
                 .text
                 .contains(&format!("msg {id},"))
@@ -1059,7 +1011,7 @@ mod tests {
             params![outbox, receipt.id, chrono::Utc::now().timestamp() + 120],
         ).unwrap();
         assert!(
-            !state_snapshot(&root, "snapshot-factory", "snapshot-supervisor", &prompt)
+            !render(&root, "snapshot-factory", "snapshot-supervisor")
                 .unwrap()
                 .text
                 .contains(&format!("msg {id},"))

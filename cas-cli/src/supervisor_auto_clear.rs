@@ -2,7 +2,9 @@
 //! GH #1665: cumulative cached re-reads are billing, not prompt occupancy.
 //! The latest call's input is compared with 80% of the reported model window
 //! (Codex rollouts; Claude's statusline input, see [`record_harness_window`]),
-//! capped by `factory.supervisor_wake_input_budget`.
+//! capped by `factory.supervisor_wake_input_budget`. A turn at or above
+//! [`NEAR_BUDGET_PERCENT`] of that budget clears too: a supervisor that stops
+//! just short of the line would otherwise sleep there until something pushes it over.
 //!
 //! The steps run only when a turn has just ended, no newer turn has started,
 //! and nothing is in flight (see [`idle_blockers`]). It is never mid-release.
@@ -136,6 +138,14 @@ pub(crate) fn context_budget(cap: u64, window: Option<u64>) -> u64 {
     window
         .filter(|window| *window > 0)
         .map_or(cap, |window| cap.min(window.saturating_mul(80) / 100))
+}
+
+/// A turn at or above this share of the budget is "near" it and clears at the
+/// idle boundary like an over-budget one.
+const NEAR_BUDGET_PERCENT: u64 = 90;
+
+fn clear_floor(budget: u64) -> u64 {
+    budget.saturating_mul(NEAR_BUDGET_PERCENT) / 100
 }
 
 fn tokens(n: u64) -> String {
@@ -428,7 +438,7 @@ pub(crate) fn on_turn_end(root: &Path, queue: &dyn PromptQueueStore, turn: &Turn
                 .or_else(|| harness_window(root, turn.harness_session));
             let budget = context_budget(cap, window);
             let trigger_tokens = turn.usage.map_or(0, |usage| usage.input_tokens);
-            if !turn.hard_limit && trigger_tokens < budget {
+            if !turn.hard_limit && trigger_tokens < clear_floor(budget) {
                 return Ok(false);
             }
             State {
