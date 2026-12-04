@@ -408,6 +408,35 @@ pub(crate) fn restore_epic_focus(root: &Path, session: &str, epic_id: &str) -> S
     format!("\nPinned epic focus to {} for factory session {session}.", epic.id)
 }
 
+/// O8: the operator hands the project crown to the supervisor of this session.
+pub(crate) fn bestow_crown(root: &Path, factory_session: &str) -> Result<serde_json::Value, OperationError> {
+    use crate::cloud::crown::{BestowError, Bestowed, bestow_local};
+    let agents = crate::store::open_agent_store(root)
+        .and_then(|store| store.list(None).map_err(crate::error::CasError::from))
+        .map_err(|error| OperationError::Failed(format!("agent store unavailable: {error}")))?;
+    let supervisor = agents
+        .into_iter()
+        .filter(|agent| {
+            agent.role == cas_types::AgentRole::Supervisor
+                && agent.factory_session.as_deref() == Some(factory_session)
+                && agent.status != cas_types::AgentStatus::Shutdown
+        })
+        .max_by_key(|agent| agent.last_heartbeat)
+        .ok_or_else(|| OperationError::NotFound(format!("session {factory_session} has no supervisor")))?;
+    let (bestowed, unchanged) = match bestow_local(root, &supervisor.id) {
+        Ok(Bestowed::Moved(holder)) => (holder, false),
+        Ok(Bestowed::Unchanged(holder)) => (holder, true),
+        Err(error @ BestowError::Offline { .. }) => return Err(OperationError::Invalid(error.to_string())),
+        Err(error) => return Err(OperationError::Failed(error.to_string())),
+    };
+    Ok(serde_json::json!({
+        "kind": "bestow_crown",
+        "holder": bestowed.name,
+        "machine": bestowed.machine,
+        "unchanged": unchanged,
+    }))
+}
+
 /// Keep an intentional live focus; recover an unset, missing or retired focus.
 pub(crate) fn auto_focus_epic(root: &Path, session: &str, epic_id: &str) -> String {
     if let Some(current) = pinned_epic(session)

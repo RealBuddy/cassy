@@ -964,6 +964,7 @@ pub fn user_peers_report(
 /// cloud presence (cas-f707) and ends with the peer mailbox status (cas-13c7).
 pub fn peers_section(cas_root: &Path, self_id: Option<&str>) -> String {
     let mut section = presence_line(cas_root, self_id);
+    section.push_str(&crown_line(cas_root, self_id));
     section.push_str(&peers_discovery_section(cas_root, self_id));
     append_mailbox_status(cas_root, self_id, &mut section);
     section
@@ -994,6 +995,12 @@ pub(crate) fn presence_line(cas_root: &Path, self_id: Option<&str>) -> String {
     let Some(self_id) = self_id else { return shutdown; };
     let record = crate::cloud::presence::load(cas_root, self_id);
     format!("{}{shutdown}", crate::cloud::presence::render_line(record.as_ref(), Utc::now()))
+}
+
+fn crown_line(cas_root: &Path, self_id: Option<&str>) -> String {
+    crate::cloud::crown::render_line(cas_root, self_id, Utc::now())
+        .map(|line| crate::cloud::presence::wrap_line(&line))
+        .unwrap_or_default()
 }
 
 fn peers_discovery_section(cas_root: &Path, self_id: Option<&str>) -> String {
@@ -1083,7 +1090,7 @@ pub fn peers_section_cached(cas_root: &Path, self_id: Option<&str>) -> String {
     type Key = (std::path::PathBuf, Option<String>);
     static CACHE: std::sync::Mutex<Option<HashMap<Key, (std::time::Instant, String)>>> =
         std::sync::Mutex::new(None);
-    let presence = presence_line(cas_root, self_id);
+    let presence = format!("{}{}", presence_line(cas_root, self_id), crown_line(cas_root, self_id));
     let key = (cas_root.to_path_buf(), self_id.map(str::to_string));
     if let Some((at, text)) = CACHE
         .lock()
