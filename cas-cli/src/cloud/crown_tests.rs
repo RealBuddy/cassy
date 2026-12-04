@@ -8,6 +8,7 @@ use crate::types::{ClaimResult, LeaseStatus, TaskLease};
 
 struct Lock {
     agent: String,
+    account: String,
     reason: String,
     epoch: u64,
     renewal_count: u32,
@@ -17,30 +18,42 @@ struct Lock {
 
 struct World {
     now: DateTime<Utc>,
-    lock: Option<Lock>,
+    crown: Option<Lock>,
+    bestowal: Option<Lock>,
     epochs: u64,
     online: Vec<Supervisor>,
 }
 
 #[derive(Clone)]
-struct FakeCloud(Arc<Mutex<World>>);
+struct FakeCloud {
+    world: Arc<Mutex<World>>,
+    account: String,
+}
 
 impl FakeCloud {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(World {
-            now: Utc.with_ymd_and_hms(2026, 12, 4, 18, 0, 0).unwrap(),
-            lock: None,
-            epochs: 0,
-            online: Vec::new(),
-        })))
+        Self {
+            world: Arc::new(Mutex::new(World {
+                now: Utc.with_ymd_and_hms(2026, 12, 4, 18, 0, 0).unwrap(),
+                crown: None,
+                bestowal: None,
+                epochs: 0,
+                online: Vec::new(),
+            })),
+            account: "team".to_string(),
+        }
+    }
+
+    fn account(&self, account: &str) -> Self {
+        Self { world: self.world.clone(), account: account.to_string() }
     }
 
     fn pass(&self, minutes: i64) {
-        self.0.lock().unwrap().now += Duration::minutes(minutes);
+        self.world.lock().unwrap().now += Duration::minutes(minutes);
     }
 
     fn online(&self, id: &str, name: &str) {
-        self.0.lock().unwrap().online.push(Supervisor {
+        self.world.lock().unwrap().online.push(Supervisor {
             agent_id: id.to_string(),
             name: name.to_string(),
             machine: "box".to_string(),
@@ -62,40 +75,54 @@ fn lease(lock: &Lock) -> TaskLease {
     }
 }
 
+fn grant(
+    slot: &mut Option<Lock>,
+    epochs: &mut u64,
+    now: DateTime<Utc>,
+    secs: i64,
+    account: &str,
+    agent: &str,
+    reason: &str,
+) -> ClaimResult {
+    if let Some(lock) = slot.as_ref().filter(|lock| lock.expires_at > now) {
+        return if lock.agent == agent {
+            ClaimResult::Success(lease(lock))
+        } else {
+            ClaimResult::AlreadyClaimed {
+                task_id: "crown".to_string(),
+                held_by: lock.agent.clone(),
+                user_id: None,
+                expires_at: lock.expires_at,
+            }
+        };
+    }
+    *epochs += 1;
+    let lock = Lock {
+        agent: agent.to_string(),
+        account: account.to_string(),
+        reason: reason.to_string(),
+        epoch: *epochs,
+        renewal_count: 0,
+        renewed_at: now,
+        expires_at: now + Duration::seconds(secs),
+    };
+    let granted = lease(&lock);
+    *slot = Some(lock);
+    ClaimResult::Success(granted)
+}
+
 impl CrownCloud for FakeCloud {
     fn claim(&self, agent: &str, reason: &str) -> Result<ClaimResult, CasError> {
-        let mut world = self.0.lock().unwrap();
+        let mut world = self.world.lock().unwrap();
         let now = world.now;
-        if let Some(lock) = world.lock.as_ref().filter(|lock| lock.expires_at > now) {
-            return Ok(if lock.agent == agent {
-                ClaimResult::Success(lease(lock))
-            } else {
-                ClaimResult::AlreadyClaimed {
-                    task_id: "crown".to_string(),
-                    held_by: lock.agent.clone(),
-                    user_id: None,
-                    expires_at: lock.expires_at,
-                }
-            });
-        }
-        world.epochs += 1;
-        let lock = Lock {
-            agent: agent.to_string(),
-            reason: reason.to_string(),
-            epoch: world.epochs,
-            renewal_count: 0,
-            renewed_at: now,
-            expires_at: now + Duration::seconds(CROWN_SECS.into()),
-        };
-        let granted = lease(&lock);
-        world.lock = Some(lock);
-        Ok(ClaimResult::Success(granted))
+        let World { crown, epochs, .. } = &mut *world;
+        Ok(grant(crown, epochs, now, CROWN_SECS.into(), &self.account, agent, reason))
     }
 
     fn renew(&self, agent: &str) -> Result<TaskLease, CasError> {
-        let mut world = self.0.lock().unwrap();
+        let mut world = self.world.lock().unwrap();
         let now = world.now;
-        match world.lock.as_mut().filter(|lock| lock.agent == agent && lock.expires_at > now) {
+        match world.crown.as_mut().filter(|lock| lock.agent == agent && lock.expires_at > now) {
             Some(lock) => {
                 lock.renewed_at = now;
                 lock.expires_at = now + Duration::seconds(CROWN_SECS.into());
@@ -107,23 +134,50 @@ impl CrownCloud for FakeCloud {
     }
 
     fn lock(&self, _reader: &str) -> Result<Option<TaskLease>, CasError> {
-        let world = self.0.lock().unwrap();
-        Ok(world.lock.as_ref().filter(|lock| lock.expires_at > world.now).map(lease))
+        let world = self.world.lock().unwrap();
+        Ok(world.crown.as_ref().filter(|lock| lock.expires_at > world.now).map(lease))
     }
 
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError> {
-        let mut world = self.0.lock().unwrap();
-        match &world.lock {
-            Some(lock) if lock.agent == agent && lock.epoch == epoch && lock.renewal_count == renewal_count => {
-                world.lock = None;
-                Ok(true)
-            }
-            _ => Ok(false),
+        let mut world = self.world.lock().unwrap();
+        let Some(lock) = world.crown.as_ref().filter(|lock| lock.agent == agent) else {
+            return Ok(false);
+        };
+        if lock.account != self.account {
+            return Err(CasError::Other("only the owning account can release".to_string()));
         }
+        if lock.epoch != epoch || lock.renewal_count != renewal_count {
+            return Ok(false);
+        }
+        world.crown = None;
+        Ok(true)
     }
 
     fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
-        Ok(self.0.lock().unwrap().online.clone())
+        Ok(self.world.lock().unwrap().online.clone())
+    }
+
+    fn bestowal(&self, _reader: &str) -> Result<Option<TaskLease>, CasError> {
+        let world = self.world.lock().unwrap();
+        Ok(world.bestowal.as_ref().filter(|lock| lock.expires_at > world.now).map(lease))
+    }
+
+    fn claim_bestowal(&self, agent: &str, reason: &str) -> Result<bool, CasError> {
+        let mut world = self.world.lock().unwrap();
+        let now = world.now;
+        let World { bestowal, epochs, .. } = &mut *world;
+        Ok(matches!(
+            grant(bestowal, epochs, now, 300, &self.account, agent, reason),
+            ClaimResult::Success(_)
+        ))
+    }
+
+    fn clear_bestowal(&self, agent: &str) -> Result<(), CasError> {
+        let mut world = self.world.lock().unwrap();
+        if world.bestowal.as_ref().is_some_and(|lock| lock.agent == agent) {
+            world.bestowal = None;
+        }
+        Ok(())
     }
 }
 
@@ -191,11 +245,32 @@ fn only_the_non_holder_is_refused_and_the_refusal_names_the_holder() {
     let cloud = FakeCloud::new();
     let held = tick(&cloud, &me("a1", "soundwave")).unwrap();
     let other = tick(&cloud, &me("b1", "prowl")).unwrap();
+    let now = cloud.world.lock().unwrap().now;
 
-    assert_eq!(refusal_for(&held, "worktree_merge"), None);
-    let refused = refusal_for(&other, "worktree_merge").unwrap();
+    assert_eq!(refusal_from(Ok(held), None, "a1", "worktree_merge", now), None);
+    let refused = refusal_from(Ok(other), None, "b1", "worktree_merge", now).unwrap();
     assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
     assert!(refused.contains("soundwave"));
+}
+
+#[test]
+fn a_supervisor_that_cannot_reach_cloud_acts_only_on_its_own_live_observation() {
+    let cloud = FakeCloud::new();
+    let held = tick(&cloud, &me("a1", "soundwave")).unwrap();
+    let now = cloud.world.lock().unwrap().now;
+    let observed = |expires_in: i64| Snapshot {
+        v: 1,
+        project: "github.com/o/r".to_string(),
+        observed_at: now,
+        holder: Holder { expires_at: now + Duration::minutes(expires_in), ..held.holder().clone() },
+    };
+    let unreachable = || Err::<Standing, _>(CasError::Other("timeout".to_string()));
+
+    assert_eq!(refusal_from(unreachable(), Some(observed(5)), "a1", "release cut", now), None);
+    for (seen, agent) in [(Some(observed(5)), "b1"), (Some(observed(-1)), "a1"), (None, "a1")] {
+        let refused = refusal_from(unreachable(), seen, agent, "release cut", now).unwrap();
+        assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
+    }
 }
 
 #[test]
@@ -231,19 +306,43 @@ fn bestow_moves_the_crown_to_an_online_supervisor_and_refuses_an_offline_one() {
 }
 
 #[test]
-fn worker_status_line_names_the_holder_and_when_a_silent_crown_passes() {
+fn bestow_across_accounts_waits_for_the_owning_account_to_hand_the_crown_over() {
     let cloud = FakeCloud::new();
     cloud.online("a1", "soundwave");
+    cloud.online("b1", "prowl");
+    let (alice, bob) = (cloud.account("alice"), cloud.account("bob"));
+    tick(&alice, &me("a1", "soundwave")).unwrap();
+
+    let requested = bestow(&bob, "github.com/o/r", "b1", "prowl").unwrap();
+    assert!(matches!(&requested, Bestowed::Requested { holder, target }
+        if holder.agent_id == "a1" && target == "prowl"));
+    assert_eq!(cloud.lock("b1").unwrap().unwrap().agent_id, "a1");
+
+    let third = tick(&bob, &me("c1", "tf2")).unwrap();
+    assert_eq!(holder_name(&third), "soundwave");
+
+    let yielded = tick(&alice, &me("a1", "soundwave")).unwrap();
+    assert!(matches!(&yielded, Standing::Other(holder) if holder.agent_id == "b1"));
+    assert!(matches!(tick(&bob, &me("b1", "prowl")).unwrap(), Standing::Held(_)));
+    assert!(matches!(tick(&alice, &me("a1", "soundwave")).unwrap(), Standing::Other(_)));
+    assert!(cloud.bestowal("a1").unwrap().is_none());
+}
+
+#[test]
+fn the_crown_view_names_the_holder_and_when_a_silent_crown_passes() {
+    let cloud = FakeCloud::new();
     let held = tick(&cloud, &me("a1", "soundwave")).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let observed = cloud.0.lock().unwrap().now;
+    let observed = cloud.world.lock().unwrap().now;
     record(dir.path(), "github.com/o/r", held.holder(), observed).unwrap();
 
-    let line = render_line(dir.path(), Some("b1"), observed).unwrap();
-    assert!(line.contains("soundwave"));
-    assert!(!line.contains("passes"));
-    assert!(render_line(dir.path(), Some("a1"), observed).unwrap().contains("you hold it"));
+    let other = view(dir.path(), Some("b1")).unwrap();
+    assert!(!other.mine);
+    assert_eq!(other.holder.name, "soundwave");
+    assert_eq!(other.silent_for(observed), None);
+    assert!(view(dir.path(), Some("a1")).unwrap().mine);
 
-    let silent = render_line(dir.path(), Some("b1"), observed + Duration::minutes(6)).unwrap();
-    assert!(silent.contains("passes in 9 min"));
+    let later = observed + Duration::minutes(6);
+    assert_eq!(other.silent_for(later), Some(Duration::minutes(6)));
+    assert_eq!(other.passes_in_minutes(later), Some(9));
 }

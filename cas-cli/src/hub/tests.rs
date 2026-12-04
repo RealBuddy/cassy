@@ -3801,6 +3801,26 @@ fn h5_session_worker_roster_comes_from_the_live_registry_not_the_session_file() 
     crate::factory_standby::clear(&cas_root, session_name).unwrap();
     assert_eq!(catalog_row()["standby"], false);
 
+    let renewed = chrono::Utc::now();
+    let passes_at = renewed + chrono::Duration::minutes(15);
+    let holder = |agent_id: &str| crate::cloud::crown::Holder {
+        agent_id: agent_id.into(),
+        name: "soundwave".into(),
+        machine: "box".into(),
+        renewed_at: renewed,
+        expires_at: passes_at,
+        epoch: 1,
+        renewal_count: 0,
+    };
+    assert!(catalog_row()["crown"].is_null());
+    crate::cloud::crown::record(&cas_root, "cas-src", &holder("roster-supervisor-id"), renewed).unwrap();
+    assert_eq!(catalog_row()["crown"]["held_by_session"], true);
+    crate::cloud::crown::record(&cas_root, "cas-src", &holder("other-supervisor"), renewed).unwrap();
+    let crown = catalog_row()["crown"].clone();
+    assert_eq!(crown["held_by_session"], false);
+    assert_eq!(crown["holder"], "soundwave");
+    assert_eq!(crown["passes_at"], serde_json::to_value(passes_at).unwrap());
+
     let mut dead_supervisor = agents.get("roster-supervisor-id").unwrap();
     dead_supervisor.status = AgentStatus::Stale;
     dead_supervisor.last_heartbeat = chrono::Utc::now() - chrono::Duration::seconds(31);

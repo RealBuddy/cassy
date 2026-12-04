@@ -14,10 +14,12 @@ use serde::{Deserialize, Serialize};
 use super::CloudConfig;
 use super::coordinator::{CloudCoordinator, lock_info_to_lease};
 use crate::error::CasError;
-use crate::types::{AgentRole, ClaimResult, TaskLease};
+use crate::types::{AgentRole, AgentStatus, ClaimResult, TaskLease};
 
 pub const CROWN_SECS: u32 = 900;
+const BESTOW_SECS: u32 = 300;
 const CROWN_KEY: &str = "crown";
+const BESTOW_KEY: &str = "crown-bestow";
 const CACHE_FILE: &str = "crown.json";
 const CLOUD_TIMEOUT: Duration = Duration::from_secs(5);
 const SILENT_AFTER_SECS: i64 = 240;
@@ -92,6 +94,9 @@ pub trait CrownCloud {
     fn lock(&self, reader: &str) -> Result<Option<TaskLease>, CasError>;
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError>;
     fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError>;
+    fn bestowal(&self, reader: &str) -> Result<Option<TaskLease>, CasError>;
+    fn claim_bestowal(&self, agent: &str, reason: &str) -> Result<bool, CasError>;
+    fn clear_bestowal(&self, agent: &str) -> Result<(), CasError>;
 }
 
 fn holder_of(lease: &TaskLease) -> Holder {
@@ -114,8 +119,37 @@ fn held(cloud: &dyn CrownCloud, agent: &str) -> Result<Standing, CasError> {
 
 /// Claim the crown if it is free, renew it if it is mine, else name its holder.
 /// A holder of my own name on my own machine under an older agent id is my
-/// previous session: it hands the crown to me.
+/// previous session: it hands the crown to me. While the operator's bestowal
+/// names another supervisor, I hand the crown over if I hold it and take
+/// nothing if I do not.
 pub fn tick(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
+    let intent = cloud.bestowal(&me.id)?;
+    if let Some(target) = intent.as_ref().filter(|lease| lease.agent_id != me.id) {
+        return yield_crown(cloud, me, holder_of(target));
+    }
+    let standing = claim_or_renew(cloud, me)?;
+    if intent.is_some() && matches!(standing, Standing::Held(_)) {
+        let _ = cloud.clear_bestowal(&me.id);
+    }
+    Ok(standing)
+}
+
+fn yield_crown(cloud: &dyn CrownCloud, me: &Me, target: Holder) -> Result<Standing, CasError> {
+    match cloud.lock(&me.id)? {
+        Some(lease) if lease.agent_id == me.id => {
+            let mine = holder_of(&lease);
+            if cloud.release_expecting(&me.id, mine.epoch, mine.renewal_count)? {
+                Ok(Standing::Other(target))
+            } else {
+                Ok(Standing::Held(mine))
+            }
+        }
+        Some(lease) => Ok(Standing::Other(holder_of(&lease))),
+        None => Ok(Standing::Other(target)),
+    }
+}
+
+fn claim_or_renew(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
     let reason = Reason::json(&me.name, &me.machine, &me.project);
     for _ in 0..3 {
         match cloud.claim(&me.id, &reason)? {
@@ -147,12 +181,14 @@ pub fn tick(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
 pub enum Bestowed {
     Moved(Holder),
     Unchanged(Holder),
+    Requested { holder: Holder, target: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BestowError {
     Offline { name: String },
     Lost,
+    Pending,
     Unavailable(String),
 }
 
@@ -161,6 +197,7 @@ impl std::fmt::Display for BestowError {
         match self {
             Self::Offline { name } => write!(f, "{name} is not online, so the crown cannot go to it"),
             Self::Lost => write!(f, "the crown changed hands while moving it; try again"),
+            Self::Pending => write!(f, "another bestowal is already waiting for the holder to hand over; try again shortly"),
             Self::Unavailable(cause) => write!(f, "the crown could not be moved: {cause}"),
         }
     }
@@ -174,7 +211,9 @@ impl From<CasError> for BestowError {
 
 /// Move the crown to the live supervisor `target_id`. The holder's lock is
 /// released only at the epoch and renewal count read here, so a renewal or
-/// takeover in between leaves the crown where it is.
+/// takeover in between leaves the crown where it is. A lock Cloud will not
+/// release for this account stays with its owner, who is asked to hand it
+/// over at its next heartbeat.
 pub fn bestow(
     cloud: &dyn CrownCloud,
     project: &str,
@@ -187,14 +226,21 @@ pub fn bestow(
         .find(|supervisor| supervisor.agent_id == target_id)
         .ok_or_else(|| BestowError::Offline { name: target_name.to_string() })?;
     let reason = Reason::json(&target.name, &target.machine, project);
-    let current = cloud.lock(target_id)?.filter(|lease| !lease.is_expired());
+    let current = cloud.lock(target_id)?;
     if let Some(lease) = &current {
         let holder = holder_of(lease);
         if holder.agent_id == target_id {
             return Ok(Bestowed::Unchanged(holder));
         }
-        if !cloud.release_expecting(&holder.agent_id, holder.epoch, holder.renewal_count)? {
-            return Err(BestowError::Lost);
+        match cloud.release_expecting(&holder.agent_id, holder.epoch, holder.renewal_count) {
+            Ok(true) => {}
+            Ok(false) => return Err(BestowError::Lost),
+            Err(_) => {
+                if !cloud.claim_bestowal(target_id, &reason)? {
+                    return Err(BestowError::Pending);
+                }
+                return Ok(Bestowed::Requested { holder, target: target.name });
+            }
         }
     }
     match cloud.claim(target_id, &reason)? {
@@ -230,24 +276,54 @@ pub(crate) fn record(cas_root: &Path, project: &str, holder: &Holder, now: DateT
     staging.persist(cas_root.join(CACHE_FILE)).map(|_| ()).map_err(|error| error.error)
 }
 
-/// The crown line for `worker_status`, from the last observation; never the network.
-pub fn render_line(cas_root: &Path, self_id: Option<&str>, now: DateTime<Utc>) -> Option<String> {
-    let snapshot = snapshot(cas_root)?;
-    let holder = &snapshot.holder;
-    let who = if Some(holder.agent_id.as_str()) == self_id {
-        "you hold it".to_string()
-    } else {
-        format!("{} on {}", holder.name, holder.machine)
-    };
-    let mut line = format!("Crown: {who}");
-    if (now - holder.renewed_at).num_seconds() > SILENT_AFTER_SECS {
-        let passes_in = ((holder.expires_at - now).num_seconds().max(0) + 59) / 60;
-        line.push_str(&format!(
-            " (silent {} min; passes in {passes_in} min)",
-            (now - holder.renewed_at).num_minutes()
-        ));
+/// The crown as the last observation recorded it, from one viewer's side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    pub holder: Holder,
+    pub mine: bool,
+}
+
+impl View {
+    pub fn silent_for(&self, now: DateTime<Utc>) -> Option<chrono::Duration> {
+        let silent = now - self.holder.renewed_at;
+        (silent.num_seconds() > SILENT_AFTER_SECS).then_some(silent)
     }
-    Some(line)
+
+    pub fn passes_in_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
+        self.silent_for(now)
+            .map(|_| ((self.holder.expires_at - now).num_seconds().max(0) + 59) / 60)
+    }
+}
+
+fn view_of(snapshot: Snapshot, viewer: Option<&str>) -> View {
+    View { mine: viewer == Some(snapshot.holder.agent_id.as_str()), holder: snapshot.holder }
+}
+
+/// The crown for `viewer`, from the last observation; never the network.
+pub fn view(cas_root: &Path, viewer: Option<&str>) -> Option<View> {
+    snapshot(cas_root).map(|snapshot| view_of(snapshot, viewer))
+}
+
+/// The crown from the side of the supervisor of `factory_session`.
+pub fn session_view(cas_root: &Path, factory_session: &str) -> Option<View> {
+    let snapshot = snapshot(cas_root)?;
+    let supervisor = session_supervisor(cas_root, factory_session);
+    Some(view_of(snapshot, supervisor.as_deref()))
+}
+
+pub(crate) fn session_supervisor(cas_root: &Path, factory_session: &str) -> Option<String> {
+    crate::store::open_agent_store(cas_root)
+        .ok()?
+        .list(None)
+        .ok()?
+        .into_iter()
+        .filter(|agent| {
+            agent.role == AgentRole::Supervisor
+                && agent.factory_session.as_deref() == Some(factory_session)
+                && agent.status != AgentStatus::Shutdown
+        })
+        .max_by_key(|agent| agent.last_heartbeat)
+        .map(|agent| agent.id)
 }
 
 pub struct HttpCrown {
@@ -264,29 +340,34 @@ impl HttpCrown {
             .with_canonical_id(Some(self.project.clone())))
     }
 
-    fn key(&self) -> String {
-        super::peer_claims::claim_key(&self.project, CROWN_KEY)
+    fn key(&self, name: &str) -> String {
+        super::peer_claims::claim_key(&self.project, name)
+    }
+
+    fn live_lock(&self, reader: &str, name: &str) -> Result<Option<TaskLease>, CasError> {
+        Ok(self
+            .coordinator(reader)?
+            .get_visible_lock(&self.key(name))?
+            .map(|(info, _foreign)| lock_info_to_lease(&info))
+            .filter(|lease| !lease.is_expired()))
     }
 }
 
 impl CrownCloud for HttpCrown {
     fn claim(&self, agent: &str, reason: &str) -> Result<ClaimResult, CasError> {
-        self.coordinator(agent)?.claim(&self.key(), CROWN_SECS, Some(reason))
+        self.coordinator(agent)?.claim(&self.key(CROWN_KEY), CROWN_SECS, Some(reason))
     }
 
     fn renew(&self, agent: &str) -> Result<TaskLease, CasError> {
-        self.coordinator(agent)?.renew(&self.key(), CROWN_SECS)
+        self.coordinator(agent)?.renew(&self.key(CROWN_KEY), CROWN_SECS)
     }
 
     fn lock(&self, reader: &str) -> Result<Option<TaskLease>, CasError> {
-        Ok(self
-            .coordinator(reader)?
-            .get_visible_lock(&self.key())?
-            .map(|(info, _foreign)| lock_info_to_lease(&info)))
+        self.live_lock(reader, CROWN_KEY)
     }
 
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError> {
-        self.coordinator(agent)?.release_expecting(&self.key(), epoch, renewal_count)
+        self.coordinator(agent)?.release_expecting(&self.key(CROWN_KEY), epoch, renewal_count)
     }
 
     fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
@@ -296,6 +377,22 @@ impl CrownCloud for HttpCrown {
             .filter(|peer| peer.live)
             .map(|peer| Supervisor { agent_id: peer.agent_id, name: peer.name, machine: peer.machine })
             .collect())
+    }
+
+    fn bestowal(&self, reader: &str) -> Result<Option<TaskLease>, CasError> {
+        self.live_lock(reader, BESTOW_KEY)
+    }
+
+    fn claim_bestowal(&self, agent: &str, reason: &str) -> Result<bool, CasError> {
+        Ok(match self.coordinator(agent)?.claim(&self.key(BESTOW_KEY), BESTOW_SECS, Some(reason))? {
+            ClaimResult::Success(_) => true,
+            ClaimResult::AlreadyClaimed { held_by, .. } => held_by == agent,
+            _ => false,
+        })
+    }
+
+    fn clear_bestowal(&self, agent: &str) -> Result<(), CasError> {
+        self.coordinator(agent)?.release(&self.key(BESTOW_KEY))
     }
 }
 
@@ -322,19 +419,22 @@ fn local_supervisor(cas_root: &Path, agent_id: &str) -> Option<Me> {
     })
 }
 
-/// One daemon heartbeat for a registered supervisor: take or renew the crown
-/// and record what Cloud says. `None` when this is not a supervisor of a
-/// project that reaches Cloud, or Cloud cannot be reached.
-pub fn observe(cas_root: &Path, agent_id: &str) -> Option<Standing> {
+fn check(cas_root: &Path, agent_id: &str) -> Option<Result<Standing, CasError>> {
     let me = local_supervisor(cas_root, agent_id)?;
     let cloud = http(cas_root)?;
-    match tick(&cloud, &me) {
-        Ok(standing) => {
-            if let Err(error) = record(cas_root, &me.project, standing.holder(), Utc::now()) {
-                tracing::warn!(%error, "crown observation could not be recorded");
-            }
-            Some(standing)
-        }
+    let outcome = tick(&cloud, &me);
+    if let Ok(standing) = &outcome
+        && let Err(error) = record(cas_root, &me.project, standing.holder(), Utc::now())
+    {
+        tracing::warn!(%error, "crown observation could not be recorded");
+    }
+    Some(outcome)
+}
+
+/// One daemon heartbeat: take or renew the crown for a registered supervisor.
+pub fn observe(cas_root: &Path, agent_id: &str) -> Option<Standing> {
+    match check(cas_root, agent_id)? {
+        Ok(standing) => Some(standing),
         Err(error) => {
             tracing::warn!(%error, "crown check failed");
             None
@@ -342,29 +442,45 @@ pub fn observe(cas_root: &Path, agent_id: &str) -> Option<Standing> {
     }
 }
 
-pub fn refusal_text(holder: &Holder, action: &str) -> String {
+fn refusal_text(action: &str, cause: String) -> String {
     // gate[G-177 crown]: Lead-only action refused for a supervisor that does not hold the project crown
-    crate::gates::tag(
-        "G-177",
-        format!(
-            "{action} is lead-only and {} on {} holds the project crown. Ask them to do it, \
-             or have the operator bestow the crown to you from Commander.",
-            holder.name, holder.machine
-        ),
+    crate::gates::tag("G-177", format!("{action} is lead-only and {cause}"))
+}
+
+fn holder_cause(holder: &Holder) -> String {
+    format!(
+        "{} on {} holds the project crown. Ask them to do it, or have the operator bestow the crown to you from Commander.",
+        holder.name, holder.machine
     )
 }
 
 /// The refusal a lead-only `action` earns `agent_id`, or `None` when it may go
-/// ahead: it holds the crown (a free crown is taken here), it is not a
-/// supervisor, or Cloud is unreachable (advisory infrastructure, fail open).
+/// ahead: the agent holds the crown (a free crown is taken here) or no crown
+/// applies to it (not a supervisor, or a project that does not reach Cloud).
 pub fn refusal(cas_root: &Path, agent_id: Option<&str>, action: &str) -> Option<String> {
-    refusal_for(&observe(cas_root, agent_id?)?, action)
+    let agent_id = agent_id?;
+    let outcome = check(cas_root, agent_id)?;
+    refusal_from(outcome, snapshot(cas_root), agent_id, action, Utc::now())
 }
 
-pub(crate) fn refusal_for(standing: &Standing, action: &str) -> Option<String> {
-    match standing {
-        Standing::Held(_) => None,
-        Standing::Other(holder) => Some(refusal_text(holder, action)),
+pub(crate) fn refusal_from(
+    outcome: Result<Standing, CasError>,
+    last_observed: Option<Snapshot>,
+    agent_id: &str,
+    action: &str,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    match outcome {
+        Ok(Standing::Held(_)) => None,
+        Ok(Standing::Other(holder)) => Some(refusal_text(action, holder_cause(&holder))),
+        Err(error) => match last_observed.filter(|snapshot| snapshot.holder.expires_at > now) {
+            Some(snapshot) if snapshot.holder.agent_id == agent_id => None,
+            Some(snapshot) => Some(refusal_text(action, holder_cause(&snapshot.holder))),
+            None => Some(refusal_text(
+                action,
+                format!("the project crown could not be checked ({error}). Retry when Cloud is reachable."),
+            )),
+        },
     }
 }
 
@@ -374,8 +490,9 @@ pub fn bestow_local(cas_root: &Path, target_id: &str) -> Result<Bestowed, Bestow
         .ok_or_else(|| BestowError::Offline { name: target_id.to_string() })?;
     let cloud = http(cas_root).ok_or_else(|| BestowError::Unavailable("not logged in to Cassy Cloud".into()))?;
     let bestowed = bestow(&cloud, &target.project, &target.id, &target.name)?;
-    let (Bestowed::Moved(holder) | Bestowed::Unchanged(holder)) = &bestowed;
-    if let Err(error) = record(cas_root, &target.project, holder, Utc::now()) {
+    if let Bestowed::Moved(holder) | Bestowed::Unchanged(holder) = &bestowed
+        && let Err(error) = record(cas_root, &target.project, holder, Utc::now())
+    {
         tracing::warn!(%error, "crown observation could not be recorded");
     }
     Ok(bestowed)

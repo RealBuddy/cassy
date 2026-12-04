@@ -998,9 +998,20 @@ pub(crate) fn presence_line(cas_root: &Path, self_id: Option<&str>) -> String {
 }
 
 fn crown_line(cas_root: &Path, self_id: Option<&str>) -> String {
-    crate::cloud::crown::render_line(cas_root, self_id, Utc::now())
-        .map(|line| crate::cloud::presence::wrap_line(&line))
-        .unwrap_or_default()
+    let Some(view) = crate::cloud::crown::view(cas_root, self_id) else { return String::new() };
+    let now = Utc::now();
+    let who = if view.mine {
+        "you hold it".to_string()
+    } else {
+        format!("{} on {}", view.holder.name, view.holder.machine)
+    };
+    let silence = match (view.silent_for(now), view.passes_in_minutes(now)) {
+        (Some(silent), Some(passes_in)) => {
+            format!(" (silent {} min; passes in {passes_in} min)", silent.num_minutes())
+        }
+        _ => String::new(),
+    };
+    crate::cloud::presence::wrap_line(&format!("Crown: {who}{silence}"))
 }
 
 fn peers_discovery_section(cas_root: &Path, self_id: Option<&str>) -> String {
