@@ -28,6 +28,7 @@ mod doc_fragment_gate;
 mod merge_queue_proof;
 mod verified_delivery;
 mod epic_autoclose;
+mod epic_selfclose;
 mod epic_spec_acceptance;
 mod release_parent;
 // cas-269ab: the Git evidence probes and the epic-measurement deadline live
@@ -5397,7 +5398,10 @@ impl CasCore {
         task: &mut Task,
         owner: &str,
     ) -> bool {
-        let Ok(caller) = self.resolve_live_supervisor_authority() else {
+        let Some(caller) = self
+            .acting_supervisor()
+            .or_else(|| self.resolve_live_supervisor_authority().ok())
+        else {
             return false;
         };
         let Ok(agents) = self.open_agent_store().and_then(|store| {
@@ -5409,14 +5413,13 @@ impl CasCore {
         }) else {
             return false;
         };
-        let Some(evidence) =
-            epic_autoclose::dead_owner_adoption(
-                owner,
-                &agents,
-                chrono::Utc::now(),
-                epic_autoclose::owner_process,
-            )
-        else {
+        let Some(evidence) = epic_autoclose::dead_owner_adoption(
+            owner,
+            &agents,
+            chrono::Utc::now(),
+            epic_autoclose::owner_process,
+        )
+        .or_else(|| self.claimed_handoff_evidence(&caller, owner)) else {
             return false;
         };
         task.epic_verification_owner = Some(caller.id.clone());
@@ -6693,6 +6696,7 @@ impl CasCore {
             Err(error) => tracing::warn!(task_id=%id, %error, "worker task queue advancement deferred"),
             Ok(None) => {},
         }
+        self.autoclose_parent_epic(&id).await;
         result
     }
 
@@ -7342,9 +7346,10 @@ impl CasCore {
                     close_notes.record(&mut task, &format!("Release authority {authority} adopted orphaned epic ownership from {owner}: {evidence}. Review author identity is unchanged."));
                 }
             } else if let Some(owner) = task.epic_verification_owner.clone() {
-                let caller_id = self.get_agent_id().ok();
-                let caller_name = std::env::var("CAS_AGENT_NAME").ok();
-                let caller_session = std::env::var("CAS_SESSION_ID").ok();
+                let acting = self.acting_supervisor();
+                let caller_id = acting.as_ref().map(|agent| agent.id.clone()).or_else(|| self.get_agent_id().ok());
+                let caller_name = acting.as_ref().map(|agent| agent.name.clone()).or_else(|| std::env::var("CAS_AGENT_NAME").ok());
+                let caller_session = acting.as_ref().and_then(|agent| agent.factory_session.clone()).or_else(|| std::env::var("CAS_SESSION_ID").ok());
                 // gate[G-37 epic-close integrity]: Epic verification owner gate
                 if let Err(msg) = epic_close_owner_gate(
                     &req.id,
@@ -9788,7 +9793,7 @@ impl CasCore {
                         }
 
                         // Mark only this task's close transition pending.
-                        let agent_id = self.get_agent_id().ok();
+                        let agent_id = verdict_close_owner().filter(|_| is_epic).or_else(|| self.get_agent_id().ok());
                         let close_assignee = task.assignee.clone().or_else(|| agent_id.clone());
                         if let Err(e) = persist_close_flags(task_store.as_ref(), &task, |task| {
                             task.pending_verification = true;
@@ -9840,7 +9845,10 @@ impl CasCore {
                         } else {
                             message
                         };
-                        let requester_id = self.get_agent_id()?;
+                        let requester_id = match verdict_close_owner().filter(|_| is_epic) {
+                            Some(owner) => owner,
+                            None => self.get_agent_id()?,
+                        };
                         let owner_id = self.verification_dispatch_owner(&requester_id)?;
                         let supervisor_direct_recovery = self
                             .open_agent_store()?
@@ -14822,6 +14830,17 @@ fn epic_anchor_content_presence_inner(
     } else {
         delivery_content_presence_in_parent(repo, anchor, target, &owners)
     };
+    let DeliveryContentPresence::Dropped { paths } = &presence else {
+        return (presence, None);
+    };
+    let (note, unpromoted) = without_promoted_changelog_fragments(repo, anchor, target, paths.clone(), &owners);
+    note.into_iter().for_each(PromotionAudit::record);
+    let (note, unpromoted) = without_promoted_doc_fragments(repo, anchor, target, unpromoted, &owners);
+    note.into_iter().for_each(PromotionAudit::record);
+    if unpromoted.is_empty() {
+        return (DeliveryContentPresence::Present { paths: paths.clone() }, None);
+    }
+    let presence = DeliveryContentPresence::Dropped { paths: unpromoted };
     let DeliveryContentPresence::Dropped { paths } = &presence else {
         return (presence, None);
     };
@@ -25081,6 +25100,13 @@ pub(crate) fn run_declared_pre_close_hook(
                 epic_branch,
                 &repo_context.target_branch,
             )
+            .or_else(|| {
+                (is_safe_git_refname(epic_branch)
+                    && resolve_branch_sha(receipt_repo, &preferred_diff_target_ref(receipt_repo, epic_branch))
+                        .is_none())
+                .then(|| resolve_branch_sha(receipt_repo, &live_target_ref))
+                .flatten()
+            })
         });
     let (execution_root, worktree_branch, task_tip, lint_parent) = match worker_worktree_path {
         Some(path) => {
@@ -25710,13 +25736,19 @@ pub(crate) fn release_generated_output(repo: &std::path::Path, path: &str) -> bo
 pub(crate) fn release_delivery_has_source(
     repo: &std::path::Path, base: &str, anchor: &str, task_id: &str,
 ) -> bool {
-    let Some(ranges) = task_attribution::first_parent_delivery_ranges(repo, base, anchor, anchor, task_id) else { return false };
-    let Some(net) = delivery_git::text(repo, &["diff", "--name-only", "--no-renames", "-z", base, anchor, "--"]) else { return false };
+    !release_delivery_source_paths(repo, base, anchor, task_id).is_empty()
+}
+
+fn release_delivery_source_paths(
+    repo: &std::path::Path, base: &str, anchor: &str, task_id: &str,
+) -> Vec<String> {
+    let Some(ranges) = task_attribution::first_parent_delivery_ranges(repo, base, anchor, anchor, task_id) else { return Vec::new() };
+    let Some(net) = delivery_git::text(repo, &["diff", "--name-only", "--no-renames", "-z", base, anchor, "--"]) else { return Vec::new() };
     let net: std::collections::HashSet<_> = net.split('\0').collect();
-    ranges.into_iter().filter_map(|(_, paths, _)| paths).flatten().any(|path| {
+    ranges.into_iter().filter_map(|(_, paths, _)| paths).flatten().filter(|path| {
         net.contains(path.as_str()) && !path.starts_with("changelog.d/")
-            && !release_generated_output(repo, &path)
-    })
+            && !release_generated_output(repo, path)
+    }).collect()
 }
 
 /// GH #2026: for an anchor already on the release commit, the line walk also
@@ -25728,11 +25760,15 @@ pub(crate) fn release_delivery_has_source(
 /// again. Any other drop is evolution. A revert inside the delivered range
 /// (the task's own, or a sibling's merged in) is already in the anchor's net
 /// range and reverts nothing the release shipped (GH #2410, v4.53.0 cas-faa9).
+/// A deletion that rides in the commit rewriting other source the delivery
+/// shipped is evolution too (cas-7b48, v4.56.0 cas-8a96: a sibling replaced
+/// the test and dropped its fixture logs); a delete-only commit stays a drop.
 pub(crate) fn release_dropped_path_reverted(
     repo: &std::path::Path,
     base: &str,
     anchor: &str,
     target: &str,
+    task_id: &str,
     path: &str,
 ) -> bool {
     use std::process::Command;
@@ -25743,12 +25779,21 @@ pub(crate) fn release_dropped_path_reverted(
         git(args).filter(|output| output.status.success())
             .and_then(|output| String::from_utf8(output.stdout).ok())
     };
-    let exists = |rev: &str| git(&["cat-file", "-e", &format!("{rev}:{path}")])
+    let exists = |rev: &str, file: &str| git(&["cat-file", "-e", &format!("{rev}:{file}")])
         .is_some_and(|output| output.status.success());
     if release_generated_output(repo, path) { return false; }
     let net_changes = git(&["diff", "--quiet", "--no-renames", base, anchor, "--", path])
         .is_some_and(|output| output.status.code() == Some(1));
-    if !net_changes || (exists(anchor) && !exists(target)) {
+    let deleted = exists(anchor, path) && !exists(target, path);
+    let evolved_deletion = || {
+        let range = format!("{base}..{target}");
+        let log = text(&["log", "--full-history", "--no-renames", "--diff-filter=D", "--format=%H", &range, "--", path])?;
+        let changed = text(&["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", log.lines().next()?])?;
+        let shipped = release_delivery_source_paths(repo, base, anchor, task_id);
+        Some(changed.split('\0').any(|other| other != path
+            && shipped.iter().any(|owned| owned == other) && exists(target, other)))
+    };
+    if !net_changes || (deleted && !evolved_deletion().unwrap_or(false)) {
         return true;
     }
     let (Some(delivered), Some(history)) = (
@@ -25762,8 +25807,9 @@ pub(crate) fn release_dropped_path_reverted(
             && delivery_evolution::is_revert_message(message));
     // The inverse patch applied in reverse is the delivery applied forward:
     // it applies only where the target again has the pre-delivery content.
-    imported_revert || reverse_delivery_path_applies_to_tree(repo, anchor, base, target, path)
-        .unwrap_or(true)
+    // A deleted path always does, so its revert is the revert commit alone.
+    imported_revert || (!deleted && reverse_delivery_path_applies_to_tree(repo, anchor, base, target, path)
+        .unwrap_or(true))
 }
 
 /// One release member's measured delivery: `(base, anchor, shipped, task_id)`
@@ -32868,6 +32914,7 @@ esac
         let no_queue = r#"{"data":{"repository":{"mergeQueue":null}}}"#;
         let green = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]}"#;
         let red = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"failure"}]}"#;
+        let skipped_jobs = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"},{"name":"deploy","status":"completed","conclusion":"skipped"}]}"#;
         let none = r#"{"check_runs":[]}"#;
         let refusal = |body: &str, message: &str, code: u16| {
             format!(
@@ -32897,6 +32944,7 @@ esac
             ("unprotected branch, green main", &unprotected, green, None, true),
             ("protected without status checks, green main", &no_status_checks, green, None, true),
             ("no required checks declared, green main", &none_declared, green, None, true),
+            ("plan answer, green main with skipped jobs", &plan, skipped_jobs, None, true),
             ("plan answer, exact-SHA proof, no CI", &plan, none, Some(true), true),
             ("plan answer, red main", &plan, red, None, false),
             ("plan answer, no CI at all", &plan, none, None, false),
@@ -37306,7 +37354,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
         const PROMOTER: &str = include_str!("../../../../../../../scripts/release_changelog.py");
         const ENTRY: &str = "- **Kept entry** — Was: lost at release. Now: kept.";
         // (fragment owner, how the target removes the fragment)
-        let build = |owner: &str, removal: &str| {
+        let build = |owner: &str, removal: &str, evolved: bool| {
             let dir = init_factory_repo("worker");
             let p = dir.path().to_path_buf();
             let fragment = format!("changelog.d/{owner}.md");
@@ -37327,6 +37375,12 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             git(&p, &["add", "-A"]);
             git(&p, &["commit", "-q", "-m", "changelog"]);
             git(&p, &["checkout", "-q", "-B", "factory/worker", "main"]);
+            if evolved {
+                write(&fragment, "### Fixed — Factory\n\n- **Draft entry** — Was: first. Now: first.\n");
+                write(&format!("docs/product-overview.d/{owner}.md"), "## Factory\n\n- A first draft.\n");
+                git(&p, &["add", "-A"]);
+                git(&p, &["commit", "-q", "-m", "cas-test1: draft fragments"]);
+            }
             write(&fragment, &format!("### Fixed — Factory\n\n{ENTRY}\n"));
             write(&format!("docs/product-overview.d/{owner}.md"), "## Factory\n\n- Fresh activity shows without a phase.\n");
             write(&format!("docs/qa/bug-families/{owner}-activity.yaml"), &format!("tasks:\n  - {owner}\nsummary: activity without a phase\n"));
@@ -37334,6 +37388,14 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             write("src/feature.rs", "pub fn feature() {}\n");
             git(&p, &["add", "-A"]);
             git(&p, &["commit", "-q", "-m", "cas-test1: feature and changelog fragment"]);
+            if evolved {
+                git(&p, &["checkout", "-q", "main"]);
+                write("unrelated.txt", "main moved on\n");
+                git(&p, &["add", "-A"]);
+                git(&p, &["commit", "-q", "-m", "unrelated main work"]);
+                git(&p, &["checkout", "-q", "factory/worker"]);
+                git(&p, &["merge", "--no-ff", "-q", "main", "-m", "Merge main into the delivery"]);
+            }
             let anchor = head_sha(&p);
             // The release happens on the train before main ever has the fragment.
             git(&p, &["checkout", "-q", "-b", "epic/release", "main"]);
@@ -37391,7 +37453,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             }
         };
 
-        let (dir, task, _, fragment, release) = build("cas-test1", "release");
+        let (dir, task, _, fragment, release) = build("cas-test1", "release", false);
         match run_factory_branch_merge_gate(&task, &base_req(&task.id), "main", dir.path()) {
             MergeStateGateOutcome::ProceedWithNote(note) => {
                 assert!(note.contains(&task.id) && note.contains(&fragment) && note.contains(&release[..12]), "{note}")
@@ -37414,11 +37476,11 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
         git(p, &["commit", "-q", "-am", "lose the promoted entry"]);
         refused(&dir, &task, &fragment, "a target that later loses the promoted entry");
 
-        let (dir, task, _, _, _) = build("cas-test1", "source drop");
+        let (dir, task, _, _, _) = build("cas-test1", "source drop", false);
         refused(&dir, &task, "src/feature.rs", "a real source drop beside promoted metadata");
-        let (dir, task, _, fragment, _) = build("cas-test1", "chore");
+        let (dir, task, _, fragment, _) = build("cas-test1", "chore", false);
         refused(&dir, &task, &fragment, "a non-release commit that deletes the fragment");
-        let (dir, task, _, fragment, _) = build("cas-test1", "older section");
+        let (dir, task, _, fragment, _) = build("cas-test1", "older section", false);
         refused(&dir, &task, &fragment, "a release that did not add the fragment's lines");
         assert!(
             matches!(
@@ -37431,7 +37493,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             "a release tag without the fragment's changelog lines stays dropped"
         );
 
-        let (dir, task, anchor, fragment, release) = build("cas-other", "release");
+        let (dir, task, anchor, fragment, release) = build("cas-other", "release", false);
         refused(&dir, &task, &fragment, "another task's fragment");
         let sibling = Task { id: "cas-other".into(), ..task.clone() };
         let (presence, note) = epic_anchor_content_presence(&task, &[task.clone(), sibling], dir.path(), &anchor, "main");
@@ -37440,6 +37502,15 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
                 && note.as_deref().is_some_and(|note| note.contains("cas-other") && note.contains(&fragment) && note.contains(&release[..12])),
             "an epic close accepts its child's promoted fragment: {presence:?} {note:?}"
         );
+
+        let (dir, task, anchor, _, _) = build("cas-test1", "release", true);
+        let (presence, note) = epic_anchor_content_presence(&task, std::slice::from_ref(&task), dir.path(), &anchor, "main");
+        let accepted = match &presence {
+            DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. } => true,
+            DeliveryContentPresence::Dropped { paths } => regenerated_artifact_drop_note(dir.path(), &anchor, paths).is_some(),
+            DeliveryContentPresence::Unknown { .. } => false,
+        };
+        assert!(accepted, "an epic close accepts a fragment the task rewrote before the release folded it: {presence:?} {note:?}");
     }
 
     /// cas-18aa: the cas-da9a shape, minimized. Round one of the task lands a
@@ -44902,6 +44973,25 @@ mod zero_change_close_tests {
         .expect("an epic close must derive its merged branch tip without a receipt");
 
         assert_eq!(evidence.task_tip.as_deref(), Some(epic_tip.as_str()));
+    }
+
+    #[test]
+    fn epic_pre_close_derives_anchor_from_target_when_its_branch_is_retired_cas_fe25() {
+        let dir = init_worker_repo();
+        let p = dir.path();
+        git(p, &["checkout", "-q", "main"]);
+        std::fs::write(p.join("shipped.rs"), "pub fn shipped() {}\n").unwrap();
+        git(p, &["add", "shipped.rs"]);
+        git(p, &["commit", "-q", "-m", "feat: shipped child delivery"]);
+        let target_tip = head_sha(p);
+
+        let mut task = Task::new("cas-fe25-epic".to_string(), "retired epic".to_string());
+        task.task_type = TaskType::Epic;
+        task.branch = Some("epic/retired".to_string());
+        let evidence = run_declared_pre_close_hook(&task, &declared_main_context(p), None, None, false)
+            .expect("a retired epic branch derives its anchor from the target tip, no receipt needed");
+
+        assert_eq!(evidence.task_tip.as_deref(), Some(target_tip.as_str()));
     }
 
     #[test]
