@@ -277,3 +277,130 @@ pub fn execute(cmd: &ToolsCommands, cas_root: &Path) -> Result<()> {
         }
     }
 }
+
+#[cfg(all(test, feature = "mcp-proxy"))]
+mod tests {
+    use super::*;
+
+    const NEON_SKILL: &str = "# Neon\n\n<!-- keep neon-ids -->\n| | Value |\n|--|--|\n| **org_id** | `org-1` |\n| **projectId** | `proj-1` |\n| **databaseName** | `neondb` |\n| **production branchId** | `br-prod` (name: `main`) |\n<!-- /keep neon-ids -->\n";
+
+    const PROXY: &str = r#"allowlist = ["exa.search", "sentry.list_issues", "supervisor:admin.reset"]
+
+[servers.exa]
+transport = "stdio"
+command = "exa-mcp"
+
+[servers.sentry]
+transport = "http"
+url = "https://mcp.sentry.dev/mcp"
+worker_access = "read-only"
+
+[servers.admin]
+transport = "http"
+url = "https://admin.example/mcp"
+"#;
+
+    fn write(root: &Path, relative: &str, text: &str) {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(next) = pending.pop() {
+            for entry in std::fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn init_seeds_every_source_once_and_writes_only_the_manifest() {
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let project = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let root = project.path();
+        write(root, ".mcp.json", r#"{"mcpServers":{"cas":{"command":"cas"},"context7":{"command":"npx"}}}"#);
+        write(
+            root,
+            ".codex/config.toml",
+            "[mcp_servers.cs]\ncommand = \"cas\"\n\n[mcp_servers.context7]\ncommand = \"npx\"\n\n[mcp_servers.playwright]\ncommand = \"npx\"\n",
+        );
+        write(root, ".cas/proxy.toml", PROXY);
+        write(root, ".claude/skills/neon-database/SKILL.md", NEON_SKILL);
+        write(root, ".claude/skills/vercel-deployments/SKILL.md", "# Vercel\n");
+        write(root, ".claude/skills/github-repo/SKILL.md", "# GitHub\n");
+
+        let before = (snapshot(root), snapshot(home.path()));
+        let report = init(root, Some(home.path()), None).unwrap();
+        let mut after = snapshot(root);
+        let manifest_path = root.join(".cas").join(MANIFEST_FILE);
+        let text = String::from_utf8(after.remove(&manifest_path).expect("init wrote the manifest")).unwrap();
+        assert_eq!((after, snapshot(home.path())), before, "init wrote a file other than the manifest");
+
+        assert!(report.contradictions.is_empty(), "{:?}", report.contradictions.iter().map(|c| &c.source).collect::<Vec<_>>());
+        let manifest = ToolsManifest::load(&root.join(".cas")).unwrap().unwrap();
+        let seeded: Vec<_> = manifest.tools.iter().map(|(name, tool)| (name.as_str(), tool.surface, tool.access.worker)).collect();
+        assert_eq!(
+            seeded,
+            [
+                ("admin", Level::Proxied, Access::None),
+                ("context7", Level::Registered, Access::Write),
+                ("exa", Level::Proxied, Access::Write),
+                ("github", Level::Cli, Access::Write),
+                ("neon", Level::Cli, Access::Copy),
+                ("playwright", Level::Registered, Access::Write),
+                ("sentry", Level::Proxied, Access::Read),
+                ("vercel", Level::Cli, Access::None),
+            ]
+        );
+        assert_eq!(report.added, manifest.tools.keys().cloned().collect::<Vec<_>>());
+        assert!(manifest.tools.values().all(|tool| tool.access.supervisor == Access::Write && tool.access.verifier == Access::None));
+        assert_eq!(manifest.tools["github"].paved.as_deref(), Some("gh"));
+        assert_eq!(manifest.tools["neon"].deny_cli, ["neonctl"]);
+        assert_eq!(manifest.tools["neon"].copy_via.as_deref(), Some(NEON_COPY_VIA));
+
+        // A hand edit stays as written, and a second run adds nothing.
+        let edited = format!("{}# hand note\n", text.replace("worker = \"read\"", "worker = \"none\""));
+        assert_ne!(edited, text);
+        std::fs::write(&manifest_path, &edited).unwrap();
+        let again = init(root, Some(home.path()), None).unwrap();
+        assert!(again.added.is_empty());
+        assert_eq!(again.kept, 8);
+        assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), edited);
+    }
+
+    #[test]
+    fn init_reports_every_planted_contradiction_by_kind_and_source() {
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let project = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let root = project.path();
+        write(root, ".cas/config.toml", "[factory]\nworker_denied_clis = [\"gh\"]\nworker_denied_mcp_tools = [\"*vercel*\", \"mcp__github__*\"]\n");
+        write(home.path(), ".cas/config.toml", "[factory]\n");
+        write(root, ".mcp.json", r#"{"mcpServers":{"neon":{"command":"npx"}}}"#);
+        write(root, ".cas/proxy.toml", "[servers.canva]\ntransport = \"stdio\"\ncommand = \"https\"\n");
+        write(root, ".claude/skills/neon-database/SKILL.md", NEON_SKILL);
+
+        let report = init(root, Some(home.path()), None).unwrap();
+        let found: Vec<_> = report.contradictions.iter().map(|c| (c.kind, c.source.as_str())).collect();
+        assert_eq!(
+            found,
+            [
+                (ContradictionKind::DenyListDrift, "factory.worker_denied_clis"),
+                (ContradictionKind::DenyListDrift, "factory.worker_denied_mcp_tools"),
+                (ContradictionKind::NeonNotDenied, "factory.worker_denied_clis/worker_denied_mcp_tools"),
+                (ContradictionKind::ForbiddenMcpRegistered, ".mcp.json#mcpServers.neon"),
+                (ContradictionKind::MalformedProxyServer, ".cas/proxy.toml#servers.canva"),
+            ]
+        );
+    }
+}

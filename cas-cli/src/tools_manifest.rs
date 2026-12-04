@@ -12,17 +12,6 @@ use serde::{Deserialize, Serialize};
 
 pub const MANIFEST_FILE: &str = "tools.toml";
 
-/// Who is using a tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Supervisor,
-    Worker,
-    Verifier,
-    /// The operator's own session.
-    Interactive,
-}
-
 /// How far a role may use a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,10 +32,10 @@ pub enum Access {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
-    /// A raw command the agent improvises.
+    /// A command-line tool the agent runs; `paved` names the one command.
     #[default]
     Cli,
-    /// One blessed command, with a skill.
+    /// A wrapper command Cassy ships for the tool.
     Paved,
     /// An MCP server behind the Cassy proxy.
     Proxied,
@@ -65,17 +54,6 @@ pub struct RoleAccess {
     pub verifier: Access,
     #[serde(default)]
     pub interactive: Access,
-}
-
-impl RoleAccess {
-    pub fn get(&self, role: Role) -> Access {
-        match role {
-            Role::Supervisor => self.supervisor,
-            Role::Worker => self.worker,
-            Role::Verifier => self.verifier,
-            Role::Interactive => self.interactive,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
