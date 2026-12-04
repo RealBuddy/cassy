@@ -1,3 +1,0 @@
-### Added — Slack
-
-- **One command stages a client-channel Dispatch draft** — Was: posting to a client channel meant hand-writing the hub's draft call, a separate upload for each file and a check that the files landed, and `violet_post` answered `not_member` there. Now: `cas violet draft --project <id> --channel <client channel> --text "…" --file <path>` refuses text over 900 characters, links, @-mentions and files over 4 MiB before anything is sent, creates the draft with this machine's Cassy login, uploads each file, reads it back from the hub, and prints the preview link with its Eastern expiry for the operator to approve. A failed upload names the file and issues no link. The violet and report skills now point client channels at it.
