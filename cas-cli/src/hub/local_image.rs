@@ -37,6 +37,28 @@ fn sniff(head: &[u8]) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
+#[cfg(unix)]
+fn below_same_directory(written: &Path, project: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if !written.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) {
+        return None;
+    }
+    let target = std::fs::metadata(project).ok()?;
+    written
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| {
+            std::fs::symlink_metadata(ancestor).is_ok_and(|found| (found.dev(), found.ino()) == (target.dev(), target.ino()))
+        })
+        .and_then(|ancestor| written.strip_prefix(ancestor).ok())
+        .map(Path::to_path_buf)
+}
+
+#[cfg(not(unix))]
+fn below_same_directory(_written: &Path, _project: &Path) -> Option<PathBuf> {
+    None
+}
+
 /// Resolve a `local-…` reference for the project whose `.cas` is `cas_root`.
 /// Every refusal is the same opaque error; the route answers a generic 404.
 pub(crate) fn open_local_image(cas_root: &Path, reference: &str) -> anyhow::Result<(PublishedArtifact, File)> {
@@ -48,14 +70,14 @@ pub(crate) fn open_local_image(cas_root: &Path, reference: &str) -> anyhow::Resu
     let base = configured.canonicalize()?;
     let project = crate::config::project_factory_artifacts_root(cas_root, &base);
     let written = Path::new(written.trim());
-    // An absolute path must name this project's artifacts directory, as
-    // configured or canonical; a relative one is read inside it.
     let relative: PathBuf = if written.is_absolute() {
         written
             .strip_prefix(&project)
             .or_else(|_| written.strip_prefix(crate::config::project_factory_artifacts_root(cas_root, &configured)))
-            .map_err(|_| anyhow::anyhow!("image unavailable"))?
-            .to_path_buf()
+            .map(Path::to_path_buf)
+            .ok()
+            .or_else(|| below_same_directory(written, &project))
+            .ok_or_else(|| anyhow::anyhow!("image unavailable"))?
     } else {
         written.to_path_buf()
     };
@@ -141,5 +163,50 @@ mod tests {
         }
         assert!(open_local_image(&root, "local-%2e%2e").is_err());
         assert!(open_local_image(&root, "art-shot").is_err());
+    }
+
+    fn aliased_project() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project/.cas");
+        std::fs::create_dir_all(&root).unwrap();
+        let artifacts = temp.path().join("artifacts");
+        std::fs::write(root.join("config.toml"), format!("[factory]\nartifacts_root = {:?}\n", artifacts.to_str().unwrap())).unwrap();
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let project = crate::config::project_factory_artifacts_root(&root, &artifacts.canonicalize().unwrap());
+        std::fs::create_dir_all(project.join("cas-1")).unwrap();
+        std::fs::write(project.join("cas-1/shot.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
+        std::fs::create_dir_all(artifacts.join("other-project")).unwrap();
+        std::fs::write(artifacts.join("other-project/shot.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
+        (temp, root, artifacts, project)
+    }
+
+    #[test]
+    fn serves_an_image_named_through_another_path_to_the_artifacts_directory() {
+        let (temp, root, artifacts, project) = aliased_project();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&artifacts, &alias).unwrap();
+        let aliased = alias.join(project.file_name().unwrap()).join("cas-1/shot.png");
+        let reference = format!("{LOCAL_IMAGE_PREFIX}{}", URL_SAFE_NO_PAD.encode(aliased.to_str().unwrap()));
+        let (record, _) = open_local_image(&root, &reference).unwrap();
+        assert_eq!((record.mime.as_str(), record.name.as_str()), ("image/png", "shot.png"));
+    }
+
+    #[test]
+    fn refuses_a_path_that_only_looks_like_the_artifacts_directory() {
+        let (temp, root, artifacts, project) = aliased_project();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&artifacts, &alias).unwrap();
+        let direct = temp.path().join("direct");
+        std::os::unix::fs::symlink(&project, &direct).unwrap();
+        let key = project.file_name().unwrap().to_str().unwrap();
+        for refused in [
+            alias.join("other-project/shot.png").display().to_string(),
+            direct.join("cas-1/shot.png").display().to_string(),
+            format!("{}/../artifacts/{key}/cas-1/shot.png", alias.display()),
+            temp.path().join("project/shot.png").display().to_string(),
+        ] {
+            let reference = format!("{LOCAL_IMAGE_PREFIX}{}", URL_SAFE_NO_PAD.encode(&refused));
+            assert!(open_local_image(&root, &reference).is_err(), "{refused} must be refused");
+        }
     }
 }
