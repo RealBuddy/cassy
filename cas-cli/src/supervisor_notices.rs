@@ -398,26 +398,26 @@ pub(crate) fn release_action_with_context(
 /// cas-5a84: every notice kind wakes. A kind allowlist here left merge_outcome
 /// out, so an idle supervisor heard of merges only when something else woke it.
 pub(crate) fn is_action_envelope(body: &str) -> bool {
-    let Some((tag, _)) = body.split_once('\n') else {
-        return false;
-    };
-    let Some(kind) = tag
-        .strip_prefix("<cas-supervisor-notice kind=\"")
-        .and_then(|rest| rest.split_once("\" notification_id=\""))
-        .map(|(kind, _)| kind)
-    else {
-        return false;
-    };
     // Obsolete: one QA round per release, so a queued hourly row left by an
     // older daemon must not start another.
-    kind != "qa_batch_overdue"
-        && !kind.is_empty()
+    parse_notice(body).is_some_and(|(kind, _)| kind != "qa_batch_overdue")
+}
+
+/// The kind and detail of a well-formed notice envelope.
+pub(crate) fn parse_notice(body: &str) -> Option<(&str, &str)> {
+    let (tag, detail) = body.split_once('\n')?;
+    let kind = tag
+        .strip_prefix("<cas-supervisor-notice kind=\"")
+        .and_then(|rest| rest.split_once("\" notification_id=\""))
+        .map(|(kind, _)| kind)?;
+    let valid = !kind.is_empty()
         && kind.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
         && tag
             .rsplit_once("notification_id=\"")
             .and_then(|(_, id)| id.strip_suffix("\">"))
-            .is_some_and(|id| id.parse::<i64>().is_ok())
-        && body.ends_with("</cas-supervisor-notice>")
+            .is_some_and(|id| id.parse::<i64>().is_ok());
+    let detail = detail.strip_suffix("</cas-supervisor-notice>")?;
+    valid.then(|| (kind, detail.trim()))
 }
 
 /// Called after a real focus change, from both the MCP and Commander facade.

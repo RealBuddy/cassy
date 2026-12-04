@@ -214,7 +214,7 @@ pub(crate) fn assignment_stale_task(
         .map(|task_id| (task_id, status))
 }
 
-fn first_task_id_token(text: &str) -> Option<String> {
+pub(crate) fn first_task_id_token(text: &str) -> Option<String> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .find(|token| {
             let Some(suffix) = token
