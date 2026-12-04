@@ -1,10 +1,7 @@
-#[path = "../../gate_audit.rs"]
-mod gate_audit;
-
 use cas_store::{EventStore, SqliteEventStore};
 use chrono::Utc;
 
-use super::{Family, REGISTRY, UNCODED, facts, tag, override_tag, codes_in};
+use super::{Family, REGISTRY, UNCODED, codes_in, facts, gate_audit, override_tag, tag};
 
 #[test]
 fn approval_stamp_applies_registry_policy_and_survives_carry_cas_278a() {

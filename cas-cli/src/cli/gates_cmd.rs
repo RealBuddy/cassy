@@ -1,13 +1,13 @@
 //! `cas gates`: the factory check registry and its per-code facts (cas-b5cd).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 
 use super::Cli;
-use crate::gates::{Family, REGISTRY, UNCODED, claims, facts};
+use crate::gates::{Family, REGISTRY, UNCODED, claims, declarations, facts, gate_audit};
 
 #[derive(Subcommand)]
 pub enum GatesCommands {
@@ -17,6 +17,8 @@ pub enum GatesCommands {
     Next(NextArgs),
     /// Refusals, overrides and false positives per code since a release tag
     Report(ReportArgs),
+    /// Audit the source tree for refusals and bypasses that carry no registered code
+    Audit(AuditArgs),
     /// Record a supervisor-declared false positive of one gate code
     FalsePositive(FalsePositiveArgs),
     /// Record an explicit override at a script boundary
@@ -60,6 +62,16 @@ pub struct ReportArgs {
 }
 
 #[derive(Args)]
+pub struct AuditArgs {
+    /// Repository root to audit
+    #[arg(long, default_value = ".")]
+    pub root: PathBuf,
+    /// Skip the scan when the commits after this ref change nothing it audits
+    #[arg(long)]
+    pub base: Option<String>,
+}
+
+#[derive(Args)]
 pub struct FalsePositiveArgs {
     /// Registered gate code, for example G-55
     pub code: String,
@@ -89,6 +101,7 @@ pub fn execute(cmd: &GatesCommands, cli: &Cli, cas_root: Option<&Path>) -> anyho
             let root = cas_root.context("no Cassy store here; run `cas init`")?;
             report(root, &args.since, cli.json)
         }
+        GatesCommands::Audit(args) => audit(args),
         GatesCommands::FalsePositive(args) => {
             let root = cas_root.context("no Cassy store here; run `cas init`")?;
             false_positive(root, args)
@@ -131,6 +144,31 @@ fn list(json: bool) -> anyhow::Result<()> {
         println!("{count:>4}  {}", family.label());
     }
     println!("{:>4}  total checks, measured from gate[...] declarations", REGISTRY.len());
+    Ok(())
+}
+
+/// The audit `gates::registry_tests` runs, over the checkout's own gate
+/// declarations, without building that test (cas-9293). A gap prints as the
+/// same `file:line` text CI prints.
+fn audit(args: &AuditArgs) -> anyhow::Result<()> {
+    let root = std::fs::canonicalize(&args.root).with_context(|| format!("resolve {}", args.root.display()))?;
+    let registry = declarations::scan(&root).map_err(anyhow::Error::msg)?
+        .into_iter().map(|row| (row.code, row.stage, row.title, row.source)).collect::<Vec<_>>();
+    if let Some(base) = &args.base {
+        match gate_audit::touches_audited(&root, base, &registry) {
+            Ok(false) => {
+                println!("gate audit: nothing the scan audits changed since {base}");
+                return Ok(());
+            }
+            Ok(true) => {}
+            Err(error) => eprintln!("gate audit: {error}; scanning the whole tree"),
+        }
+    }
+    let found = gate_audit::scan(&root, &registry);
+    if !found.gaps.is_empty() {
+        bail!("mechanical gate audit gaps:\n{}", found.gaps.join("\n"));
+    }
+    println!("gate audit: no gaps across {} registered checks", registry.len());
     Ok(())
 }
 

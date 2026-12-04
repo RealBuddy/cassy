@@ -132,6 +132,9 @@ urlencoding = "2.1"
 
 # Text Processing
 regex = "1.11"
+# The mechanical gate audit behind `cas gates audit` parses Rust source (cas-9293).
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 regex-syntax = "0.8"
 unicode-normalization = "0.1"
 similar = "2.7"
@@ -237,8 +240,6 @@ dotenvy = "0.15"
 [dev-dependencies]
 schemars = { version = "1.0", features = ["chrono04"] }
 dotenvy = "0.15"
-syn = { version = "2", features = ["full", "visit"] }
-proc-macro2 = { version = "1", features = ["span-locations"] }
 assert_cmd = "2.0"
 predicates = "3.1"
 tempfile = "3.14"
