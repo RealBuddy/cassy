@@ -2485,7 +2485,7 @@ fn declared_risk_close_gaps(
 
 /// The latest `ASSEMBLY_PROOF:` line on an epic, only when passing (cas-4cbb):
 /// the supervisor's single build and test of the epic tip.
-fn assembly_proof_line(notes: &str) -> Option<String> {
+pub(crate) fn assembly_proof_line(notes: &str) -> Option<String> {
     // A later failed assembly invalidates an earlier pass. A substring such
     // as result=PASSING is not a passing receipt.
     let line = notes
@@ -2599,7 +2599,18 @@ fn epic_build_proof_basis(
                     "its tip {short} is already contained in {target}; the supervisor's {line} proves exact default-branch SHA {sha}"
                 ));
             }
-            let ci = crate::mcp::tools::core::workflow::epic_tip_ci_proof(&sha, &default, repo)?;
+            let ci = crate::mcp::tools::core::workflow::epic_tip_ci_proof(&sha, &default, repo)
+                .map_err(|reason| {
+                    // GH #2825: name the SHA and receipt the gate would accept,
+                    // and where a recorded proof covers a different SHA, say so.
+                    let recorded = assembly_proof_line(&task.notes)
+                        .and_then(|line| scoped_proof_receipt_field(&line, "head="))
+                        .map(|head| format!("; the latest passing ASSEMBLY_PROOF on the epic covers {head}"))
+                        .unwrap_or_default();
+                    format!(
+                        "{reason} (exact SHA {sha}; ASSEMBLY_PROOF format: `ASSEMBLY_PROOF: head={sha} result=PASS command=<cmd> log=<path>`{recorded})"
+                    )
+                })?;
             Ok(format!(
                 "its tip {short} is already contained in {target}; {ci}"
             ))
@@ -32793,6 +32804,29 @@ esac
         checks: &str,
         override_requested: bool,
     ) -> EpicCloseRun {
+        landed_epic_close_gh2825(
+            queue,
+            r#"printf '%s\n' '{"checks":[{"context":"Tests","app_id":null}]}'"#,
+            checks,
+            override_requested,
+            None,
+        )
+        .await
+        .0
+    }
+
+    /// [`landed_epic_ci_close_cas_7e91e`] with the shell that answers the
+    /// required-checks read and an optional `ASSEMBLY_PROOF` note (`Some(true)`
+    /// covers the exact main SHA, `Some(false)` an older one). Also returns
+    /// the exact main SHA the gate reads.
+    #[cfg(unix)]
+    async fn landed_epic_close_gh2825(
+        queue: &str,
+        protection: &str,
+        checks: &str,
+        override_requested: bool,
+        proof: Option<bool>,
+    ) -> (EpicCloseRun, String) {
         let gh = format!(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> gh-requests.log
@@ -32802,7 +32836,7 @@ case "$1 $2" in
 'api --method')
   case "$4" in
   repos/acme/epic/branches/main/protection/required_status_checks)
-    printf '%s\n' '{{"checks":[{{"context":"Tests","app_id":null}}]}}' ;;
+    {protection} ;;
   repos/acme/epic/commits/$(git rev-parse origin/main)/check-runs)
     printf '%s\n' '{checks}' ;;
   *) exit 97 ;;
@@ -32811,21 +32845,92 @@ case "$1 $2" in
 esac
 "#
         );
-        run_epic_close_fixture_cas_7e91e(
+        let mut main_sha = String::new();
+        let run = run_epic_close_fixture_cas_7e91e(
             0,
             "#!/bin/sh\ncat >/dev/null\n",
             |p| {
+                let old = rev_parse_local(p, "main");
                 git(p, &["branch", "epic/landed", "main"]);
                 std::fs::write(p.join("delivery.js"), "export const delivered = true;\n").unwrap();
                 git(p, &["add", "delivery.js"]);
                 git(p, &["commit", "-q", "-m", "main integration"]);
                 git(p, &["push", "-q", "origin", "main"]);
-                ("epic/landed".into(), String::new())
+                main_sha = rev_parse_local(p, "main");
+                let notes = proof.map_or_else(String::new, |current| {
+                    let head = if current { &main_sha } else { &old };
+                    format!("ASSEMBLY_PROOF: head={head} result=PASS command=integrated-suite log=assembly.log")
+                });
+                ("epic/landed".into(), notes)
             },
             Some((&gh, override_requested)),
             false,
         )
-        .await
+        .await;
+        (run, main_sha)
+    }
+
+    /// GH #2825: a private repository on GitHub Free answers the
+    /// required-checks read with 403 "Upgrade to GitHub Pro". The gate's own
+    /// fallbacks, every check-run green on the exact main SHA or an
+    /// ASSEMBLY_PROOF for it, must then close the epic. Neither fallback, or
+    /// an answer that says nothing about what the repository requires, still
+    /// refuses and names the exact SHA and receipt format.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn epic_close_falls_back_to_exact_sha_ci_without_required_check_metadata_gh2825() {
+        let no_queue = r#"{"data":{"repository":{"mergeQueue":null}}}"#;
+        let green = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]}"#;
+        let red = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"failure"}]}"#;
+        let none = r#"{"check_runs":[]}"#;
+        let refusal = |body: &str, message: &str, code: u16| {
+            format!(
+                r#"printf '%s\n' '{{"message":"{body}","status":"{code}"}}'; printf '%s\n' 'gh: {message} (HTTP {code})' >&2; exit 1"#
+            )
+        };
+        let plan = refusal(
+            "Upgrade to GitHub Pro or make this repository public to enable this feature.",
+            "Upgrade to GitHub Pro or make this repository public to enable this feature.",
+            403,
+        );
+        let team_plan = refusal(
+            "Upgrade to GitHub Team or make this repository public to enable this feature.",
+            "Upgrade to GitHub Team or make this repository public to enable this feature.",
+            403,
+        );
+        let unprotected = refusal("Branch not protected", "Branch not protected", 404);
+        let no_status_checks = refusal("Required status checks not enabled", "Required status checks not enabled", 404);
+        let rate_limited = refusal("API rate limit exceeded for user.", "API rate limit exceeded for user.", 403);
+        let no_scope = refusal("Resource not accessible by personal access token", "Resource not accessible by personal access token", 403);
+        let none_declared = r#"printf '%s\n' '{"checks":[],"contexts":[]}'"#.to_string();
+        let transport = "exit 1".to_string();
+
+        for (case, protection, checks, proof, closes) in [
+            ("plan answer, green main", &plan, green, None, true),
+            ("team plan answer, green main", &team_plan, green, None, true),
+            ("unprotected branch, green main", &unprotected, green, None, true),
+            ("protected without status checks, green main", &no_status_checks, green, None, true),
+            ("no required checks declared, green main", &none_declared, green, None, true),
+            ("plan answer, exact-SHA proof, no CI", &plan, none, Some(true), true),
+            ("plan answer, red main", &plan, red, None, false),
+            ("plan answer, no CI at all", &plan, none, None, false),
+            ("plan answer, proof for an older SHA", &plan, none, Some(false), false),
+            ("rate limited", &rate_limited, green, None, false),
+            ("token lacks the scope", &no_scope, green, None, false),
+            ("transport failure", &transport, green, None, false),
+        ] {
+            let (run, sha) = landed_epic_close_gh2825(no_queue, protection, checks, false, proof).await;
+            assert_eq!(run.task.status == TaskStatus::Closed, closes, "{case}: {}", run.text);
+            assert_eq!(run.is_error, !closes, "{case}: {}", run.text);
+            if !closes {
+                // Every refusal hands over the receipt the gate would accept.
+                assert!(
+                    run.text.contains(&format!("ASSEMBLY_PROOF: head={sha} result=PASS")),
+                    "{case}: {}",
+                    run.text
+                );
+            }
+        }
     }
 
     #[cfg(unix)]
