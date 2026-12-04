@@ -3,6 +3,7 @@
 //! One short block per role, built from the shared tool contract, that names
 //! the real tools the reader can call and omits every line it cannot back.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TEST_RULE, WORKER_TOOLS};
@@ -24,9 +25,9 @@ pub(crate) struct CardFacts {
 
 const WEB_LINE: &str = "Web: `exa-search \"query\"` in the shell.";
 
-fn exa_installed() -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| dir.join("exa-search").is_file())
+fn exa_installed(path: Option<&OsStr>) -> bool {
+    path.is_some_and(|path| {
+        std::env::split_paths(path).any(|dir| dir.join("exa-search").is_file())
     })
 }
 
@@ -34,7 +35,7 @@ fn exa_installed() -> bool {
 fn card_facts(cas_root: &Path) -> CardFacts {
     CardFacts {
         claude: crate::harness_policy::own_harness_from_env() == cas_mux::SupervisorCli::Claude,
-        exa: exa_installed(),
+        exa: exa_installed(std::env::var_os("PATH").as_deref()),
         neon_project: cas_root
             .parent()
             .and_then(|root| db_branch::project_binding(root).ok())
@@ -101,16 +102,15 @@ pub(crate) fn session_start_card(role: Option<&str>, cas_root: &Path) -> Option<
 /// What a native subagent of a supervisor or worker gets in place of the card:
 /// it never fires SessionStart, so without this its web lookups go to whatever
 /// built-in it finds first.
-pub(crate) fn subagent_card(role: Option<&str>) -> Option<String> {
+pub(crate) fn subagent_card(role: Option<&str>, path: Option<&OsStr>) -> Option<String> {
     card_role(role)?;
-    exa_installed().then(|| WEB_LINE.to_string())
+    exa_installed(path).then(|| WEB_LINE.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::FactoryConfig;
-    use crate::test_support::TestEnvGuard;
     use cas_core::hooks::types::{HookInput, HookSpecificOutput};
 
     const TOOL_CARD_MAX_CHARS: usize = 600;
@@ -159,9 +159,7 @@ mod tests {
         std::fs::write(with_exa.path().join("exa-search"), "").unwrap();
         let without_exa = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let mut env = TestEnvGuard::new();
-        let mut context = |path: &Path, role: Option<&str>, agent_type: &str| {
-            env.set("PATH", path);
+        let handler_context = |role: Option<&str>, agent_type: &str| {
             let input = HookInput {
                 session_id: "parent".into(),
                 agent_id: Some("child".into()),
@@ -182,16 +180,23 @@ mod tests {
         };
 
         let exa = CardFacts { exa: true, ..CardFacts::default() };
-        for (role, card_role, agent_type) in [
-            ("worker", CardRole::Worker, "general-purpose"),
-            ("supervisor", CardRole::Supervisor, "Explore"),
+        for (role, card_role) in [
+            ("worker", CardRole::Worker),
+            ("supervisor", CardRole::Supervisor),
         ] {
-            let line = context(with_exa.path(), Some(role), agent_type)
-                .unwrap_or_else(|| panic!("{role}'s {agent_type} subagent got no context"));
+            let line = subagent_card(Some(role), Some(with_exa.path().as_os_str()))
+                .unwrap_or_else(|| panic!("{role}'s subagent got no context"));
             assert!(render(card_role, "mcp__cas__", &exa).contains(&line), "{line}");
         }
-        assert_eq!(context(with_exa.path(), None, "general-purpose"), None);
-        assert_eq!(context(with_exa.path(), Some("worker"), "task-verifier"), None);
-        assert_eq!(context(without_exa.path(), Some("worker"), "general-purpose"), None);
+        assert_eq!(subagent_card(None, Some(with_exa.path().as_os_str())), None);
+        assert_eq!(subagent_card(Some("worker"), Some(without_exa.path().as_os_str())), None);
+        assert_eq!(subagent_card(Some("worker"), None), None);
+
+        let host_path = std::env::var_os("PATH");
+        assert_eq!(
+            handler_context(Some("worker"), "general-purpose"),
+            subagent_card(Some("worker"), host_path.as_deref())
+        );
+        assert_eq!(handler_context(Some("worker"), "task-verifier"), None);
     }
 }
