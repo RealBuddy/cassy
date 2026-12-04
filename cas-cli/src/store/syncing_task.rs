@@ -503,6 +503,35 @@ fn degraded_sync_error(intent: &TaskSyncIntent, reason: String) -> StoreError {
     }
 }
 
+impl SyncingTaskStore {
+    /// The guarded or plain compare-and-swap write with its sync intent staged
+    /// and fulfilled around the local commit.
+    fn update_if_current_staged(
+        &self, task: &Task, expected: &Task, guard: Option<&cas_store::WriteGuard<'_>>,
+    ) -> Result<DateTime<Utc>> {
+        let _sync_guard = self.queue.lock_task_sync_mutations(&[&task.id])
+            .map_err(queue_error_before_local_commit)?;
+        let previous_updated_at = expected.updated_at.to_rfc3339();
+        let intent = self.stage_upsert(task, "update", Some(&previous_updated_at), Some(expected))?;
+        let written = match guard {
+            Some(guard) => self.inner.update_if_current_guarded_with_mutation_receipt(
+                task, expected, &intent.mutation_id, guard,
+            ),
+            None => self.inner.update_if_current_with_mutation_receipt(task, expected, &intent.mutation_id),
+        };
+        let persisted_at = match written {
+            Ok(persisted_at) => persisted_at,
+            Err(error) => {
+                self.cancel_staged_after_local_failure(&intent);
+                return Err(error);
+            }
+        };
+        crate::mcp::tools::service::mutation_receipt::task_committed(&task.id);
+        self.fulfill_upsert(&intent)?;
+        Ok(persisted_at)
+    }
+}
+
 impl TaskStore for SyncingTaskStore {
     fn init(&self) -> Result<()> {
         self.inner.init()?;
@@ -609,22 +638,13 @@ impl TaskStore for SyncingTaskStore {
     }
 
     fn update_if_current(&self, task: &Task, expected: &Task) -> Result<DateTime<Utc>> {
-        let _sync_guard = self.queue.lock_task_sync_mutations(&[&task.id])
-            .map_err(queue_error_before_local_commit)?;
-        let previous_updated_at = expected.updated_at.to_rfc3339();
-        let intent = self.stage_upsert(task, "update", Some(&previous_updated_at), Some(expected))?;
-        let persisted_at = match self.inner.update_if_current_with_mutation_receipt(
-            task, expected, &intent.mutation_id,
-        ) {
-            Ok(persisted_at) => persisted_at,
-            Err(error) => {
-                self.cancel_staged_after_local_failure(&intent);
-                return Err(error);
-            }
-        };
-        crate::mcp::tools::service::mutation_receipt::task_committed(&task.id);
-        self.fulfill_upsert(&intent)?;
-        Ok(persisted_at)
+        self.update_if_current_staged(task, expected, None)
+    }
+
+    fn update_if_current_guarded(
+        &self, task: &Task, expected: &Task, guard: &cas_store::WriteGuard<'_>,
+    ) -> Result<DateTime<Utc>> {
+        self.update_if_current_staged(task, expected, Some(guard))
     }
 
     fn update_from_sync(&self, task: &Task, expected: &Task) -> Result<Option<DateTime<Utc>>> {

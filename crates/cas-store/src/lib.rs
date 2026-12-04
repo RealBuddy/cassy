@@ -635,6 +635,9 @@ pub trait RuleStore: Send + Sync {
     fn close(&self) -> Result<()>;
 }
 
+/// A check run on a write transaction's connection; `Err` carries the refusal.
+pub type WriteGuard<'a> = dyn Fn(&rusqlite::Connection) -> std::result::Result<(), String> + 'a;
+
 /// Trait for task storage operations
 pub trait TaskStore: Send + Sync {
     /// Initialize the store (create tables, etc.)
@@ -800,6 +803,35 @@ pub trait TaskStore: Send + Sync {
         _task: &Task,
         _expected: &Task,
         _receipt_id: &str,
+    ) -> Result<DateTime<Utc>> {
+        Err(StoreError::Other(
+            "atomic guarded task updates are unsupported by this store".into(),
+        ))
+    }
+
+    /// `update_if_current`, with `guard` run on the write transaction's own
+    /// connection once the expected row is confirmed and before it is
+    /// written. A guard `Err` writes nothing and returns
+    /// `StoreError::WriteGuardRefused`, so no other writer can change what the
+    /// guard read between its check and the write.
+    fn update_if_current_guarded(
+        &self,
+        task: &Task,
+        expected: &Task,
+        guard: &WriteGuard<'_>,
+    ) -> Result<DateTime<Utc>> {
+        self.update_if_current_guarded_with_mutation_receipt(task, expected, "", guard)
+    }
+
+    /// The same guarded write, with its durable receipt in the transaction.
+    /// Implementations that cannot run the guard in the transaction must
+    /// fail closed.
+    fn update_if_current_guarded_with_mutation_receipt(
+        &self,
+        _task: &Task,
+        _expected: &Task,
+        _receipt_id: &str,
+        _guard: &WriteGuard<'_>,
     ) -> Result<DateTime<Utc>> {
         Err(StoreError::Other(
             "atomic guarded task updates are unsupported by this store".into(),

@@ -2616,6 +2616,7 @@ async fn revised_no_code_report_needs_a_new_verdict_before_close_gh2417() {
         ("update-route", TaskType::Spike),
         ("reference-revised-during-close", TaskType::Spike), ("republished-during-final-write", TaskType::Spike),
         ("revoked-during-update-close", TaskType::Spike), ("withdrawn-after-close-then-replayed", TaskType::Spike),
+        ("revoked-at-final-cas-close", TaskType::Spike), ("revoked-at-final-cas-update", TaskType::Spike),
     ] {
         let f = fixture(&mut env, "main");
         let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
@@ -2802,12 +2803,22 @@ async fn revised_no_code_report_needs_a_new_verdict_before_close_gh2417() {
                         .revoke(&report, "nocode-supervisor-session", "Report withdrawn").unwrap();
                 });
             }
+            // Artifact-only: the task row is unchanged, so only the proof
+            // recheck inside the Closed write's transaction can catch it.
+            "revoked-at-final-cas-close" | "revoked-at-final-cas-update" => {
+                let report = published.id.clone();
+                lifecycle_race_hook::before_terminal_cas(id, move || {
+                    cas_store::SqliteArtifactStore::open(&root).unwrap()
+                        .revoke(&report, "nocode-supervisor-session", "Report withdrawn").unwrap();
+                });
+            }
             _ => {}
         }
         let raced = matches!(
             case, "reference-revised-during-close" | "republished-during-final-write" | "revoked-during-update-close"
+                | "revoked-at-final-cas-close" | "revoked-at-final-cas-update"
         );
-        let request = if matches!(case, "update-route" | "revoked-during-update-close") {
+        let request = if matches!(case, "update-route" | "revoked-during-update-close" | "revoked-at-final-cas-update") {
             serde_json::json!({"action": "update", "id": id, "status": "closed"})
         } else {
             request

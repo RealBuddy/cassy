@@ -944,7 +944,7 @@ fn published_train_closes_members_independently_cas_734b() {
     let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
     let mut report_proofs = BTreeMap::new();
     let mut reviews = BTreeMap::new();
-    for id in ["cas-bound-report", "cas-revised-report", "cas-revoked-report"] {
+    for id in ["cas-bound-report", "cas-revised-report", "cas-revoked-report", "cas-final-revoked-report"] {
         let mut report = Task::new(id.into(), id.into());
         report.origin_project = Some("close-fixture".into());
         report.task_type = cas_types::TaskType::Spike;
@@ -995,7 +995,7 @@ fn published_train_closes_members_independently_cas_734b() {
     let before = snapshot(&root);
     let shown = crate::release_reconcile::preview_release(&root, &repo, &report_inventory).unwrap();
     assert_eq!(snapshot(&root), before);
-    for id in ["cas-bound-report", "cas-revoked-report"] {
+    for id in ["cas-bound-report", "cas-revoked-report", "cas-final-revoked-report"] {
         assert!(matches!(shown.get(id), Some(CassyMergeClose::Closed { .. })), "{id}: {:?}", shown.get(id));
     }
     assert!(matches!(shown.get("cas-revised-report"), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"));
@@ -1008,11 +1008,20 @@ fn published_train_closes_members_independently_cas_734b() {
         cas_store::SqliteArtifactStore::open(&withdrawn).unwrap()
             .revoke("art-revoked-report", "supervisor", "Report withdrawn").unwrap();
     });
+    // An artifact-only revocation leaves the task row alone, so only the
+    // proof recheck inside the Closed write's transaction can catch it.
+    let withdrawn = root.clone();
+    lifecycle_race_hook::before_terminal_cas("cas-final-revoked-report", move || {
+        cas_store::SqliteArtifactStore::open(&withdrawn).unwrap()
+            .revoke("art-final-revoked-report", "supervisor", "Report withdrawn").unwrap();
+    });
     let applied = reconcile_members(&root, &repo, &report_inventory, true, &mut |_, _| Ok(())).unwrap();
     assert!(matches!(applied.get("cas-bound-report"), Some(CassyMergeClose::Closed { .. })), "{:?}", applied.get("cas-bound-report"));
     assert_eq!(tasks.get("cas-bound-report").unwrap().status, TaskStatus::Closed);
     assert!(matches!(applied.get("cas-revoked-report"), Some(CassyMergeClose::Held(_))), "{:?}", applied.get("cas-revoked-report"));
     assert_eq!(tasks.get("cas-revoked-report").unwrap().status, TaskStatus::AwaitingMerge);
+    assert!(matches!(applied.get("cas-final-revoked-report"), Some(CassyMergeClose::Held(_))), "{:?}", applied.get("cas-final-revoked-report"));
+    assert_eq!(tasks.get("cas-final-revoked-report").unwrap().status, TaskStatus::AwaitingMerge);
     assert!(matches!(applied.get("cas-revised-report"), Some(CassyMergeClose::Held(reason)) if reason == "REVIEW_MISSING"));
     assert_eq!(
         cas_store::get_verification_dispatch(&root, &reviews["cas-revised-report"]).unwrap().state,

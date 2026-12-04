@@ -847,8 +847,15 @@ pub(crate) fn reconcile_members(
                 closed.pending_verification = false;
                 closed.pending_worktree_merge = false;
                 let store = crate::store::open_task_store(root).map_err(|e| e.to_string())?;
-                report.recheck(root, &task, &task, &task).map_err(|_| "REVIEW_MISSING".to_string())?;
-                store.update_if_current(&closed, &task).map_err(|error| format!("RELEASE_CLOSE_WRITE: {error}"))?;
+                #[cfg(test)]
+                crate::mcp::tools::core::task::lifecycle::close_ops::lifecycle_race_hook::fire_before_cas(&task.id);
+                // The proof is rechecked in the Closed write's own transaction.
+                store.update_if_current_guarded(&closed, &task, &|conn: &rusqlite::Connection| {
+                    report.recheck(conn, &task, &task, &task).map_err(|change| change.to_string())
+                }).map_err(|error| match error {
+                    cas_store::StoreError::WriteGuardRefused(_) => "REVIEW_MISSING".to_string(),
+                    error => format!("RELEASE_CLOSE_WRITE: {error}"),
+                })?;
             }
             Ok(CassyMergeClose::Closed { notice: "completion included in release receipt".into() })
         };

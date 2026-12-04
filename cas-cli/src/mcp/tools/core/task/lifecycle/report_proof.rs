@@ -61,15 +61,17 @@ impl ReportGate {
         Ok(self)
     }
 
-    pub(crate) fn recheck(&self, root: &Path, start: &Task, closing: &Task, current: &Task) -> Result<(), &'static str> {
+    /// Re-read the approval and artifact inventory on `conn`. Run it as the
+    /// write guard of the Closed write so the check and the write share one
+    /// transaction; a revocation cannot land between them.
+    pub(crate) fn recheck(&self, conn: &Connection, start: &Task, closing: &Task, current: &Task) -> Result<(), &'static str> {
         let Some(approved) = self.approval() else {
             return Ok(());
         };
         if current.external_ref != start.external_ref && current.external_ref != closing.external_ref {
             return Err("its report reference was edited");
         }
-        let unchanged = connection(root)
-            .and_then(|conn| read_report_verdict(&conn, true, current, closing))
+        let unchanged = read_report_verdict(conn, true, current, closing)
             .is_ok_and(|now| now.approves(&approved.dispatch.id, &approved.verdict.id)
                 && now.approval().is_some_and(|now| now.proof == approved.proof));
         if unchanged { Ok(()) } else { Err("its approved report proof no longer matches the report") }
