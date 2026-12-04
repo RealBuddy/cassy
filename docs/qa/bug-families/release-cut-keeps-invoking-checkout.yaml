@@ -1,4 +1,0 @@
-title: A release cut leaves the operator's checkout on its branch, and a drifted main checkout is moved or reported at startup
-statement: scripts/release.sh cut from main prepares the release branch in a temporary worktree, so the invoking checkout stays on main with no new files and untracked docs/release-reports ride the release commit. A session start moves a clean main checkout that is on another branch or behind origin onto origin/main; a dirty or diverged one is left as is with one notice naming its branch and commits behind.
-tasks: [cas-57f2]
-journeys: [CLI-RELEASE]

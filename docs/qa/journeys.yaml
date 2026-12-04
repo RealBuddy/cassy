@@ -3300,6 +3300,22 @@ bug_families:
     tasks: [cas-e5923]
     invariants: [HUB-J3-SUPERVISOR-VERSIONS]
     journeys: [HUB-J3]
+  host-operations-staffing:
+    title: Host-only work routes to an authorized operator before worker spawn
+    statement: A task labeled host-operations is refused before queueing a worker, even on a forced spawn. The refusal leaves the task unassigned and does not grant host access.
+    tasks: [cas-e91c]
+    journeys: [FACTORY-SPAWN]
+  release-cut-keeps-invoking-checkout:
+    title: A release cut leaves the operator's checkout on its branch, and a drifted main checkout is moved or reported at startup
+    statement: scripts/release.sh cut from main prepares the release branch in a temporary worktree, so the invoking checkout stays on main with no new files and untracked docs/release-reports ride the release commit. A session start moves a clean main checkout that is on another branch or behind origin onto origin/main; a dirty or diverged one is left as is with one notice naming its branch and commits behind.
+    tasks: [cas-57f2]
+    journeys: [CLI-RELEASE]
+  supervisor-restart-successor:
+    title: A supervisor restart leaves one live owner for its verification dispatches and waits
+    statement: A same-name supervisor restart hands every unresolved dispatch, including one a verifier ended with an ERROR verdict, to the successor, which launches it on the first attempt. A dispatch awaiting a supervisor decision moves to the successor with its claim, verifier and capability unchanged, and a wait a retired supervisor bound to a finished task ends without firing.
+    tasks: [cas-bb5c]
+    journeys: []
+    invariants: []
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts
