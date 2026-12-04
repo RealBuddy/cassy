@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 
 /// Generated bundles and vendored code are not callers. `lang` picks the
 /// sources; a pathspec per extension would fail where one matches nothing.
-const PATHSPEC: &[&str] = &[
+pub(super) const PATHSPEC: &[&str] = &[
     ".", ":(exclude,glob)**/dist/**", ":(exclude,glob)**/node_modules/**",
     ":(exclude,glob)vendor/**", ":(exclude,glob)**/*.min.*",
 ];
@@ -201,7 +201,7 @@ struct Diff {
     candidates: HashSet<String>,
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(super) fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(repo)

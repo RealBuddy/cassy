@@ -1,0 +1,3 @@
+## Core Concepts
+
+- **Added-comment advisory at park** - park lists, in one advisory (gate G-176), the file and line or line range of every comment line the delivery adds in Rust, TypeScript, JavaScript, Python and shell files, so narration and incident-history comments are deleted before review instead of costing a reviewer finding. The list is kept in the task's notes and the park receipt. It skips what the `cas-no-comments` keep list protects: SAFETY comments, license headers, doc comments on `pub` items, doc comments in files that derive `clap` or `schemars` types, issue and RFC links and `prettier-ignore`. Only whole-line comments are read; a comment trailing code is not. The advisory never refuses a park.
