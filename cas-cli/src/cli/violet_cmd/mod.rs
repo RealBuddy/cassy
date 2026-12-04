@@ -1,5 +1,6 @@
-//! `cas violet post|thread|read|channels`: Slack through the Violet hub from any
-//! repository, with local files given by path (cassy#1157).
+//! `cas violet post|thread|read|channels|draft`: Slack through the Violet hub from any
+//! repository, with local files given by path (cassy#1157). `draft` stages a
+//! client-channel message for operator approval through the hub's Dispatch route.
 //!
 //! An agent that shares a file names its path; this command reads, hashes and
 //! encodes the bytes itself, so they never enter a tool call or the model's
@@ -17,6 +18,7 @@
 #[cfg(feature = "mcp-proxy")]
 pub(crate) mod credentials;
 pub mod channels;
+pub mod draft;
 pub mod draft_check;
 pub mod files;
 pub mod hub;
@@ -51,6 +53,8 @@ pub enum VioletCommand {
     },
     /// Post a message, or local files by path, to a channel
     Post(PostArgs),
+    /// Stage a client-channel draft with files and print its approval preview link
+    Draft(draft::DraftArgs),
     /// Add or remove a reaction on one message
     React(ReactArgs),
     /// Post a top-level message and its ordered replies as one thread
@@ -274,6 +278,7 @@ pub fn run_violet(
             };
         }
         VioletCommand::Post(args) => run_post(args, context, out),
+        VioletCommand::Draft(args) => draft::run(args, context, out),
         VioletCommand::React(args) => run_react(args, context, out),
         VioletCommand::Thread(args) => run_thread(args, context, out),
         VioletCommand::Read(args) => run_read(args, context, out),
