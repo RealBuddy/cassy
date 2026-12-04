@@ -837,7 +837,8 @@ async fn a_task_start_gets_one_dev_branch_that_the_close_teardown_deletes() {
     write_neon_skill(tmp.path(), DEV_ROWS);
     assert!(auto_start_line(tmp.path(), &cas_root, TASK).is_some());
     assert!(request(TASK).exists());
-    assert!(fulfil_all("").await.into_iter().all(|(_, made)| made.is_ok()));
+    let made = fulfil_all("").await;
+    assert!(made.len() == 1 && made[0].1.is_ok(), "{made:?}");
     assert!(!request(TASK).exists(), "a handled request is removed");
     assert_eq!(*neon.created.lock().unwrap(), vec![(branch_name(TASK, 1), "br-dev".to_string())]);
     assert!(worktree.join(ENV_FILE).is_file());

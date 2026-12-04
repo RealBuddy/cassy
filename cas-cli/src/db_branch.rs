@@ -1237,7 +1237,7 @@ pub async fn fulfil<A: NeonBranchApi>(
         .collect();
     let mut results = Vec::new();
     for task_id in requested {
-        let outcome = if task_ended(&task_id) || !load(cas_root, &task_id).is_empty() {
+        let outcome = if task_ended(task_id.as_str()) || !load(cas_root, &task_id).is_empty() {
             None
         } else {
             Some(match cas_root.parent().map(project_binding) {
