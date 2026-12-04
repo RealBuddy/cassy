@@ -50,6 +50,17 @@ npx playwright cli -s=tw-XXXXXX resume
 
 Use the session id after attach; snapshot refs expire after changes. Translate generated action code into the canonical semantic locator policy rather than pasting a fragile ref. Resume/close only the owned run. cli kill-all stops sessions globally: use it only in an isolated scratch home where every session is yours. PLAYWRIGHT_DASHBOARD=1 with cli show is an optional dashboard branch, also isolated under xvfb on these hosts.
 
+## Page-level depth: chrome-devtools
+
+Reach for the chrome-devtools tool (`cas tools`, headless and isolated) when the question is performance traces, Core Web Vitals, network timing or console detail on a live page; Playwright stays the journey driver and trace reader. When one journey needs both, give them one Chrome: start it headless with a scratch profile and attach each side to it.
+
+```bash
+google-chrome --headless --remote-debugging-port=9333 --user-data-dir="$(mktemp -d)" about:blank > target/chrome.log 2>&1 &
+# Playwright: --cdp-endpoint=http://127.0.0.1:9333   chrome-devtools: --browser-url=http://127.0.0.1:9333
+```
+
+Kill only the PID you started. Never attach to a profile that holds the operator's sessions.
+
 ## Measure a flake
 
 ```bash

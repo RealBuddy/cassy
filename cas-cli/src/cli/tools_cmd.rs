@@ -5,8 +5,9 @@
 //! the `[factory]` worker deny lists and the files `cas integrate` writes.
 //! The seed describes what those sources allow today; it never grants more.
 //! A role no source says anything about (the verifier) starts at none, and
-//! the operator raises access by hand. The only file written is
-//! `.cas/tools.toml`, and only tools it does not already list are added.
+//! the operator raises access by hand. The manifest is the only file it seeds,
+//! and only tools it does not already list are added; the one other write is
+//! the proxy registration of the servers Cassy provisions for every project.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,9 @@ use super::integrate::contradictions::{self, Contradiction, ContradictionKind};
 use super::integrate::removed_mcp;
 use crate::hooks::handlers::handlers_events::glob_matches;
 use crate::tools_manifest::{Access, Level, MANIFEST_FILE, RoleAccess, Tool, ToolsManifest};
+
+#[cfg(feature = "mcp-proxy")]
+pub(crate) mod provisioned;
 
 /// Cassy's own MCP server keys (Claude Code `cas`, Codex `cs`); the shared
 /// tool contract governs those, not the manifest.
@@ -32,6 +36,8 @@ pub enum ToolsCommands {
     /// Seed .cas/tools.toml from .mcp.json, the Codex config, proxy.toml, the
     /// factory deny lists and `cas integrate` outputs, and print every place
     /// they contradict each other. Existing entries are left as written.
+    /// Also registers the servers Cassy provisions for every project
+    /// (chrome-devtools, headless and isolated) with the proxy.
     Init,
 }
 
@@ -213,6 +219,8 @@ pub fn seed(project_root: &Path, home: Option<&Path>, user_proxy_config: Option<
         }
         tool.access = RoleAccess { supervisor: Access::Write, worker, verifier: Access::None, interactive: Access::Write };
     }
+    #[cfg(feature = "mcp-proxy")]
+    provisioned::describe(&mut tools);
 
     Seed { tools, contradictions }
 }
@@ -260,6 +268,10 @@ pub fn execute(cmd: &ToolsCommands, cas_root: &Path) -> Result<()> {
     match cmd {
         ToolsCommands::Init => {
             let project_root = cas_root.parent().context("the Cassy store has no project directory")?;
+            #[cfg(feature = "mcp-proxy")]
+            for done in provisioned::provision(project_root, user_proxy_config().as_deref())? {
+                println!("Registered {} in {}.", done.name, done.file.display());
+            }
             let report = init(project_root, dirs::home_dir().as_deref(), user_proxy_config().as_deref())?;
             let file = format!(".cas/{MANIFEST_FILE}");
             if report.added.is_empty() {

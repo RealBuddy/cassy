@@ -34,6 +34,8 @@ pub(crate) use git_hooks::verify_git_hooks_path;
 mod journeys;
 mod removed_mcp;
 #[cfg(feature = "mcp-proxy")]
+mod provisioned_mcp;
+#[cfg(feature = "mcp-proxy")]
 mod retired_tools;
 mod worker_names;
 
@@ -279,6 +281,7 @@ impl CheckGroup {
                 Self::Integrations
             }
             name if name.starts_with("integration") => Self::Integrations,
+            name if name.starts_with("provisioned mcp") => Self::Config,
             _ => Self::Store,
         }
     }
@@ -2824,6 +2827,8 @@ pub fn execute(args: &DoctorArgs, cli: &Cli, cas_root: Option<&Path>) -> anyhow:
     checks.push(retired_tools::check(&cas_root));
     #[cfg(feature = "mcp-proxy")]
     checks.push(proxy_upstream_reachability_check(&cas_root));
+    #[cfg(feature = "mcp-proxy")]
+    checks.extend(provisioned_mcp::checks(&cas_root));
 
     recorder.mark("config and proxy", &checks);
     // Check 6: Sync target
@@ -6302,7 +6307,12 @@ fn proxy_upstream_reachability_check(cas_root: &Path) -> Check {
             };
         }
     };
-    if config.servers.is_empty() {
+    // A provisioned server is started once, by its own row, after its launch
+    // rules pass; probing it here would start it twice and could start a
+    // registration that breaks those rules.
+    let mut servers = config.servers;
+    servers.retain(|name, _| !provisioned_mcp::owns(name));
+    if servers.is_empty() {
         return Check {
             name: "MCP upstream reachability".to_string(),
             status: CheckStatus::Ok,
@@ -6324,7 +6334,7 @@ fn proxy_upstream_reachability_check(cas_root: &Path) -> Check {
         }
     };
     let snapshot = match runtime.block_on(cmcp_core::ProxyEngine::probe_configs(
-        config.servers,
+        servers,
         PROBE_TIMEOUT,
     )) {
         Ok(snapshot) => snapshot,
@@ -9125,6 +9135,40 @@ mod tests {
 
         let check = proxy_upstream_reachability_check(&cas_root);
         assert!(matches!(check.status, CheckStatus::Warning));
+    }
+
+    #[cfg(all(feature = "mcp-proxy", unix))]
+    #[test]
+    fn upstream_probe_leaves_provisioned_servers_to_their_own_row() {
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let temp = TempDir::new().unwrap();
+        let cas_root = temp.path().join(".cas");
+        fs::create_dir_all(&cas_root).unwrap();
+        // A server that records each start by touching its marker file.
+        let touching = |name: &str| {
+            let marker = temp.path().join(format!("{name}.started"));
+            let server = cmcp_core::config::ServerConfig::Stdio {
+                command: "touch".to_string(),
+                args: vec![marker.display().to_string()],
+                env: Default::default(),
+            };
+            (marker, server)
+        };
+        let (provisioned, provisioned_server) = touching("chrome-devtools");
+        let (control, control_server) = touching("control");
+        let proxy = cas_root.join("proxy.toml");
+        let mut config = cmcp_core::config::Config::default();
+        config.add_server("chrome-devtools".to_string(), provisioned_server);
+        config.save_to(&proxy).unwrap();
+
+        assert!(matches!(proxy_upstream_reachability_check(&cas_root).status, CheckStatus::Ok));
+        assert!(!provisioned.exists(), "the generic probe started a provisioned server");
+
+        config.add_server("control".to_string(), control_server);
+        config.save_to(&proxy).unwrap();
+        proxy_upstream_reachability_check(&cas_root);
+        assert!(control.exists(), "the generic probe starts every other server");
+        assert!(!provisioned.exists());
     }
 
     #[test]
