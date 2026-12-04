@@ -282,7 +282,7 @@ mod tests {
     fn every_harness_scopes_the_worker_listing() {
         let dir = tempfile::tempdir().unwrap();
         let account = dir.path().join("account");
-        for name in ["cas-worker", "private-note"] {
+        for name in ["cas-worker", "exa-search", "private-note"] {
             std::fs::create_dir_all(account.join("skills").join(name)).unwrap();
             std::fs::write(account.join("skills").join(name).join("SKILL.md"), "skill").unwrap();
         }
@@ -295,6 +295,7 @@ mod tests {
         assert_eq!(settings["skillOverrides"]["private-note"], "user-invocable-only");
         assert_eq!(settings["skillOverrides"]["init"], "user-invocable-only");
         assert!(settings["skillOverrides"].get("cas-worker").is_none());
+        assert!(settings["skillOverrides"].get("exa-search").is_none());
         assert!(settings["skillOverrides"].get(".trash").is_none());
         assert_eq!(settings["autoMemoryEnabled"], false);
         assert_eq!(settings["claudeMdExcludes"], serde_json::json!(["**/skills/exa-search/**"]));

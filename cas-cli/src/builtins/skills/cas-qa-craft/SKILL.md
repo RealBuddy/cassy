@@ -40,7 +40,8 @@ On a `qa-pass` task you review someone else's delivery: use the API path below f
    ([evidence guidance](references/evidence-ledger.md)). Drive every cell against the real build
    with the project's locked Playwright and Node. Browser authoring, target/network policy, auth,
    locks and test agents follow [cas-playwright-tests](../cas-playwright-tests/SKILL.md). Use
-   Playwright CLI by default (MCP for exploratory walks) and `cas-playwright-debug` for failures.
+   Playwright CLI by default (MCP for exploratory walks) and `cas-playwright-debug` for failures
+   and for the chrome-devtools tool's perf, network and console evidence.
    - API cells: `LEDGER.md` is the HTTP request/status/body transcript against the real server
      build (for example `next build` then `next start`) or a configured deployed sandbox with
      project-provided credentials, paired with `contracts.diff` against vendored fixtures; these

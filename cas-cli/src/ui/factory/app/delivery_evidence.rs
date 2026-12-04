@@ -196,6 +196,11 @@ impl StallEvidenceRequest {
         Self { cas_dir, epic_id, session, parked }
     }
 
+    /// The focused epic this request reads the stall evidence for.
+    pub(crate) fn epic_id(&self) -> Option<&str> {
+        self.epic_id.as_deref()
+    }
+
     /// Read the store facts for every parked delivery, from `fresh` when the
     /// job read a new snapshot, otherwise from the loop's. Store reads only
     /// (task records and QA passes); no git, no network.

@@ -394,6 +394,7 @@ impl CasCore {
             Some(HookSpecificOutput::PreToolUse { .. })
             | Some(HookSpecificOutput::UserPromptSubmit { .. })
             | Some(HookSpecificOutput::PostToolUse { .. })
+            | Some(HookSpecificOutput::SubagentStart { .. })
             | Some(HookSpecificOutput::PermissionRequest { .. })
             | Some(HookSpecificOutput::MessageDisplay { .. })
             | None => None,

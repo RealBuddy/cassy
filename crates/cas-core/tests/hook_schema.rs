@@ -551,16 +551,25 @@ fn sessionstart_empty_output_also_valid() {
 
 #[test]
 fn subagentstart_output_schema() {
-    // handle_subagent_start currently returns empty(); cover the context path
-    // too in case future logic attaches context. The key invariant is the
-    // event name matches.
-    // SubagentStart has NO HookSpecificOutput variant — the typed enum makes
-    // it unrepresentable, mirroring the Stop-family rule. Any context for a
-    // SubagentStart hook routes through systemMessage instead.
+    // The subagent itself receives `hookSpecificOutput.additionalContext`; a
+    // `systemMessage` is shown to the user instead.
     let out = HookOutput::empty();
     let value = to_value(&out);
     assert_only_allowed_top_level(&value);
     assert!(value.as_object().unwrap().is_empty());
+
+    let with_context = HookOutput::with_subagent_start_context("subagent role: reviewer".into());
+    let value = to_value(&with_context);
+    assert_only_allowed_top_level(&value);
+    let hso = hook_specific(&value, "SubagentStart");
+    assert_eq!(
+        hso.get("hookEventName").and_then(Value::as_str),
+        Some("SubagentStart")
+    );
+    assert_eq!(
+        hso.get("additionalContext").and_then(Value::as_str),
+        Some("subagent role: reviewer")
+    );
 
     let with_msg = HookOutput::with_system_context("subagent role: reviewer".into());
     let value = to_value(&with_msg);

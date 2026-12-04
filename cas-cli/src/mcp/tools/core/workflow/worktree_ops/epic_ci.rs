@@ -10,9 +10,46 @@ struct RequiredCheck {
     app_id: Option<i64>,
 }
 
+/// GitHub's definitive answers that the branch has no required-check metadata
+/// to give: a plan without branch protection (403 "Upgrade to GitHub ... or
+/// make this repository public"), an unprotected branch (404 "Branch not
+/// protected") or a protected one that requires no status checks (404
+/// "Required status checks not enabled"). A rate limit, a missing token scope or a transport failure is
+/// not one of them: those say nothing about what the repository requires.
+fn declares_no_required_checks(output: &GhApiOutput) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    let message = body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let body_status = match body.get("status") {
+        Some(Value::String(status)) => status.clone(),
+        Some(Value::Number(status)) => status.to_string(),
+        _ => String::new(),
+    };
+    let refused = |code: &str, phrases: &[&str]| {
+        (body_status == code || stderr.contains(&format!("(http {code})")))
+            && phrases
+                .iter()
+                .all(|phrase| message.contains(*phrase) || stderr.contains(*phrase))
+    };
+    refused("403", &["upgrade to github", "make this repository public"])
+        || refused("404", &["branch not protected"])
+        || refused("404", &["required status checks not enabled"])
+}
+
+/// The checks the default branch requires. An empty list is GitHub saying the
+/// branch declares none (plan without protection, unprotected branch, or none
+/// configured): the caller then needs every check-run on the exact SHA to
+/// succeed. Any other failure to read them is an error.
 fn required_checks(output: GhApiOutput) -> Result<Vec<RequiredCheck>, String> {
-    let unavailable = "required-check metadata unavailable (API failure, unprotected branch or no declared required checks); cannot establish CI authority";
+    let unavailable = "required-check metadata could not be read (API failure); cannot establish CI authority";
     if !output.success {
+        if declares_no_required_checks(&output) {
+            return Ok(Vec::new());
+        }
         return Err(format!("{unavailable}: {}", output.status));
     }
     let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| unavailable)?;
@@ -40,7 +77,7 @@ fn required_checks(output: GhApiOutput) -> Result<Vec<RequiredCheck>, String> {
             })
             .collect();
     }
-    if checks.is_empty() || checks.iter().any(|check| check.context.trim().is_empty()) {
+    if checks.iter().any(|check| check.context.trim().is_empty()) {
         return Err(unavailable.into());
     }
     Ok(checks)
@@ -128,11 +165,15 @@ pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<
         cwd,
         &binary,
     ))?;
-    let authority = required
-        .iter()
-        .map(|check| format!("{}@{:?}", check.context, check.app_id))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let authority = if required.is_empty() {
+        "none declared, so every check-run succeeded".to_string()
+    } else {
+        required
+            .iter()
+            .map(|check| format!("{}@{:?}", check.context, check.app_id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let target = completed_checks(
         fetch_branch_ci(sha, cwd, &repo.canonical, &binary),
         sha,
