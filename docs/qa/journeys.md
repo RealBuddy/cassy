@@ -920,9 +920,9 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 #### Expected experience
 
 - One crown per project card, on the holder's row after its name; no other row carries a mark. The row's spoken name says it holds the crown.
-- A holder that renews shows no countdown. Once it is silent the countdown takes the machine name's place beside the crown and changes each minute; it takes the warning colour only under two minutes.
+- A holder that renews shows no countdown. Once it is silent the countdown follows the machine name, wrapping under the name where the line is too short, and changes each minute; it takes the warning colour only under two minutes.
 - Bestow appears on every other reachable supervisor only for a pairing with `factory:manage`. Its one confirmation names both supervisors, focuses Cancel first, and sends one `bestow_crown` operation; the crown then moves, focus lands on the new holder and a status region says who holds it.
-- Bestow is its own target at desktop and 390 px, clear of the row's time and of End session.
+- Bestow is its own target at desktop and 390 px, clear of the row's time and of End session, which stays on the row's own line as its power glyph.
 
 #### Edge paths
 
