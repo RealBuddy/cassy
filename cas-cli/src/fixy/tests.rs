@@ -46,7 +46,7 @@ impl Fake {
                 let mut body = Vec::new();
                 raw.as_reader().read_to_end(&mut body).unwrap();
                 let parsed = url::Url::parse(&format!("http://fake{}", raw.url())).unwrap();
-                let header = |name: &str| raw.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_owned()).unwrap_or_default();
+                let header = |name: &str| raw.headers().iter().find(|h| h.field.to_string().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_owned()).unwrap_or_default();
                 let request = Request {
                     method: raw.method().to_string(),
                     path: parsed.path().trim_start_matches("/api/v1/integration").to_owned(),
