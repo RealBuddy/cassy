@@ -62,6 +62,18 @@ impl CasCore {
             {
                 return;
             }
+            // An unresolved default branch, or an epic branch still waiting for
+            // its merge, is not a gap the close can name: manual close would
+            // meet the same thing, and the merge is the supervisor's step.
+            let Ok(repo) = resolve_close_gate_repo_root(&self.cas_root) else { return };
+            if resolve_close_gate_default_branch(&repo).is_err()
+                || matches!(
+                    epic_shipping(&repo, epic.branch.as_deref(), None),
+                    EpicShipping::Unshipped { .. }
+                )
+            {
+                return;
+            }
             let started = Instant::now();
             let mut previous: Option<String> = None;
             for _ in 0..MAX_ATTEMPTS {

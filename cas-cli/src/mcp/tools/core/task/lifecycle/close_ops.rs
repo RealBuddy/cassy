@@ -37485,10 +37485,13 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
         // handed off by merging main; the release folded only the final bytes.
         let (dir, task, anchor, _, _) = build("cas-test1", "release", true);
         let (presence, note) = epic_anchor_content_presence(&task, std::slice::from_ref(&task), dir.path(), &anchor, "main");
-        assert!(
-            matches!(presence, DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. }),
-            "an epic close accepts a fragment the task rewrote before the release folded it: {presence:?} {note:?}"
-        );
+        // The epic row accepts a rebuilt bundle left dropped beside present source (cas-baf7).
+        let accepted = match &presence {
+            DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. } => true,
+            DeliveryContentPresence::Dropped { paths } => regenerated_artifact_drop_note(dir.path(), &anchor, paths).is_some(),
+            DeliveryContentPresence::Unknown { .. } => false,
+        };
+        assert!(accepted, "an epic close accepts a fragment the task rewrote before the release folded it: {presence:?} {note:?}");
     }
 
     /// cas-18aa: the cas-da9a shape, minimized. Round one of the task lands a
