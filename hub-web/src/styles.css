@@ -3564,7 +3564,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card-rows:has(.conversation-bestow) .conversation-row.bestowable.endable { padding-right: 112px; }
 .conversation-row.endable + .conversation-bestow[data-state="idle"] .conversation-bestow-ask { right: 44px; }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] { position: relative; height: 0; margin: calc(-1 * var(--space-1)) 0 0; }
-.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask { position: absolute; right: var(--space-2); bottom: 5px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-pill); color: var(--ink-mid); }
+.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask { position: absolute; right: var(--space-2); bottom: -1px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-pill); color: var(--ink-mid); }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask:hover { background: var(--bg-hover); color: var(--state-crit); }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-icon { display: block; }
 .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-label { display: none; }
