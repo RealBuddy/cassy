@@ -3055,7 +3055,7 @@ impl CasCore {
         } else {
             None
         };
-        task.updated_at = if closing_report.covered() {
+        let written = if closing_report.covered() {
             #[cfg(test)]
             super::lifecycle::close_ops::lifecycle_race_hook::fire(&task.id);
             let current = task_store.get(&task.id).map_err(|e| McpError {
@@ -3063,18 +3063,27 @@ impl CasCore {
                 message: Cow::from(format!("Failed to update: {e}")),
                 data: None,
             })?;
-            if let Err(change) = closing_report.recheck(&self.cas_root, stored_task.as_ref().unwrap_or(&task), &task, &current) {
-                return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
-                    "VERIFICATION REQUIRED: task {} changed while this update was running ({change}), so update status=closed did not close it. \
-                     Use task action=close to request a review of the current report.",
-                    task.id
-                ))));
-            }
-            task_store.update_if_current(&task, &current)
+            #[cfg(test)]
+            super::lifecycle::close_ops::lifecycle_race_hook::fire_before_cas(&task.id);
+            // The report proof is rechecked on the write transaction's own
+            // connection, so a revocation cannot land after the check.
+            task_store.update_if_current_guarded(
+                &task, &current,
+                &|conn: &rusqlite::Connection| closing_report
+                    .recheck(conn, stored_task.as_ref().unwrap_or(&task), &task, &current)
+                    .map_err(|change| change.to_string()),
+            )
         } else {
             task_store.update(&task)
+        };
+        if let Err(cas_store::StoreError::WriteGuardRefused(change)) = &written {
+            return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
+                "VERIFICATION REQUIRED: task {} changed while this update was running ({change}), so update status=closed did not close it. \
+                 Use task action=close to request a review of the current report.",
+                task.id
+            ))));
         }
-        .map_err(|e| McpError {
+        task.updated_at = written.map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to update: {e}")),
             data: None,

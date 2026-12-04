@@ -297,6 +297,7 @@ impl SqliteTaskStore {
         receipt_id: &str,
         expected: Option<&Task>,
         from_sync: bool,
+        guard: Option<&crate::WriteGuard<'_>>,
     ) -> Result<Option<DateTime<Utc>>> {
         crate::shared_db::with_write_retry(|| {
             let conn = crate::shared_db::lock_connection(&self.conn)?;
@@ -351,6 +352,11 @@ impl SqliteTaskStore {
                         return Ok(None);
                     }
                 }
+            }
+            // The row is the expected one and this transaction holds the write
+            // lock: whatever the guard reads cannot change before the commit.
+            if let Some(guard) = guard {
+                guard(&*tx).map_err(StoreError::WriteGuardRefused)?;
             }
 
             // Local writes own their clock (cas-ec74). A sync apply is not a
@@ -1528,7 +1534,7 @@ impl TaskStore for SqliteTaskStore {
     }
 
     fn update_with_mutation_receipt(&self, task: &Task, receipt_id: &str) -> Result<DateTime<Utc>> {
-        self.update_checked(task, receipt_id, None, false)?
+        self.update_checked(task, receipt_id, None, false, None)?
             .ok_or_else(|| StoreError::Other("unconditional task update was refused".to_string()))
     }
 
@@ -1538,7 +1544,21 @@ impl TaskStore for SqliteTaskStore {
         expected: &Task,
         receipt_id: &str,
     ) -> Result<DateTime<Utc>> {
-        self.update_checked(task, receipt_id, Some(expected), false)?
+        self.update_checked(task, receipt_id, Some(expected), false, None)?
+            .ok_or_else(|| StoreError::Other(format!(
+                "task changed since close snapshot for {}; park refused (request_changes or another task update may have won). Reload the task before retrying close",
+                task.id
+            )))
+    }
+
+    fn update_if_current_guarded_with_mutation_receipt(
+        &self,
+        task: &Task,
+        expected: &Task,
+        receipt_id: &str,
+        guard: &crate::WriteGuard<'_>,
+    ) -> Result<DateTime<Utc>> {
+        self.update_checked(task, receipt_id, Some(expected), false, Some(guard))?
             .ok_or_else(|| StoreError::Other(format!(
                 "task changed since close snapshot for {}; park refused (request_changes or another task update may have won). Reload the task before retrying close",
                 task.id
@@ -1546,7 +1566,7 @@ impl TaskStore for SqliteTaskStore {
     }
 
     fn update_from_sync(&self, task: &Task, expected: &Task) -> Result<Option<DateTime<Utc>>> {
-        self.update_checked(task, "", Some(expected), true)
+        self.update_checked(task, "", Some(expected), true, None)
     }
 
     fn rewind_sync_clock(

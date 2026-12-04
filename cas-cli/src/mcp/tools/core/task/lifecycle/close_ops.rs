@@ -3197,7 +3197,7 @@ pub(crate) mod lifecycle_race_hook {
         fire_at(task_id, Phase::BeforeWrite);
     }
 
-    pub(super) fn fire_before_cas(task_id: &str) {
+    pub(crate) fn fire_before_cas(task_id: &str) {
         fire_at(task_id, Phase::BeforeCas);
     }
 
@@ -7091,8 +7091,10 @@ impl CasCore {
         // depth, orphan, and review convenience paths. Once one exists, no
         // close projection may proceed until that exact dispatch resolves.
         // This guard also protects internal post-merge re-close calls.
+        // A bound report gate already read the exact resolved dispatch.
         if close_disposition != TaskCloseDisposition::Decision
             && published_delivery.is_none()
+            && report_gate.approval().is_none()
             && !crate::qa_batch::release_close::parent_dispatch_covered(&self.cas_root, &task.id)
             && shipped_timeout_waiver.is_none()
         {
@@ -8977,7 +8979,9 @@ impl CasCore {
         // Orphan/supervisor convenience may not erase an explicit current
         // proof cycle. Once a typed dispatch exists, only its exact verdict or
         // named supervisor-direct recovery can authorize close.
-        let exact_dispatch_allows_skip = matches!(
+        // A covered report is never skipped, sampled or recovered: its gate
+        // read the dispatch and verdict once, so these probes are uncovered-only.
+        let exact_dispatch_allows_skip = !report_covered && matches!(
             cas_store::get_latest_verification_dispatch(&self.cas_root, &req.id),
             Ok(None)
                 | Ok(Some(cas_types::VerificationDispatch {
@@ -8990,6 +8994,7 @@ impl CasCore {
         // Only the exact recorded delivery already on its target can recover;
         // pending/rejected reviews and unintegrated work retain their authority.
         let historical_error_recovery = (verification_enabled
+            && !report_covered
             && matches!(skip_reason, VerificationSkipReason::SupervisorBypass)
             && close_disposition.requires_delivery_gates()
             && task.task_type != TaskType::Epic)
@@ -9115,8 +9120,11 @@ impl CasCore {
                 let verification_type = required_verification_type(task.task_type);
                 let verifier_agent = "task-verifier";
 
-                // Get the appropriate verification (by type for epics, any for tasks)
-                let task_wide_latest = if is_epic {
+                // Get the appropriate verification (by type for epics, any for tasks).
+                // A bound report gate already carries its exact verdict.
+                let task_wide_latest = if report_gate.approval().is_some() {
+                    Ok(None)
+                } else if is_epic {
                     verification_store.get_latest_for_task_by_type(&req.id, verification_type)
                 } else {
                     verification_store.get_latest_for_task(&req.id)
@@ -9210,7 +9218,8 @@ impl CasCore {
                 // exists. Used below to decide whether to persist a fresh
                 // dispatch-request marker so the close attempt is durably
                 // observable instead of fire-and-forget.
-                let had_prior_verification = matches!(&task_wide_latest, Ok(Some(_)));
+                let had_prior_verification = report_gate.approval().is_some()
+                    || matches!(&task_wide_latest, Ok(Some(_)));
 
                 // A verdict authorizes only the exact durable proof cycle it
                 // resolved. Task-wide rows remain readable for legacy timeout
@@ -11456,9 +11465,6 @@ impl CasCore {
                 if let Some(change) = concurrent_close_change(&close_snapshot, &task, current) {
                     return Ok(close_refused(change));
                 }
-                if let Err(change) = report_gate.recheck(&self.cas_root, &close_snapshot, &task, current) {
-                    return Ok(close_refused(change));
-                }
                 // Keep the stored timeline verbatim, including repeated entries
                 // and rewrites. The frozen suffix contains only this request's
                 // unpersisted notes, so retrying cannot append them twice.
@@ -11475,6 +11481,14 @@ impl CasCore {
             #[cfg(test)]
             lifecycle_race_hook::fire_before_cas(&req.id);
             let written = match current.as_ref() {
+                // The report proof is rechecked on the write transaction's own
+                // connection, so a revocation cannot land after the check.
+                Some(current) if report_gate.covered() => task_store.update_if_current_guarded(
+                    &task, current,
+                    &|conn: &rusqlite::Connection| report_gate
+                        .recheck(conn, &close_snapshot, &task, current)
+                        .map_err(|change| change.to_string()),
+                ),
                 Some(current) => task_store.update_if_current(&task, current),
                 None if report_gate.approval().is_some() => {
                     return Ok(close_refused("its stored row could not be read"));
@@ -11483,6 +11497,9 @@ impl CasCore {
             };
             match written {
                 Ok(stamp) => break stamp,
+                Err(cas_store::StoreError::WriteGuardRefused(change)) => {
+                    return Ok(close_refused(change.as_str()));
+                }
                 Err(cas_store::StoreError::Other(_)) if current.is_some() => {
                     let latest = task_store.get(&req.id).ok();
                     if let Some(latest) = latest.as_ref() {

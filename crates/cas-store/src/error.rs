@@ -95,6 +95,11 @@ pub enum StoreError {
         reason: String,
     },
 
+    /// A guard run inside a guarded task write's transaction refused it.
+    /// Nothing was written.
+    #[error("{0}")]
+    WriteGuardRefused(String),
+
     #[error("{0}")]
     Other(String),
 }

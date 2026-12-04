@@ -130,6 +130,12 @@ impl TaskStore for QuarantineFilteringTaskStore {
         self.inner.update_if_current_with_mutation_receipt(task, expected, receipt_id)
     }
 
+    fn update_if_current_guarded_with_mutation_receipt(
+        &self, task: &Task, expected: &Task, receipt_id: &str, guard: &cas_store::WriteGuard<'_>,
+    ) -> Result<DateTime<Utc>> {
+        self.inner.update_if_current_guarded_with_mutation_receipt(task, expected, receipt_id, guard)
+    }
+
     fn update_from_sync(&self, task: &Task, expected: &Task) -> Result<Option<DateTime<Utc>>> {
         self.inner.update_from_sync(task, expected)
     }
