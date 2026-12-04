@@ -1278,6 +1278,114 @@ async fn recycle_with_a_refused_recipe_keeps_the_worker_running_cas_033a() {
     );
 }
 
+/// The real ingress polls the queue on its own lane: wait for `rows` pending spawns.
+async fn ingest_spawn_rows(daemon: &mut FactoryDaemon, rows: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while daemon.pending_spawns.len() < rows {
+        daemon.enqueue_spawn_requests().unwrap();
+        assert!(Instant::now() < deadline, "{rows} spawn rows never reached the daemon");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// cas-83b8: a checkpoint recycle and the worker's own respawn request both
+/// queue a recycle for one worker. The second request used to run against the
+/// first one's half-built replacement: it failed with "not found" or "already
+/// active", told the supervisor the recycle did not take effect, and released
+/// the worker's task, so the replacement booted with nothing to resume.
+#[tokio::test(flavor = "current_thread")]
+async fn a_duplicate_recycle_leaves_the_replacement_and_its_task_binding_alone_cas_83b8() {
+    let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let cas_dir = crate::store::init_cas_dir(dir.path()).unwrap();
+    let mut daemon = daemon(&cas_dir);
+    let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
+    let spec = cas_mux::WorkerSpec {
+        cli: cas_mux::SupervisorCli::Codex,
+        ..cas_mux::WorkerSpec::builtin_default()
+    };
+    let queue = open_spawn_queue_store(&cas_dir).unwrap();
+    let recycle = |name: &str| {
+        queue
+            .enqueue_recycle(name, Some(&serde_json::to_string(&spec).unwrap()), Some(SESSION))
+            .unwrap()
+    };
+    let hold = |name: &str, id: &str| {
+        let mut task = cas_types::Task::new(id.into(), "Held across a duplicate recycle".into());
+        task.assignee = Some(name.into());
+        task.status = cas_types::TaskStatus::InProgress;
+        tasks.add(&task).unwrap();
+    };
+    let held = |id: &str| {
+        let task = tasks.get(id).unwrap();
+        (task.status, task.assignee)
+    };
+    let registered = |daemon: &FactoryDaemon, request: i64| {
+        wait_until(Duration::from_secs(15), || {
+            shutdown_row_state(daemon.app.cas_dir(), request).0.as_deref()
+                == Some(SpawnLifecycleState::Registered.as_str())
+        })
+    };
+
+    // The first request already stopped the old process and waits to relaunch;
+    // the second pops with no pane and no registration to stop.
+    let name = "dup-sibling";
+    hold(name, "cas-dup-sibling");
+    let (first, second) = (recycle(name), recycle(name));
+    ingest_spawn_rows(&mut daemon, 2).await;
+    daemon.pending_spawns.pop_front();
+    daemon.pending_spawns.push_back(super::super::PendingSpawn::Recycle {
+        request_id: first,
+        name: name.into(),
+        spec: Some(spec.clone()),
+        dead_worker_recovery: false,
+        stopped: true,
+    });
+    daemon.process_pending_spawns().await;
+    assert!(
+        registered(&daemon, second),
+        "the duplicate ends without failing: {:?}",
+        shutdown_row_state(&cas_dir, second)
+    );
+    assert_eq!(
+        held("cas-dup-sibling"),
+        (cas_types::TaskStatus::InProgress, Some(name.to_string())),
+        "the duplicate must not release the worker's task"
+    );
+
+    // The first request's replacement is running and still booting.
+    let name = "dup-booting";
+    hold(name, "cas-dup-booting");
+    let pane = idle_worker_pane(name, cas_mux::SupervisorCli::Codex);
+    let pid = pane.process_group_id().unwrap();
+    daemon.app.adopt_worker_pane_for_test(pane);
+    let third = recycle(name);
+    daemon.spawn_verifications.insert(
+        name.into(),
+        super::super::SpawnVerification {
+            request_id: Some(third - 1),
+            launched_at: Instant::now(),
+            registered_at: None,
+            task_id: None,
+            launched_wall: std::time::SystemTime::now(),
+        },
+    );
+    daemon.pending_spawns.clear();
+    ingest_spawn_rows(&mut daemon, 1).await;
+    daemon.process_pending_spawns().await;
+    let still_running = alive(pid) && daemon.app.mux.pane_process_group_id(name) == Some(pid);
+    let ended = registered(&daemon, third);
+    if daemon.app.mux.get(name).is_some() {
+        daemon.app.mux.kill_worker(name, true).await.unwrap();
+    }
+    assert!(still_running, "the duplicate must not stop the booting replacement");
+    assert!(ended, "{:?}", shutdown_row_state(&cas_dir, third));
+    assert_eq!(
+        held("cas-dup-booting"),
+        (cas_types::TaskStatus::InProgress, Some(name.to_string()))
+    );
+}
+
 fn register_supervisor(cas_dir: &std::path::Path) -> String {
     let mut agent = cas_types::Agent::new("agent-test-supervisor".into(), "test-supervisor".into());
     agent.role = cas_types::AgentRole::Supervisor;
@@ -1852,7 +1960,7 @@ fn run_hermetic_recycle_child(test_name: &str) -> bool {
             ),
         ),
         ("codex-code-mode-host", "#!/bin/sh\nexit 0\n".into()),
-        ("claude", format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.316 (Claude Code)'; exit 0; fi\nif [ \"$1\" = --help ]; then echo '--mcp-config --strict-mcp-config --effort'; exit 0; fi\nprintf '%s\\n' \"$CAS_ROOT\" > \"$CAS_ROOT/replacement-root\"\nprintf '{REPLACEMENT_STARTUP}\\n'\nif [ -f \"$CAS_ROOT/exit-on-input\" ]; then read -r input; exit 0; fi\nexec /bin/sleep 300\n")),
+        ("claude", format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.316 (Claude Code)'; exit 0; fi\nif [ \"$1\" = --help ]; then echo '--mcp-config --strict-mcp-config --effort'; exit 0; fi\nprintf '%s\\n' \"$CAS_ROOT\" > \"$CAS_ROOT/replacement-root\"\nfor last; do :; done\nbrief=$(printf '%s\\n' \"$last\" | tail -n 1 | sed 's/^\"//; s/\"$//')\nif [ -f \"$brief\" ]; then cat \"$brief\" > \"$CAS_ROOT/replacement-brief\"; fi\nprintf '{REPLACEMENT_STARTUP}\\n'\nif [ -f \"$CAS_ROOT/exit-on-input\" ]; then read -r input; exit 0; fi\nexec /bin/sleep 300\n")),
         ("cas", "#!/bin/sh\nexit 0\n".into()),
     ] {
         let executable = bin.join(name);
@@ -2153,7 +2261,17 @@ async fn long_transcript_recycle(register_replacement: bool, cli: cas_mux::Super
     daemon.session_name = factory_session.clone();
     register_idle_worker(&cas_dir, NAME);
     let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
+    // cas-83b8: the checkpoint the old worker left for its replacement.
+    let handoff = {
+        let artifacts = crate::config::resolved_factory_artifacts_root(
+            crate::config::Config::load(&cas_dir).unwrap_or_default().factory().artifacts_root.as_deref(),
+        );
+        let [directory, _] = crate::config::factory_task_artifact_dirs(&cas_dir, &artifacts, "cas-recycled-held");
+        directory.join("HANDOFF.md")
+    };
     if register_replacement {
+        std::fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+        std::fs::write(&handoff, "checkpoint").unwrap();
         // The daemon fixture otherwise has no factory session and refuses
         // phantom teardown before it can ever enqueue the shutdown.
         daemon.app.set_factory_session_name_for_test(&factory_session);
@@ -2256,6 +2374,22 @@ async fn long_transcript_recycle(register_replacement: bool, cli: cas_mux::Super
     if register_replacement {
         if cli == cas_mux::SupervisorCli::Claude {
             assert_eq!(std::fs::read_to_string(cas_dir.join("replacement-root")).unwrap().trim(), cas_dir.to_str().unwrap());
+            // cas-83b8: the replacement's launch prompt already names the task it
+            // holds and its checkpoint, so it resumes without a supervisor message.
+            let launch_brief = std::fs::read_to_string(cas_dir.join("replacement-brief"))
+                .expect("a Claude replacement is launched with the resume brief");
+            assert!(launch_brief.contains("cas-recycled-held"), "{launch_brief}");
+            assert!(launch_brief.contains(handoff.to_str().unwrap()), "{launch_brief}");
+            // ... and the gated queue does not send it a second copy.
+            assert!(
+                open_prompt_queue_store(&cas_dir)
+                    .unwrap()
+                    .peek_all(100)
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.target != NAME || !row.prompt.contains("cas-recycled-held")),
+                "only a Codex replacement takes its brief through the queue"
+            );
         }
         let replacement_pid = daemon.app.mux.pane_process_group_id(NAME).unwrap();
         assert_ne!(replacement_pid, old_pid, "recycle started a new process");
