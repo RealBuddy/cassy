@@ -407,7 +407,7 @@ mod handoff_tests {
     }
 
     #[test]
-    fn restarted_supervisor_takes_over_errored_and_questioned_dispatches_cas_bb5c() {
+    fn restarted_supervisor_takes_over_errored_questioned_and_running_dispatches_cas_bb5c() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let project = env.home().join("restart-handoff");
         std::fs::create_dir_all(&project).unwrap();
@@ -427,7 +427,7 @@ mod handoff_tests {
         };
         let previous = supervisor("supervisor-before");
         agents.register(&previous).unwrap();
-        let dispatch_for = |task_id: &str, status: cas_types::VerificationStatus, claimed: bool| {
+        let dispatch_for = |task_id: &str, status: Option<cas_types::VerificationStatus>, claimed: bool| {
             let mut task = Task::new(task_id.into(), "Restart handoff".into());
             task.status = cas_types::TaskStatus::AwaitingMerge;
             task.pending_verification = true;
@@ -446,17 +446,38 @@ mod handoff_tests {
                 cas_store::issue_server_verifier_handoff(&root, task_id, &dispatch.id, &previous.id, "attempt").unwrap();
                 cas_store::bind_server_verifier_handoff_and_register_child(&root, &previous.id, &child).unwrap();
             }
-            let mut verdict = cas_types::Verification::new(format!("ver-{task_id}"), task_id.into());
-            verdict.status = status;
-            verdict.provenance = cas_types::VerificationProvenance::System;
-            verdict.dispatch_id = Some(dispatch.id.clone());
-            cas_store::add_system_verification(&root, &verdict).unwrap();
+            if let Some(status) = status {
+                let mut verdict = cas_types::Verification::new(format!("ver-{task_id}"), task_id.into());
+                verdict.status = status;
+                verdict.provenance = cas_types::VerificationProvenance::System;
+                verdict.dispatch_id = Some(dispatch.id.clone());
+                cas_store::add_system_verification(&root, &verdict).unwrap();
+            }
             dispatch
         };
-        let errored = dispatch_for("cas-bb5c-errored", cas_types::VerificationStatus::Error, false);
-        let questioned = dispatch_for("cas-bb5c-question", cas_types::VerificationStatus::SupervisorCall, true);
+        let errored = dispatch_for("cas-bb5c-errored", Some(cas_types::VerificationStatus::Error), false);
+        let questioned = dispatch_for("cas-bb5c-question", Some(cas_types::VerificationStatus::SupervisorCall), true);
         let claimed = cas_store::get_verification_dispatch(&root, &questioned.id).unwrap();
         assert_eq!(claimed.state, cas_types::VerificationDispatchState::Claimed);
+        // cas-f9d7: pulse-card's 5:02 PM auto-restart revoked a daemon verifier
+        // still reviewing in the factory daemon, so its verdict was refused.
+        let running = |task_id: &str, daemon: bool| {
+            let dispatch = dispatch_for(task_id, None, false);
+            let mut child = cas_types::Agent::new_sub_agent(
+                format!("{task_id}-child"), "task-verifier".into(), previous.id.clone(),
+            );
+            child.machine_id = previous.machine_id.clone();
+            child.pid = Some(std::process::id());
+            if daemon {
+                child.metadata.insert(cas_store::AUTOMATIC_PREMERGE_OWNER_KEY.into(), dispatch.id.clone());
+            }
+            cas_store::issue_and_bind_server_verifier_handoff(
+                &root, task_id, &dispatch.id, &format!("daemon:{}", dispatch.id), &child,
+            ).unwrap();
+            (cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap(), child.id)
+        };
+        let (reviewing, daemon_child) = running("cas-f9d7-daemon", true);
+        let (native, native_child) = running("cas-f9d7-native", false);
         agents.register(&supervisor("supervisor-after")).unwrap();
         let successor = agents.get("supervisor-after").unwrap();
         crate::mcp::daemon::recover_supervisor_verification_dispatches(&root, &agents, &successor);
@@ -471,6 +492,27 @@ mod handoff_tests {
         assert_eq!(question.state, claimed.state);
         assert_eq!(question.verifier_agent_id, claimed.verifier_agent_id);
         assert_eq!(question.capability_id, claimed.capability_id);
+        let kept = current(&reviewing.id);
+        assert_eq!(kept.owner_agent_id, successor.id);
+        assert_eq!(kept.state, cas_types::VerificationDispatchState::Claimed);
+        assert_eq!(kept.verifier_agent_id.as_deref(), Some(daemon_child.as_str()));
+        assert_eq!(kept.capability_id, reviewing.capability_id);
+        assert_eq!(kept.deadline_at, reviewing.deadline_at);
+        cas_store::inspect_bound_server_verifier_handoff(&root, &reviewing.task_id, &daemon_child, Some(reviewing.id.as_str()))
+            .expect("the running daemon verifier can still record its verdict");
+        // If it then ends without a verdict, the successor can still release it.
+        agents.graceful_shutdown(&daemon_child).unwrap();
+        let released = cas_store::recover_expired_dead_verifier_dispatch(
+            &root, &reviewing.id, &agents.get(&successor.id).unwrap(), Some(&agents.get(&daemon_child).unwrap()),
+            kept.deadline_at + chrono::Duration::seconds(1),
+        ).unwrap();
+        assert_eq!(released.state, cas_types::VerificationDispatchState::Pending);
+        // A native child's claim still restarts under the new supervisor.
+        let restarted = current(&native.id);
+        assert_eq!(restarted.owner_agent_id, successor.id);
+        assert_eq!(restarted.state, cas_types::VerificationDispatchState::Pending);
+        assert!(restarted.verifier_agent_id.is_none());
+        assert!(cas_store::inspect_bound_server_verifier_handoff(&root, &native.task_id, &native_child, Some(native.id.as_str())).is_err());
         assert_eq!(agents.get(&previous.id).unwrap().status, cas_types::AgentStatus::Shutdown);
         let live = agents.list(None).unwrap().into_iter()
             .filter(|agent| agent.name == "agile-hawk" && agent.is_alive()).count();

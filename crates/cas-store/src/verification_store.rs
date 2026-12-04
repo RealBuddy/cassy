@@ -1761,10 +1761,11 @@ pub fn unlaunched_pending_verification_dispatches(
 
 /// Adopt only the latest unresolved proof for an orphaned owner. An ERROR or
 /// pending-marker verdict leaves it unresolved and it restarts; a verifier's
-/// question keeps its exact claim and only changes owner, so the successor can
-/// still answer it. The caller supplies positively dead process snapshots;
-/// status/PID/fingerprint are compared again under the write lock so a revived
-/// owner is never displaced.
+/// question, or a claim held by a daemon-owned verifier that has not shut
+/// down, keeps its exact claim and only changes owner, so the successor can
+/// still answer it or receive its verdict. The caller supplies positively dead
+/// process snapshots; status/PID/fingerprint are compared again under the
+/// write lock so a revived owner is never displaced.
 /// Missing registry rows require matching machine/session retirement evidence.
 // gate[W-40 watchdog]: Orphaned verification dispatch adoption
 pub fn adopt_orphaned_verification_dispatches(
@@ -1857,7 +1858,15 @@ pub fn adopt_orphaned_verification_dispatches(
         if !may_adopt {
             continue;
         }
-        if verdict == Some(VerificationStatus::SupervisorCall) {
+        // cas-f9d7: a daemon-owned verifier runs in the factory daemon and
+        // survives a supervisor restart. Revoking its claim refused its verdict.
+        let daemon_verifier_running: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND parent_id = ?2 AND machine_id = ?3
+             AND status != 'shutdown' AND json_extract(metadata, '$.automatic_premerge_dispatch') = ?4)",
+            params![dispatch.verifier_agent_id, dispatch.owner_agent_id, machine, id],
+            |row| row.get(0),
+        )?;
+        if verdict == Some(VerificationStatus::SupervisorCall) || daemon_verifier_running {
             adopted += tx.execute(
                 "UPDATE verification_dispatches SET owner_agent_id = ?2 WHERE id = ?1",
                 params![id, supervisor_id],
@@ -2122,10 +2131,14 @@ pub fn recover_expired_dead_verifier_dispatch(
             owner.pid_starttime.map(|v| v as i64), owner.factory_session, owner.metadata.get("pid_starttime")],
         |row| row.get(0),
     )?;
+    // cas-f9d7: a restart moves only the owner of a running verifier's claim,
+    // so its child's parent may be the owner that bound this dispatch.
     let child_matches: bool = match dead_child {
         Some(dead_child) => tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND name='task-verifier'
-             AND agent_type='sub_agent' AND role='standard' AND parent_id=?2
+             AND agent_type='sub_agent' AND role='standard'
+             AND (parent_id=?2 OR parent_id IN (SELECT issuer_agent_id FROM verification_capabilities
+                  WHERE dispatch_id=?12 AND verifier_agent_id=?1))
              AND machine_id IS ?3 AND registered_at=?4 AND status=?5 AND pid IS ?6
              AND pid_starttime IS ?7 AND factory_session IS ?8
              AND json_extract(metadata,'$.pid_starttime') IS ?9
@@ -2134,7 +2147,8 @@ pub fn recover_expired_dead_verifier_dispatch(
             params![dead_child.id, owner.id, dead_child.machine_id, dead_child.registered_at.to_rfc3339(),
                 dead_child.status.to_string(), dead_child.pid, dead_child.pid_starttime.map(|v| v as i64),
                 dead_child.factory_session, dead_child.metadata.get("pid_starttime"),
-                dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY), dead_child.last_heartbeat.to_rfc3339()],
+                dead_child.metadata.get(AUTOMATIC_PREMERGE_OWNER_KEY), dead_child.last_heartbeat.to_rfc3339(),
+                dispatch_id],
             |row| row.get(0),
         )?,
         None => true,
