@@ -1445,6 +1445,8 @@ impl CasCore {
             && verification.verification_type == VerificationType::Epic
             && task.pending_verification
             && is_current_dispatch
+            && proof_receipt.transaction().is_none()
+            && self.open_agent_store().is_ok_and(|agents| agents.get(&proof_dispatch.requester_agent_id).is_ok())
         {
             self.close_epic_after_verdict(&req.task_id, &proof_dispatch.owner_agent_id).await
         } else if verification.status == VerificationStatus::Rejected

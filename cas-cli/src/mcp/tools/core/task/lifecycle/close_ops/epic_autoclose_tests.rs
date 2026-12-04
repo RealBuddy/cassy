@@ -336,7 +336,7 @@ async fn close_finished_epic_with_spec(
         .register(&Agent::new_with_role(actor.into(), "live-sup".into(), AgentRole::Supervisor))
         .unwrap();
     agents
-        .register(&Agent::new_with_role("cas-fe25-verifier".into(), "fe25-verifier".into(), AgentRole::Worker))
+        .register(&Agent::new_with_role("cas-fe25-verifier".into(), "fe25-verifier".into(), AgentRole::Standard))
         .unwrap();
     let core = CasCore::with_daemon(cas_dir.clone(), None, None);
     core.set_agent_id_for_testing(actor.into());
@@ -411,13 +411,15 @@ async fn close_finished_epic_with_spec(
     let mut response = if closer == Closer::LastChildInVerifier {
         let verifier = CasCore::with_daemon(cas_dir.clone(), None, None);
         verifier.set_agent_id_for_testing("cas-fe25-verifier".into());
-        verifier
-            .cas_task_close(Parameters(TaskCloseRequest {
+        as_verdict_owner_close(
+            actor.to_string(),
+            verifier.cas_task_close(Parameters(TaskCloseRequest {
                 id: last_child.id.clone(),
                 reason: Some("the last open child is done".into()),
                 ..req()
-            }))
-            .await
+            })),
+        )
+        .await
     } else {
         service.task(Parameters(request.clone())).await
     };
