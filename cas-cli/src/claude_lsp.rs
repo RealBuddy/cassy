@@ -43,17 +43,30 @@ pub(crate) const PYTHON: LspPlugin = LspPlugin {
 /// trees ship `package.json` files of their own.
 const SKIPPED_DIRS: [&str; 4] = ["node_modules", "target", "vendor", "dist"];
 
+/// How many directory levels below the project root are scanned: monorepo
+/// packages sit under grouping directories such as `apps/frontend`.
+const MAX_DEPTH: usize = 3;
+
 /// The plugins whose language the project holds: a marker file in the project
-/// root or in one of its immediate subdirectories (monorepo packages).
+/// root or in a directory up to `MAX_DEPTH` levels below it.
 pub(crate) fn plugins_for(project: &Path) -> Vec<&'static LspPlugin> {
     let mut dirs = vec![project.to_path_buf()];
-    if let Ok(entries) = std::fs::read_dir(project) {
-        dirs.extend(entries.flatten().filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            (!name.starts_with('.') && !SKIPPED_DIRS.contains(&name) && entry.path().is_dir())
-                .then(|| entry.path())
-        }));
+    let mut level = dirs.clone();
+    for _ in 0..MAX_DEPTH {
+        level = level
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flat_map(|entries| entries.flatten())
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_str().unwrap_or(".");
+                !name.starts_with('.')
+                    && !SKIPPED_DIRS.contains(&name)
+                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            })
+            .map(|entry| entry.path())
+            .collect();
+        dirs.extend(level.iter().cloned());
     }
     [&TYPESCRIPT, &PYTHON]
         .into_iter()
@@ -122,10 +135,10 @@ mod tests {
         assert_eq!(selected(&["package.json"]), [TYPESCRIPT.plugin]);
         assert_eq!(selected(&["pyproject.toml"]), [PYTHON.plugin]);
         assert_eq!(selected(&["package.json", "requirements.txt"]), [TYPESCRIPT.plugin, PYTHON.plugin]);
-        // A monorepo package one level down counts; dependency trees and hidden dirs do not.
         assert_eq!(selected(&["web/package.json"]), [TYPESCRIPT.plugin]);
+        assert_eq!(selected(&["apps/frontend/package.json"]), [TYPESCRIPT.plugin]);
         assert!(selected(&["node_modules/x/package.json", ".venv/pyproject.toml"]).is_empty());
-        assert!(selected(&["deep/er/package.json"]).is_empty());
+        assert!(selected(&["a/b/c/d/package.json"]).is_empty());
     }
 
     #[test]

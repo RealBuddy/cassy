@@ -963,8 +963,6 @@ impl TeamsManager {
         }
         let mut body = Self::worker_settings_contents();
         let cas_root = crate::store::find_cas_root().ok();
-        // cas-c8ed5: the project's language-server plugin, so a worker gets
-        // exact definitions and a diagnostic after each edit.
         if let Some(plugins) = cas_root
             .as_deref()
             .and_then(std::path::Path::parent)
@@ -3602,17 +3600,16 @@ mod tests {
         }
     }
 
-    /// cas-c8ed5: the settings file a worker launches with enables the
-    /// language-server plugin of the project's language, and none for a
-    /// project without one (never rust-analyzer, which runs `cargo check`).
     #[test]
     fn worker_settings_enable_the_projects_language_server_plugin_cas_c8ed5() {
         let mut env = TestEnvGuard::new();
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut settings_for = |marker: &str| {
-            let project = tmp.path().join(marker.replace('.', "-"));
+            let project = tmp.path().join(marker.replace(['.', '/'], "-"));
             std::fs::create_dir_all(project.join(".cas")).expect("project .cas");
-            std::fs::write(project.join(marker), "").expect("marker");
+            let marker_path = project.join(marker);
+            std::fs::create_dir_all(marker_path.parent().expect("parent")).expect("marker dir");
+            std::fs::write(marker_path, "").expect("marker");
             env.set("CAS_ROOT", project.join(".cas"));
             let path = project.join("worker-settings.json");
             TeamsManager::write_worker_settings_to(&path, "session", "worker").expect("write settings");
@@ -3625,6 +3622,8 @@ mod tests {
             typescript["enabledPlugins"],
             serde_json::json!({ (crate::claude_lsp::TYPESCRIPT.plugin): true })
         );
+        let nested = settings_for("apps/frontend/package.json");
+        assert_eq!(nested["enabledPlugins"], typescript["enabledPlugins"]);
         let python = settings_for("pyproject.toml");
         assert_eq!(
             python["enabledPlugins"],
