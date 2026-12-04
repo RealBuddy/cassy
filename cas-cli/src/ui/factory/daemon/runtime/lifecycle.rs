@@ -2605,6 +2605,12 @@ pub(super) mod worker_attention_tests {
         let latest = "ver-second";
         record_bound_rejection(&root, &task.id, "ver-first");
         record_bound_rejection(&root, &task.id, latest);
+        // cas-7b48: a shelved task (open, unassigned) keeps its rejections but is not swept.
+        let mut shelved = Task::new("cas-2373-shelved".into(), "Shelved after rejections".into());
+        tasks.add(&shelved).unwrap();
+        record_bound_rejection(&root, &shelved.id, "ver-shelved-first");
+        record_bound_rejection(&root, &shelved.id, "ver-shelved-second");
+        let shelved_key = format!("repeat-review:{}:ver-shelved-second", shelved.id);
         let notices = crate::store::open_supervisor_queue_store(&root).unwrap();
         let key = format!("repeat-review:{}:{latest}", task.id);
         assert!(notices.get_by_transition_key(&key).unwrap().is_none());
@@ -2615,6 +2621,12 @@ pub(super) mod worker_attention_tests {
         let count = notices.poll("supervisor-id", 10).unwrap().into_iter()
             .filter(|notice| notice.transition_key.as_deref() == Some(key.as_str())).count();
         assert_eq!(count, 1, "the sweep must recover exactly one notice for {key}");
+        assert!(notices.get_by_transition_key(&shelved_key).unwrap().is_none(), "a shelved task is not swept");
+        shelved.status = TaskStatus::InProgress;
+        shelved.assignee = Some("worker".into());
+        tasks.update(&shelved).unwrap();
+        escalate_expired_verification_dispatches(&root, now + chrono::Duration::seconds(120));
+        assert!(notices.get_by_transition_key(&shelved_key).unwrap().is_some(), "starting it brings the sweep back");
         assert_eq!(tasks.get_parent_epic(&task.id).unwrap().unwrap().id, train.id);
         assert_eq!(tasks.get(&task.id).unwrap().deliverables.work_target, task.deliverables.work_target);
         let verifications = cas_store::SqliteVerificationStore::open(&root).unwrap();
