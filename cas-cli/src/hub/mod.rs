@@ -505,6 +505,18 @@ pub enum DaemonLiveness {
     MissingEndpoint,
 }
 
+/// Which supervisor leads a project, and when an unrenewed lead passes on.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HubCrown {
+    pub holder: String,
+    pub machine: String,
+    pub renewed_at: chrono::DateTime<chrono::Utc>,
+    pub passes_at: chrono::DateTime<chrono::Utc>,
+    /// The holder is this session's own supervisor.
+    pub held_by_session: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
 pub struct HubSession {
@@ -522,6 +534,9 @@ pub struct HubSession {
     pub mcp_reload_needed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor_build: Option<crate::factory_binary_skew::SupervisorBuildBadge>,
+    /// The project crown as this session's machine last saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crown: Option<HubCrown>,
     /// The recorded supervisor harness, normalized to its backend name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -841,6 +856,7 @@ impl LocalSessionReadModel {
                 installed_version: None,
                 mcp_reload_needed: false,
                 supervisor_build: None,
+                crown: None,
                 harness: identity.harness,
                 model: identity.model,
                 effort: identity.effort,
@@ -1001,6 +1017,7 @@ fn hub_session(session: &SessionInfo) -> HubSession {
         installed_version: None,
         mcp_reload_needed: false,
         supervisor_build: None,
+        crown: None,
         harness,
         model,
         effort,
@@ -1294,6 +1311,7 @@ pub fn fixture_session(name: &str) -> HubSession {
         installed_version: None,
         mcp_reload_needed: false,
         supervisor_build: None,
+        crown: None,
         harness: None,
         model: None,
         effort: None,

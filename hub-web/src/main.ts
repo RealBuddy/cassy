@@ -22,8 +22,9 @@ import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning
 import "./styles.css";
 // Glass, Commander's look (cas-675e): re-colours the house tokens, adds depth.
 import "./glass.css";
-import { activityTime, filterConversationRows, groupConversationRows, machineActivityAt, plainActivity, type ConversationRow } from "./conversation-list";
+import { activityTime, filterConversationRows, groupConversationRows, machineActivityAt, machineName, plainActivity, type ConversationRow } from "./conversation-list";
 import { ProjectNavigation, sessionProjectKey } from "./project-navigation";
+import { projectCrown, updateCrownCountdowns } from "./project-crown";
 import { paletteEnterTarget, sessionJumpCommandMarkup } from "./palette-commands";
 import { HistoryPageState, ConversationHistory, supervisorWorking, waitingQuestion } from "./conversation-history";
 import { gridPlaceholder, threadBeforePanes } from "./early-thread";
@@ -72,7 +73,7 @@ import { firstAttachRetry, machineConnection, sessionConnection } from "./sessio
 import { toastPlacementInThread, toastTopAboveAction, toastTopClearOfBanner } from "./toast-placement";
 import { relativeTimestamp } from "./time";
 import { fleetControlGate } from "./fleet-permissions";
-import { FleetOpsState, UNDO_WINDOW_MS, requestMergeAction as requestMergeActionFor, type FleetAction, type FleetAgent, type FleetTask } from "./fleet-ops";
+import { FleetOpsState, UNDO_WINDOW_MS, newOperationId, requestMergeAction as requestMergeActionFor, type FleetAction, type FleetAgent, type FleetTask } from "./fleet-ops";
 import { phoneFleetNotice, agentControls, headerControls, taskControls, undoBar, resultBar, type FleetHeaderPanel, type FleetOpsViewContext } from "./fleet-ops-view";
 import { WriteGrantState, focusAfterResult, sendWriteGrant } from "./write-grant";
 import { announceTo, type AnnounceOptions } from "./live-region";
@@ -101,7 +102,7 @@ import { bindRichInspectionUsage, countAttentionDelivery, countUsage, usage, typ
 import { WorkPicture } from "./work-picture";
 import { livePhase } from "./live-phase";
 import { renderWorkerTimeline, workerTimelineDialog, workerTimelineButton } from "./worker-timeline";
-import type { ArtifactRef, AttentionItem, ConversationHistoryPage, HubSession, LeaseState, OperatorReply, Scope, SessionCardSummary, SessionState, StoredMachine } from "./types";
+import type { ArtifactRef, AttentionItem, ConversationHistoryPage, HubSession, LeaseState, OperatorReply, ProjectCrown, Scope, SessionCardSummary, SessionState, StoredMachine } from "./types";
 
 applyScheme();
 
@@ -3321,6 +3322,7 @@ function flushUsage(): Promise<void> {
     .map(([id, connection]) => ({ id, post: (entries) => connection.postUsage(entries) })));
 }
 window.setInterval(() => { void flushUsage(); }, 5 * 60_000);
+window.setInterval(() => updateCrownCountdowns(document), 20_000);
 window.addEventListener("pagehide", () => { void flushUsage(); });
 window.addEventListener("pagehide", () => { rememberComposerDraft(); persistPendingSends(); persistArrivals(); });
 
@@ -4986,6 +4988,32 @@ async function endConversationSession(row: ConversationRow): Promise<void> {
   render();
 }
 
+/**
+ * The crown a bestow from this page just moved, by the new holder's session,
+ * shown until that machine's catalog carries a newer reading.
+ */
+const bestowedCrowns = new Map<string, ProjectCrown>();
+
+/** Pass the project crown to this row's supervisor, then read every machine's catalog again. */
+async function bestowProjectCrown(row: ConversationRow): Promise<void> {
+  const connection = connections.get(row.machineId);
+  if (!connection) throw new Error("this machine is not connected");
+  const { outcome } = await connection.operation(row.session, { op_id: newOperationId(), op: { kind: "bestow_crown" }, expected: {} });
+  const prior = row.canBestow;
+  if (prior) {
+    const at = Math.max(Date.now(), Date.parse(prior.renewed_at) + 1);
+    bestowedCrowns.set(row.key, {
+      holder: typeof outcome?.holder === "string" ? outcome.holder : row.supervisor,
+      machine: typeof outcome?.machine === "string" ? outcome.machine : machineName(row.host),
+      renewed_at: new Date(at).toISOString(),
+      passes_at: new Date(at + Date.parse(prior.passes_at) - Date.parse(prior.renewed_at)).toISOString(),
+      held_by_session: true,
+    });
+  }
+  await Promise.all([...connections.values()].map(each => each.refreshSessions().catch(() => undefined)));
+  render();
+}
+
 /** Each row's newest activity seen this visit, so its time never moves backwards (cas-6acf). */
 const rowActivityHighWater = new Map<string, number>();
 /** Empty the list search and its field, and show every row again (cas-537f). */
@@ -5143,6 +5171,7 @@ function renderConversationList(): void {
     return {
       mcp_reload_needed: session.mcp_reload_needed,
       supervisor_build: session.supervisor_build,
+      crown: projectCrown([session, { crown: bestowedCrowns.get(key) }]),
       key, reloadReceipt: (supervisorCommands.get(key)?.visibleReceipts ?? []).filter(receipt => receipt.command === "mcp").at(-1), reloadPending: pendingReload?.machineId === machine.id && pendingReload.session === session.name, reloadUnavailable: !machine.scopes.includes("pane-input") ? "This browser was paired without command control. Pair again with pane:input." : undefined, mcp_version: !session.dormant && session.liveness === "live" ? session.mcp_version : undefined, mcp_loaded_at: !session.dormant && session.liveness === "live" ? session.mcp_loaded_at : undefined, installed_version: session.installed_version, ended: session.ended, dismissed: session.dismissed, harness: session.harness, account_email: session.account_email, project: session.project, projectName: session.project_name, machine_online: machineOnline, workerCount: session.workers.length, needsYou, operatorReason: waiting > 0 ? "Waiting for your answer" : undefined, operatorQuestion: waiting > 0 ? waitingQuestion(history) : undefined, statusLine: projectStatusLine(statuses.get(key), [session.supervisor, ...((statuses.get(key)?.agents as FleetAgent[] | undefined) ?? []).filter(agent => agent.name === session.supervisor).map(agent => agent.id)].filter((name): name is string => Boolean(name))),  supervisorState: needsYou ? "needs-you" : !machineOnline ? "offline" : working || (summary && !["idle", "blocked"].includes(summary.phase)) ? "working" : "idle", machineId: machine.id, session: session.name, supervisor: session.supervisor, projectDir: session.project_dir, host: machine.label, activityAt: active, ...(Number.isFinite(started) ? { startedAt: started } : {}), canEnd: !session.ended && fleetControlGate(machine.scopes, "end-session", location.origin).allowed, freshness: activityLabel ?? "No activity seen yet", when: time?.short, whenSpoken: time?.spoken, preview: conversationHistories.get(key)?.preview(), draft: conversationDrafts.get(key)?.text, activityLine: plainActivity(session.last_activity), unreachable: Boolean(session.unreachable), standby: session.standby === true, connection: machineOutage ? "Last known" : pendingSessionLabel(session, machineState?.phase === "live") ?? (session.dormant ? "Dormant" : session.liveness === "live" ? `${conversationStatusLabel(machine.id, session.name)}${session.stale ? " · last known" : ""}` : "Session unavailable"), interrupted: !machineOutage && session.liveness === "live" && (session.stale === true || INTERRUPTED_LABELS.has(conversationStatusLabel(machine.id, session.name))), attention: waiting, unread: unreadCount, selected };
   }));
   conversationRows = rows;
@@ -5159,7 +5188,10 @@ function renderConversationList(): void {
     countUsage(phoneLayout() ? "phone.conversation.open" : "conversation.open");
     if (row.group && row.group.size > 1) countUsage("session.compare");
     landAfterOpen(openSession(row.machineId, row.session), event);
-  }, endConversationSession, { reload: row => { void reloadCassy(row); }, resume: row => { void resumeStandby(row); }, machines: [...machines.values()].map((machine) => ({ id: machine.id, label: machine.label, online: reachableMachineState(machine.id)?.phase === "live", runtime: machineInfo.get(machine.id)?.version, installed: machineInfo.get(machine.id)?.installed_version, latestRelease: latestRelease.version })), searchActive: Boolean(conversationSearchQuery.trim()) });
+  }, endConversationSession, { bestow: bestowProjectCrown, canBestow: row => {
+    const session = sessions.get(row.machineId)?.find(item => item.name === row.session);
+    return session?.liveness === "live" && !session.dormant && fleetControlGate(machines.get(row.machineId)?.scopes ?? [], "bestow-crown", location.origin).allowed;
+  }, reload: row => { void reloadCassy(row); }, resume: row => { void resumeStandby(row); }, machines: [...machines.values()].map((machine) => ({ id: machine.id, label: machine.label, online: reachableMachineState(machine.id)?.phase === "live", runtime: machineInfo.get(machine.id)?.version, installed: machineInfo.get(machine.id)?.installed_version, latestRelease: latestRelease.version })), searchActive: Boolean(conversationSearchQuery.trim()) });
   renderStoppedMessageNotices(container);
   markConversationEnterTarget(container);
   // cas-786a: an unread reply or a new wait changes what palette Enter picks.
@@ -5783,6 +5815,7 @@ function syncTeamView(status?: Record<string, unknown>, stale?: string): void {
   const session = selectedMachineId ? sessions.get(selectedMachineId)?.find(item => item.name === selectedSession) : undefined;
   const agents = (status?.agents as FleetAgent[]) ?? [];
   const tasks = [...new Map([...((status?.tasks_in_progress as ProgressTask[]) ?? []), ...((status?.tasks_ready as ProgressTask[]) ?? [])].map(task => [task.id, task])).values()];
+  const project = selectedProjectKey();
   teamModule.renderTeam(panel, {
     roster: session?.workers, supervisor: session?.supervisor, agents, tasks,
     epics: (status?.epics as ReleaseEpic[]) ?? [], focused: typeof status?.focused_epic === "string" ? status.focused_epic : null,
@@ -5790,6 +5823,7 @@ function syncTeamView(status?: Record<string, unknown>, stale?: string): void {
     actions: operatorActions(key ? conversationHistories.get(key) : undefined),
     stale: statusFailures.has(key!) ? "Staffing update failed. Showing the last state received." : stale,
     unavailable: session?.ended ? "This session has ended." : !status ? statusFailures.has(key!) ? "Couldn’t load staffing." : "Waiting for project status…" : undefined,
+    crown: projectCrown(conversationRows.filter(row => sessionProjectKey(row) === project)),
   }, requestId => {
     select(false);
     const history = key ? conversationHistories.get(key) : undefined;

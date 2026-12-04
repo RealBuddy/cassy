@@ -1,5 +1,6 @@
 import { emojiMarkup } from "./emoji-text";
-import type { SessionEndOutcome, SupervisorBuildBadge } from "./types";
+import type { ProjectCrown, SessionEndOutcome, SupervisorBuildBadge } from "./types";
+import { crownCountdown, crownCountdownMarkup, crownMarkup } from "./project-crown";
 import { escapeHtml, projectTitle } from "./cloud-brand";
 import { joinSpoken } from "./spoken-names";
 import { machineAccentClass, machineMonogram } from "./machine-accent";
@@ -90,6 +91,12 @@ export interface ConversationRow {
   showCodename?: boolean;
   /** Project cards identify their supervisor by name before the machine. */
   showSupervisorName?: boolean;
+  /** This session's own reading of the project crown, from the catalog. */
+  crown?: ProjectCrown;
+  /** The project's crown, set on the one row whose supervisor holds it. */
+  crownHeld?: ProjectCrown;
+  /** The crown this device may pass to this row's supervisor (factory-manage). */
+  canBestow?: ProjectCrown;
 }
 
 /** The badge follows whole-minute activity, tied by stable identity (cas-6faf).
@@ -243,12 +250,19 @@ export function conversationRowSpokenName(row: ConversationRow): string {
     row.account_email,
     rowVersion(row)?.description,
     row.supervisorState === "needs-you" ? "needs you" : row.supervisorState,
+    row.crownHeld ? "crown holder" : undefined,
+    row.crownHeld ? crownCountdownText(row.crownHeld) : undefined,
     row.group?.active ? "most recent" : undefined,
     preview,
     row.when ? row.whenSpoken ?? row.when : undefined,
     unread > 0 ? `${unread} unread` : undefined,
     row.attention > 0 ? (row.attention === 1 ? "waiting for you" : `${row.attention} waiting for you`) : undefined,
   ]);
+}
+
+function crownCountdownText(crown: ProjectCrown): string | undefined {
+  const countdown = crownCountdown(crown);
+  return countdown.state === "quiet" ? undefined : countdown.text;
 }
 
 function canShowBuild(row: ConversationRow): boolean {
@@ -318,9 +332,11 @@ export function conversationRowMarkup(row: ConversationRow): string {
   const name = row.supervisor.trim();
   const hasName = name && name.toLowerCase() !== "supervisor";
   const supervisorLabel = row.showSupervisorName && hasName ? name : "Supervisor";
+  const crown = row.crownHeld ? crownMarkup() : "";
+  const countdown = row.crownHeld ? crownCountdownMarkup(row.crownHeld) : "";
   const codename = row.showCodename ? `${row.showSupervisorName ? "" : `<span class="conversation-supervisor-name codename">${escapeHtml(name)}</span>`}${mark}` : "";
   return providerAvatarMarkup({ harness: row.harness, fallback: machineMonogram(row.host), state: row.supervisorState, className: "conversation-avatar" })
-    + `<span class="conversation-who" title="${escapeHtml(row.supervisor)}"><span class="conversation-role" data-testid="conversation-role">${escapeHtml(supervisorLabel)}</span><span class="conversation-machine-name" data-testid="conversation-machine-name">${escapeHtml(machineName(row.host))}</span>${codename}${badge}</span>`
+    + `<span class="conversation-who" title="${escapeHtml(row.supervisor)}"><span class="conversation-role" data-testid="conversation-role">${escapeHtml(supervisorLabel)}</span>${crown}<span class="conversation-machine-name" data-testid="conversation-machine-name">${escapeHtml(machineName(row.host))}</span>${countdown}${codename}${badge}</span>`
     + time
     + marks
     + (note ? `<span data-testid="conversation-preview" class="conversation-preview${row.unreachable ? " unreachable" : row.interrupted ? " interrupted" : draft ? " draft" : ""}">${emojiMarkup(note)}</span>` : "")
@@ -347,6 +363,9 @@ const END_ICON = `<svg class="conversation-end-icon" viewBox="0 0 20 20" fill="n
 
 /** How long "<codename> on <machine> ended." stays where its row was (cas-f60a). */
 export const ENDED_NOTICE_MS = 8_000;
+
+/** How long a newly crowned row keeps the mark that lets its crown settle in. */
+const CROWN_ARRIVAL_MS = 400;
 
 /** Keyed buttons: a catalog heartbeat must never steal keyboard focus. */
 /** A press that travels further than this is a drag or a scroll, not a tap (cas-4646). */
@@ -379,7 +398,12 @@ export class ConversationList {
    */
   /** Codex rows whose Reload Cassy is waiting for its restart confirmation. */
   private readonly reloadConfirming = new Set<string>();
-  private latest?: { container: HTMLElement; rows: readonly ConversationRow[]; open: (row: ConversationRow, event?: MouseEvent) => void; end?: (row: ConversationRow) => Promise<void>; reload?: (row: ConversationRow) => void; resume?: (row: ConversationRow) => void };
+  private latest?: { container: HTMLElement; rows: readonly ConversationRow[]; open: (row: ConversationRow, event?: MouseEvent) => void; end?: (row: ConversationRow) => Promise<void>; reload?: (row: ConversationRow) => void; resume?: (row: ConversationRow) => void; bestow?: (row: ConversationRow) => Promise<void> };
+  /** Rows whose Bestow is asking for confirmation, passing the crown, or failed. */
+  private bestowing = new Map<string, "confirm" | "passing" | { error: string; announce: boolean }>();
+  /** The row that held the crown at the last render: a new holder's crown settles in once. */
+  private crowned?: string;
+  private crownAnnouncer?: HTMLParagraphElement;
   /**
    * cas-f60a: the session that just ended, said where its row was and through
    * a polite live region, until ENDED_NOTICE_MS passes or another one ends.
@@ -399,8 +423,8 @@ export class ConversationList {
   private press?: { pointerId: number; pointerType: string; key: string; x: number; y: number; released: boolean; opened?: boolean; timer?: ReturnType<typeof setTimeout> };
   /** The document whose pointer events this list follows. */
   private watched?: Document;
-  render(container: HTMLElement, rows: readonly ConversationRow[], open: (row: ConversationRow, event?: MouseEvent) => void, end?: (row: ConversationRow) => Promise<void>, reload?: (row: ConversationRow) => void, resume?: (row: ConversationRow) => void): void {
-    this.latest = { container, rows, open, end, reload, resume };
+  render(container: HTMLElement, rows: readonly ConversationRow[], open: (row: ConversationRow, event?: MouseEvent) => void, end?: (row: ConversationRow) => Promise<void>, reload?: (row: ConversationRow) => void, resume?: (row: ConversationRow) => void, bestow?: (row: ConversationRow) => Promise<void>): void {
+    this.latest = { container, rows, open, end, reload, resume, bestow };
     const document = container.ownerDocument;
     this.watch(document);
     const ordered: HTMLElement[] = [];
@@ -409,6 +433,10 @@ export class ConversationList {
       if (!current.has(key) || !container.contains(node)) { node.remove(); this.nodes.delete(key); }
     }
     for (const key of this.ending.keys()) if (!current.has(key)) this.ending.delete(key);
+    for (const [key, state] of this.bestowing) if (!current.has(key) || (state !== "passing" && !rows.find((row) => row.key === key)?.canBestow)) this.bestowing.delete(key);
+    const holder = rows.find((row) => row.crownHeld)?.key;
+    const crownMoved = holder !== undefined && this.crowned !== undefined && holder !== this.crowned;
+    if (holder !== undefined) this.crowned = holder;
     const extrasKept = new Set<string>();
     const groups = new Map<HTMLElement, HTMLElement>();
     const extra = (key: string, make: () => HTMLElement): HTMLElement => {
@@ -440,7 +468,8 @@ export class ConversationList {
       // The accent class rides on the row itself so both of a machine's projects share its colour.
       // cas-339a: a row End session sits beside keeps a column of its own for
       // it on a phone, so the row's time and marks are never under the button.
-      const className = `conversation-row ${machineAccentClass(row.machineId)}${row.group ? " grouped" : ""}${row.canEnd && end ? " endable" : ""}`;
+      const offerBestow = Boolean(row.canBestow && bestow) || this.bestowing.get(row.key) === "passing";
+      const className = `conversation-row ${machineAccentClass(row.machineId)}${row.group ? " grouped" : ""}${row.canEnd && end ? " endable" : ""}${offerBestow ? " bestowable" : ""}`;
       if (node.className !== className) node.className = className;
       node.dataset.threadKey = row.key;
       node.dataset.machineId = row.machineId;
@@ -453,7 +482,17 @@ export class ConversationList {
       if (node.innerHTML !== markup) node.innerHTML = markup;
       const spoken = conversationRowSpokenName(row);
       if (node.getAttribute("aria-label") !== spoken) node.setAttribute("aria-label", spoken);
+      if (crownMoved && row.key === holder) {
+        const crowned = node;
+        crowned.dataset.crownArrived = "true";
+        setTimeout(() => { delete crowned.dataset.crownArrived; }, CROWN_ARRIVAL_MS);
+      }
       ordered.push(node);
+      if (offerBestow && bestow) {
+        const control = extra(`bestow:${row.key}`, () => { const node = document.createElement("div"); node.className = "conversation-bestow"; node.dataset.testid = "conversation-bestow"; return node; });
+        this.renderBestow(control, row, bestow);
+        ordered.push(control);
+      }
       if (row.canEnd && end) {
         const control = extra(`end:${row.key}`, () => { const node = document.createElement("div"); node.className = "conversation-end"; node.dataset.testid = "conversation-end"; return node; });
         this.renderEnd(control, row, end);
@@ -525,6 +564,13 @@ export class ConversationList {
       announcer.setAttribute("role", "status");
       announcer.setAttribute("aria-label", "Session ended");
       if (container.nextElementSibling !== announcer && container.parentElement) container.after(announcer);
+    }
+    if (bestow) {
+      const announcer = this.crownAnnouncer ??= Object.assign(document.createElement("p"), { className: "sr-only conversation-crown-status" });
+      announcer.setAttribute("role", "status");
+      announcer.dataset.testid = "crown-status";
+      const anchor = this.announcer?.parentElement === container.parentElement && this.announcer ? this.announcer : container;
+      if (anchor.nextElementSibling !== announcer && anchor.parentElement) anchor.after(announcer);
     }
     // Keep the flat row/control order (including ended notices), but give each
     // project a real boundary. Reuse both containers and buttons so catalog
@@ -670,7 +716,7 @@ export class ConversationList {
     const container = latest.container.isConnected || !latest.container.id
       ? latest.container
       : latest.container.ownerDocument.getElementById(latest.container.id) ?? latest.container;
-    this.render(container, latest.rows, latest.open, latest.end, latest.reload, latest.resume);
+    this.render(container, latest.rows, latest.open, latest.end, latest.reload, latest.resume, latest.bestow);
   }
 
   /** The ended row is gone; if focus went with it, land it on the nearest thing left. */
@@ -782,5 +828,86 @@ export class ConversationList {
     control.onmousedown = (event) => { if (event.detail > 1) event.preventDefault(); };
   }
 
-
+  /**
+   * Bestow, then one confirmation that names both supervisors. Only the
+   * confirmation's own button passes the crown.
+   */
+  private renderBestow(control: HTMLElement, row: ConversationRow, bestow: (row: ConversationRow) => Promise<void>): void {
+    const state = this.bestowing.get(row.key);
+    const crown = row.canBestow;
+    const target = `${row.supervisor} on ${machineName(row.host)}`;
+    const signature = JSON.stringify([target, crown?.holder, crown?.machine, state]);
+    if (control.dataset.signature === signature) return;
+    control.dataset.signature = signature;
+    control.dataset.state = state === undefined ? "idle" : typeof state === "object" ? "error" : state;
+    const document = control.ownerDocument;
+    const button = (text: string, className: string, onclick: (event: MouseEvent) => void): HTMLButtonElement => {
+      const node = document.createElement("button"); node.type = "button"; node.className = className; node.textContent = text; node.onclick = onclick; return node;
+    };
+    const focus = (selector: string): void => control.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    if (state === undefined || typeof state === "object") {
+      const ask = button("Bestow", "conversation-bestow-ask", () => {
+        this.bestowing.set(row.key, "confirm");
+        this.repaint();
+        control.scrollIntoView?.({ block: "nearest" });
+        revealWhole(control);
+        focus(".conversation-bestow-cancel");
+      });
+      ask.setAttribute("aria-label", `Bestow crown on ${target}`);
+      const children: Node[] = [ask];
+      if (typeof state === "object") {
+        const error = document.createElement("span");
+        error.id = `conversation-bestow-error:${row.key}`;
+        error.className = "conversation-bestow-error";
+        error.dataset.testid = "conversation-bestow-error";
+        if (state.announce) error.setAttribute("role", "alert");
+        error.textContent = state.error;
+        ask.setAttribute("aria-describedby", error.id);
+        children.push(error);
+      }
+      control.replaceChildren(...children);
+      return;
+    }
+    const question = document.createElement("span"); question.className = "conversation-bestow-question"; question.dataset.testid = "conversation-bestow-question";
+    if (state === "passing") {
+      question.textContent = `Passing the crown to ${row.supervisor}…`;
+      question.setAttribute("role", "status");
+      question.tabIndex = -1;
+      control.replaceChildren(question);
+      return;
+    }
+    question.textContent = `Pass the crown from ${crown!.holder} on ${crown!.machine} to ${target}?`;
+    const confirm = button("Bestow crown", "conversation-bestow-confirm", (event) => {
+      if (event.detail > 1) return;
+      const keyboard = control.contains(document.activeElement);
+      this.bestowing.set(row.key, "passing");
+      this.repaint();
+      if (keyboard) focus(".conversation-bestow-question");
+      void bestow(row).then(() => {
+        const heldFocus = control.contains(document.activeElement) || document.activeElement === document.body;
+        this.bestowing.delete(row.key);
+        this.repaint();
+        if (this.crownAnnouncer) this.crownAnnouncer.textContent = `${target} now holds the crown.`;
+        if (heldFocus) this.nodes.get(row.key)?.focus({ preventScroll: true });
+      }, (error: unknown) => {
+        const heldFocus = control.contains(document.activeElement);
+        const detail = error instanceof Error && "detail" in error && typeof error.detail === "string" ? ` ${error.detail}` : "";
+        this.bestowing.set(row.key, { error: `Could not pass the crown to ${target}.${detail} Try Bestow again.`, announce: !heldFocus });
+        this.repaint();
+        if (heldFocus) {
+          control.scrollIntoView?.({ block: "nearest" });
+          revealWhole(control);
+          focus(".conversation-bestow-ask");
+        }
+      });
+    });
+    const cancel = button("Cancel", "conversation-bestow-cancel", (event) => {
+      if (event.detail > 1) return;
+      this.bestowing.delete(row.key);
+      this.repaint();
+      focus(".conversation-bestow-ask");
+    });
+    control.replaceChildren(question, cancel, confirm);
+    control.onmousedown = (event) => { if (event.detail > 1) event.preventDefault(); };
+  }
 }

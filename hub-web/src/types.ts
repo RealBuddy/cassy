@@ -86,6 +86,18 @@ export interface HubSession {
   installed_version?: string;
   mcp_reload_needed?: boolean;
   supervisor_build?: SupervisorBuildBadge;
+  /** The project crown as this session's machine last saw it; older hubs omit it. */
+  crown?: ProjectCrown;
+}
+
+/** Which supervisor leads a project. An unrenewed crown passes on at `passes_at`. */
+export interface ProjectCrown {
+  holder: string;
+  machine: string;
+  renewed_at: string;
+  passes_at: string;
+  /** The holder is this session's own supervisor. */
+  held_by_session: boolean;
 }
 
 export interface SupervisorBuildBadge {
