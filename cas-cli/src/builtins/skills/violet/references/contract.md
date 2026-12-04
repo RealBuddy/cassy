@@ -218,6 +218,7 @@ cas violet post   --channel <name> [--text "…"] [--reply-to <message_id>] [--f
 cas violet react  --channel <name> --message-id <message_id> --reaction <name> --action add|remove [--json]
 cas violet thread --channel <name> --text "…" --reply "…" [--reply-file <path>]... [--reply "…"]... --idempotency-key <key> [--json]
 cas violet read   --channel <name> --since <RFC3339> | --thread <message_id> | --message <message_id> [--cursor <c>] [--max-messages N] [--json]
+cas violet draft  --project <id> --channel <client channel> --text "…" [--file <path>]... [--json]
 ```
 
 - **post**: with no `--file`, a `kind: "message"`. With files (1–10), `--text`
@@ -247,6 +248,20 @@ cas violet read   --channel <name> --since <RFC3339> | --thread <message_id> | -
 - **read**: `violet_read` with `include_channels: false`. A channel read
   requires `--since`. Downloaded file bytes are dropped from the output
   (`content_omitted: true`); sizes and hashes stay.
+- **draft**: a client channel (for example `abundant-mines-external`) is
+  served by the Dispatch app, not Violet, so `violet_post` answers
+  `not_member` there by design. `draft` refuses locally a text over 900
+  characters, any link or @-mention, more than 10 files or 4 MiB in total, and
+  the readability rules above. Then it hashes each file, creates the draft with
+  this machine's Cassy Cloud login (never an argument, never printed), streams
+  each file to its upload URL, reads every file back from the hub, and prints
+  `preview_url` with `expires_at` in Eastern time. Nothing posts until the
+  operator opens the link and presses Approve & post; a change needs a new
+  draft, which expires after about 30 minutes. Upload and preview URLs carry
+  the draft's capability key, so only the preview link is printed. The hub's
+  own refusals pass through unchanged (`unknown_project`, `channel_not_allowed`,
+  `cross_client_channel`, `link_domain_not_allowed`, `mention_not_allowed`,
+  `invalid_request`).
 
 Human output is a verdict line, the message and file receipts (`message_id`,
 `part_ids` when present, permalink, file ids, `sha256_verified`) and a hint.
@@ -276,6 +291,13 @@ or its error receipt, as one document, preserving additive fields. Every
 | `thread_files_unconfirmed` | the thread posted, but its receipt lists fewer attached files on a reply than were sent; read the thread, and rerun only with the same `--idempotency-key` |
 | `uploaded_not_attached` | the thread posted, but the hub uploaded a reply's files without attaching them (`state: uploaded`); read the thread before posting again |
 | `format_unreadable` | the draft names a file it does not attach, or shows a UTC time; refused before sending, in the hub's own `format_unreadable` shape (the hub's other readability rules arrive as the same code from the hub). Each violation prints its `rule`, `line`, `excerpt` and `fix`; apply the fixes ([slack-formatting](../../slack-formatting/SKILL.md)) and post again |
+| `draft_text_too_long` | the draft text is over 900 characters; shorten it or attach a file |
+| `draft_text_has_link` | the draft text holds a link or address; describe it or attach the file |
+| `draft_text_has_mention` | the draft text holds an @-mention; name the person in plain words |
+| `draft_files_too_large` | the draft's files total over 4 MiB |
+| `draft_unauthorized` | the hub rejected this machine's Cloud login (HTTP 401); run `cas login` with an account on a team the hub serves |
+| `draft_upload_failed` | a file did not land (refused, or the staged copy differs); the draft cannot be approved, so make a new one |
+| `draft_refused` | the hub refused the draft without a code of its own |
 
 An error that lists `uploads_begun` means Slack allocated those uploads: check
 the channel before posting again. `cas doctor` shows readiness on its Violet

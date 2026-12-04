@@ -92,7 +92,7 @@ impl LocalFile {
     }
 
     /// The bytes, refusing a file that changed after it was hashed.
-    fn read_checked(&self) -> Result<Vec<u8>, VioletError> {
+    pub(super) fn read_checked(&self) -> Result<Vec<u8>, VioletError> {
         let bytes = std::fs::read(&self.path).map_err(|_| {
             VioletError::local(
                 "local_request_failed",

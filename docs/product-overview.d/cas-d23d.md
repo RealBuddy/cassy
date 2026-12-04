@@ -1,0 +1,3 @@
+## Core Concepts
+
+- **Client-channel Dispatch drafts** - `cas violet draft --project <id> --channel <client channel> --text "…" [--file <path>]...` stages a message for a client channel, which the Dispatch app serves instead of Violet. It refuses text over 900 characters, links, @-mentions, more than 10 files or 4 MiB in total, and the same readability rules as `cas violet post` before any request. It creates the draft with the machine's Cassy Cloud login (never an argument or output), uploads each file's own bytes, reads every file back from the hub, and prints the preview link with its Eastern expiry. Nothing reaches Slack until the operator presses Approve & post; a failed upload issues no link. The post receipt after approval is not returned.

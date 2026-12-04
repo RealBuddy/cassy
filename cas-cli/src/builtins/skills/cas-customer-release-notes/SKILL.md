@@ -76,7 +76,9 @@ client's channel, without the operator's explicit go.
 8. **Commit and hand off.** Commit the source, brief, HTML and A4 PDF beside
    it. Draft the message to the client in the profile's `customer_channel`
    with the PDF attached, and stop for the operator's go. Post only through
-   `violet` once the operator says so; never through a personal Slack route.
+   `violet` once the operator says so; a client channel takes
+   `cas violet draft --file <pdf>`, so end with its preview link for the
+   operator. Never use a personal Slack route.
    Done when the operator has the draft and the committed paths.
 
 Record `design: <path>@<revision>` from step 2 in the task's close reason.

@@ -67,4 +67,5 @@ and print rules here without replacing those contracts or producing a second rep
 6. **Hand off locally.** Commit the Markdown, brief, HTML and PDF together in the project-approved
    location; copy the PDF to the configured pickup location if requested. Give the operator the
    files and proof, retaining source/revision evidence internally. Done when the review copy is
-   ready; publish only under the operator's explicit delivery authorization.
+   ready; publish only under the operator's explicit delivery authorization. A client
+   channel takes `cas violet draft --file <pdf>`; end with its preview link for the operator.

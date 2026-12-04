@@ -591,6 +591,23 @@ fn get_json(
     get_json_until(origin, path, token, query, no_store, None)
 }
 
+/// A URL this client may send credentials or file bytes to: HTTPS, or HTTP on
+/// loopback (tests), with no embedded credentials.
+pub(super) fn service_url(raw: &str) -> Result<url::Url, String> {
+    let url = url::Url::parse(raw).map_err(|_| "invalid service URL")?;
+    let loopback = url.host_str().is_some_and(|host| {
+        host.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    });
+    if (url.scheme() != "https" && !(url.scheme() == "http" && loopback))
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("unsupported service URL; use HTTPS without embedded credentials".into());
+    }
+    Ok(url)
+}
+
 fn get_json_until(
     origin: &str,
     path: &str,
@@ -606,17 +623,8 @@ fn get_json_until(
             .ok_or("doctor channel check exceeded its 3-second budget")?,
         None => Duration::from_secs(10),
     };
-    let mut url = url::Url::parse(origin).map_err(|_| "invalid service URL")?;
-    let loopback = url.host_str().is_some_and(|host| {
-        host.parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    });
-    if (url.scheme() != "https" && !(url.scheme() == "http" && loopback))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    let mut url = service_url(origin)?;
+    if url.query().is_some() || url.fragment().is_some() {
         return Err("unsupported service URL; use HTTPS without embedded credentials".into());
     }
     url.set_path(path);
