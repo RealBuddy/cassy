@@ -48,7 +48,7 @@ readonly -a gate_check_ids=(
     snapshot-portability builtin-projections changelog-and-versions release-script release-notes-shell-injection
     working-tree test-targets markdown-lint test-shape test-env builtin-doc-hygiene
     journey-catalog builtin-skill-limits communication-slos migration-registry ci-script-tests-changed
-    fixture-paths-src builtin-projections-src call-shapes release-notes-draft workflow-job-graph
+    fixture-paths-src builtin-projections-src call-shapes release-notes-draft workflow-job-graph gate-audit
 )
 
 usage() {
@@ -2049,6 +2049,35 @@ check_release_notes_draft() {
     return "$failed"
 }
 
+# cas-9293: the audit gates::registry_tests runs over the source tree, as the
+# installed `cas gates audit`, so an uncoded refusal or unclassified bypass is
+# refused at push with the same file:line gaps CI prints, not by a CI shard.
+check_gate_audit() {
+    if [[ "$fast_rows" != true ]]; then
+        printf 'gate-audit: lane check; the full gate runs gates::registry_tests\n'
+        return 0
+    fi
+    if ! lane_touches cas-cli/src crates scripts cas-cli/build.rs cas-cli/gate_audit.rs \
+            cas-cli/gate_audit_refusals.rs cas-cli/gate-audit-authority-baseline.json; then
+        printf 'gate-audit: no audited source change\n'
+        return 0
+    fi
+    local candidate cas_bin=''
+    for candidate in "${CAS_BIN:-}" "$(command -v cas 2>/dev/null || true)"; do
+        if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" gates audit --help >/dev/null 2>&1; then
+            cas_bin="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$cas_bin" ]]; then
+        printf 'gate-audit: SKIPPED: no cas with gates audit on PATH or CAS_BIN; CI runs gates::registry_tests\n'
+        return 0
+    fi
+    "$cas_bin" gates audit --root . --base "${fast_base:-HEAD^}" && return 0
+    printf 'FIX: tag each refusal above with its registered gate code (override_tag on the accepting branch) and classify each bypass flag, as the file:line gaps name, then rerun\n'
+    return 1
+}
+
 check_workflow_job_graph() {
     if [[ "$fast_rows" != true ]]; then
         printf 'workflow-job-graph: lane check; a cut has no delivery base\n'
@@ -2585,6 +2614,8 @@ gate_row release-notes-draft 'lint changed runtime Slack releases or harness-dia
     check_release_notes_draft
 gate_row workflow-job-graph 'changed workflows: no undeclared job removal or step move between jobs (changelog.d declaration); actionlint' \
     check_workflow_job_graph
+gate_row gate-audit 'cas gates audit: no uncoded authority refusal or unclassified bypass (lane change only in fast mode)' \
+    check_gate_audit
 run_gate_rows
 # After an abort no row after it reports, including the final tree check.
 if [[ -z "$gate_abort" ]]; then
