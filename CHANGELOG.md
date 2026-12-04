@@ -7,6 +7,61 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.74.0] - 2026-12-04
+
+### Added — Factory
+
+- **One supervisor leads each project: the project crown** — Was: with two supervisors on one project (two machines), neither took the lead, train ownership changed hands four times in two weeks and both sides waited on each other. Now: the first supervisor online for a project holds the crown in Cassy Cloud and renews it while it works; after 15 minutes silent the crown passes to the next online supervisor and a returning former holder does not take it back. A supervisor that does not hold the crown is refused (gate G-177, naming the holder) when it merges to the default branch, transfers epic verification ownership, changes a task's proof scope or cuts a release, and keeps doing its assigned work; when the crown cannot be checked with Cloud (the call fails, or Cloud declines the claim) the action is refused as crown unverifiable, naming which. `worker_status` shows the holder and, while the holder is silent, when the crown passes, and every Commander session carries the crown data (holder, machine, renewed, passes at, held by this session). The operator can bestow the crown on any online supervisor of the project through the hub's `bestow_crown` fleet operation (scope `factory:manage`): the crown moves at once and the old holder is a non-holder at its next lead-only action. An offline target is refused naming it, and so is a crown held on another Cloud account: Cloud lets only the owning account release it, so that holder must release it.
+
+### Fixed — Client report themes
+
+- **Client reports keep the project's default theme** — HTML and PDFs follow `DESIGN.md` instead of forcing light, including preserving a dark page background in print.
+
+### Fixed — Commander
+
+- **Reply images named by another path to the artifacts folder now show** — Was: a reply image whose path reached the project's artifacts directory through a different mount path (a bind mount) printed as Markdown text. Now: it shows as an image, since the path is matched to that directory by device and inode.
+
+### Fixed — Release closeout
+
+- **A dropped fixture is not a revert** — Was: release closeout held a member as reverted when a later task deleted a file the member added, even though the member's source was still on the release (v4.56.0 held a member whose test fixtures a sibling removed while rewriting the test). Now: a deletion made in the same change that rewrites other source the member shipped counts as evolution; a delete-only change and an imported revert commit still hold the member.
+- **Shelved tasks skip the repeat-review sweep** — Was: the repeated-rejection sweep sent a whole-flow review notice for an open, unassigned task shelved weeks earlier. Now: such a task is skipped until someone starts it.
+
+### Fixed — Worker recycle
+
+- **A recycled worker resumes its task instead of idling at "ready for work"** — Was: when a worker's checkpoint recycle and its own respawn request both reached the daemon, the second one failed ("not found", "already active", "no exact Cassy agent record found"), told the supervisor the recycle did not take effect while the new worker was running, and released the worker's task, so the replacement found nothing assigned and waited for a hand-sent message. Now: a duplicate recycle for a worker whose replacement is already being brought up ends quietly and leaves its task binding alone, and a Claude replacement's launch prompt carries the task start instruction and the HANDOFF.md path, so it resumes without a supervisor message.
+
+### Added — Fixy
+
+- **Fixy tickets assigned to you become Cassy tasks** — `cas fixy connect` checks your Fixy API key and saves it as a private secret once for every project, `cas fixy workspaces` lists the workspaces and projects it can reach, and `cas fixy sync` creates or updates a task per assigned ticket with its title, description, status and due date. Projects map to the Fixy project of the same name unless `fixy.project` says otherwise; repeat syncs fetch only recent changes, and tickets unassigned or deleted in Fixy are reported without deleting their tasks.
+
+### Fixed — Report close gate
+
+- **A withdrawn report can no longer slip through a close** — Was: a report revoked between the proof check and the final write still closed on its old approval. Now: close, `update status=closed` and release close recheck the approved proof inside the same transaction as the Closed write, and a covered close skips the skip, sampling and recovery probes that reread the dispatch.
+
+### Fixed — Task creation
+
+- **Issue links describe their brief** — Was: a diagnosis task whose title named an issue was told its brief explicitly marks the issue as fixed. Now: the receipt says the title names the issue and only a `Fixes`/`Closes` line says it is fixed. The `external_ref` it records is unchanged.
+
+### Added — Slack
+
+- **One command stages a client-channel Dispatch draft** — Was: posting to a client channel meant hand-writing the hub's draft call, a separate upload for each file and a check that the files landed, and `violet_post` answered `not_member` there. Now: `cas violet draft --project <id> --channel <client channel> --text "…" --file <path>` refuses text over 900 characters, links, @-mentions and files over 4 MiB before anything is sent, creates the draft with this machine's Cassy login, uploads each file, reads it back from the hub, and prints the preview link with its Eastern expiry for the operator to approve. A failed upload names the file and issues no link. The violet and report skills now point client channels at it.
+
+### Added — Scorecard
+
+- **Spend splits by spawn lane** — Was: turn spend recorded harness, model and effort only, so a month of Opus spawns could not be split into heavy and taste. Now: each worker spawn records its lane (the requested lane, or `explicit` for a cli/model/effort recipe) through the queue row, launch env and agent metadata onto every turn, and the scorecard's spend rows show `lane=<name>`.
+
+### Fixed — Worker capacity
+
+- **Workers parked awaiting merge no longer fill worker slots** — Was: workers whose only task sat awaiting a merge verdict counted toward `factory.max_workers`, so spawns were refused with "limit reached" while those workers sat idle. Now: they are counted apart and fill no slot, `worker_status` shows them as "N parked awaiting merge", and a worker whose task bounces back counts again.
+
+### Added — Commander
+
+- **Project crown** — Was: Commander did not show which supervisor leads a project, and the lead could not be handed over from it. Now: the holder's row wears one crown, a holder that has gone silent shows "passes in N min", and a pairing with `factory:manage` can Bestow the crown on another supervisor with one confirmation that names both.
+
+### Fixed — Epics
+
+- **An epic closes itself when its last child closes** — Was: an epic sat open at 100% until a supervisor closed it, and the close then refused on a retired owner session, a changelog or overview fragment a release had folded and deleted, a green default-branch CI run with skipped jobs, and a retired epic branch that needed a hand-typed receipt. Now: the supervisor's close of the last child runs the ordinary epic close, a restarted supervisor keeps the epics its predecessor owned, a release-folded fragment counts as delivered, skipped jobs only need a source receipt when they are a required check, and a retired epic branch is measured on the default branch. A real gap leaves the epic open and sends one notice that names it.
+
 ## [4.73.0] - 2026-12-04
 
 ### Fixed — Tasks

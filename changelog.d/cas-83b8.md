@@ -1,3 +1,0 @@
-### Fixed — Worker recycle
-
-- **A recycled worker resumes its task instead of idling at "ready for work"** — Was: when a worker's checkpoint recycle and its own respawn request both reached the daemon, the second one failed ("not found", "already active", "no exact Cassy agent record found"), told the supervisor the recycle did not take effect while the new worker was running, and released the worker's task, so the replacement found nothing assigned and waited for a hand-sent message. Now: a duplicate recycle for a worker whose replacement is already being brought up ends quietly and leaves its task binding alone, and a Claude replacement's launch prompt carries the task start instruction and the HANDOFF.md path, so it resumes without a supervisor message.
