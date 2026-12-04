@@ -19,6 +19,7 @@ mod delivery_git;
 mod gate_allocations;
 mod snapshot_approval;
 mod rule_references;
+mod added_comments;
 mod dead_code;
 pub(crate) use super::qa_dispatch::freshest_target_ref;
 mod epic_verdict_cache;
@@ -8339,6 +8340,10 @@ impl CasCore {
                     ));
                 }
                 Err(message) => gate_refusals.push(crate::gates::tag("G-169", message)),
+            }
+            if let Some(note) = added_comments::at_park(&evidence_repo, &resolved_parent_branch, rule_head.as_deref()) {
+                close_notes.record(&mut task, &note);
+                registry_upkeep_notices.push(note);
             }
             // cas-4b33: journey registry upkeep (G-49) runs as the lane lint
             // and CODEMAP/PRODUCT_OVERVIEW are regenerated at release prep, so
@@ -26391,6 +26396,52 @@ pub(crate) fn run_lightweight_structural_lint_with_scope(
     run_lightweight_structural_lint_at_tip(project_root, committed_range_parent, "HEAD")
 }
 
+#[derive(Debug)]
+struct AddedLine<'a> {
+    content: &'a str,
+    path: String,
+    file_line: usize,
+    is_rust_file: bool,
+}
+
+#[derive(Debug)]
+enum DiffEntry<'a> {
+    Added(AddedLine<'a>),
+    HunkBoundary,
+}
+
+fn added_diff_entries(diff_text: &str) -> Vec<DiffEntry<'_>> {
+    let mut result = Vec::new();
+    let mut current_path = String::new();
+    let mut current_is_rust = false;
+    let mut current_file_line = 0usize;
+    let mut hunk_lines = task_attribution::hunk_lines(diff_text).peekable();
+    for (line_index, line) in diff_text.lines().enumerate() {
+        if let Some((_, content)) = hunk_lines.next_if(|(index, _)| *index == line_index) {
+            if let Some(content) = content.strip_prefix('+') {
+                current_file_line += 1;
+                result.push(DiffEntry::Added(AddedLine {
+                    content,
+                    path: current_path.clone(),
+                    file_line: current_file_line,
+                    is_rust_file: current_is_rust,
+                }));
+            }
+        } else if line.starts_with("+++ ") {
+            let path = line[4..].trim_start_matches("b/");
+            current_path = path.to_string();
+            current_is_rust = path.ends_with(".rs");
+            current_file_line = 0;
+        } else if line.starts_with("@@ ") {
+            if let Some(new_start) = parse_hunk_new_start(line) {
+                current_file_line = new_start.saturating_sub(1);
+            }
+            result.push(DiffEntry::HunkBoundary);
+        }
+    }
+    result
+}
+
 /// Parse the new-file start line out of a unified-diff hunk header.
 ///
 /// `@@ -12,3 +40,7 @@ optional section heading` → `Some(40)`. The count is
@@ -26723,72 +26774,7 @@ fn run_lightweight_structural_lint_at_tip(
 
     let mut violations: Vec<String> = Vec::new();
 
-    #[derive(Debug)]
-    struct AddedLine<'a> {
-        content: &'a str,
-        path: String,
-        file_line: usize,
-        is_rust_file: bool,
-    }
-
-    #[derive(Debug)]
-    enum DiffEntry<'a> {
-        Added(AddedLine<'a>),
-        HunkBoundary,
-    }
-
-    // Scan added lines only, tracking which file each line belongs to so that
-    // Rust-specific macro checks can be scoped to `*.rs` files and findings can
-    // point workers at the file they need to fix.
-    let diff_entries: Vec<DiffEntry<'_>> = {
-        let mut result = Vec::new();
-        let mut current_path = String::new();
-        let mut current_is_rust = false;
-        let mut current_file_line = 0usize;
-        let mut hunk_lines = task_attribution::hunk_lines(&diff_text).peekable();
-        for (line_index, line) in diff_text.lines().enumerate() {
-            // Consume actual hunk content before interpreting file metadata:
-            // `+++ b/example.rs` can itself be an added content line.
-            if let Some((_, content)) = hunk_lines.next_if(|(index, _)| *index == line_index) {
-                if let Some(content) = content.strip_prefix('+') {
-                    current_file_line += 1;
-                    result.push(DiffEntry::Added(AddedLine {
-                        content,
-                        path: current_path.clone(),
-                        file_line: current_file_line,
-                        is_rust_file: current_is_rust,
-                    }));
-                }
-            } else if line.starts_with("+++ ") {
-                // "+++ b/path/to/file.ext" in a unified git diff.
-                // Strip the diff prefix ("b/") to obtain the bare path.
-                let path = line[4..].trim_start_matches("b/");
-                current_path = path.to_string();
-                current_is_rust = path.ends_with(".rs");
-                current_file_line = 0;
-            } else if line.starts_with("@@ ") {
-                // cas-d0c0: seed the counter from the hunk header so findings
-                // cite real file lines. Previously the counter only ever
-                // counted added lines within a file, so a finding at file line
-                // 255 was reported as "+2" — numbers that resolve to unrelated
-                // code and send the reader to the wrong place entirely. That
-                // misdirection is what made cas-a337's findings look like
-                // doc-comment false positives (they were not; see the task
-                // notes) and it hid the real cause of cas-7d8e's rejection.
-                //
-                // `parse_hunk_new_start` yields the 1-based first line of the
-                // hunk's new-file side; we store `start - 1` because the
-                // per-line arm pre-increments. An unparseable header leaves
-                // the counter untouched rather than silently restarting at 0 —
-                // a stale-but-monotonic number beats a confidently wrong one.
-                if let Some(new_start) = parse_hunk_new_start(line) {
-                    current_file_line = new_start.saturating_sub(1);
-                }
-                result.push(DiffEntry::HunkBoundary);
-            }
-        }
-        result
-    };
+    let diff_entries = added_diff_entries(&diff_text);
 
     // Check 1: unimplemented!() or todo!() macro calls — Rust-only.
     // Use `contains("macro!(")` to catch both `macro!()` (no args) and

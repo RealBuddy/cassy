@@ -1,0 +1,3 @@
+### Added — Factory
+
+- **Park lists every comment line a delivery adds outside the no-comments keep list** — Was: workers parked deliveries carrying narration and incident-history comments, and each one cost the pre-merge reviewer a finding or a repair round (6 of 7 verdicts on Dec 4). Now: park records one advisory (G-176) naming the file and line, or line range, of each comment line the delivery adds in Rust, TypeScript, JavaScript, Python and shell files, so the worker deletes them or reshapes the code before review. SAFETY comments, license headers, public API docs, `clap` and `schemars` product text, issue and RFC links and `prettier-ignore` are skipped. It never refuses a park.
