@@ -28,7 +28,7 @@ use crate::ui::factory::{ClientMessage, DaemonMessage, MessageAttribution, valid
 #[path = "composer_upload.rs"]
 mod composer_upload;
 #[path = "secret_request.rs"]
-mod secret_request;
+pub(super) mod secret_request;
 #[path = "account_routes.rs"]
 mod account_routes;
 #[path = "gateway_accounts.rs"]
