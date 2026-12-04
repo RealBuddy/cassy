@@ -2624,6 +2624,17 @@ pub(super) mod worker_attention_tests {
         assert!(rows[0].prompt.contains(&expired.id) && rows[0].prompt.contains("cas-b4d8"), "{}", rows[0].prompt);
         // pin: the lifecycle-wake source makes the row a supervisor wake and puts it under the GH #894 operator watchdog
         assert!(rows[0].source.starts_with("lifecycle-wake:worker-attention:"), "{}", rows[0].source);
+        // cas-b51b7: the source alone never wakes. The daemon gate must also
+        // accept the envelope, or the High row is parked as a quiet event and
+        // the supervisor is never typed to (abundant-mines row 24969, 10.6 h).
+        for row in &rows {
+            let sender = FactoryDaemon::wake_sender_from_origin(row.origin.as_ref(), None);
+            assert_eq!(
+                FactoryDaemon::supervisor_wake_class(&sender, "supervisor", &row.source, &row.prompt),
+                Some(SupervisorWakeClass::Lifecycle),
+                "{}", row.prompt
+            );
+        }
     }
 
     /// cas-d4b7 replays cas-5597/cas-cff4/cas-4b22/cas-62c3: the verifier was

@@ -144,6 +144,11 @@ pub fn parse_worker_attention_envelope(prompt: &str) -> Option<WorkerAttentionEn
                     | "merged_close_blocked"
                     | "pr_lane_failed"
                     | "delivery_pr_merge_timeout"
+                    // cas-b51b7: both are High daemon relays that the store
+                    // classifier already treats as wake; without them the
+                    // supervisor gate parked the row as a quiet event.
+                    | "verification_dispatch_expired"
+                    | "merge_queue_ejected"
                     // cas-d9a8: CAS's own unread-backlog summary for the
                     // supervisor. Same envelope, same producer (the daemon
                     // relay), so it inherits the wake terms rather than
