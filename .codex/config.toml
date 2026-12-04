@@ -1,13 +1,4 @@
 
-# =============================================================================
-# context7 — HTTP, custom header CONTEXT7_API_KEY (not Bearer).
-# env_http_headers maps header-name → env-var-name; Codex resolves at startup.
-# Requires: CONTEXT7_API_KEY set in the environment.
-# =============================================================================
-[mcp_servers.context7]
-url = "https://mcp.context7.com/mcp"
-env_http_headers = { CONTEXT7_API_KEY = "CONTEXT7_API_KEY" }
-
 [mcp_servers.cs]
 args = ["serve"]
 command = "cas"
