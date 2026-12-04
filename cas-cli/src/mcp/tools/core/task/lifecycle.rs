@@ -6280,6 +6280,37 @@ mod related_recall_response_tests {
         );
         assert!(response.contains("external_ref set to https://github.com/Richards-LLC/cassy/issues/1216"), "{response}");
 
+        let diagnosis_title = "Richards-LLC/cassy#2582: Diagnose quiet-gated supervisor directives";
+        let response = text(
+            core.cas_task_create(Parameters(described_task_request(
+                diagnosis_title,
+                "Unresolved. Read-only diagnosis before any edit.",
+            )))
+            .await
+            .expect("create diagnosis task"),
+        );
+        assert_eq!(
+            find(diagnosis_title).external_ref.as_deref(),
+            Some("https://github.com/Richards-LLC/cassy/issues/2582")
+        );
+        let hint = |binding| crate::issue_reconcile::ExternalRefHint::Set {
+            url: "https://github.com/Richards-LLC/cassy/issues/2582".into(),
+            issue: "Richards-LLC/cassy#2582".into(),
+            binding,
+        };
+        assert!(
+            response.contains(&crate::issue_reconcile::external_ref_hint_note(&hint(
+                crate::issue_reconcile::IssueBinding::Title
+            ))),
+            "{response}"
+        );
+        assert!(
+            !response.contains(&crate::issue_reconcile::external_ref_hint_note(&hint(
+                crate::issue_reconcile::IssueBinding::ClosingKeyword
+            ))),
+            "{response}"
+        );
+
         let response = text(
             core.cas_task_create(Parameters(described_task_request(
                 "Render scheduler caps output frames",
