@@ -1,0 +1,3 @@
+### Fixed — Verification
+
+- **A supervisor restart no longer drops a running review's verdict** — Was: when a supervisor restarted while an automatic pre-merge verifier was still reviewing, the new supervisor revoked that verifier's claim. The verdict, including a rejection, was then refused and lost without notice, and the dispatch later expired with no verdict. Now: a verifier still running in the factory daemon keeps its claim and only the owner changes, so its verdict records and reaches the new supervisor. If that verifier later ends without a verdict, the new supervisor can still release and retry the claim.
