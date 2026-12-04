@@ -5135,6 +5135,7 @@ impl CasCore {
                     armed_at: Some(chrono::Utc::now()),
                     ci_rerun: Vec::new(),
                     fast_lane: fast_lane_head.is_some(),
+                    gate_hold: None,
                 };
                 match crate::factory_ci_retry::arm(&cas_root, &request) {
                     Ok(()) => {
