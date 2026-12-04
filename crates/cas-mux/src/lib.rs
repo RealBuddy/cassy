@@ -30,6 +30,7 @@
 mod backend;
 mod error;
 pub mod gateway;
+pub mod port_slots;
 mod harness;
 mod input_stream;
 mod mux;
