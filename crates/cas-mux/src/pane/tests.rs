@@ -665,6 +665,52 @@ mod cases {
         }
     }
 
+    /// cas-71762: a terminal's reply to the harness's XTVERSION or colour
+    /// query arrives on the attached client's keystream. It is a string, not
+    /// typing: it must not leave an empty composer dirty (which held every
+    /// supervisor wake with "inline pane has an active composer"), and it
+    /// must not disturb a real draft or hide text typed after it.
+    #[test]
+    fn terminal_replies_are_not_composer_drafts_cas_71762() {
+        use crate::pane::UserInputKind;
+
+        let pane = Pane::director("composer-replies", 10, 40).expect("create pane");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let send = |bytes: &[u8]| {
+            rt.block_on(async {
+                let _ = pane.deliver_user_input(bytes, UserInputKind::KeyStream).await;
+            })
+        };
+
+        for reply in [
+            b"\x1bP>|xterm.js(5.5.0)\x1b\\".as_slice(),
+            b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07".as_slice(),
+            b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\".as_slice(),
+        ] {
+            send(reply);
+            assert!(!pane.is_composer_dirty(), "reply {reply:?} typed nothing");
+        }
+
+        // A real draft keeps its known length through a reply.
+        send(b"hi");
+        send(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07");
+        assert!(pane.is_composer_dirty(), "the draft is still there");
+        send(b"\x7f\x7f");
+        assert!(!pane.is_composer_dirty(), "the reply did not change the draft length");
+
+        // Text typed in the same chunk, or a string never closed, still protects.
+        send(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07hi");
+        assert!(pane.is_composer_dirty(), "text after a reply is a draft");
+        send(b"\x15");
+        send(b"\x1b]11;rgb:1e1e");
+        assert!(pane.is_composer_dirty(), "an unterminated string stays protected");
+        send(b"\r");
+        assert!(!pane.is_composer_dirty(), "Enter submits and clears");
+    }
+
     /// Regression (cas-ebc1 final review): the OSC 8 feed-time gate must detect
     /// a hyperlink introducer split across 3+ tiny feed chunks. The old carry
     /// logic kept the tail of the NEW chunk only, dropping earlier carried

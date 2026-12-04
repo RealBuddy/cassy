@@ -105,6 +105,10 @@ enum ComposerEscapeState {
     Normal,
     Escape,
     ControlSequence,
+    /// Body of an OSC, DCS, SOS, PM or APC string (cas-71762).
+    StringSequence,
+    /// An Esc seen inside a string body; `\` ends it (ST).
+    StringEscape,
 }
 
 /// Physical completion of an injected payload AND its submit CR.
@@ -1689,6 +1693,14 @@ impl Pane {
                         escape_state = ComposerEscapeState::ControlSequence;
                         continue;
                     }
+                    // cas-71762: a terminal's reply to a harness query (the
+                    // XTVERSION probe, an OSC colour report) is a string, not
+                    // typing. Without this it fell to the meta-key arm below
+                    // and left an empty composer dirty until the next Enter.
+                    b']' | b'P' | b'X' | b'^' | b'_' => {
+                        escape_state = ComposerEscapeState::StringSequence;
+                        continue;
+                    }
                     0x1b => {
                         draft = 0;
                         continue;
@@ -1717,6 +1729,21 @@ impl Pane {
                         }
                     }
                     continue;
+                }
+                ComposerEscapeState::StringSequence | ComposerEscapeState::StringEscape => {
+                    let after_esc = escape_state == ComposerEscapeState::StringEscape;
+                    if matches!(byte, b'\r' | b'\n') {
+                        // Not a reply: an Enter abandons the string and submits.
+                        escape_state = ComposerEscapeState::Normal;
+                    } else {
+                        escape_state = match byte {
+                            0x07 => ComposerEscapeState::Normal,
+                            b'\\' if after_esc => ComposerEscapeState::Normal,
+                            0x1b => ComposerEscapeState::StringEscape,
+                            _ => ComposerEscapeState::StringSequence,
+                        };
+                        continue;
+                    }
                 }
                 ComposerEscapeState::Normal => {}
             }
@@ -1761,6 +1788,14 @@ impl Pane {
         }
         if escape_state == ComposerEscapeState::Escape {
             draft = 0;
+        }
+        // An unterminated string is not a reply we can vouch for: protect the
+        // composer as the meta-key reading did before cas-71762.
+        if matches!(
+            escape_state,
+            ComposerEscapeState::StringSequence | ComposerEscapeState::StringEscape
+        ) {
+            draft = DRAFT_UNKNOWN;
         }
         if draft == 0 {
             self.clear_composer_dirty();
