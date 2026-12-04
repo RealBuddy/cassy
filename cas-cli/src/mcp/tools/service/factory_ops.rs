@@ -759,6 +759,7 @@ fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
             .cloned(),
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        lane: agent.metadata.get("worker_lane").cloned(),
     }
 }
 
@@ -14215,6 +14216,7 @@ mod spawn_lifecycle_tests {
             config_dir: config_dir.map(str::to_string),
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }
     }
 
@@ -17432,6 +17434,7 @@ mod tests {
                 config_dir: Some(h.join(&label).to_string_lossy().into_owned()),
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             };
             specs.push(spec.clone());
             let inherited = cas_mux::WorkerSpec {
@@ -21240,6 +21243,7 @@ effort = "high"
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         for generation in 0..3 {
             let effort = spec.effort.map(|effort| effort.to_string());

@@ -212,6 +212,7 @@ mod tests {
                 config_dir: Some(if provider == Provider::Claude { "main@example.com" } else { "main" }.into()),
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             }];
             resolve_worker_accounts(&mut specs, home.path()).unwrap();
             assert_eq!(

@@ -616,6 +616,7 @@ fn default_spec_for_harness(
         config_dir: None,
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        ..Default::default()
     })
 }
 
