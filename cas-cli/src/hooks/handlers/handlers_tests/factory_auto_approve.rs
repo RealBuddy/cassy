@@ -963,7 +963,7 @@ mod credential_write_tests {
     }
 
     #[test]
-    fn env_template_edits_require_an_exact_operator_grant_and_live_task_lease() {
+    fn env_template_and_test_fixture_edits_require_an_exact_operator_grant_and_live_task_lease() {
         use crate::config::operator_policy::{GrantSource, record_operator_grant, revoke_operator_grants};
         use cas_types::{Task, TaskStatus};
 
@@ -1005,7 +1005,7 @@ mod credential_write_tests {
             }
         };
         std::fs::create_dir_all(cwd.path().join("apps/backend")).unwrap();
-        for name in [".env.example", ".env.sample", ".env.template"] {
+        for name in [".env.example", ".env.sample", ".env.template", ".env.test", ".env.test.local"] {
             let destination = format!("apps/backend/{name}");
             let path = cwd.path().join(&destination);
             std::fs::write(&path, "").unwrap();
@@ -1023,7 +1023,7 @@ mod credential_write_tests {
             agents.release_lease(&task.id, agent_id).unwrap();
             assert!(agents.try_claim(&task.id, agent_id, 600, None).unwrap().is_success());
         }
-        for destination in [".env", ".env.local", ".env.production", ".env.example.local", "credentials.json/.env.example"] {
+        for destination in [".env", ".env.local", ".env.production", ".env.example.local", ".env.testing", ".env.test.production", "credentials.json/.env.example"] {
             let path = cwd.path().join(destination);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "").unwrap();

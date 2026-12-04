@@ -3034,9 +3034,9 @@ bug_families:
     tasks: [cas-736c]
     journeys: [FACTORY-SPAWN]
   assigned-env-template:
-    title: Assigned environment templates have an exact operator grant route
-    statement: H-33 admits only an explicitly granted template file for its assigned worker with a live task lease; live env files, credential patterns and symlink operands remain protected.
-    tasks: [cas-0957]
+    title: Assigned environment templates and test fixtures have an exact operator grant route
+    statement: H-33 admits only an explicitly granted template or `.env.test`/`.env.test.local` fixture file for its assigned worker with a live task lease; live env files, other env names, credential patterns and symlink operands remain protected.
+    tasks: [cas-0957, cas-9181]
     journeys: []
   build-route-platform-requirement:
     title: Platform-specific build task routed to an incompatible host
