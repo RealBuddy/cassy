@@ -28,6 +28,7 @@ mod doc_fragment_gate;
 mod merge_queue_proof;
 mod verified_delivery;
 mod epic_autoclose;
+mod epic_selfclose;
 mod epic_spec_acceptance;
 mod release_parent;
 // cas-269ab: the Git evidence probes and the epic-measurement deadline live
@@ -5409,14 +5410,13 @@ impl CasCore {
         }) else {
             return false;
         };
-        let Some(evidence) =
-            epic_autoclose::dead_owner_adoption(
-                owner,
-                &agents,
-                chrono::Utc::now(),
-                epic_autoclose::owner_process,
-            )
-        else {
+        let Some(evidence) = epic_autoclose::dead_owner_adoption(
+            owner,
+            &agents,
+            chrono::Utc::now(),
+            epic_autoclose::owner_process,
+        )
+        .or_else(|| self.claimed_handoff_evidence(&caller, owner)) else {
             return false;
         };
         task.epic_verification_owner = Some(caller.id.clone());
@@ -6693,6 +6693,7 @@ impl CasCore {
             Err(error) => tracing::warn!(task_id=%id, %error, "worker task queue advancement deferred"),
             Ok(None) => {},
         }
+        self.autoclose_parent_epic(&id).await;
         result
     }
 

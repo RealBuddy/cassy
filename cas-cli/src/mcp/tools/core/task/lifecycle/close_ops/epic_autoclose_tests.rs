@@ -217,10 +217,38 @@ fn cas_7f60_idle_owner_with_live_process_is_not_adopted() {
     assert_eq!(dead_owner_adoption("nopid-sup", &[nopid], Utc::now(), owner_process), None);
 }
 
+/// cas-fe25: an owner pinned to a session that ended, whose restart handoff
+/// the live supervisor claimed, keeps its epics with that supervisor; a
+/// session nobody claimed stays foreign.
+#[test]
+fn a_restarted_supervisor_keeps_the_epics_its_predecessor_owned_cas_fe25() {
+    use cas_store::AgentStore as _;
+    let _env = crate::test_support::TestEnvGuard::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let agents = cas_store::SqliteAgentStore::open(dir.path()).unwrap();
+    agents.init().unwrap();
+    let mut old = cas_types::Agent::new_with_role("old-id".into(), "old-sup".into(), cas_types::AgentRole::Supervisor);
+    old.machine_id = Some("fe25-machine".into());
+    agents.register(&old).unwrap();
+    agents.record_session_end(&old.id, Some("exit")).unwrap();
+    agents.unregister(&old.id).unwrap();
+    let mut next = cas_types::Agent::new_with_role("next-id".into(), "next-sup".into(), cas_types::AgentRole::Supervisor);
+    next.machine_id = old.machine_id.clone();
+    agents.register(&next).unwrap();
+    agents.claim_supervisor_handoffs(&next).unwrap();
+
+    let core = CasCore::with_daemon(dir.path().to_path_buf(), None, None);
+    let evidence = core.claimed_handoff_evidence(&next, "old-id").expect("the claimed predecessor");
+    assert!(evidence.contains("old-sup") && evidence.contains("next-sup"), "{evidence}");
+    assert!(core.claimed_handoff_evidence(&next, "elsewhere-id").is_none());
+}
+
 struct HandlerClose {
     is_error: bool,
     text: String,
     task: Task,
+    /// Payload of every `epic_close_held` notice queued for the live supervisor.
+    notices: Vec<String>,
 }
 
 /// The 2026-10-16 cleanup shape through the real handler: an epic owned by a
@@ -231,16 +259,19 @@ struct HandlerClose {
 /// override.
 #[cfg(unix)]
 async fn close_finished_epic(child_on_main: bool, declared: Option<bool>) -> HandlerClose {
-    close_finished_epic_with_spec(child_on_main, declared, &[]).await
+    close_finished_epic_with_spec(child_on_main, declared, &[], false).await
 }
 
 /// `close_finished_epic` with a live spec linked to the epic, one acceptance
-/// criterion per entry of `spec_criteria`.
+/// criterion per entry of `spec_criteria`. With `via_child` the supervisor
+/// closes the epic's only child instead of the epic, the one close that
+/// leaves every child terminal.
 #[cfg(unix)]
 async fn close_finished_epic_with_spec(
     child_on_main: bool,
     declared: Option<bool>,
     spec_criteria: &[&str],
+    via_child: bool,
 ) -> HandlerClose {
     use crate::mcp::CasService;
     use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store};
@@ -348,7 +379,7 @@ async fn close_finished_epic_with_spec(
 
     let request: cas_mcp::TaskRequest = serde_json::from_value(serde_json::json!({
         "action": "close",
-        "id": epic.id,
+        "id": if via_child { &child.id } else { &epic.id },
         "reason": "all children terminal; content shipped to main",
         "commit_receipt": declared.filter(|_| child_on_main).map(|_| &release),
     }))
@@ -385,10 +416,19 @@ async fn close_finished_epic_with_spec(
         ),
         Err(error) => (true, error.message.to_string()),
     };
+    let notices = crate::store::open_supervisor_queue_store(&cas_dir)
+        .unwrap()
+        .list_pending(actor)
+        .unwrap()
+        .into_iter()
+        .filter(|notice| serde_json::from_str::<serde_json::Value>(&notice.payload).unwrap()["kind"] == "epic_close_held")
+        .map(|notice| notice.payload)
+        .collect();
     HandlerClose {
         is_error,
         text,
         task: store.get(&epic.id).unwrap(),
+        notices,
     }
 }
 
@@ -414,13 +454,34 @@ async fn cas_7f60_finished_epic_closes_with_dead_owner_and_gone_branch() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
-    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"]).await;
+    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"], false).await;
     assert!(!run.is_error, "{}", run.text);
     assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
     for needle in ["G-175", "SC1", "SC2"] {
         assert!(run.text.contains(needle), "{needle}: {}", run.text);
     }
     assert!(run.task.notes.contains("G-175"), "{}", run.task.notes);
+}
+
+/// cas-fe25: the supervisor's close of the last child finishes the epic, with
+/// the dead owner adopted and no further call.
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_the_last_child_closes_its_epic_cas_fe25() {
+    let run = close_finished_epic_with_spec(true, None, &[], true).await;
+    assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
+    assert!(run.notices.is_empty(), "{:?}", run.notices);
+}
+
+/// cas-fe25: unmerged child content keeps the epic open, and the supervisor
+/// hears of it once, with the child named.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_real_gap_keeps_the_epic_open_and_is_named_once_cas_fe25() {
+    let run = close_finished_epic_with_spec(false, None, &[], true).await;
+    assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
+    assert_eq!(run.notices.len(), 1, "{:?}", run.notices);
+    assert!(run.notices[0].contains("cas-7f60-child"), "{}", run.notices[0]);
 }
 
 #[cfg(unix)]
