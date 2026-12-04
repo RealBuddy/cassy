@@ -21,7 +21,8 @@ test("HUB-J12 event flood leaves the final supervisor visible without hammering 
       if (sequence === 100) machine.sessions.push({
         ...machine.sessions[0]!, name: "final-supervisor", supervisor: "final-supervisor", project_dir: "/projects/final-catalog",
       });
-      await hub.emitMachineEvent("atlas", "session_added", "final-supervisor");
+      // The hub announces a session once: its panes arrive first, the session itself last.
+      await (sequence === 100 ? hub.emitMachineEvent("atlas", "session_added", "final-supervisor") : hub.emitMachineEvent("atlas", "pane_added", "final-supervisor", `worker-${sequence}`));
       await clock.advance(10);
     }
     expect(hub.catalogFetchCount("atlas") - before).toBeLessThanOrEqual(2);

@@ -12,6 +12,10 @@ use crate::ui::factory::{
 
 fn serializer_fields(schema: &mut Schema) {
     schema.remove("description");
+    // schemars bounds u8 and u16 but leaves u32 open above; serde refuses more.
+    if schema.get("format").and_then(Value::as_str) == Some("uint32") {
+        schema.insert("maximum".into(), json!(u32::MAX));
+    }
     let Some(object) = schema.as_object_mut() else {
         return;
     };
