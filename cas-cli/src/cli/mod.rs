@@ -91,6 +91,7 @@ mod status;
 pub(crate) mod statusline;
 pub mod store_choice;
 mod sync;
+mod tools_cmd;
 mod update;
 pub mod update_transaction;
 mod violet_cmd;
@@ -487,6 +488,10 @@ pub enum Commands {
 
     /// Wait until a process exits or a log line appears (never matches itself)
     Wait(wait::WaitArgs),
+
+    /// The project's tool manifest (.cas/tools.toml)
+    #[command(subcommand)]
+    Tools(tools_cmd::ToolsCommands),
 }
 
 #[derive(Subcommand)]
@@ -586,6 +591,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::SweepAll(_)
         | Commands::Sync(_)
         | Commands::RetrievalParity(_)
+        | Commands::Tools(_)
         | Commands::Wait(_) => AuthRequirement::NotRequired,
 
         Commands::Serve(_) => AuthRequirement::NotRequired,
@@ -940,6 +946,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::SweepAll(_) => "sweep-all".to_string(),
         Commands::RetrievalParity(_) => "retrieval-parity".to_string(),
         Commands::Wait(_) => "wait".to_string(),
+        Commands::Tools(_) => "tools".to_string(),
     }
 }
 
@@ -1109,6 +1116,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::SweepAll(args) => sweep::execute_sweep_all(args),
         Commands::RetrievalParity(cmd) => retrieval_parity::execute(cmd, cas_root),
         Commands::Wait(args) => wait::execute(args),
+        Commands::Tools(cmd) => tools_cmd::execute(cmd, require_cas_root(cas_root)?),
     }
 }
 

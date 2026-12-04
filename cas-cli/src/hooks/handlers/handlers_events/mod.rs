@@ -11,6 +11,7 @@ mod slack_transport;
 mod supervisor_foreground;
 mod wait_loop;
 mod worker_denied_tools;
+pub(crate) use worker_denied_tools::glob_matches;
 #[cfg(test)]
 pub(crate) use worker_denied_tools::blocker_steps;
 mod write_roots;

@@ -52,7 +52,7 @@ const SKILL_TEMPLATE: &str = include_str!("templates/github/SKILL.md.template");
 const CURSOR_TEMPLATE: &str = include_str!("templates/github/cursor.md.template");
 
 /// Relative paths (from repo root) of the SKILL files this handler manages.
-const CLAUDE_SKILL_REL: &str = ".claude/skills/github-repo/SKILL.md";
+pub(crate) const CLAUDE_SKILL_REL: &str = ".claude/skills/github-repo/SKILL.md";
 const CURSOR_SKILL_REL: &str = ".cursor/skills/github-repo/SKILL.md";
 
 // --- Detection sentinels --------------------------------------------------

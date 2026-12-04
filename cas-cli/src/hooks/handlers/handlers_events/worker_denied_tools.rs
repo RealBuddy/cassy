@@ -47,7 +47,7 @@ impl WorkerDenials {
 }
 
 /// Case-insensitive glob with `*` as the only wildcard.
-fn glob_matches(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob_matches(pattern: &str, text: &str) -> bool {
     let pattern = pattern.to_ascii_lowercase();
     let text = text.to_ascii_lowercase();
     let parts: Vec<&str> = pattern.split('*').collect();

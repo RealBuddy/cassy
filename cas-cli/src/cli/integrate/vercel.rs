@@ -54,7 +54,7 @@ const TEMPLATE_CURSOR_SKILL: &str = include_str!("templates/vercel/cursor.md.tmp
 const TEMPLATE_COMMON_TASKS: &str =
     include_str!("templates/vercel/references/common-tasks.md");
 
-const REL_CLAUDE_SKILL: &str = ".claude/skills/vercel-deployments/SKILL.md";
+pub(crate) const REL_CLAUDE_SKILL: &str = ".claude/skills/vercel-deployments/SKILL.md";
 const REL_CLAUDE_REFS: &str =
     ".claude/skills/vercel-deployments/references/common-tasks.md";
 const REL_CURSOR_SKILL: &str = ".cursor/skills/vercel-deployments/SKILL.md";
