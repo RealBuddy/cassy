@@ -139,7 +139,23 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     refused();
     configure("");
     for role in ["supervisor", "worker"] {
-        assert_eq!(raw_merge(role, "main", &base, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"), "{role}");
+        for data in [
+            format!("printf '%s' '{pinned}' | wl-copy"),
+            format!("gh issue create --title repro --body 'Steps:\nRun this; {pinned}\nExpected: no lookup.'"),
+        ] {
+            assert_eq!(raw_merge(role, "main", &base, &data), None, "{role}: {data}");
+        }
+        for command in [
+            pinned.clone(),
+            format!("true && {pinned}"),
+            format!("true; {pinned}"),
+            format!("echo $({pinned})"),
+            format!("echo \"$({pinned})\""),
+            format!("bash -c '{pinned}'"),
+            format!("sh -c '{pinned}'"),
+        ] {
+            assert_eq!(raw_merge(role, "main", &base, &command).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"), "{role}: {command}");
+        }
     }
     assert_eq!(raw_merge("supervisor", "staging", &base, &pinned), None);
     assert!(ensure_deferred_close(&root, &task, Some(&source), None).is_err());
