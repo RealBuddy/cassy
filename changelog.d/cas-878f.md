@@ -1,0 +1,3 @@
+### Fixed — Database
+
+- **A read-only production login recorded on the old shared role is remade** — Was: once Cassy had made its read-only role on a production Neon branch, every later attempt to remake the login failed because the branch then had two roles and `neonctl connection-string` refused to choose one. Workers in that project were told the login was still being prepared indefinitely and never got `.env.cas-prod-ro`. Now: Cassy connects as the branch's owner role (`neondb_owner`, else the only role that is not a Cassy read-only login or a Data API role), so the login is remade under the per-root role and the next worker task start writes the env file.
