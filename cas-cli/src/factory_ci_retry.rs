@@ -1,4 +1,5 @@
-//! Durable, supervisor-authorized retries of parked merges refused only for CI.
+//! Durable, supervisor-authorized retries of merges refused only for CI or
+//! held behind a target's in-flight gate run (GH #2833).
 //! The daemon runs these off its control loop. A retry re-enters worktree_merge
 //! with the original options, and never grants an override or relaxes its gates.
 use std::path::{Path, PathBuf};
@@ -41,6 +42,25 @@ pub(crate) struct Retry {
     /// queued this merge; it lands once that run finishes.
     #[serde(default)]
     pub gate_hold: Option<String>,
+    /// GH #2833: set on a gate-held merge with no parked delivery. It resumes
+    /// through normal admission bound to `sha`; `task` is then only its key.
+    #[serde(default)]
+    pub unparked: Option<Unparked>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Unparked {
+    /// The task the merge request named, if any.
+    pub task_id: Option<String>,
+}
+
+impl Retry {
+    fn task_id(&self) -> Option<&str> {
+        match &self.unparked {
+            Some(unparked) => unparked.task_id.as_deref(),
+            None => Some(self.task.as_str()),
+        }
+    }
 }
 
 pub(crate) const CI_CANCELLED_STOP: &str =
@@ -67,7 +87,6 @@ pub(crate) fn arm(root: &Path, request: &Retry) -> Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
     serde_json::to_writer(std::io::Write::by_ref(&mut temporary), request)?;
     temporary.as_file().sync_all()?;
-    // A gate hold waits on the target's run, not this delivery's own CI.
     if request.gate_hold.is_none()
         && crate::factory_delivery_wake::full_sha(&request.ci_sha)
         && let Ok(supervisor) = crate::store::open_agent_store(root)?.get(&request.supervisor)
@@ -156,7 +175,7 @@ fn notice(root: &Path, request: &Retry, detail: &str, red: bool) -> Result<()> {
             request.task, request.sha
         ),
         worker,
-        Some(&request.task),
+        request.task_id(),
     );
     crate::store::open_prompt_queue_store(root)?.enqueue_idempotent(
         &format!("lifecycle-wake:{key}"),
@@ -383,36 +402,39 @@ async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bo
         return Ok(true);
     };
     let tasks = crate::store::open_task_store(root)?;
-    let task = match tasks.get(&request.task) {
-        Ok(task) => task,
-        Err(cas_store::StoreError::NotFound(_)) => {
-            notice(root, request, "the parked task no longer exists", false)?;
+    let task = if request.unparked.is_some() { None } else {
+        let task = match tasks.get(&request.task) {
+            Ok(task) => task,
+            Err(cas_store::StoreError::NotFound(_)) => {
+                notice(root, request, "the parked task no longer exists", false)?;
+                return Ok(true);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if task.is_terminal() {
+            landing_notice(root, request, &supervisor)?;
             return Ok(true);
         }
-        Err(error) => return Err(error.into()),
+        if let Some((receipt, transaction)) =
+            cas_store::get_latest_worker_delivery(root, &request.task)?
+            && receipt.commit_sha == request.sha
+            && matches!(
+                transaction.state,
+                cas_types::WorkerDeliveryState::Merged
+                    | cas_types::WorkerDeliveryState::CloseReady
+                    | cas_types::WorkerDeliveryState::Delivered
+            )
+        {
+            landing_notice(root, request, &supervisor)?;
+            return Ok(true);
+        }
+        // request_changes or a newer park already owns the next action. Retiring
+        // this obsolete intent is not a worker blocker, even after its timeout.
+        if task.status != cas_types::TaskStatus::AwaitingMerge
+            || task.deliverables.factory_branch_anchor.as_deref() != Some(&request.sha)
+        { return Ok(true); }
+        Some(task)
     };
-    if task.is_terminal() {
-        landing_notice(root, request, &supervisor)?;
-        return Ok(true);
-    }
-    if let Some((receipt, transaction)) =
-        cas_store::get_latest_worker_delivery(root, &request.task)?
-        && receipt.commit_sha == request.sha
-        && matches!(
-            transaction.state,
-            cas_types::WorkerDeliveryState::Merged
-                | cas_types::WorkerDeliveryState::CloseReady
-                | cas_types::WorkerDeliveryState::Delivered
-        )
-    {
-        landing_notice(root, request, &supervisor)?;
-        return Ok(true);
-    }
-    // request_changes or a newer park already owns the next action. Retiring
-    // this obsolete intent is not a worker blocker, even after its timeout.
-    if task.status != cas_types::TaskStatus::AwaitingMerge
-        || task.deliverables.factory_branch_anchor.as_deref() != Some(&request.sha)
-    { return Ok(true); }
     if expired(request) {
         notice(
             root,
@@ -422,7 +444,8 @@ async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bo
         )?;
         return Ok(true);
     }
-    let source = source_matches(request);
+    // An unparked source may be local only; admission checks its exact tip.
+    let source = if request.unparked.is_some() { Ok(true) } else { source_matches(request) };
     if matches!(source, Ok(false)) {
         notice(
             root,
@@ -482,7 +505,7 @@ async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bo
         .worktree_merge_checked(
             &request.worktree,
             request.force,
-            Some(&request.task),
+            request.task_id(),
             request.allow_trunk,
             request.cleanup,
             Some(request),
@@ -536,7 +559,7 @@ async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bo
             landing_notice(root, request, &supervisor)?;
             let queued = result.structured_content.as_ref().and_then(|data| data["reason"].as_str())
                 == Some(PR_MERGE_QUEUED);
-            let target_ref = if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
+            let target_ref = if task.as_ref().is_some_and(|task| task.delivery_mode == cas_types::DeliveryMode::LocalMerge) {
                 format!("refs/heads/{}", request.target)
             } else {
                 format!("refs/remotes/origin/{}", request.target)
@@ -551,9 +574,10 @@ async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bo
             }
             let close_held = result.content.iter().any(|content| matches!(content,
                 rmcp::model::ContentBlock::Text(text) if text.text.contains("Merge landed; close held")));
+            let Some(task_id) = request.task_id() else { return Ok(true) };
             tasks
                 .append_note(
-                    &request.task,
+                    task_id,
                     &format!(
                         "Automatic CI merge retry completed for {} on {}.{}",
                         request.sha,
@@ -586,7 +610,8 @@ async fn reopened_merge_intent_retires_without_worker_blocker_cas_ae2c() {
     let request = Retry { task: task.id, worktree: "worker".into(), branch: "factory/worker".into(),
         sha: "a".repeat(40), ci_sha: "a".repeat(40), target: "epic/train".into(), repo: temp.path().into(),
         supervisor: supervisor.id, session: "ci-retry".into(), force: false, allow_trunk: false,
-        cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false, gate_hold: None };
+        cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false, gate_hold: None,
+        unparked: None };
     assert!(attempt(&root, &request, false).await.unwrap());
     assert!(crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap().is_empty());
 }

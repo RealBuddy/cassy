@@ -4317,7 +4317,6 @@ impl CasCore {
         supervisor_override: bool,
         reason: Option<&str>,
     ) -> Result<CallToolResult, McpError> {
-        // Only the G-178 gate-run hold accepts this override.
         let override_reason = reason.filter(|_| supervisor_override);
         crate::async_runtime::heap_future(|| {
             self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, None, override_reason, false)
@@ -5136,6 +5135,7 @@ impl CasCore {
                     ci_rerun: Vec::new(),
                     fast_lane: fast_lane_head.is_some(),
                     gate_hold: None,
+                    unparked: None,
                 };
                 match crate::factory_ci_retry::arm(&cas_root, &request) {
                     Ok(()) => {
@@ -5172,34 +5172,37 @@ impl CasCore {
                         gate_hold: Some(run.head.clone()),
                         ..expected.clone()
                     }),
-                    None => scoped_task.as_deref()
-                        .filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge)
-                        .zip(parked_source_tip.as_deref())
-                        .and_then(|(task, source_sha)| {
-                            let supervisor = self.resolve_live_supervisor_authority().ok()?;
-                            let session = supervisor.factory_session.clone()?;
-                            self.has_server_internal_identity(&supervisor.id).then(|| crate::factory_ci_retry::Retry {
-                                task: task.id.clone(), worktree: id.to_string(),
-                                branch: worktree.branch.clone(), sha: source_sha.to_string(),
-                                ci_sha: branch_ci_state.sha().to_string(),
-                                target: worktree.parent_branch.clone(), repo: cwd.clone(),
-                                supervisor: supervisor.id.clone(), session,
-                                force, allow_trunk, cleanup,
-                                armed_at: Some(chrono::Utc::now()),
-                                ci_rerun: Vec::new(),
-                                fast_lane: fast_lane_head.is_some(),
-                                gate_hold: Some(run.head.clone()),
-                            })
-                        }),
+                    None => parked_source_tip.as_deref().and_then(|source_sha| {
+                        let supervisor = self.resolve_live_supervisor_authority().ok()?;
+                        let session = supervisor.factory_session.clone()?;
+                        let parked = scoped_task.as_deref()
+                            .is_some_and(|task| task.status == cas_types::TaskStatus::AwaitingMerge);
+                        self.has_server_internal_identity(&supervisor.id).then(|| crate::factory_ci_retry::Retry {
+                            task: task_id.map_or_else(|| format!("merge-{source_sha}"), str::to_string),
+                            worktree: id.to_string(),
+                            branch: worktree.branch.clone(), sha: source_sha.to_string(),
+                            ci_sha: branch_ci_state.sha().to_string(),
+                            target: worktree.parent_branch.clone(), repo: cwd.clone(),
+                            supervisor: supervisor.id.clone(), session,
+                            force, allow_trunk, cleanup,
+                            armed_at: Some(chrono::Utc::now()),
+                            ci_rerun: Vec::new(),
+                            fast_lane: fast_lane_head.is_some(),
+                            gate_hold: Some(run.head.clone()),
+                            unparked: (!parked).then(|| crate::factory_ci_retry::Unparked {
+                                task_id: task_id.map(str::to_string),
+                            }),
+                        })
+                    }),
                 };
                 let (queued, data) = match request.map(|request| crate::factory_ci_retry::arm(&cas_root, &request).map(|()| request)) {
                     Some(Ok(request)) => (
                         format!("Queued {} at {}: when the run finishes, every merge queued for {} lands back-to-back, each through its own gates.",
-                            request.task, request.sha, request.target),
+                            request.branch, request.sha, request.target),
                         Some(serde_json::json!({"reason": super::gate_hold::GATE_HOLD_QUEUED})),
                     ),
                     Some(Err(error)) => (format!("The queued merge could not be saved ({error}); retry after the run finishes."), None),
-                    None => ("Not queued: only a parked task under a live supervisor queues; retry after the run finishes.".to_string(), None),
+                    None => ("Not queued: only a live supervisor's merge of a resolvable source queues; retry after the run finishes.".to_string(), None),
                 };
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,

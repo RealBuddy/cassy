@@ -1879,7 +1879,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
 }
 
 /// GH #2833: a push into a branch cancels the gate run on its main-bound PR.
-/// Merges into that branch queue while the run is in flight, land back-to-back
+/// Merges into that branch, parked or not, queue while the run is in flight, land back-to-back
 /// once it finishes, and a supervisor override with a reason lands at once.
 #[tokio::test]
 async fn merges_queue_behind_in_flight_gate_run_gh2833() {
@@ -1895,6 +1895,7 @@ if [ "$1 $2 $5 $6" = 'pr list --head epic/gate' ]; then
   printf '[{"url":"https://github.com/org/gatehold/pull/7","headRefOid":"%s"}]\n' "$(git ls-remote origin refs/heads/epic/gate | cut -f1)"
   exit 0
 fi
+if [ "$1 $2" = 'pr list' ]; then echo '[]'; exit 0; fi
 sha=$(printf '%s' "$4" | sed -n 's#.*/commits/\([0-9a-f]*\)/check-runs$#\1#p')
 if [ -n "$sha" ] && ! grep -qx -e all -e "$sha" "$CAS_GATE_HOLD_GREEN"; then
   printf '%s\n' '{"check_runs":[{"name":"Fast Validation","status":"in_progress","conclusion":null}]}'
@@ -1916,11 +1917,34 @@ fi
             &repo, &cas_root, &supervisor_id, worker, selector, "epic/gate", &format!("{worker}.txt"), false,
         ).await);
     }
+    // An in-progress task's explicit merge has no parked delivery.
+    let unparked_path = cas_root.join("worktrees").join("gatefour");
+    run_git(&["worktree", "add", "-b", "factory/gatefour", unparked_path.to_str().unwrap(), "epic/gate"], &repo.root);
+    std::fs::write(unparked_path.join("gatefour.txt"), "unparked change\n").unwrap();
+    run_git(&["add", "gatefour.txt"], &unparked_path);
+    run_git(&["commit", "-m", "unparked delivery commit"], &unparked_path);
+    run_git(&["push", "origin", "factory/gatefour"], &repo.root);
+    register_delivery_agent(&cas_root, "gatefour-worker-session", "gatefour", AgentRole::Worker, "gatehold-factory");
+    let mut unparked = Task::new("cas-gatefour-unparked".into(), "Unparked delivery".into());
+    unparked.status = TaskStatus::InProgress;
+    unparked.depth = TaskDepth::Light;
+    unparked.assignee = Some("gatefour".into());
+    unparked.deliverables.work_target = Some(WorkTarget {
+        repo_selector: selector.into(),
+        target_branch: "epic/gate".into(),
+    });
+    open_task_store(&cas_root).unwrap().add(&unparked).unwrap();
+    let mut queue: Vec<(String, String, String)> = deliveries[..2].iter()
+        .map(|(task_id, receipt)| (task_id.clone(), receipt.source_branch.clone(), receipt.commit_sha.clone()))
+        .collect();
+    queue.push((unparked.id.clone(), "factory/gatefour".into(), git_stdout(&repo.root, &["rev-parse", "factory/gatefour"])));
+
     let origin = repo.root.join(".git/test-origin.git");
     let origin_tip = || git_stdout(&origin, &["rev-parse", "refs/heads/epic/gate"]);
     let head = origin_tip();
-    // The PR's gate run is now in flight on `head`; each parked source is green.
-    let sources: String = deliveries.iter().map(|(_, receipt)| format!("{}\n", receipt.commit_sha)).collect();
+    let sources: String = deliveries.iter().map(|(_, receipt)| format!("{}\n", receipt.commit_sha))
+        .chain(std::iter::once(format!("{}\n", queue[2].2)))
+        .collect();
     std::fs::write(&green, &sources).unwrap();
     let merge = |task_id: &str, source: &str| {
         let mut merge = coord_req("worktree_merge");
@@ -1932,9 +1956,9 @@ fi
     let session = "gatehold-factory";
     let retry = |task_id: &str| cas_root.join("merge-ci-retries").join(format!("{task_id}.json"));
 
-    for (task_id, receipt) in &deliveries[..2] {
+    for (task_id, branch, _) in &queue {
         let queued = delivery_service(&cas_root, &supervisor_id)
-            .factory(Parameters(merge(task_id, &receipt.source_branch))).await.unwrap_err();
+            .factory(Parameters(merge(task_id, branch))).await.unwrap_err();
         assert!(cas::gates::codes_in(&queued.message).contains(&"G-178"), "{queued:?}");
         assert_eq!(queued.data.as_ref().and_then(|data| data["reason"].as_str()), Some("gate_hold_queued"), "{queued:?}");
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(retry(task_id)).unwrap()).unwrap();
@@ -1942,18 +1966,15 @@ fi
     }
     cas::factory_ci_retry::retry_pending(&cas_root, session).await.unwrap();
     assert_eq!(origin_tip(), head, "nothing pushes while the gate run is in flight");
-    assert!(deliveries[..2].iter().all(|(task_id, _)| retry(task_id).exists()));
+    assert!(queue.iter().all(|(task_id, _, _)| retry(task_id).exists()));
 
-    // The run finishes: one daemon pass lands the whole queue, although the
-    // first landing starts a new run on the moved head.
     std::fs::write(&green, format!("{sources}{head}\n")).unwrap();
     cas::factory_ci_retry::retry_pending(&cas_root, session).await.unwrap();
-    for (task_id, receipt) in &deliveries[..2] {
+    for (task_id, _, sha) in &queue {
         assert!(!retry(task_id).exists(), "{task_id} must land in the released batch");
-        assert!(cas_git_is_ancestor(&origin, &receipt.commit_sha, &origin_tip()), "{task_id} must be published");
+        assert!(cas_git_is_ancestor(&origin, sha, &origin_tip()), "{task_id} must be published");
     }
 
-    // A new run is in flight on the batch's head; an override merges now.
     let (task_id, receipt) = &deliveries[2];
     let mut forced = merge(task_id, &receipt.source_branch);
     forced.supervisor_override = Some(true);
