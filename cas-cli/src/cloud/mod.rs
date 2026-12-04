@@ -24,6 +24,9 @@ mod coordinator;
 pub(crate) mod rate_limit;
 pub(crate) mod shutdown;
 pub mod peer_claims;
+pub mod crown;
+#[cfg(test)]
+mod crown_tests;
 pub mod epic_split;
 pub mod device;
 // T5: capability-gated cloud embeddings for distilled knowledge pages.
