@@ -59,11 +59,13 @@ pub(crate) fn publish_capacity(root: &Path, agent: &mut cas_types::Agent) {
 }
 
 /// Machine-wide live workers, keyed by project so every surface that states
-/// the limit can also say whose workers fill it.
+/// the limit can also say whose workers fill it. Workers whose only task awaits
+/// a merge verdict are idle by design: they are counted apart and fill no slot.
 #[derive(Debug, Default)]
 pub(crate) struct LiveWorkers {
     by_project: std::collections::BTreeMap<String, usize>,
     project_workers: usize,
+    parked: usize,
 }
 
 impl LiveWorkers {
@@ -96,8 +98,19 @@ impl LiveWorkers {
         let breakdown = if projects.is_empty() { String::new() } else { format!(": {}", projects.join(", ")) };
         let project = config.project_max_workers().map(|limit| format!("; project {}/{limit}", self.project_workers))
             .unwrap_or_default();
-        format!("{}/{} live on this machine{breakdown}{project}", self.total(), config.machine_max_workers())
+        let parked = if self.parked == 0 { String::new() } else { format!("; {} parked awaiting merge", self.parked) };
+        format!("{}/{} live on this machine{breakdown}{project}{parked}", self.total(), config.machine_max_workers())
     }
+}
+
+/// Idle until a verdict: a delivery awaits merge and no other task is assigned.
+/// A bounced task is `InProgress` again, so the worker counts from that moment.
+fn is_parked(tasks: &dyn cas_store::TaskStore, agent: &cas_types::Agent) -> bool {
+    use cas_types::TaskStatus::{AwaitingMerge, Blocked, InProgress, Open};
+    let owners = [agent.name.as_str(), agent.id.as_str()];
+    let assigned = |statuses: &[cas_types::TaskStatus]| tasks.ids_by_assignees_and_statuses(&owners, statuses);
+    assigned(&[Open, InProgress, Blocked]).is_ok_and(|ids| ids.is_empty())
+        && assigned(&[AwaitingMerge]).is_ok_and(|ids| !ids.is_empty())
 }
 
 /// A store's project is the directory holding its `.cas`.
@@ -134,29 +147,35 @@ pub(crate) fn live_workers(root: &Path) -> Result<LiveWorkers, String> {
     let mut workers = HashMap::new();
     for root in roots {
         let agents = crate::store::open_agent_store(&root).map_err(|error| error.to_string())?;
+        let tasks = crate::store::open_task_store_local(&root).ok();
         for agent in agents.list(None).map_err(|error| error.to_string())? {
             if agent.machine_id.as_deref().is_none_or(|id| id == machine)
                 && crate::mcp::tools::service::agent_liveness::is_live_factory_worker(&agent)
             {
+                let parked = tasks.as_deref().is_some_and(|tasks| is_parked(tasks, &agent));
                 workers.insert(
                     (agent.factory_session.unwrap_or_else(|| root.display().to_string()), agent.name),
-                    (project_label(&root), root == project_root),
+                    (project_label(&root), root == project_root, parked),
                 );
             }
         }
     }
     // A real pane process covers the registration gap; dead metadata names do not.
     for session in sessions {
-        let project = session_projects.get(&session.name).cloned()
+        let (label, local) = session_projects.get(&session.name).cloned()
             .unwrap_or_else(|| (session.name.clone(), false));
         for worker in session.metadata.workers {
             if worker.pid.is_some_and(crate::mcp::daemon::pid_alive) {
-                workers.entry((session.name.clone(), worker.name)).or_insert_with(|| project.clone());
+                workers.entry((session.name.clone(), worker.name)).or_insert_with(|| (label.clone(), local, false));
             }
         }
     }
     let mut live = LiveWorkers::default();
-    for (project, local) in workers.into_values() {
+    for (project, local, parked) in workers.into_values() {
+        if parked {
+            live.parked += 1;
+            continue;
+        }
         *live.by_project.entry(project).or_default() += 1;
         live.project_workers += usize::from(local);
     }
@@ -1241,6 +1260,43 @@ mod tests {
         let state: String = conn.query_row("SELECT state FROM peer_message_outbox", [], |r| r.get(0)).unwrap();
         assert_eq!(state, "abandoned");
         assert_eq!(server.received_requests().await.unwrap().iter().filter(|r| r.method == "POST").count(), 1);
+    }
+
+    #[test]
+    fn workers_parked_awaiting_merge_free_their_slot_until_the_task_bounces_cas_d4c8() {
+        use cas_types::TaskStatus::{AwaitingMerge, InProgress, Open};
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        let project = env.home().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let root = crate::store::init_cas_dir(&project).unwrap();
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let assign = |id: &str, owner: &str, status: cas_types::TaskStatus| {
+            let mut task = cas_types::Task::new(id.into(), id.into());
+            (task.assignee, task.status) = (Some(owner.into()), status);
+            tasks.add(&task).unwrap();
+        };
+        for (name, work) in [("parked", vec![AwaitingMerge]), ("queued", vec![AwaitingMerge, Open])] {
+            let mut worker = cas_types::Agent::new(name.into(), name.into());
+            worker.role = cas_types::AgentRole::Worker;
+            agents.register(&worker).unwrap();
+            for (index, status) in work.into_iter().enumerate() { assign(&format!("{name}-{index}"), name, status); }
+        }
+        let mut config = crate::config::Config::load(&root).unwrap();
+        config.user_max_workers = Some(2);
+
+        // Cap 2, one worker holding real work: the parked one frees its slot.
+        let live = live_workers(&root).unwrap();
+        assert_eq!((live.total(), live.parked), (1, 1));
+        assert!(live.refusal(&config, 1).is_none());
+
+        // The parked task bounces: its worker counts again and the next spawn is refused.
+        let mut bounced = tasks.get("parked-0").unwrap();
+        bounced.status = InProgress;
+        tasks.update(&bounced).unwrap();
+        let live = live_workers(&root).unwrap();
+        assert_eq!((live.total(), live.parked), (2, 0));
+        assert!(live.refusal(&config, 1).is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]
