@@ -899,3 +899,33 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 - An unsupported harness offers no choices, and a pairing without input rights sees its permission reason.
 - Busy panes and operator drafts refuse injection; uncertain outcomes never automatically replay mutations.
 - A destructive confirmation can be cancelled without a command frame, and Raw output keeps its existing keyboard route.
+
+### HUB-J28 · See who holds the project crown and pass it on
+
+- **Entry:** `/commander/`, one project led by supervisors on two paired machines, desktop and 390 px
+- **Goal:** see which supervisor holds the project crown, see when a silent holder is about to lose it, and pass it to another supervisor with one confirmation
+- **Touches:** `hub-web/src/project-crown.ts`, `hub-web/src/conversation-list.ts`, `hub-web/src/project-navigation.ts`, `hub-web/src/team-view.ts`, `hub-web/src/main.ts`, `hub-web/src/fleet-permissions.ts`, `hub-web/src/styles.css`, `cas-cli/src/hub/mod.rs`
+- **Suite:** `hub-web/e2e/journeys/project-crown.journey.ts`
+- **Gaps:** the hub is a protocol double: it moves the crown at once, where a real holder on another account keeps its name until its next heartbeat. Rust tests own the crown rule and the `bestow_crown` operation.
+
+#### Steps
+
+1. The holder's row wears the one crown
+2. The operator's pairing is offered Bestow on every other supervisor
+3. Bestow asks once, naming both supervisors, and Cancel keeps the crown
+4. Pass the crown from the keyboard
+5. A silent holder counts down, calmly until the last two minutes
+6. The crown is named where its holder's row is not
+
+#### Expected experience
+
+- One crown per project card, on the holder's row after its name; no other row carries a mark. The row's spoken name says it holds the crown.
+- A holder that renews shows no countdown. Once it is silent the countdown follows the machine name, wrapping under the name where the line is too short, and changes each minute; it takes the warning colour only under two minutes.
+- Bestow appears on every other reachable supervisor only for a pairing with `factory:manage`. Its one confirmation names both supervisors, focuses Cancel first, and sends one `bestow_crown` operation; the crown then moves, focus lands on the new holder and a status region says who holds it.
+- Bestow is its own target at desktop and 390 px, clear of the row's time and of End session, which stays on the row's own line as its power glyph.
+
+#### Edge paths
+
+- A pairing without `factory:manage` is never offered Bestow.
+- A search or filter that hides the holder's row leaves the card naming the holder; Team names the holder too.
+- A refused or failed bestow says so beside the row and leaves the crown where it was.

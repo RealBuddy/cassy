@@ -2,6 +2,9 @@ import type { FleetAgent } from "./fleet-ops";
 import { workerProgress, workerState, releaseProgress, statusClass, statusLabel, type OperatorAction, type ProgressTask, type ReleaseEpic } from "./progress-model";
 import { releaseHeader } from "./progress-view";
 import { avatarLetters, providerAvatarMarkup, type AvatarState } from "./provider-mark";
+import { crownCountdownMarkup, crownMarkup, updateCrownCountdowns } from "./project-crown";
+import { escapeHtml } from "./cloud-brand";
+import type { ProjectCrown } from "./types";
 
 export interface TeamSnapshot {
   readonly roster?: readonly string[];
@@ -14,6 +17,8 @@ export interface TeamSnapshot {
   readonly actions: readonly OperatorAction[];
   readonly stale?: string;
   readonly unavailable?: string;
+  /** The project's crown, when a hub reports one. */
+  readonly crown?: ProjectCrown;
 }
 
 /** The avatar dot repeats the pill's state as a mark; the pill still says it in words. */
@@ -57,6 +62,15 @@ export function updateTeamElapsed(root: HTMLElement, now = Date.now()): void {
     const minutes = Math.floor((now - at) / 60_000);
     node.textContent = minutes < 60 ? `${minutes}m on task` : `${Math.floor(minutes / 60)}h ${minutes % 60}m on task`;
   }
+  updateCrownCountdowns(root, now);
+}
+
+/** A renewal moves the countdown's times without remounting the panel. */
+function syncCrownTimes(root: HTMLElement, crown: ProjectCrown | undefined): void {
+  const node = root.querySelector<HTMLElement>(".team-crown [data-crown-passes]");
+  if (!node || !crown) return;
+  node.dataset.crownRenewed = crown.renewed_at;
+  node.dataset.crownPasses = crown.passes_at;
 }
 
 /** Pure rendering of the same session-scoped model used by Tasks & progress. */
@@ -79,8 +93,9 @@ export function renderTeam(root: HTMLElement, snapshot: TeamSnapshot, openAttent
   // Heartbeats and raw activity are not rendered. They cannot remount lanes,
   // restart their animation, or replace a control under the pointer.
   const signature = JSON.stringify([snapshot.actions, snapshot.stale, snapshot.unavailable, release,
+    snapshot.crown?.holder, snapshot.crown?.machine,
     workers.map(worker => [worker.name, worker.work, workerState(worker, snapshot.tasks), lanes.find(lane => lane.worker === worker)?.reason, worker.agent?.harness, worker.agent?.model, worker.agent?.task_started_at, worker.agent?.recent_trail, worker.agent?.route])]);
-  if (root.dataset.signature === signature) { updateTeamElapsed(root); return; }
+  if (root.dataset.signature === signature) { syncCrownTimes(root, snapshot.crown); updateTeamElapsed(root); return; }
   root.dataset.signature = signature;
   const text = (tag: string, value: string, className?: string): HTMLElement => {
     const node = document.createElement(tag); node.textContent = value; if (className) node.className = className; return node;
@@ -99,6 +114,11 @@ export function renderTeam(root: HTMLElement, snapshot: TeamSnapshot, openAttent
   const head = document.createElement("div"); head.className = "team-head"; head.append(heading, notice);
   const routes = routeSummary(workers.map(worker => worker.agent));
   if (routes) head.append(text("p", routes, "team-routes"));
+  if (snapshot.crown && !snapshot.unavailable) {
+    const crown = document.createElement("p"); crown.className = "team-crown"; crown.dataset.testid = "team-crown";
+    crown.innerHTML = `${crownMarkup()}<span class="team-crown-name">${escapeHtml(snapshot.crown.holder)}</span><span class="team-crown-machine">${escapeHtml(snapshot.crown.machine)}</span>${crownCountdownMarkup(snapshot.crown)}`;
+    head.append(crown);
+  }
   root.replaceChildren(head);
   if (snapshot.unavailable) { root.append(text("p", snapshot.unavailable, "team-empty")); return; }
   root.append(releaseHeader(document, release));

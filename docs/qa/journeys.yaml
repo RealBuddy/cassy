@@ -3567,6 +3567,9 @@ invariants:
   HUB-J27-GOAL:
     statement: The operator chooses curated supervisor controls from slash input or the header on desktop and phone, confirms destructive commands, and reads a truthful outcome.
     check: Run HUB-J27 in supervisor-commands.journey.ts at desktop and 390 px; read exact semantic command frames, confirmation flags and mutation counts from the double, and retain real native acceptance evidence separately.
+  HUB-J28-GOAL:
+    statement: One project card shows one crown on its holder, a countdown once the holder is silent, and Bestow on every other supervisor only for a pairing with factory:manage; one confirmation naming both supervisors moves the crown through a single bestow_crown operation.
+    check: Run HUB-J28 in project-crown.journey.ts; read the crown count per card, the countdown state under the faked clock, the absence of Bestow without factory:manage, hit-tested Bestow targets at desktop and 390 px, and the one bestow_crown operation with its status from the double.
   HUB-J27-NATIVE-IDLE-COMMANDS:
     statement: An empty Claude prompt after native turn completion accepts Exit and Reload Cassy on the first request despite old busy prose or background repaint; local command receipts never start a model turn or appear as raw XML in the thread or preview.
     check: Run the cas-99e7 HUB-J27 part and conversations Vitest case, the supervisor command runtime tests and latest Claude turn observation regression. Verify an active turn queues the command without typing (cas-4e11) while drafts and modals still refuse; retain actual PTY admission and one semantic command frame per request.
@@ -4314,6 +4317,7 @@ journeys:
   - hub-web/src/conversation-history.ts
   - hub-web/src/conversation-list.ts
   - hub-web/src/project-navigation.ts
+  - hub-web/src/project-crown.ts
   - hub-web/src/conversation-store.ts
   - hub-web/src/conversation-view.ts
   - hub-web/src/dormant-visibility.ts
@@ -6211,6 +6215,37 @@ journeys:
     basis: New controls; no production traffic attribution yet.
   spec: hub-web/e2e/journeys/supervisor-commands.journey.ts
   catalog_gaps: Browser outcomes use a protocol double; Rust security tests and disposable Claude/Codex runs prove native mappings and observations.
+
+- id: HUB-J28
+  name: See who holds the project crown and pass it on
+  status: live
+  kind: commander
+  entry:
+    url: /commander/
+    trigger: Open Commander paired to two machines whose supervisors lead one project, at desktop or 390 px.
+  steps:
+  - The holder's row wears the one crown
+  - The operator's pairing is offered Bestow on every other supervisor
+  - Bestow asks once, naming both supervisors, and Cancel keeps the crown
+  - Pass the crown from the keyboard
+  - A silent holder counts down, calmly until the last two minutes
+  - The crown is named where its holder's row is not
+  goal: The operator sees which supervisor holds a project's crown, when a silent holder will lose it, and passes it on with one confirmation.
+  owner_groups: [commander_runtime]
+  owners:
+  - hub-web/src/project-crown.ts
+  - hub-web/src/project-crown.brief.md
+  - hub-web/e2e/journeys/project-crown.journey.ts
+  edge_paths:
+  - A pairing without factory:manage is never offered Bestow.
+  - A search that hides the holder's row leaves the card naming the holder; Team names the holder too.
+  - A refused or failed bestow says so beside the row and leaves the crown where it was.
+  invariants: [HUB-J28-GOAL]
+  traffic:
+    share_pct: null
+    basis: New control; no production traffic attribution yet.
+  spec: hub-web/e2e/journeys/project-crown.journey.ts
+  catalog_gaps: The hub is a protocol double that moves the crown at once; Rust tests own the crown rule and the bestow_crown operation.
 
 - id: CLI-ACCOUNTING-GRIDS
   name: Validate and render accounting report entries

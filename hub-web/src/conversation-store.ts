@@ -384,6 +384,12 @@ export function validCachedSession(raw: unknown): HubSession | undefined {
       session.supervisor_build = { state, ...(typeof version === "string" ? { version } : {}) };
     }
   }
+  if (row.crown && typeof row.crown === "object") {
+    const { holder, machine, renewed_at, passes_at, held_by_session } = row.crown as Record<string, unknown>;
+    if (typeof holder === "string" && typeof machine === "string" && typeof renewed_at === "string" && typeof passes_at === "string" && typeof held_by_session === "boolean") {
+      session.crown = { holder, machine, renewed_at, passes_at, held_by_session };
+    }
+  }
   return session;
 }
 

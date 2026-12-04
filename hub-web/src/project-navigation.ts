@@ -3,13 +3,14 @@ import { machineVersionMarkup, machineVersionSkew } from "./machine-version";
 import { splitBar } from "./progress-view";
 import { plainTextMarkdown } from "./markdown-renderer";
 import { ConversationList, machineName, mostRecentConversation, rowProjectName, type ConversationRow } from "./conversation-list";
+import { crownCountdownMarkup, crownMarkup, holdsCrown, projectCrown } from "./project-crown";
 
 export interface NavigationMachine { id: string; label: string; online?: boolean; runtime?: string; installed?: string; latestRelease?: string }
 type Filter = "all" | "needs-you" | `machine:${string}`;
 type Open = (row: ConversationRow, event?: MouseEvent) => void;
 type End = (row: ConversationRow) => Promise<void>;
-interface Options { machines?: readonly NavigationMachine[]; searchActive?: boolean; reload?: (row: ConversationRow) => void; resume?: (row: ConversationRow) => void }
-interface Card { node: HTMLElement; heading: HTMLElement; toggle: HTMLButtonElement; chips: HTMLElement; chipMarkup?: string; summary: HTMLElement; summaryKey?: string; body: HTMLElement; rows: ConversationList }
+interface Options { machines?: readonly NavigationMachine[]; searchActive?: boolean; reload?: (row: ConversationRow) => void; resume?: (row: ConversationRow) => void; bestow?: (row: ConversationRow) => Promise<void>; canBestow?: (row: ConversationRow) => boolean }
+interface Card { node: HTMLElement; heading: HTMLElement; toggle: HTMLButtonElement; chips: HTMLElement; chipMarkup?: string; summary: HTMLElement; summaryKey?: string; crown: HTMLElement; body: HTMLElement; rows: ConversationList }
 const COLLAPSED_KEY = "commander.collapsed-projects";
 const needsYou = (row: ConversationRow) => row.attention > 0 || row.needsYou === true;
 const projectName = (row: ConversationRow) => rowProjectName(row) || row.supervisor;
@@ -178,10 +179,11 @@ export class ProjectNavigation {
         const chips = document.createElement("div"); chips.className = "project-machine-chips";
         header.append(toggle, chips);
         const summary = document.createElement("p"); summary.className = "project-card-summary";
+        const crown = document.createElement("p"); crown.className = "project-card-crown"; crown.dataset.testid = "project-card-crown";
         const body = document.createElement("div"); body.className = "project-card-rows"; body.id = `project-rows-${encodeURIComponent(key)}`;
         toggle.setAttribute("aria-controls", body.id);
-        node.append(heading, header, summary, body);
-        card = { node, heading, toggle, chips, summary, body, rows: new ConversationList() };
+        node.append(heading, header, summary, crown, body);
+        card = { node, heading, toggle, chips, summary, crown, body, rows: new ConversationList() };
         this.cards.set(key, card);
       }
       const name = projectName(members[0]!);
@@ -247,8 +249,15 @@ export class ProjectNavigation {
       // The card supplies the heading; the row primitive supplies the row,
       // marks and controls. No second group wrapper is needed inside it.
       const shared = new Set(sorted.filter((row, index) => sorted.findIndex(other => other.machineId === row.machineId) !== index).map(row => row.machineId));
-      const nested = sorted.map((row) => ({ ...row, showCodename: shared.has(row.machineId), showSupervisorName: true, supervisorState: needsYou(row) ? "needs-you" as const : row.supervisorState ?? (row.machine_online === false ? "offline" as const : "idle" as const), group: { key, label, size: sorted.length, first: false, active: sorted.length > 1 && row === newest } }));
-      card.rows.render(card.body, nested, open, end, options.reload, options.resume);
+      // One crown per card: on the holder's row, or named here when that row is not in this list.
+      const crown = projectCrown(members);
+      const holder = crown ? sorted.find(row => holdsCrown(row.crown, crown)) : undefined;
+      const crownMarkupNow = crown && !holder ? `${crownMarkup()}<span class="project-card-crown-name">${escapeHtml(crown.holder)}</span><span class="project-card-crown-machine">${escapeHtml(crown.machine)}</span>${crownCountdownMarkup(crown)}` : "";
+      if (card.crown.innerHTML !== crownMarkupNow) card.crown.innerHTML = crownMarkupNow;
+      card.crown.hidden = !crownMarkupNow;
+      const offered = (row: ConversationRow) => crown && row !== holder && row.machine_online !== false && row.supervisorState !== "offline" && !row.unreachable && options.canBestow?.(row) ? crown : undefined;
+      const nested = sorted.map((row) => ({ ...row, crownHeld: row === holder ? crown : undefined, canBestow: offered(row), showCodename: shared.has(row.machineId), showSupervisorName: true, supervisorState: needsYou(row) ? "needs-you" as const : row.supervisorState ?? (row.machine_online === false ? "offline" as const : "idle" as const), group: { key, label, size: sorted.length, first: false, active: sorted.length > 1 && row === newest } }));
+      card.rows.render(card.body, nested, open, end, options.reload, options.resume, options.bestow);
       ordered.push(card.node);
     }
     if (!ordered.length && rows.length) {

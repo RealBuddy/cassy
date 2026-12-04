@@ -3530,6 +3530,61 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card .conversation-when { font-family: var(--font-mono); }
 .project-card .conversation-marks { grid-column: 4; grid-row: 1; display: inline-flex; align-items: center; gap: var(--space-1); }
 .project-card .conversation-preview { grid-column: 2 / -1; -webkit-line-clamp: 1; line-clamp: 1; max-height: 1.4em; font-size: var(--fs-xs); }
+/* Project crown: the holder's one mark, the only accent on its row. The countdown is evidence until under two minutes. */
+.project-crown { position: relative; top: -3px; flex: none; width: 14px; height: 14px; color: var(--color-verdict); }
+.crown-countdown { flex: none; color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-ui); white-space: nowrap; }
+.crown-countdown::before { content: "· "; color: var(--ink-mid); font-weight: var(--weight-regular); }
+.crown-countdown[data-crown-state="quiet"] { display: none; }
+.crown-countdown[data-crown-state="urgent"] { color: var(--warn-text); font-weight: var(--weight-medium); }
+.project-card-crown, .team-crown { display: flex; align-items: center; gap: var(--space-1); min-width: 0; margin: 0; color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/var(--line-ui) var(--font-ui); }
+.project-card-crown { padding: 0 var(--space-2) var(--space-1); }
+.project-card-crown[hidden] { display: none; }
+.project-card-crown-name, .team-crown-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: var(--weight-medium); }
+.project-card-crown-machine, .team-crown-machine { flex: none; }
+.project-card-crown-machine::before, .team-crown-machine::before { content: "· "; }
+.team-head .team-crown { flex-basis: 100%; margin-top: var(--space-1); }
+/* A crowned or bestowable line is short: its unused Most recent slot gives way before the machine name. */
+.project-card .conversation-row.bestowable .conversation-session-slot[aria-hidden="true"], .project-card .conversation-who:has(> .project-crown) > .conversation-session-slot[aria-hidden="true"] { flex-shrink: 10000000; }
+/* A silent holder reads "name, crown, machine, passes in N min": on one line where it fits, else the countdown wraps under the name inside the avatar's height. The separator sits left of the clip edge at a line start, so a wrapped countdown starts clean. */
+.project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) { flex-wrap: wrap; row-gap: 0; margin-left: -7px; clip-path: inset(0 0 0 5px); }
+.project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) > .conversation-role { margin-left: 7px; }
+.project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) > .conversation-session-slot[aria-hidden="true"] { display: none; }
+.project-card .conversation-who > .crown-countdown { position: relative; margin-left: 7px; }
+.project-card .conversation-who > .crown-countdown::before { position: absolute; right: 100%; width: 11px; text-align: center; content: "·"; }
+/* Bestow is a trailing column of a non-holder's row; its one confirmation opens under the row. */
+.project-card .conversation-row.bestowable { padding-right: 76px; }
+.conversation-bestow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: 0 var(--space-2) var(--space-2); color: var(--ink-mid); font-size: var(--fs-xs); }
+.conversation-bestow button { font: var(--weight-medium) var(--fs-xs)/1.3 var(--font-ui); }
+.conversation-bestow-ask { min-height: 28px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink-mid); }
+.conversation-bestow-ask:hover { background: var(--bg-hover); color: var(--ink); }
+.conversation-bestow[data-state="idle"] { position: relative; height: 0; margin: 0; }
+.conversation-bestow[data-state="idle"] .conversation-bestow-ask { position: absolute; right: var(--space-2); bottom: var(--space-1); }
+/* A card that offers Bestow keeps every row to one line at any width: End session is its power glyph in a trailing column, as on a phone, and steps aside while Bestow asks its question. With a pointer the glyph's target is 32px, so the narrower desktop card keeps room for the machine name. */
+.project-card-rows:has(.conversation-bestow) .conversation-row.endable { padding-right: 48px; }
+.project-card-rows:has(.conversation-bestow) .conversation-row.bestowable.endable { padding-right: 112px; }
+.conversation-row.endable + .conversation-bestow[data-state="idle"] .conversation-bestow-ask { right: 44px; }
+.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] { position: relative; height: 0; margin: calc(-1 * var(--space-1)) 0 0; }
+.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask { position: absolute; right: var(--space-2); bottom: -1px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-pill); color: var(--ink-mid); }
+.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask:hover { background: var(--bg-hover); color: var(--state-crit); }
+.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-icon { display: block; }
+.project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-label { display: none; }
+.conversation-bestow:not([data-state="idle"]) + .conversation-end[data-state="idle"] { display: none; }
+.conversation-bestow-cancel, .conversation-bestow-confirm { min-width: 7.5em; padding: 3px 10px; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink-mid); }
+.conversation-bestow-confirm { border-color: currentColor; color: var(--color-verdict); }
+.conversation-bestow-question { flex-basis: 100%; color: var(--ink); }
+.conversation-bestow-error { flex-basis: 100%; color: var(--state-crit); }
+@media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
+  .conversation-bestow[data-state="idle"] .conversation-bestow-ask { min-width: 60px; min-height: var(--rail-item-min); }
+  .project-card-rows:has(.conversation-bestow) .conversation-row.endable { padding-right: 56px; }
+  .project-card-rows:has(.conversation-bestow) .conversation-row.bestowable.endable { padding-right: 124px; }
+  .conversation-row.endable + .conversation-bestow[data-state="idle"] .conversation-bestow-ask { right: 56px; }
+  .project-card-rows:has(.conversation-bestow) .conversation-end[data-state="idle"] .conversation-end-ask { right: 6px; bottom: var(--space-1); width: 44px; height: 44px; }
+  .conversation-bestow-cancel, .conversation-bestow-confirm { min-height: 36px; padding-inline: 14px; }
+}
+@media (forced-colors: none) and (prefers-reduced-motion: no-preference) {
+  .conversation-row[data-crown-arrived] .project-crown { animation: crown-settles 320ms var(--motion-easing); }
+  @keyframes crown-settles { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+}
 .conversation-filters { display: flex; flex: none; gap: var(--space-1); min-width: 0; }
 .conversation-filters[hidden] { display: none; }
 /* Search keeps a usable width; the Needs you pill wraps beneath it before squeezing it. */

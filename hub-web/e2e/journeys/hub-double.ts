@@ -44,6 +44,8 @@ export type Session = {
   mcp_version?: string;
   installed_version?: string;
   mcp_reload_needed?: boolean;
+  /** The project crown as this machine last saw it; bestow_crown moves it. */
+  crown?: import("../../src/types").ProjectCrown;
 };
 
 export type Machine = { id: string; label: string; sessions: Session[] };
@@ -151,7 +153,7 @@ export type FleetWorld = {
 /** The scope each operation needs, as the brief's S1-S3 hub checks it. */
 const OPERATION_SCOPE: Record<string, string> = {
   request_merge: "message-send", focus_epic: "factory-operate", spawn_workers: "factory-operate", set_worker_hold: "factory-operate",
-  assign_task: "factory-operate", recycle_worker: "factory-manage", shutdown_workers: "factory-manage",
+  assign_task: "factory-operate", recycle_worker: "factory-manage", shutdown_workers: "factory-manage", bestow_crown: "factory-manage",
 };
 
 /** GET /v1/projects rows as the real hub serves them (hub/projects.rs). */
@@ -683,9 +685,10 @@ export class HubDouble {
       this.observed();
       await route.fulfill({ status, json });
     };
+    const kind = String(body.op?.kind ?? "");
+    if (kind === "bestow_crown") return this.bestowCrown(machineId, session, body.op_id, answer);
     const fleet = this.options.fleet?.[session];
     if (!fleet) return answer(404, { error: "unknown_session" });
-    const kind = String(body.op?.kind ?? "");
     const scope = OPERATION_SCOPE[kind];
     if (!scope) return answer(400, { error: "invalid_operation", detail: `unknown operation ${kind}` });
     if (!this.scopesFor(machineId).includes(scope)) return answer(403, { error: "scope_denied", required_scope: scope.replace("-", ":") });
@@ -738,6 +741,25 @@ export class HubDouble {
     await answer(200, { op_id: body.op_id, outcome });
     // FleetChanged: every connected device refetches status.
     await this.emitMachineEvent(machineId, "fleet_changed", session).catch(() => undefined);
+  }
+
+  /**
+   * bestow_crown as ops/fleet.rs answers it: the crown moves to this session's
+   * supervisor, and every machine's sessions of that project report the move.
+   */
+  private async bestowCrown(machineId: string, session: string, opId: string, answer: (status: number, json: Record<string, unknown>) => Promise<void>): Promise<void> {
+    if (!this.scopesFor(machineId).includes("factory-manage")) return answer(403, { error: "scope_denied", required_scope: "factory:manage" });
+    const target = this.machine(machineId).sessions.find((item) => item.name === session);
+    if (!target) return answer(404, { error: "not_found" });
+    const machine = this.machine(machineId).label.split(" · ")[0]!;
+    const unchanged = target.crown?.held_by_session === true;
+    const moved = { holder: target.supervisor, machine, renewed_at: this.stamp(0), passes_at: this.stamp(15 * 60_000) };
+    if (!unchanged) {
+      for (const each of this.options.machines) {
+        for (const row of each.sessions) if (row.project_dir === target.project_dir) row.crown = { ...moved, held_by_session: row === target };
+      }
+    }
+    await answer(200, { op_id: opId, outcome: { kind: "bestow_crown", holder: target.supervisor, machine, unchanged } });
   }
 
   /**
