@@ -1,10 +1,3 @@
-//! `cas violet draft` against a loopback fake of the hub's Dispatch routes.
-//!
-//! The fake speaks the hub's wire contract (create answers 201 with upload
-//! URLs, PUT stores raw bytes and echoes size and hash, GET returns the staged
-//! copy) and records every request, so each test proves what reached the hub
-//! and what never left the machine. Assertions are on codes, fields and bytes.
-
 use super::{ScriptedHub, run_cli_at, sha, write_file};
 use crate::cli::violet_cmd::hub::VioletError;
 use serde_json::{Value, json};
@@ -17,17 +10,14 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 const TOKEN: &str = "cloud-bearer-fixture";
+const DRAFT_ID: &str = "0b1f6f0e-3c1a-4a52-9d7e-5a7f1c2e8b44";
 const PDF: &[u8] = b"%PDF-1.4 weekly report bytes";
 const TEXT: &str = "Weekly report attached. Everything shipped on time.";
 
-/// What the fake hub does instead of the happy path.
 #[derive(Clone, Default)]
 struct Behavior {
-    /// Replaces the create answer.
     create: Option<(u16, Value)>,
-    /// Replaces every PUT answer.
     put: Option<(u16, Value)>,
-    /// Bytes the hub serves back as the staged copy, whatever was sent.
     staged: Option<Vec<u8>>,
 }
 
@@ -54,14 +44,14 @@ fn created(base: &str, body: &[u8]) -> Value {
         .enumerate()
         .map(|(index, file)| {
             let mut upload = file.clone();
-            upload["upload_url"] = json!(format!("{base}/api/notify/drafts/d1/files/{index}?k=cap"));
+            upload["upload_url"] = json!(format!("{base}/api/notify/drafts/{DRAFT_ID}/files/{index}?k=cap"));
             upload
         })
         .collect();
     json!({
-        "draft_id": "d1", "preview_text": request["text"],
-        "preview_url": format!("{base}/notify/d/d1?k=cap"),
-        "channel": "C0EXTERNAL", "audience": "external",
+        "draft_id": DRAFT_ID, "preview_text": request["text"],
+        "preview_url": format!("{base}/notify/d/{DRAFT_ID}?k=cap"),
+        "channel": "C0EXTERNAL", "audience": "client",
         "expires_at": "2026-12-04T20:30:00.000Z", "file_uploads": uploads,
     })
 }
@@ -132,7 +122,6 @@ impl Drop for FakeHub {
     }
 }
 
-/// A machine logged in to Cassy Cloud with [`TOKEN`], and its project root.
 fn logged_in() -> (crate::test_support::TestEnvGuard, TempDir, PathBuf) {
     let env = crate::test_support::TestEnvGuard::temp_home();
     let temp = TempDir::new().unwrap();
@@ -173,8 +162,12 @@ fn a_draft_with_a_file_is_created_uploaded_read_back_and_returns_the_preview_lin
 
     assert_eq!(
         hub.requests(),
-        [("POST", "/api/notify/drafts"), ("PUT", "/api/notify/drafts/d1/files/0"), ("GET", "/api/notify/drafts/d1/files/0")]
-            .map(|(method, path)| (method.to_string(), path.to_string())),
+        [
+            ("POST", "/api/notify/drafts".to_string()),
+            ("PUT", format!("/api/notify/drafts/{DRAFT_ID}/files/0")),
+            ("GET", format!("/api/notify/drafts/{DRAFT_ID}/files/0")),
+        ]
+        .map(|(method, path)| (method.to_string(), path)),
     );
     let seen = hub.seen.lock().unwrap();
     assert_eq!(seen[0].authorization.as_deref(), Some(format!("Bearer {TOKEN}").as_str()));
@@ -188,7 +181,7 @@ fn a_draft_with_a_file_is_created_uploaded_read_back_and_returns_the_preview_lin
     assert_eq!(seen[1].authorization, None, "the bearer goes to the create route only");
     drop(seen);
 
-    assert!(output.contains(&format!("{}/notify/d/d1?k=cap", hub.url)), "{output}");
+    assert!(output.contains(&format!("{}/notify/d/{DRAFT_ID}?k=cap", hub.url)), "{output}");
     assert!(output.contains("3:30 PM ET"), "{output}");
     assert!(!output.contains(TOKEN), "the token is never printed");
     assert!(!output.contains("files/0"), "upload URLs carry the capability and are never printed");
@@ -197,7 +190,7 @@ fn a_draft_with_a_file_is_created_uploaded_read_back_and_returns_the_preview_lin
     result.unwrap();
     let receipt: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(receipt["ok"], true);
-    assert_eq!(receipt["draft_id"], "d1");
+    assert_eq!(receipt["draft_id"], DRAFT_ID);
     assert_eq!(receipt["expires_at_et"], "3:30 PM ET");
     assert_eq!(receipt["files"][0]["sha256"], sha(PDF));
     assert_eq!(receipt["files"][0]["verified"], true);
@@ -219,6 +212,7 @@ fn a_draft_the_hub_would_refuse_never_leaves_the_machine() {
         (long.as_str(), vec![], "draft_text_too_long"),
         ("Details at https://example.com/report", vec![], "draft_text_has_link"),
         ("See www.example.com for details", vec![], "draft_text_has_link"),
+        ("Details at example.xyz/report", vec![], "draft_text_has_link"),
         ("Write to team@example.com", vec![], "draft_text_has_link"),
         ("Thanks @daniel for the review", vec![], "draft_text_has_mention"),
         ("Heads up <!here> the release is out", vec![], "draft_text_has_mention"),
@@ -237,7 +231,6 @@ fn a_draft_the_hub_would_refuse_never_leaves_the_machine() {
             assert!(hub.requests().is_empty(), "a refused draft reached the hub: {text:?}");
         }
     }
-    // Only the final, valid draft reached the hub: one create, one upload, one read back.
     assert_eq!(hub.requests().len(), 3);
 }
 
@@ -271,7 +264,7 @@ fn hub_refusals_and_a_missing_login_keep_their_codes() {
         (401, json!({"ok": false, "code": "unauthorized"}), "draft_unauthorized"),
         (403, json!({"ok": false, "code": "channel_not_allowed"}), "channel_not_allowed"),
         (500, json!({"unexpected": true}), "draft_refused"),
-        (201, json!({"draft_id": "d1"}), "hub_bad_response"),
+        (201, json!({"draft_id": DRAFT_ID}), "hub_bad_response"),
     ] {
         let hub = FakeHub::start(Behavior { create: Some((status, body)), ..Behavior::default() });
         let (_, result) = run_draft(&hub, &root, TEXT, &[], false);

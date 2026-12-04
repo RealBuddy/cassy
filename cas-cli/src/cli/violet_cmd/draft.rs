@@ -53,9 +53,12 @@ pub struct DraftArgs {
     pub url: String,
 }
 
+/// Schemes, `<…>` links, mail and tel, `www.` hosts, bare hosts on a common
+/// TLD, and any dotted host followed by a path (`example.xyz/report`). A bare
+/// `name.ext` on an uncommon TLD is a filename, not a link.
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)<[a-z][\w+.\-]*:[^<>\s|]+(?:\|[^<>\n]*)?>|\b[a-z][\w+.\-]*://\S+|\b(?:mailto|tel):\S+|\bwww\.[a-z0-9\-]+\.[a-z]{2,}|\b(?:[a-z0-9\-]+\.)+(?:com|org|net|io|dev|app|co|ai|us|uk|ly|gov|edu|info|biz)\b(?::\d+)?(?:/\S*)?",
+        r"(?i)<[a-z][\w+.\-]*:[^<>\s|]+(?:\|[^<>\n]*)?>|\b[a-z][\w+.\-]*://\S+|\b(?:mailto|tel):\S+|\bwww\.[a-z0-9\-]+\.[a-z]{2,}|\b(?:[a-z0-9\-]+\.)+(?:com|org|net|io|dev|app|co|ai|us|uk|ly|gov|edu|info|biz)\b(?::\d+)?(?:/\S*)?|\b(?:[a-z0-9\-]+\.)+[a-z]{2,}(?::\d+)?/\S*",
     )
     .expect("link pattern")
 });
