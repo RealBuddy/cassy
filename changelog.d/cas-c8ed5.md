@@ -1,0 +1,3 @@
+### Added — Factory
+
+- **Claude workers get exact definitions and post-edit type errors in TypeScript and Python projects** — Was: a worker working in a TypeScript or Python project searched by text and learned of a type error only from a later build or test run. Now: the worker settings file enables Anthropic's `typescript-lsp` or `pyright-lsp` plugin for a project holding TypeScript/JavaScript or Python files, giving go-to-definition, references and a diagnostic after each edit; other languages and harnesses are unchanged. `cas doctor` names a missing server binary or an uninstalled plugin with the command that closes it (the plugin stays inactive until both are in place; spawning is unaffected).

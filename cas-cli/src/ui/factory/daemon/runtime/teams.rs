@@ -962,10 +962,20 @@ impl TeamsManager {
             std::fs::create_dir_all(parent)?;
         }
         let mut body = Self::worker_settings_contents();
+        let cas_root = crate::store::find_cas_root().ok();
+        // cas-c8ed5: the project's language-server plugin, so a worker gets
+        // exact definitions and a diagnostic after each edit.
+        if let Some(plugins) = cas_root
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .and_then(crate::claude_lsp::enabled_plugins)
+        {
+            body["enabledPlugins"] = plugins;
+        }
         // cas-3751a: the launch adds the checkout's exact paths to this block
         // and removes the launch inputs.
-        if let Some((sandbox, launch)) = crate::store::find_cas_root().ok().and_then(|root| {
-            crate::worker_sandbox_profile::worker_sandbox_settings(&root, Some(session), worker)
+        if let Some((sandbox, launch)) = cas_root.as_deref().and_then(|root| {
+            crate::worker_sandbox_profile::worker_sandbox_settings(root, Some(session), worker)
         }) {
             body["sandbox"] = sandbox;
             body[cas_mux::worker_sandbox::LAUNCH_KEY] = launch;
@@ -3590,6 +3600,37 @@ mod tests {
         if let Some(dir) = worker_a_path.parent() {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// cas-c8ed5: the settings file a worker launches with enables the
+    /// language-server plugin of the project's language, and none for a
+    /// project without one (never rust-analyzer, which runs `cargo check`).
+    #[test]
+    fn worker_settings_enable_the_projects_language_server_plugin_cas_c8ed5() {
+        let mut env = TestEnvGuard::new();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut settings_for = |marker: &str| {
+            let project = tmp.path().join(marker.replace('.', "-"));
+            std::fs::create_dir_all(project.join(".cas")).expect("project .cas");
+            std::fs::write(project.join(marker), "").expect("marker");
+            env.set("CAS_ROOT", project.join(".cas"));
+            let path = project.join("worker-settings.json");
+            TeamsManager::write_worker_settings_to(&path, "session", "worker").expect("write settings");
+            serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).expect("read settings"))
+                .expect("json")
+        };
+
+        let typescript = settings_for("tsconfig.json");
+        assert_eq!(
+            typescript["enabledPlugins"],
+            serde_json::json!({ (crate::claude_lsp::TYPESCRIPT.plugin): true })
+        );
+        let python = settings_for("pyproject.toml");
+        assert_eq!(
+            python["enabledPlugins"],
+            serde_json::json!({ (crate::claude_lsp::PYTHON.plugin): true })
+        );
+        assert!(settings_for("Cargo.toml").get("enabledPlugins").is_none());
     }
 
     /// Dynamically-spawned workers go through `spawn_config_for` instead of
