@@ -3076,21 +3076,18 @@ impl CasCore {
         } else {
             task_store.update(&task)
         };
-        task.updated_at = match written {
-            Ok(stamp) => stamp,
-            Err(cas_store::StoreError::WriteGuardRefused(change)) => {
-                return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
-                    "VERIFICATION REQUIRED: task {} changed while this update was running ({change}), so update status=closed did not close it. \
-                     Use task action=close to request a review of the current report.",
-                    task.id
-                ))));
-            }
-            Err(e) => return Err(McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!("Failed to update: {e}")),
-                data: None,
-            }),
-        };
+        if let Err(cas_store::StoreError::WriteGuardRefused(change)) = &written {
+            return Ok(Self::tool_error(crate::gates::tag("G-68", format!(
+                "VERIFICATION REQUIRED: task {} changed while this update was running ({change}), so update status=closed did not close it. \
+                 Use task action=close to request a review of the current report.",
+                task.id
+            ))));
+        }
+        task.updated_at = written.map_err(|e| McpError {
+            code: ErrorCode::INTERNAL_ERROR,
+            message: Cow::from(format!("Failed to update: {e}")),
+            data: None,
+        })?;
 
         if let Some(audit) = retarget_rebind_event.as_ref() {
             record_source_rebind(&self.cas_root, &task.id, audit);
