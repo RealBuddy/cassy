@@ -1,3 +1,0 @@
-### Added — CLI
-
-- **`cas tools init` writes the project's tool manifest** — Was: which tools a project offers, who may use them and how far lived in `.mcp.json`, the Codex config, `proxy.toml`, the `[factory]` deny lists and the `cas integrate` skill files, and nothing showed where they disagreed. Now: `cas tools init` seeds `.cas/tools.toml` from those sources with each tool's purpose, access per role (none, read, copy or write), paved command and level, adds only tools the file lacks so hand edits stay, and prints every contradiction it finds (deny lists that drift between the user and project layers, a Neon project workers are not denied, a Neon or Vercel MCP server registered with a harness, a proxy server whose command cannot run) without writing any other file.
