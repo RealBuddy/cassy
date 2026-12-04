@@ -6088,6 +6088,9 @@ mod tests {
         held.notes = "ASSEMBLY_PROOF: head=abc result=PASS command=suite log=assembly.log".into();
         stores.task_store.update(&held).unwrap();
         assert!(refresh(&mut app).is_empty());
+        // Re-read before clearing: an update from a stale `updated_at` merges
+        // the stored notes back in (cas-3045), so the proof would survive.
+        let mut held = stores.task_store.get(&epic.id).unwrap();
         held.notes.clear();
         stores.task_store.update(&held).unwrap();
         assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssembleGatePipeline {
