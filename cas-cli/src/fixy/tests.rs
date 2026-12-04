@@ -409,7 +409,7 @@ impl Desk {
     }
 
     fn failures_noted(&self, id: &str) -> usize {
-        self.store.get(id).unwrap().notes.matches("Fixy write-back failed").count()
+        self.store.get(id).unwrap().notes.matches(writeback::FAILED_MARKER).count()
     }
 }
 

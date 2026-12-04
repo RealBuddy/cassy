@@ -21,6 +21,8 @@ use crate::config::Config;
 
 const STATE_FILE: &str = "fixy-writeback.json";
 const MAX_NOTE: usize = 1500;
+/// Marks each failure note left on a task.
+pub(super) const FAILED_MARKER: &str = "marker=fixy-writeback-failed";
 /// Fixy's upload limit.
 const MAX_UPLOAD: usize = 10 * 1024 * 1024;
 const REPORT_MIME: &str = "application/pdf";
@@ -157,7 +159,7 @@ pub fn push(
         let text = outcome.failed.join("; ");
         if entry.error.as_deref() != Some(text.as_str()) {
             let note = format!(
-                "[{}] Fixy write-back failed: {text}. It retries on the next `cas fixy sync`.",
+                "[{}] Fixy write-back failed: {text}. It retries on the next `cas fixy sync`. ({FAILED_MARKER})",
                 Utc::now().format("%Y-%m-%d %H:%M")
             );
             match store.append_note(&task.id, &note) {
