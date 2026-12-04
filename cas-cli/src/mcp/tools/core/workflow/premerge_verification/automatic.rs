@@ -2413,10 +2413,13 @@ echo '{"loggedIn":true}'
             let base = crate::config::resolved_factory_artifacts_root(None);
             let [evidence, _] = crate::config::factory_task_artifact_dirs(&root, &base, &task.id);
             assert!(body.contains(&evidence.display().to_string()), "{status}: {}", evidence.display());
-            let prompts = crate::store::open_prompt_queue_store(&root)
+            let prompts: Vec<_> = crate::store::open_prompt_queue_store(&root)
                 .unwrap()
                 .peek_all(20)
-                .unwrap();
+                .unwrap()
+                .into_iter()
+                .filter(|prompt| prompt.summary.as_deref() != Some("epic_close_held"))
+                .collect();
             if status == "approved" {
                 assert!(
                     super::super::tests::run(

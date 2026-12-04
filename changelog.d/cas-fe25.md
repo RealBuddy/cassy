@@ -1,0 +1,3 @@
+### Fixed — Epics
+
+- **An epic closes itself when its last child closes** — Was: an epic sat open at 100% until a supervisor closed it, and the close then refused on a retired owner session, a changelog or overview fragment a release had folded and deleted, a green default-branch CI run with skipped jobs, and a retired epic branch that needed a hand-typed receipt. Now: the supervisor's close of the last child runs the ordinary epic close, a restarted supervisor keeps the epics its predecessor owned, a release-folded fragment counts as delivered, skipped jobs only need a source receipt when they are a required check, and a retired epic branch is measured on the default branch. A real gap leaves the epic open and sends one notice that names it.

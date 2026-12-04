@@ -1219,7 +1219,7 @@ mod tests {
 
     #[test]
     fn completed_factory_turns_write_quality_events_without_commander_mirroring() {
-        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
         for cli in [cas_mux::SupervisorCli::Claude, cas_mux::SupervisorCli::Codex] {
             for role in [AgentRole::Supervisor, AgentRole::Worker] {
                 let temp = tempfile::tempdir().unwrap();
@@ -1247,6 +1247,14 @@ mod tests {
                 agent.metadata.insert(format!("{prefix}_account_dir"), account.to_string_lossy().into_owned());
                 agent.metadata.insert(format!("{prefix}_effort"), "high".into());
                 if role == AgentRole::Worker {
+                    // A lane spawn: the lane rides the real launch env into agent metadata.
+                    let launch = cas_mux::Mux::new(24, 80).build_add_worker_config(
+                        &agent.name, cwd.clone(), None, "supervisor", None,
+                        Some(cas_mux::WorkerSpec { cli, lane: Some("heavy".into()), ..Default::default() }));
+                    let lane = launch.env.iter().find(|(key, _)| key == "CAS_FACTORY_WORKER_LANE").map(|(_, lane)| lane.clone());
+                    env.set("CAS_FACTORY_WORKER_LANE", lane.expect("a lane spawn exports its lane"));
+                    crate::mcp::daemon::apply_factory_worker_metadata(&mut agent, None);
+                    env.remove("CAS_FACTORY_WORKER_LANE");
                     let tasks = crate::store::open_task_store_local(&root).unwrap();
                     let mut task = cas_types::Task::new("cas-held".into(), "held".into());
                     task.status = cas_types::TaskStatus::InProgress;
@@ -1335,13 +1343,15 @@ mod tests {
                 assert_eq!(payload["minutes"], 0.05);
                 // What the turn ran on and which task it was spent on, recorded at the producer.
                 let claude = cli == cas_mux::SupervisorCli::Claude;
-                assert_eq!(payload["spend"], serde_json::json!({
+                let mut spend = serde_json::json!({
                     "harness": if claude { "claude" } else { "codex" },
                     "model": if claude { "claude-opus-5-5" } else { "gpt-6.1-sol" },
                     "effort": if claude { "high" } else { "xhigh" },
                     "cached_input_tokens": 10,
                     "tool_windows_ms": [[1000, 2000]],
-                }));
+                });
+                if role == AgentRole::Worker { spend["lane"] = "heavy".into(); }
+                assert_eq!(payload["spend"], spend);
                 assert_eq!(turns[0].task_id.as_deref(), (role == AgentRole::Worker).then_some("cas-held"));
                 // An incremental incomplete turn cannot create a row; failed
                 // mutations, reads and outgoing status/receipt messages are no-op.

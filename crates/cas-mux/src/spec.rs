@@ -107,19 +107,37 @@ pub struct WorkerSpec {
     /// derived secure-storage policy.
     #[serde(default)]
     pub requester_secure_storage_dir: Option<String>,
+    /// The lane this spawn resolved from (`heavy`, `taste`, ...), or
+    /// `"explicit"` for a cli/model/effort recipe. `None` when the spawn
+    /// named neither. Rides to the worker's launch env, agent record and
+    /// turn spend so a report can split spend by lane (cas-d3d9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+}
+
+/// Claude, no model or effort override, nothing recorded. Write literals as
+/// `WorkerSpec { cli, ..Default::default() }` so a new field costs no edits.
+impl Default for WorkerSpec {
+    fn default() -> Self {
+        Self {
+            name: None,
+            cli: SupervisorCli::Claude,
+            model: None,
+            effort: None,
+            config_dir: None,
+            requester_config_dir: None,
+            requester_secure_storage_dir: None,
+            lane: None,
+        }
+    }
 }
 
 impl WorkerSpec {
     /// Construct the built-in default spec: Claude / no model / High effort.
     pub fn builtin_default() -> Self {
         Self {
-            name: None,
-            cli: SupervisorCli::Claude,
-            model: None,
             effort: Some(Effort::High),
-            config_dir: None,
-            requester_config_dir: None,
-            requester_secure_storage_dir: None,
+            ..Default::default()
         }
     }
 
@@ -142,11 +160,7 @@ impl WorkerSpec {
         Self {
             name: Some(name.to_string()),
             cli: SupervisorCli::Codex,
-            model: None,
-            effort: None,
-            config_dir: None,
-            requester_config_dir: None,
-            requester_secure_storage_dir: None,
+            ..Default::default()
         }
     }
 }
@@ -241,6 +255,7 @@ mod tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let json = serde_json::to_string(&spec).unwrap();
         assert!(

@@ -1308,6 +1308,7 @@ mod tests {
                 config_dir: None,
                 requester_config_dir: Some("~/.claude-requester".into()),
                 requester_secure_storage_dir: None,
+                ..Default::default()
             },
         );
         for (name, expected) in [
@@ -1362,6 +1363,7 @@ mod tests {
                 config_dir: Some("~/.claude-alt".to_string()),
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             },
         );
         app.mux.add_pane(worker_pane);
