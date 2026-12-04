@@ -56,10 +56,9 @@ count, rate), with or without a demo:
    `NOT VERIFIED` when the close names an owner by design. Reject the rest,
    naming the claim and the missing or ambiguous run.
 
-Ownership rule: workers run only the tests covering the lines they touched, with
-capped receipts at the delivered tip. The full suite runs once on the landing
-tree: in the merge queue, else CI, else one supervisor run per epic. Read
-receipts; never rerun a passing check.
+Ownership rule: test execution belongs to `worktree_merge`'s green-tip gate, which
+refuses a tip whose lane CI is pending or red. You judge code against the criteria
+and never wait for, request or reject for missing test receipts or lane CI status.
 
 ## Candidate fixture isolation
 
@@ -71,7 +70,7 @@ session keeps its factory binding.
 
 ## Counted verifier lane
 
-To run the task's tests yourself, use the counted verifier lane at the dispatch's bound head, never plain Cargo: `cas factory verifier-test --cas-root <cas root> --task-id <task-id> --dispatch-id <dispatch-id> --head <full bound head SHA> -- nextest run -p <crate> [--lib|--test <harness>] -E 'test(module::name)'`. Omit `--dispatch-id` only if the task has no dispatch. A "Waiting for build admission" refusal means retry later; if it persists, mark the item NOT VERIFIED with that reason instead of building another way.
+Running tests is never required of you. To reproduce one yourself, use the counted verifier lane at the dispatch's bound head, never plain Cargo: `cas factory verifier-test --cas-root <cas root> --task-id <task-id> --dispatch-id <dispatch-id> --head <full bound head SHA> -- nextest run -p <crate> [--lib|--test <harness>] -E 'test(module::name)'`. Omit `--dispatch-id` only if the task has no dispatch. A "Waiting for build admission" refusal means retry later; if it persists, mark the item NOT VERIFIED with that reason instead of building another way.
 
 ## Rule candidates
 
@@ -104,7 +103,7 @@ Back every finding with a command output or an exact line reference. Run tests o
 - A changed signature, field, export or public API: search its callers (`rg '<name>'`) and confirm they were updated.
 - Every new function, route, handler, command, tool, migration or config field is reachable: it has a call site or registration outside its definition. Test helpers, derive-required impls and exported library items are exempt.
 - Files that change together did: tests for changed logic, a migration for a schema change, route registration for a new endpoint, defaults and docs for new config.
-- Proof matches blast radius (ladder in the `verify-before-claim` skill: read → targeted test → integration or real run → user-path walk). A `risk=blast-radius` task needs each `proof_targets` entry at rung 3 or owned by the landing-tree full-suite run, plus one safety fact: what could break and why it did not. A missing safety fact is `incomplete_close_reason`, as is a "full suite" claim that ran fewer files or tests than the suite runs.
+- A `risk=blast-radius` task needs one safety fact: what could break and why it did not. A missing safety fact is `incomplete_close_reason`.
 
 ### Step 7: Honor the task's `execution_note`
 
