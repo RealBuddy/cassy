@@ -42,8 +42,8 @@ fn declares_no_required_checks(output: &GhApiOutput) -> bool {
 
 /// The checks the default branch requires. An empty list is GitHub saying the
 /// branch declares none (plan without protection, unprotected branch, or none
-/// configured): the caller then needs every check-run on the exact SHA to
-/// succeed. Any other failure to read them is an error.
+/// configured): the caller then needs no check-run on the exact SHA to fail, and
+/// at least one to succeed. Any other failure to read them is an error.
 fn required_checks(output: GhApiOutput) -> Result<Vec<RequiredCheck>, String> {
     let unavailable = "required-check metadata could not be read (API failure); cannot establish CI authority";
     if !output.success {
@@ -88,7 +88,7 @@ enum SkipPolicy {
     AcceptIntentionalSkips,
 }
 
-// gate-audit[skip_policy]: selector Parses target receipts for the exact-tree proof; skipped jobs still require matching successful source checks before G-71 accepts.
+// gate-audit[skip_policy]: selector Parses target receipts for the exact-tree proof; a skipped required check still needs a matching successful source check before G-71 accepts.
 fn completed_checks(
     output: GhApiOutput,
     sha: &str,
@@ -166,7 +166,7 @@ pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<
         &binary,
     ))?;
     let authority = if required.is_empty() {
-        "none declared, so every check-run succeeded".to_string()
+        "none declared, so every check-run succeeded or was skipped".to_string()
     } else {
         required
             .iter()
@@ -180,13 +180,20 @@ pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<
         SkipPolicy::AcceptIntentionalSkips,
     )?;
     require_coverage(&target, &required)?;
-    if target.iter().all(|run| conclusion(run) == Some("success")) {
+    if !target.iter().any(|run| conclusion(run) == Some("success")) {
+        return Err(format!("CI on {sha} has no successful post-merge check"));
+    }
+    let required_skips = target
+        .iter()
+        .filter(|run| {
+            conclusion(run) == Some("skipped")
+                && required.iter().any(|check| matches_required(run, check))
+        })
+        .collect::<Vec<_>>();
+    if required_skips.is_empty() {
         return Ok(format!(
             "CI check-runs on exact SHA {sha} passed required checks: {authority}"
         ));
-    }
-    if !target.iter().any(|run| conclusion(run) == Some("success")) {
-        return Err(format!("CI on {sha} has no successful post-merge check"));
     }
 
     // No ancestor search: only this merge's second parent may supply proof.
@@ -230,10 +237,7 @@ pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<
         SkipPolicy::RejectSkipped,
     )?;
     require_coverage(&proven, &required)?;
-    for skipped in target
-        .iter()
-        .filter(|run| conclusion(run) == Some("skipped"))
-    {
+    for skipped in required_skips {
         let app = skipped
             .pointer("/app/id")
             .and_then(Value::as_i64)
@@ -251,6 +255,6 @@ pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<
         }
     }
     Ok(format!(
-        "CI exact-tree receipt: merge={sha} source={source} tree={tree}; required checks passed: {authority}; all skipped jobs covered by successful source checks with the same name/app identity"
+        "CI exact-tree receipt: merge={sha} source={source} tree={tree}; required checks passed: {authority}; every skipped required check covered by a successful source check with the same name/app identity"
     ))
 }

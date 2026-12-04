@@ -14825,9 +14825,23 @@ fn epic_anchor_content_presence_inner(
     let DeliveryContentPresence::Dropped { paths } = &presence else {
         return (presence, None);
     };
+    // A release folds each owned fragment's final bytes and deletes the file.
+    // The producers above measure a path on each attributed commit, so an
+    // earlier draft of a rewritten fragment reads as dropped; the recorded
+    // anchor holds the bytes the release promoted. Supervisor decision
+    // (cas-7f95): an epic close accounts for its children's fragments too.
+    let (note, unpromoted) = without_promoted_changelog_fragments(repo, anchor, target, paths.clone(), &owners);
+    note.into_iter().for_each(PromotionAudit::record);
+    let (note, unpromoted) = without_promoted_doc_fragments(repo, anchor, target, unpromoted, &owners);
+    note.into_iter().for_each(PromotionAudit::record);
+    if unpromoted.is_empty() {
+        return (DeliveryContentPresence::Present { paths: paths.clone() }, None);
+    }
+    let presence = DeliveryContentPresence::Dropped { paths: unpromoted };
+    let DeliveryContentPresence::Dropped { paths } = &presence else {
+        return (presence, None);
+    };
     // cas-2ea6: the history-derived ledger is judged by regeneration.
-    // Supervisor decision (cas-7f95): an epic close also accounts for its
-    // children's changelog fragments.
     let (ledger_note, remaining) = without_regenerated_history(repo, anchor, target, paths.clone());
     if remaining.is_empty() {
         return (DeliveryContentPresence::Present { paths: paths.clone() }, ledger_note);
@@ -25081,6 +25095,15 @@ pub(crate) fn run_declared_pre_close_hook(
                 epic_branch,
                 &repo_context.target_branch,
             )
+            // A retired epic branch has no tip of its own: its children were
+            // proven on the target, whose tip then stands in for the receipt.
+            .or_else(|| {
+                (is_safe_git_refname(epic_branch)
+                    && resolve_branch_sha(receipt_repo, &preferred_diff_target_ref(receipt_repo, epic_branch))
+                        .is_none())
+                .then(|| resolve_branch_sha(receipt_repo, &live_target_ref))
+                .flatten()
+            })
         });
     let (execution_root, worktree_branch, task_tip, lint_parent) = match worker_worktree_path {
         Some(path) => {
@@ -32868,6 +32891,7 @@ esac
         let no_queue = r#"{"data":{"repository":{"mergeQueue":null}}}"#;
         let green = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]}"#;
         let red = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"failure"}]}"#;
+        let skipped_jobs = r#"{"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"},{"name":"deploy","status":"completed","conclusion":"skipped"}]}"#;
         let none = r#"{"check_runs":[]}"#;
         let refusal = |body: &str, message: &str, code: u16| {
             format!(
@@ -32897,6 +32921,7 @@ esac
             ("unprotected branch, green main", &unprotected, green, None, true),
             ("protected without status checks, green main", &no_status_checks, green, None, true),
             ("no required checks declared, green main", &none_declared, green, None, true),
+            ("plan answer, green main with skipped jobs", &plan, skipped_jobs, None, true),
             ("plan answer, exact-SHA proof, no CI", &plan, none, Some(true), true),
             ("plan answer, red main", &plan, red, None, false),
             ("plan answer, no CI at all", &plan, none, None, false),
@@ -37306,7 +37331,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
         const PROMOTER: &str = include_str!("../../../../../../../scripts/release_changelog.py");
         const ENTRY: &str = "- **Kept entry** — Was: lost at release. Now: kept.";
         // (fragment owner, how the target removes the fragment)
-        let build = |owner: &str, removal: &str| {
+        let build = |owner: &str, removal: &str, evolved: bool| {
             let dir = init_factory_repo("worker");
             let p = dir.path().to_path_buf();
             let fragment = format!("changelog.d/{owner}.md");
@@ -37327,6 +37352,12 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             git(&p, &["add", "-A"]);
             git(&p, &["commit", "-q", "-m", "changelog"]);
             git(&p, &["checkout", "-q", "-B", "factory/worker", "main"]);
+            if evolved {
+                write(&fragment, "### Fixed — Factory\n\n- **Draft entry** — Was: first. Now: first.\n");
+                write(&format!("docs/product-overview.d/{owner}.md"), "## Factory\n\n- A first draft.\n");
+                git(&p, &["add", "-A"]);
+                git(&p, &["commit", "-q", "-m", "cas-test1: draft fragments"]);
+            }
             write(&fragment, &format!("### Fixed — Factory\n\n{ENTRY}\n"));
             write(&format!("docs/product-overview.d/{owner}.md"), "## Factory\n\n- Fresh activity shows without a phase.\n");
             write(&format!("docs/qa/bug-families/{owner}-activity.yaml"), &format!("tasks:\n  - {owner}\nsummary: activity without a phase\n"));
@@ -37334,6 +37365,14 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             write("src/feature.rs", "pub fn feature() {}\n");
             git(&p, &["add", "-A"]);
             git(&p, &["commit", "-q", "-m", "cas-test1: feature and changelog fragment"]);
+            if evolved {
+                git(&p, &["checkout", "-q", "main"]);
+                write("unrelated.txt", "main moved on\n");
+                git(&p, &["add", "-A"]);
+                git(&p, &["commit", "-q", "-m", "unrelated main work"]);
+                git(&p, &["checkout", "-q", "factory/worker"]);
+                git(&p, &["merge", "--no-ff", "-q", "main", "-m", "Merge main into the delivery"]);
+            }
             let anchor = head_sha(&p);
             // The release happens on the train before main ever has the fragment.
             git(&p, &["checkout", "-q", "-b", "epic/release", "main"]);
@@ -37391,7 +37430,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             }
         };
 
-        let (dir, task, _, fragment, release) = build("cas-test1", "release");
+        let (dir, task, _, fragment, release) = build("cas-test1", "release", false);
         match run_factory_branch_merge_gate(&task, &base_req(&task.id), "main", dir.path()) {
             MergeStateGateOutcome::ProceedWithNote(note) => {
                 assert!(note.contains(&task.id) && note.contains(&fragment) && note.contains(&release[..12]), "{note}")
@@ -37414,11 +37453,11 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
         git(p, &["commit", "-q", "-am", "lose the promoted entry"]);
         refused(&dir, &task, &fragment, "a target that later loses the promoted entry");
 
-        let (dir, task, _, _, _) = build("cas-test1", "source drop");
+        let (dir, task, _, _, _) = build("cas-test1", "source drop", false);
         refused(&dir, &task, "src/feature.rs", "a real source drop beside promoted metadata");
-        let (dir, task, _, fragment, _) = build("cas-test1", "chore");
+        let (dir, task, _, fragment, _) = build("cas-test1", "chore", false);
         refused(&dir, &task, &fragment, "a non-release commit that deletes the fragment");
-        let (dir, task, _, fragment, _) = build("cas-test1", "older section");
+        let (dir, task, _, fragment, _) = build("cas-test1", "older section", false);
         refused(&dir, &task, &fragment, "a release that did not add the fragment's lines");
         assert!(
             matches!(
@@ -37431,7 +37470,7 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             "a release tag without the fragment's changelog lines stays dropped"
         );
 
-        let (dir, task, anchor, fragment, release) = build("cas-other", "release");
+        let (dir, task, anchor, fragment, release) = build("cas-other", "release", false);
         refused(&dir, &task, &fragment, "another task's fragment");
         let sibling = Task { id: "cas-other".into(), ..task.clone() };
         let (presence, note) = epic_anchor_content_presence(&task, &[task.clone(), sibling], dir.path(), &anchor, "main");
@@ -37439,6 +37478,16 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             matches!(presence, DeliveryContentPresence::Present { .. })
                 && note.as_deref().is_some_and(|note| note.contains("cas-other") && note.contains(&fragment) && note.contains(&release[..12])),
             "an epic close accepts its child's promoted fragment: {presence:?} {note:?}"
+        );
+
+        // cas-4f05: the worker rewrote its fragments after the first draft and
+        // handed off by merging main; the release folded only the final bytes.
+        let (dir, task, anchor, fragment, release) = build("cas-test1", "release", true);
+        let (presence, note) = epic_anchor_content_presence(&task, std::slice::from_ref(&task), dir.path(), &anchor, "main");
+        assert!(
+            matches!(presence, DeliveryContentPresence::Present { .. })
+                && note.as_deref().is_some_and(|note| note.contains(&fragment) && note.contains(&release[..12])),
+            "an epic close accepts a fragment the task rewrote before the release folded it: {presence:?} {note:?}"
         );
     }
 
@@ -44902,6 +44951,25 @@ mod zero_change_close_tests {
         .expect("an epic close must derive its merged branch tip without a receipt");
 
         assert_eq!(evidence.task_tip.as_deref(), Some(epic_tip.as_str()));
+    }
+
+    #[test]
+    fn epic_pre_close_derives_anchor_from_target_when_its_branch_is_retired_cas_fe25() {
+        let dir = init_worker_repo();
+        let p = dir.path();
+        git(p, &["checkout", "-q", "main"]);
+        std::fs::write(p.join("shipped.rs"), "pub fn shipped() {}\n").unwrap();
+        git(p, &["add", "shipped.rs"]);
+        git(p, &["commit", "-q", "-m", "feat: shipped child delivery"]);
+        let target_tip = head_sha(p);
+
+        let mut task = Task::new("cas-fe25-epic".to_string(), "retired epic".to_string());
+        task.task_type = TaskType::Epic;
+        task.branch = Some("epic/retired".to_string());
+        let evidence = run_declared_pre_close_hook(&task, &declared_main_context(p), None, None, false)
+            .expect("a retired epic branch derives its anchor from the target tip, no receipt needed");
+
+        assert_eq!(evidence.task_tip.as_deref(), Some(target_tip.as_str()));
     }
 
     #[test]
