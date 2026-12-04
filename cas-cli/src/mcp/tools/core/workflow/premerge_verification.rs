@@ -132,6 +132,34 @@ fn approved_delivery(
         && candidate.target_branch == target).then_some(dispatch)
 }
 
+/// What the supervisor's `worktree_merge` retry would do with this finished
+/// candidate: land an approved delivery, or dispatch the pre-merge reviewer.
+/// A hold that reports on its own (a live review of this tip, or a preparation
+/// that notifies when it ends) is success; anything else is a failure to report.
+fn continue_delivery(core: &CasCore, task: &Task, source: &str, candidate: &Candidate) -> Result<(), String> {
+    if let Some(dispatch) = approved_delivery(&core.cas_root, &task.id,
+        &candidate.source_branch, &candidate.source_sha, &candidate.target_branch)
+    {
+        return tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|e| e.to_string())
+            .and_then(|runtime| runtime.block_on(crate::async_runtime::heap_future(||
+                automatic::approved(core, &dispatch))).map_err(|e| e.message.to_string()))
+            .map(drop);
+    }
+    match core.prepare_premerge_verification(task, &candidate.repository, source, &candidate.target_branch) {
+        Err(error) => {
+            let reviewing = cas_store::get_latest_verification_dispatch(&core.cas_root, &task.id).ok().flatten()
+                .filter(|dispatch| matches!(dispatch.state,
+                    cas_types::VerificationDispatchState::Pending | cas_types::VerificationDispatchState::Claimed))
+                .and_then(|dispatch| candidate_for_dispatch(&core.cas_root, &dispatch).ok().flatten())
+                .is_some_and(|reviewed| reviewed.source_sha == candidate.source_sha);
+            let preparing = error.data.as_ref().is_some_and(|data| data["reason"] == "candidate_preparation_pending");
+            if reviewing || preparing { Ok(()) } else { Err(error.message.to_string()) }
+        }
+        Ok(_) => Err("no pre-merge review was dispatched".into()),
+    }
+}
+
 fn candidate_preparation_notice(
     core: &CasCore, task: &Task, source: &str, key: &str,
     result: &Result<Candidate, McpError>,
@@ -143,36 +171,25 @@ fn candidate_preparation_notice(
             || current.deliverables.factory_branch_anchor != task.deliverables.factory_branch_anchor
             || current.deliverables.work_target != task.deliverables.work_target
         { return Ok(()); }
-        if let Ok(candidate) = result
-            && let Some(dispatch) = approved_delivery(&core.cas_root, &task.id,
-                &candidate.source_branch, &candidate.source_sha, &candidate.target_branch)
-        {
-            let continued = tokio::runtime::Builder::new_current_thread().enable_all().build()
-                .map_err(|e| e.to_string())
-                .and_then(|runtime| runtime.block_on(crate::async_runtime::heap_future(||
-                    automatic::approved(core, &dispatch))).map_err(|e| e.message.to_string()));
-            match continued {
-                Ok(_) => return Ok(()),
-                Err(error) => tracing::warn!(task_id = %task.id, %error, "Approved merge continuation failed"),
-            }
-        }
-        let retry = format!("factory action=worktree_merge id={source} task_id={}", task.id);
-        let (kind, occurrence, detail) = match result {
-            Ok(candidate) => ("premerge_candidate_ready", format!("{}:{}:{}:{}", task.id,
-                candidate.source_sha, candidate.target_sha, candidate.context_digest),
-                format!("Candidate ready for {}. Retry {retry}. The immutable candidate is cached; publication still requires its exact review.", task.id)),
-            // Each failed attempt is its own occurrence: a retry resolves the
-            // same build key, and the idempotent queue dropped every failure
-            // after the first, so the held retry never resolved (GH #2106).
-            Err(error) => ("premerge_candidate_failed", format!("{key}:{}", uuid::Uuid::new_v4()), format!(
-                "Candidate preparation failed for {}: {}. Resolve the failure, then retry {retry}.", task.id,
-                crate::mcp::tools::service::agent_search_system::system::redact_known_credentials(&error.to_string()))),
+        let failure = match result {
+            Ok(candidate) => match continue_delivery(core, &current, source, candidate) {
+                Ok(()) => return Ok(()),
+                Err(error) => error,
+            },
+            Err(error) => error.to_string(),
         };
+        let retry = format!("factory action=worktree_merge id={source} task_id={}", task.id);
         let agents = core.open_agent_store().map_err(|e| e.to_string())?.list(None)
             .map_err(|e| e.to_string())?;
         let owner = core.get_agent_id().map_err(|e| e.to_string())?;
         let recipient = crate::supervisor_notices::resolve(&agents, Some(&owner), None);
-        crate::supervisor_notices::enqueue_with_context(&core.cas_root, &recipient, kind, &detail, &occurrence,
+        // Each failed attempt is its own occurrence: a retry resolves the
+        // same build key, and the idempotent queue dropped every failure
+        // after the first, so the held retry never resolved (GH #2106).
+        crate::supervisor_notices::enqueue_with_context(&core.cas_root, &recipient, "premerge_candidate_failed",
+            &format!("Merge candidate for {} failed: {}. Resolve the failure, then retry {retry}.", task.id,
+                crate::mcp::tools::service::agent_search_system::system::redact_known_credentials(&failure)),
+            &format!("{key}:{}", uuid::Uuid::new_v4()),
             Some(serde_json::json!({"task_id":task.id, "branch_tip":current.deliverables.factory_branch_anchor})))
             .map_err(|e| e.to_string())
     };
@@ -1860,13 +1877,8 @@ impl CasCore {
         ) {
             CandidatePreparation::Ready(result) => result,
             CandidatePreparation::Pending(_) => {
-                let next = if approved_delivery(&self.cas_root, &task.id, source, &source_sha, target).is_some() {
-                    "The approved merge continues automatically when preparation finishes and reports its outcome; do not retry".to_string()
-                } else {
-                    format!("A supervisor notice reports completion. Retry factory action=worktree_merge id={source} task_id={}; the immutable cache is reused and exact review is still required before publication", task.id)
-                };
                 let mut error = fail(format!(
-                    "task {}: candidate preparation continues in the background; merge held. {next}", task.id));
+                    "task {}: candidate preparation continues in the background; merge held. The merge continues automatically when preparation finishes (review starts, and its approval lands the delivery) and reports its outcome; do not retry", task.id));
                 error.data = Some(serde_json::json!({"reason": "candidate_preparation_pending"}));
                 Err(error)
             },
@@ -3320,6 +3332,48 @@ pub(crate) mod tests {
         format!("{heading}\n{}{body}\n{}footer\n", "filler\n".repeat(8), "filler\n".repeat(8))
     }
 
+    struct BatchDelivery {
+        _env: crate::test_support::TestEnvGuard,
+        dir: tempfile::TempDir,
+        root: PathBuf,
+        core: CasCore,
+        task: Task,
+        source: String,
+        target: String,
+    }
+
+    /// An awaiting-merge delivery whose standard review is required in batch mode.
+    fn batch_delivery(id: &str) -> BatchDelivery {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        run(repo, &["config", "user.name", "Fixture"]);
+        run(repo, &["config", "user.email", "fixture@example.invalid"]);
+        let target = commit_file(repo, ".gitignore", ".cas/\n", "base");
+        run(repo, &["checkout", "-q", "-b", "factory/w"]);
+        let source = commit_file(repo, "work.txt", "delivery\n", "delivery");
+        run(repo, &["checkout", "-q", "main"]);
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='fixture'\n[qa]\nmode='batch'\n[verification]\nenabled=true\n").unwrap();
+        env.set("CAS_ROOT", &root);
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        core.set_agent_id_for_testing("candidate-owner".into());
+        core.open_agent_store().unwrap().register(&cas_types::Agent::new_with_role(
+            "candidate-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
+        )).unwrap();
+        let mut task = Task::new(id.into(), "Slow immutable candidate".into());
+        task.origin_project = Some("fixture".into());
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.deliverables.factory_branch_anchor = Some(source.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() },
+            branch: "factory/w".into(), assignee: "worker".into(), base_sha: target.clone(),
+        });
+        core.open_task_store().unwrap().add(&task).unwrap();
+        BatchDelivery { _env: env, dir, root, core, task, source, target }
+    }
+
     fn approved_train_delivery(target: &str) -> ApprovedTrainDelivery {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let dir = tempfile::tempdir().unwrap();
@@ -3510,33 +3564,8 @@ pub(crate) mod tests {
     fn slow_candidate_build_returns_hold_and_reuses_cache_cas_352b() {
         use std::sync::mpsc;
         use std::time::Duration;
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        let dir = tempfile::tempdir().unwrap();
+        let BatchDelivery { _env, dir, root, core, task, source, target } = batch_delivery("cas-352b");
         let repo = dir.path();
-        run(repo, &["init", "-q", "-b", "main"]);
-        run(repo, &["config", "user.name", "Fixture"]);
-        run(repo, &["config", "user.email", "fixture@example.invalid"]);
-        let target = commit_file(repo, ".gitignore", ".cas/\n", "base");
-        run(repo, &["checkout", "-q", "-b", "factory/w"]);
-        let source = commit_file(repo, "work.txt", "delivery\n", "delivery");
-        run(repo, &["checkout", "-q", "main"]);
-        let root = crate::store::init_cas_dir(repo).unwrap();
-        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='fixture'\n[qa]\nmode='batch'\n[verification]\nenabled=true\n").unwrap();
-        env.set("CAS_ROOT", &root);
-        let core = CasCore::with_daemon(root.clone(), None, None);
-        core.set_agent_id_for_testing("candidate-owner".into());
-        core.open_agent_store().unwrap().register(&cas_types::Agent::new_with_role(
-            "candidate-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
-        )).unwrap();
-        let mut task = Task::new("cas-352b".into(), "Slow immutable candidate".into());
-        task.origin_project = Some("fixture".into());
-        task.status = cas_types::TaskStatus::AwaitingMerge;
-        task.deliverables.factory_branch_anchor = Some(source.clone());
-        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
-            work_target: cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() },
-            branch: "factory/w".into(), assignee: "worker".into(), base_sha: target.clone(),
-        });
-        core.open_task_store().unwrap().add(&task).unwrap();
         let digest = context_digest(&root, &task).unwrap();
         let key = bound_candidate_key(&task.id, &repo.canonicalize().unwrap(),
             "factory/w", &source, "main", &target, &digest, None).unwrap();
@@ -3585,17 +3614,36 @@ pub(crate) mod tests {
         assert_eq!(candidate.target_sha, target);
         assert_eq!(run(repo, &["rev-parse", "main"]), target);
         assert_eq!(run(repo, &["rev-parse", "factory/w"]), source);
-        assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_none());
-        let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(20).unwrap();
-        let ready: Vec<_> = rows.iter().filter(|row|
-            row.summary.as_deref() == Some("premerge_candidate_ready")).collect();
-        assert_eq!(ready.len(), 1);
-        assert_eq!(ready[0].target, "supervisor");
-        // Standard code in batch mode must get its review before publication.
+        // Standard code in batch mode must get its review before publication, and
+        // the finished background build dispatches it with no supervisor retry.
         assert_eq!(review_tier::tier_for_delivery(&task, repo).unwrap().tier,
             review_tier::VerificationTier::Standard);
-        assert!(core.prepare_premerge_verification(&task, repo, "factory/w", "main").is_err());
         assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_some());
+        let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(20).unwrap();
+        assert!(!rows.iter().any(|row| row.summary.as_deref() == Some("premerge_candidate_failed")), "{rows:?}");
+    }
+
+    /// cas-02d0: a finished background candidate starts its pre-merge review
+    /// itself; a delivery that moved meanwhile gets none, and a review that
+    /// cannot start is reported rather than dropped.
+    #[test]
+    fn finished_candidate_starts_review_unless_delivery_moved_cas_02d0() {
+        let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-02d0");
+        let candidate = core.build_verification_candidate(&task, dir.path(), "factory/w", "main",
+            context_digest(&root, &task).unwrap(), None).unwrap();
+        let count = |kind: &str| crate::store::open_prompt_queue_store(&root).unwrap().peek_all(20).unwrap()
+            .iter().filter(|row| row.summary.as_deref() == Some(kind)).count();
+        let started = || cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_some();
+        let mut moved = task.clone();
+        moved.status = cas_types::TaskStatus::Blocked;
+        candidate_preparation_notice(&core, &moved, "factory/w", "cas-02d0", &Ok(candidate.clone()));
+        assert!(!started(), "a moved delivery started a review");
+        candidate_preparation_notice(&core, &task, "no-such-branch", "cas-02d0", &Ok(candidate.clone()));
+        assert!(!started());
+        assert_eq!(count("premerge_candidate_failed"), 1, "the failed start was not reported");
+        candidate_preparation_notice(&core, &task, "factory/w", "cas-02d0", &Ok(candidate));
+        assert!(started(), "the finished candidate did not start its review");
+        assert_eq!(count("premerge_candidate_failed"), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
