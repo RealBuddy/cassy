@@ -352,6 +352,21 @@ impl NeonCli {
         Some(Self { program, api_key })
     }
 
+    /// The role to connect as on `branch_id`, from the branch's own role list.
+    async fn owner_role(&self, project_id: &str, branch_id: &str) -> Option<String> {
+        let text = self
+            .run(&["roles", "list", "--project-id", project_id, "--branch", branch_id])
+            .await
+            .ok()?;
+        let roles = json_in(&text)?;
+        let names: Vec<&str> = roles
+            .as_array()?
+            .iter()
+            .filter_map(|role| role.get("name")?.as_str())
+            .collect();
+        pick_owner_role(&names)
+    }
+
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         // cas-6a52: with no key and no stored login neonctl starts browser
         // OAuth, which opens a sign-in page on the operator's desktop and
@@ -430,9 +445,20 @@ impl NeonBranchApi for NeonCli {
     }
 
     async fn connection_string(&self, project_id: &str, branch_id: &str) -> Result<String, String> {
-        let text = self
+        let text = match self
             .run(&["connection-string", branch_id, "--project-id", project_id])
-            .await?;
+            .await
+        {
+            // cas-878f: the read-only role Cassy made is a second role on the
+            // branch, and this neonctl then refuses to choose one. Connect as
+            // the branch's owner instead.
+            Err(refusal) if refusal.contains("--role-name") => {
+                let role = self.owner_role(project_id, branch_id).await.ok_or(refusal)?;
+                self.run(&["connection-string", branch_id, "--project-id", project_id, "--role-name", &role])
+                    .await?
+            }
+            other => other?,
+        };
         extract_connection_string(&text)
             .ok_or_else(|| format!("neonctl connection-string returned no postgres:// URL for {branch_id}"))
     }
@@ -748,6 +774,25 @@ fn readonly_role(cas_root: &Path) -> String {
 pub fn is_readonly_role(name: &str) -> bool {
     name.strip_prefix(READONLY_ROLE_PREFIX)
         .is_some_and(|tag| tag.len() == 8 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The role to connect as on a branch with several: `neondb_owner`, else the only role that is
+/// neither one of Cassy's read-only logins (the shared `cas_readonly` of cas-f205's first release
+/// included) nor a Data API role. The rule current neonctl applies itself.
+fn pick_owner_role(names: &[&str]) -> Option<String> {
+    let owners: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| {
+            *name != "cas_readonly"
+                && !is_readonly_role(name)
+                && !["authenticator", "anonymous", "authenticated"].contains(name)
+        })
+        .collect();
+    match owners.as_slice() {
+        [only] => Some((*only).to_string()),
+        _ => owners.contains(&"neondb_owner").then(|| "neondb_owner".to_string()),
+    }
 }
 
 /// Outside `db-branches/`, so [`load_all`] never reads it as a task ledger.

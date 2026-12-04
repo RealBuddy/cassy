@@ -12,6 +12,8 @@ struct StubNeon {
     fail_delete: bool,
     /// Every script `run_sql` was handed, with the connection it ran on.
     sql: Mutex<Vec<(String, String)>>,
+    /// When set, the owner connection comes from this (fake) neonctl.
+    via_neonctl: Option<NeonCli>,
 }
 
 const CONNECTION: &str = "postgresql://owner:s3cret@ep-x.neon.tech/neondb?sslmode=require";
@@ -58,9 +60,12 @@ impl NeonBranchApi for StubNeon {
     }
     async fn connection_string(
         &self,
-        _project_id: &str,
-        _branch_id: &str,
+        project_id: &str,
+        branch_id: &str,
     ) -> Result<String, String> {
+        if let Some(cli) = &self.via_neonctl {
+            return cli.connection_string(project_id, branch_id).await;
+        }
         if self.fail_connection {
             Err(format!("upstream said no for {CONNECTION}"))
         } else {
@@ -861,4 +866,63 @@ async fn a_task_start_gets_one_dev_branch_that_the_close_teardown_deletes() {
     assert!(!worktree.join(ENV_FILE).exists());
     assert_eq!(auto_start_line(tmp.path(), &cas_root, TASK), None, "a deleted branch is not made again");
     assert!(!request(TASK).exists());
+}
+
+/// cas-878f (domdms): the supervisor could not remake a read-only login recorded on the shared
+/// `cas_readonly` role. Once that role exists the branch has two roles, and this neonctl refuses
+/// to choose between them, so every attempt failed before it reached the database and workers
+/// were told to wait forever. Replayed with a fake neonctl that behaves the same way.
+#[cfg(unix)]
+#[tokio::test]
+async fn cas_878f_a_shared_role_login_is_remade_though_neonctl_cannot_pick_between_two_roles() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (tmp, cas_root, worktree) = setup();
+    let program = tmp.path().join("neonctl");
+    std::fs::write(
+        &program,
+        r#"#!/usr/bin/env python3
+import json, sys
+argv = sys.argv[1:]
+roles = ["cas_readonly", "neondb_owner"]
+if argv[:2] == ["roles", "list"]:
+    print(json.dumps([{"name": role, "branch_id": "br-prod"} for role in roles]))
+elif argv[0] == "connection-string" and "--role-name" in argv:
+    print("postgresql://%s:ownerpw@ep-x.neon.tech/neondb?sslmode=require" % argv[argv.index("--role-name") + 1])
+elif argv[0] == "connection-string":
+    sys.stderr.write("ERROR: Multiple roles found for the branch, please provide one with the --role-name option: " + ", ".join(roles) + "\n")
+    sys.exit(1)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let api = StubNeon { via_neonctl: Some(NeonCli { program, api_key: Some("napi_key".into()) }), ..neon() };
+
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
+    let shared = ReadonlyRecord {
+        url: "postgresql://cas_readonly:old@ep-x.neon.tech/neondb?sslmode=require".into(),
+        ..production_login()
+    };
+    save_readonly(&cas_root, &shared).unwrap();
+    let env = worktree.join(READONLY_ENV_FILE);
+    let start_line = || readonly_start_line(tmp.path(), &cas_root, &worktree, TASK).expect("a production project always gets a line");
+    assert!(!start_line().contains(READONLY_ENV_VAR) && !env.exists(), "the shared role is not handed over");
+    assert!(readonly_due(load_readonly(&cas_root).as_ref(), &project_binding(tmp.path()).unwrap()));
+
+    provision_readonly(&api, &cas_root, &binding(), Utc::now()).await.unwrap();
+
+    let ran = api.sql.lock().unwrap().clone();
+    assert_eq!(ran.len(), 1);
+    let owner = url::Url::parse(&ran[0].0).unwrap();
+    assert_eq!(owner.username(), "neondb_owner", "the script runs as the owner, not a read-only role");
+    assert!(start_line().contains(READONLY_ENV_VAR) && env.exists(), "the next start hands the new login over");
+}
+
+#[test]
+fn the_owner_is_the_role_that_is_not_a_read_only_login_or_a_data_api_role() {
+    assert_eq!(pick_owner_role(&["cas_readonly", "neondb_owner"]).as_deref(), Some("neondb_owner"));
+    assert_eq!(pick_owner_role(&["cas_readonly_0a1b2c3d", "cas_readonly", "app_owner"]).as_deref(), Some("app_owner"));
+    assert_eq!(pick_owner_role(&["authenticator", "neondb_owner", "anonymous", "authenticated"]).as_deref(), Some("neondb_owner"));
+    assert_eq!(pick_owner_role(&["neondb_owner", "app_owner"]).as_deref(), Some("neondb_owner"));
+    assert_eq!(pick_owner_role(&["cas_readonly", "app_owner", "reporting"]), None, "no way to tell the owner apart");
+    assert_eq!(pick_owner_role(&["cas_readonly"]), None);
 }

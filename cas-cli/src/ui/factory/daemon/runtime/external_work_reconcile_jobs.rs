@@ -11,26 +11,40 @@ use crate::coordination::external_work::{
     SqliteRequestJournal, VioletThreadResolver,
 };
 
+const RENEW_CHECK_EVERY_MS: i64 = 5_000;
+static NEXT_RENEW_CHECK_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn renew_check_due(now_ms: i64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let due = now_ms >= NEXT_RENEW_CHECK_MS.load(Relaxed);
+    if due {
+        NEXT_RENEW_CHECK_MS.store(now_ms + RENEW_CHECK_EVERY_MS, Relaxed);
+    }
+    due
+}
+
 // gate[W-67 watchdog]: External-work reconcile against Cloud and Violet
-pub(crate) fn reconcile_due(cas_dir: &Path) -> Result<usize, String> {
+pub(crate) fn reconcile_due(cas_dir: &Path, supervisor_name: &str) -> Result<usize, String> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let journal = SqliteRequestJournal::open(cas_dir).map_err(|error| error.to_string())?;
-    if !journal.has_due(now_ms).map_err(|error| error.to_string())? {
+    let reconcile = journal.has_due(now_ms).map_err(|error| error.to_string())?;
+    let renew = renew_check_due(now_ms)
+        && !journal
+            .claims_due_for_renewal(None, chrono::Utc::now())
+            .map_err(|error| error.to_string())?
+            .is_empty();
+    if !reconcile && !renew {
         return Ok(0);
     }
 
     use crate::store::AgentStore;
-    let session_id = std::env::var("CAS_SESSION_ID")
-        .ok()
-        .filter(|id| !id.trim().is_empty())
-        .or_else(|| crate::agent_id::read_session_for_mcp(cas_dir).ok())
-        .ok_or_else(|| {
-            "no authenticated Cassy session for external-work reconciliation".to_string()
-        })?;
+    let Some(presence) = super::violet_activity::supervisor_presence(cas_dir, supervisor_name) else {
+        return Ok(0);
+    };
     let agents = crate::store::open_agent_store(cas_dir).map_err(|error| error.to_string())?;
-    let agent = agents.get(&session_id).map_err(|error| error.to_string())?;
-    if agent.role != crate::types::AgentRole::Supervisor {
-        return Err("external-work reconciliation requires a registered supervisor".into());
+    let agent = agents.get(&presence.agent_id).map_err(|error| error.to_string())?;
+    if agent.status == crate::types::AgentStatus::Shutdown {
+        return Ok(0);
     }
     let project_id = crate::cloud::resolve_canonical_id(cas_dir)
         .ok_or_else(|| "project has no canonical Cloud identity".to_string())?;
@@ -41,17 +55,39 @@ pub(crate) fn reconcile_due(cas_dir: &Path) -> Result<usize, String> {
         .clone()
         .filter(|token| !token.is_empty())
         .ok_or_else(|| "external-work reconciliation requires Cassy Cloud login".to_string())?;
-    let violet = build_violet(cas_dir, &agents, &agent)?;
-    let service = ExternalWorkService::new(
+    let mut service = ExternalWorkService::new(
         journal,
         Arc::new(HttpCloudCoordinationPort::new(cloud.endpoint, token)),
-        violet,
+        Arc::new(NoViolet("a claim renewal does not resolve Slack threads")),
         OperationContext {
             project_id,
-            registration_id: agent.id,
+            registration_id: agent.id.clone(),
         },
     );
+    let renewed = if renew { renew_service_due(&service)? } else { 0 };
+    if renewed > 0 || !reconcile {
+        return Ok(renewed);
+    }
+    service.violet = build_violet(cas_dir, &agents, &agent)?;
     reconcile_service_due(&service, now_ms)
+}
+
+fn renew_service_due(service: &ExternalWorkService) -> Result<usize, String> {
+    let results = service.renew_due().map_err(|error| error.to_string())?;
+    for result in &results {
+        if result["code"] != "completed" {
+            tracing::warn!(code = %result["code"], reason = %result["reason"], "held thread claim was not renewed");
+        }
+    }
+    Ok(results.len())
+}
+
+struct NoViolet(&'static str);
+
+impl VioletThreadResolver for NoViolet {
+    fn resolve(&self, _external_ref: &str, _timeout: Duration) -> Result<Value, RemoteError> {
+        Err(RemoteError::unavailable(self.0))
+    }
 }
 
 pub(crate) fn reconcile_service_due(
@@ -154,13 +190,5 @@ fn build_violet(
     _agents: &Arc<dyn crate::store::AgentStore>,
     _agent: &crate::types::Agent,
 ) -> Result<Arc<dyn VioletThreadResolver>, String> {
-    struct Unavailable;
-    impl VioletThreadResolver for Unavailable {
-        fn resolve(&self, _external_ref: &str, _timeout: Duration) -> Result<Value, RemoteError> {
-            Err(RemoteError::unavailable(
-                "this build has no MCP proxy for Violet resolution",
-            ))
-        }
-    }
-    Ok(Arc::new(Unavailable))
+    Ok(Arc::new(NoViolet("this build has no MCP proxy for Violet resolution")))
 }
