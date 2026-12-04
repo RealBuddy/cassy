@@ -62,18 +62,22 @@ test("HUB-J28 see who holds the project crown and pass it on", async ({ page, jo
     await expect(bestows).toHaveCount(2);
     await expect(bestow).toHaveAttribute("data-state", "idle");
     // Each control is its own target beside its row, at desktop and phone
-    // widths: on top at its centre, clear of the row's time and of End session.
+    // widths: on top at its centre, clear of the row's time and of End
+    // session, which stays on the row's own line.
     const targets = () => card.evaluate((node) => [...node.querySelectorAll<HTMLElement>(".conversation-bestow")].map((control) => {
       const target = control.previousElementSibling as HTMLElement;
       const ask = control.querySelector(".conversation-bestow-ask")!.getBoundingClientRect();
       const apart = (other: Element | null | undefined) => { const box = other?.getBoundingClientRect(); return !box || !box.width || ask.right <= box.left || ask.left >= box.right || ask.bottom <= box.top || ask.top >= box.bottom; };
       const hit = document.elementFromPoint(ask.left + ask.width / 2, ask.top + ask.height / 2);
-      return { holder: Boolean(target.querySelector("[data-testid=project-crown]")), hit: Boolean(hit?.closest(".conversation-bestow-ask")), time: apart(target.querySelector(".conversation-when")), end: apart(control.nextElementSibling?.querySelector(".conversation-end-ask")) };
+      const line = target.getBoundingClientRect();
+      const end = control.nextElementSibling?.querySelector(".conversation-end-ask")?.getBoundingClientRect();
+      const oneLine = !end || (end.top + end.height / 2 > line.top && end.top + end.height / 2 < line.bottom);
+      return { holder: Boolean(target.querySelector("[data-testid=project-crown]")), hit: Boolean(hit?.closest(".conversation-bestow-ask")), time: apart(target.querySelector(".conversation-when")), end: apart(control.nextElementSibling?.querySelector(".conversation-end-ask")), oneLine };
     }));
     const desktop = page.viewportSize()!;
     for (const size of [desktop, { width: 390, height: 844 }]) {
       await page.setViewportSize(size);
-      expect(await targets(), `${size.width}px`).toEqual(Array(2).fill({ holder: false, hit: true, time: true, end: true }));
+      expect(await targets(), `${size.width}px`).toEqual(Array(2).fill({ holder: false, hit: true, time: true, end: true, oneLine: true }));
     }
     await page.setViewportSize(desktop);
   });
@@ -87,6 +91,10 @@ test("HUB-J28 see who holds the project crown and pass it on", async ({ page, jo
     await expect(question).toContainText(NEXT);
     // Cancel is first and focused: Enter alone never moves the crown.
     await expect(bestow.locator(".conversation-bestow-cancel")).toBeFocused();
+    if (process.env.CROWN_QA) {
+      await mkdir(process.env.CROWN_QA, { recursive: true });
+      await card.screenshot({ path: join(process.env.CROWN_QA, "crown-confirm-card-desktop-light.png") });
+    }
     await page.keyboard.press("Enter");
     await expect(bestow).toHaveAttribute("data-state", "idle");
     await expect(bestow.locator(".conversation-bestow-ask")).toBeFocused();
@@ -116,6 +124,7 @@ test("HUB-J28 see who holds the project crown and pass it on", async ({ page, jo
     await page.clock.fastForward(5 * MINUTE);
     await expect(countdown).toHaveAttribute("data-crown-state", "counting");
     await expect(countdown).toBeVisible();
+    await expect(row(NEXT).getByTestId("conversation-machine-name")).toBeVisible();
     const first = await countdown.textContent();
     expect(first).toMatch(/\d/);
     await page.clock.fastForward(2 * MINUTE);

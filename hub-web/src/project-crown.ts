@@ -8,16 +8,17 @@ const CROWN_URGENT_MS = 2 * 60_000;
 
 /**
  * The crown: three points over a band, one flat shape in `currentColor` on a
- * 16px grid and shown at 16px. Every horizontal edge sits on a whole pixel:
- * the 1px round-joined outline carries the body from y=2 to y=11, one clear
- * pixel row separates it from the band, and the band fills y=12 to y=14.
+ * 14px grid and shown at 14px, its ink the full 14px wide. Every horizontal
+ * edge sits on a whole pixel: the 1px round-joined outline carries the body
+ * from y=1 to y=11, one clear pixel row separates it from the band, and the
+ * band fills y=12 to y=14.
  * Written as the browser serializes it, so a row can compare its markup to
  * its DOM.
  */
-const CROWN_PATHS = '<path fill="currentColor" stroke="currentColor" stroke-linejoin="round" d="M2.5 4.5l3 3L8 2.5l2.5 5 3-3-1 6h-9z"></path><path fill="currentColor" d="M3 12h10v2H3z"></path>';
+const CROWN_PATHS = '<path fill="currentColor" stroke="currentColor" stroke-linejoin="round" d="M.5 3.5L4 7l3-5.5L10 7l3.5-3.5-1 7h-11z"></path><path fill="currentColor" d="M1 12h12v2H1z"></path>';
 
 export function crownMarkup(): string {
-  return `<svg class="project-crown" data-testid="project-crown" viewBox="0 0 16 16" role="img" aria-label="Crown holder" focusable="false">${CROWN_PATHS}</svg>`;
+  return `<svg class="project-crown" data-testid="project-crown" viewBox="0 0 14 14" role="img" aria-label="Crown holder" focusable="false">${CROWN_PATHS}</svg>`;
 }
 
 /** The newest reading of a project's crown among its sessions; two hubs can disagree for one renew cadence. */
