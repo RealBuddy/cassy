@@ -1,3 +1,0 @@
-### Added — Fixy
-
-- **Linked tasks write back to Fixy** — Was: a task created from a Fixy ticket stayed invisible to Fixy once you started or closed it. Now: starting or closing it moves the Fixy ticket to the matching active status (checked against the ticket's version, so a change someone made in Fixy meanwhile is reported, not overwritten), closing it posts one note with the close summary, and `cas fixy attach <task> <report.pdf>` attaches a SOW delivery report through Fixy's upload flow, replacing an earlier attachment of the same name. A write that fails leaves a note on the task and never blocks the close; `cas fixy sync` retries it.

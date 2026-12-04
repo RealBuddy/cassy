@@ -1,3 +1,0 @@
-### Fixed — Factory
-
-- **A backend delivery's visual waiver is asked for once, not per tip** — Was: when a delivery with no rendered-surface paths of its own (only backend code a catalog journey reaches) got a logged supervisor visual waiver and the worker then pushed another commit, the pre-merge verifier saw no waiver for the new tip and asked the supervisor again (the crown backend needed three waivers by hand). Now: the latest waiver carries to a later tip that descends from the waived one, is recorded and logged on the task, and reaches the verifier as the waiver for that exact tip. A delivery that changes a rendered path itself, a rewritten tip, or a later failed or pending round still needs its own evidence or waiver.
