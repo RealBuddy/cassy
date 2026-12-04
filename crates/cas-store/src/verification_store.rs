@@ -1755,9 +1755,12 @@ pub fn unlaunched_pending_verification_dispatches(
         .collect()
 }
 
-/// Adopt only the latest unresolved proof for an orphaned owner. The caller
-/// supplies positively dead process snapshots; status/PID/fingerprint are
-/// compared again under the write lock so a revived owner is never displaced.
+/// Adopt only the latest unresolved proof for an orphaned owner. An ERROR or
+/// pending-marker verdict leaves it unresolved and it restarts; a verifier's
+/// question keeps its exact claim and only changes owner, so the successor can
+/// still answer it. The caller supplies positively dead process snapshots;
+/// status/PID/fingerprint are compared again under the write lock so a revived
+/// owner is never displaced.
 /// Missing registry rows require matching machine/session retirement evidence.
 // gate[W-40 watchdog]: Orphaned verification dispatch adoption
 pub fn adopt_orphaned_verification_dispatches(
@@ -1796,8 +1799,7 @@ pub fn adopt_orphaned_verification_dispatches(
             "SELECT d.id FROM verification_dispatches d JOIN tasks t ON t.id = d.task_id
              WHERE d.state IN ('pending', 'claimed', 'timed_out')
                AND t.status IN ('in_progress', 'awaiting_merge', 'blocked')
-               AND d.owner_agent_id != ?1
-               AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.dispatch_id = d.id)",
+               AND d.owner_agent_id != ?1",
         )?;
         stmt.query_map([supervisor_id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -1808,6 +1810,8 @@ pub fn adopt_orphaned_verification_dispatches(
         if self_review_with_conn(&tx, &id) { continue; }
         let dispatch = get_verification_dispatch_with_conn(&tx, &id)?;
         if get_latest_verification_dispatch_with_conn(&tx, &dispatch.task_id)?.is_none_or(|latest| latest.id != id) { continue; }
+        let verdict = latest_dispatch_status(&tx, &id)?;
+        if verdict.is_some_and(|status| !matches!(status, VerificationStatus::Error | VerificationStatus::Pending | VerificationStatus::SupervisorCall)) { continue; }
         let prior: Option<(String, String, Option<u32>, Option<i64>, Option<String>, Option<String>)> = tx
             .query_row(
                 "SELECT role, status, pid, pid_starttime, machine_id, factory_session FROM agents WHERE id = ?1",
@@ -1847,6 +1851,13 @@ pub fn adopt_orphaned_verification_dispatches(
             }
         };
         if !may_adopt {
+            continue;
+        }
+        if verdict == Some(VerificationStatus::SupervisorCall) {
+            adopted += tx.execute(
+                "UPDATE verification_dispatches SET owner_agent_id = ?2 WHERE id = ?1",
+                params![id, supervisor_id],
+            )?;
             continue;
         }
         // Old children and bearer material remain auditable but cannot attest

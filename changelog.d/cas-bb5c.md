@@ -1,0 +1,3 @@
+### Fixed — Factory
+
+- **A supervisor restart leaves one live supervisor that owns its reviews and waits** — Was: after a restart under the same name in the same factory session, a review whose verifier had ended with an error or a question stayed with the retired session, so its automatic launch was refused ("live registered supervisor required … Shutdown") and answering it revived the retired row beside the successor, which made worker status warn about ambiguous live successors; a wait the retired session had bound to a finished task kept firing at the successor. Now: the successor takes over that review when it registers, so it launches on the first attempt and a question stays answerable; a wait a retired supervisor bound to a finished task ends instead of firing.

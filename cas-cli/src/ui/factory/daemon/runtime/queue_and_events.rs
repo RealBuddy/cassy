@@ -13807,7 +13807,9 @@ fn reconcile_task_reminder(
         cancel_task_reminder(reminders.as_ref(), reminder)?;
         return Ok(());
     }
-    if worker_owned && let Some(id) = reminder.task_id.as_deref() {
+    let retired_supervisor = owner.as_ref().is_some_and(|owner|
+        owner.role == cas_types::AgentRole::Supervisor && owner.status == cas_types::AgentStatus::Shutdown);
+    if (worker_owned || retired_supervisor) && let Some(id) = reminder.task_id.as_deref() {
         match tasks.get(id) {
             Ok(task) if task.is_terminal() => {
                 cancel_task_reminder(reminders.as_ref(), reminder)?;
@@ -15680,15 +15682,21 @@ mod tests {
     #[test]
     fn worker_reminders_end_silently_on_shutdown_or_terminal_task() {
         let _env = crate::test_env_guard::TestEnvGuard::temp_home();
-        for (shutdown, terminal, suspended, watch_remote) in [
-            (true, false, false, false), (true, false, true, false),
-            (false, true, false, false), (false, true, true, false),
-            (false, true, false, true), (false, true, true, true),
+        for (shutdown, terminal, suspended, watch_remote, retired_supervisor) in [
+            (true, false, false, false, false), (true, false, true, false, false),
+            (false, true, false, false, false), (false, true, true, false, false),
+            (false, true, false, true, false), (false, true, true, true, false),
+            (true, true, false, false, true), (true, true, false, true, true),
         ] {
             let root = tempfile::tempdir().unwrap();
             let cas = root.path();
             let agents = crate::store::open_agent_store(cas).unwrap();
-            let mut owner = cas_types::Agent::new_with_role("worker-id".into(), "worker".into(), cas_types::AgentRole::Worker);
+            let (role, name) = if retired_supervisor {
+                (cas_types::AgentRole::Supervisor, "retired-sup")
+            } else {
+                (cas_types::AgentRole::Worker, "worker")
+            };
+            let mut owner = cas_types::Agent::new_with_role("worker-id".into(), name.into(), role);
             owner.factory_session = Some("s".into());
             if shutdown { owner.status = cas_types::AgentStatus::Shutdown; }
             agents.register(&owner).unwrap();
