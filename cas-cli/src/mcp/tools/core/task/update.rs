@@ -1251,7 +1251,7 @@ impl CasCore {
                     data: None,
                 });
             }
-            if let Some(refusal) = crate::cloud::crown::refusal(
+            if let Some(refusal) = crate::cloud::crown::lead_only_refusal(
                 &self.cas_root,
                 self.get_agent_id().ok().as_deref(),
                 "proof_scope_fix",
@@ -2371,7 +2371,7 @@ impl CasCore {
                         data: None,
                     });
                 }
-                if let Some(refusal) = crate::cloud::crown::refusal(
+                if let Some(refusal) = crate::cloud::crown::lead_only_refusal(
                     &self.cas_root,
                     caller_id.as_deref(),
                     "epic_verification_owner transfer",

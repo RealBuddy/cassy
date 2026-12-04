@@ -4728,7 +4728,7 @@ impl CasCore {
             &self.cas_root, &worktree.parent_branch,
         );
         if worktree.parent_branch == manager.git().detect_default_branch()
-            && let Some(refusal) = crate::cloud::crown::refusal(
+            && let Some(refusal) = crate::cloud::crown::lead_only_refusal(
                 &cas_root,
                 self.get_agent_id().ok().as_deref(),
                 "worktree_merge to the default branch",

@@ -387,15 +387,10 @@ pub fn observe(cas_root: &Path, agent_id: &str) -> Option<Standing> {
     }
 }
 
-fn refusal_text(action: &str, cause: String) -> String {
-    // gate[G-177 crown]: Lead-only action refused for a supervisor that does not hold the project crown
-    crate::gates::tag("G-177", format!("{action} is lead-only: {cause}"))
-}
-
 /// The refusal a lead-only `action` earns `agent_id`, or `None` when it may go
 /// ahead: the agent holds the crown (a free crown is taken here) or no crown
 /// applies to it (not a supervisor, or a project that does not reach Cloud).
-pub fn refusal(cas_root: &Path, agent_id: Option<&str>, action: &str) -> Option<String> {
+pub fn lead_only_refusal(cas_root: &Path, agent_id: Option<&str>, action: &str) -> Option<String> {
     refusal_from(check(cas_root, agent_id?)?, action)
 }
 
@@ -408,7 +403,8 @@ pub(crate) fn refusal_from(outcome: Result<Standing, CasError>, action: &str) ->
         ),
         Err(error) => format!("crown unverifiable (Cloud unreachable): {error}"),
     };
-    Some(refusal_text(action, cause))
+    // gate[G-177 crown]: Lead-only action refused for a supervisor that does not hold the project crown
+    Some(crate::gates::tag("G-177", format!("{action} is lead-only: {cause}")))
 }
 
 /// Move the crown to the local supervisor `target_id` on behalf of the operator.

@@ -17,7 +17,7 @@ pub(super) fn execute(command: &CrownCommand, root: Option<&Path>) -> Result<()>
     let caller = std::env::var("CAS_AGENT_ID")
         .or_else(|_| std::env::var("CAS_SESSION_ID"))
         .ok();
-    if let Some(refusal) = crate::cloud::crown::refusal(root, caller.as_deref(), action) {
+    if let Some(refusal) = crate::cloud::crown::lead_only_refusal(root, caller.as_deref(), action) {
         eprintln!("{refusal}");
         std::process::exit(REFUSED_EXIT);
     }
