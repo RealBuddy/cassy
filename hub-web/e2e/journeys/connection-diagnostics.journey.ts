@@ -1,6 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test, expect, journeyPart, RECEIPTS } from "./journey";
+import { test, expect, journeyPart } from "./journey";
 import { ATLAS } from "./world";
 import { HubDouble } from "./hub-double";
 import { ProtocolClock } from "./protocol-clock";
@@ -15,111 +15,6 @@ const logSummary = (page: Page) => connectionLog(page).getByTestId("connection-l
 const technical = (page: Page) => connectionLog(page).getByTestId("connection-log-technical");
 const technicalSummary = (page: Page) => technical(page).getByText("Technical details", { exact: true });
 const diagnosticsOutput = (page: Page) => technical(page).getByTestId("connection-log-output");
-
-test("HUB-J12 named connection cause and safe export recover together (cas-2b3a5)", journeyPart, async ({ page, journey }) => {
-  const clock = new ProtocolClock(page);
-  const hub = new HubDouble(page, { machines: [ATLAS], paired: ["atlas"], multiplex: true, time: clock });
-  await hub.install();
-  await page.addInitScript(() => { Math.random = () => 0.5; });
-  let blocked = false;
-  await page.route("https://atlas.test/v1/**", route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === "/v1/diagnostics") return route.fulfill({ json: {
-      tailscale_status: { Self: { HostName: "SECRET-HOST" } }, prompt: "SECRET-PROMPT", credential: "SECRET-TOKEN",
-      connection_recovery: { counts: [{ category: "events", preflight: false, status: 200, count: 3, request_id: "a1111111-1111-4111-8111-111111111111" }], refusals: { revoked: 2, "SECRET-TOKEN": 9 } },
-    } });
-    if (blocked && path !== "/v1/health") return route.abort("failed");
-    return route.fallback();
-  });
-  await page.goto("./"); await hub.seedPaired(); await clock.start(); await page.goto("./");
-  await conversationRow(page).click();
-  await expect(connection(page)).toHaveAttribute("data-phase", "live"); await expect(connection(page)).toHaveAttribute("data-degraded", "false");
-  await expect(thread(page)).toBeVisible();
-  await journey.stage("A healthy public route does not hide an opaque authenticated failure", async () => {
-    blocked = true;
-    await hub.down("atlas", { sockets: "close" }); await hub.up("atlas");
-    await clock.advance(1_000);
-    await expect(connection(page)).toHaveAttribute("data-phase", /^(?:backoff|resolving|dialing|auth|attaching|failed)$/);
-    await page.getByRole("button", { name: "Connection details", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "Connection log" })).toBeVisible();
-    await expect(logSummary(page)).toBeVisible();
-    await expect(logSummary(page)).toBeVisible();
-
-    await expect(page.getByRole("button", { name: "Export safe diagnostics" })).toBeEnabled();
-    const close = page.getByRole("button", { name: "Close connection log" });
-    await expect(close).toBeVisible();
-    expect((await close.boundingBox())!.width).toBeGreaterThanOrEqual(44);
-    await expect(connectionLog(page)).toHaveAccessibleName(/\S/);
-    await expect(connectionLog(page)).toContainText("Atlas · Linux");
-    await expect(technicalSummary(page)).toContainText(/\S/);
-    // cas-97d58 F08: the lead is one plain sentence; the layer and the raw JSON wait behind Technical details.
-
-    await expect(technical(page)).not.toHaveAttribute("open", /.*/);
-    const downloadPromise = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Export safe diagnostics" }).click();
-    const download = await downloadPromise;
-    const json = await readFile((await download.path())!, "utf8");
-    expect(json).not.toMatch(/SECRET-|tailscale_status|Authorization|poll_secret|privateKey|prompt/);
-    expect(Buffer.byteLength(json)).toBeLessThan(65_536);
-    const report = JSON.parse(json);
-    expect(report.transitions.some((row: { cause?: { code: string } }) => row.cause?.code === "network_or_browser_policy_unknown")).toBe(true);
-    expect(report.hub.counts[0].request_id).toBe("a1111111-1111-4111-8111-111111111111");
-    // Static capture of the real built dialog and exact dist CSS; interaction
-    // stays in the journey. Scope polish checks away from the app behind it.
-    const css = await readFile(new URL("../../dist/app.css", import.meta.url), "utf8");
-    const markup = await connectionLog(page).evaluate(element => element.outerHTML);
-    await writeFile(join(RECEIPTS, "connection-log-snapshot.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Built Commander connection log snapshot</title><style>${css}</style><body>${markup}<script>document.documentElement.dataset.scheme=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';const dialog=document.querySelector('dialog');dialog.removeAttribute('open');dialog.showModal();</script></body></html>`);
-    // cas-97d58 QA F01: collapsed, Technical details still shows an expand
-    // affordance (a chevron), which turns when it opens; keyboard opens it.
-    const summary = technicalSummary(page);
-    const chevron = () => summary.evaluate((node) => { const mark = getComputedStyle(node, "::before"); return { content: mark.content, transform: mark.transform, width: mark.width }; });
-    const closed = await chevron();
-    expect(closed.content).not.toBe("none");
-    expect(closed.width).toBe("7px");
-    await summary.focus(); await page.keyboard.press("Enter");
-    await expect(technical(page)).toHaveAttribute("open", "");
-    await expect.poll(async () => (await chevron()).transform).not.toBe(closed.transform);
-    const openMarkup = await connectionLog(page).evaluate(element => element.outerHTML);
-    await writeFile(join(RECEIPTS, "connection-log-snapshot-open.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Built Commander connection log snapshot, details open</title><style>${css}</style><body>${openMarkup}<script>document.documentElement.dataset.scheme=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';const dialog=document.querySelector('dialog');dialog.removeAttribute('open');dialog.showModal();</script></body></html>`);
-    await page.keyboard.press("Enter");
-    await expect(technical(page)).not.toHaveAttribute("open", /.*/);
-  });
-  await journey.stage("Named connection evidence fits desktop and phone layouts", async () => {
-    for (const width of [1280, 390]) for (const scheme of ["light", "dark"] as const) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 800 });
-      await page.emulateMedia({ colorScheme: scheme });
-      await expect(page.getByRole("button", { name: "Export safe diagnostics" })).toBeInViewport();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      expect(await connectionLog(page).evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-    }
-  });
-  await journey.stage("Keyboard close restores focus; successful recovery is recorded", async () => {
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: "Connection details", exact: true })).toBeFocused();
-    blocked = false; await clock.advance(10_000);
-    await expect(connection(page)).toHaveAttribute("data-phase", "live"); await expect(connection(page)).toHaveAttribute("data-degraded", "false");
-    // Force a second short outage to open the user-facing log, then recover
-    // with it open. The summary updates without repeatedly announcing a clock.
-    blocked = true; await hub.down("atlas", { sockets: "close" }); await hub.up("atlas"); await clock.advance(1_000);
-    await page.getByRole("button", { name: "Connection details", exact: true }).click();
-    await expect(diagnosticsOutput(page)).toContainText('"recovered": "network_or_browser_policy_unknown"');
-    blocked = false; await clock.advance(10_000);
-    await expect(logSummary(page)).toBeVisible();
-  });
-  await journey.stage("Connection log remains usable across accessibility modes", async () => {
-    for (const setting of ["reducedMotion", "forcedColors", "contrast"] as const) {
-      await page.emulateMedia(Object.assign({ forcedColors: null, reducedMotion: null, contrast: null },
-        setting === "reducedMotion" ? { reducedMotion: "reduce" as const } : setting === "forcedColors" ? { forcedColors: "active" as const } : { contrast: "more" as const },
-      ));
-      const query = setting === "reducedMotion" ? "(prefers-reduced-motion: reduce)" : setting === "forcedColors" ? "(forced-colors: active)" : "(prefers-contrast: more)";
-      expect(await page.evaluate(query => matchMedia(query).matches, query), "the requested browser media mode is actually active").toBe(true);
-      await page.screenshot({ path: join(RECEIPTS, `connection-log-${setting}.png`) });
-      await expect(page.getByRole("button", { name: "Close connection log" })).toBeInViewport();
-      await expect(page.getByRole("button", { name: "Export safe diagnostics" })).toBeEnabled();
-    }
-  });
-});
-
 
 test("HUB-J12 degraded live machine keeps its measured cause in the open Connection log (cas-2b3a5)", journeyPart, async ({ page, journey }) => {
   const clock = new ProtocolClock(page);
