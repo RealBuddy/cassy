@@ -5398,7 +5398,10 @@ impl CasCore {
         task: &mut Task,
         owner: &str,
     ) -> bool {
-        let Ok(caller) = self.resolve_live_supervisor_authority() else {
+        let Some(caller) = self
+            .acting_supervisor()
+            .or_else(|| self.resolve_live_supervisor_authority().ok())
+        else {
             return false;
         };
         let Ok(agents) = self.open_agent_store().and_then(|store| {
@@ -7343,9 +7346,10 @@ impl CasCore {
                     close_notes.record(&mut task, &format!("Release authority {authority} adopted orphaned epic ownership from {owner}: {evidence}. Review author identity is unchanged."));
                 }
             } else if let Some(owner) = task.epic_verification_owner.clone() {
-                let caller_id = self.get_agent_id().ok();
-                let caller_name = std::env::var("CAS_AGENT_NAME").ok();
-                let caller_session = std::env::var("CAS_SESSION_ID").ok();
+                let acting = self.acting_supervisor();
+                let caller_id = acting.as_ref().map(|agent| agent.id.clone()).or_else(|| self.get_agent_id().ok());
+                let caller_name = acting.as_ref().map(|agent| agent.name.clone()).or_else(|| std::env::var("CAS_AGENT_NAME").ok());
+                let caller_session = acting.as_ref().and_then(|agent| agent.factory_session.clone()).or_else(|| std::env::var("CAS_SESSION_ID").ok());
                 // gate[G-37 epic-close integrity]: Epic verification owner gate
                 if let Err(msg) = epic_close_owner_gate(
                     &req.id,
@@ -9789,7 +9793,7 @@ impl CasCore {
                         }
 
                         // Mark only this task's close transition pending.
-                        let agent_id = self.get_agent_id().ok();
+                        let agent_id = verdict_close_owner().filter(|_| is_epic).or_else(|| self.get_agent_id().ok());
                         let close_assignee = task.assignee.clone().or_else(|| agent_id.clone());
                         if let Err(e) = persist_close_flags(task_store.as_ref(), &task, |task| {
                             task.pending_verification = true;
@@ -9841,7 +9845,10 @@ impl CasCore {
                         } else {
                             message
                         };
-                        let requester_id = self.get_agent_id()?;
+                        let requester_id = match verdict_close_owner().filter(|_| is_epic) {
+                            Some(owner) => owner,
+                            None => self.get_agent_id()?,
+                        };
                         let owner_id = self.verification_dispatch_owner(&requester_id)?;
                         let supervisor_direct_recovery = self
                             .open_agent_store()?
@@ -14826,11 +14833,6 @@ fn epic_anchor_content_presence_inner(
     let DeliveryContentPresence::Dropped { paths } = &presence else {
         return (presence, None);
     };
-    // A release folds each owned fragment's final bytes and deletes the file.
-    // The producers above measure a path on each attributed commit, so an
-    // earlier draft of a rewritten fragment reads as dropped; the recorded
-    // anchor holds the bytes the release promoted. Supervisor decision
-    // (cas-7f95): an epic close accounts for its children's fragments too.
     let (note, unpromoted) = without_promoted_changelog_fragments(repo, anchor, target, paths.clone(), &owners);
     note.into_iter().for_each(PromotionAudit::record);
     let (note, unpromoted) = without_promoted_doc_fragments(repo, anchor, target, unpromoted, &owners);
@@ -14843,6 +14845,8 @@ fn epic_anchor_content_presence_inner(
         return (presence, None);
     };
     // cas-2ea6: the history-derived ledger is judged by regeneration.
+    // Supervisor decision (cas-7f95): an epic close also accounts for its
+    // children's changelog fragments.
     let (ledger_note, remaining) = without_regenerated_history(repo, anchor, target, paths.clone());
     if remaining.is_empty() {
         return (DeliveryContentPresence::Present { paths: paths.clone() }, ledger_note);
@@ -25096,8 +25100,6 @@ pub(crate) fn run_declared_pre_close_hook(
                 epic_branch,
                 &repo_context.target_branch,
             )
-            // A retired epic branch has no tip of its own: its children were
-            // proven on the target, whose tip then stands in for the receipt.
             .or_else(|| {
                 (is_safe_git_refname(epic_branch)
                     && resolve_branch_sha(receipt_repo, &preferred_diff_target_ref(receipt_repo, epic_branch))
@@ -37481,11 +37483,8 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
             "an epic close accepts its child's promoted fragment: {presence:?} {note:?}"
         );
 
-        // cas-4f05: the worker rewrote its fragments after the first draft and
-        // handed off by merging main; the release folded only the final bytes.
         let (dir, task, anchor, _, _) = build("cas-test1", "release", true);
         let (presence, note) = epic_anchor_content_presence(&task, std::slice::from_ref(&task), dir.path(), &anchor, "main");
-        // The epic row accepts a rebuilt bundle left dropped beside present source (cas-baf7).
         let accepted = match &presence {
             DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. } => true,
             DeliveryContentPresence::Dropped { paths } => regenerated_artifact_drop_note(dir.path(), &anchor, paths).is_some(),

@@ -1441,6 +1441,12 @@ impl CasCore {
                 };
                 format!("{}{recovery}", cassy_close.receipt(&req.task_id))
             }
+        } else if verification.status == VerificationStatus::Approved
+            && verification.verification_type == VerificationType::Epic
+            && task.pending_verification
+            && is_current_dispatch
+        {
+            self.close_epic_after_verdict(&req.task_id, &proof_dispatch.owner_agent_id).await
         } else if verification.status == VerificationStatus::Rejected
             && verification.verification_type == VerificationType::Task
             && cassy_merged

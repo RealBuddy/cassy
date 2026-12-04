@@ -42,8 +42,7 @@ fn declares_no_required_checks(output: &GhApiOutput) -> bool {
 
 /// The checks the default branch requires. An empty list is GitHub saying the
 /// branch declares none (plan without protection, unprotected branch, or none
-/// configured): the caller then needs no check-run on the exact SHA to fail, and
-/// at least one to succeed. Any other failure to read them is an error.
+/// configured). Any other failure to read them is an error.
 fn required_checks(output: GhApiOutput) -> Result<Vec<RequiredCheck>, String> {
     let unavailable = "required-check metadata could not be read (API failure); cannot establish CI authority";
     if !output.success {

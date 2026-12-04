@@ -217,9 +217,6 @@ fn cas_7f60_idle_owner_with_live_process_is_not_adopted() {
     assert_eq!(dead_owner_adoption("nopid-sup", &[nopid], Utc::now(), owner_process), None);
 }
 
-/// cas-fe25: an owner pinned to a session that ended, whose restart handoff
-/// the live supervisor claimed, keeps its epics with that supervisor; a
-/// session nobody claimed stays foreign.
 #[test]
 fn a_restarted_supervisor_keeps_the_epics_its_predecessor_owned_cas_fe25() {
     use cas_store::AgentStore as _;
@@ -247,8 +244,15 @@ struct HandlerClose {
     is_error: bool,
     text: String,
     task: Task,
-    /// Payload of every `epic_close_held` notice queued for the live supervisor.
     notices: Vec<String>,
+    closed_on_verdict: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Closer {
+    Epic,
+    LastChild,
+    LastChildInVerifier,
 }
 
 /// The 2026-10-16 cleanup shape through the real handler: an epic owned by a
@@ -259,19 +263,17 @@ struct HandlerClose {
 /// override.
 #[cfg(unix)]
 async fn close_finished_epic(child_on_main: bool, declared: Option<bool>) -> HandlerClose {
-    close_finished_epic_with_spec(child_on_main, declared, &[], false).await
+    close_finished_epic_with_spec(child_on_main, declared, &[], Closer::Epic).await
 }
 
 /// `close_finished_epic` with a live spec linked to the epic, one acceptance
-/// criterion per entry of `spec_criteria`. With `via_child` the supervisor
-/// closes the epic's only child instead of the epic, the one close that
-/// leaves every child terminal.
+/// criterion per entry of `spec_criteria`.
 #[cfg(unix)]
 async fn close_finished_epic_with_spec(
     child_on_main: bool,
     declared: Option<bool>,
     spec_criteria: &[&str],
-    via_child: bool,
+    closer: Closer,
 ) -> HandlerClose {
     use crate::mcp::CasService;
     use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store};
@@ -332,6 +334,9 @@ async fn close_finished_epic_with_spec(
     agents
         .register(&Agent::new_with_role(actor.into(), "live-sup".into(), AgentRole::Supervisor))
         .unwrap();
+    agents
+        .register(&Agent::new_with_role("cas-fe25-verifier".into(), "fe25-verifier".into(), AgentRole::Worker))
+        .unwrap();
     let core = CasCore::with_daemon(cas_dir.clone(), None, None);
     core.set_agent_id_for_testing(actor.into());
     let service = CasService::new(core, None);
@@ -379,12 +384,20 @@ async fn close_finished_epic_with_spec(
 
     let request: cas_mcp::TaskRequest = serde_json::from_value(serde_json::json!({
         "action": "close",
-        "id": if via_child { &child.id } else { &epic.id },
+        "id": if closer == Closer::Epic { &epic.id } else { &child.id },
         "reason": "all children terminal; content shipped to main",
         "commit_receipt": declared.filter(|_| child_on_main).map(|_| &release),
     }))
     .unwrap();
-    let mut response = service.task(Parameters(request.clone())).await;
+    let mut response = if closer == Closer::LastChildInVerifier {
+        let verifier = CasCore::with_daemon(cas_dir.clone(), None, None);
+        verifier.set_agent_id_for_testing("cas-fe25-verifier".into());
+        verifier.autoclose_parent_epic(&child.id).await;
+        Ok(CasCore::success("verifier process closed the last child"))
+    } else {
+        service.task(Parameters(request.clone())).await
+    };
+    let mut closed_on_verdict = false;
     if declared.is_some() && child_on_main {
         let dispatch = cas_store::get_latest_verification_dispatch(&cas_dir, &epic.id)
             .unwrap().unwrap_or_else(|| panic!("missing verification dispatch: {response:?}"));
@@ -395,10 +408,11 @@ async fn close_finished_epic_with_spec(
             "summary": "The fixture's published delivery was verified.",
         })).unwrap())).await.unwrap();
         assert_ne!(verdict.is_error, Some(true), "{verdict:?}");
-        if store.get(&epic.id).unwrap().status != TaskStatus::Closed {
-            response = service.task(Parameters(request)).await;
-        } else {
+        closed_on_verdict = store.get(&epic.id).unwrap().status == TaskStatus::Closed;
+        if closed_on_verdict {
             response = Ok(verdict);
+        } else if closer == Closer::Epic {
+            response = service.task(Parameters(request)).await;
         }
     }
     let (is_error, text) = match response {
@@ -429,6 +443,7 @@ async fn close_finished_epic_with_spec(
         text,
         task: store.get(&epic.id).unwrap(),
         notices,
+        closed_on_verdict,
     }
 }
 
@@ -454,7 +469,7 @@ async fn cas_7f60_finished_epic_closes_with_dead_owner_and_gone_branch() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
-    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"], false).await;
+    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"], Closer::Epic).await;
     assert!(!run.is_error, "{}", run.text);
     assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
     for needle in ["G-175", "SC1", "SC2"] {
@@ -463,22 +478,28 @@ async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
     assert!(run.task.notes.contains("G-175"), "{}", run.task.notes);
 }
 
-/// cas-fe25: the supervisor's close of the last child finishes the epic, with
-/// the dead owner adopted and no further call.
 #[cfg(unix)]
 #[tokio::test]
 async fn closing_the_last_child_closes_its_epic_cas_fe25() {
-    let run = close_finished_epic_with_spec(true, None, &[], true).await;
-    assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
-    assert!(run.notices.is_empty(), "{:?}", run.notices);
+    for closer in [Closer::LastChild, Closer::LastChildInVerifier] {
+        let run = close_finished_epic_with_spec(true, None, &[], closer).await;
+        assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
+        assert!(run.notices.is_empty(), "{:?}", run.notices);
+    }
 }
 
-/// cas-fe25: unmerged child content keeps the epic open, and the supervisor
-/// hears of it once, with the child named.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approved_epic_verdict_closes_the_epic_without_another_call_cas_fe25() {
+    let run = close_finished_epic_with_spec(true, Some(false), &[], Closer::LastChild).await;
+    assert!(run.closed_on_verdict, "{}", run.text);
+    assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_real_gap_keeps_the_epic_open_and_is_named_once_cas_fe25() {
-    let run = close_finished_epic_with_spec(false, None, &[], true).await;
+    let run = close_finished_epic_with_spec(false, None, &[], Closer::LastChild).await;
     assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
     assert_eq!(run.notices.len(), 1, "{:?}", run.notices);
     assert!(run.notices[0].contains("cas-7f60-child"), "{}", run.notices[0]);
