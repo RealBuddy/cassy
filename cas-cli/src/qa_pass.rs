@@ -705,6 +705,7 @@ fn logged_waiver(pass: &QaPass) -> bool {
 /// The logged supervisor waiver covering `head`'s visual evidence. When the
 /// delivery's own `delivery_paths` render nothing, the latest verdict, if it
 /// is a waiver of a tip `head` descends from, is carried to `head` and logged.
+// gate-audit[logged_waiver]: selector Carries the G-171 supervisor waiver already issued and logged for an earlier tip of a delivery with no rendered-surface paths; does not issue a new waiver.
 pub(crate) fn tip_visual_waiver(
     cas_root: &Path,
     repo: &Path,
