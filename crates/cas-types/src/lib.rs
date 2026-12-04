@@ -84,7 +84,8 @@ pub use event::{Event, EventEntityType, EventType};
 pub use file_change::{ChangeType, FileChange};
 pub use lease::{ClaimResult, LeaseStatus, TaskLease, WorktreeClaimResult, WorktreeLease};
 pub use lifecycle::{
-    CiRedRunEnvelope, LifecycleEnvelope, VerificationDispatchEnvelope, WorkerAttentionEnvelope,
+    CiRedRunEnvelope, LifecycleEnvelope, SUPERVISOR_WAKE_ATTENTION_KINDS,
+    VerificationDispatchEnvelope, WorkerAttentionEnvelope, is_supervisor_wake_attention_kind,
     parse_ci_red_run_envelope, parse_lifecycle_envelope, parse_verification_dispatch_envelope,
     parse_worker_attention_envelope,
 };
