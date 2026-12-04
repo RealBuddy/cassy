@@ -44,8 +44,9 @@ and print rules here without replacing those contracts or producing a second rep
    [accounting entries](references/accounting-entries.md) before emitting any grids. Done when
    the saved journal model passes its validator; reports without entries skip this branch.
 4. **Render for the reader.** Follow [DESIGN.md first](../design-spec/references/design-md-first.md)
-   and the reusable [technical contract](../cas-html-reports/references/technical-contract.md).
-   Write the [cas-ui-craft](../cas-ui-craft/SKILL.md) brief, then self-contained light-theme HTML with inline CSS, no external
+   and the [technical contract](../cas-html-reports/references/technical-contract.md#4-theme-and-design-language)
+   for the project's default theme on screen and in print.
+   Write the [cas-ui-craft](../cas-ui-craft/SKILL.md) brief, then self-contained HTML with inline CSS, no external
    dependencies and no required JavaScript. Use the project's brand, high contrast, a restrained
    serif/sans hierarchy and whitespace; reflow at 375 px, with tables reflowing or scrolling.
    Use green for confirmed/money-in, amber for conditional and red for warnings, with text labels

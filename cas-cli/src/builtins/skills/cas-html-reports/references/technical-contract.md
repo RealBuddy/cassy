@@ -73,9 +73,12 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
   `evidence` is quiet on purpose; status uses `good`/`warning`/`danger` with a label or shape beside
   it. Series colors come from `color.series` in fixed order so the same series has the same color in
   every figure and every edition.
-- **Light and dark via `prefers-color-scheme`**, both meeting the contrast floor; the token file lists
-  every sanctioned text-on-surface pair with its ratio. A rule that sets a background sets its
-  foreground on the same rule. Print is always light.
+- **Use the default theme in the project's `DESIGN.md`** for HTML and PDF, falling back to light
+  only when it names no default. Put the default in the base styles, independent of browser
+  preference. Keep a dark default's page background in print with `print-color-adjust: exact`
+  and enable backgrounds in the PDF export. Alternate screen themes may use `prefers-color-scheme`
+  on screen only; both themes meet the contrast floor. Set background and
+  foreground together using sanctioned text-on-surface pairs from the token file.
 - **Containers never clip text.** No fixed height on a text-bearing box without a declared overflow
   strategy on the same rule; tables and ledgers wider than their column scroll inside a container;
   padding inside a bordered box is at least 12px; a border never crosses a glyph or a chart mark.
@@ -92,7 +95,7 @@ A `@media print` block is mandatory:
 - Show link targets (`a[href^="http"]::after { content: " (" attr(href) ")" }`).
 - Avoid page breaks inside tables rows, cards, and figures (`break-inside: avoid`).
 - Repeat table headers across pages (`thead { display: table-header-group }`).
-- Drop backgrounds that waste ink; keep borders that carry meaning.
+- Drop decorative backgrounds only; keep the default theme's page background and borders that carry meaning.
 - Fit the content to a portrait page width; charts must not clip.
 
 ## 6. Provenance
