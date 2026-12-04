@@ -16,7 +16,7 @@ gate_exit() {
         fi
     fi
 }
-trap 'gate_exit "$?" "[C-34]"' EXIT
+trap 'status=$?; [[ -z "${release_worktree:-}" ]] || remove_release_worktree; gate_exit "$status" "[C-34]"' EXIT
 
 # prepare runs in a command substitution; keep errexit there too.
 shopt -s inherit_errexit
@@ -68,6 +68,7 @@ fi
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
+invoking_root="$repo_root"
 script_dir="$repo_root/scripts"
 remote="${RELEASE_REMOTE:-origin}"
 gh_bin="${GH_BIN:-gh}"
@@ -85,6 +86,13 @@ release_manifests=(
     crates/cas-mcp/Cargo.toml
 )
 release_packages='cas|cas-types|cas-search|cas-store|cas-core|cas-mcp'
+release_doc_paths=(
+    docs/qa/journeys.yaml
+    docs/qa/bug-families
+    docs/PRODUCT_OVERVIEW.md
+    docs/product-overview.d
+    docs/release-reports
+)
 
 [[ -z "$explicit_version" || "$explicit_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || die "--version must be x.y.z, got $explicit_version"
@@ -171,7 +179,7 @@ sync_with_base() {
         rm -rf "$scratch"
         printf 'error: merging %s conflicts outside the release files:\n' "$remote/$base" >&2
         printf '  %s\n' "${other[@]}" >&2
-        printf 'Resolve the merge on %s by hand, push, then rerun scripts/release.sh.\n' "$branch" >&2
+        printf 'Check out %s, merge %s by hand, push, then rerun scripts/release.sh from it.\n' "$branch" "$remote/$base" >&2
         exit 4
     fi
     for file in "${conflicted[@]}"; do
@@ -330,8 +338,8 @@ prepare() {
     fi
     git add -- CHANGELOG.md Cargo.lock "${release_manifests[@]}" hub-web/dist
     local doc
-    for doc in docs/qa/journeys.yaml docs/qa/bug-families docs/PRODUCT_OVERVIEW.md docs/product-overview.d; do
-        if git ls-files --error-unmatch "$doc" >/dev/null 2>&1; then
+    for doc in "${release_doc_paths[@]}"; do
+        if [[ -e "$doc" ]] || git ls-files --error-unmatch "$doc" >/dev/null 2>&1; then
             git add -A -- "$doc"
         fi
     done
@@ -493,6 +501,59 @@ publish_branch() {
     git push --quiet "$remote" "HEAD:refs/heads/$branch"
 }
 
+release_worktree=""
+carried_files=()
+
+# The cut from main runs in its own worktree so the invoking checkout keeps its
+# branch. Untracked release docs and a pending CODEMAP refresh in the invoking
+# checkout ride the release commit, exactly as they did when it switched branch.
+enter_release_worktree() {
+    local parent file
+    parent="$(git rev-parse --path-format=absolute --git-common-dir)/release-worktrees"
+    mkdir -p "$parent"
+    release_worktree="$(mktemp -d "$parent/XXXXXX")"
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+        git -c core.hooksPath=/dev/null worktree add --quiet "$release_worktree" "$branch"
+    else
+        git -c core.hooksPath=/dev/null worktree add --quiet -b "$branch" "$release_worktree" "$main_sha"
+    fi
+    cd "$release_worktree"
+    repo_root="$release_worktree"
+    script_dir="$repo_root/scripts"
+    while IFS= read -r -d '' file; do
+        mkdir -p "$(dirname "$file")"
+        cp "$invoking_root/$file" "$file"
+        carried_files+=("$file")
+    done < <(git -C "$invoking_root" ls-files --others --exclude-standard -z -- "${release_doc_paths[@]}")
+    if [[ -f "$invoking_root/.claude/CODEMAP.md" ]] \
+        && ! git -C "$invoking_root" diff --quiet HEAD -- .claude/CODEMAP.md; then
+        cp "$invoking_root/.claude/CODEMAP.md" .claude/CODEMAP.md
+        carried_files+=(.claude/CODEMAP.md)
+    fi
+}
+
+remove_release_worktree() {
+    cd "$invoking_root" || :
+    git worktree remove --force "$release_worktree" >/dev/null 2>&1 || rm -rf "$release_worktree"
+    git worktree prune >/dev/null 2>&1 || :
+}
+
+# Once the release branch is pushed, a carried file the release commit holds
+# unchanged no longer needs to sit in the invoking checkout, where it would
+# block the fast-forward onto the merged release.
+settle_carried_files() {
+    local file
+    for file in "${carried_files[@]}"; do
+        git cat-file -e "HEAD:$file" 2>/dev/null || continue
+        git show "HEAD:$file" | cmp -s - "$invoking_root/$file" || continue
+        if git -C "$invoking_root" ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
+            git -C "$invoking_root" checkout --quiet -- "$file"
+        else
+            rm -f "$invoking_root/$file"
+        fi
+    done
+}
+
 # Advisory once per invocation, including dry-run and version preview. Never
 # include this probe in prepare/rebump loops or fail a release on provider drift.
 python3 "$script_dir/github_queue_health.py" --worktree "$repo_root" --gh "$gh_bin" \
@@ -518,16 +579,19 @@ case "$branch" in
         [[ "$(git rev-parse HEAD)" == "$main_sha" ]] || die "update main to $remote/main before releasing"
         version="$(next_version "$(version_at "$remote/main")")"
         branch="release/v$version"
-        git checkout -b "$branch" "$main_sha"
+        enter_release_worktree
         ;;
     release/v*) ;;
     *) die "release preparation starts on main or a prepared release/v branch" ;;
 esac
 # cas-c08d: the factory worker guards admit only the release branch this
 # script computes, and only for the worker assigned the release cut.
-release_branch_record="$(git rev-parse --path-format=absolute --git-path cas/release-branch)"
-mkdir -p "$(dirname "$release_branch_record")"
-printf 'release/v%s\n' "$(next_version "$(version_at "$remote/main")")" >"$release_branch_record"
+recorded_branch="release/v$(next_version "$(version_at "$remote/main")")"
+for record_root in "$invoking_root" "$PWD"; do
+    release_branch_record="$(git -C "$record_root" rev-parse --path-format=absolute --git-path cas/release-branch)"
+    mkdir -p "$(dirname "$release_branch_record")"
+    printf '%s\n' "$recorded_branch" >"$release_branch_record"
+done
 version="$(prepare)"
 if "$dry_run"; then
     say "dry run: v$version committed locally on $branch; nothing pushed"
@@ -539,6 +603,7 @@ base_sha="$(git rev-parse "$remote/$base")"
 admit_production "$candidate_sha" "$base_sha" \
     || die "production candidate $candidate_sha was not admitted; no release branch or PR was published"
 publish_branch
+settle_carried_files
 repo_slug="$("$gh_bin" repo view --json nameWithOwner -q .nameWithOwner)"
 open_or_update_pr "$version"
 say "v$version is prepared; PR handoff complete"

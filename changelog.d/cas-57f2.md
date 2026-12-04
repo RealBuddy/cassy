@@ -1,0 +1,3 @@
+### Fixed — Releases
+
+- **A release cut leaves your checkout on main** — Was: `scripts/release.sh` switched the checkout it ran from onto `release/vX` and never switched back, so the main checkout sat on an old release branch hundreds of commits behind with its release reports left untracked, and supervisor sessions loaded stale instructions from it. Now: the cut runs in a temporary worktree, the checkout stays on main, and the generated `docs/release-reports` files go into the release commit. A session start also moves a clean main checkout that is on another branch or behind `origin` onto `origin/main`; a checkout with uncommitted changes or a diverged `main` is left alone with one notice naming its branch and how many commits it is behind.

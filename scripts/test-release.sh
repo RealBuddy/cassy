@@ -102,7 +102,8 @@ crates=(cas-types cas-search cas-store cas-core cas-mcp)
 
 write_tree() {
     local root="$1" version="$2" crate
-    mkdir -p "$root/cas-cli" "$root/scripts" "$root/docs/release-notes"
+    mkdir -p "$root/cas-cli" "$root/scripts" "$root/docs/release-notes" "$root/.claude"
+    echo base-map >"$root/.claude/CODEMAP.md"
     printf '[package]\nname = "cas"\nversion = "%s"\n\n[dependencies]\nserde = "1"\n' "$version" \
         >"$root/cas-cli/Cargo.toml"
     {
@@ -191,17 +192,32 @@ fixture() {
     : >"$FAKE_CAS_LOG"
 }
 
+worktrees() { git -C "$1" worktree list --porcelain | grep -c '^worktree '; }
+
+fixture "$tmp/dry"
+mkdir -p "$tmp/dry/docs/release-reports"
+printf 'carried report\n' >"$tmp/dry/docs/release-reports/v9.99.0.md"
+before="$(git -C "$tmp/dry" rev-parse HEAD)"
+tree_before="$(git -C "$tmp/dry" status --porcelain)"
+run "$tmp/dry" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/dry.log" 2>&1 || { cat "$tmp/dry.log"; exit 1; }
+check '[[ "$(git -C "$tmp/dry" branch --show-current)" == main && "$(git -C "$tmp/dry" rev-parse HEAD)" == "$before" && "$(git -C "$tmp/dry" status --porcelain)" == "$tree_before" && "$(worktrees "$tmp/dry")" == 1 ]]' 'dry run leaves the invoking checkout on main with no new files'
+check '[[ "$(git -C "$tmp/dry" rev-parse release/v9.99.1^)" == "$before" ]] && git -C "$tmp/dry" cat-file -e release/v9.99.1:docs/release-reports/v9.99.0.md' 'dry run keeps the release commit on its branch with the pending report'
+
 fixture "$tmp/release"
 main="$(git -C "$tmp/release" rev-parse HEAD)"
+mkdir -p "$tmp/release/docs/release-reports"
+printf 'carried report\n' >"$tmp/release/docs/release-reports/v9.99.0.md"
+printf 'refreshed map\n' >"$tmp/release/.claude/CODEMAP.md"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/release.log" 2>&1 || { cat "$tmp/release.log"; exit 1; }
-check '[[ "$(git -C "$tmp/release" branch --show-current)" == release/v9.99.1 ]] && [[ "$(git -C "$tmp/release" rev-parse HEAD^)" == "$main" ]]' 'release commit starts from exact green main'
-prepared_version="$(python3 -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["package"]["version"])' "$tmp/release/cas-cli/Cargo.toml")"
-check '[[ "$prepared_version" == 9.99.1 ]] && grep -q 9.99.1 "$tmp/release/hub-web/dist/app.js"' 'version and embedded Commander assets agree'
-check '[[ "$(git -C "$tmp/origin.git" rev-parse refs/heads/release/v9.99.1)" == "$(git -C "$tmp/release" rev-parse HEAD)" ]] && grep -q "^pr create --base main --head release/v9.99.1 " "$FAKE_GH_LOG" && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'release branch pushed and admitted through main queue once'
+check '[[ "$(git -C "$tmp/release" branch --show-current)" == main ]] && [[ "$(git -C "$tmp/release" rev-parse HEAD)" == "$main" ]] && [[ "$(git -C "$tmp/release" rev-parse release/v9.99.1^)" == "$main" ]]' 'release commit starts from exact green main and the checkout stays on it'
+prepared_version="$(git -C "$tmp/release" show release/v9.99.1:cas-cli/Cargo.toml | python3 -c 'import sys,tomllib;print(tomllib.loads(sys.stdin.read())["package"]["version"])')"
+check '[[ "$prepared_version" == 9.99.1 ]] && git -C "$tmp/release" show release/v9.99.1:hub-web/dist/app.js | grep -q 9.99.1' 'version and embedded Commander assets agree'
+check '[[ "$(git -C "$tmp/origin.git" rev-parse refs/heads/release/v9.99.1)" == "$(git -C "$tmp/release" rev-parse release/v9.99.1)" ]] && grep -q "^pr create --base main --head release/v9.99.1 " "$FAKE_GH_LOG" && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'release branch pushed and admitted through main queue once'
 check '[[ "$(cat "$tmp/release/.git/cas/release-branch")" == release/v9.99.1 ]]' 'worker guards get the computed release branch'
-prepared="$(git -C "$tmp/release" rev-parse HEAD)"
+check '[[ "$(git -C "$tmp/release" show release/v9.99.1:docs/release-reports/v9.99.0.md)" == "carried report" && "$(git -C "$tmp/release" show release/v9.99.1:.claude/CODEMAP.md)" == "refreshed map" ]] && [[ -z "$(git -C "$tmp/release" status --porcelain)" && "$(worktrees "$tmp/release")" == 1 ]]' 'published release carries the pending report and codemap and leaves the checkout clean'
+prepared="$(git -C "$tmp/release" rev-parse release/v9.99.1)"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/retry.log" 2>&1 || { cat "$tmp/retry.log"; exit 1; }
-check '[[ "$(git -C "$tmp/release" rev-parse HEAD)" == "$prepared" ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'prepared retry neither commits nor enqueues twice'
+check '[[ "$(git -C "$tmp/release" rev-parse release/v9.99.1)" == "$prepared" ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'prepared retry neither commits nor enqueues twice'
 
 for surface in backend commander; do
     fixture "$tmp/$surface"
@@ -220,7 +236,7 @@ for surface in backend commander; do
     status=0
     FAKE_QUEUE_ENABLED=false FAKE_REQUIRED_CHECKS='[]' run "$tmp/$surface" --hotfix --notes "$tmp/notes.md" >"$tmp/$surface.log" 2>&1 || status=$?
     if [[ "$surface" == backend ]]; then
-        backend_head="$(git -C "$tmp/$surface" rev-parse HEAD)"
+        backend_head="$(git -C "$tmp/$surface" rev-parse release/v9.99.1)"
         check '[[ "$status" == 0 && -f "$FAKE_GH_STATE/pr" && "$(grep "^pr merge " "$FAKE_GH_LOG")" == "pr merge 77 --merge --match-head-commit $backend_head" ]] && ! grep -Fq "api repos/example/repo/commits/$backend_head/" "$FAKE_GH_LOG"' 'backend release opens and merges a PR without waiting when no checks are required'
     else
         check '[[ "$status" != 0 ]] && ! git -C "$tmp/$surface-origin.git" show-ref --verify --quiet refs/heads/release/v9.99.1 && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' 'Commander release still requires batch-QA admission before publication'
@@ -232,7 +248,7 @@ for result in failure missing; do
     before="$(git -C "$tmp/$result" rev-parse HEAD)"
     status=0
     FAKE_MAIN_CI="$result" run "$tmp/$result" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$result.log" 2>&1 || status=$?
-    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$result" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$result" branch --show-current)" == release/v9.99.1 ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' "$result main CI allows local release preparation"
+    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$result" rev-parse release/v9.99.1^)" == "$before" ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' "$result main CI allows local release preparation"
 done
 for scenario in queue-green queue-with-failure no-queue-proof; do
     fixture "$tmp/$scenario"
@@ -258,7 +274,7 @@ for scenario in queue-green queue-with-failure no-queue-proof; do
     ' >"$FAKE_GH_STATE/main-runs"
     status=0
     run "$tmp/$scenario" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/$scenario.log" 2>&1 || status=$?
-    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse HEAD^)" == "$before" ]] && [[ "$(git -C "$tmp/$scenario" branch --show-current)" == release/v9.99.1 ]]' "$scenario allows local release preparation"
+    check '[[ "$status" == 0 ]] && [[ "$(git -C "$tmp/$scenario" rev-parse release/v9.99.1^)" == "$before" ]]' "$scenario allows local release preparation"
 done
 fixture "$tmp/source"
 git -C "$tmp/source" checkout --quiet -b factory/source
@@ -269,9 +285,9 @@ check '[[ "$status" != 0 ]] && ! grep -Eq "^pr (create|merge) " "$FAKE_GH_LOG"' 
 fixture "$tmp/queue-refusal"
 status=0
 FAKE_MERGE_EXIT=1 run "$tmp/queue-refusal" --version 9.99.2 --notes "$tmp/notes.md" >"$tmp/queue-refusal.log" 2>&1 || status=$?
-check '[[ "$status" != 0 ]] && [[ "$(git -C "$tmp/queue-refusal" branch --show-current)" == release/v9.99.2 ]]' 'queue refusal preserves prepared branch for retry'
+check '[[ "$status" != 0 ]] && git -C "$tmp/queue-refusal" rev-parse --verify --quiet refs/heads/release/v9.99.2 >/dev/null' 'queue refusal preserves prepared branch for retry'
 run "$tmp/queue-refusal" --version 9.99.2 --notes "$tmp/notes.md" >"$tmp/queue-retry.log" 2>&1 || { cat "$tmp/queue-retry.log"; exit 1; }
-check '[[ "$(git -C "$tmp/queue-refusal" rev-list --count origin/main..HEAD)" == 1 ]]' 'queue retry reuses the version commit'
+check '[[ "$(git -C "$tmp/queue-refusal" rev-list --count origin/main..release/v9.99.2)" == 1 ]]' 'queue retry reuses the version commit'
 
 fixture "$tmp/draft"
 echo 77 >"$FAKE_GH_STATE/pr"
@@ -280,7 +296,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/sleep"
 chmod +x "$tmp/bin/sleep"
 status=0
 FAKE_QUEUE_ENABLED=false PATH="$tmp/bin:$PATH" run "$tmp/draft" --version 9.99.3 --notes "$tmp/notes.md" >"$tmp/draft.log" 2>&1 || status=$?
-draft_head="$(git -C "$tmp/draft" rev-parse HEAD)"
+draft_head="$(git -C "$tmp/draft" rev-parse release/v9.99.3)"
 head_checks="api repos/example/repo/commits/$draft_head/check-runs?per_page=100 --paginate --slurp"
 admission="$(grep -E "^pr (create|ready|merge) |^api repos/example/repo/commits/$draft_head/" "$FAKE_GH_LOG" || true)"
 check '[[ "$status" == 0 && "$admission" == "$(printf "%s\n" "pr ready 77" "$head_checks" "$head_checks" "pr merge 77 --merge --match-head-commit $draft_head")" ]]' 'reused draft waits for a green required check on its exact head before merging directly'
@@ -288,7 +304,7 @@ check '[[ "$status" == 0 && "$admission" == "$(printf "%s\n" "pr ready 77" "$hea
 fixture "$tmp/required-check-failure"
 status=0
 FAKE_QUEUE_ENABLED=false FAKE_CANDIDATE_CHECK=failure run "$tmp/required-check-failure" --version 9.99.4 --notes "$tmp/notes.md" >"$tmp/required-check-failure.log" 2>&1 || status=$?
-failed_head="$(git -C "$tmp/required-check-failure" rev-parse HEAD)"
+failed_head="$(git -C "$tmp/required-check-failure" rev-parse release/v9.99.4)"
 check '[[ "$status" == 1 && -f "$FAKE_GH_STATE/pr" ]] && grep -Fq "api repos/example/repo/commits/$failed_head/" "$FAKE_GH_LOG" && ! grep -q "^pr merge " "$FAKE_GH_LOG"' 'failed required check prevents a direct merge'
 
 git -C "$tmp/release" checkout --quiet main
