@@ -62,7 +62,9 @@ it("emits catalog, receipt, lease and machine-event fixtures that match the Rust
     check("SessionsResponse", json);
     return json;
   };
-  const { sessions, stopped_sessions } = await catalog();
+  const listing = await catalog();
+  const { sessions, stopped_sessions } = listing;
+  check("SessionsResponse", { ...listing, schema_version: 2 ** 32 }, false);
   check("HubSession", sessions[0]);
   check("HubSession", { ...sessions[0], machine_online: null }, false);
   check("HubSession", { ...sessions[0], agents: [] }, false);
@@ -99,6 +101,17 @@ it("emits catalog, receipt, lease and machine-event fixtures that match the Rust
   const forceDenied = await http(lease, "POST", { force: true }, restricted);
   check("LeaseRefusal", forceDenied.json);
   expect.soft([forceDenied.status, forceDenied.json.error]).toEqual([401, "unauthorized"]);
+  double.installations.set("blind-device", {
+    ...double.installations.get("restricted-device")!, device_id: "blind-device", credential_id: "blind-id", credential: "blind-secret", scopes: ["pane-input"],
+  });
+  // lease_status needs session:read, release_lease pane:input: each refuses the device lacking its own scope.
+  check("LeaseSummary", (await http(lease, "GET", null, restricted)).json);
+  const unread = await http(lease, "GET", null, { authorization: "DPoP blind-secret" });
+  const unreleased = await http(lease, "DELETE", null, restricted);
+  for (const refused of [unread, unreleased]) {
+    check("LeaseRefusal", refused.json);
+    expect.soft([refused.status, refused.json.error]).toEqual([401, "unauthorized"]);
+  }
   double.installations.set("expired-device", {
     machine: "fixture", device_id: "expired-device", credential_id: "expired-id", credential_generation: 1,
     credential: "expired-secret", scopes: SCOPES, device_label: "Expired device", operator_label: "Operator",
@@ -156,11 +169,34 @@ it("emits catalog, receipt, lease and machine-event fixtures that match the Rust
   const result = await http("/v1/sessions/running", "DELETE");
   check("EndSessionReceipt", result.json);
   expect(result.json.outcome).toBe("ended");
+  const cleaned = await http("/v1/sessions/stale", "DELETE");
+  check("EndSessionReceipt", cleaned.json);
+  expect(cleaned.json.outcome).toBe("cleaned_stale");
   const raw = { sequence: 4, revision: 0, kind: "daemon_error", session: "running", pane_id: null, at: now, payload: { message: "fixture" }, enrichment_pending: true };
   const metadata = { kind: "stream_metadata", epoch: "fixture", oldest_sequence: 4, latest_sequence: 4, retained: 1 };
   await double.sendMachineEvents("fixture", [metadata, raw, { kind: "replay_complete" }, raw]);
   expect.soft(() => double.sendMachineEvents("fixture", [metadata, { ...raw, at: null }]))
     .toThrow(expect.objectContaining({ schemaId: "urn:cassy:hub:MachineEvent" }));
+  const quiet = { ...raw, kind: "session_removed", payload: undefined, enrichment_pending: undefined };
+  for (const malformed of [
+    { ...raw, sequence: 0 },
+    { ...quiet, kind: "daemon_disconnected" },
+    { ...quiet, kind: "pane_removed" },
+    { ...quiet, enrichment_pending: true },
+  ]) {
+    expect.soft(() => double.sendMachineEvents("fixture", [malformed])).toThrow(expect.objectContaining({ schemaId: "urn:cassy:hub:MachineEvent" }));
+  }
+  for (const [schema, malformed] of [
+    ["StreamMetadata", { ...metadata, epoch: undefined }],
+    ["StreamMetadata", { ...metadata, retained: undefined }],
+    ["ReplayComplete", { kind: "replay_complete", epoch: "fixture" }],
+  ] as const) {
+    expect.soft(() => double.sendMachineEvents("fixture", [malformed])).toThrow(expect.objectContaining({ schemaId: `urn:cassy:hub:${schema}` }));
+  }
+  // The stream above already carried its one stream_metadata and replay_complete.
+  for (const marker of [metadata, { kind: "replay_complete" }]) {
+    await expect.soft(double.sendMachineEvents("fixture", [marker])).rejects.toThrow(marker.kind);
+  }
   browser.__journeyResetEvents("fixture.test");
   const decoder = new TextDecoder();
   const markers: string[] = [];
@@ -186,5 +222,6 @@ it("emits catalog, receipt, lease and machine-event fixtures that match the Rust
   expect.soft(events.map(event => event.kind)).toEqual(["session_added", "session_removed", "fleet_changed", "daemon_error", "daemon_error"]);
   expect.soft(events.map(event => event.sequence)).toEqual([1, 2, 3, 4, 4]);
   check("MachineEvent", { ...events[0], diagnostic: null }, false);
+  check("MachineEvent", { ...events[0], revision: 2 ** 32 }, false);
   check("MachineEvent", { ...raw, enrichment_pending: false }, false);
 });

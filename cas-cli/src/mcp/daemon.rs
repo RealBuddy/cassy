@@ -159,6 +159,11 @@ pub(crate) fn apply_factory_worker_metadata(agent: &mut Agent, clone_path: Optio
             .insert("worker_account_dir".to_string(), account_dir);
     }
     let launch_value = |key| std::env::var(key).ok().filter(|value| !value.trim().is_empty());
+    // cas-d3d9: the lane this spawn resolved from, for turn spend to carry.
+    let lane = launch_value("CAS_FACTORY_WORKER_LANE");
+    if let Some(lane) = &lane {
+        agent.metadata.insert("worker_lane".to_string(), lane.clone());
+    }
     let model = launch_value("CAS_FACTORY_WORKER_MODEL");
     let effort = launch_value("CAS_FACTORY_WORKER_EFFORT").and_then(|value| value.parse().ok());
     if let Some(cli) = launch_value("CAS_FACTORY_WORKER_CLI").and_then(|value| value.parse().ok())
@@ -171,6 +176,7 @@ pub(crate) fn apply_factory_worker_metadata(agent: &mut Agent, clone_path: Optio
             config_dir: launch_value("CAS_FACTORY_WORKER_ACCOUNT_DIR"),
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            lane,
         })
     {
         agent.metadata.insert(WORKER_LAUNCH_SPEC.into(), recipe);
@@ -284,6 +290,7 @@ pub(crate) fn register_with_role_reconciliation(
                 "worker_model",
                 "worker_effort",
                 "worker_account_dir",
+                "worker_lane",
                 "worker_transport",
                 WORKER_LAUNCH_SPEC,
             ] {
