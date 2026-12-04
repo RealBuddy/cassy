@@ -470,6 +470,11 @@ pub(crate) fn wake_line(row: &cas_store::QueuedPrompt) -> String {
     {
         return format!("wake: {kind} for {} (msg {}) · state below", short(&event.task_id, 35), row.id);
     }
+    if row.origin == Some(cas_store::QueueOrigin::Daemon)
+        && let Some((kind, detail)) = crate::supervisor_notices::parse_notice(&row.prompt)
+    {
+        return notice_wake_line(kind, detail, row.id);
+    }
     let worker_action = crate::prompt_revalidation::parse_worker_action_envelope(&row.prompt);
     let kind = match row.kind.as_deref() {
         Some(kind) => kind.split_once(":[").map_or(kind, |(kind, _)| kind),
@@ -483,6 +488,24 @@ pub(crate) fn wake_line(row: &cas_store::QueuedPrompt) -> String {
         short(&row.source, 35),
         row.id
     )
+}
+
+fn notice_wake_line(kind: &str, detail: &str, id: i64) -> String {
+    let task = crate::prompt_revalidation::first_task_id_token(detail);
+    let head = match &task {
+        Some(task) => format!("wake: {} {}", short(kind, 25), short(task, 35)),
+        None => format!("wake: {}", short(kind, 25)),
+    };
+    let tail = format!(" (msg {id}) · state below");
+    let outcome = detail.strip_prefix("Task ").and_then(|rest| rest.split_once(": ")).map_or(detail, |(_, outcome)| outcome);
+    let end = [". ", "; "].into_iter().filter_map(|stop| outcome.find(stop)).min().unwrap_or(outcome.len());
+    let room = 120usize.saturating_sub(head.chars().count() + tail.chars().count() + 3);
+    let clause = short(outcome[..end].trim_end_matches('.'), room);
+    if clause.is_empty() {
+        format!("{head}{tail}")
+    } else {
+        format!("{head} · {clause}{tail}")
+    }
 }
 
 /// The hook's compact rendering: typed wakes become their wake line; legacy
@@ -1055,5 +1078,48 @@ mod tests {
         hook.user_prompt = Some(wake_line(&row));
         let surfaced = surface_factory_inbox(Some(&root), &hook).unwrap_or_default();
         assert!(surfaced.contains(body), "{surfaced}");
+    }
+
+    #[test]
+    fn notice_wake_line_names_kind_and_task_within_the_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = env(temp.path());
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let recipient = crate::supervisor_notices::Recipient {
+            id: "snapshot-supervisor-id".into(),
+            name: "snapshot-supervisor".into(),
+            session: Some("snapshot-factory".into()),
+        };
+        let cases = [
+            ("merge_outcome", "Task cas-59521 dispatch vdispatch-1: approved; the merge landed automatically.".to_string(), Some("cas-59521")),
+            ("premerge_verification", "Task cas-b0e7a dispatch vdispatch-fc985b49d64414bca89fdb1269953a6a: supervisor_call. Resolve this verdict.".to_string(), Some("cas-b0e7a")),
+            ("premerge_candidate_ready", format!("Candidate ready for cas-c8ed5 {}", "x".repeat(300)), Some("cas-c8ed5")),
+            ("merge_outcome", "Merge refused for factory/zealous-finch-28 (receipt 6fbec103); task status now `closed`.".to_string(), None),
+        ];
+        for (index, (kind, detail, _)) in cases.iter().enumerate() {
+            crate::supervisor_notices::enqueue(&root, &recipient, kind, detail, &format!("notice-wake-{index}")).unwrap();
+        }
+        let rows: Vec<_> = queue
+            .peek_all(50)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.source.starts_with("supervisor-notice:"))
+            .collect();
+        assert_eq!(rows.len(), cases.len());
+        for (row, (kind, _, task)) in rows.iter().zip(&cases) {
+            let line = wake_line(row);
+            let head = match task {
+                Some(task) => format!("wake: {kind} {task}"),
+                None => format!("wake: {kind}"),
+            };
+            assert_eq!(line.split(" · ").next(), Some(head.as_str()), "{line}");
+            assert!(line.chars().count() <= 120, "{line}");
+            assert_eq!(
+                crate::hooks::handlers::handlers_middle::factory_inbox::wake_line_id(&line),
+                Some(row.id),
+                "{line}"
+            );
+        }
     }
 }
