@@ -3914,7 +3914,7 @@ mod epic_owner_transfer_auth_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn peer_epic_owner_transfer_uses_project_directory_cas_90d3() {
         use wiremock::{Mock, MockServer, ResponseTemplate};
-        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::matchers::{method, path};
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_AGENT_ROLE", "supervisor");
         let dir = tempfile::tempdir().unwrap();
@@ -3950,18 +3950,6 @@ mod epic_owner_transfer_auth_tests {
                 row("worker","worker",project,"account",0),
                 row("stale","supervisor",project,"account",600)
             ]}))).mount(&server).await;
-        // The project crown: the first claim on its key is granted to this supervisor.
-        let granted = chrono::Utc::now();
-        Mock::given(method("POST")).and(path_regex(r"^/api/agents/tasks/crown~[0-9a-f]{8}/(claim|renew)$"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "status": "success", "result": "claimed", "error": null,
-                "lock": {
-                    "id": "crown-lock", "user_id": "account", "task_id": "crown", "agent_id": "local",
-                    "status": "active", "epoch": 1, "renewal_count": 0, "claim_reason": null,
-                    "renewed_at": granted.to_rfc3339(),
-                    "expires_at": (granted + chrono::Duration::minutes(15)).to_rfc3339()
-                }
-            }))).mount(&server).await;
         for (selector, canonical) in [("remote-a", "remote-a"), ("remote-b@peer-box", "remote-b")] {
             let request = serde_json::from_value(serde_json::json!({"id":epic.id,"epic_verification_owner":selector})).unwrap();
             let response = core.cas_task_update(Parameters(request)).await.unwrap();

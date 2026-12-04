@@ -386,6 +386,19 @@ fn http(cas_root: &Path) -> Option<HttpCrown> {
     Some(HttpCrown { config, project, aliases })
 }
 
+/// The Cloud the crown asks for `cas_root`. Under test a linked project talks to
+/// [`test_cloud::Granting`] unless the test asks for the wire.
+fn crown_cloud(cas_root: &Path) -> Option<Box<dyn CrownCloud>> {
+    let wire = http(cas_root)?;
+    #[cfg(test)]
+    {
+        if !test_cloud::wire_asked_for(cas_root) {
+            return Some(Box::new(test_cloud::Granting));
+        }
+    }
+    Some(Box::new(wire))
+}
+
 fn local_supervisor(cas_root: &Path, agent_id: &str) -> Option<Me> {
     let agent = crate::store::open_agent_store(cas_root).ok()?.get(agent_id).ok()?;
     (agent.role == AgentRole::Supervisor).then(|| Me {
@@ -398,8 +411,8 @@ fn local_supervisor(cas_root: &Path, agent_id: &str) -> Option<Me> {
 
 fn check(cas_root: &Path, agent_id: &str) -> Option<Result<Standing, Unverified>> {
     let me = local_supervisor(cas_root, agent_id)?;
-    let cloud = http(cas_root)?;
-    let outcome = tick(&cloud, &me);
+    let cloud = crown_cloud(cas_root)?;
+    let outcome = tick(cloud.as_ref(), &me);
     if let Ok(standing) = &outcome
         && let Err(error) = record(cas_root, &me.project, standing.holder(), Utc::now())
     {
@@ -443,11 +456,72 @@ pub(crate) fn refusal_from(outcome: Result<Standing, Unverified>, action: &str) 
 pub fn bestow_local(cas_root: &Path, target_id: &str) -> Result<Bestowed, BestowError> {
     let target = local_supervisor(cas_root, target_id)
         .ok_or_else(|| BestowError::Offline { name: target_id.to_string() })?;
-    let cloud = http(cas_root).ok_or_else(|| BestowError::Unavailable("not logged in to Cassy Cloud".into()))?;
-    let bestowed = bestow(&cloud, &target.project, &target.id, &target.name)?;
+    let cloud = crown_cloud(cas_root).ok_or_else(|| BestowError::Unavailable("not logged in to Cassy Cloud".into()))?;
+    let bestowed = bestow(cloud.as_ref(), &target.project, &target.id, &target.name)?;
     let (Bestowed::Moved(holder) | Bestowed::Unchanged(holder)) = &bestowed;
     if let Err(error) = record(cas_root, &target.project, holder, Utc::now()) {
         tracing::warn!(%error, "crown observation could not be recorded");
     }
     Ok(bestowed)
+}
+
+#[cfg(test)]
+pub(crate) mod test_cloud {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use chrono::{Duration, Utc};
+
+    use super::{CROWN_KEY, CROWN_SECS, CrownCloud, Supervisor};
+    use crate::error::CasError;
+    use crate::types::{ClaimResult, LeaseStatus, TaskLease};
+
+    static WIRE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Make the crown of the project at `cas_root` talk to its configured endpoint.
+    pub(crate) fn use_wire(cas_root: &Path) {
+        WIRE.lock().unwrap().push(cas_root.to_path_buf());
+    }
+
+    pub(super) fn wire_asked_for(cas_root: &Path) -> bool {
+        WIRE.lock().unwrap().iter().any(|root| root == cas_root)
+    }
+
+    /// The Cloud every Cloud-linked test project has by default: it grants the
+    /// crown to whoever claims it, so a lead-only action is never refused for
+    /// want of a crown a test did not set up.
+    pub(super) struct Granting;
+
+    fn lease(agent: &str, reason: &str) -> TaskLease {
+        let now = Utc::now();
+        TaskLease {
+            task_id: CROWN_KEY.to_string(),
+            agent_id: agent.to_string(),
+            status: LeaseStatus::Active,
+            acquired_at: now,
+            expires_at: now + Duration::seconds(CROWN_SECS.into()),
+            renewed_at: now,
+            renewal_count: 0,
+            epoch: 1,
+            claim_reason: Some(reason.to_string()),
+        }
+    }
+
+    impl CrownCloud for Granting {
+        fn claim(&self, agent: &str, reason: &str) -> Result<ClaimResult, CasError> {
+            Ok(ClaimResult::Success(lease(agent, reason)))
+        }
+        fn renew(&self, agent: &str) -> Result<TaskLease, CasError> {
+            Ok(lease(agent, ""))
+        }
+        fn lock(&self, _reader: &str) -> Result<Option<(TaskLease, bool)>, CasError> {
+            Ok(None)
+        }
+        fn release_expecting(&self, _agent: &str, _epoch: u64, _renewal_count: u32) -> Result<bool, CasError> {
+            Ok(true)
+        }
+        fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
+            Ok(Vec::new())
+        }
+    }
 }

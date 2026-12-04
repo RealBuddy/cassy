@@ -269,6 +269,58 @@ fn a_cloud_answer_that_declines_the_claim_is_not_a_failed_call() {
     assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
 }
 
+/// The wire client against a Cloud that has never seen the project: the first
+/// supervisor's claim needs no row for the crown key, and a supervisor Cloud
+/// has no registration for is refused with a reason that is not "unreachable".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_projects_first_supervisor_is_granted_the_crown_over_the_wire() {
+    use wiremock::matchers::{body_partial_json, method, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _home = crate::test_env_guard::TestEnvGuard::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::store::init_cas_dir(dir.path()).unwrap();
+    let agents = crate::store::open_agent_store(&root).unwrap();
+    for id in ["first", "stranger"] {
+        agents
+            .register(&crate::types::Agent::new_with_role(
+                id.into(),
+                id.into(),
+                crate::types::AgentRole::Supervisor,
+            ))
+            .unwrap();
+    }
+    std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='github.com/acme/fresh'\n").unwrap();
+    let server = MockServer::start().await;
+    crate::cloud::CloudConfig { endpoint: server.uri(), token: Some("token".into()), ..Default::default() }
+        .save_to_cas_dir(&root)
+        .unwrap();
+    let claim_or_renew = || Mock::given(method("POST")).and(path_regex(r"^/api/agents/tasks/crown~[0-9a-f]{8}/(claim|renew)$"));
+    claim_or_renew()
+        .and(body_partial_json(serde_json::json!({"agent_id": "stranger"})))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "Agent not found"})))
+        .mount(&server)
+        .await;
+    let now = Utc::now();
+    claim_or_renew()
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": "success", "result": "claimed", "error": null,
+            "lock": {
+                "id": "lock", "user_id": "account", "task_id": "crown", "agent_id": "first",
+                "status": "active", "epoch": 1, "renewal_count": 0, "claim_reason": null,
+                "renewed_at": now.to_rfc3339(),
+                "expires_at": (now + Duration::minutes(15)).to_rfc3339()
+            }
+        })))
+        .mount(&server)
+        .await;
+    test_cloud::use_wire(&root);
+
+    assert_eq!(lead_only_refusal(&root, Some("first"), "worktree_merge"), None);
+    let refused = lead_only_refusal(&root, Some("stranger"), "worktree_merge").unwrap();
+    assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
+}
+
 #[test]
 fn a_restarted_supervisor_takes_back_its_own_crown_under_a_new_agent_id() {
     let cloud = FakeCloud::new();
