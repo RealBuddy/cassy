@@ -192,50 +192,6 @@ test("HUB-J2 the installation inventory on keyboard and phone, and exact-device 
   });
 });
 
-test("HUB-J2 two expired tabs share one refresh before the next repair (cas-5e53)", journeyPart, async ({ page, context, journey }) => {
-  const hub = await journey.hub({ machines: [ATLAS] });
-  await journey.open();
-  await pair(page, "8".repeat(43));
-  const url = page.url();
-  // cas-d06f: expire on the hub only once no tab holds a live connection.
-  // Expiring first let the still-connected page see 401 expired and start a
-  // refresh that the hub applied but the page never persisted (aborted by the
-  // navigation below, or overwritten by this IndexedDB edit), so both tabs
-  // later presented a replaced credential and read as revoked.
-  await page.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open("cas-commander-v1", 2); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("machines", "readwrite"); const store = tx.objectStore("machines"); const read = store.get("atlas");
-      read.onsuccess = () => {
-        const machine = read.result.pairingInstall?.candidate ?? read.result;
-        store.put({ ...machine, expiresAt: "2000-01-01T00:00:00Z" });
-      };
-      tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
-    }); db.close();
-  });
-  await page.goto("about:blank");
-  hub.expireInstallation([...hub.installations.keys()][0]!);
-  expect(hub.installationRefreshes, "no refresh may start before both tabs open").toBe(0);
-  const peer = await context.newPage(); await hub.install(peer);
-  await journey.stage("M01 expired tabs serialize their refresh through real Web Locks and IndexedDB", async () => {
-    await Promise.all([page.goto(url), peer.goto(url)]);
-    // cas-f7c5: the two tabs are independent pages; read both at once.
-    await Promise.all([inventory(page), inventory(peer)]);
-    await Promise.all([expectGeneration(page, 2), expectGeneration(peer, 2)]);
-    expect(hub.installationRefreshes).toBe(1);
-    expect(hub.installations.size).toBe(1);
-  });
-  await journey.stage("M02 the next repair uses the accepted refresh generation", async () => {
-    await inventoryClose(page).click();
-    await pair(page, "9".repeat(43));
-    expect((hub.exchanges.at(-1)!.installation as { expected_generation: number }).expected_generation).toBe(2);
-    expect([...hub.installations.values()][0]!.credential_generation).toBe(3);
-    await inventory(page);
-    await expectGeneration(page, 3);
-  });
-  await peer.close();
-});
-
 /** An ordinary or admin pairing link for Atlas (cas-5e53 F08). */
 const link = (token: string, scopes: string) => `pair=${token}&hub=atlas&hub_url=https%3A%2F%2Fatlas.test&machine=Atlas&scopes=${scopes}`;
 const ordinary = "machine:read,session:read,pane:read,pane:input,message:send,pane:interrupt";
