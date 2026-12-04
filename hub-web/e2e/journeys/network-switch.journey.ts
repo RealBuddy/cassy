@@ -1317,8 +1317,8 @@ test("HUB-J12 peer clean exit and retained replay preserve healthy legacy attach
     ];
     const metadata = { kind: "stream_metadata", epoch: "peer-reset", oldest_sequence: 4180, latest_sequence: 5200, retained: prior.length };
     const complete = { kind: "replay_complete" };
-    await hub.sendMachineEvents("atlas", [metadata, ...prior, complete, ...tail,
-      { ...metadata, latest_sequence: 5203, retained: prior.length + tail.length }, ...prior, ...tail, complete]);
+    // One stream carries one replay; a reconnect's second replay is a second stream (connection-lifecycle.test.ts).
+    await hub.sendMachineEvents("atlas", [metadata, ...prior, complete, ...tail]);
     await hub.waitFor(() => hub.catalogFetchCount("atlas") > catalogsBeforeReplay);
     await clock.advance(1);
     // cas-c4b7: even the catalog fetched by this replay must leave the

@@ -411,7 +411,10 @@ export class HubDouble {
     const frames = events.map(event => {
       const data = JSON.stringify(event);
       const wire = JSON.parse(data);
-      if (wire.kind === "stream_metadata" || wire.kind === "replay_complete") return `event: ${wire.kind}\ndata: ${data}\n\n`;
+      if (wire.kind === "stream_metadata" || wire.kind === "replay_complete") {
+        assertHubWire(wire.kind === "stream_metadata" ? "StreamMetadata" : "ReplayComplete", wire);
+        return `event: ${wire.kind}\ndata: ${data}\n\n`;
+      }
       assertHubWire("MachineEvent", wire);
       sequence = Math.max(sequence, wire.sequence);
       return `id: ${wire.sequence}.${wire.revision}\nevent: ${wire.kind.replaceAll("_", "")}\ndata: ${data}\n\n`;
@@ -523,10 +526,23 @@ export class HubDouble {
         }
         streams.delete(host);
       };
+      // The hub opens each stream with one stream_metadata, then one replay_complete (server.rs `events`).
+      const markers = new WeakMap<ReadableStreamDefaultController<Uint8Array>, Set<string>>();
       // cas-9772: a machine event on the open streams, as the hub announces
       // a session list change. Returns how many streams carried it.
       w.__journeyMachineEvent = (host, frames) => {
         const encoder = new TextEncoder();
+        const carried = [...(streams.get(host) ?? [])].map((controller) => {
+          const seen = new Set(markers.get(controller));
+          for (const frame of frames) {
+            const marker = /^event: (stream_metadata|replay_complete)$/m.exec(frame)?.[1];
+            if (!marker) continue;
+            if (seen.has(marker)) throw new Error(`hub double: a second ${marker} on one event stream`);
+            seen.add(marker);
+          }
+          return [controller, seen] as const;
+        });
+        for (const [controller, seen] of carried) markers.set(controller, seen);
         let delivered = 0;
         for (const frame of frames) {
           const bytes = encoder.encode(frame);
@@ -1120,8 +1136,9 @@ export class HubDouble {
       const sessions = this.machine(machineId).sessions;
       const index = sessions.findIndex((candidate) => candidate.name === session);
       if (index < 0) return route.fulfill({ status: 404 });
-      sessions.splice(index, 1);
-      return fulfillWire(route, "EndSessionReceipt", { json: { session, outcome: "ended" } });
+      const [row] = sessions.splice(index, 1);
+      // Only a running daemon is ended; with none, end_session just cleans up its metadata (EndSessionOutcome).
+      return fulfillWire(route, "EndSessionReceipt", { json: { session, outcome: row!.liveness === "live" && !row!.ended ? "ended" : "cleaned_stale" } });
     }
     if (path === "/v1/sessions") {
       this.tickBooting(machineId);
@@ -1228,9 +1245,12 @@ export class HubDouble {
     if (leased) {
       const session = decodeURIComponent(leased[1]!);
       const callerDeviceId = active?.device_id ?? "journey-device";
+      const scopes = active?.scopes ?? this.scopesFor(machineId);
+      // lease_status needs session:read and release_lease pane:input; either refusal is the hub's bare 401.
+      const needed = method === "GET" ? "session-read" : method === "DELETE" ? "pane-input" : undefined;
+      if (needed && !scopes.includes(needed)) return fulfillWire(route, "LeaseRefusal", { status: 401, json: { error: "unauthorized" } });
       if (method === "POST") {
         const force = (route.request().postDataJSON() as { force?: boolean } | null)?.force === true;
-        const scopes = active?.scopes ?? this.scopesFor(machineId);
         if (!scopes.includes(force ? "hub-admin" : "pane-input")) {
           const status = force ? 401 : 403;
           this.leaseTakes.push({ machine: machineId, session, force, status });
