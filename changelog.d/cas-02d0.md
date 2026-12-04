@@ -1,0 +1,3 @@
+### Fixed — Factory
+
+- **A held merge starts its pre-merge review as soon as its candidate is ready** — Was: when candidate preparation outlived its 20 second bound, `worktree_merge` held and a "candidate ready, retry the merge" notice told the supervisor to call it again, a second call that only dispatched the reviewer (13 merge calls for 6 deliveries on Dec 4). Now: the finished candidate dispatches the reviewer itself and approval lands the delivery, as an approved one already did; the held message says the merge continues automatically and not to retry. A moved delivery still starts nothing, and a review that cannot start reaches the supervisor as a failure notice.
