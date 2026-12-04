@@ -759,6 +759,7 @@ fn worker_spec_from_agent(agent: &cas_types::Agent) -> cas_mux::WorkerSpec {
             .cloned(),
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        lane: agent.metadata.get("worker_lane").cloned(),
     }
 }
 
@@ -1718,6 +1719,35 @@ fn parse_spawn_worker_specs(raw: Option<&str>, slots: usize) -> Result<Vec<Strin
             }
             serde_json::to_string(&value)
                 .map_err(|error| format!("failed to serialize worker override: {error}"))
+        })
+        .collect()
+}
+
+/// Lane label recorded per spawned worker: the requested lane, else
+/// `"explicit"` when the caller supplied a cli/model/effort recipe (batch-wide
+/// or in that slot's `workers[]` entry), else `None` for a pure config-cascade
+/// default.
+fn spawn_slot_lanes(
+    lane: Option<&str>,
+    batch_explicit: bool,
+    workers_json: Option<&str>,
+    slots: usize,
+) -> Vec<Option<String>> {
+    let overrides = parse_spawn_worker_specs(workers_json, slots).unwrap_or_default();
+    (0..slots)
+        .map(|slot| {
+            if let Some(lane) = lane {
+                return Some(lane.trim().to_string());
+            }
+            let slot_explicit = overrides
+                .get(slot)
+                .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                .is_some_and(|value| {
+                    ["cli", "model", "effort"]
+                        .into_iter()
+                        .any(|field| value.get(field).is_some_and(|v| !v.is_null()))
+                });
+            (batch_explicit || slot_explicit).then(|| "explicit".to_string())
         })
         .collect()
 }
@@ -3601,6 +3631,17 @@ impl CasService {
         let config_dir_notice = (!config_dir_warnings.is_empty())
             .then(|| format!("\nWarning: {}", config_dir_warnings.join("\nWarning: ")))
             .unwrap_or_default();
+        // Stamp the resolved lane on every spec after all recipe mutation, so
+        // the queue row, launch env, agent metadata and turn spend agree.
+        let slot_lanes = spawn_slot_lanes(
+            req.lane.as_deref(),
+            req.cli.is_some() || req.model.is_some() || req.effort.is_some(),
+            req.workers.as_deref(),
+            specs.len(),
+        );
+        for (spec, lane) in specs.iter_mut().zip(slot_lanes) {
+            spec.lane = lane;
+        }
         // Keep the legacy single-WorkerSpec queue payload for a uniform batch
         // that did not request MCP per-worker overrides. Besides preserving
         // existing consumers, this lets the daemon retain its inexpensive
@@ -14215,6 +14256,7 @@ mod spawn_lifecycle_tests {
             config_dir: config_dir.map(str::to_string),
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }
     }
 
@@ -17432,6 +17474,7 @@ mod tests {
                 config_dir: Some(h.join(&label).to_string_lossy().into_owned()),
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             };
             specs.push(spec.clone());
             let inherited = cas_mux::WorkerSpec {
@@ -21240,6 +21283,7 @@ effort = "high"
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         for generation in 0..3 {
             let effort = spec.effort.map(|effort| effort.to_string());

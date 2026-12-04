@@ -2003,6 +2003,7 @@ fn factory_pane_configs_uses_per_worker_specs() {
                 config_dir: Some("/accounts/codex-research".to_string()),
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             },
             WorkerSpec {
                 name: Some("worker-2".to_string()),
@@ -2012,6 +2013,7 @@ fn factory_pane_configs_uses_per_worker_specs() {
                 config_dir: Some("/accounts/claude-review".to_string()),
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             },
         ],
         ..MuxConfig::default()
@@ -2110,6 +2112,7 @@ fn add_worker_uses_explicit_spec() {
         config_dir: None,
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        ..Default::default()
     };
 
     let pty_config = mux.build_add_worker_config(
@@ -2161,6 +2164,7 @@ fn effective_worker_spec_uses_worker_specs_map() {
         config_dir: None,
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        ..Default::default()
     };
     mux.set_worker_spec("worker-map", codex_spec);
 
@@ -2303,6 +2307,7 @@ fn add_worker_persists_explicit_spec_so_effective_resolves_codex() {
         config_dir: None,
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        ..Default::default()
     });
 
     // Pre-condition: with nothing registered, an unknown worker resolves to the
@@ -2397,6 +2402,7 @@ fn add_worker_effort_propagates_to_pty_args() {
         config_dir: None,
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        ..Default::default()
     });
 
     let pty = mux.build_add_worker_config(
@@ -2448,6 +2454,7 @@ fn explicit_config_dir_beats_requester_config_dir() {
             config_dir: Some("~/.claude-explicit".to_string()),
             requester_config_dir: Some("~/.claude-supervisor".to_string()),
             requester_secure_storage_dir: None,
+            ..Default::default()
         }),
     );
 
@@ -2604,6 +2611,7 @@ fn requester_config_dir_applies_when_explicit_param_is_omitted() {
             config_dir: None,
             requester_config_dir: Some("~/.claude-supervisor".to_string()),
             requester_secure_storage_dir: None,
+            ..Default::default()
         }),
     );
 
@@ -2645,6 +2653,7 @@ fn requester_secure_storage_selector_preserves_unset_empty_and_set() {
                 config_dir: None,
                 requester_config_dir: Some("~/.claude-work".to_string()),
                 requester_secure_storage_dir: secure_storage_dir.map(str::to_string),
+                ..Default::default()
             }),
         );
 
@@ -2680,6 +2689,7 @@ fn omitted_config_dirs_leave_claude_environment_untouched() {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }),
     );
 
@@ -2707,6 +2717,7 @@ fn codex_ignores_resolved_claude_config_dir() {
             config_dir: Some("~/.claude-explicit".to_string()),
             requester_config_dir: Some("~/.claude-supervisor".to_string()),
             requester_secure_storage_dir: None,
+            ..Default::default()
         }),
     );
 

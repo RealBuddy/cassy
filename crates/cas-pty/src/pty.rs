@@ -870,7 +870,11 @@ impl PtyConfig {
     /// otherwise its availability check falls back to the default account.
     /// Literal overrides preserve operator `cs.env_vars` and late pane overrides.
     fn forward_codex_mcp_environment(&mut self) {
-        let recipe_fields = ["CAS_FACTORY_WORKER_MODEL", "CAS_FACTORY_WORKER_EFFORT"];
+        let recipe_fields = [
+            "CAS_FACTORY_WORKER_MODEL",
+            "CAS_FACTORY_WORKER_EFFORT",
+            "CAS_FACTORY_WORKER_LANE",
+        ];
         for name in ["CODEX_HOME", "CAS_QA_SANDBOX"].into_iter()
             .chain(TOOL_CACHE_ENV.iter().copied())
             .chain(recipe_fields)

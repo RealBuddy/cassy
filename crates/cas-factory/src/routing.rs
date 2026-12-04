@@ -783,6 +783,7 @@ fn routing_decision(
         config_dir: None,
         requester_config_dir: None,
         requester_secure_storage_dir: None,
+        ..Default::default()
     };
     RoutingDecision {
         lane: lane.to_string(),
@@ -1306,6 +1307,7 @@ mod tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let default = WorkerSpec {
             name: None,
@@ -1315,6 +1317,7 @@ mod tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
 
         normalize_spec_for_harness(&mut spec, &default, false, false)
@@ -1333,6 +1336,7 @@ mod tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let default = WorkerSpec {
             name: None,
@@ -1342,6 +1346,7 @@ mod tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
 
         let error = normalize_spec_for_harness(&mut spec, &default, true, true)
@@ -1595,6 +1600,7 @@ candidates = ["codex_luna"]
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         validate_explicit(&valid, &CapabilitySnapshot::default())
             .expect("receipted recipe accepts every registry-declared effort");
@@ -1779,6 +1785,7 @@ candidates = ["first"]
                 config_dir: None,
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             };
             let error = validate_explicit(&invalid, &CapabilitySnapshot::default())
                 .expect_err("Claude Code rejects the old lane slug")
@@ -1809,6 +1816,7 @@ candidates = ["first"]
                 config_dir: None,
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             };
             validate_explicit(&valid, &CapabilitySnapshot::default()).unwrap_or_else(|error| {
                 panic!("recognized Claude model {model} rejected: {error}")
@@ -1832,6 +1840,7 @@ candidates = ["first"]
                 config_dir: None,
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             };
             assert!(validate_explicit(&invalid, &CapabilitySnapshot::default()).is_err());
         }
@@ -2111,6 +2120,7 @@ no_fallback = true
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let snapshot = CapabilitySnapshot::default();
         assert!(validate_explicit(&spec, &snapshot).is_ok());
@@ -2131,6 +2141,7 @@ no_fallback = true
             config_dir: Some("/accounts/codex".to_string()),
             requester_config_dir: Some("/accounts/requester".to_string()),
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let before = terra.clone();
         let error = validate_explicit(&terra, &CapabilitySnapshot::default())
@@ -2153,6 +2164,7 @@ no_fallback = true
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         for (cli, model) in [
             (SupervisorCli::Codex, "gpt-6-astra"),

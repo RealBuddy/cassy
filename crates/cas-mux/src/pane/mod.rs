@@ -467,6 +467,7 @@ impl Pane {
             cols,
             teams,
             factory_session,
+            None,
             active_workers,
             None,
             |_| Ok(()),
@@ -491,6 +492,7 @@ impl Pane {
         cols: u16,
         teams: Option<&TeamsSpawnConfig>,
         factory_session: Option<&str>,
+        lane: Option<&str>,
         active_workers: Option<usize>,
         startup_prompt: Option<&str>,
         before_spawn: impl FnOnce(Option<&str>) -> std::io::Result<()>,
@@ -516,6 +518,7 @@ impl Pane {
             config.set_worker_startup_prompt(cli.backend().name(), prompt);
         }
         push_factory_session_env(&mut config, cli, factory_session);
+        push_factory_lane_env(&mut config, lane);
         record_runtime_capabilities(cli, &config);
         let session_id = cas_session_id_from_config(&config);
         before_spawn(session_id.as_deref())?;
@@ -2101,6 +2104,16 @@ pub(crate) fn push_factory_session_env(
 ) {
     if let Some(session) = factory_session {
         cli.backend().push_factory_session(config, session);
+    }
+}
+
+/// The lane a worker spawned from, for its registration to record and its
+/// turn spend to carry (cas-d3d9). Codex forwards it to its MCP child at spawn.
+pub(crate) fn push_factory_lane_env(config: &mut PtyConfig, lane: Option<&str>) {
+    if let Some(lane) = lane.map(str::trim).filter(|lane| !lane.is_empty()) {
+        config
+            .env
+            .push(("CAS_FACTORY_WORKER_LANE".to_string(), lane.to_string()));
     }
 }
 

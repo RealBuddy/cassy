@@ -630,6 +630,7 @@ mod tests {
                 config_dir: Some("/tmp/codex-home-a".into()),
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             },
             cas_mux::WorkerSpec {
                 name: Some("bob".into()),
@@ -639,6 +640,7 @@ mod tests {
                 config_dir: None,
                 requester_config_dir: None,
                 requester_secure_storage_dir: None,
+                ..Default::default()
             },
         ];
         factory.resolved_supervisor_spec = Some(cas_mux::WorkerSpec {
@@ -649,6 +651,7 @@ mod tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         });
         DaemonConfig {
             session_name: "proj-bright-owl-1".into(),

@@ -1174,10 +1174,13 @@ fn aggregate(
         match &event.payload {
             QualityPayload::Turn { woken_by, notice_kind, no_op, input_tokens, output_tokens, minutes, spend, .. } => {
                 let identity = |value: Option<&String>| value.map_or("unknown", String::as_str).to_owned();
-                let split = format!("{}/{}/{}",
+                let mut split = format!("{}/{}/{}",
                     identity(spend.as_ref().and_then(|s| s.harness.as_ref())),
                     identity(spend.as_ref().and_then(|s| s.model.as_ref())),
                     identity(spend.as_ref().and_then(|s| s.effort.as_ref())));
+                if let Some(lane) = spend.as_ref().and_then(|s| s.lane.as_ref()) {
+                    split.push_str(&format!(" lane={lane}"));
+                }
                 let cached = spend.as_ref().and_then(|s| s.cached_input_tokens);
                 let task = event.task_id.as_ref().map_or_else(|| NO_TASK.to_owned(), |task|
                     if event.project_id.is_empty() { task.clone() } else { format!("{project}/{task}") });
@@ -2281,9 +2284,10 @@ mod tests {
 
     #[test]
     fn spend_is_split_per_task_and_reconciles_with_the_actor_totals() {
+        let heavy = spend("codex", "gpt-6.1-sol", "xhigh", 5).map(|s| cas_store::TurnSpend { lane: Some("heavy".into()), ..s });
         let events = [
             turn("", Some("cas-a"), spend("claude", "claude-opus-5-5", "high", 60), 100, Some("merge_ready")),
-            turn("", Some("cas-a"), spend("codex", "gpt-6.1-sol", "xhigh", 5), 50, Some("merge_ready")),
+            turn("", Some("cas-a"), heavy, 50, Some("merge_ready")),
             turn("", None, None, 20, Some("merge_ready")),
             turn("other", Some("cas-a"), spend("claude", "claude-opus-5-5", "high", 0), 7, Some("merge_ready")),
         ];
@@ -2291,7 +2295,7 @@ mod tests {
         let a = &report.spend_by_task["cas-a"];
         assert_eq!((a.total.input_tokens, a.total.cached_input_tokens, a.total.output_tokens), (150, 65, 20));
         assert_eq!(a.by_split.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["claude/claude-opus-5-5/high", "codex/gpt-6.1-sol/xhigh"]);
+            ["claude/claude-opus-5-5/high", "codex/gpt-6.1-sol/xhigh lane=heavy"]);
         assert_eq!(report.spend_by_task["other/cas-a"].total.input_tokens, 7, "another project's task id is its own row");
         assert!(report.spend_by_task[NO_TASK].by_split.contains_key("unknown/unknown/unknown"));
         assert_eq!(report.spend_by_task.values().map(|t| t.total.input_tokens).sum::<u64>(), report.turns.input_tokens);

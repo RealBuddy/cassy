@@ -9,7 +9,7 @@ pub use handoff::MuxHandoff;
 
 use crate::error::{Error, Result};
 use crate::harness::SupervisorCli;
-use crate::pane::{Pane, PaneId, PaneKind, push_factory_session_env};
+use crate::pane::{Pane, PaneId, PaneKind, push_factory_lane_env, push_factory_session_env};
 use crate::pty::{PtyConfig, PtyEvent, TeamsSpawnConfig};
 use crate::spec::WorkerSpec;
 use cas_factory_protocol::ServerMessage;
@@ -590,6 +590,7 @@ impl Mux {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         });
         mux.supervisor_cli = config.supervisor_cli;
         mux.supervisor_launch = Some(SupervisorLaunch {
@@ -999,6 +1000,7 @@ impl Mux {
             config.set_worker_startup_prompt(effective.cli.backend().name(), prompt);
         }
         push_factory_session_env(&mut config, effective.cli, self.factory_session.as_deref());
+        push_factory_lane_env(&mut config, effective.lane.as_deref());
         config
     }
 
@@ -1087,6 +1089,7 @@ impl Mux {
             self.cols,
             teams,
             self.factory_session.as_deref(),
+            effective.lane.as_deref(),
             Some(fleet_size),
             startup_prompt.as_deref(),
             before_spawn,

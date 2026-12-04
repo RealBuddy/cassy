@@ -983,6 +983,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }
     }
 
@@ -1017,6 +1018,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }];
 
         let notices =
@@ -1075,6 +1077,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }];
 
         let err =
@@ -1128,6 +1131,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }];
         let before = specs[0].clone();
         let notices =
@@ -1192,6 +1196,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         }];
         let notices = apply_codex_fallback_with(
             &mut specs,
@@ -1369,6 +1374,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let notices = apply_codex_fallback_with(
             std::slice::from_mut(&mut spec),
@@ -1401,6 +1407,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let err = apply_codex_fallback_with(
             std::slice::from_mut(&mut spec),
@@ -1434,6 +1441,7 @@ mod codex_fallback_tests {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         };
         let notices = apply_codex_fallback_for_supervisor(&mut spec, false, None).unwrap();
         assert!(notices.is_empty(), "claude spec must never be touched");

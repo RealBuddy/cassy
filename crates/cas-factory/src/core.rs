@@ -150,6 +150,7 @@ impl FactoryCore {
             config_dir: None,
             requester_config_dir: None,
             requester_secure_storage_dir: None,
+            ..Default::default()
         });
         for spec in &config.resolved_worker_specs {
             if let Some(ref name) = spec.name {
