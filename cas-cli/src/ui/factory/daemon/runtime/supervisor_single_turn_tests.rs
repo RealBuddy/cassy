@@ -498,6 +498,36 @@ async fn notice_reaches_idle_supervisor(kind: &str, age_secs: i64) {
     assert!(transported);
 }
 
+/// cas-b51b7 replays abundant-mines row 24969: the daemon's own High
+/// verification_dispatch_expired relay was parked as a quiet event for 10.6 h
+/// because the wake gate did not know its kind. The production producer and an
+/// idle pane: the row is typed within the test's 5 s bound.
+#[tokio::test(flavor = "current_thread")]
+async fn expired_verification_dispatch_reaches_idle_supervisor_cas_b51b7() {
+    if !fixture_child("expired_verification_dispatch_reaches_idle_supervisor_cas_b51b7") { return; }
+    let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
+    let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
+    env.set("CAS_FACTORY_SESSION", &daemon.session_name);
+    let cas = daemon.app.cas_dir().to_path_buf();
+    let now = chrono::Utc::now();
+    cas_store::create_verification_dispatch(
+        &cas, "cas-b51b7", "worker-id", "verifier-id", now - chrono::Duration::minutes(5),
+    ).unwrap();
+    assert_eq!(super::lifecycle::escalate_expired_verification_dispatches(&cas, now), 1);
+    let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+    let id = queue.peek_all(10).unwrap().into_iter()
+        .find(|row| row.prompt.contains("kind=\"verification_dispatch_expired\"")).unwrap().id;
+    let delivered = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            daemon.process_prompt_queue().await.unwrap();
+            settle_injected_writes(&mut daemon).await;
+            if std::fs::read_to_string(root.path().join("input")).unwrap().contains(&format!("(msg {id})")) { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await;
+    assert!(delivered.is_ok(), "{:?}", queue.message_delivery_report(id).unwrap());
+}
+
 fn event(daemon: &FactoryDaemon, body: &str) -> i64 {
     enqueue(daemon, "lifecycle-wake:ci-red-run:factory/test:abc", body, cas_store::QueueOrigin::Daemon)
 }

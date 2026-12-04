@@ -3157,6 +3157,12 @@ mod cas_3dcb_worker_died_relay_tests {
         assert!(is_supervisor_wake_envelope(
             "<worker-attention kind=\"delivery_pr_merge_timeout\" worker=\"calm-owl\" notification_id=\"42\">\nbody</worker-attention>"
         ));
+        // cas-b51b7: High daemon relays the store already classifies as wake.
+        for kind in ["verification_dispatch_expired", "merge_queue_ejected"] {
+            assert!(is_supervisor_wake_envelope(&format!(
+                "<worker-attention kind=\"{kind}\" worker=\"supervisor\" task_id=\"cas-1\" notification_id=\"42\">\nbody</worker-attention>"
+            )), "{kind}");
+        }
         // An invented kind is still refused: the allowance is a fixed list,
         // not "anything shaped like a worker-attention tag".
         assert!(!is_supervisor_wake_envelope(

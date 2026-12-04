@@ -189,6 +189,25 @@ pub(super) fn automatic_merge_pending(conn: &Connection, task: &str, head: &str)
 mod tests {
     use super::*;
 
+    /// cas-b1a5: every attention kind the daemon wake gate accepts is also a wake
+    /// to the store, so the two cannot disagree about a declared kind. worker_idle
+    /// is typed to an idle pane but held as a digest row.
+    #[test]
+    fn the_store_wakes_on_every_attention_kind_the_gate_wakes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = SqlitePromptQueueStore::open(dir.path()).unwrap();
+        queue.init().unwrap();
+        let conn = queue.conn.lock().unwrap();
+        for kind in cas_types::SUPERVISOR_WAKE_ATTENTION_KINDS {
+            let prompt = format!(
+                "<worker-attention kind=\"{kind}\" worker=\"w\" notification_id=\"1\">Recovery is required.</worker-attention>"
+            );
+            let stored = event(&conn, "lifecycle-wake:worker-attention:1", &prompt, true).unwrap().kind;
+            let expected = if *kind == "worker_idle" { DeliveryClass::State } else { DeliveryClass::Wake };
+            assert_eq!(delivery_class(&stored), expected, "{kind}");
+        }
+    }
+
     #[test]
     fn required_actions_and_state_use_real_transport_and_hook_selection() {
         use crate::{SqliteSupervisorQueueStore, SupervisorQueueStore, SqliteReminderStore, ReminderStore};
