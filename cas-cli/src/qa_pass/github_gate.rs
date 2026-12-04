@@ -33,6 +33,7 @@ use cas_types::{QaPass, QaPassState, Task, TaskStatus};
 
 use super::{branch_binds_task, gate_applies, merge_gate};
 use crate::config::QaConfig;
+use crate::hooks::handlers::handlers_events::{shell_command_invocations, shell_heredoc_headers};
 
 /// Commit status context branch protection requires.
 pub const QA_STATUS_CONTEXT: &str = "cassy/independent-qa";
@@ -69,7 +70,7 @@ pub struct GithubMerge {
     pub selector: MergeSelector,
     /// `OWNER/REPO` when the command names one.
     pub repo: Option<String>,
-    /// `--match-head-commit`: the exact head the caller insists on.
+    /// The exact head the caller pins with `--match-head-commit` or the REST `sha` field.
     pub match_head: Option<String>,
     /// The statement, for the refusal text.
     pub statement: String,
@@ -81,10 +82,6 @@ fn gh_bin() -> std::ffi::OsString {
         .unwrap_or_else(|| "gh".into())
 }
 
-fn is_gh(token: &str) -> bool {
-    token == "gh" || token.ends_with("/gh")
-}
-
 /// Programs whose here-document is data, not code: text in their bodies is
 /// never executed, so it cannot be a merge. Shells, `ssh`, `sudo`,
 /// interpreters (`python3`, `node`, … run their body as a program) and
@@ -94,20 +91,17 @@ const HEREDOC_DATA_CONSUMERS: [&str; 13] = [
     "rustfmt",
 ];
 
-/// The command with here-document bodies removed when the program reading
-/// them is a known data consumer (cas-0169: a file written through a heredoc
-/// whose body quoted a merge command was refused as a merge). A body whose
-/// terminator never appears is kept, because the shell may not read it as a
-/// heredoc.
-fn strip_data_heredoc_bodies(command: &str) -> String {
+/// Retain cas-0169's conservative scan for heredocs fed to code or an unknown
+/// consumer, separate from parsing the surrounding shell command.
+fn merge_heredoc_bodies(command: &str) -> Vec<(bool, String)> {
     let lines: Vec<&str> = command.lines().collect();
-    let mut kept = Vec::with_capacity(lines.len());
+    let mut bodies = Vec::new();
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
-        kept.push(line);
         index += 1;
-        for (delimiter, strip_tabs, data) in heredocs_opened_by(line) {
+        for (delimiter, strip_tabs, program) in shell_heredoc_headers(line) {
+            let program = program.as_deref();
             let terminator = lines[index..].iter().position(|body| {
                 let body = if strip_tabs {
                     body.trim_start_matches('\t')
@@ -116,115 +110,109 @@ fn strip_data_heredoc_bodies(command: &str) -> String {
                 };
                 body.trim_end() == delimiter
             });
-            match terminator {
-                Some(offset) if data => {
-                    // Drop the body; keep the terminator line.
-                    index += offset;
-                }
-                Some(offset) => {
-                    kept.extend(&lines[index..index + offset]);
-                    index += offset;
-                }
-                None => break,
+            let end = terminator.map_or(lines.len(), |offset| index + offset);
+            if terminator.is_none()
+                || !program.is_some_and(|name| HEREDOC_DATA_CONSUMERS.contains(&name))
+            {
+                let shell = matches!(program, Some("sh" | "bash" | "zsh" | "dash" | "ksh"));
+                bodies.push((shell, lines[index..end].join("\n")));
             }
-            if index < lines.len() {
-                kept.push(lines[index]);
-                index += 1;
+            if terminator.is_none() {
+                index = end;
+                break;
             }
+            index = end + 1;
         }
     }
-    kept.join("\n")
-}
-
-/// `(delimiter, <<- strips tabs, body is data)` for each `<<WORD` on a line,
-/// in order. `<<<` here-strings open nothing.
-fn heredocs_opened_by(line: &str) -> Vec<(String, bool, bool)> {
-    let mut opened = Vec::new();
-    let mut rest = line;
-    let mut consumed = 0;
-    while let Some(at) = rest.find("<<") {
-        let before = &line[..consumed + at];
-        let after = &rest[at + 2..];
-        consumed += at + 2;
-        rest = after;
-        if after.starts_with('<') {
-            rest = &after[1..];
-            consumed += 1;
-            continue;
-        }
-        let (strip_tabs, after) = match after.strip_prefix('-') {
-            Some(after) => (true, after),
-            None => (false, after),
-        };
-        let word: String = after
-            .trim_start()
-            .chars()
-            .take_while(|ch| {
-                !ch.is_whitespace() && !matches!(ch, ';' | '|' | '&' | '<' | '>' | ')')
-            })
-            .filter(|ch| !matches!(ch, '\'' | '"' | '\\'))
-            .collect();
-        if word.is_empty() {
-            continue;
-        }
-        let program = before
-            .rsplit([';', '|', '&', '('])
-            .next()
-            .unwrap_or_default()
-            .split_whitespace()
-            .find(|token| !token.contains('='))
-            .map(|token| token.rsplit('/').next().unwrap_or(token))
-            .unwrap_or_default();
-        opened.push((word, strip_tabs, HEREDOC_DATA_CONSUMERS.contains(&program)));
-    }
-    opened
+    bodies
 }
 
 /// Raw GitHub merges a shell command would perform (cas-2ee2 pre-tool guard).
 /// `gh pr merge --disable-auto` merges nothing and is not reported.
 pub fn github_merges_in(command: &str) -> Vec<GithubMerge> {
     let mut merges = Vec::new();
-    let command = strip_data_heredoc_bodies(command);
-    for statement in command.split(['\n', ';', '|', '&']) {
+    collect_shell_merges(command, &mut merges);
+    for (shell, body) in merge_heredoc_bodies(command) {
+        if shell {
+            collect_shell_merges(&body, &mut merges);
+        } else {
+            merges.extend(opaque_heredoc_merges(&body));
+        }
+    }
+    merges
+}
+
+fn collect_shell_merges(command: &str, merges: &mut Vec<GithubMerge>) {
+    for (name, args) in shell_command_invocations(command) {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        if let Some(merge) = github_merge_invocation(&name, &args)
+            && !merges.contains(&merge)
+        {
+            merges.push(merge);
+        }
+    }
+}
+
+fn opaque_heredoc_merges(body: &str) -> impl Iterator<Item = GithubMerge> + '_ {
+    body.split(['\n', ';', '|', '&']).filter_map(|statement| {
         let tokens: Vec<&str> = statement
             .split_whitespace()
             .map(|token| token.trim_matches(|ch: char| matches!(ch, '\'' | '"' | '`' | '(' | ')')))
             .filter(|token| !token.is_empty())
             .collect();
-        let statement_text = statement.trim().to_string();
-        if let Some(gh) = tokens.iter().position(|token| is_gh(token))
-            && tokens.get(gh + 1) == Some(&"pr")
-            && tokens.get(gh + 2) == Some(&"merge")
-        {
-            if let Some(merge) = parse_pr_merge(&tokens[gh + 3..], &statement_text) {
-                merges.push(merge);
-            }
-            continue;
-        }
-        if let Some((number, repo)) = put_pull_merge(&tokens) {
-            merges.push(GithubMerge {
-                transport: MergeTransport::Api,
-                selector: MergeSelector::Number(number),
-                repo,
-                match_head: None,
-                statement: statement_text,
-            });
-            continue;
-        }
-        if ["mergePullRequest", "enablePullRequestAutoMerge"]
-            .iter()
-            .any(|mutation| statement.contains(mutation))
-        {
-            merges.push(GithubMerge {
-                transport: MergeTransport::Api,
-                selector: MergeSelector::Unresolvable("a GraphQL merge mutation names no branch"),
-                repo: None,
-                match_head: None,
-                statement: statement_text,
-            });
-        }
+        tokens.iter().enumerate().find_map(|(index, token)| {
+            let name = token.rsplit('/').next()?;
+            github_merge_invocation(name, &tokens[index + 1..])
+        })
+    })
+}
+
+fn github_merge_invocation(name: &str, args: &[&str]) -> Option<GithubMerge> {
+    if name != "gh" && name != "curl" {
+        return None;
     }
-    merges
+    let statement = || {
+        std::iter::once(name)
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if name == "gh" && let Some(merge_args) = args.strip_prefix(&["pr", "merge"]) {
+        return parse_pr_merge(merge_args, &statement());
+    }
+    let tokens = if name == "gh" {
+        args.strip_prefix(&["api"])?
+    } else {
+        args
+    };
+    if let Some((number, repo)) = put_pull_merge(tokens) {
+        return Some(GithubMerge {
+            transport: MergeTransport::Api,
+            selector: MergeSelector::Number(number),
+            repo,
+            match_head: rest_sha_pin(tokens),
+            statement: statement(),
+        });
+    }
+    let graphql = if name == "gh" {
+        tokens.first() == Some(&"graphql")
+    } else {
+        tokens.iter().any(|arg| arg.ends_with("/graphql"))
+    };
+    if graphql
+        && tokens.iter().any(|arg| {
+            arg.contains("mergePullRequest") || arg.contains("enablePullRequestAutoMerge")
+        })
+    {
+        return Some(GithubMerge {
+            transport: MergeTransport::Api,
+            selector: MergeSelector::Unresolvable("a GraphQL merge mutation names no branch"),
+            repo: None,
+            match_head: None,
+            statement: statement(),
+        });
+    }
+    None
 }
 
 fn parse_pr_merge(args: &[&str], statement: &str) -> Option<GithubMerge> {
@@ -586,12 +574,8 @@ fn gh_pr_base(cwd: &Path, repo: Option<&str>, selector: Option<&str>) -> Result<
 
 /// The one static full SHA a numbered REST merge pins with a `sha=<40 hex>`
 /// field. Duplicate, dynamic, `@file` and request-body pins resolve to nothing.
-fn rest_sha_pin(statement: &str) -> Option<String> {
-    let mut pins = statement.split_whitespace().filter_map(|token| {
-        token
-            .trim_matches(|ch: char| matches!(ch, '\'' | '"' | '`'))
-            .strip_prefix("sha=")
-    });
+fn rest_sha_pin(args: &[&str]) -> Option<String> {
+    let mut pins = args.iter().filter_map(|arg| arg.strip_prefix("sha="));
     let pin = pins.next()?;
     (pins.next().is_none() && pin.len() == 40 && pin.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| pin.to_ascii_lowercase())
@@ -674,11 +658,11 @@ fn production_candidate_refusal(cas_root: &Path, cwd: &Path, merge: &GithubMerge
     {
         return Some(production_refusal(&error));
     }
-    let pinned = match merge.transport {
-        MergeTransport::PrCommand => merge.match_head.clone(),
-        MergeTransport::Api => rest_sha_pin(&merge.statement),
-    };
-    if !pinned.is_some_and(|pin| pin.eq_ignore_ascii_case(&pr.head_sha)) {
+    if !merge
+        .match_head
+        .as_deref()
+        .is_some_and(|pin| pin.eq_ignore_ascii_case(&pr.head_sha))
+    {
         return Some(production_refusal(&format!(
             "PRODUCTION_RAW_MERGE_PIN_REQUIRED head_sha={}: this command does not pin the PR head the receipt covers.",
             pr.head_sha
@@ -1175,6 +1159,10 @@ mod tests {
             only("gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"PR_x\"}) { clientMutationId } }'").selector,
             MergeSelector::Unresolvable(_)
         ));
+        assert!(matches!(
+            only("curl https://api.github.com/graphql --json '{\"query\":\"mutation { enablePullRequestAutoMerge }\"}'").selector,
+            MergeSelector::Unresolvable(_)
+        ));
     }
 
     #[test]
@@ -1187,6 +1175,11 @@ mod tests {
             "gh api repos/acme/gabber/pulls/2546",
             "gh api -X PUT repos/acme/gabber/pulls/2546/requested_reviewers",
             "git merge factory/w",
+            "echo 'gh pr merge 7; gh pr merge 8' > notes.md",
+            "echo '$(gh pr merge 7)' | pbcopy",
+            "echo 'gh api -X PUT repos/acme/gabber/pulls/7/merge' | pbcopy",
+            "gh issue create --title repro --body 'mergePullRequest is a mutation'",
+            "bash -c 'printf %s \"$1\"' -- 'gh pr merge 7'",
         ] {
             let merges = github_merges_in(command);
             assert!(merges.is_empty(), "{command}: {merges:?}");

@@ -2831,7 +2831,7 @@ fn git_history_write_operation(git_words: &[String]) -> Option<usize> {
     is_write.then_some(operation_index)
 }
 
-fn git_subcommand_index(git_words: &[String]) -> Option<usize> {
+pub(crate) fn git_subcommand_index(git_words: &[String]) -> Option<usize> {
     let mut operation_index = 0;
     while let Some(word) = git_words.get(operation_index) {
         match word.as_str() {
@@ -4723,6 +4723,7 @@ pub(super) fn expand_factory_shell_word(
 
 #[derive(Debug, PartialEq, Eq)]
 struct HeredocDelimiter {
+    operator_start: usize,
     value: String,
     strip_leading_tabs: bool,
     literal_body: bool,
@@ -4759,6 +4760,7 @@ fn heredoc_delimiters(line: &str) -> Vec<HeredocDelimiter> {
                     index += 3;
                     continue;
                 }
+                let operator_start = index;
                 index += 2;
                 let strip_leading_tabs = chars.get(index) == Some(&'-');
                 if strip_leading_tabs {
@@ -4808,7 +4810,7 @@ fn heredoc_delimiters(line: &str) -> Vec<HeredocDelimiter> {
                     }
                 }
                 if quote.is_none() && (!value.is_empty() || literal_body) {
-                    delimiters.push(HeredocDelimiter { value, strip_leading_tabs, literal_body });
+                    delimiters.push(HeredocDelimiter { operator_start, value, strip_leading_tabs, literal_body });
                 }
             }
             _ => index += 1,
@@ -4816,6 +4818,20 @@ fn heredoc_delimiters(line: &str) -> Vec<HeredocDelimiter> {
     }
 
     delimiters
+}
+
+pub(crate) fn shell_heredoc_headers(line: &str) -> Vec<(String, bool, Option<String>)> {
+    heredoc_delimiters(line)
+        .into_iter()
+        .filter_map(|delimiter| {
+            let (start, _) = line.char_indices().nth(delimiter.operator_start)?;
+            let program = shell_statement_arguments(&line[..start])
+                .last()
+                .and_then(|words| words.iter().find(|word| !word.contains('=')))
+                .map(|word| shell_word_basename(word).to_owned());
+            Some((delimiter.value, delimiter.strip_leading_tabs, program))
+        })
+        .collect()
 }
 
 /// Remove heredoc bodies before shell-token extraction. Heredoc contents are
@@ -6267,6 +6283,15 @@ pub(super) fn shell_invocations(command: &str) -> Vec<(String, Vec<String>)> {
     scan_shell_invocations(command).commands
 }
 
+pub(crate) fn shell_command_invocations(command: &str) -> Vec<(String, Vec<String>)> {
+    let mut scan = ShellInvocationScan {
+        arguments_only: true,
+        ..Default::default()
+    };
+    collect_shell_invocations(command, 0, &mut scan);
+    scan.commands
+}
+
 /// Every statement's raw words, assignment prefixes included, that [`shell_invocations`] reads.
 pub(super) fn shell_invocation_statements(command: &str) -> Vec<Vec<String>> {
     scan_shell_invocations(command).statements
@@ -6281,6 +6306,7 @@ pub(super) fn shell_invocation_statements(command: &str) -> Vec<Vec<String>> {
 /// did not read; guards judging executed commands refuse them.
 #[derive(Default)]
 struct ShellInvocationScan {
+    arguments_only: bool,
     commands: Vec<(String, Vec<String>)>,
     statements: Vec<Vec<String>>,
     unresolved_heredoc: bool,
@@ -6308,7 +6334,17 @@ fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvoc
     for body in &substitutions.bodies {
         collect_shell_invocations(body, depth + 1, found);
     }
-    for words in shell_statement_words(command) {
+    if found.arguments_only {
+        for body in shell_heredoc_bodies_with_consumer(command).into_iter().filter(|body| body.shell_commands) {
+            collect_shell_invocations(&body.text, depth + 1, found);
+        }
+    }
+    let statements = if found.arguments_only {
+        shell_statement_arguments(command)
+    } else {
+        shell_statement_words(command)
+    };
+    for words in statements {
         found.statements.push(words.clone());
         if let Some(payload) = env_split_string_payload(&words) {
             collect_shell_invocations(&payload, depth + 1, found);
@@ -6330,6 +6366,11 @@ fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvoc
             let args = &words[index + 1..];
             let name = shell_word_basename(&words[index]);
             match name {
+                "sh" | "bash" | "zsh" | "dash" | "ksh" if found.arguments_only => {
+                    if let Some(payload) = shell_command_payload(args) {
+                        collect_shell_invocations(payload, depth + 1, found);
+                    }
+                }
                 // Wrappers whose option value is itself a shell command.
                 "sh" | "bash" | "zsh" | "dash" | "ksh" | "script" | "su" | "runuser" => {
                     for (position, arg) in args.iter().enumerate() {
@@ -6352,6 +6393,25 @@ fn collect_shell_invocations(command: &str, depth: usize, found: &mut ShellInvoc
             found.commands.push((name.to_string(), args.to_vec()));
         }
     }
+}
+
+fn shell_command_payload(args: &[String]) -> Option<&str> {
+    let mut options = args.iter();
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "-" | "--" => break,
+            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file" => {
+                options.next();
+            }
+            flag if flag.starts_with("--") || flag.starts_with('+') => {}
+            flag if flag.starts_with('-') && flag.contains('c') => {
+                return options.next().map(String::as_str);
+            }
+            flag if flag.starts_with('-') => {}
+            _ => break,
+        }
+    }
+    None
 }
 
 /// Command text one shell line runs through substitution, for every guard
