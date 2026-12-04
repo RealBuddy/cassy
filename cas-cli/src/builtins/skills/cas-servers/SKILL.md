@@ -37,7 +37,7 @@ factory action=server_start command="npm run dev" cwd=apps/web port=5173 task_id
 |---|---|
 | `command` | **Required.** The shell command, exactly as you would type it. Runs under `sh -c`. |
 | `cwd` | Where to run it. Defaults to the current directory. |
-| `port` | The port you expect it to bind. Advisory — `server_list` reports what it *actually* bound. |
+| `port` | The port you expect it to bind. `server_list` reports what it *actually* bound. A factory worker owns the range `CAS_PORT_BASE` .. `CAS_PORT_BASE`+`CAS_PORT_COUNT`-1; a port in another worker's range, or one a live server of another owner already expects, is refused and a free port from your range is suggested. |
 | `task_id` | The task this server belongs to. Always set it: it is how a supervisor knows who to ask. |
 | `name` | Explicit server label, used verbatim. `id` is a compatibility alias; `name` takes precedence. Defaults to the command without environment prefixes. |
 | `shared` | `true` when the server must outlive your task. Default `false`. |

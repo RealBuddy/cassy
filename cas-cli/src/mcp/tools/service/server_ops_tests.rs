@@ -280,3 +280,27 @@ fn cas_9723_server_ownership_rejects_identity_and_session_reuse() {
         "unowned legacy entries are supervisor-only"
     );
 }
+
+/// cas-1163: a port inside another worker's range, or one a live server of
+/// another owner already expects, is refused with a free port from the caller's
+/// own range; the owner itself is never refused.
+#[test]
+fn port_in_use_by_another_worker_is_refused_with_a_free_port_from_the_callers_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let mine = cas_mux::port_slots::claim(dir.path(), "worker-a", Some(&a)).unwrap();
+    let theirs = cas_mux::port_slots::claim(dir.path(), "worker-b", Some(&b)).unwrap();
+
+    let refused = port_conflict(dir.path(), Some("worker-a"), theirs.base() + 1, &[]).unwrap();
+    assert_eq!(refused.held_by, "worker-b");
+    assert_eq!(refused.suggestion, Some(mine.base()));
+    assert_eq!(port_conflict(dir.path(), Some("worker-a"), mine.base() + 2, &[]), None);
+
+    let claimed = vec![(3000, "worker-b".to_string()), (mine.base(), "worker-a".to_string())];
+    let refused = port_conflict(dir.path(), Some("worker-a"), 3000, &claimed).unwrap();
+    assert_eq!(refused.held_by, "worker-b");
+    assert_eq!(refused.suggestion, Some(mine.base() + 1));
+    assert_eq!(port_conflict(dir.path(), Some("worker-b"), 3000, &claimed), None);
+}

@@ -1348,6 +1348,10 @@ impl EmbeddedDaemon {
                     tokio::task::spawn_blocking(move || {
                         crate::mcp::tools::service::close_continuation::recover(&root);
                     });
+                    // cas-1163: workers' automatic database branches are made here,
+                    // by the one process that holds the Neon credential.
+                    let root = self.config.cas_root.clone();
+                    tokio::spawn(async move { crate::db_branch::fulfil_pending(&root).await });
                     #[cfg(not(test))]
                     {
                         let root = self.config.cas_root.clone();

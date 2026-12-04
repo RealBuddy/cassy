@@ -4146,9 +4146,16 @@ impl CasCore {
             && let Ok(worktree) = std::env::var("CAS_CLONE_PATH")
             && std::path::Path::new(&worktree).is_dir()
         {
-            crate::db_branch::readonly_start_line(project_root, &self.cas_root, std::path::Path::new(&worktree), &task.id)
-                .map(|line| format!("\n\n{line}"))
-                .unwrap_or_default()
+            // cas-1163: and, where the project has a dev or staging branch, how
+            // the task's own database branch reaches it.
+            [
+                crate::db_branch::readonly_start_line(project_root, &self.cas_root, std::path::Path::new(&worktree), &task.id),
+                crate::db_branch::auto_start_line(project_root, &self.cas_root, &task.id),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|line| format!("\n\n{line}"))
+            .collect::<String>()
         } else {
             String::new()
         };

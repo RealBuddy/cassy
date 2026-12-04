@@ -7,27 +7,8 @@
 //! in its own worktree. The provider-independent logic is
 //! in [`crate::db_branch`].
 
-use crate::db_branch::{self, DbBranchRecord};
+use crate::db_branch::{self, DbBranchRecord, note_line, task_ended};
 use crate::mcp::tools::service::imports::*;
-
-/// Whether a task has ended (closed, cancelled, or no longer exists).
-fn task_ended(tasks: Option<&std::sync::Arc<dyn cas_store::TaskStore>>, task_id: &str) -> bool {
-    match tasks.map(|store| store.get(task_id)) {
-        Some(Ok(task)) => matches!(
-            task.status,
-            cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled
-        ),
-        Some(Err(_)) => true,
-        None => false,
-    }
-}
-
-fn note_line(text: &str) -> String {
-    format!(
-        "[{}] 🗄️ DB BRANCH {text}",
-        chrono::Utc::now().format("%Y-%m-%d %H:%M")
-    )
-}
 
 impl CasService {
     fn db_branch_note(&self, task_id: &str, text: &str) {
@@ -59,53 +40,19 @@ impl CasService {
                     ),
                 )
             })?;
-        let agent = self.inner.open_agent_store().ok().and_then(|store| {
-            store.get(&named).ok().or_else(|| {
-                store
-                    .list(None)
-                    .ok()?
-                    .into_iter()
-                    .find(|agent| agent.name == named)
-            })
-        });
-        let name = agent
-            .as_ref()
-            .map_or(named.clone(), |agent| agent.name.clone());
-        let candidates = [
-            agent
-                .as_ref()
-                .and_then(|agent| agent.metadata.get("clone_path"))
-                .map(std::path::PathBuf::from),
-            Some(self.inner.cas_root.join("worktrees").join(&name)),
-        ];
-        candidates
-            .into_iter()
-            .flatten()
-            .find(|path| path.is_dir())
-            .ok_or_else(|| {
-                Self::error(
-                    ErrorCode::INVALID_PARAMS,
-                    format!(
-                        "no worktree on disk for worker {name} (looked for clone_path metadata and {}); spawn it with isolate=true or pass target=<worker name>",
-                        self.inner.cas_root.join("worktrees").join(&name).display()
-                    ),
-                )
-            })
+        db_branch::worker_worktree(&self.inner.cas_root, &named)
+            .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))
     }
 
     /// cas-b3b4a: Neon through `neonctl`, with this process's `NEON_API_KEY`
     /// or else neonctl's own login.
     fn db_branch_api(&self) -> Result<db_branch::NeonCli, McpError> {
-        let program = db_branch::NeonCli::locate().ok_or_else(|| {
+        db_branch::NeonCli::from_env().ok_or_else(|| {
             Self::error(
                 ErrorCode::INVALID_REQUEST,
                 "db_branch needs neonctl: npm install -g neonctl, then neonctl auth (or set NEON_API_KEY)",
             )
-        })?;
-        let api_key = std::env::var("NEON_API_KEY")
-            .ok()
-            .filter(|key| !key.trim().is_empty());
-        Ok(db_branch::NeonCli { program, api_key })
+        })
     }
 
     /// cas-f205: the production branch to give a read-only login, when the

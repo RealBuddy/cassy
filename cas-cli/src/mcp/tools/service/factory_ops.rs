@@ -10136,6 +10136,7 @@ pub(crate) fn retire_dead_worker_for_shutdown(
     if matching.is_empty() || super::agent_liveness::has_live_agent_named(&matching, name) {
         return Ok(None);
     }
+    cas_mux::port_slots::release(cas_root, name);
     // The MCP call can precede the daemon's queued shutdown. Stage the original
     // task facts once per registration before either path releases bindings;
     // the later daemon call must not replace them with an empty snapshot.

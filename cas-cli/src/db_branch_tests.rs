@@ -818,6 +818,56 @@ fn a_start_before_the_login_exists_says_so_and_a_restart_picks_it_up() {
     assert!(ready.contains(READONLY_ENV_VAR) && env.exists());
 }
 
+const DEV_ROWS: &str = "| **production branchId** | `br-prod` (name: `main`) |\n| **dev branchId** | `br-dev` (name: `dev`) |\n";
+
+/// cas-1163: a task start asks for one branch, the supervisor makes it from
+/// `dev`, a repeat start or a repeat request makes no second one, and the
+/// close teardown deletes it. A project with no non-production parent is left
+/// alone, and so is a task that already ended.
+#[tokio::test]
+async fn a_task_start_gets_one_dev_branch_that_the_close_teardown_deletes() {
+    let (tmp, cas_root, worktree) = setup();
+    let neon = neon();
+    let fulfil_all = |ended: &'static str| {
+        let (neon, cas_root, worktree) = (&neon, &cas_root, &worktree);
+        async move { fulfil(neon, cas_root, |id| id == ended, |_| Ok(worktree.clone()), Utc::now()).await }
+    };
+    let request = |task: &str| requests_dir(&cas_root).join(task);
+
+    assert_eq!(auto_start_line(tmp.path(), &cas_root, TASK), None, "no Neon project recorded");
+    write_neon_skill(tmp.path(), PRODUCTION_ROW);
+    assert_eq!(auto_start_line(tmp.path(), &cas_root, TASK), None, "production only has no parent to copy");
+    assert!(!request(TASK).exists());
+
+    write_neon_skill(tmp.path(), DEV_ROWS);
+    assert!(auto_start_line(tmp.path(), &cas_root, TASK).is_some());
+    assert!(request(TASK).exists());
+    let made = fulfil_all("").await;
+    assert!(made.len() == 1 && made[0].1.is_ok(), "{made:?}");
+    assert!(!request(TASK).exists(), "a handled request is removed");
+    assert_eq!(*neon.created.lock().unwrap(), vec![(branch_name(TASK, 1), "br-dev".to_string())]);
+    assert!(worktree.join(ENV_FILE).is_file());
+
+    // A repeat start names the env file and asks for nothing; a request left
+    // over from before the branch existed makes no second branch.
+    assert!(auto_start_line(tmp.path(), &cas_root, TASK).unwrap().contains(ENV_FILE));
+    assert!(!request(TASK).exists());
+    std::fs::write(request(TASK), "").unwrap();
+    assert!(fulfil_all("").await.is_empty());
+    assert_eq!(neon.created.lock().unwrap().len(), 1);
+
+    // An ended task is not given a branch.
+    std::fs::write(request("cas-gone"), "").unwrap();
+    assert!(fulfil_all("cas-gone").await.is_empty());
+    assert_eq!(neon.created.lock().unwrap().len(), 1);
+
+    let report = teardown(&neon, &cas_root, TASK, |_| true, Utc::now()).await.unwrap();
+    assert_eq!(report.deleted.len(), 1);
+    assert!(!worktree.join(ENV_FILE).exists());
+    assert_eq!(auto_start_line(tmp.path(), &cas_root, TASK), None, "a deleted branch is not made again");
+    assert!(!request(TASK).exists());
+}
+
 /// cas-878f (domdms): the supervisor could not remake a read-only login recorded on the shared
 /// `cas_readonly` role. Once that role exists the branch has two roles, and this neonctl refuses
 /// to choose between them, so every attempt failed before it reached the database and workers
