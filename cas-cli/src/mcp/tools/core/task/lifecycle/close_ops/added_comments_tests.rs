@@ -99,7 +99,8 @@ async fn park_lists_added_comments_outside_the_keep_list_and_never_refuses() {
 
 #[test]
 fn comment_runs_follow_each_language_style() {
-    let found: Vec<(&str, usize, usize)> = runs(STYLES)
+    let all = runs(STYLES);
+    let found: Vec<(&str, usize, usize)> = all
         .iter()
         .map(|run| (run.path.as_str(), run.first, run.last))
         .collect();
