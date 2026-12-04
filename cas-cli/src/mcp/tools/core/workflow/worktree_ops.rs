@@ -5020,6 +5020,13 @@ impl CasCore {
                 data: None,
             });
         }
+        // cas-a047: a branch red the same way twice takes only its fix.
+        if let Some(message) = crate::deterministic_red::merge_refusal(
+            &cas_root, &cwd, &worktree.parent_branch, &worktree.branch,
+            scoped_task.as_deref().map(|task| task.id.as_str()).or(task_id),
+        ) {
+            return Ok(Self::tool_error(message));
+        }
 
 
         // cas-369f: force (dirty) ≠ cleanup (remove). System-B factory

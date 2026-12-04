@@ -2278,7 +2278,7 @@ fn passed_on_retry(text: &str) -> Option<String> {
 /// cas-d5f6: a `gh run view --log-failed` line is `job<TAB>step<TAB>timestamp
 /// text`, with colour codes as ESC bytes or gh's caret form `^[[31;1m`.
 /// Return the text alone.
-pub(super) fn log_text(line: &str) -> String {
+pub(crate) fn log_text(line: &str) -> String {
     let mut text = line;
     let mut columns = line.splitn(3, '\t');
     if let (Some(_), Some(_), Some(rest)) = (columns.next(), columns.next(), columns.next()) {
