@@ -54,24 +54,26 @@ pub(crate) enum Problem {
     Forbidden(&'static str),
 }
 
-/// Whether the server resolves boolean `flag` to on. Its parser keeps the last
-/// argument naming the flag and reads only a literal `true` as on: `--no-flag`,
-/// `--flag=false`, `--flag false` and any other value turn it off, so one
-/// positive occurrence proves nothing (verified against chrome-devtools-mcp 1.15).
+/// Whether `flag` is on and nothing turns it off. The server keeps the last
+/// argument naming a boolean flag and reads only a literal `true` as on:
+/// `--no-flag`, `--flag=false`, `--flag false` and any other value turn it off.
+/// A disabling form anywhere is refused, even when a later argument turns the
+/// flag back on, so no registration depends on that ordering (checked against
+/// chrome-devtools-mcp 1.15).
 fn enabled(args: &[String], flag: &str) -> bool {
     let negated = flag.replacen("--", "--no-", 1);
-    let mut on = false;
+    let mut states = Vec::new();
     let mut rest = args.iter().peekable();
     while let Some(arg) = rest.next() {
         if arg == flag {
-            on = rest.next_if(|value| matches!(value.as_str(), "true" | "false")).is_none_or(|value| value == "true");
+            states.push(rest.next_if(|value| matches!(value.as_str(), "true" | "false")).is_none_or(|value| value == "true"));
         } else if let Some(value) = arg.strip_prefix(flag).and_then(|tail| tail.strip_prefix('=')) {
-            on = value == "true";
+            states.push(value == "true");
         } else if arg.strip_prefix(negated.as_str()).is_some_and(|tail| tail.is_empty() || tail.starts_with('=')) {
-            on = false;
+            states.push(false);
         }
     }
-    on
+    !states.is_empty() && states.iter().all(|on| *on)
 }
 
 fn names(args: &[String], flag: &str) -> bool {
@@ -228,19 +230,22 @@ mod tests {
         assert!(row.problems(&stdio("npx", &["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"])).is_empty());
         assert_eq!(row.problems(&stdio("npx", &["chrome-devtools-mcp@latest"])), [Problem::Missing("--headless"), Problem::Missing("--isolated")]);
         assert_eq!(row.problems(&stdio("npx", &["--headless=false", "--isolated"])), [Problem::Missing("--headless")]);
-        // The server keeps the last argument naming a flag and reads only a literal `true` as on.
-        let disabled: [(&[&str], &str); 6] = [
+        // The server reads only a literal `true` as on and honors the last argument naming a flag;
+        // any disabling form is refused, even when a later argument turns the flag back on.
+        let disabled: [(&[&str], &str); 8] = [
             (&["--headless", "--isolated", "--no-headless"], "--headless"),
             (&["--headless", "--isolated", "--no-isolated"], "--isolated"),
             (&["--headless", "--isolated", "--headless=false"], "--headless"),
             (&["--headless", "--isolated", "--isolated", "false"], "--isolated"),
             (&["--headless=TRUE", "--isolated"], "--headless"),
             (&["--headless", "--isolated=1"], "--isolated"),
+            (&["--no-headless", "--headless", "--isolated"], "--headless"),
+            (&["--headless", "--isolated=false", "--isolated"], "--isolated"),
         ];
         for (args, missing) in disabled {
             assert_eq!(row.problems(&stdio("npx", args)), [Problem::Missing(missing)], "{args:?}");
         }
-        assert!(row.problems(&stdio("npx", &["--no-headless", "--headless", "true", "--isolated=false", "--isolated"])).is_empty());
+        assert!(row.problems(&stdio("npx", &["--headless", "true", "--isolated=true"])).is_empty());
         assert_eq!(
             row.problems(&stdio("npx", &["--headless", "--isolated", "--autoConnect", "--user-data-dir=/home/me/profile"])),
             [Problem::Forbidden("--autoConnect"), Problem::Forbidden("--user-data-dir")]
