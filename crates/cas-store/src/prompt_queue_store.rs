@@ -4193,6 +4193,56 @@ impl SqlitePromptQueueStore {
         since: DateTime<Utc>,
         limit: usize,
         scan_cap: usize,
+        include: impl FnMut(&QueuedPrompt, DateTime<Utc>) -> bool,
+    ) -> Result<(Vec<(QueuedPrompt, DateTime<Utc>)>, bool)> {
+        self.supervisor_messages_scan(
+            &format!("seen.source IN {SURFACED_RECEIPT_SOURCES_SQL}"),
+            recipient,
+            factory_session,
+            since,
+            limit,
+            scan_cap,
+            include,
+        )
+    }
+
+    /// cas-cab2 (GH #2574): direct supervisor messages handed to `recipient`'s
+    /// transport whose body no surfacing receipt confirms, and that it never
+    /// explicitly acknowledged. A reset drops a body that was only handed off,
+    /// and every unnamed drain skips the claim, so the recycle brief names
+    /// these ids for an explicit `inbox_poll notification_id=<id>`. Newest
+    /// first; the timestamp is the claim time. Read-only.
+    pub fn claimed_supervisor_messages_since_matching(
+        &self,
+        recipient: &str,
+        factory_session: &str,
+        since: DateTime<Utc>,
+        limit: usize,
+        include: impl FnMut(&QueuedPrompt, DateTime<Utc>) -> bool,
+    ) -> Result<Vec<(QueuedPrompt, DateTime<Utc>)>> {
+        self.supervisor_messages_scan(
+            &format!("seen.source = 'transport_claimed' {UNSURFACED_UNLESS_EXPLICIT_ACK_SQL}"),
+            recipient,
+            factory_session,
+            since,
+            limit,
+            RECEIVED_HISTORY_SCAN_CAP,
+            include,
+        )
+        .map(|(matched, _)| matched)
+    }
+
+    /// Shared scan: `receipt_filter` is an SQL condition over the recipient's
+    /// receipt (`seen`) and the row (`q`).
+    #[allow(clippy::too_many_arguments)]
+    fn supervisor_messages_scan(
+        &self,
+        receipt_filter: &str,
+        recipient: &str,
+        factory_session: &str,
+        since: DateTime<Utc>,
+        limit: usize,
+        scan_cap: usize,
         mut include: impl FnMut(&QueuedPrompt, DateTime<Utc>) -> bool,
     ) -> Result<(Vec<(QueuedPrompt, DateTime<Utc>)>, bool)> {
         if limit == 0 || scan_cap == 0 || recipient.is_empty() || factory_session.is_empty() {
@@ -4212,7 +4262,7 @@ impl SqlitePromptQueueStore {
               WHERE q.target = ?1 AND seen.recipient = ?1
                 AND q.factory_session = ?2 AND a.factory_session = ?2
                 AND q.origin_kind = 'registered_agent' AND a.role = 'supervisor'
-                AND seen.source IN {SURFACED_RECEIPT_SOURCES_SQL}
+                AND {receipt_filter}
                 AND julianday(seen.seen_at) >= julianday(?3)
               ORDER BY julianday(seen.seen_at) DESC, q.id DESC
               LIMIT ?4"

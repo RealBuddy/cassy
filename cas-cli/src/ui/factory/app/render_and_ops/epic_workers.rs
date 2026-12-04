@@ -2358,36 +2358,36 @@ fn append_recycle_received_messages(
     };
     let known_tasks: std::collections::HashSet<_> =
         all_tasks.iter().map(|task| task.id.as_str()).collect();
+    // Assignment envelopes bind even unknown tasks. Generic replies use this
+    // worker's checkpoint window; known task mentions use only the
+    // corresponding bound-task windows.
+    let in_scope = |row: &cas_store::QueuedPrompt, received_at: chrono::DateTime<chrono::Utc>| {
+        let assignment = crate::prompt_revalidation::assignment_solicited_task_id(&row.prompt);
+        let tokens: std::collections::HashSet<_> = row
+            .prompt
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .collect();
+        let mentions_task = tokens.iter().any(|token| known_tasks.contains(token));
+        checkpoints
+            .iter()
+            .filter(|(id, _)| {
+                if let Some(assignment) = assignment.as_deref() {
+                    *id == assignment
+                } else {
+                    !mentions_task || tokens.contains(id)
+                }
+            })
+            .map(|(_, at)| *at)
+            .min()
+            .is_some_and(|cutoff| received_at >= cutoff)
+    };
     let history = cas_store::SqlitePromptQueueStore::open_read_only(cas_dir).and_then(|queue| {
         queue.received_supervisor_messages_since_matching(
             worker_name,
             factory_session,
             since,
             8,
-            |row, received_at| {
-                // Assignment envelopes bind even unknown tasks. Generic replies
-                // use this worker's checkpoint window; known task mentions use
-                // only the corresponding bound-task windows.
-                let assignment =
-                    crate::prompt_revalidation::assignment_solicited_task_id(&row.prompt);
-                let tokens: std::collections::HashSet<_> = row
-                    .prompt
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-                    .collect();
-                let mentions_task = tokens.iter().any(|token| known_tasks.contains(token));
-                checkpoints
-                    .iter()
-                    .filter(|(id, _)| {
-                        if let Some(assignment) = assignment.as_deref() {
-                            *id == assignment
-                        } else {
-                            !mentions_task || tokens.contains(id)
-                        }
-                    })
-                    .map(|(_, at)| *at)
-                    .min()
-                    .is_some_and(|cutoff| received_at >= cutoff)
-            },
+            &in_scope,
         )
     });
     let history = match history {
@@ -2425,6 +2425,36 @@ fn append_recycle_received_messages(
         remaining -= body.len();
         brief.push_str(&body);
         included += 1;
+    }
+    // cas-cab2 (GH #2574): a decision the transport only claimed for the old
+    // process is neither shown above nor returned by an unnamed `inbox_poll`.
+    // Name it, without its body, so a named read recovers it before dependent
+    // work.
+    let claimed = cas_store::SqlitePromptQueueStore::open_read_only(cas_dir).and_then(|queue| {
+        queue.claimed_supervisor_messages_since_matching(
+            worker_name,
+            factory_session,
+            since,
+            8,
+            &in_scope,
+        )
+    });
+    let claimed = claimed.unwrap_or_else(|error| {
+        tracing::warn!(worker = worker_name, %error, "recycle claimed-message list unavailable");
+        Vec::new()
+    });
+    let intro = "Handed to your previous session but never confirmed shown (newest first; up to 8). A reset can drop a body that was only handed off, and a plain `coordination action=inbox_poll` skips it; read each with `coordination action=inbox_poll notification_id=<id>` before acting on the work it answers.\n";
+    for (index, (row, received_at)) in claimed.iter().enumerate() {
+        let line = format!("#{} (handed off {})\n", row.id, received_at.to_rfc3339());
+        let cost = line.len() + if index == 0 { intro.len() } else { 0 };
+        if cost > remaining {
+            break;
+        }
+        if index == 0 {
+            brief.push_str(intro);
+        }
+        remaining -= cost;
+        brief.push_str(&line);
     }
 }
 
