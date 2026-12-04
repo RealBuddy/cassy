@@ -1,0 +1,4 @@
+title: Host-only work routes to an authorized operator before worker spawn
+statement: A task labeled host-operations is refused before queueing a worker, even on a forced spawn. The refusal leaves the task unassigned and does not grant host access.
+tasks: [cas-e91c]
+journeys: [FACTORY-SPAWN]

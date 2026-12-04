@@ -117,10 +117,60 @@ pub fn parse_ci_red_run_envelope(prompt: &str) -> Option<CiRedRunEnvelope> {
     })
 }
 
+/// The refusal reason of a merge held on pending CI whose automatic retry is
+/// armed. The producer stamps it on the approved-but-held `premerge_verification`
+/// notice and the store classifier reads it back: Cassy lands the merge on green,
+/// so that notice is state. Red CI and a moved lane send their own notices.
+pub const CI_PENDING_RETRY_ARMED: &str = "ci_pending_retry_armed";
+
 /// A worker-attention snapshot, optionally scoped to a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerAttentionEnvelope {
     pub task_id: Option<String>,
+}
+
+/// Every `<worker-attention kind=…>` the daemon relays that wakes the
+/// supervisor. This is the one definition of that decision: the daemon wake gate
+/// ([`parse_worker_attention_envelope`]) accepts exactly these kinds, and the
+/// store classifier (`cas_store::delivery_class`) reads the same list. A new
+/// daemon relay kind is declared here or it wakes nobody (an idle supervisor
+/// once sat 10.6 h behind a kind the store woke on and the gate refused).
+///
+/// Not in the list on purpose: `progress_stalled`, `pty_write_stalled` (wrapped
+/// in a blocker envelope, which carries their wake) and the held-close notices
+/// `progress_close_refused`, `progress_operator_held`.
+pub const SUPERVISOR_WAKE_ATTENTION_KINDS: &[&str] = &[
+    "worker_idle",
+    "worker_stalled",
+    "worker_delivery_stalled",
+    "worker_unavailable",
+    // cas-4143: a teammate permission parked for a lead nobody plays, past
+    // the wake threshold.
+    "worker_approval_pending",
+    // cas-2ffe: simultaneous harness exits flagged as one.
+    "workers_died_together",
+    "supervisor_stalled",
+    "merged_close_blocked",
+    "pr_lane_failed",
+    "delivery_pr_merge_timeout",
+    // cas-b51b7: High daemon relays; the store already woke on them while the
+    // gate parked them as quiet events.
+    "verification_dispatch_expired",
+    "merge_queue_ejected",
+    // cas-d9a8: CAS's own unread-backlog summary for the supervisor. Same
+    // envelope, same producer (the daemon relay), so it inherits the wake
+    // terms rather than inventing new ones.
+    "supervisor_unread",
+    "sweep_failed",
+    // GH #1006: the one report a deferred rolling integration sends when it
+    // finally runs green.
+    "sweep_passed",
+    "sweep_not_configured",
+];
+
+/// Whether a daemon-relayed worker-attention kind wakes the supervisor.
+pub fn is_supervisor_wake_attention_kind(kind: &str) -> bool {
+    SUPERVISOR_WAKE_ATTENTION_KINDS.contains(&kind)
 }
 
 /// Parse exactly the attention grammar accepted by the supervisor wake gate.
@@ -128,39 +178,7 @@ pub fn parse_worker_attention_envelope(prompt: &str) -> Option<WorkerAttentionEn
     let tag_end = prompt.find('>')?;
     let tag = &prompt[..tag_end];
     let valid = tag.starts_with("<worker-attention ")
-        && matches!(
-            xml_attribute(tag, "kind"),
-            Some(
-                "worker_idle"
-                    | "worker_stalled"
-                    | "worker_delivery_stalled"
-                    | "worker_unavailable"
-                    // cas-4143: a teammate permission parked for a lead
-                    // nobody plays, past the wake threshold.
-                    | "worker_approval_pending"
-                    // cas-2ffe: simultaneous harness exits flagged as one.
-                    | "workers_died_together"
-                    | "supervisor_stalled"
-                    | "merged_close_blocked"
-                    | "pr_lane_failed"
-                    | "delivery_pr_merge_timeout"
-                    // cas-b51b7: both are High daemon relays that the store
-                    // classifier already treats as wake; without them the
-                    // supervisor gate parked the row as a quiet event.
-                    | "verification_dispatch_expired"
-                    | "merge_queue_ejected"
-                    // cas-d9a8: CAS's own unread-backlog summary for the
-                    // supervisor. Same envelope, same producer (the daemon
-                    // relay), so it inherits the wake terms rather than
-                    // inventing new ones.
-                    | "supervisor_unread"
-                    | "sweep_failed"
-                    // GH #1006: the one report a deferred rolling
-                    // integration sends when it finally runs green.
-                    | "sweep_passed"
-                    | "sweep_not_configured"
-            )
-        )
+        && xml_attribute(tag, "kind").is_some_and(is_supervisor_wake_attention_kind)
         && xml_attribute(tag, "worker").is_some_and(|value| !value.is_empty())
         && xml_attribute(tag, "notification_id").is_some_and(|value| value.parse::<i64>().is_ok())
         && prompt.ends_with("</worker-attention>");

@@ -9,11 +9,13 @@ const CHECKPOINT_REQUEST: &str = "worker_checkpoint_requested_at";
 pub(crate) fn ensure_assignment(
     tasks: &dyn cas_store::TaskStore,
     worker: &Agent,
-    task_id: &str,
+    task: &Task,
 ) -> Result<(), String> {
     if worker.role != AgentRole::Worker {
         return Ok(());
     }
+    crate::task_assignment::ensure_worker_staffing(task)?;
+    let task_id = task.id.as_str();
     let previous = worker
         .metadata
         .get(TASK_BINDING)

@@ -3,6 +3,19 @@
 use cas_types::{AgentRole, Task, TaskStatus, TaskType};
 use std::path::Path;
 
+pub(crate) fn ensure_worker_staffing(task: &Task) -> Result<(), String> {
+    if task.labels.iter().any(|label| label == "host-operations") {
+        return Err(format!(
+            "Task {} is labeled host-operations and cannot be staffed to a factory worker. \
+             Hand it off to an authorized operator on the intended host. Record the host, \
+             approved scope and owner in the task notes before execution; attach the outcome \
+             and evidence afterward. The label does not authorize execution.",
+            task.id,
+        ));
+    }
+    Ok(())
+}
+
 /// Task staffing never creates verifier authority. Sealed daemon verifiers
 /// receive their dispatch directly, rather than accepting an ordinary task.
 // gate[G-156 assign]: Review assignment requires verdict authority
@@ -141,7 +154,7 @@ fn enqueue_with_queue_occurrence(cas_dir: &Path, task: &Task, occurrence: Option
                     <= cas_types::DEFAULT_HEARTBEAT_TIMEOUT_SECS
         });
     if let Some(worker) = worker {
-        crate::worker_lifecycle::ensure_assignment(crate::store::open_task_store(cas_dir)?.as_ref(), worker, &task.id)
+        crate::worker_lifecycle::ensure_assignment(crate::store::open_task_store(cas_dir)?.as_ref(), worker, task)
             .map_err(crate::error::CasError::Other)?;
         ensure_review_assignment(task.review_dispatch_id.as_deref(), Some(worker.role))
             .map_err(crate::error::CasError::Other)?;
