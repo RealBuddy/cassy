@@ -19,7 +19,7 @@
 //! hygiene instrumentation must never break a session-end hook.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use cas_store::{IngestBatch, KnowledgePage, KnowledgeStore, PageWrite, SqliteKnowledgeStore};
 use cas_types::{AgentStatus, TaskStatus, TaskType};
@@ -483,6 +483,123 @@ pub fn wip_candidates(cas_root: &Path) -> Option<WipSummary> {
     })
 }
 
+/// A main checkout left off `origin/<default branch>` because it holds
+/// uncommitted changes or cannot fast-forward cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainCheckoutDrift {
+    pub branch: String,
+    pub default_branch: String,
+    pub behind: usize,
+    pub dirty: bool,
+}
+
+fn origin_default_branch(repo: &Path) -> Option<String> {
+    if let Some(head) = git_value(
+        repo,
+        &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+    ) {
+        return head.strip_prefix("origin/").map(str::to_string);
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|name| {
+            git_value(
+                repo,
+                &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{name}")],
+            )
+            .is_some()
+        })
+        .map(str::to_string)
+}
+
+fn git_succeeds(repo: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn move_onto_upstream(repo: &Path, default_branch: &str, upstream: &str, on_branch: bool) -> bool {
+    if !on_branch && !git_succeeds(repo, &["merge-base", "--is-ancestor", "HEAD", upstream]) {
+        return false;
+    }
+    let local = format!("refs/heads/{default_branch}");
+    if git_succeeds(repo, &["show-ref", "--verify", "--quiet", &local])
+        && !git_succeeds(repo, &["merge-base", "--is-ancestor", &local, upstream])
+    {
+        return false;
+    }
+    git_succeeds(
+        repo,
+        &["-c", "core.hooksPath=/dev/null", "switch", "--quiet", default_branch],
+    ) && git_succeeds(
+        repo,
+        &["-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--quiet", upstream],
+    )
+}
+
+/// Put the main checkout on `origin/<default branch>` when it is on another
+/// branch or behind: switch to the default branch and fast-forward it. Returns
+/// the drift that remains when the checkout has uncommitted changes or the move
+/// would not be a clean fast-forward; a checkout already current, or without an
+/// `origin` default branch, returns `None`. Works from the local remote-tracking
+/// ref and never touches the network.
+pub fn sync_main_checkout(cas_root: &Path) -> Option<MainCheckoutDrift> {
+    let repo = main_worktree_path(cas_root)?;
+    let default_branch = origin_default_branch(&repo)?;
+    let upstream = format!("origin/{default_branch}");
+    let behind: usize = git_value(&repo, &["rev-list", "--count", &format!("HEAD..{upstream}")])?
+        .parse()
+        .ok()?;
+    let current = git_value(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    if current.as_deref() == Some(default_branch.as_str()) && behind == 0 {
+        return None;
+    }
+    let drift = MainCheckoutDrift {
+        branch: current
+            .clone()
+            .unwrap_or_else(|| "a detached HEAD".to_string()),
+        default_branch,
+        behind,
+        dirty: !porcelain_status(&repo)?.is_empty(),
+    };
+    if drift.dirty
+        || !move_onto_upstream(&repo, &drift.default_branch, &upstream, current.is_some())
+    {
+        return Some(drift);
+    }
+    append_factory_session_event(
+        cas_root,
+        "main_checkout_synced",
+        &[
+            ("from_branch", &drift.branch),
+            ("behind", &drift.behind.to_string()),
+        ],
+    );
+    None
+}
+
+fn render_checkout_drift(drift: &MainCheckoutDrift) -> SessionStartBanner {
+    let reason = if drift.dirty {
+        "it has uncommitted changes"
+    } else {
+        "it cannot fast-forward cleanly"
+    };
+    let line = format!(
+        "⚠ Main checkout is on `{}`, {} commit(s) behind origin/{}; left as is because {reason}. \
+         Move it to `{}` before trusting its files.\n",
+        drift.branch, drift.behind, drift.default_branch, drift.default_branch,
+    );
+    SessionStartBanner {
+        full: line.clone(),
+        compact: line,
+    }
+}
+
 /// Extract the first `cas-xxxx` task id from `text`, if any.
 ///
 /// Task ids in commit messages follow the canonical 4-char hex form used
@@ -571,8 +688,11 @@ pub fn attribute_file_to_task(repo: &Path, file: &str) -> Option<String> {
 const WIP_BANNER_MAX_ENTRIES: usize = 20;
 
 /// Render the SessionStart triage banner for a supervisor session, or
-/// `None` when the worktree is clean / git is unavailable / cas_root
-/// cannot be resolved. The banner is best-effort and must never fail a
+/// `None` when the worktree is clean and current / git is unavailable /
+/// cas_root cannot be resolved. A clean main checkout that is on another
+/// branch or behind `origin` is first moved onto `origin/<default branch>`
+/// ([`sync_main_checkout`]); one that cannot be moved gets a leading line
+/// naming its branch and how many commits it is behind. The banner is best-effort and must never fail a
 /// session start.
 ///
 /// The banner caps itself at [`WIP_BANNER_MAX_ENTRIES`] inline rows and
@@ -609,11 +729,17 @@ pub struct SessionStartBanner {
 
 /// Full + compact renderings of the prior-factory WIP triage banner.
 pub fn build_session_start_wip_banner_sized(cas_root: &Path) -> Option<SessionStartBanner> {
-    let summary = wip_candidates(cas_root)?;
-    if summary.is_clean() {
-        return None;
+    let drift = sync_main_checkout(cas_root).map(|drift| render_checkout_drift(&drift));
+    let wip = wip_candidates(cas_root)
+        .filter(|summary| !summary.is_clean())
+        .map(|summary| render_wip_banner(&summary));
+    match (drift, wip) {
+        (Some(drift), Some(wip)) => Some(SessionStartBanner {
+            full: drift.full + &wip.full,
+            compact: drift.compact + &wip.compact,
+        }),
+        (drift, wip) => drift.or(wip),
     }
-    Some(render_wip_banner(&summary))
 }
 
 /// Pure renderer for the WIP banner — separated from the git scan so the
@@ -1668,6 +1794,129 @@ mod tests {
             build_session_start_wip_banner(&cas_root).is_none(),
             "clean tree must not emit a banner"
         );
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit_file(repo: &Path, name: &str, body: &str) {
+        fs::write(repo.join(name), body).unwrap();
+        run_git(repo, &["add", name]);
+        run_git(repo, &["commit", "-q", "-m", name]);
+    }
+
+    /// A clone of a bare origin parked on `release/old`, with `origin/main`
+    /// `behind` commits ahead of both `release/old` and the local `main`.
+    fn drifted_checkout(root: &Path, behind: usize) -> PathBuf {
+        run_git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        run_git(root, &["clone", "-q", "origin.git", "publisher"]);
+        let publisher = root.join("publisher");
+        commit_file(&publisher, "base.txt", "base");
+        run_git(&publisher, &["push", "-q", "origin", "HEAD:main"]);
+        run_git(root, &["clone", "-q", "origin.git", "checkout"]);
+        let checkout = root.join("checkout");
+        run_git(&checkout, &["switch", "-q", "-c", "release/old"]);
+        for index in 0..behind {
+            commit_file(&publisher, &format!("new{index}.txt"), "new");
+        }
+        run_git(&publisher, &["push", "-q", "origin", "HEAD:main"]);
+        run_git(&checkout, &["fetch", "-q", "origin"]);
+        fs::create_dir_all(checkout.join(".cas")).unwrap();
+        checkout
+    }
+
+    #[test]
+    fn clean_checkout_off_main_or_behind_ends_on_origin_main() {
+        for start in ["release/old", "main"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let checkout = drifted_checkout(tmp.path(), 3);
+            let cas_root = checkout.join(".cas");
+            run_git(&checkout, &["switch", "-q", start]);
+
+            assert_eq!(sync_main_checkout(&cas_root), None, "{start}");
+
+            assert_eq!(run_git(&checkout, &["branch", "--show-current"]), "main");
+            assert_eq!(
+                run_git(&checkout, &["rev-parse", "HEAD"]),
+                run_git(&checkout, &["rev-parse", "origin/main"]),
+                "{start}"
+            );
+            run_git(&checkout, &["rev-parse", "--verify", "refs/heads/release/old"]);
+            assert_eq!(sync_main_checkout(&cas_root), None, "{start}");
+        }
+    }
+
+    #[test]
+    fn dirty_drifted_checkout_is_reported_and_left_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = drifted_checkout(tmp.path(), 3);
+        let cas_root = checkout.join(".cas");
+        fs::write(checkout.join("base.txt"), "local edit").unwrap();
+        let head = run_git(&checkout, &["rev-parse", "HEAD"]);
+
+        assert_eq!(
+            sync_main_checkout(&cas_root),
+            Some(MainCheckoutDrift {
+                branch: "release/old".to_string(),
+                default_branch: "main".to_string(),
+                behind: 3,
+                dirty: true,
+            })
+        );
+
+        assert_eq!(
+            run_git(&checkout, &["branch", "--show-current"]),
+            "release/old"
+        );
+        assert_eq!(run_git(&checkout, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            fs::read_to_string(checkout.join("base.txt")).unwrap(),
+            "local edit"
+        );
+        let banner = build_session_start_wip_banner(&cas_root).expect("notice for drifted tree");
+        assert!(banner.contains("release/old"));
+    }
+
+    #[test]
+    fn diverged_local_main_is_reported_and_never_reset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = drifted_checkout(tmp.path(), 2);
+        let cas_root = checkout.join(".cas");
+        run_git(&checkout, &["switch", "-q", "main"]);
+        commit_file(&checkout, "local.txt", "local");
+        let head = run_git(&checkout, &["rev-parse", "HEAD"]);
+
+        assert_eq!(
+            sync_main_checkout(&cas_root),
+            Some(MainCheckoutDrift {
+                branch: "main".to_string(),
+                default_branch: "main".to_string(),
+                behind: 2,
+                dirty: false,
+            })
+        );
+
+        assert_eq!(run_git(&checkout, &["rev-parse", "HEAD"]), head);
     }
 
     /// cas-b7dd (GH #88): a session starting with a leftover registration from
