@@ -216,6 +216,26 @@ async fn arm_delivery_with_selector(
     repo_selector: &str,
     fast_lane: bool,
 ) -> DeliveryFixture {
+    let fixture = park_delivery_with_selector(slug, repo_host, env, repo_selector, fast_lane).await;
+    let result = run_merge(&fixture).await;
+    let dispatch = cas_store::get_latest_verification_dispatch(&fixture.cas_root, &fixture.task_id)
+        .expect("dispatch lookup").unwrap_or_else(|| panic!("candidate dispatch: {result}"));
+    delivery_service(&fixture.cas_root, &fixture.supervisor_id)
+        .verification(Parameters(verification_req(serde_json::json!({
+            "action": "add", "task_id": fixture.task_id, "status": "approved",
+            "summary": "delivery proof approved", "confidence": 1.0, "dispatch_id": dispatch.id,
+        })))).await.expect("verification add");
+    fixture
+}
+
+/// The worker's delivery, parked and pushed, before any merge attempt.
+async fn park_delivery_with_selector(
+    slug: &str,
+    repo_host: &str,
+    env: &mut TestEnvGuard,
+    repo_selector: &str,
+    fast_lane: bool,
+) -> DeliveryFixture {
     let repo = GitRepo::new();
     run_git(
         &[
@@ -339,20 +359,6 @@ async fn arm_delivery_with_selector(
     assert_eq!(task_store.get(&task.id).unwrap().status, TaskStatus::AwaitingMerge, "{}", get_text(&close));
     assert!(!cas_git_is_ancestor(&repo.root, &receipt.source_branch, "main"));
     assert!(open_agent_store(&cas_root).unwrap().get_lease(&task.id).unwrap().is_none());
-    let supervisor_service = delivery_service(&cas_root, &supervisor_id);
-    let mut merge = coord_req("worktree_merge");
-    merge.id = Some(receipt.source_branch.clone());
-    merge.task_id = Some(task.id.clone());
-    merge.allow_trunk = Some(true);
-    merge.cleanup = Some(false);
-    let result = supervisor_service.factory(Parameters(merge)).await;
-    let dispatch = cas_store::get_latest_verification_dispatch(&cas_root, &task.id)
-        .expect("dispatch lookup").unwrap_or_else(|| panic!("candidate dispatch: {result:?}"));
-    supervisor_service.verification(Parameters(verification_req(serde_json::json!({
-        "action": "add", "task_id": task.id, "status": "approved",
-        "summary": "delivery proof approved", "confidence": 1.0, "dispatch_id": dispatch.id,
-    })))).await.expect("verification add");
-
     DeliveryFixture {
         repo,
         cas_root,
@@ -1665,7 +1671,9 @@ async fn pending_ci_merge_retry_is_bound_to_parked_sha() {
         let fake_bin = TempDir::new().unwrap();
         let gh = fake_bin.path().join("gh");
         let response = fake_bin.path().join("ci.json");
-        std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"in_progress","conclusion":null}]}"#).unwrap();
+        // cas-98b7: a verifier starts only on finished CI, so the delivery is
+        // approved under a green run before CI goes pending for the merge.
+        std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"completed","conclusion":"success"}]}"#).unwrap();
         cas::test_paths::warm_stub(&gh, r#"#!/bin/sh
 if [ "$1 $2" = 'repo view' ]; then printf '{"nameWithOwner":"%s"}\n' "$3"; exit 0; fi
 if [ "$1 $2" = 'api graphql' ]; then printf '%s\n' '{"data":{"repository":{"mergeQueue":null}}}'; exit 0; fi
@@ -1683,6 +1691,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         let fast_lane = outcome == "fast-lane-green";
         let fixture = arm_delivery_with_selector(&slug, &slug, &mut env,
             &format!("project:github.com/org/{slug}"), fast_lane).await;
+        std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"in_progress","conclusion":null}]}"#).unwrap();
         run_git(&["push", "origin", "--all"], &fixture.repo.root);
         let refusal = run_merge(&fixture).await;
         assert!(refusal.contains("CI PENDING"), "{outcome}: {refusal}");
@@ -1837,4 +1846,41 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             }
         }
     }
+}
+
+/// cas-98b7: the pre-merge verifier starts on finished lane CI. A tip whose CI is
+/// still running gets no dispatch, so no verdict can miss its test results, and
+/// an armed retry; once CI is green the same merge dispatches its verifier.
+#[tokio::test]
+async fn pending_lane_ci_starts_no_verifier_until_it_finishes_cas_98b7() {
+    let home = TempDir::new().unwrap();
+    let fake_bin = TempDir::new().unwrap();
+    let gh = fake_bin.path().join("gh");
+    let response = fake_bin.path().join("ci.json");
+    std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"in_progress","conclusion":null}]}"#).unwrap();
+    cas::test_paths::warm_stub(&gh, r#"#!/bin/sh
+if [ "$1 $2" = 'repo view' ]; then printf '{"nameWithOwner":"%s"}\n' "$3"; exit 0; fi
+if [ "$1 $2" = 'api graphql' ]; then printf '%s\n' '{"data":{"repository":{"mergeQueue":null}}}'; exit 0; fi
+cat "$CAS_CI_RETRY_TEST_RESPONSE"
+"#);
+    let mut env = TestEnvGuard::new();
+    env.set("HOME", home.path());
+    env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
+    env.set("CAS_CI_RETRY_TEST_RESPONSE", &response);
+    let slug = "verifierwaitsforci";
+    let fixture = park_delivery_with_selector(
+        slug, slug, &mut env, &format!("project:github.com/org/{slug}"), false,
+    ).await;
+    run_git(&["push", "origin", "--all"], &fixture.repo.root);
+    let dispatch = || cas_store::get_latest_verification_dispatch(&fixture.cas_root, &fixture.task_id).unwrap();
+
+    let refusal = run_merge(&fixture).await;
+    assert!(refusal.contains("ci_pending_retry_armed"), "{refusal}");
+    assert!(dispatch().is_none(), "no verifier may start while lane CI runs: {refusal}");
+    let request = fixture.cas_root.join("merge-ci-retries").join(format!("{}.json", fixture.task_id));
+    assert!(request.exists(), "the merge retries when CI finishes: {refusal}");
+
+    std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"completed","conclusion":"success"}]}"#).unwrap();
+    let held = run_merge(&fixture).await;
+    assert!(dispatch().is_some(), "finished CI lets the merge dispatch its verifier: {held}");
 }

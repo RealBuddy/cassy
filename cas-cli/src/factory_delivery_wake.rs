@@ -255,7 +255,7 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
         if !approved && in_flight >= RECONCILE_IN_FLIGHT { continue }
         let core = match &core {
             Some(core) => core,
-            None => core.insert(reconcile_core(root, &supervisor)?),
+            None => core.insert(supervisor_core(root, &supervisor)?),
         };
         let outcome = close_ops::as_contained_reconcile_close(core.close_after_published_merge(
             &task.id, &landed, cas_types::MergeCiAdmission::Advisory, None,
@@ -309,7 +309,7 @@ fn retired_target(root: &Path, project: &Path, task: &Task, target: &str) -> Opt
 
 /// The session supervisor's server-internal identity, with a daemon so a
 /// dispatched verifier is Cassy's automatic one.
-fn reconcile_core(root: &Path, supervisor: &Agent) -> Result<crate::mcp::CasCore> {
+pub(crate) fn supervisor_core(root: &Path, supervisor: &Agent) -> Result<crate::mcp::CasCore> {
     let daemon = crate::mcp::daemon::EmbeddedDaemon::new(crate::mcp::daemon::EmbeddedDaemonConfig {
         cas_root: root.to_path_buf(),
         cloud_sync_enabled: false,

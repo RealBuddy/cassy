@@ -1485,15 +1485,30 @@ impl CasCore {
         ))
     }
 
-    /// Return a reusable approval, or dispatch this delivery's existing task
-    /// verifier and return a hold. This runs before acquiring the target lock.
-    // gate[G-104 merge-admission as-of]: Pre-merge verification hold on the candidate
+    #[cfg(test)]
     pub(crate) fn prepare_premerge_verification(
         &self,
         task: &Task,
         repo: &Path,
         source: &str,
         target: &str,
+    ) -> Result<Option<Approval>, McpError> {
+        self.prepare_premerge_verification_with_ci_gate(task, repo, source, target, &|| Ok(()))
+    }
+
+    /// Return a reusable approval, or dispatch this delivery's existing task
+    /// verifier and return a hold. This runs before acquiring the target lock.
+    /// `ci_gate` runs once, just before a new dispatch would exist: its refusal
+    /// creates nothing, so the verifier never starts on a tip whose lane CI is
+    /// still running (cas-98b7).
+    // gate[G-104 merge-admission as-of]: Pre-merge verification hold on the candidate
+    pub(crate) fn prepare_premerge_verification_with_ci_gate(
+        &self,
+        task: &Task,
+        repo: &Path,
+        source: &str,
+        target: &str,
+        ci_gate: &dyn Fn() -> Result<(), McpError>,
     ) -> Result<Option<Approval>, McpError> {
         use crate::harness_policy::{
             supervisor_harness_from_env, verification_policy, worker_harness_from_env,
@@ -1717,6 +1732,9 @@ impl CasCore {
             true,
         )
         .map_err(fail)?;
+        if !fast_lane {
+            ci_gate()?;
+        }
         if !refreshed_target {
             refresh_review_target(repo, target).map_err(fail)?;
         }
@@ -1782,7 +1800,7 @@ impl CasCore {
                 task.id, dispatch.id
             ));
             error.data = Some(serde_json::json!({
-                "reason": "automatic_verifier_scheduled", "dispatch_id": dispatch.id,
+                "reason": crate::factory_ci_retry::AUTOMATIC_VERIFIER_SCHEDULED, "dispatch_id": dispatch.id,
             }));
             return Err(error);
         }
@@ -2276,6 +2294,55 @@ pub(crate) mod tests {
             inherited_supervisor_call: None,
             preparation_ms: 0,
         }
+    }
+
+    /// cas-98b7: a refusal from the lane-CI gate creates no dispatch, so no
+    /// verifier starts on a tip whose CI is still running; once the gate passes,
+    /// the same delivery dispatches its verifier.
+    #[test]
+    fn lane_ci_gate_refusal_dispatches_no_verifier_cas_98b7() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        crate::store::known_repos::ensure_host_schema().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "epic/train"]);
+        run(repo, &["config", "user.useConfigOnly", "true"]);
+        run(repo, &["config", "user.name", "Fixture"]);
+        run(repo, &["config", "user.email", "fixture@example.invalid"]);
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        env.set("CAS_ROOT", &root);
+        env.set("CAS_CLONE_PATH", repo);
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        std::fs::write(repo.join(".git/info/exclude"), ".cas\n").unwrap();
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id='ci-gate-fixture'\n[qa]\nmode='batch'\n[verification]\nenabled=true\n").unwrap();
+        commit_file(repo, "src/lib.rs", "base\n", "base");
+        run(repo, &["checkout", "-q", "-b", "factory/worker"]);
+        let source = commit_file(repo, "src/lib.rs", "delivery\n", "delivery");
+        run(repo, &["checkout", "-q", "epic/train"]);
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        let mut owner = cas_types::Agent::new_with_role("owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+        owner.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
+        core.open_agent_store().unwrap().register(&owner).unwrap();
+        core.bind_agent_identity(owner.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+        let mut task = Task::new("cas-98b7-gate".into(), "Delivery behind running CI".into());
+        task.depth = cas_types::TaskDepth::Deep;
+        task.assignee = Some("worker".into());
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.delivery_mode = cas_types::DeliveryMode::LocalMerge;
+        task.deliverables.parked_branch = Some("factory/worker".into());
+        task.deliverables.factory_branch_anchor = Some(source);
+        task.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:ci-gate-fixture".into(), target_branch: "epic/train".into(),
+        });
+        core.open_task_store().unwrap().add(&task).unwrap();
+        let running = || -> Result<(), McpError> {
+            Err(CasCore::error(rmcp::model::ErrorCode::INVALID_PARAMS, "lane CI is still running"))
+        };
+        let refused = core.prepare_premerge_verification_with_ci_gate(&task, repo, "factory/worker", "epic/train", &running);
+        assert!(refused.is_err());
+        assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_none());
+        let held = core.prepare_premerge_verification_with_ci_gate(&task, repo, "factory/worker", "epic/train", &|| Ok(()));
+        assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_some(), "{held:?}");
     }
 
     #[test]

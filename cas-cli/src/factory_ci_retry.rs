@@ -10,7 +10,6 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 use crate::bounded_process::{Deadline, run_command};
-use crate::mcp::CasCore;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Retry {
@@ -43,6 +42,8 @@ pub(crate) const CI_CANCELLED_STOP: &str =
     "CI was cancelled and no replacement check is running; inspect CI and request the merge again";
 pub(crate) const CI_PENDING: &str = "ci_pending";
 pub(crate) const CI_PENDING_RETRY_ARMED: &str = "ci_pending_retry_armed";
+/// A merge that started its verifier and holds until the verdict.
+pub(crate) const AUTOMATIC_VERIFIER_SCHEDULED: &str = "automatic_verifier_scheduled";
 pub(crate) const PR_MERGE_QUEUED: &str = "delivery_pr_merge_queued";
 
 fn directory(root: &Path) -> PathBuf {
@@ -435,12 +436,9 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         ), false)?;
         return Ok(true);
     }
-    let core = CasCore::with_daemon(root.to_path_buf(), None, None);
-    core.bind_agent_identity(
-        supervisor.id.clone(),
-        crate::mcp::AgentIdentitySource::ServerInternal,
-    )
-    .map_err(|e| anyhow::anyhow!("retry identity binding failed: {e}"))?;
+    // cas-98b7: green CI can now be the merge's first step, which starts the
+    // verifier; the daemon-backed core makes it Cassy's automatic one.
+    let core = crate::factory_delivery_wake::supervisor_core(root, &supervisor)?;
     let result = core
         .worktree_merge_checked(
             &request.worktree,
@@ -456,6 +454,10 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         // refused request queued, preserving the fresh exact-SHA check.
         Err(error) if error.data.as_ref().and_then(|data| data["reason"].as_str())
             == Some(CI_PENDING_RETRY_ARMED) => Ok(false),
+        // The verifier started on the finished CI; its verdict continues the
+        // merge, so this intent is done.
+        Err(error) if error.data.as_ref().and_then(|data| data["reason"].as_str())
+            == Some(AUTOMATIC_VERIFIER_SCHEDULED) => Ok(true),
         Err(error) => {
             notice(
                 root,
