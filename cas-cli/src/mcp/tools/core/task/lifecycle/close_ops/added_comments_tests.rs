@@ -68,7 +68,7 @@ async fn park_lists_added_comments_outside_the_keep_list_and_never_refuses() {
         ),
         (
             "keep_list",
-            "// Copyright 2026 Example Corp\npub fn turn() { let _ = 1; }\n// SAFETY: the pointer outlives the call\npub fn spin() {}\n// https://example.test/rfc retry rules\npub fn grind() {}\n// prettier-ignore\npub fn polish() {}\n",
+            "// Copyright 2026 Example Corp\npub fn turn() { let _ = 1; }\n// SAFETY: the pointer outlives the call\npub fn spin() {}\n// https://example.test/rfc retry rules\npub fn grind() {}\n// prettier-ignore\npub fn polish() {}\n// gate[G-176 notice]: Example title\npub fn press() {}\n",
             &[],
         ),
         (

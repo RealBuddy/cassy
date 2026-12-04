@@ -12,6 +12,7 @@ const KEEP: &[&str] = &[
     r"^# safety\b",
     r"^(?:copyright|licen[sc]e[ds]?|spdx-license-identifier)\b",
     r"^prettier-ignore\b",
+    r"^gate(?:-audit)?\[",
     r"https?://",
     r"\brfc ?\d+\b",
 ];
