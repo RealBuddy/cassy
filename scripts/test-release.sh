@@ -224,6 +224,15 @@ check '[[ "$(git -C "$tmp/release" show release/v9.99.1:docs/release-reports/v9.
 prepared="$(git -C "$tmp/release" rev-parse release/v9.99.1)"
 run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/retry.log" 2>&1 || { cat "$tmp/retry.log"; exit 1; }
 check '[[ "$(git -C "$tmp/release" rev-parse release/v9.99.1)" == "$prepared" ]] && [[ "$(grep -c "^pr merge " "$FAKE_GH_LOG")" == 1 ]]' 'prepared retry neither commits nor enqueues twice'
+# cas-3211 (PR #2835): main moves on during the cut; a rerun keeps the release on
+# the main commit it was cut from unless asked to merge.
+printf 'merged after the cut\n' >"$tmp/release/app.txt"
+git -C "$tmp/release" commit --quiet -am 'main moves on'
+git -C "$tmp/release" push --quiet origin main
+run "$tmp/release" --hotfix --notes "$tmp/notes.md" >"$tmp/moved.log" 2>&1 || { cat "$tmp/moved.log"; exit 1; }
+check '[[ "$(git -C "$tmp/release" rev-parse release/v9.99.1)" == "$prepared" && "$(git -C "$tmp/origin.git" rev-parse refs/heads/release/v9.99.1)" == "$prepared" ]]' 'prepared retry after main moves keeps the cut'
+run "$tmp/release" --hotfix --merge-main --notes "$tmp/notes.md" >"$tmp/merge-main.log" 2>&1 || { cat "$tmp/merge-main.log"; exit 1; }
+check '[[ "$(git -C "$tmp/release" rev-parse release/v9.99.1^1)" == "$prepared" && "$(git -C "$tmp/release" rev-parse release/v9.99.1^2)" == "$(git -C "$tmp/release" rev-parse main)" ]]' '--merge-main merges the newer main'
 
 for surface in backend commander; do
     fixture "$tmp/$surface"

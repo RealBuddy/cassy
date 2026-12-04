@@ -47,6 +47,9 @@ printf 'more\n' >cas-cli/src/a.rs
 code_two="$(commit "more code")"
 printf 'notes\n' >docs/x.md
 docs_tip="$(commit docs)"
+# Main moves on after the cut; nothing has validated this commit yet.
+printf 'later\n' >cas-cli/src/b.rs
+moved_main="$(commit "main moves on")"
 
 # Release PRs branch from a main commit; each case builds its head on <base>.
 release_head() {
@@ -81,12 +84,13 @@ check "a release-only PR cut from a main commit that built is admitted" 0 "Relea
 head_on_docs="$(release_head "$docs_tip" version_bump)"
 check "a docs-only main tip is covered by the last run that built" 0 "Release PR admitted" "$docs_tip" "$head_on_docs"
 check "a base whose only run reused a receipt counts as built" 0 "run 12" "$code_two" "$head"
+check "a cut that built stays admitted after main moves on (PR #2835)" 0 "run 12" "$moved_main" "$head"
 
 serve "$code_two" 12 "$deferred"
 check "a green run that only admitted the PR never counts as built" 1 "cas-cli/src/a.rs" "$code_two" "$head"
 serve "$code_two" 12 "$reused"
 rm "$tmp/api/runs/$code_two"
-check "a base with no successful run is refused and names the code since the last build" 1 "latest that did is ${code_one:0:10}" "$code_two" "$head"
+check "a cut with no successful run is refused naming that cut, not main's newer tip" 1 "${code_two:0:10}" "$moved_main" "$head"
 check "an unreadable Actions API fails closed" 1 "cannot read Fast Validation runs" "$code_two" "$head" FAKE_API_DOWN=1
 serve "$code_two" 12 "$reused"
 

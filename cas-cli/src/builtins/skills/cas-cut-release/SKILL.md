@@ -26,10 +26,12 @@ is a version-bump PR from green `main`, through that same queue.
    A factory worker cutting the release needs its task labelled `release-cut`;
    its commit and push guards then admit only the branch this command computed.
 3. A failed enqueue leaves the prepared branch for retry. Rerun there with the
-   same arguments. If main moved, the command merges it and recalculates the
-   version; conflicts outside release files stop with exit 4. Resolve them on the
-   release branch and rerun. Missing queue admission is exit 3. Use a durable CI
-   completion reminder for follow-up; never block on a watch.
+   same arguments. If main moved, the branch keeps the main commit it was cut
+   from, which release PR admission validates; it merges main only when they
+   conflict (another release landed, recalculating the version) or with
+   `--merge-main`. Conflicts outside release files stop with exit 4. Resolve them
+   on the release branch and rerun. Missing queue admission is exit 3. Use a
+   durable CI completion reminder for follow-up; never block on a watch.
 4. The merge queue proves the version commit and Release Prebuild builds its
    archives. Landing on main starts `release.yml`, which adopts those archives
    by tree id, checks ISA and launch smoke evidence, creates the annotated tag

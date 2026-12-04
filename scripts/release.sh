@@ -34,6 +34,8 @@ Options:
   --next-version      print the version and draft path, change nothing
   --no-watch          compatible alias; reminders are armed automatically
   --dry-run           prepare and commit locally; no push, no PR
+  --merge-main        merge a newer main into a prepared release branch; by
+                      default it keeps its cut and merges only on a conflict
 EOF
 }
 
@@ -43,6 +45,7 @@ explicit_version=""
 notes_file=""
 print_only=false
 dry_run=false
+merge_main=false
 while (($#)); do
     case "$1" in
         --hotfix) kind="patch"; shift ;;
@@ -51,6 +54,7 @@ while (($#)); do
         --next-version) print_only=true; shift ;;
         --no-watch) shift ;;
         --dry-run) dry_run=true; shift ;;
+        --merge-main) merge_main=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'error: unknown argument %s\n' "$1" >&2; usage >&2; exit 1 ;;
     esac
@@ -159,12 +163,21 @@ our_conflict_draft=""
 
 # Merge the base branch in. Conflicts in the release files resolve
 # mechanically; any other conflict aborts the merge and stops (exit 4).
+# cas-3211: a prepared branch keeps the main commit it was cut from, the commit
+# release PR admission checks. Merging a newer main would wait on that commit's
+# main CI again, so it merges only on a conflict with main (another release
+# landed) or with --merge-main.
 sync_with_base() {
     local merge_base merge_base_version file conflicted=() other=() scratch
     if git merge-base --is-ancestor "$remote/$base" HEAD; then
         return 0
     fi
     merge_base="$(git merge-base HEAD "$remote/$base")"
+    if [[ "$merge_main" != true && "$merge_base" != "$(git rev-parse HEAD)" ]] \
+        && git merge-tree --write-tree HEAD "$remote/$base" >/dev/null 2>&1; then
+        say "keeping $branch on main ${merge_base:0:10}; --merge-main merges $remote/$base"
+        return 0
+    fi
     merge_base_version="$(version_at "$merge_base")"
     scratch="$(mktemp -d)"
     git show HEAD:CHANGELOG.md >"$scratch/ours-changelog.md"
