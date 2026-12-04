@@ -19,6 +19,10 @@ pub enum ContradictionKind {
     DenyListDrift,
     /// A Neon project is recorded but workers are not denied Neon.
     NeonNotDenied,
+    /// A Neon or Vercel MCP server is registered with a harness; both are used through their CLIs.
+    ForbiddenMcpRegistered,
+    /// A proxy server's command is not something that can run (a URL scheme or a flag).
+    MalformedProxyServer,
 }
 
 #[derive(Debug, Clone)]
@@ -73,7 +77,14 @@ pub fn check(project_root: &Path, user_cas_dir: Option<&Path>) -> Vec<Contradict
             }
         }
     }
+    found.extend(check_factory(project_root, user_cas_dir));
+    found
+}
 
+/// The factory-config findings alone: the user and project deny lists drift
+/// apart, or a recorded Neon project is not denied to workers.
+pub fn check_factory(project_root: &Path, user_cas_dir: Option<&Path>) -> Vec<Contradiction> {
+    let mut found = Vec::new();
     let project = stored_factory(project_root.join(".cas").as_path());
     if let (Some(project), Some(user)) = (&project, user_cas_dir.filter(|dir| dir.join("config.toml").exists()).and_then(stored_factory)) {
         for (key, user_list, project_list) in [
@@ -104,14 +115,14 @@ pub fn check(project_root: &Path, user_cas_dir: Option<&Path>) -> Vec<Contradict
     found
 }
 
-/// The factory settings a `.cas` directory holds, read the way `Config::load`
-/// resolves them (TOML, YAML-only keys merged in, else YAML, else defaults)
-/// but without its YAML migration, merged save or rename: the doctor writes
-/// nothing. `None` when the stored config does not parse.
-fn stored_factory(cas_dir: &Path) -> Option<crate::config::FactoryConfig> {
+/// The config a `.cas` directory holds, read the way `Config::load` resolves
+/// it (TOML, YAML-only keys merged in, else YAML, else defaults) but without
+/// its YAML migration, merged save or rename: the doctor writes nothing.
+/// `None` when the stored config does not parse.
+fn stored_config(cas_dir: &Path) -> Option<crate::config::Config> {
     use crate::config::Config;
     let read = |name: &str| std::fs::read_to_string(cas_dir.join(name)).ok();
-    let config = match (read("config.toml"), read("config.yaml")) {
+    Some(match (read("config.toml"), read("config.yaml")) {
         (Some(toml_text), yaml_text) => {
             let mut config: Config = toml::from_str(&toml_text).ok()?;
             if let Some(yaml) = yaml_text.and_then(|text| serde_yaml::from_str::<Config>(&text).ok()) {
@@ -121,8 +132,21 @@ fn stored_factory(cas_dir: &Path) -> Option<crate::config::FactoryConfig> {
         }
         (None, Some(yaml_text)) => serde_yaml::from_str(&yaml_text).ok()?,
         (None, None) => Config::default(),
-    };
-    Some(config.factory())
+    })
+}
+
+fn stored_factory(cas_dir: &Path) -> Option<crate::config::FactoryConfig> {
+    stored_config(cas_dir).map(|config| config.factory())
+}
+
+/// The CLI and MCP-tool deny lists the worker hook applies: the project's
+/// `[factory]` section, else the user layer's, else the defaults.
+pub(crate) fn effective_worker_denials(project_cas_dir: &Path, user_cas_dir: Option<&Path>) -> (Vec<String>, Vec<String>) {
+    let factory = stored_config(project_cas_dir)
+        .and_then(|config| config.factory)
+        .or_else(|| user_cas_dir.and_then(stored_config).and_then(|config| config.factory))
+        .unwrap_or_default();
+    (factory.worker_denied_clis, factory.worker_denied_mcp_tools)
 }
 
 /// CLI entry: print each contradiction; fail when there is any.
