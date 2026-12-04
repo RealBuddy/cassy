@@ -1,6 +1,5 @@
 //! Behaviour against a local fake Fixy server; no live calls.
 use std::collections::HashMap;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
