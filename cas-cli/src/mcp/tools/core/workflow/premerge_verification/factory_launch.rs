@@ -406,10 +406,6 @@ mod handoff_tests {
         assert_eq!(audit["owner"], successor.id);
     }
 
-    /// cas-bb5c: after a same-name supervisor restart, a dispatch whose
-    /// verifier ended with an ERROR verdict or a question stayed with the
-    /// retired owner: its launch was refused and answering it revived the
-    /// retired row beside the successor.
     #[test]
     fn restarted_supervisor_takes_over_errored_and_questioned_dispatches_cas_bb5c() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();

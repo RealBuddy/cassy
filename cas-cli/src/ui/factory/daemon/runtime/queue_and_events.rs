@@ -15682,7 +15682,6 @@ mod tests {
     #[test]
     fn worker_reminders_end_silently_on_shutdown_or_terminal_task() {
         let _env = crate::test_env_guard::TestEnvGuard::temp_home();
-        // cas-bb5c: a supervisor retired by a restart ends a terminal-task wait the same way.
         for (shutdown, terminal, suspended, watch_remote, retired_supervisor) in [
             (true, false, false, false, false), (true, false, true, false, false),
             (false, true, false, false, false), (false, true, true, false, false),
