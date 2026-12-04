@@ -186,6 +186,21 @@ move Git refs. Publication comes from the target repository's Release ledger;
 a tag alone is not publication evidence. Missing receipts or unavailable refs
 produce no warning. An origin-only epic tip is usable; when both refs exist, a fresher descendant origin tip is considered before warning.
 
+## Hand off host operations before staffing
+
+Add the `host-operations` label when creating a task that needs operator access
+to a specific host, such as maintenance requiring root. On an existing task,
+add the label with `task action=update id=<task-id> labels=<labels>`, keeping
+any existing labels in the comma-separated list. Declare the requirement
+before staffing; Cassy does not infer it from task prose or shell commands.
+
+A task-scoped worker spawn refuses before queueing, even with `force=true`.
+Do not retry with another worker or a weaker sandbox. Hand the task to an
+authorized operator on the intended host. Use `task action=notes id=<task-id>`
+to record the owner, host and approved scope before the work, and the outcome
+and evidence afterward. If no authorized operator is available, leave it
+unstaffed. The label does not grant permission or run host commands.
+
 ## Explicit peer merge holds
 
 A peer question is advisory unless the sender deliberately gives it merge-hold scope.

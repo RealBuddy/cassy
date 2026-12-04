@@ -1990,6 +1990,37 @@ mod tests {
         (temp, root, service)
     }
 
+    #[tokio::test]
+    async fn host_operations_spawn_routes_to_operator_before_queueing() {
+        use rmcp::model::ErrorCode;
+        use serde_json::json;
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let task_id = "cas-host-operations";
+        let (_temp, root, service) = task_scoped_spawn_fixture(&mut env, task_id);
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let mut task = tasks.get(task_id).unwrap();
+        task.labels.push("host-operations".into());
+        tasks.update(&task).unwrap();
+
+        let request = serde_json::from_value(json!({
+            "action": "spawn_workers", "task_id": task_id, "cli": "codex",
+            "isolate": true, "force": true,
+        })).unwrap();
+        let refusal = service.factory_with_budget_for_testing(
+            request, Duration::from_secs(5), Duration::ZERO,
+        ).await.unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::INVALID_PARAMS);
+        assert_eq!(refusal.data.unwrap(), json!({
+            "error_code": "host_operations_handoff", "task_id": task_id,
+        }));
+        assert!(crate::store::open_spawn_queue_store(&root).unwrap().peek(10).unwrap().is_empty());
+        let task = tasks.get(task_id).unwrap();
+        assert_eq!(task.status, cas_types::TaskStatus::Open);
+        assert!(task.assignee.is_none());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn isolated_spawn_deadline_reconciles_one_queue_admission_cas_b5f3() {
         use rmcp::model::ErrorCode;

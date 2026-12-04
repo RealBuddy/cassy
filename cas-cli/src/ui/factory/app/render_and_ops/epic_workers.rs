@@ -1993,6 +1993,7 @@ pub(crate) fn assign_task_to_new_worker_with_review(
         return Err(format!("task {task_id} is terminal ({}) and must not be pre-assigned or briefed", task.status));
     }
 
+    crate::task_assignment::ensure_worker_staffing(&task)?;
     if let Err(error) = crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None) {
         tracing::warn!(task_id, %error, "refused worker review assignment");
         return Err(error.to_string());
@@ -2833,6 +2834,7 @@ impl WorkerSpawnContext {
     pub(crate) fn resolve(mut self) -> anyhow::Result<WorkerSpawnPrep> {
         if let Some(id) = self.task_id.as_deref() {
             let task = open_task_store_cached(&self.cas_dir)?.get(id)?;
+            crate::task_assignment::ensure_worker_staffing(&task).map_err(anyhow::Error::msg)?;
             crate::task_assignment::ensure_review_assignment(task.review_dispatch_id.as_deref(), None)
                 .map_err(anyhow::Error::msg)?;
         }

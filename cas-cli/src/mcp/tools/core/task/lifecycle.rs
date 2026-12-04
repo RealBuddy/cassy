@@ -2776,7 +2776,7 @@ impl CasCore {
             None
         };
         if let Some(worker) = worker.as_ref() {
-            crate::worker_lifecycle::ensure_assignment(task_store.as_ref(), worker, &req.id)
+            crate::worker_lifecycle::ensure_assignment(task_store.as_ref(), worker, &task)
                 .map_err(|message| Self::error(ErrorCode::INVALID_PARAMS, message))?;
         }
         let _queue_lock = if queued_start {
