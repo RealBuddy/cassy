@@ -998,6 +998,15 @@ pub(crate) fn prepare_receipt(
         }
     }
     let tasks = crate::store::open_task_store(root).map_err(|e| e.to_string())?;
+    // GH #2831: the ledger's own no-code walk task covers the production candidate it walked;
+    // each delivery it stands for still passes every check below.
+    let walked = match task_ids {
+        [walk] if batch_report.is_some() && *walk == artifact.task_id => production::walked_scope(
+            root, &tasks.get(walk).map_err(|e| format!("task {walk}: {e}"))?, staging,
+        )?,
+        _ => None,
+    };
+    let task_ids = walked.as_deref().unwrap_or(task_ids);
     let agents = crate::store::open_agent_store(root).map_err(|e| e.to_string())?;
     // A peer on another machine need not be registered here; record it as external.
     let (author_id, author_role) =

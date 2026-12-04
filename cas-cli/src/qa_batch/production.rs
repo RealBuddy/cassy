@@ -169,8 +169,27 @@ pub(crate) fn admit_scoped(
         return Ok(());
     }
     let named = candidate_sha.unwrap_or(&candidate.source_sha);
-    Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={named} source_sha={} base_sha={} tree={}",
+    Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={named} source_sha={} base_sha={} tree={} — \
+        record the browser walk of this candidate (a published PASS ledger with `build: {named}`): \
+        `verification action=batch_receipt task_ids=<the walk's no-code QA task> staging_sha={named} \
+        ledger_artifact_id=<ledger artifact> ledger_path=<ledger path> ledger_author=<who walked it>`",
         candidate.source_sha, candidate.base_sha, candidate.tree))
+}
+
+/// GH #2831: a release walk is its own no-code task. Naming that task in a batch receipt
+/// at `head` stands for every deferred rendered delivery the production gate admits there;
+/// `None` for any other task, or when `head` is no production candidate.
+pub(super) fn walked_scope(root: &Path, walk: &Task, head: &str) -> Result<Option<Vec<String>>, String> {
+    if !crate::qa_pass::is_no_code(walk) {
+        return Ok(None);
+    }
+    let (repo, _) = super::task_context(root, walk)?;
+    let Some(branch) = branch(root, &repo) else { return Ok(None) };
+    let base = commit(&repo, &format!("refs/remotes/origin/{branch}"))
+        .or_else(|| commit(&repo, &format!("refs/heads/{branch}")));
+    let (Some(base), Some(head)) = (base, commit(&repo, head)) else { return Ok(None) };
+    let scope = affected_deliveries(root, &repo, &branch, &base, &head)?;
+    Ok((!scope.is_empty()).then(|| scope.into_iter().map(|(id, _)| id).collect()))
 }
 
 pub(crate) fn admit_tip(

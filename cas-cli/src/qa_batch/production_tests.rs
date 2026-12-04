@@ -54,6 +54,16 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     owner.origin_project = task.origin_project.clone();
     owner.execution_note = Some("no-code".into());
     tasks.add(&owner).unwrap();
+    // GH #2831 (pulse-card): the delivery and the release walk are children of one epic.
+    let mut epic = Task::new("cas-epic".into(), "Release".into());
+    epic.task_type = cas_types::TaskType::Epic;
+    epic.origin_project = task.origin_project.clone();
+    tasks.add(&epic).unwrap();
+    for child in [&task.id, &owner.id] {
+        tasks.add_dependency(&cas_types::Dependency::new(
+            child.clone(), epic.id.clone(), cas_types::DependencyType::ParentChild,
+        )).unwrap();
+    }
     cas_store::defer_qa_batch_evidence(&root, &task.id, &anchor).unwrap();
     let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
     let capture = include_bytes!("../../../scripts/visual-qa-fixtures/batch-park/pass/127-0-0-1-52391-ranking-expanded-light-390x800.png");
@@ -70,14 +80,14 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         std::fs::write(repo.join("visual-qa/visual-qa.json"), report.to_string()).unwrap();
         format!("visual-qa/{name}")
     };
-    let receive = |head: &str, build: &str, cited: Option<&str>| {
+    let receive_for = |covering: &str, head: &str, build: &str, cited: Option<&str>| {
         let ledger = repo.join("LEDGER.md");
         let (counts, row) = match cited {
             Some(path) => ("PASS=1; NOT EXERCISED=0", format!("| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | visible: Ranking | PASS | real-build | {path} | - |")),
             None => ("PASS=0; NOT EXERCISED=1", "| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | not run | NOT EXERCISED: browser unavailable | real-build | - | - |".into()),
         };
         std::fs::write(&ledger, format!(
-            "schema: 2\nbuild: {build}\ncovers: cas-rendered\ncells=1; FAIL=0; {counts}\nlabels: real-build=1\n{}\n{row}\n", crate::qa_ledger::HEADER,
+            "schema: 2\nbuild: {build}\ncovers: {covering}\ncells=1; FAIL=0; {counts}\nlabels: real-build=1\n{}\n{row}\n", crate::qa_ledger::HEADER,
         )).unwrap();
         let context = crate::artifacts::PublishContext {
             store: &artifacts,
@@ -86,11 +96,12 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         };
         let artifact = crate::artifacts::publish(&context, &ledger).unwrap().artifact;
         let receipt = prepare_receipt(
-            &root, &recorder, "external-reviewer", std::slice::from_ref(&task.id), head,
+            &root, &recorder, "external-reviewer", &[covering.to_owned()], head,
             &artifact.id, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA,
         )?;
         cas_store::record_qa_batch_receipt(&root, &receipt).map_err(|error| error.to_string())
     };
+    let receive = |head: &str, build: &str, cited: Option<&str>| receive_for(&task.id, head, build, cited);
     let candidate = production::merge_tree_candidate(repo, &base, &source).unwrap();
     let admit = || production::admit(&root, repo, "main", &candidate, Some(&source), None);
     // cas-fbe2: a raw `gh pr merge` goes through the real pre-tool entry; a `gh` stub reports
@@ -133,6 +144,9 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         let mut fields = error.split_ascii_whitespace();
         assert_eq!(fields.next(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
         assert_eq!(fields.next(), Some(format!("candidate_sha={source}").as_str()));
+        // GH #2831: the refusal names the command that records this candidate's receipt.
+        let staging = format!("staging_sha={source}");
+        assert!(fields.clone().any(|field| field == "action=batch_receipt") && fields.any(|field| field == staging), "{error}");
     };
     refused();
     configure("[qa]\nuser_facing_paths=['src/**']\n");
@@ -152,7 +166,9 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let walked = sweep(&source);
     assert_eq!(code(receive(&source, &source, None).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
     assert_eq!(code(receive(&source, &source, Some("unrelated.png")).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
-    receive(&source, &source, Some(&walked)).unwrap();
+    // GH #2831 (pulse-card): the walk is its own no-code task and its ledger covers only that
+    // task; naming it records the receipt for every delivery the merge carries.
+    receive_for(&owner.id, &source, &source, Some(&walked)).unwrap();
     admit().unwrap();
     for role in ["supervisor", "worker"] {
         assert_eq!(raw_merge(role, "main", &base, &pinned), None, "{role}");
