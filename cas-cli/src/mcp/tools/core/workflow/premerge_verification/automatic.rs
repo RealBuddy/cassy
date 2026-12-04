@@ -600,9 +600,10 @@ pub(crate) fn launch_with_preparation(
     output: PathBuf,
     prepare: impl FnOnce(&Path) -> Result<(Command, Option<String>), String> + Send + 'static,
 ) -> Result<Option<std::thread::JoinHandle<()>>, String> {
+    let root = core.cas_root.clone();
     launch_with_runner(core, task, dispatch, output, move |dispatch, input, output| {
         let (mut command, notice) = prepare(output)?;
-        let result = run_harness(dispatch, &mut command, input, output)?;
+        let result = run_harness(&root, dispatch, &mut command, input, output, None)?;
         Ok((HarnessRun::Exited(result), notice))
     })
 }
@@ -669,8 +670,11 @@ fn launch_with_runner(
             review(&worker, &live, &child.id, result, &output)
         })();
         // The existing daemon expiry sweep owns timeout escalation and its
-        // durable dedupe key; do not emit a second timeout wake here.
-        if let Err(error) = result && chrono::Utc::now() < live.deadline_at && !resolved(&worker, &live) {
+        // durable dedupe key; do not emit a second timeout wake here. The
+        // deadline is the live one: a progressing review may have extended it.
+        let deadline = cas_store::get_verification_dispatch(&worker.cas_root, &live.id)
+            .map_or(live.deadline_at, |dispatch| dispatch.deadline_at);
+        if let Err(error) = result && chrono::Utc::now() < deadline && !resolved(&worker, &live) {
             let error = crate::mcp::tools::service::agent_search_system::system::redact_known_credentials(&error);
             let code = refusal_code(&error);
             if matches!(code, PROOF_DRIFT_CODE | REPORT_PROOF_MISSING_CODE) {
@@ -799,7 +803,17 @@ fn run_with_failover(
         }
         let mut command = command(root, output, cli, &account.name)?;
         command.current_dir(worktree);
-        let result = run_harness(dispatch, &mut command, input, output)?;
+        // Codex streams its transcript to stderr; Claude prints nothing until
+        // it exits, so its session transcript is the progress signal.
+        let transcript = matches!(cli, cas_mux::SupervisorCli::Claude).then(|| {
+            let session = uuid::Uuid::new_v4().to_string();
+            command.args(["--session-id", &session]);
+            let cwd = worktree.canonicalize().unwrap_or_else(|_| worktree.to_path_buf());
+            account.folder.join("projects")
+                .join(crate::factory_context_reset::claude_project_slug(&cwd.to_string_lossy()))
+                .join(format!("{session}.jsonl"))
+        });
+        let result = run_harness(root, dispatch, &mut command, input, output, transcript.as_deref())?;
         if !result.status.success()
             && [result.stderr.as_slice(), result.stdout.as_slice()].into_iter().any(quota_refusal)
         {
@@ -827,28 +841,75 @@ fn quota_refusal(output: &[u8]) -> bool {
     })
 }
 
+/// How often the harness wait checks for exit, progress and the live deadline.
+const HARNESS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+/// Transcript growth this recent is progress (the verifier-lane window, cas-d4b7).
+const PROGRESS_WINDOW: chrono::Duration = chrono::Duration::minutes(5);
+
+/// cas-aeda (cas-bf95, Dec 4 3:48 PM ET): the review was killed at the deadline
+/// read at launch while its transcript still grew. The harness now runs until
+/// the dispatch's live deadline. While its transcript grows, the wait extends
+/// that deadline like the daemon sweep does, never past the one ceiling; a
+/// silent harness is still stopped at the deadline, and the sweep's one
+/// expiry relay names why.
 fn run_harness(
+    root: &Path,
     dispatch: &VerificationDispatch,
     command: &mut Command,
     input: &Path,
     output: &Path,
+    transcript: Option<&Path>,
 ) -> Result<std::process::Output, String> {
-    let remaining = (dispatch.deadline_at - chrono::Utc::now())
-        .to_std()
-        .map_err(|_| "dispatch expired")?;
-    let stdin = std::fs::File::open(input).map_err(|e| e.to_string())?;
-    let result = crate::bounded_process::run_command_with_stdin(
-        command,
-        crate::bounded_process::Deadline::after(remaining),
-        remaining,
-        Stdio::from(stdin),
-    )
-    .map_err(|e| format!("harness failed or timed out: {e:?}"))?;
-    std::fs::write(output.with_file_name("harness.log"), &result.stderr).map_err(|e| e.to_string())?;
+    use crate::ui::factory::daemon::runtime::lifecycle::{DISPATCH_CEILING, DISPATCH_EXTENSION, DISPATCH_EXTENSION_LEAD};
     // cas-2b80b: keep what the harness printed, so a refused response can be
-    // diagnosed from the dispatch audit instead of rerunning the review.
-    std::fs::write(output.with_file_name("harness.stdout"), &result.stdout).map_err(|e| e.to_string())?;
-    Ok(result)
+    // diagnosed from the dispatch audit instead of rerunning the review. The
+    // streams go straight to these files, so a stopped review keeps them too.
+    let stderr = output.with_file_name("harness.log");
+    let stdout = output.with_file_name("harness.stdout");
+    let file = |path: &Path| std::fs::File::create(path).map_err(|e| e.to_string());
+    command
+        .stdin(Stdio::from(std::fs::File::open(input).map_err(|e| e.to_string())?))
+        .stdout(file(&stdout)?)
+        .stderr(file(&stderr)?);
+    crate::bounded_process::configure_process_group(command);
+    let mut child = command.spawn().map_err(|e| format!("harness failed to start: {e}"))?;
+    let written = || [Some(stderr.as_path()), Some(stdout.as_path()), transcript].into_iter().flatten()
+        .filter_map(|path| std::fs::metadata(path).ok()).map(|metadata| metadata.len()).sum::<u64>();
+    let (mut seen, mut progressed) = (0, None);
+    let mut deadline = dispatch.deadline_at;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                crate::bounded_process::terminate_process_group(&mut child);
+                return Err(format!("harness wait failed: {error}"));
+            }
+        }
+        let now = chrono::Utc::now();
+        let size = written();
+        if size > seen {
+            (seen, progressed) = (size, Some(now));
+        }
+        if let Ok(live) = cas_store::get_verification_dispatch(root, &dispatch.id) {
+            deadline = live.deadline_at;
+        }
+        if progressed.is_some_and(|at| now - at <= PROGRESS_WINDOW)
+            && deadline - now <= DISPATCH_EXTENSION_LEAD
+            && let Ok(Some(extended)) = cas_store::extend_verification_dispatch_deadline(
+                root, &dispatch.id, now, now + DISPATCH_EXTENSION, DISPATCH_CEILING,
+            )
+        {
+            deadline = extended.deadline_at;
+        }
+        if now >= deadline {
+            crate::bounded_process::terminate_process_group(&mut child);
+            return Err(format!("harness stopped at its deadline {}", deadline.to_rfc3339()));
+        }
+        std::thread::sleep(HARNESS_POLL);
+    };
+    let read = |path: &Path| std::fs::read(path).map_err(|e| e.to_string());
+    Ok(std::process::Output { status, stdout: read(&stdout)?, stderr: read(&stderr)? })
 }
 
 fn review(
@@ -2076,6 +2137,73 @@ mod tests {
         let prompts = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
         assert_eq!(prompts.len(), 1, "{prompts:?}");
         assert!(prompts[0].prompt.contains(&format!("dispatch_id={}", dispatch.id)), "{:?}", prompts[0]);
+    }
+
+    /// cas-aeda replays cas-bf95 (Dec 4 3:48 PM ET): the daemon-owned review
+    /// was still working when the deadline read at launch killed it, and its
+    /// review was lost. A review whose output grows now runs past that
+    /// deadline and records its verdict; a silent review, and one at the
+    /// ceiling, are still stopped at their deadline before they print one.
+    #[test]
+    fn a_progressing_daemon_review_outlives_its_launch_deadline_until_the_ceiling_cas_aeda() {
+        use crate::ui::factory::daemon::runtime::lifecycle::DISPATCH_CEILING;
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        env.set("CAS_ROOT", &root);
+        let daemon = crate::mcp::daemon::EmbeddedDaemon::new(crate::mcp::daemon::EmbeddedDaemonConfig {
+            cas_root: root.clone(),
+            ..Default::default()
+        });
+        let core = CasCore::with_daemon(root.clone(), None, Some(std::sync::Arc::new(daemon)));
+        let owner = cas_types::Agent::new_with_role(
+            "owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
+        );
+        core.open_agent_store().unwrap().register(&owner).unwrap();
+        let verdict = r#"echo '{"status":"error","summary":"late review"}'"#;
+        // (task, seconds until the launch deadline, request already at the ceiling, harness)
+        let cases = [
+            ("cas-aeda-progressing", 3, false, format!("echo reviewing >&2; sleep 5; {verdict}")),
+            ("cas-aeda-stalled", 2, false, format!("sleep 5; {verdict}")),
+            ("cas-aeda-ceiling", 2, true,
+                format!("i=0; while [ $i -lt 25 ]; do echo reviewing >&2; sleep 0.2; i=$((i+1)); done; {verdict}")),
+        ];
+        let launched = cases.map(|(id, seconds, at_ceiling, script)| {
+            let task = Task::new(id.into(), id.into());
+            core.open_task_store().unwrap().add(&task).unwrap();
+            let dispatch = cas_store::create_verification_dispatch_bound(
+                &root, &task.id, &owner.id, &owner.id,
+                &cas_types::VerificationProofBoundary::task(),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false,
+            ).unwrap();
+            let directory = root.join("verification-runs").join(&dispatch.id);
+            std::fs::create_dir_all(&directory).unwrap();
+            let (db, dispatch_id) = (root.join("cas.db"), dispatch.id.clone());
+            let handle = launch_with_preparation(&core, &task, &dispatch, directory.join("verdict.json"), move |_| {
+                // The launch deadline starts with the harness, so building the
+                // prompt cannot use it up.
+                let deadline = chrono::Utc::now() + chrono::Duration::seconds(seconds);
+                let requested = at_ceiling.then(|| (deadline - DISPATCH_CEILING).to_rfc3339());
+                rusqlite::Connection::open(db).unwrap().execute(
+                    "UPDATE verification_dispatches SET deadline_at = ?2, requested_at = COALESCE(?3, requested_at) WHERE id = ?1",
+                    rusqlite::params![dispatch_id, deadline.to_rfc3339(), requested],
+                ).unwrap();
+                let mut command = Command::new("sh");
+                command.arg("-c").arg(&script);
+                Ok((command, None))
+            }).unwrap().expect("the verifier was launched");
+            (dispatch.id, directory, handle)
+        });
+        let [progressing, stalled, ceiling] = launched.map(|(id, directory, handle)| {
+            handle.join().unwrap();
+            let verdict = cas_store::get_verification_for_dispatch(&root, &id).unwrap();
+            let read = |name: &str| std::fs::read_to_string(directory.join(name)).unwrap();
+            (verdict, read("harness.stdout"), read("harness.log"))
+        });
+        assert!(progressing.0.is_some(), "a progressing review records its verdict after its launch deadline");
+        assert_eq!((stalled.0.is_none(), stalled.1.as_str()), (true, ""), "a silent review is stopped at its deadline");
+        assert!(!ceiling.2.is_empty(), "the ceiling review was progressing");
+        assert_eq!((ceiling.0.is_none(), ceiling.1.as_str()), (true, ""), "no extension passes the ceiling");
     }
 
     #[test]

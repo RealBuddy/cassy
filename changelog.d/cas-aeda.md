@@ -1,0 +1,3 @@
+### Fixed — Factory
+
+- **A working automatic review is no longer killed at ten minutes** — Was: Cassy's own pre-merge verifier was stopped at the deadline fixed when it launched, even while it was still reviewing, so its review was lost and the supervisor signed off by hand. Now: while the review's output or transcript keeps growing, Cassy extends its deadline ten minutes at a time up to one 30-minute ceiling, the verifier credential's lifetime (the daemon's extension for a heartbeating verifier now stops there too, since a later verdict could not be recorded). A silent review is still stopped at its deadline, and the supervisor's one expiry notice names why: `verifier_no_progress` or `verifier_review_ceiling`.

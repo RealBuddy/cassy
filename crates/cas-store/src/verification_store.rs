@@ -253,7 +253,8 @@ pub const VERIFICATION_DISPATCH_REPOSITORY_PROOF_STATEMENT: &str =
 pub const VERIFICATION_DISPATCH_REVIEWED_PROOF_STATEMENT: &str =
     "ALTER TABLE verification_dispatches ADD COLUMN reviewed_proof TEXT";
 
-const VERIFIER_CAPABILITY_TTL_MINUTES: i64 = 30;
+/// A verifier credential's lifetime from issue; its verdict cannot be recorded later.
+pub const VERIFIER_CAPABILITY_TTL_MINUTES: i64 = 30;
 const SERVER_HANDOFF_ID_PREFIX: &str = "vhnd-";
 
 /// Newly issued capability. The bearer token exists only in this return value
