@@ -121,10 +121,10 @@ fn identical_consecutive_red_runs_hold_the_branch_until_a_touching_fix_lands() {
 
     let codes = |refusal: Option<String>| refusal.map(|text| crate::gates::codes_in(&text)).unwrap_or_default();
     let push = format!("git push -q origin HEAD:{BRANCH}");
-    assert_eq!(codes(shell_refusal(&root, &invocations(&push))), ["G-178"]);
-    assert_eq!(codes(shell_refusal(&root, &invocations("gh run rerun 47428859503 --failed"))), ["G-178"]);
+    assert_eq!(codes(shell_refusal(&root, &invocations(&push))), ["G-179"]);
+    assert_eq!(codes(shell_refusal(&root, &invocations("gh run rerun 47428859503 --failed"))), ["G-179"]);
     assert_eq!(shell_refusal(&root, &invocations("git push origin factory/quiet-heron-97")), None);
-    assert_eq!(codes(merge_refusal(&root, repo, BRANCH, "unrelated", Some("cas-other"))), ["G-178"]);
+    assert_eq!(codes(merge_refusal(&root, repo, BRANCH, "unrelated", Some("cas-other"))), ["G-179"]);
 
     assert_eq!(merge_refusal(&root, repo, BRANCH, "fix", Some("cas-other")), None);
     assert!(active_hold(&root, BRANCH).is_none());

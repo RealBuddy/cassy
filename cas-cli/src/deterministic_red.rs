@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use cas_store::{NotificationPriority, PromptQueueStore};
+use cas_store::NotificationPriority;
 use serde::{Deserialize, Serialize};
 
 use crate::ui::factory::daemon::runtime::ci_watch::{self, CiRun, CiTransport};
@@ -306,7 +306,7 @@ fn release(cas_dir: &Path, branch: &str) {
     }
 }
 
-/// G-178 for a factory merge of `source` into `target`. A delivery of the
+/// G-179 for a factory merge of `source` into `target`. A delivery of the
 /// diagnose task, or one whose diff touches a failing file, is the fix: it is
 /// admitted and lifts the hold.
 pub(crate) fn merge_refusal(cas_dir: &Path, repo: &Path, target: &str, source: &str, task_id: Option<&str>) -> Option<String> {
@@ -326,8 +326,8 @@ pub(crate) fn merge_refusal(cas_dir: &Path, repo: &Path, target: &str, source: &
         release(cas_dir, &hold.branch);
         return None;
     }
-    // gate[G-178 merge-admission integrity]: Deterministic red holds merges, pushes and reruns into its branch
-    Some(crate::gates::tag("G-178", format!(
+    // gate[G-179 merge-admission integrity]: Deterministic red holds merges, pushes and reruns into its branch
+    Some(crate::gates::tag("G-179", format!(
         "DETERMINISTIC RED HOLD: {} failed the same way on consecutive runs {} ({}). This delivery touches no \
          failing file, so merging it cannot turn the branch green.\n{}",
         hold.branch, hold.run_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", "),
@@ -335,7 +335,7 @@ pub(crate) fn merge_refusal(cas_dir: &Path, repo: &Path, target: &str, source: &
     )))
 }
 
-/// G-178 for a shell `git push` into a held branch or `gh run rerun` of a held run.
+/// G-179 for a shell `git push` into a held branch or `gh run rerun` of a held run.
 pub(crate) fn shell_refusal(cas_dir: &Path, invocations: &[(String, Vec<String>)]) -> Option<String> {
     let state = read_state(cas_dir);
     let holds: Vec<&Hold> = state.entries.iter().filter_map(|entry| entry.hold.as_ref()).collect();
@@ -345,7 +345,7 @@ pub(crate) fn shell_refusal(cas_dir: &Path, invocations: &[(String, Vec<String>)
     for (name, args) in invocations {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         let hit = holds.iter().find(|hold| match (name.as_str(), words.as_slice()) {
-            ("git", _) if words.contains(&"push") => words.iter().any(|word| {
+            ("git", _) if words.contains(&"push") => words.iter().any(|&word| {
                 normalize(word.rsplit_once(':').map_or(word, |(_, dst)| dst).trim_start_matches('+')) == hold.branch
             }),
             ("gh", ["run", "rerun", rest @ ..]) => {
@@ -356,7 +356,7 @@ pub(crate) fn shell_refusal(cas_dir: &Path, invocations: &[(String, Vec<String>)
         if let Some(hold) = hit
             && let Some(active) = active_hold(cas_dir, &hold.branch)
         {
-            return Some(crate::gates::tag("G-178", format!(
+            return Some(crate::gates::tag("G-179", format!(
                 "DETERMINISTIC RED HOLD: {} failed the same way on consecutive runs ({}). Another push or rerun \
                  will fail the same way.\n{}",
                 active.branch, active.signature.describe(), hold_terms(&active),
