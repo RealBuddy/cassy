@@ -1887,6 +1887,17 @@ fn enqueue_worker_attention_relay_inner(
     };
     use cas_store::{NotificationPriority, NotifyIdempotentResult};
 
+    // cas-b1a5: every kind relayed here wakes the supervisor only if cas_types
+    // declares it (the wake gate and the store both read that list). The
+    // others are woken by their blocker envelope, or are held-close notices.
+    debug_assert!(
+        cas_types::is_supervisor_wake_attention_kind(kind)
+            || matches!(
+                kind,
+                "progress_stalled" | "pty_write_stalled" | "progress_close_refused" | "progress_operator_held"
+            ),
+        "worker-attention kind {kind} is not declared in cas_types::SUPERVISOR_WAKE_ATTENTION_KINDS"
+    );
     let Ok(agent_store) = crate::store::open_agent_store(cas_dir) else {
         tracing::warn!("worker attention relay skipped: agent store unavailable");
         return (WorkerAttentionRelayOutcome::Pending, false, false, None);
@@ -2076,6 +2087,31 @@ pub(super) mod worker_attention_tests {
             &transaction, &dispatch.id, owner, None, true,
         ).unwrap().is_some());
         transaction.commit().unwrap();
+    }
+
+    /// cas-b1a5: every worker-attention kind the daemon relays wakes the
+    /// supervisor through the gate. The kinds come from the one list in
+    /// cas_types; the relay writer debug-asserts its kind is in it, so a new
+    /// producer that skips the list trips its own tests, and an undeclared kind
+    /// is refused here.
+    #[test]
+    fn every_declared_attention_kind_wakes_the_supervisor_through_the_gate() {
+        use super::super::queue_and_events::{SupervisorWakeClass, WakeSender};
+        let source = "lifecycle-wake:worker-attention:42";
+        let relay = |kind: &str| {
+            format!("<worker-attention kind=\"{kind}\" worker=\"calm-owl\" task_id=\"cas-1\" notification_id=\"42\">\nbody\n</worker-attention>")
+        };
+        for &kind in cas_types::SUPERVISOR_WAKE_ATTENTION_KINDS {
+            assert_eq!(
+                FactoryDaemon::supervisor_wake_class(&WakeSender::Daemon, "supervisor", source, &relay(kind)),
+                Some(SupervisorWakeClass::Lifecycle),
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            FactoryDaemon::supervisor_wake_class(&WakeSender::Daemon, "supervisor", source, &relay("an_undeclared_kind")),
+            None
+        );
     }
 
     #[test]
