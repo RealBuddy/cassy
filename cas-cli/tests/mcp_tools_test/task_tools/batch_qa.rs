@@ -1400,7 +1400,7 @@ async fn batch_qa_receipt_synced_from_peer_satisfies_close_cas_6048() {
     assert_eq!(tasks.get("cas-bq01").unwrap().status, TaskStatus::Closed, "{closed}");
 }
 
-/// GH #1941 part 2: a task created @staging whose delivery landed on develop
+/// GH #1941 part 2: a task created @staging whose delivery landed on the trunk
 /// after the branch flow changed. The receipt closes it where it merged; the
 /// creation target is neither where it landed nor a storage outage.
 #[tokio::test]
@@ -1420,7 +1420,7 @@ async fn batch_receipt_closes_a_delivery_merged_past_its_creation_target_gh1941(
     tasks.update(&task).unwrap();
     let parked = fx.close("cas-bq01").await;
     assert_eq!(tasks.get("cas-bq01").unwrap().status, TaskStatus::AwaitingMerge, "{parked}");
-    git(&fx.repo, &["branch", "develop", &fx.staging]);
+    git(&fx.repo, &["branch", "-f", "main", &fx.staging]);
 
     let mut request = serde_json::to_value(fx.request()).unwrap();
     request["task_ids"] = serde_json::json!(["cas-bq01"]);
