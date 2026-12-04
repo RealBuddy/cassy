@@ -647,17 +647,22 @@ pub fn carry_verdict(
         .find_map(|pass| {
             unchanged_source_reason(repo, &pass.bound_head, head, target).map(|reason| (pass, reason))
         })?;
+    record_carry(cas_root, task, from, head, &reason)
+}
+
+/// Record `from`'s verdict on `head` and log the carry on the task.
+fn record_carry(cas_root: &Path, task: &Task, from: &QaPass, head: &str, reason: &str) -> Option<QaPass> {
     let carried = match cas_store::carry_qa_pass(
         cas_root,
         from,
         head,
         &from.branch,
-        &reason,
+        reason,
         chrono::Utc::now(),
     ) {
         Ok(carried) => carried,
         Err(error) => {
-            tracing::warn!(task = %task.id, %error, "cas-0c988: QA verdict could not be carried");
+            tracing::warn!(task = %task.id, %error, "QA verdict could not be carried");
             return None;
         }
     };
@@ -665,7 +670,7 @@ pub fn carry_verdict(
         tracing::warn!(task = %task.id, %error, "carried QA snapshot not recorded");
     }
     let line = format!(
-        "[{}] DECISION: independent QA verdict carried over from @{} to @{} (pass {} → {}): {reason}. (cas-0c988)",
+        "[{}] DECISION: independent QA verdict carried over from @{} to @{} (pass {} → {}): {reason}.",
         chrono::Utc::now().format("%Y-%m-%d %H:%M"),
         from.head8(),
         carried.head8(),
@@ -677,6 +682,62 @@ pub fn carry_verdict(
         let _ = store.append_note(&task.id, &line);
     }
     Some(carried)
+}
+
+/// Changed paths the delivery renders itself: surface paths outside
+/// `qa.api_paths` that match `qa.user_facing_paths`. Backend code that a
+/// catalog journey happens to reach is not among them.
+pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<String> {
+    paths.iter().filter(|path| {
+        let one = std::slice::from_ref(*path);
+        !is_non_surface_path(path)
+            && first_user_facing_path(one, &qa.api_paths).is_none()
+            && first_user_facing_path(one, &qa.user_facing_paths).is_some()
+    }).cloned().collect()
+}
+
+fn logged_waiver(pass: &QaPass) -> bool {
+    pass.state == cas_types::QaPassState::Waived
+        && pass.issuer_agent_id.as_deref().is_some_and(|issuer| !issuer.trim().is_empty())
+        && pass.summary.as_deref().is_some_and(|reason| !reason.trim().is_empty())
+}
+
+/// The logged supervisor waiver covering `head`'s visual evidence. When the
+/// delivery's own `delivery_paths` render nothing, the latest verdict, if it
+/// is a waiver of a tip `head` descends from, is carried to `head` and logged.
+// gate-audit[logged_waiver]: selector Carries the G-171 supervisor waiver already issued and logged for an earlier tip of a delivery with no rendered-surface paths; does not issue a new waiver.
+pub(crate) fn tip_visual_waiver(
+    cas_root: &Path,
+    repo: &Path,
+    task: &Task,
+    qa: &QaConfig,
+    delivery_paths: &[String],
+    head: &str,
+) -> Option<QaPass> {
+    let passes = cas_store::list_qa_passes(cas_root, &task.id).ok()?;
+    if let Some(exact) = passes.iter().find(|pass| logged_waiver(pass) && same_sha(&pass.bound_head, head)) {
+        return Some(exact.clone());
+    }
+    if !rendered_surface_paths(qa, delivery_paths).is_empty() {
+        return None;
+    }
+    let latest = passes
+        .iter()
+        .filter(|pass| !pass.is_withdrawn())
+        .max_by_key(|pass| (pass.requested_at, pass.round, pass.id.as_str()))
+        .filter(|pass| logged_waiver(pass))?;
+    repo_git(repo)
+        .args(["merge-base", "--is-ancestor", &latest.bound_head, head])
+        .status()
+        .is_ok_and(|status| status.success())
+        .then_some(())?;
+    record_carry(
+        cas_root,
+        task,
+        latest,
+        head,
+        "the delivery has no rendered-surface paths of its own (qa.user_facing_paths) and this tip descends from the waived one",
+    )
 }
 
 /// First changed path matching a configured glob, with the glob it matched.
@@ -2863,6 +2924,38 @@ mod tests {
         assert_ne!(same_source, reviewed);
         assert_eq!(source_patch_id(repo, &reviewed, "main"), source_patch_id(repo, &same_source, "main"));
         assert!(carry_verdict(cas.path(), repo, &task, &failed, &same_source, Some("main")).is_none());
+    }
+
+    /// cas-7aed, replaying cas-4139: a backend delivery that a catalog journey
+    /// reaches had its visual evidence waived at T1. The worker pushes T2; the
+    /// waiver carries to T2, logged, instead of being asked for again. A
+    /// delivery that changes a rendered path of its own keeps the exact-tip rule.
+    #[test]
+    fn a_visual_waiver_carries_to_later_tips_only_without_rendered_paths_cas_7aed() {
+        let (dir, git) = dist_repo();
+        let repo = dir.path();
+        let cas = tempfile::tempdir().unwrap();
+        let waived = git(&["rev-parse", "HEAD"]);
+        let task = parked(&waived);
+        cas_store::waive_qa_pass(cas.path(), "cas-ui1", "supervisor", "worker", "factory/worker",
+            &waived, "backend only; the journey reaches it through the hub API", chrono::Utc::now()).unwrap();
+        std::fs::create_dir_all(repo.join("cas-cli/src/hub")).unwrap();
+        std::fs::write(repo.join("cas-cli/src/hub/session.rs"), "pub fn crown() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "crown backend follow-up"]);
+        let tip = git(&["rev-parse", "HEAD"]);
+        let qa = QaConfig::default();
+        let backend = paths(&["cas-cli/src/hub/session.rs"]);
+        let rendered = paths(&["cas-cli/src/hub/session.rs", "hub-web/src/styles.css"]);
+
+        assert!(tip_visual_waiver(cas.path(), repo, &task, &qa, &rendered, &tip).is_none());
+        let carried = tip_visual_waiver(cas.path(), repo, &task, &qa, &backend, &tip)
+            .expect("the waiver carries to the later tip");
+        assert_eq!(carried.bound_head, tip);
+        assert_eq!(carried.state, cas_types::QaPassState::Waived);
+        assert_eq!(carried.issuer_agent_id.as_deref(), Some("supervisor"));
+        let again = tip_visual_waiver(cas.path(), repo, &task, &qa, &backend, &tip).map(|pass| pass.id);
+        assert_eq!(again, Some(carried.id), "the exact tip is covered now; nothing more is recorded");
     }
 
     /// Open and approve a QA round for `head`.
