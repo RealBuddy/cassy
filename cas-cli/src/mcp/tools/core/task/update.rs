@@ -1251,6 +1251,13 @@ impl CasCore {
                     data: None,
                 });
             }
+            if let Some(refusal) = crate::cloud::crown::refusal(
+                &self.cas_root,
+                self.get_agent_id().ok().as_deref(),
+                "proof_scope_fix",
+            ) {
+                return Err(Self::error(ErrorCode::INVALID_PARAMS, refusal));
+            }
             let proof_targets_fix = req.proof_targets.is_some();
             let risk_fix = req.risk.is_some();
             let methodology_fix = req.execution_note.is_some();
@@ -2363,6 +2370,13 @@ impl CasCore {
                         message: Cow::from(msg),
                         data: None,
                     });
+                }
+                if let Some(refusal) = crate::cloud::crown::refusal(
+                    &self.cas_root,
+                    caller_id.as_deref(),
+                    "epic_verification_owner transfer",
+                ) {
+                    return Err(Self::error(ErrorCode::INVALID_PARAMS, refusal));
                 }
 
                 // Target must resolve to a live supervisor/director identity.

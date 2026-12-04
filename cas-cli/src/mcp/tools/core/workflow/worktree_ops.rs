@@ -4727,6 +4727,15 @@ impl CasCore {
         worktree.parent_branch = crate::mcp::tools::core::task::repo_context::effective_epic_ref(
             &self.cas_root, &worktree.parent_branch,
         );
+        if worktree.parent_branch == manager.git().detect_default_branch()
+            && let Some(refusal) = crate::cloud::crown::refusal(
+                &cas_root,
+                self.get_agent_id().ok().as_deref(),
+                "worktree_merge to the default branch",
+            )
+        {
+            return Err(Self::error(ErrorCode::INVALID_PARAMS, refusal));
+        }
 
         // Bind this mutation to the task's declared work repository before
         // merge/reachability checks. A cleaned-up source is the sole

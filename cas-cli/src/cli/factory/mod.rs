@@ -9,6 +9,7 @@ mod cloud_attach;
 mod daemon;
 mod doctor;
 mod gc;
+pub(crate) mod crown;
 pub(crate) mod hold;
 mod lifecycle;
 pub(crate) mod parity;
@@ -807,6 +808,11 @@ pub enum FactoryCommands {
         #[command(subcommand)]
         command: hold::HoldCommand,
     },
+    /// Check the project crown before a lead-only action
+    Crown {
+        #[command(subcommand)]
+        command: crown::CrownCommand,
+    },
     /// Run the CI watcher's GitHub reads without persisting anything, at the
     /// daemon's cadence, and print the calls they spent (cas-c24e).
     #[command(hide = true)]
@@ -1393,6 +1399,7 @@ pub fn execute(args: &FactoryArgs, cli: &Cli, cas_root: Option<&std::path::Path>
             }
             FactoryCommands::Reexec { session } => reexec::execute(session.as_deref(), cli),
             FactoryCommands::Hold { command } => hold::execute(command, cli, cas_root),
+            FactoryCommands::Crown { command } => crown::execute(command, cas_root),
             FactoryCommands::CiWatchDryRun { minutes, session } => {
                 let root = cas_root.ok_or_else(|| anyhow::anyhow!("ci-watch-dry-run requires a Cassy project"))?;
                 println!("{}", crate::gh_budget::ci_watch_dry_run(root, session, *minutes)?);
