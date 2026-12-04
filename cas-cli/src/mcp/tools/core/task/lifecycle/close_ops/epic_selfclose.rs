@@ -74,15 +74,6 @@ impl CasCore {
             {
                 return;
             }
-            let Ok(repo) = resolve_close_gate_repo_root(&self.cas_root) else { return };
-            if resolve_close_gate_default_branch(&repo).is_err()
-                || matches!(
-                    epic_shipping(&repo, epic.branch.as_deref(), None),
-                    EpicShipping::Unshipped { .. }
-                )
-            {
-                return;
-            }
             let owner = if self.resolve_live_supervisor_authority().is_ok() {
                 None
             } else {

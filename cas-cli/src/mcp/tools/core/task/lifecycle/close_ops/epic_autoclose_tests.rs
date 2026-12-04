@@ -263,7 +263,7 @@ enum Closer {
 /// override.
 #[cfg(unix)]
 async fn close_finished_epic(child_on_main: bool, declared: Option<bool>) -> HandlerClose {
-    close_finished_epic_with_spec(child_on_main, declared, &[], Closer::Epic).await
+    close_finished_epic_with_spec(child_on_main, declared, &[], Closer::Epic, false).await
 }
 
 /// `close_finished_epic` with a live spec linked to the epic, one acceptance
@@ -274,6 +274,7 @@ async fn close_finished_epic_with_spec(
     declared: Option<bool>,
     spec_criteria: &[&str],
     closer: Closer,
+    verified: bool,
 ) -> HandlerClose {
     use crate::mcp::CasService;
     use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store};
@@ -317,7 +318,7 @@ async fn close_finished_epic_with_spec(
     env.set("XDG_CONFIG_HOME", env.home().join(".config"));
     std::fs::write(cas_dir.join("config.toml"), format!(
         "[project]\ncanonical_id = \"epic-retirement-fixture\"\n[verification]\nenabled = {}\n",
-        declared.is_some(),
+        declared.is_some() || verified,
     )).unwrap();
     open_store(&cas_dir).unwrap().init().unwrap();
     open_rule_store(&cas_dir).unwrap().init().unwrap();
@@ -381,27 +382,52 @@ async fn close_finished_epic_with_spec(
     store
         .add_dependency(&Dependency::new(child.id.clone(), epic.id.clone(), DependencyType::ParentChild))
         .unwrap();
+    let last_child = Task {
+        id: "cas-fe25-last".to_string(),
+        title: "last open child".to_string(),
+        task_type: TaskType::Chore,
+        depth: cas_types::TaskDepth::Light,
+        status: TaskStatus::Open,
+        ..Default::default()
+    };
+    if closer != Closer::Epic {
+        store.add(&last_child).unwrap();
+        store
+            .add_dependency(&Dependency::new(last_child.id.clone(), epic.id.clone(), DependencyType::ParentChild))
+            .unwrap();
+    }
 
-    let request: cas_mcp::TaskRequest = serde_json::from_value(serde_json::json!({
-        "action": "close",
-        "id": if closer == Closer::Epic { &epic.id } else { &child.id },
-        "reason": "all children terminal; content shipped to main",
-        "commit_receipt": declared.filter(|_| child_on_main).map(|_| &release),
-    }))
+    let request: cas_mcp::TaskRequest = serde_json::from_value(if closer == Closer::Epic {
+        serde_json::json!({
+            "action": "close",
+            "id": epic.id,
+            "reason": "all children terminal; content shipped to main",
+            "commit_receipt": declared.filter(|_| child_on_main).map(|_| &release),
+        })
+    } else {
+        serde_json::json!({ "action": "close", "id": last_child.id, "reason": "the last open child is done" })
+    })
     .unwrap();
     let mut response = if closer == Closer::LastChildInVerifier {
         let verifier = CasCore::with_daemon(cas_dir.clone(), None, None);
         verifier.set_agent_id_for_testing("cas-fe25-verifier".into());
-        verifier.autoclose_parent_epic(&child.id).await;
-        Ok(CasCore::success("verifier process closed the last child"))
+        verifier
+            .cas_task_close(Parameters(TaskCloseRequest {
+                id: last_child.id.clone(),
+                reason: Some("the last open child is done".into()),
+                ..req()
+            }))
+            .await
     } else {
         service.task(Parameters(request.clone())).await
     };
     let mut closed_on_verdict = false;
-    if declared.is_some() && child_on_main {
+    if (declared.is_some() || verified) && child_on_main {
         let dispatch = cas_store::get_latest_verification_dispatch(&cas_dir, &epic.id)
             .unwrap().unwrap_or_else(|| panic!("missing verification dispatch: {response:?}"));
-        assert_eq!(dispatch.repository.as_ref().unwrap().head_commit, release);
+        if declared.is_some() {
+            assert_eq!(dispatch.repository.as_ref().unwrap().head_commit, release);
+        }
         let verdict = service.verification(Parameters(serde_json::from_value(serde_json::json!({
             "action": "add", "task_id": epic.id, "dispatch_id": dispatch.id,
             "verification_type": "epic", "status": "approved",
@@ -469,7 +495,7 @@ async fn cas_7f60_finished_epic_closes_with_dead_owner_and_gone_branch() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
-    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"], Closer::Epic).await;
+    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"], Closer::Epic, false).await;
     assert!(!run.is_error, "{}", run.text);
     assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
     for needle in ["G-175", "SC1", "SC2"] {
@@ -482,7 +508,7 @@ async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
 #[tokio::test]
 async fn closing_the_last_child_closes_its_epic_cas_fe25() {
     for closer in [Closer::LastChild, Closer::LastChildInVerifier] {
-        let run = close_finished_epic_with_spec(true, None, &[], closer).await;
+        let run = close_finished_epic_with_spec(true, None, &[], closer, false).await;
         assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
         assert!(run.notices.is_empty(), "{:?}", run.notices);
     }
@@ -491,7 +517,7 @@ async fn closing_the_last_child_closes_its_epic_cas_fe25() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_approved_epic_verdict_closes_the_epic_without_another_call_cas_fe25() {
-    let run = close_finished_epic_with_spec(true, Some(false), &[], Closer::LastChild).await;
+    let run = close_finished_epic_with_spec(true, None, &[], Closer::LastChild, true).await;
     assert!(run.closed_on_verdict, "{}", run.text);
     assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
 }
@@ -499,7 +525,7 @@ async fn an_approved_epic_verdict_closes_the_epic_without_another_call_cas_fe25(
 #[cfg(unix)]
 #[tokio::test]
 async fn a_real_gap_keeps_the_epic_open_and_is_named_once_cas_fe25() {
-    let run = close_finished_epic_with_spec(false, None, &[], Closer::LastChild).await;
+    let run = close_finished_epic_with_spec(false, None, &[], Closer::LastChild, false).await;
     assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
     assert_eq!(run.notices.len(), 1, "{:?}", run.notices);
     assert!(run.notices[0].contains("cas-7f60-child"), "{}", run.notices[0]);
