@@ -3302,21 +3302,8 @@ pub(crate) fn run_queue_select(
                 && !crate::state_snapshot::shown_whole(row)
         })
     {
-        let cli = cas_mux::SupervisorCli::Codex;
-        let transcript = super::supervisor_commands::supervisor_transcript(
-            &request.cas_dir, session, &request.supervisor_name, cli,
-        );
-        let harness_session = registered_agents
-            .iter()
-            .find(|agent| {
-                agent.name == request.supervisor_name
-                    && agent.factory_session.as_deref() == Some(session)
-            })
-            .and_then(|agent| agent.cc_session_id.clone())
-            .unwrap_or_default();
         selection.supervisor_state = Some(crate::state_snapshot::for_pane(
             &request.cas_dir, session, &request.supervisor_name,
-            transcript.as_deref(), cli, &harness_session,
         ));
     }
     selection.native_agents = native_agents;
