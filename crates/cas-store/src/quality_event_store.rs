@@ -282,6 +282,10 @@ pub struct TurnSpend {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Lane the worker was spawned under (`heavy`, `taste`, ...), or
+    /// `explicit` for a cli/model/effort recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1116,7 +1120,7 @@ mod tests {
             actions: vec![], no_op: true, input_tokens: Some(10), output_tokens: Some(2), minutes: Some(0.5),
             spend: Some(TurnSpend { harness: Some("codex".into()), model: Some("gpt-6.1-sol".into()),
                 effort: Some("high".into()), cached_input_tokens: Some(4),
-                tool_windows_ms: Some(vec![(100, 200)]) }),
+                tool_windows_ms: Some(vec![(100, 200)]), ..Default::default() }),
         });
         assert!(record_quality_event(root.path(), &turn).unwrap());
         let row = quality_events_after(root.path(), 0, 10).unwrap().pop().unwrap();

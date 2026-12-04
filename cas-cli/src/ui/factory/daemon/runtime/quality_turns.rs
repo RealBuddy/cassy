@@ -49,6 +49,8 @@ struct Cursor {
     /// The scanned agent's recorded model identity and whether it is a worker
     /// (its turns belong to the one task it is working).
     identity: crate::agent_model::AgentModel,
+    /// Lane the worker was spawned under (agent metadata `worker_lane`).
+    lane: Option<String>,
     worker_name: Option<String>,
     outbox: VecDeque<(NewQualityEvent, Vec<String>)>,
     legacy_actors: Vec<String>,
@@ -563,6 +565,7 @@ impl Cursor {
                 id: String::new(), name: String::new(), role: String::new(),
                 harness: None, model: None, effort: None,
             },
+            lane: None,
             worker_name: None,
             outbox: VecDeque::new(),
             legacy_actors: Vec::new(),
@@ -605,6 +608,7 @@ impl Cursor {
             harness: Some(self.source.cli.backend().name().to_owned()),
             model: recorded(&turn.model, &self.identity.model),
             effort: recorded(&turn.effort, &self.identity.effort),
+            lane: self.lane.clone(),
             cached_input_tokens: cached,
             tool_windows_ms: if matches!(self.source.cli, cas_mux::SupervisorCli::Claude | cas_mux::SupervisorCli::Codex) {
                 turn.started.and_then(|started| turn.tool_timing.windows(started, at))
@@ -993,6 +997,7 @@ impl Cursor {
     ) -> std::io::Result<()> {
         self.caught_up = false;
         self.identity = crate::agent_model::AgentModel::from_agent(agent);
+        self.lane = agent.metadata.get("worker_lane").filter(|lane| !lane.is_empty()).cloned();
         self.legacy_actors = agents.iter().filter(|a| a.cc_session_id.as_deref().unwrap_or(&a.id) == self.source.harness_session)
             .map(|a| a.id.clone()).collect();
         self.worker_name = (agent.role == AgentRole::Worker).then(|| agent.name.clone());

@@ -1723,6 +1723,35 @@ fn parse_spawn_worker_specs(raw: Option<&str>, slots: usize) -> Result<Vec<Strin
         .collect()
 }
 
+/// Lane label recorded per spawned worker: the requested lane, else
+/// `"explicit"` when the caller supplied a cli/model/effort recipe (batch-wide
+/// or in that slot's `workers[]` entry), else `None` for a pure config-cascade
+/// default.
+fn spawn_slot_lanes(
+    lane: Option<&str>,
+    batch_explicit: bool,
+    workers_json: Option<&str>,
+    slots: usize,
+) -> Vec<Option<String>> {
+    let overrides = parse_spawn_worker_specs(workers_json, slots).unwrap_or_default();
+    (0..slots)
+        .map(|slot| {
+            if let Some(lane) = lane {
+                return Some(lane.trim().to_string());
+            }
+            let slot_explicit = overrides
+                .get(slot)
+                .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                .is_some_and(|value| {
+                    ["cli", "model", "effort"]
+                        .into_iter()
+                        .any(|field| value.get(field).is_some_and(|v| !v.is_null()))
+                });
+            (batch_explicit || slot_explicit).then(|| "explicit".to_string())
+        })
+        .collect()
+}
+
 fn spawn_worker_entries_len(raw: Option<&str>) -> Result<Option<usize>, String> {
     let Some(raw) = raw else { return Ok(None) };
     let values: Vec<serde_json::Value> = serde_json::from_str(raw).map_err(|error| {
@@ -3602,6 +3631,17 @@ impl CasService {
         let config_dir_notice = (!config_dir_warnings.is_empty())
             .then(|| format!("\nWarning: {}", config_dir_warnings.join("\nWarning: ")))
             .unwrap_or_default();
+        // Stamp the resolved lane on every spec after all recipe mutation, so
+        // the queue row, launch env, agent metadata and turn spend agree.
+        let slot_lanes = spawn_slot_lanes(
+            req.lane.as_deref(),
+            req.cli.is_some() || req.model.is_some() || req.effort.is_some(),
+            req.workers.as_deref(),
+            specs.len(),
+        );
+        for (spec, lane) in specs.iter_mut().zip(slot_lanes) {
+            spec.lane = lane;
+        }
         // Keep the legacy single-WorkerSpec queue payload for a uniform batch
         // that did not request MCP per-worker overrides. Besides preserving
         // existing consumers, this lets the daemon retain its inexpensive
