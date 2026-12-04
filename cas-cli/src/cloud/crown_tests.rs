@@ -131,9 +131,13 @@ impl CrownCloud for FakeCloud {
         }
     }
 
-    fn lock(&self, _reader: &str) -> Result<Option<TaskLease>, CasError> {
+    fn lock(&self, _reader: &str) -> Result<Option<(TaskLease, bool)>, CasError> {
         let world = self.world.lock().unwrap();
-        Ok(world.crown.as_ref().filter(|lock| lock.expires_at > world.now).map(lease))
+        Ok(world
+            .crown
+            .as_ref()
+            .filter(|lock| lock.expires_at > world.now)
+            .map(|lock| (lease(lock), lock.account != self.account)))
     }
 
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError> {
@@ -273,8 +277,8 @@ fn bestow_leaves_a_crown_another_account_owns_where_it_is() {
     tick(&cloud.account("alice"), &me("a1", "soundwave")).unwrap();
 
     let refused = bestow(&cloud.account("bob"), "github.com/o/r", "b1", "prowl");
-    assert!(matches!(refused, Err(BestowError::Unavailable(_))));
-    assert_eq!(cloud.lock("b1").unwrap().unwrap().agent_id, "a1");
+    assert_eq!(refused.unwrap_err(), BestowError::OtherAccount { holder: "soundwave".to_string() });
+    assert_eq!(cloud.lock("b1").unwrap().unwrap().0.agent_id, "a1");
 }
 
 #[test]

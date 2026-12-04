@@ -415,7 +415,7 @@ pub(crate) fn bestow_crown(root: &Path, factory_session: &str) -> Result<serde_j
     let (bestowed, unchanged) = match bestow_local(root, &supervisor) {
         Ok(Bestowed::Moved(holder)) => (holder, false),
         Ok(Bestowed::Unchanged(holder)) => (holder, true),
-        Err(error @ BestowError::Offline { .. }) => return Err(OperationError::Invalid(error.to_string())),
+        Err(error @ (BestowError::Offline { .. } | BestowError::OtherAccount { .. })) => return Err(OperationError::Invalid(error.to_string())),
         Err(error) => return Err(OperationError::Failed(error.to_string())),
     };
     Ok(serde_json::json!({

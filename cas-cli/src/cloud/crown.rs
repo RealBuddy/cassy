@@ -89,7 +89,8 @@ impl Reason {
 pub trait CrownCloud {
     fn claim(&self, agent: &str, reason: &str) -> Result<ClaimResult, CasError>;
     fn renew(&self, agent: &str) -> Result<TaskLease, CasError>;
-    fn lock(&self, reader: &str) -> Result<Option<TaskLease>, CasError>;
+    /// The live crown lock; the flag is true when another Cloud account holds it.
+    fn lock(&self, reader: &str) -> Result<Option<(TaskLease, bool)>, CasError>;
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError>;
     fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError>;
 }
@@ -124,7 +125,7 @@ pub fn tick(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
                 return held(cloud, &me.id);
             }
             ClaimResult::AlreadyClaimed { .. } => {
-                let Some(lease) = cloud.lock(&me.id)? else { continue };
+                let Some((lease, _)) = cloud.lock(&me.id)? else { continue };
                 let holder = holder_of(&lease);
                 if holder.agent_id == me.id {
                     return held(cloud, &me.id);
@@ -152,6 +153,9 @@ pub enum Bestowed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BestowError {
     Offline { name: String },
+    /// Cloud lets only the owning account release a lock, so a crown held on
+    /// another account moves only when its holder releases it.
+    OtherAccount { holder: String },
     Lost,
     Unavailable(String),
 }
@@ -160,6 +164,9 @@ impl std::fmt::Display for BestowError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Offline { name } => write!(f, "{name} is not online, so the crown cannot go to it"),
+            Self::OtherAccount { holder } => {
+                write!(f, "crown held by {holder} on another Cloud account; that holder must release it")
+            }
             Self::Lost => write!(f, "the crown changed hands while moving it; try again"),
             Self::Unavailable(cause) => write!(f, "the crown could not be moved: {cause}"),
         }
@@ -188,10 +195,13 @@ pub fn bestow(
         .ok_or_else(|| BestowError::Offline { name: target_name.to_string() })?;
     let reason = Reason::json(&target.name, &target.machine, project);
     let current = cloud.lock(target_id)?;
-    if let Some(lease) = &current {
+    if let Some((lease, foreign)) = &current {
         let holder = holder_of(lease);
         if holder.agent_id == target_id {
             return Ok(Bestowed::Unchanged(holder));
+        }
+        if *foreign {
+            return Err(BestowError::OtherAccount { holder: holder.name });
         }
         if !cloud.release_expecting(&holder.agent_id, holder.epoch, holder.renewal_count)? {
             return Err(BestowError::Lost);
@@ -200,7 +210,7 @@ pub fn bestow(
     match cloud.claim(target_id, &reason)? {
         ClaimResult::Success(_) => Ok(Bestowed::Moved(held(cloud, target_id)?.holder().clone())),
         _ => {
-            if let Some(lease) = current {
+            if let Some((lease, _)) = current {
                 let former = holder_of(&lease);
                 let restore = lease.claim_reason.unwrap_or_default();
                 let _ = cloud.claim(&former.agent_id, &restore);
@@ -308,12 +318,12 @@ impl CrownCloud for HttpCrown {
         self.coordinator(agent)?.renew(&self.key(), CROWN_SECS)
     }
 
-    fn lock(&self, reader: &str) -> Result<Option<TaskLease>, CasError> {
+    fn lock(&self, reader: &str) -> Result<Option<(TaskLease, bool)>, CasError> {
         Ok(self
             .coordinator(reader)?
             .get_visible_lock(&self.key())?
-            .map(|(info, _foreign)| lock_info_to_lease(&info))
-            .filter(|lease| !lease.is_expired()))
+            .map(|(info, foreign)| (lock_info_to_lease(&info), foreign))
+            .filter(|(lease, _)| !lease.is_expired()))
     }
 
     fn release_expecting(&self, agent: &str, epoch: u64, renewal_count: u32) -> Result<bool, CasError> {
