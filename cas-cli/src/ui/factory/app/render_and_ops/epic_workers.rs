@@ -4669,6 +4669,18 @@ impl FactoryApp {
         // Add pane to mux (spawns new Claude process)
         self.remove_exited_worker_pane(name)?;
         let reset_tools = self.worker_readiness_reset(name, effective_spec.cli);
+        // cas-83b8: a recycle's replacement boots into the work it still
+        // holds. Its first prompt is the resume brief, so it starts the bound
+        // task and reads HANDOFF.md without a supervisor message instead of
+        // idling at "ready for work". A Codex replacement has no Cassy tools
+        // at launch (GH #2128); the daemon queues its brief behind readiness.
+        let resume_brief = requested_spec
+            .as_ref()
+            .filter(|_| startup_handoff(effective_spec.cli) == StartupHandoff::LaunchArgument)
+            .and_then(|_| {
+                recycle_resume_brief(self.cas_dir(), name, self.factory_session().unwrap_or_default())
+            });
+        self.mux.set_worker_startup_prompt(name, resume_brief);
         if let Err(e) = self.mux.add_worker_with_pre_spawn(
             name,
             cwd,
@@ -4682,6 +4694,8 @@ impl FactoryApp {
                 "factory_worker_respawn_result",
                 vec![("success", "false"), ("reason", "mux_add_worker_failed")],
             );
+            // No process took the brief: a later launch of this name must not inherit it.
+            self.mux.set_worker_startup_prompt(name, None);
             return Err(e.into());
         }
         self.track_worker_process_group(name);
