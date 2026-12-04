@@ -151,6 +151,15 @@ pub(super) fn record_operator_page(
     true
 }
 
+/// A due-soon deadline of a progressing verifier is extended this close to it.
+/// The sweep runs every 60 s; extend before the deadline can lapse.
+pub(crate) const DISPATCH_EXTENSION_LEAD: chrono::Duration = chrono::Duration::minutes(2);
+/// How far one extension moves the deadline from now.
+pub(crate) const DISPATCH_EXTENSION: chrono::Duration = chrono::Duration::minutes(10);
+/// The one hard ceiling after the request: no extension passes it (cas-aeda
+/// shares it with the daemon-owned harness wait).
+pub(crate) const DISPATCH_CEILING: chrono::Duration = chrono::Duration::minutes(60);
+
 /// cas-d4b7: a dispatch whose verifier is still alive and progressing keeps
 /// its deadline instead of expiring at ten minutes behind build admission.
 /// Progress is a verifier heartbeat or an active verifier-lane checkout at
@@ -164,12 +173,9 @@ fn extend_progressing_verification_dispatches(
     cas_dir: &std::path::Path,
     now: chrono::DateTime<chrono::Utc>,
 ) -> usize {
-    use chrono::Duration;
-    // The sweep runs every 60 s; extend before the deadline can lapse.
-    let lead = Duration::minutes(2);
-    let extension = Duration::minutes(10);
-    let hard_cap = Duration::minutes(60);
-    let Ok(due) = cas_store::expired_verification_dispatches(cas_dir, now - hard_cap, now + lead, 1000)
+    let Ok(due) = cas_store::expired_verification_dispatches(
+        cas_dir, now - DISPATCH_CEILING, now + DISPATCH_EXTENSION_LEAD, 1000,
+    )
     else {
         return 0;
     };
@@ -192,8 +198,8 @@ fn extend_progressing_verification_dispatches(
                 cas_dir,
                 &dispatch.id,
                 now,
-                now + extension,
-                hard_cap,
+                now + DISPATCH_EXTENSION,
+                DISPATCH_CEILING,
             )
             .is_ok_and(|extended| extended.is_some())
         })
@@ -317,8 +323,17 @@ pub(super) fn escalate_expired_verification_dispatches(
                     crate::mcp::tools::core::workflow::premerge_verification::direct_verdict(dispatch),
                 )
             } else {
+                // cas-aeda: deadlines move only on observed progress, up to one
+                // ceiling, so a held claim that expired names which one stopped it.
+                let why = if dispatch.deadline_at >= dispatch.requested_at + DISPATCH_CEILING {
+                    format!(" (verifier_review_ceiling: its verifier reached the {}-minute review ceiling)", DISPATCH_CEILING.num_minutes())
+                } else if dispatch.verifier_agent_id.is_some() {
+                    " (verifier_no_progress: Cassy saw no transcript, heartbeat or lane progress from its verifier, so the deadline was not extended)".to_string()
+                } else {
+                    String::new()
+                };
                 format!(
-                    "Verification dispatch {} for {} passed its deadline {} with no verdict. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
+                    "Verification dispatch {} for {} passed its deadline {} with no verdict{why}. Retry the close or merge that opened it to start Cassy's daemon-owned verifier, or record the verdict directly on mechanical evidence, then finish the close.",
                     dispatch.id,
                     dispatch.task_id,
                     dispatch.deadline_at.to_rfc3339()
