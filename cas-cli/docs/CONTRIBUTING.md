@@ -5120,19 +5120,22 @@ outside these:
   <id> [--path <dir>]` removes it. Grants are stored in
   `.cas/operator/write-policy.toml`.
 
-For an assigned environment-template edit, the operator can grant the exact
-existing `.env.example`, `.env.sample` or `.env.template` file, including one
-inside the worker's checkout:
+For an assigned environment-template or disposable test-fixture edit, the
+operator can grant the exact existing `.env.example`, `.env.sample`,
+`.env.template`, `.env.test` or `.env.test.local` file, including one inside
+the worker's checkout. The grant needs an existing file, so create the empty
+gitignored fixture first (`touch /absolute/worker/apps/backend/.env.test.local`):
 
 ```bash
-cas config grant-write --task <id> --path /absolute/worker/apps/backend/.env.example --mode edit --reason "Document the assigned feature flag"
+cas config grant-write --task <id> --path /absolute/worker/apps/backend/.env.test.local --mode edit --reason "Disposable loopback test fixture, dummy values only"
 ```
 
 H-33 then permits the assigned worker's file reads and edits while its task is
 in progress and its lease is valid. Directory grants and project write roots
-do not exempt templates. Grant only a sanitized template: `.env`, `.env.local`,
-`.env.production`, credential-pattern matches and symlink operands remain
-protected even with a grant. Without readable task, lease and grant state,
+do not exempt these files. Grant only a sanitized template or a fixture holding
+dummy values (a loopback database URL, no real password): `.env`, `.env.local`,
+`.env.production`, every other env name, credential-pattern matches and symlink
+operands remain protected even with a grant. Without readable task, lease and grant state,
 the hook keeps refusing the template. Revoke the grant to end access early.
 
 Root paths are resolved to canonical absolute directories when set: `~`

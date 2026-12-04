@@ -1587,10 +1587,10 @@ fn handle_pre_tool_use_checked(
             .into_iter()
             .chain(shell_targets.iter().map(String::as_str))
         {
-            let template_granted = has_env_template_edit_grant(cas_root, &mut stores, input, path);
+            let exact_granted = has_env_exact_edit_grant(cas_root, &mut stores, input, path);
             // Block access to protected files (e.g., .env files)
             for pattern in &protection.files {
-                if pattern == ".env" && template_granted {
+                if pattern == ".env" && exact_granted {
                     continue;
                 }
                 if path.ends_with(pattern) || path.contains(&format!("/{pattern}")) {
@@ -7706,7 +7706,10 @@ fn operator_write_policy_for(
     (policy, task_ids)
 }
 
-fn has_env_template_edit_grant(
+/// An operator's exact-file edit grant for an existing environment template or
+/// disposable test fixture (GH #2044). `.env`, `.env.local` and every other
+/// env name keep H-33 whatever a grant says.
+fn has_env_exact_edit_grant(
     cas_root: &Path,
     stores: &mut ToolHookStores<'_>,
     input: &HookInput,
@@ -7715,7 +7718,8 @@ fn has_env_template_edit_grant(
     use crate::config::operator_policy::{OperatorWriteMode, load_operator_policy};
 
     let path = Path::new(&input.cwd).join(path);
-    if !matches!(path.file_name().and_then(|name| name.to_str()), Some(".env.example" | ".env.sample" | ".env.template"))
+    let name = path.file_name().and_then(|name| name.to_str());
+    if !matches!(name, Some(".env.example" | ".env.sample" | ".env.template" | ".env.test" | ".env.test.local"))
         || !path.symlink_metadata().is_ok_and(|metadata| metadata.is_file())
     {
         return false;

@@ -32,7 +32,7 @@ pub struct ConfigGrantWriteArgs {
     /// Task the grant is bound to; it ends when the task closes
     #[arg(long)]
     pub task: String,
-    /// Directory or file the task may write; an exact .env.example/.env.sample/.env.template file also permits its assigned worker to edit it
+    /// Directory or file the task may write; an existing exact .env.example/.env.sample/.env.template/.env.test/.env.test.local file also permits its assigned worker to edit it
     #[arg(long)]
     pub path: String,
     /// Modes, e.g. create+edit (default) or create+edit+delete
