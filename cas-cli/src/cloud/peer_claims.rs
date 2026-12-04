@@ -1161,6 +1161,7 @@ pub struct RenewReport {
 /// report names the peer as a conflict instead.
 pub fn renew_agent_claims(cas_root: &Path, agent_id: &str) -> RenewReport {
     let mut report = RenewReport::default();
+    super::crown::observe(cas_root, agent_id);
     let Some(claims) = PeerClaims::for_project(cas_root) else {
         return report;
     };

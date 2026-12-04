@@ -99,6 +99,12 @@ release_doc_paths=(
 
 branch="$(git symbolic-ref --quiet --short HEAD)" || die "detached HEAD; check out main"
 
+if [[ "$print_only" != true ]]; then
+    crown_status=0
+    crown_refusal="$("$cas_bin" factory crown require "release cut" 2>&1)" || crown_status=$?
+    (( crown_status != 75 )) || die "$crown_refusal"
+fi
+
 version_at() {
     git show "$1:cas-cli/Cargo.toml" 2>/dev/null | awk -F'"' '/^version = "/ { print $2; exit }' || true
 }

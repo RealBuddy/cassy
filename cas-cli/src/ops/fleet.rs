@@ -408,6 +408,24 @@ pub(crate) fn restore_epic_focus(root: &Path, session: &str, epic_id: &str) -> S
     format!("\nPinned epic focus to {} for factory session {session}.", epic.id)
 }
 
+pub(crate) fn bestow_crown(root: &Path, factory_session: &str) -> Result<serde_json::Value, OperationError> {
+    use crate::cloud::crown::{BestowError, Bestowed, bestow_local, session_supervisor};
+    let supervisor = session_supervisor(root, factory_session)
+        .ok_or_else(|| OperationError::NotFound(format!("session {factory_session} has no supervisor")))?;
+    let (bestowed, unchanged) = match bestow_local(root, &supervisor) {
+        Ok(Bestowed::Moved(holder)) => (holder, false),
+        Ok(Bestowed::Unchanged(holder)) => (holder, true),
+        Err(error @ (BestowError::Offline { .. } | BestowError::OtherAccount { .. })) => return Err(OperationError::Invalid(error.to_string())),
+        Err(error) => return Err(OperationError::Failed(error.to_string())),
+    };
+    Ok(serde_json::json!({
+        "kind": "bestow_crown",
+        "holder": bestowed.name,
+        "machine": bestowed.machine,
+        "unchanged": unchanged,
+    }))
+}
+
 /// Keep an intentional live focus; recover an unset, missing or retired focus.
 pub(crate) fn auto_focus_epic(root: &Path, session: &str, epic_id: &str) -> String {
     if let Some(current) = pinned_epic(session)

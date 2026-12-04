@@ -82,6 +82,7 @@ chmod +x "$tmp/bin/gh"
 cat >"$tmp/bin/cas" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_CAS_LOG:?}"
+[[ -z "${FAKE_CROWN_REFUSED:-}" || "$1 $2 $3" != 'factory crown require' ]] || exit 75
 [[ "$1 $2" == 'gates record-refusal' ]]
 EOF
 chmod +x "$tmp/bin/cas"
@@ -202,6 +203,11 @@ tree_before="$(git -C "$tmp/dry" status --porcelain)"
 run "$tmp/dry" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/dry.log" 2>&1 || { cat "$tmp/dry.log"; exit 1; }
 check '[[ "$(git -C "$tmp/dry" branch --show-current)" == main && "$(git -C "$tmp/dry" rev-parse HEAD)" == "$before" && "$(git -C "$tmp/dry" status --porcelain)" == "$tree_before" && "$(worktrees "$tmp/dry")" == 1 ]]' 'dry run leaves the invoking checkout on main with no new files'
 check '[[ "$(git -C "$tmp/dry" rev-parse release/v9.99.1^)" == "$before" ]] && git -C "$tmp/dry" cat-file -e release/v9.99.1:docs/release-reports/v9.99.0.md' 'dry run keeps the release commit on its branch with the pending report'
+
+fixture "$tmp/crown"
+status=0
+FAKE_CROWN_REFUSED=1 run "$tmp/crown" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/crown.log" 2>&1 || status=$?
+check '[[ "$status" != 0 ]] && ! git -C "$tmp/crown" show-ref --verify --quiet refs/heads/release/v9.99.1' 'a supervisor without the project crown cannot cut a release'
 
 fixture "$tmp/release"
 main="$(git -C "$tmp/release" rev-parse HEAD)"

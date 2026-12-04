@@ -459,6 +459,7 @@ mod tests {
             installed_version: None,
             mcp_reload_needed: false,
             supervisor_build: None,
+            crown: None,
             harness: None,
             model: None,
             effort: None,

@@ -1318,7 +1318,8 @@ enum FleetOperation {
         #[serde(default)]
         assignee: Option<String>,
     },
-
+    /// O8: hand the project crown to this session's supervisor.
+    BestowCrown,
 }
 
 impl FleetOperation {
@@ -1331,6 +1332,7 @@ impl FleetOperation {
             Self::RecycleWorker { .. } => "operation:recycle_worker",
             Self::ShutdownWorkers { .. } => "operation:shutdown_workers",
             Self::AssignTask { .. } => "operation:assign_task",
+            Self::BestowCrown => "operation:bestow_crown",
         }
     }
 
@@ -1345,7 +1347,9 @@ impl FleetOperation {
             | Self::SpawnWorkers { .. }
             | Self::SetWorkerHold { .. }
             | Self::AssignTask { .. } => Scope::FactoryOperate,
-            Self::RecycleWorker { .. } | Self::ShutdownWorkers { .. } => Scope::FactoryManage,
+            Self::RecycleWorker { .. } | Self::ShutdownWorkers { .. } | Self::BestowCrown => {
+                Scope::FactoryManage
+            }
         }
     }
 
@@ -1370,6 +1374,7 @@ impl FleetOperation {
                 "task={task_id} assignee={}",
                 assignee.as_deref().unwrap_or("<none>")
             ),
+            Self::BestowCrown => "crown".to_string(),
         }
     }
 }
@@ -1879,6 +1884,7 @@ fn run_store_operation(
                 "inverse": fleet::focus_epic_inverse(current.as_deref(), now.as_deref()),
             }))
         }
+        FleetOperation::BestowCrown => fleet::bestow_crown(cas_dir, session),
         worker => Err(OperationError::Failed(format!(
             "{} is a worker operation, not a store operation",
             worker.action()
