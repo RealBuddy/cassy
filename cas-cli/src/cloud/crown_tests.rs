@@ -233,7 +233,39 @@ fn only_the_non_holder_is_refused_and_the_refusal_names_the_holder() {
 
 #[test]
 fn a_supervisor_that_cannot_reach_cloud_is_refused() {
-    let refused = refusal_from(Err(CasError::Other("timeout".to_string())), "release cut").unwrap();
+    let refused = refusal_from(Err(CasError::Other("timeout".to_string()).into()), "release cut").unwrap();
+    assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
+}
+
+/// A Cloud whose claim route either answers with `answer` or fails the call.
+struct ClaimOnly(Option<ClaimResult>);
+
+impl CrownCloud for ClaimOnly {
+    fn claim(&self, _agent: &str, _reason: &str) -> Result<ClaimResult, CasError> {
+        self.0.clone().ok_or_else(|| CasError::Other("Network error: timed out".to_string()))
+    }
+    fn renew(&self, _agent: &str) -> Result<TaskLease, CasError> {
+        Err(CasError::Other("unused".to_string()))
+    }
+    fn lock(&self, _reader: &str) -> Result<Option<(TaskLease, bool)>, CasError> {
+        Err(CasError::Other("unused".to_string()))
+    }
+    fn release_expecting(&self, _agent: &str, _epoch: u64, _renewal_count: u32) -> Result<bool, CasError> {
+        Err(CasError::Other("unused".to_string()))
+    }
+    fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
+        Err(CasError::Other("unused".to_string()))
+    }
+}
+
+#[test]
+fn a_cloud_answer_that_declines_the_claim_is_not_a_failed_call() {
+    let me = me("a1", "soundwave");
+    let declined = tick(&ClaimOnly(Some(ClaimResult::TaskNotFound("crown".to_string()))), &me).unwrap_err();
+    assert!(matches!(declined, Unverified::Declined(ClaimResult::TaskNotFound(_))));
+    let failed = tick(&ClaimOnly(None), &me).unwrap_err();
+    assert!(matches!(failed, Unverified::CallFailed(_)));
+    let refused = refusal_from(Err(declined), "release cut").unwrap();
     assert_eq!(crate::gates::codes_in(&refused), ["G-177"]);
 }
 

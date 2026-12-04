@@ -113,22 +113,54 @@ fn held(cloud: &dyn CrownCloud, agent: &str) -> Result<Standing, CasError> {
     cloud.renew(agent).map(|lease| Standing::Held(holder_of(&lease)))
 }
 
+/// Why the crown could not be checked.
+#[derive(Debug)]
+pub enum Unverified {
+    /// The Cloud call itself failed: no connection, a timeout or an HTTP error.
+    CallFailed(CasError),
+    /// Cloud answered the claim with something other than granted or held. A
+    /// 404 means Cloud has no registration for this supervisor yet; the crown
+    /// key itself needs no row, so a fresh project's first claim is granted.
+    Declined(ClaimResult),
+    /// The holder changed on each of the retries.
+    Moving,
+}
+
+impl From<CasError> for Unverified {
+    fn from(error: CasError) -> Self {
+        Self::CallFailed(error)
+    }
+}
+
+impl std::fmt::Display for Unverified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CallFailed(error) => write!(f, "Cloud call failed: {error}"),
+            Self::Declined(ClaimResult::TaskNotFound(_)) => {
+                write!(f, "Cloud has no registration for this supervisor yet; it registers on the next heartbeat")
+            }
+            Self::Declined(other) => write!(f, "Cloud declined the crown claim: {other:?}"),
+            Self::Moving => write!(f, "the crown changed hands during the check; try again"),
+        }
+    }
+}
+
 /// Claim the crown if it is free, renew it if it is mine, else name its holder.
 /// A holder of my own name on my own machine under an older agent id is my
 /// previous session: it hands the crown to me.
-pub fn tick(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
+pub fn tick(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, Unverified> {
     let reason = Reason::json(&me.name, &me.machine, &me.project);
     for _ in 0..3 {
         match cloud.claim(&me.id, &reason)? {
-            ClaimResult::Success(_) => return held(cloud, &me.id),
+            ClaimResult::Success(_) => return Ok(held(cloud, &me.id)?),
             ClaimResult::AlreadyClaimed { held_by, .. } if held_by == me.id => {
-                return held(cloud, &me.id);
+                return Ok(held(cloud, &me.id)?);
             }
             ClaimResult::AlreadyClaimed { .. } => {
                 let Some((lease, _)) = cloud.lock(&me.id)? else { continue };
                 let holder = holder_of(&lease);
                 if holder.agent_id == me.id {
-                    return held(cloud, &me.id);
+                    return Ok(held(cloud, &me.id)?);
                 }
                 let previous_session = holder.name == me.name && holder.machine == me.machine;
                 if previous_session
@@ -138,10 +170,10 @@ pub fn tick(cloud: &dyn CrownCloud, me: &Me) -> Result<Standing, CasError> {
                 }
                 return Ok(Standing::Other(holder));
             }
-            other => return Err(CasError::Other(format!("crown claim not granted: {other:?}"))),
+            other => return Err(Unverified::Declined(other)),
         }
     }
-    Err(CasError::Other("crown changed hands during the check".to_string()))
+    Err(Unverified::Moving)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,7 +396,7 @@ fn local_supervisor(cas_root: &Path, agent_id: &str) -> Option<Me> {
     })
 }
 
-fn check(cas_root: &Path, agent_id: &str) -> Option<Result<Standing, CasError>> {
+fn check(cas_root: &Path, agent_id: &str) -> Option<Result<Standing, Unverified>> {
     let me = local_supervisor(cas_root, agent_id)?;
     let cloud = http(cas_root)?;
     let outcome = tick(&cloud, &me);
@@ -394,14 +426,14 @@ pub fn lead_only_refusal(cas_root: &Path, agent_id: Option<&str>, action: &str) 
     refusal_from(check(cas_root, agent_id?)?, action)
 }
 
-pub(crate) fn refusal_from(outcome: Result<Standing, CasError>, action: &str) -> Option<String> {
+pub(crate) fn refusal_from(outcome: Result<Standing, Unverified>, action: &str) -> Option<String> {
     let cause = match outcome {
         Ok(Standing::Held(_)) => return None,
         Ok(Standing::Other(holder)) => format!(
             "{} on {} holds the project crown. Ask them to do it, or have the operator bestow the crown to you from Commander.",
             holder.name, holder.machine
         ),
-        Err(error) => format!("crown unverifiable (Cloud unreachable): {error}"),
+        Err(error) => format!("crown unverifiable ({error})"),
     };
     // gate[G-177 crown]: Lead-only action refused for a supervisor that does not hold the project crown
     Some(crate::gates::tag("G-177", format!("{action} is lead-only: {cause}")))
