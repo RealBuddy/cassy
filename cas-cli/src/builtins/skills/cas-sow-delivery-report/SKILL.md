@@ -162,7 +162,8 @@ explicit go. Client messages carry commitments the operator owns.
     into `docs/sow/<sow-slug>/reports/<date>-<sow-slug>-round-<n>-handoff.md`.
     Fill every slot from `DELIVERY.md` and this round. Done when
     `grep -c '{' <handoff>` is 0. Post only after the operator's go, through
-    `violet`. Its receipts are appended to the draft.
+    `violet`: a client channel takes a Dispatch draft (`cas violet draft`), so
+    end with its preview link for the operator. Receipts are appended to the draft.
 
 When the client's next bundle of feedback arrives, return to step 3 with
 `n + 1`.

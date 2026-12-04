@@ -64,7 +64,9 @@ metadata:
    `docs/release-reports/`. Carry these post-publication artifacts into the next
    release-prep commit; do not rewrite the published tag. Link the report and PDF
    in the release announcement draft before the authorized Slack post.
-   Upload the PDF with `cas violet post --channel <name> --file <pdf> --reply-to <id>`.
+   Upload the PDF with `cas violet post --channel <name> --file <pdf> --reply-to <id>`;
+   a client channel takes `cas violet draft --file <pdf>` instead, ending with
+   its preview link for the operator.
    It selects the released epic from the report version's merged PR head,
    independently of session focus, and checks that epic's verification.
    If that lookup is unavailable, pass `--epic <released-epic-id>`; see
