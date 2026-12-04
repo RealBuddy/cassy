@@ -342,6 +342,16 @@ impl NeonCli {
         on_path.chain(nvm).find(|candidate| candidate.is_file())
     }
 
+    /// `neonctl` located on this machine, with this process's `NEON_API_KEY`
+    /// when set (else neonctl's own login).
+    pub fn from_env() -> Option<Self> {
+        let program = Self::locate()?;
+        let api_key = std::env::var("NEON_API_KEY")
+            .ok()
+            .filter(|key| !key.trim().is_empty());
+        Some(Self { program, api_key })
+    }
+
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         // cas-6a52: with no key and no stored login neonctl starts browser
         // OAuth, which opens a sign-in page on the operator's desktop and
@@ -1109,6 +1119,201 @@ pub fn gc_flags(
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Automatic branch at task start (cas-1163)
+// ---------------------------------------------------------------------------
+
+/// Whether a task has ended (closed, cancelled, or no longer exists).
+pub(crate) fn task_ended(
+    tasks: Option<&std::sync::Arc<dyn cas_store::TaskStore>>,
+    task_id: &str,
+) -> bool {
+    match tasks.map(|store| store.get(task_id)) {
+        Some(Ok(task)) => matches!(
+            task.status,
+            cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled
+        ),
+        Some(Err(_)) => true,
+        None => false,
+    }
+}
+
+pub(crate) fn note_line(text: &str) -> String {
+    format!("[{}] 🗄️ DB BRANCH {text}", Utc::now().format("%Y-%m-%d %H:%M"))
+}
+
+/// A worker's checkout: its agent record's `clone_path`, else
+/// `<cas_root>/worktrees/<name>`. `worker` is an agent id or name.
+pub(crate) fn worker_worktree(cas_root: &Path, worker: &str) -> Result<PathBuf, String> {
+    let agent = crate::store::open_agent_store(cas_root).ok().and_then(|store| {
+        store
+            .get(worker)
+            .ok()
+            .or_else(|| store.list(None).ok()?.into_iter().find(|agent| agent.name == worker))
+    });
+    let name = agent.as_ref().map_or(worker.to_string(), |agent| agent.name.clone());
+    let default = cas_root.join("worktrees").join(&name);
+    [
+        agent
+            .as_ref()
+            .and_then(|agent| agent.metadata.get("clone_path"))
+            .map(PathBuf::from),
+        Some(default.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_dir())
+    .ok_or_else(|| {
+        format!(
+            "no worktree on disk for worker {name} (looked for clone_path metadata and {}); spawn it with isolate=true or pass target=<worker name>",
+            default.display()
+        )
+    })
+}
+
+/// A worker has no neonctl or key; asking for its branch is one empty file per
+/// task, which the supervisor's daemon turns into a branch.
+fn requests_dir(cas_root: &Path) -> PathBuf {
+    cas_root.join("db-branch-requests")
+}
+
+/// A recorded non-production parent (`dev`, else `staging`) is the condition
+/// for creating a branch without being asked.
+fn has_branch_parent(binding: &NeonProjectBinding) -> bool {
+    binding.labels.iter().any(|(label, _)| label == "dev" || label == "staging")
+}
+
+/// The worker's task-start line about its database branch. A project with a
+/// recorded `dev` or `staging` branch gets one branch per task, created by the
+/// supervisor: the first start files the request, a repeat start files nothing,
+/// and a task whose branch was already deleted is not given another. `None` for
+/// any other project.
+pub fn auto_start_line(project_root: &Path, cas_root: &Path, task_id: &str) -> Option<String> {
+    if !has_branch_parent(&project_binding(project_root).ok()?) {
+        return None;
+    }
+    let records = load(cas_root, task_id);
+    if let Some(open) = records.iter().find(|record| record.is_open()) {
+        return Some(format!(
+            "A disposable database branch is ready: `{}` holds DATABASE_URL (git-excluded). It is deleted when this task closes.",
+            open.env_file.display()
+        ));
+    }
+    if !records.is_empty() {
+        return None;
+    }
+    let dir = requests_dir(cas_root);
+    let path = dir.join(safe_task_id(task_id).ok()?);
+    std::fs::create_dir_all(&dir).ok()?;
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    Some(format!(
+        "A disposable database branch for this task is being created: `{ENV_FILE}` appears in your worktree within about a minute, then it is deleted when the task closes. No request to the supervisor is needed."
+    ))
+}
+
+/// Supervisor side of [`auto_start_line`]: provision one branch for every
+/// requested task that is still running and has none. Each request is removed
+/// once handled, whatever the outcome; a failed one is asked for again by the
+/// worker's next task start.
+pub async fn fulfil<A: NeonBranchApi>(
+    api: &A,
+    cas_root: &Path,
+    task_ended: impl Fn(&str) -> bool,
+    worktree_of: impl Fn(&str) -> Result<PathBuf, String>,
+    now: DateTime<Utc>,
+) -> Vec<(String, Result<DbBranchRecord, String>)> {
+    let requested: Vec<String> = std::fs::read_dir(requests_dir(cas_root))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|task_id| safe_task_id(task_id).is_ok())
+        .collect();
+    let mut results = Vec::new();
+    for task_id in requested {
+        let outcome = if task_ended(&task_id) || !load(cas_root, &task_id).is_empty() {
+            None
+        } else {
+            Some(match cas_root.parent().map(project_binding) {
+                Some(Ok(binding)) => match worktree_of(&task_id) {
+                    Ok(worktree) => {
+                        provision(api, cas_root, &binding, &task_id, &worktree, None, now).await
+                    }
+                    Err(error) => Err(error),
+                },
+                Some(Err(error)) => Err(error),
+                None => Err("the Cassy root has no project directory".to_string()),
+            })
+        };
+        let _ = std::fs::remove_file(requests_dir(cas_root).join(&task_id));
+        if let Some(outcome) = outcome {
+            results.push((task_id, outcome));
+        }
+    }
+    results
+}
+
+/// The supervisor daemon's periodic call: no-op unless this is the supervisor,
+/// a request is waiting and `neonctl` is installed (requests stay queued when
+/// it is not). One run at a time per process, so a slow Neon call is not
+/// repeated by the next tick.
+pub async fn fulfil_pending(cas_root: &Path) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::Release);
+        }
+    }
+    let waiting = std::fs::read_dir(requests_dir(cas_root)).is_ok_and(|mut entries| entries.next().is_some());
+    if !waiting || !crate::harness_policy::is_supervisor_from_env() {
+        return;
+    }
+    let Some(api) = NeonCli::from_env() else { return };
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _running = Running;
+    let tasks = crate::store::open_task_store(cas_root).ok();
+    let results = fulfil(
+        &api,
+        cas_root,
+        |task_id| task_ended(tasks.as_ref(), task_id),
+        |task_id| {
+            let assignee = tasks
+                .as_ref()
+                .and_then(|store| store.get(task_id).ok())
+                .and_then(|task| task.assignee)
+                .ok_or_else(|| format!("{task_id} has no assignee, so there is no worktree for {ENV_FILE}"))?;
+            worker_worktree(cas_root, &assignee)
+        },
+        Utc::now(),
+    )
+    .await;
+    for (task_id, outcome) in results {
+        let text = match outcome {
+            Ok(record) => format!(
+                "created {} ({}) from {} for this task at start; {} holds DATABASE_URL (mode 600, git-excluded). It is deleted when {task_id} closes.",
+                record.name, record.branch_id, record.parent_name, record.env_file.display()
+            ),
+            Err(error) => format!(
+                "automatic branch for {task_id} not created: {}; the worker's next task start asks again.",
+                redact_connection_strings(&error)
+            ),
+        };
+        if let Some(store) = &tasks
+            && let Err(error) = store.append_note(&task_id, &note_line(&text))
+        {
+            tracing::warn!(%task_id, %error, "cas-1163: automatic db branch note not recorded");
+        }
+    }
 }
 
 /// One `db_branch_show` line. Never includes the connection string.
