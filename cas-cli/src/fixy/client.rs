@@ -1,7 +1,8 @@
 //! Fixy integration API client. Reads retry on 429, 5xx and transport
 //! failures with bounded backoff; writes retry only on 429, which Fixy
 //! rejects before running them. A write with an unknown outcome is
-//! `Uncertain` and is never resent: the caller reconciles first.
+//! `Uncertain` and is never resent: the caller reconciles first. Upload
+//! bytes go to the signed storage URL Fixy hands out, never with the key.
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// Fixy throttles at 200 requests a minute; stay under it.
 const WINDOW: Duration = Duration::from_secs(60);
 const WINDOW_REQUESTS: usize = 190;
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
 pub enum FixyError {
@@ -29,6 +31,8 @@ pub enum FixyError {
     Conflict,
     #[error("Fixy is still throttling after retries (429)")]
     RateLimited,
+    #[error("the upload URL was refused (HTTP {0}); it expires after an hour, so ask for a new one")]
+    UploadRejected(u16),
     #[error("Fixy returned HTTP {status}: {body}")]
     Status { status: u16, body: String },
     #[error("Fixy {method} {path} outcome is unknown ({reason}); not resent, reconcile before writing again")]
@@ -48,11 +52,20 @@ pub struct Me {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Workspace {
     pub uid: String,
     pub name: String,
     pub projects: Vec<Project>,
+    /// The active custom statuses; none means Fixy's built-in ones apply.
+    pub workspace_statuses: Vec<WorkspaceStatus>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceStatus {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -73,6 +86,8 @@ pub struct Item {
     pub status: String,
     pub assignee: Option<String>,
     pub due_date: Option<String>,
+    /// Sent back as `expectedVersion` on updates.
+    pub version: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -94,11 +109,7 @@ impl FixyClient {
     /// on this machine.
     pub fn check_base_url(base: &str) -> anyhow::Result<url::Url> {
         let url = url::Url::parse(base.trim().trim_end_matches('/'))?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        anyhow::ensure!(
-            !url.cannot_be_a_base() && (url.scheme() == "https" || (url.scheme() == "http" && local)),
-            "Fixy base URL must use https (http only on localhost): {base}"
-        );
+        anyhow::ensure!(secure(&url), "Fixy base URL must use https (http only on localhost): {base}");
         Ok(url)
     }
 
@@ -144,6 +155,48 @@ impl FixyClient {
             _ => value,
         };
         serde_json::from_value(value).map_err(|error| FixyError::Decode(error.to_string()))
+    }
+
+    /// Every record of a child collection (`notes`, `attachments`, ...) of an
+    /// item, as a bare array or a page whose `nextOffset` is followed.
+    pub fn list(&self, segments: &[&str]) -> Result<Vec<Value>, FixyError> {
+        let mut rows = Vec::new();
+        let mut offset = 0;
+        loop {
+            let params = if offset == 0 { vec![] } else { vec![("offset", offset.to_string())] };
+            let (page, next) = match decode::<Value>(self.send("GET", segments, &params, None)?)? {
+                Value::Array(page) => (page, None),
+                Value::Object(mut page) => match page.remove("data") {
+                    Some(Value::Array(data)) => (data, page.get("nextOffset").and_then(Value::as_u64)),
+                    _ => return Err(FixyError::Decode("list response has no data array".to_owned())),
+                },
+                _ => return Err(FixyError::Decode("list response is neither an array nor a page".to_owned())),
+            };
+            rows.extend(page);
+            match next {
+                None => return Ok(rows),
+                Some(next) if next > offset => offset = next,
+                Some(next) => return Err(FixyError::Decode(format!("nextOffset {next} does not advance past {offset}"))),
+            }
+        }
+    }
+
+    /// PUT `bytes` to the signed storage URL Fixy issued for an upload. The
+    /// Fixy key is not sent there. A refused URL is `UploadRejected`: it has
+    /// expired or was already used, and the caller asks for a new one.
+    pub fn put_upload(&self, url: &str, mime: &str, bytes: &[u8]) -> Result<(), FixyError> {
+        let url = url::Url::parse(url).map_err(|error| FixyError::Decode(format!("upload URL: {error}")))?;
+        if !secure(&url) {
+            return Err(FixyError::Decode("upload URL must use https".to_owned()));
+        }
+        match self.agent.request_url("PUT", &url).set("Content-Type", mime).timeout(UPLOAD_TIMEOUT).send_bytes(bytes) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(status @ (400 | 401 | 403 | 404), _)) => Err(FixyError::UploadRejected(status)),
+            Err(ureq::Error::Status(status, response)) => {
+                Err(FixyError::Status { status, body: response.into_string().unwrap_or_default().chars().take(300).collect() })
+            }
+            Err(ureq::Error::Transport(error)) => Err(FixyError::Transport(error.to_string())),
+        }
     }
 
     /// One write (`POST`, `PATCH`, `PUT`, `DELETE`) to `segments` under the
@@ -212,6 +265,12 @@ impl FixyClient {
         }
         sent.push_back(Instant::now());
     }
+}
+
+/// https, or http on this machine.
+fn secure(url: &url::Url) -> bool {
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    !url.cannot_be_a_base() && (url.scheme() == "https" || (url.scheme() == "http" && local))
 }
 
 fn uncertain(method: &str, path: &str, reason: String) -> FixyError {

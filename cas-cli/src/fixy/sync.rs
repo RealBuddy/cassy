@@ -97,7 +97,7 @@ pub fn resolve_mapping(client: &FixyClient, config: &Config, project_dir: &Path)
 }
 
 /// Lowercase letters and digits only: `pulse-card` matches `Pulsecard`.
-fn normalize(name: &str) -> String {
+pub(super) fn normalize(name: &str) -> String {
     name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 

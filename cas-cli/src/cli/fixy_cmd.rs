@@ -1,6 +1,7 @@
-//! `cas fixy` — Fixy tickets assigned to you as Cassy tasks (cas-bab2).
+//! `cas fixy` — Fixy tickets assigned to you as Cassy tasks (cas-bab2), and
+//! their status, close note and SOW report written back (cas-4c88).
 use std::io::{IsTerminal, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 
@@ -13,9 +14,19 @@ pub enum FixyCommands {
     Connect,
     /// List the Fixy workspaces and projects the key can reach
     Workspaces,
-    /// Create or update a task for each Fixy item assigned to you in this
-    /// project's Fixy project
+    /// Write linked tasks' status changes, close notes and queued reports to
+    /// Fixy, then create or update a task for each Fixy item assigned to you
+    /// in this project's Fixy project
     Sync,
+    /// Attach a SOW delivery report PDF to the Fixy item a task is linked to,
+    /// replacing an attachment of the same name; a failure retries on the
+    /// next sync
+    Attach {
+        /// The linked Cassy task
+        task: String,
+        /// The report PDF
+        file: PathBuf,
+    },
 }
 
 pub fn execute(command: &FixyCommands, cas_root: &Path) -> anyhow::Result<()> {
@@ -45,8 +56,13 @@ pub fn execute(command: &FixyCommands, cas_root: &Path) -> anyhow::Result<()> {
         }
         FixyCommands::Sync => {
             let client = crate::fixy::client(cas_root, &config)?;
-            let mapping = crate::fixy::resolve_mapping(&client, &config, cas_root.parent().unwrap_or(cas_root))?;
             let store = crate::store::open_task_store(cas_root)?;
+            // Write first, so the pull below sees the statuses just written.
+            match crate::fixy::push(&|| crate::fixy::client(cas_root, &config), &*store, cas_root, None) {
+                Ok(pushed) => print_push(&pushed),
+                Err(error) => eprintln!("Fixy write-back skipped: {error:#}"),
+            }
+            let mapping = crate::fixy::resolve_mapping(&client, &config, cas_root.parent().unwrap_or(cas_root))?;
             let report = crate::fixy::sync(&client, &*store, cas_root, &mapping)?;
             println!("Fixy project {} in workspace {}", mapping.project, mapping.workspace);
             println!("Created {}: {}", report.created.len(), report.created.join(", "));
@@ -59,6 +75,21 @@ pub fn execute(command: &FixyCommands, cas_root: &Path) -> anyhow::Result<()> {
                 println!("Deleted in Fixy (tasks kept): {}", report.deleted.join(", "));
             }
         }
+        FixyCommands::Attach { task, file } => {
+            let store = crate::store::open_task_store(cas_root)?;
+            let pushed = crate::fixy::queue_report(&|| crate::fixy::client(cas_root, &config), &*store, cas_root, task, file)?;
+            print_push(&pushed);
+            anyhow::ensure!(pushed.failed.is_empty(), "the report is queued and retries on the next `cas fixy sync`");
+        }
     }
     Ok(())
+}
+
+fn print_push(pushed: &crate::fixy::PushReport) {
+    for line in &pushed.done {
+        println!("Wrote to Fixy: {line}");
+    }
+    for line in &pushed.failed {
+        println!("Fixy write-back failed (retries on the next sync): {line}");
+    }
 }

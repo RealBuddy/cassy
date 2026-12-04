@@ -1,9 +1,10 @@
 //! Behaviour against a local fake Fixy server; no live calls.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cas_store::TaskStore;
+use cas_types::{Task, TaskStatus};
 use serde_json::{Value, json};
 
 use super::*;
@@ -12,11 +13,22 @@ struct Request {
     method: String,
     path: String,
     query: HashMap<String, String>,
+    /// The request carried the good key.
     authorized: bool,
+    host: String,
+    content_type: String,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
 }
 
 /// A fake Fixy API on 127.0.0.1. `respond` answers each request; every
-/// request is logged as `METHOD path`.
+/// request is logged as `METHOD path`. Paths under `/storage/` stand for the
+/// signed upload storage and need no key.
 struct Fake {
     url: String,
     log: Arc<Mutex<Vec<String>>>,
@@ -31,17 +43,22 @@ impl Fake {
         let (incoming, seen) = (server.clone(), log.clone());
         std::thread::spawn(move || {
             for mut raw in incoming.incoming_requests() {
-                let mut body = String::new();
-                raw.as_reader().read_to_string(&mut body).unwrap();
+                let mut body = Vec::new();
+                raw.as_reader().read_to_end(&mut body).unwrap();
                 let parsed = url::Url::parse(&format!("http://fake{}", raw.url())).unwrap();
+                let header = |name: &str| raw.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_owned()).unwrap_or_default();
                 let request = Request {
                     method: raw.method().to_string(),
                     path: parsed.path().trim_start_matches("/api/v1/integration").to_owned(),
                     query: parsed.query_pairs().into_owned().collect(),
-                    authorized: raw.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer good-key"),
+                    authorized: header("Authorization") == "Bearer good-key",
+                    host: header("Host"),
+                    content_type: header("Content-Type"),
+                    body,
                 };
                 seen.lock().unwrap().push(format!("{} {}", request.method, request.path));
-                let (status, value) = if request.authorized { respond(&request) } else { (401, json!({"error": "invalid key"})) };
+                let open = request.path.starts_with("/storage/");
+                let (status, value) = if request.authorized || open { respond(&request) } else { (401, json!({"error": "invalid key"})) };
                 let response = tiny_http::Response::from_string(if value.is_null() { String::new() } else { value.to_string() })
                     .with_status_code(status)
                     .with_header("Retry-After: 0".parse::<tiny_http::Header>().unwrap());
@@ -53,6 +70,10 @@ impl Fake {
 
     fn requests(&self, line: &str) -> usize {
         self.log.lock().unwrap().iter().filter(|seen| *seen == line).count()
+    }
+
+    fn total(&self) -> usize {
+        self.log.lock().unwrap().len()
     }
 }
 
@@ -223,4 +244,285 @@ fn reads_retry_throttling_writes_are_never_resent_and_conflicts_are_named() {
 
     let update = client.write("PATCH", &["workspaces", "w1", "items", "a1"], &json!({"title": "t", "expectedVersion": 1}));
     assert!(matches!(update, Err(FixyError::Conflict)), "{update:?}");
+}
+
+/// Workspace `w1` with one item `a1`: enough of the integration API for
+/// write-back. It enforces `expectedVersion`, keeps notes and attachments,
+/// and hands out storage URLs that take bytes only without the Fixy key.
+#[derive(Default)]
+struct Board {
+    /// Active custom statuses; none means the built-in ones.
+    statuses: Vec<Value>,
+    status: String,
+    version: u64,
+    notes: Vec<String>,
+    /// A note POST is stored but answered 500.
+    notes_land_with_500: bool,
+    /// The next item PATCH finds that someone else changed the item first.
+    rival_edits_next: bool,
+    attachments: Vec<Value>,
+    /// Stored bytes by file path.
+    stored: HashMap<String, Vec<u8>>,
+    /// File path by storage path.
+    grants: HashMap<String, String>,
+    expired: HashSet<String>,
+    /// The first upload URL handed out has already expired.
+    first_url_expired: bool,
+    /// The next attachment registration is answered 500 without being stored.
+    register_fails: bool,
+    key_leaked_to_storage: bool,
+}
+
+impl Board {
+    fn item(&self) -> Value {
+        json!({"id": "a1", "projectId": "p1", "title": "Fix login", "description": "", "status": self.status,
+               "assignee": "u1", "version": self.version})
+    }
+}
+
+fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
+    let board = board.clone();
+    Fake::start(move |request| {
+        let mut guard = board.lock().unwrap();
+        let b = &mut *guard;
+        let body = request.json();
+        let item = "/workspaces/w1/items/a1";
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/workspaces") => (200, json!([{"uid": "w1", "name": "Agency", "projects": [], "workspaceStatuses": b.statuses}])),
+            ("GET", path) if path == item => (200, b.item()),
+            ("PATCH", path) if path == item => {
+                if std::mem::take(&mut b.rival_edits_next) {
+                    b.version += 1;
+                    b.status = "review".to_owned();
+                    return (409, json!({"error": "stale expectedVersion"}));
+                }
+                if body["expectedVersion"] != json!(b.version) {
+                    return (409, json!({"error": "stale expectedVersion"}));
+                }
+                b.status = body["status"].as_str().unwrap().to_owned();
+                b.version += 1;
+                (200, b.item())
+            }
+            ("GET", path) if path == format!("{item}/notes") => (200, json!(b.notes.iter().map(|message| json!({"id": "n", "message": message})).collect::<Vec<_>>())),
+            ("POST", path) if path == format!("{item}/notes") => {
+                b.notes.push(body["message"].as_str().unwrap().to_owned());
+                if b.notes_land_with_500 { (500, json!({"error": "storage"})) } else { (201, json!({"id": "n"})) }
+            }
+            ("GET", path) if path == format!("{item}/attachments") => (200, json!({"data": b.attachments, "nextOffset": null})),
+            ("POST", path) if path == format!("{item}/attachments/upload-url") => {
+                let storage = format!("/storage/{}", b.grants.len() + 1);
+                let file_path = format!("items/a1/{}-{}", b.grants.len() + 1, body["fileName"].as_str().unwrap());
+                if b.grants.is_empty() && b.first_url_expired {
+                    b.expired.insert(storage.clone());
+                }
+                b.grants.insert(storage.clone(), file_path.clone());
+                (201, json!({"uploadUrl": format!("http://{}{storage}", request.host), "filePath": file_path}))
+            }
+            ("PUT", path) if path.starts_with("/storage/") => {
+                if request.authorized {
+                    b.key_leaked_to_storage = true;
+                    return (400, json!({"error": "the key must not reach storage"}));
+                }
+                if b.expired.contains(path) {
+                    return (403, json!({"error": "expired"}));
+                }
+                if request.content_type != "application/pdf" {
+                    return (400, json!({"error": "wrong content type"}));
+                }
+                let file_path = b.grants[path].clone();
+                b.stored.insert(file_path, request.body.clone());
+                (200, Value::Null)
+            }
+            ("POST", path) if path == format!("{item}/attachments") => {
+                if std::mem::take(&mut b.register_fails) {
+                    return (500, json!({"error": "storage"}));
+                }
+                let stored = b.stored.get(body["fileUrl"].as_str().unwrap_or_default()).map(Vec::len);
+                if stored != body["fileSize"].as_u64().map(|size| size as usize) || body["mimeType"] != "application/pdf" {
+                    return (400, json!({"error": "stored size or type differs"}));
+                }
+                let attachment = json!({"id": format!("r{}", b.attachments.len() + 1), "fileName": body["fileName"],
+                                        "fileUrl": body["fileUrl"], "fileSize": body["fileSize"], "mimeType": body["mimeType"]});
+                b.attachments.push(attachment.clone());
+                (201, attachment)
+            }
+            ("PATCH", path) if path.starts_with(&format!("{item}/attachments/")) => {
+                let stored = b.stored.get(body["fileUrl"].as_str().unwrap_or_default()).map(Vec::len);
+                if stored != body["fileSize"].as_u64().map(|size| size as usize) {
+                    return (400, json!({"error": "stored size differs"}));
+                }
+                let id = path.rsplit('/').next().unwrap();
+                let attachment = b.attachments.iter_mut().find(|attachment| attachment["id"] == id).unwrap();
+                attachment["fileUrl"] = body["fileUrl"].clone();
+                attachment["fileSize"] = body["fileSize"].clone();
+                (200, attachment.clone())
+            }
+            _ => (400, Value::Null),
+        }
+    })
+}
+
+struct Desk {
+    root: tempfile::TempDir,
+    store: cas_store::SqliteTaskStore,
+    board: Arc<Mutex<Board>>,
+    fake: Fake,
+}
+
+impl Desk {
+    fn new(board: Board) -> Self {
+        let board = Arc::new(Mutex::new(board));
+        let fake = board_fake(&board);
+        let root = tempfile::tempdir().unwrap();
+        let store = cas_store::SqliteTaskStore::open(root.path()).unwrap();
+        store.init().unwrap();
+        Self { root, store, board, fake }
+    }
+
+    fn client(&self) -> anyhow::Result<FixyClient> {
+        FixyClient::new(&self.fake.url, "good-key")
+    }
+
+    fn push(&self) -> PushReport {
+        push(&|| self.client(), &self.store, self.root.path(), None).unwrap()
+    }
+
+    /// A task linked to item `a1`; with `linked` false, one Fixy knows nothing of.
+    fn task(&self, linked: bool) -> String {
+        let mut task = Task::new(self.store.generate_id().unwrap(), "Fix login".into());
+        task.external_ref = linked.then(|| "fixy:w1/a1".to_owned());
+        self.store.add(&task).unwrap();
+        task.id
+    }
+
+    fn edit(&self, id: &str, change: impl FnOnce(&mut Task)) {
+        let mut task = self.store.get(id).unwrap();
+        change(&mut task);
+        self.store.update(&task).unwrap();
+    }
+
+    fn close(&self, id: &str, reason: &str) {
+        self.edit(id, |task| {
+            task.status = TaskStatus::Closed;
+            task.close_reason = Some(reason.to_owned());
+        });
+    }
+
+    fn failures_noted(&self, id: &str) -> usize {
+        self.store.get(id).unwrap().notes.matches("Fixy write-back failed").count()
+    }
+}
+
+#[test]
+fn a_linked_task_moves_its_item_to_the_active_status_with_the_version_and_never_over_a_rival_edit() {
+    let desk = Desk::new(Board {
+        statuses: vec![json!({"id": "s-todo", "name": "To Do"}), json!({"id": "s-doing", "name": "In Progress"}), json!({"id": "s-done", "name": "Done"})],
+        status: "s-todo".into(),
+        version: 1,
+        ..Board::default()
+    });
+    let task = desk.task(true);
+    let unlinked = desk.task(false);
+    desk.close(&unlinked, "Not from Fixy");
+
+    assert!(desk.push().done.is_empty());
+    assert_eq!(desk.fake.total(), 0, "an open task and an unlinked one have nothing to write");
+
+    desk.edit(&task, |task| task.status = TaskStatus::InProgress);
+    assert!(desk.push().failed.is_empty());
+    {
+        let board = desk.board.lock().unwrap();
+        assert_eq!((board.status.as_str(), board.version), ("s-doing", 2));
+    }
+    desk.push();
+    assert_eq!(desk.fake.requests("PATCH /workspaces/w1/items/a1"), 1, "a status already written is not written again");
+
+    // Someone else edits the item as Cassy closes the task: 409, a re-read, a report, no overwrite.
+    desk.board.lock().unwrap().rival_edits_next = true;
+    desk.close(&task, "Shipped the export");
+    let conflicted = desk.push();
+    assert_eq!(conflicted.failed.len(), 1, "{conflicted:?}");
+    assert_eq!(desk.board.lock().unwrap().status, "review", "the rival's status stands");
+    assert_eq!(desk.fake.requests("GET /workspaces/w1/items/a1"), 3, "the item is read before the write and again after the 409");
+    assert_eq!(desk.board.lock().unwrap().notes.len(), 1, "the failed status does not hold back the close note");
+    assert_eq!(desk.failures_noted(&task), 1);
+
+    let retried = desk.push();
+    assert!(retried.failed.is_empty(), "{retried:?}");
+    assert_eq!(desk.board.lock().unwrap().status, "s-done");
+    assert_eq!(desk.board.lock().unwrap().notes.len(), 1);
+    assert_eq!(desk.store.get(&task).unwrap().status, TaskStatus::Closed);
+}
+
+#[test]
+fn closing_posts_one_note_and_a_failed_write_back_is_noted_once_then_retried_on_the_next_push() {
+    let desk = Desk::new(Board { status: "in_progress".into(), version: 3, notes_land_with_500: true, ..Board::default() });
+    let task = desk.task(true);
+    desk.close(&task, "Shipped the export");
+
+    // No key saved: the task stays closed, one note on it says why, and a repeat adds none.
+    let missing = || -> anyhow::Result<FixyClient> { Err(anyhow::anyhow!("no Fixy key is saved")) };
+    assert_eq!(push(&missing, &desk.store, desk.root.path(), None).unwrap().failed.len(), 1);
+    assert_eq!(push(&missing, &desk.store, desk.root.path(), None).unwrap().failed.len(), 1);
+    assert_eq!((desk.failures_noted(&task), desk.fake.total()), (1, 0));
+    assert_eq!(desk.store.get(&task).unwrap().status, TaskStatus::Closed);
+
+    // The note lands but Fixy answers 500: its outcome is unknown, so it is reconciled, not resent.
+    let uncertain = desk.push();
+    assert_eq!(uncertain.failed.len(), 1, "{uncertain:?}");
+    assert_eq!(desk.board.lock().unwrap().status, "done", "no active custom statuses: the built-in id");
+    assert_eq!(desk.failures_noted(&task), 2, "a different failure is noted");
+    assert!(desk.push().failed.is_empty());
+    assert_eq!(desk.fake.requests("POST /workspaces/w1/items/a1/notes"), 1);
+    assert_eq!(desk.board.lock().unwrap().notes.len(), 1);
+    assert!(desk.board.lock().unwrap().notes[0].contains("Shipped the export"));
+
+    let before = desk.fake.total();
+    desk.push();
+    assert_eq!(desk.fake.total(), before, "nothing left to write");
+}
+
+#[test]
+fn a_report_attaches_through_the_upload_flow_replaces_by_name_and_retries_a_failed_registration() {
+    let desk = Desk::new(Board { status: "todo".into(), version: 1, first_url_expired: true, ..Board::default() });
+    let task = desk.task(true);
+    let reports = tempfile::tempdir().unwrap();
+    let report = reports.path().join("SOW.pdf");
+    std::fs::write(&report, b"%PDF first").unwrap();
+    let attach = |file: &Path| queue_report(&|| desk.client(), &desk.store, desk.root.path(), &task, file);
+
+    assert!(attach(&report).unwrap().failed.is_empty());
+    {
+        let board = desk.board.lock().unwrap();
+        assert_eq!(board.attachments.len(), 1);
+        assert_eq!(board.attachments[0]["fileName"], "SOW.pdf");
+        assert_eq!(board.stored["items/a1/2-SOW.pdf"], b"%PDF first");
+        assert!(!board.key_leaked_to_storage);
+    }
+    assert_eq!(desk.fake.requests("POST /workspaces/w1/items/a1/attachments/upload-url"), 2, "an expired URL is replaced once");
+    assert_eq!(desk.fake.requests("PUT /storage/1") + desk.fake.requests("PUT /storage/2"), 2);
+
+    std::fs::write(&report, b"%PDF second, longer").unwrap();
+    assert!(attach(&report).unwrap().failed.is_empty());
+    {
+        let board = desk.board.lock().unwrap();
+        assert_eq!(board.attachments.len(), 1, "the same name is replaced, not duplicated");
+        assert_eq!(board.attachments[0]["fileSize"], 19);
+    }
+    assert_eq!(desk.fake.requests("POST /workspaces/w1/items/a1/attachments"), 1);
+    assert_eq!(desk.fake.requests("PATCH /workspaces/w1/items/a1/attachments/r1"), 1);
+
+    // A failed registration leaves the report queued for the next push.
+    let other = reports.path().join("Round2.pdf");
+    std::fs::write(&other, b"%PDF round two").unwrap();
+    desk.board.lock().unwrap().register_fails = true;
+    assert_eq!(attach(&other).unwrap().failed.len(), 1);
+    assert_eq!(desk.board.lock().unwrap().attachments.len(), 1);
+    assert_eq!(desk.failures_noted(&task), 1);
+    assert!(desk.push().failed.is_empty());
+    assert_eq!(desk.board.lock().unwrap().attachments.len(), 2);
+
+    let text = reports.path().join("notes.txt");
+    std::fs::write(&text, b"x").unwrap();
+    assert!(attach(&text).is_err(), "only a PDF is attached");
 }

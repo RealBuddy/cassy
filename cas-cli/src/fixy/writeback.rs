@@ -1,0 +1,392 @@
+//! Cassy to Fixy write-back for linked tasks (`external_ref` is
+//! `fixy:<workspace>/<item>`): the task's status, one note when it closes and
+//! SOW report attachments. `push` reconciles rather than reacts: it compares
+//! each linked task with what it last wrote, so a missed trigger or a failed
+//! write is retried by the next push (every `cas fixy sync`). Failures are
+//! left as one note on the task and never reach the Cassy close.
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use anyhow::Context;
+use cas_store::TaskStore;
+use cas_types::{Task, TaskStatus};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::sync::normalize;
+use super::{FixyClient, FixyError, WorkspaceStatus};
+use crate::config::Config;
+
+const STATE_FILE: &str = "fixy-writeback.json";
+const MAX_NOTE: usize = 1500;
+/// Fixy's upload limit.
+const MAX_UPLOAD: usize = 10 * 1024 * 1024;
+const REPORT_MIME: &str = "application/pdf";
+
+/// One push at a time per process; across processes a rare duplicate status
+/// write is harmless and the note and attachment are reconciled on Fixy.
+static PUSHING: Mutex<()> = Mutex::new(());
+
+/// What Fixy's status means for a Cassy status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Todo,
+    InProgress,
+    Done,
+}
+
+impl Role {
+    /// Blocked and cancelled have no Fixy equivalent; Fixy keeps its status.
+    fn of(status: TaskStatus) -> Option<Self> {
+        match status {
+            TaskStatus::Open => Some(Self::Todo),
+            TaskStatus::InProgress | TaskStatus::AwaitingMerge => Some(Self::InProgress),
+            TaskStatus::Closed => Some(Self::Done),
+            TaskStatus::Blocked | TaskStatus::Cancelled => None,
+        }
+    }
+
+    /// The status ID Fixy accepts when a workspace has no active custom statuses.
+    fn fallback(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+        }
+    }
+
+    /// Normalized IDs or names of a custom status that plays this role.
+    fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Todo => &["todo", "open", "backlog"],
+            Self::InProgress => &["inprogress", "doing", "started"],
+            Self::Done => &["done", "complete", "completed", "closed", "finished"],
+        }
+    }
+}
+
+/// What was last written for one linked task. A task never written for is
+/// as created from its Fixy item: open, so `Todo`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Linked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<Role>,
+    /// The close note is on Fixy.
+    #[serde(default)]
+    noted: bool,
+    /// The failure last left as a task note, so a repeat is not noted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    /// Reports waiting to be attached.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reports: Vec<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+pub struct PushReport {
+    /// `<task>: what was written`
+    pub done: Vec<String>,
+    /// `<task>: why a write failed`; each retries on the next push.
+    pub failed: Vec<String>,
+}
+
+#[derive(Default)]
+struct Outcome {
+    done: Vec<String>,
+    failed: Vec<String>,
+}
+
+/// The Fixy workspace and item a task is linked to.
+fn link(task: &Task) -> Option<(&str, &str)> {
+    task.external_ref.as_deref()?.strip_prefix("fixy:")?.split_once('/')
+}
+
+fn due(task: &Task, entry: &Linked) -> bool {
+    Role::of(task.status).is_some_and(|role| role != entry.status.unwrap_or(Role::Todo))
+        || (task.status == TaskStatus::Closed && !entry.noted)
+        || !entry.reports.is_empty()
+}
+
+fn load(cas_dir: &Path) -> BTreeMap<String, Linked> {
+    std::fs::read(cas_dir.join(STATE_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn save(cas_dir: &Path, state: &BTreeMap<String, Linked>) -> anyhow::Result<()> {
+    let path = cas_dir.join(STATE_FILE);
+    let temp = cas_dir.join(format!("{STATE_FILE}.{}.tmp", std::process::id()));
+    std::fs::write(&temp, serde_json::to_vec_pretty(state)?).with_context(|| format!("writing {}", temp.display()))?;
+    std::fs::rename(&temp, &path).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Write every linked task's pending changes to Fixy: all tasks, or only
+/// `only`. A task with nothing pending costs no request. `make_client` runs
+/// once, when the first task needs Fixy; if it fails, that is each such
+/// task's failure.
+pub fn push(
+    make_client: &dyn Fn() -> anyhow::Result<FixyClient>,
+    store: &dyn TaskStore,
+    cas_dir: &Path,
+    only: Option<&str>,
+) -> anyhow::Result<PushReport> {
+    let _serial = PUSHING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = load(cas_dir);
+    let tasks = match only {
+        Some(id) => vec![store.get(id)?],
+        None => store.list(None)?,
+    };
+    let (mut slot, mut statuses, mut report) = (None, BTreeMap::new(), PushReport::default());
+    for task in tasks {
+        let Some((workspace, item)) = link(&task) else { continue };
+        if !due(&task, state.get(&task.id).unwrap_or(&Linked::default())) {
+            continue;
+        }
+        let entry = state.entry(task.id.clone()).or_default();
+        let client: &mut anyhow::Result<FixyClient> = slot.get_or_insert_with(make_client);
+        let outcome = match client {
+            Ok(client) => push_task(client, &task, workspace, item, entry, &mut statuses),
+            Err(error) => Outcome { failed: vec![format!("{error:#}")], ..Outcome::default() },
+        };
+        report.done.extend(outcome.done.into_iter().map(|line| format!("{}: {line}", task.id)));
+        if outcome.failed.is_empty() {
+            entry.error = None;
+            continue;
+        }
+        let text = outcome.failed.join("; ");
+        if entry.error.as_deref() != Some(text.as_str()) {
+            let note = format!(
+                "[{}] Fixy write-back failed: {text}. It retries on the next `cas fixy sync`.",
+                Utc::now().format("%Y-%m-%d %H:%M")
+            );
+            match store.append_note(&task.id, &note) {
+                Ok(_) => entry.error = Some(text.clone()),
+                Err(error) => tracing::warn!(task = %task.id, %error, "Fixy write-back failure not noted on the task"),
+            }
+        }
+        report.failed.push(format!("{}: {text}", task.id));
+    }
+    save(cas_dir, &state)?;
+    Ok(report)
+}
+
+fn push_task(
+    client: &FixyClient,
+    task: &Task,
+    workspace: &str,
+    item: &str,
+    entry: &mut Linked,
+    statuses: &mut BTreeMap<String, Vec<WorkspaceStatus>>,
+) -> Outcome {
+    let mut outcome = Outcome::default();
+    if let Some(role) = Role::of(task.status).filter(|role| *role != entry.status.unwrap_or(Role::Todo)) {
+        match push_status(client, workspace, item, role, statuses) {
+            Ok(()) => {
+                entry.status = Some(role);
+                outcome.done.push(format!("Fixy status {}", role.fallback()));
+            }
+            Err(error) => outcome.failed.push(format!("status not updated: {error:#}")),
+        }
+    }
+    if task.status != TaskStatus::Closed {
+        entry.noted = false;
+    } else if !entry.noted {
+        match post_note(client, workspace, item, &close_message(task)) {
+            Ok(()) => {
+                entry.noted = true;
+                outcome.done.push("close note".to_owned());
+            }
+            Err(error) => outcome.failed.push(format!("close note not posted: {error:#}")),
+        }
+    }
+    for path in std::mem::take(&mut entry.reports) {
+        match attach(client, workspace, item, &path) {
+            Ok(name) => outcome.done.push(format!("attached {name}")),
+            Err(error) => {
+                outcome.failed.push(format!("{} not attached: {error:#}", path.display()));
+                entry.reports.push(path);
+            }
+        }
+    }
+    outcome
+}
+
+/// Set the item's status to the workspace's status for `role`, from the
+/// item's version just read. A 409 re-reads the item and reports; the write
+/// is not repeated here, so a change made in Fixy meanwhile is not overwritten.
+fn push_status(
+    client: &FixyClient,
+    workspace: &str,
+    item: &str,
+    role: Role,
+    statuses: &mut BTreeMap<String, Vec<WorkspaceStatus>>,
+) -> anyhow::Result<()> {
+    let target = status_id(client, workspace, role, statuses)?;
+    let current = client.item(workspace, item)?;
+    if current.status == target {
+        return Ok(());
+    }
+    let version = current.version.context("Fixy sent no item version, so nothing is written")?;
+    match client.write("PATCH", &["workspaces", workspace, "items", item], &json!({"status": target, "expectedVersion": version})) {
+        Ok(_) => Ok(()),
+        Err(FixyError::Conflict) => {
+            let now = client.item(workspace, item)?;
+            if now.status == target {
+                return Ok(());
+            }
+            anyhow::bail!(
+                "the Fixy item changed (version {version} to {}, status {}) before the update; it was not overwritten",
+                now.version.map_or_else(|| "unknown".to_owned(), |version| version.to_string()),
+                now.status
+            )
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The workspace's active status that plays `role`; Fixy's built-in ID when
+/// the workspace has no active custom statuses.
+fn status_id(
+    client: &FixyClient,
+    workspace: &str,
+    role: Role,
+    cache: &mut BTreeMap<String, Vec<WorkspaceStatus>>,
+) -> anyhow::Result<String> {
+    if !cache.contains_key(workspace) {
+        let found = client
+            .workspaces()?
+            .into_iter()
+            .find(|found| found.uid == workspace)
+            .with_context(|| format!("Fixy workspace {workspace} is not accessible"))?;
+        cache.insert(workspace.to_owned(), found.workspace_statuses);
+    }
+    let statuses = &cache[workspace];
+    if statuses.is_empty() {
+        return Ok(role.fallback().to_owned());
+    }
+    statuses
+        .iter()
+        .find(|status| role.aliases().contains(&normalize(&status.id).as_str()) || role.aliases().contains(&normalize(&status.name).as_str()))
+        .map(|status| status.id.clone())
+        .with_context(|| format!("no active status of Fixy workspace {workspace} means {}", role.fallback()))
+}
+
+fn close_message(task: &Task) -> String {
+    let reason = task.close_reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()).unwrap_or("Work complete.");
+    let mut message = format!("Cassy update: task closed. {reason}");
+    let cut = message.char_indices().nth(MAX_NOTE).map(|(end, _)| end);
+    if let Some(end) = cut {
+        message.truncate(end);
+        message.push('…');
+    }
+    message
+}
+
+/// Post `message` unless the item already carries it: a retried close, or an
+/// earlier post whose outcome was unknown, must not add a second note.
+fn post_note(client: &FixyClient, workspace: &str, item: &str, message: &str) -> anyhow::Result<()> {
+    let segments = ["workspaces", workspace, "items", item, "notes"];
+    let posted = client.list(&segments)?.iter().any(|note| {
+        note.as_object().is_some_and(|fields| fields.values().any(|value| value.as_str().is_some_and(|text| text.trim() == message.trim())))
+    });
+    if !posted {
+        client.write("POST", &segments, &json!({"message": message}))?;
+    }
+    Ok(())
+}
+
+/// Queue the PDF at `file` to be attached to the Fixy item `task_id` is
+/// linked to, then push it. Attaching again under the same file name
+/// replaces the earlier attachment.
+pub fn queue_report(
+    make_client: &dyn Fn() -> anyhow::Result<FixyClient>,
+    store: &dyn TaskStore,
+    cas_dir: &Path,
+    task_id: &str,
+    file: &Path,
+) -> anyhow::Result<PushReport> {
+    let task = store.get(task_id)?;
+    anyhow::ensure!(link(&task).is_some(), "{task_id} is not linked to a Fixy item");
+    let file = std::fs::canonicalize(file).with_context(|| format!("reading {}", file.display()))?;
+    anyhow::ensure!(
+        file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")),
+        "{} is not a PDF",
+        file.display()
+    );
+    {
+        let _serial = PUSHING.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = load(cas_dir);
+        let entry = state.entry(task_id.to_owned()).or_default();
+        if !entry.reports.contains(&file) {
+            entry.reports.push(file);
+        }
+        save(cas_dir, &state)?;
+    }
+    push(make_client, store, cas_dir, Some(task_id))
+}
+
+/// Upload `path` and attach it to the item, replacing the attachment of the
+/// same name when there is one. Returns the attachment's name.
+fn attach(client: &FixyClient, workspace: &str, item: &str, path: &Path) -> anyhow::Result<String> {
+    let name = path.file_name().and_then(|name| name.to_str()).context("the report has no file name")?.to_owned();
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    anyhow::ensure!(!bytes.is_empty() && bytes.len() <= MAX_UPLOAD, "a report must be 1 byte to 10 MiB, this is {} bytes", bytes.len());
+    let file_path = upload(client, workspace, item, &name, &bytes)?;
+    let collection = ["workspaces", workspace, "items", item, "attachments"];
+    let existing = client.list(&collection)?.into_iter().find(|attachment| attachment["fileName"].as_str() == Some(name.as_str()));
+    let mut body = json!({"fileUrl": file_path, "fileSize": bytes.len(), "mimeType": REPORT_MIME});
+    match existing {
+        Some(attachment) => {
+            let id = attachment["id"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| attachment["id"].as_u64().map(|id| id.to_string()))
+                .context("the existing attachment has no id")?;
+            client.write("PATCH", &["workspaces", workspace, "items", item, "attachments", &id], &body)?;
+        }
+        None => {
+            body["fileName"] = json!(name);
+            client.write("POST", &collection, &body)?;
+        }
+    }
+    Ok(name)
+}
+
+/// Request an upload URL and PUT the bytes; the URL expires, so a refused
+/// one is replaced once. Returns the stored file's path for registration.
+fn upload(client: &FixyClient, workspace: &str, item: &str, name: &str, bytes: &[u8]) -> anyhow::Result<String> {
+    let segments = ["workspaces", workspace, "items", item, "attachments", "upload-url"];
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let grant = client.write("POST", &segments, &json!({"fileName": name, "mimeType": REPORT_MIME, "fileSize": bytes.len()}))?;
+        let url = grant["uploadUrl"].as_str().context("Fixy sent no uploadUrl")?;
+        let file_path = grant["filePath"].as_str().context("Fixy sent no filePath")?;
+        match client.put_upload(url, REPORT_MIME, bytes) {
+            Ok(()) => return Ok(file_path.to_owned()),
+            Err(FixyError::UploadRejected(_)) if attempt < 2 => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// After a task tool call changed `task_id`: if the task is linked to Fixy
+/// and has something to write, write it in the background. Never blocks or
+/// fails the caller; a failure is noted on the task and retried by the next
+/// `cas fixy sync`.
+pub fn after_task_change(cas_dir: &Path, task_id: &str) {
+    let Ok(store) = crate::store::open_task_store(cas_dir) else { return };
+    let Ok(task) = store.get(task_id) else { return };
+    if link(&task).is_none() || !due(&task, load(cas_dir).get(task_id).unwrap_or(&Linked::default())) {
+        return;
+    }
+    let (cas_dir, task_id) = (cas_dir.to_owned(), task_id.to_owned());
+    std::thread::spawn(move || {
+        let Ok(config) = Config::load(&cas_dir) else { return };
+        let Ok(store) = crate::store::open_task_store(&cas_dir) else { return };
+        if let Err(error) = push(&|| super::client(&cas_dir, &config), &*store, &cas_dir, Some(&task_id)) {
+            tracing::warn!(task = %task_id, %error, "Fixy write-back failed");
+        }
+    });
+}
