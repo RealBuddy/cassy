@@ -154,16 +154,26 @@ pub fn task_issue_refs(task: &Task, default_repo: Option<&str>) -> Vec<IssueRef>
 /// What task create does about a task's cited issues.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExternalRefHint {
-    /// The brief explicitly marks exactly one issue as fixed: record it as `external_ref`.
+    /// The brief binds exactly one issue: record it as `external_ref`.
     Set {
         url: String,
         issue: String,
+        binding: IssueBinding,
     },
     /// Issues are cited, but none has one explicit closing binding: suggest setting it.
     Suggest {
         issues: Vec<String>,
     },
     None,
+}
+
+/// Why a brief binds an issue to its task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueBinding {
+    /// The title names the issue as the task's intake; the brief may only investigate it.
+    Title,
+    /// The brief says `Fixes #N` or `Closes #N`.
+    ClosingKeyword,
 }
 
 /// The `external_ref` a new task should carry. Ownership comes from an
@@ -185,21 +195,28 @@ pub fn external_ref_hint(
         }
     }
 
-    let mut closing_refs = title_binding_refs(title, default_repo);
-    for issue in closing_issue_refs(title, default_repo) {
-        if !closing_refs.contains(&issue) {
-            closing_refs.push(issue);
+    let title_refs = title_binding_refs(title, default_repo);
+    let mut keyword_refs = closing_issue_refs(title, default_repo);
+    for issue in closing_issue_refs(description, default_repo) {
+        if !keyword_refs.contains(&issue) {
+            keyword_refs.push(issue);
         }
     }
-    for issue in closing_issue_refs(description, default_repo) {
-        if !closing_refs.contains(&issue) {
-            closing_refs.push(issue);
+    let mut closing_refs = title_refs;
+    for issue in &keyword_refs {
+        if !closing_refs.contains(issue) {
+            closing_refs.push(issue.clone());
         }
     }
     if let [issue] = closing_refs.as_slice() {
         return ExternalRefHint::Set {
             url: issue_url(issue),
             issue: issue.display(),
+            binding: if keyword_refs.contains(issue) {
+                IssueBinding::ClosingKeyword
+            } else {
+                IssueBinding::Title
+            },
         };
     }
     for issue in closing_refs {
@@ -295,9 +312,13 @@ fn closing_issue_refs(text: &str, default_repo: Option<&str>) -> Vec<IssueRef> {
 /// The receipt line for an [`ExternalRefHint`], empty for none.
 pub fn external_ref_hint_note(hint: &ExternalRefHint) -> String {
     match hint {
-        ExternalRefHint::Set { url, issue } => format!(
+        ExternalRefHint::Set { url, issue, binding: IssueBinding::ClosingKeyword } => format!(
             "\n\n🔗 external_ref set to {url}: the brief explicitly marks {issue} as fixed. Release and doctor \
              issue checks use it to tell when the issue has shipped."
+        ),
+        ExternalRefHint::Set { url, issue, binding: IssueBinding::Title } => format!(
+            "\n\n🔗 external_ref set to {url}: the title names {issue} as this task's issue; the brief does not \
+             say it is fixed. Release and doctor issue checks use it to tell when the issue has shipped."
         ),
         ExternalRefHint::Suggest { issues } => format!(
             "\n\n🔗 This task cites {} but has no external_ref. If it fixes one of them, set \
@@ -870,6 +891,7 @@ mod tests {
             ExternalRefHint::Set {
                 url: "https://github.com/Richards-LLC/cassy/issues/1210".into(),
                 issue: "Richards-LLC/cassy#1210".into(),
+                binding: IssueBinding::ClosingKeyword,
             }
         );
         assert_eq!(
@@ -904,10 +926,31 @@ mod tests {
                 ExternalRefHint::Set {
                     url: expected,
                     issue: format!("Richards-LLC/cassy#{number}"),
+                    binding: IssueBinding::Title,
                 },
                 "{title}"
             );
         }
+        let diagnosis = external_ref_hint(
+            "Diagnose quiet-gated supervisor directives (GH #2582)",
+            "Unresolved. Read-only diagnosis before any edit.",
+            None,
+            Some(REPO),
+        );
+        let fixing = external_ref_hint(
+            "Diagnose quiet-gated supervisor directives (GH #2582)",
+            "Fixes #2582.",
+            None,
+            Some(REPO),
+        );
+        assert!(matches!(
+            (&diagnosis, &fixing),
+            (
+                ExternalRefHint::Set { binding: IssueBinding::Title, .. },
+                ExternalRefHint::Set { binding: IssueBinding::ClosingKeyword, .. }
+            )
+        ));
+        assert_ne!(external_ref_hint_note(&diagnosis), external_ref_hint_note(&fixing));
         assert!(matches!(
             external_ref_hint("Mention GH #1219 in the middle", "", None, Some(REPO)),
             ExternalRefHint::Suggest { .. }
