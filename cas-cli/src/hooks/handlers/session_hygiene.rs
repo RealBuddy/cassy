@@ -496,7 +496,12 @@ pub struct MainCheckoutDrift {
 fn origin_default_branch(repo: &Path) -> Option<String> {
     if let Some(head) = git_value(
         repo,
-        &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
     ) {
         return head.strip_prefix("origin/").map(str::to_string);
     }
@@ -505,7 +510,12 @@ fn origin_default_branch(repo: &Path) -> Option<String> {
         .find(|name| {
             git_value(
                 repo,
-                &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{name}")],
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/remotes/origin/{name}"),
+                ],
             )
             .is_some()
         })
@@ -535,10 +545,23 @@ fn move_onto_upstream(repo: &Path, default_branch: &str, upstream: &str, on_bran
     }
     git_succeeds(
         repo,
-        &["-c", "core.hooksPath=/dev/null", "switch", "--quiet", default_branch],
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "switch",
+            "--quiet",
+            default_branch,
+        ],
     ) && git_succeeds(
         repo,
-        &["-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--quiet", upstream],
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "merge",
+            "--ff-only",
+            "--quiet",
+            upstream,
+        ],
     )
 }
 
@@ -552,9 +575,12 @@ pub fn sync_main_checkout(cas_root: &Path) -> Option<MainCheckoutDrift> {
     let repo = main_worktree_path(cas_root)?;
     let default_branch = origin_default_branch(&repo)?;
     let upstream = format!("origin/{default_branch}");
-    let behind: usize = git_value(&repo, &["rev-list", "--count", &format!("HEAD..{upstream}")])?
-        .parse()
-        .ok()?;
+    let behind: usize = git_value(
+        &repo,
+        &["rev-list", "--count", &format!("HEAD..{upstream}")],
+    )?
+    .parse()
+    .ok()?;
     let current = git_value(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     if current.as_deref() == Some(default_branch.as_str()) && behind == 0 {
         return None;
@@ -692,8 +718,8 @@ const WIP_BANNER_MAX_ENTRIES: usize = 20;
 /// cas_root cannot be resolved. A clean main checkout that is on another
 /// branch or behind `origin` is first moved onto `origin/<default branch>`
 /// ([`sync_main_checkout`]); one that cannot be moved gets a leading line
-/// naming its branch and how many commits it is behind. The banner is best-effort and must never fail a
-/// session start.
+/// naming its branch and how many commits it is behind. The banner is
+/// best-effort and must never fail a session start.
 ///
 /// The banner caps itself at [`WIP_BANNER_MAX_ENTRIES`] inline rows and
 /// forwards the overflow count to `gc_report` so the supervisor can
@@ -1861,7 +1887,10 @@ mod tests {
                 run_git(&checkout, &["rev-parse", "origin/main"]),
                 "{start}"
             );
-            run_git(&checkout, &["rev-parse", "--verify", "refs/heads/release/old"]);
+            run_git(
+                &checkout,
+                &["rev-parse", "--verify", "refs/heads/release/old"],
+            );
             assert_eq!(sync_main_checkout(&cas_root), None, "{start}");
         }
     }
