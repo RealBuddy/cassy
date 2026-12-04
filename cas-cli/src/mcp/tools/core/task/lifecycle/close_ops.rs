@@ -9115,8 +9115,11 @@ impl CasCore {
                 let verification_type = required_verification_type(task.task_type);
                 let verifier_agent = "task-verifier";
 
-                // Get the appropriate verification (by type for epics, any for tasks)
-                let task_wide_latest = if is_epic {
+                // Get the appropriate verification (by type for epics, any for tasks).
+                // A bound report gate already carries its exact verdict.
+                let task_wide_latest = if report_gate.approval().is_some() {
+                    Ok(None)
+                } else if is_epic {
                     verification_store.get_latest_for_task_by_type(&req.id, verification_type)
                 } else {
                     verification_store.get_latest_for_task(&req.id)
@@ -9210,7 +9213,8 @@ impl CasCore {
                 // exists. Used below to decide whether to persist a fresh
                 // dispatch-request marker so the close attempt is durably
                 // observable instead of fire-and-forget.
-                let had_prior_verification = matches!(&task_wide_latest, Ok(Some(_)));
+                let had_prior_verification = report_gate.approval().is_some()
+                    || matches!(&task_wide_latest, Ok(Some(_)));
 
                 // A verdict authorizes only the exact durable proof cycle it
                 // resolved. Task-wide rows remain readable for legacy timeout
