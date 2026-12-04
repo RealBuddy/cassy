@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::bounded_process::{Deadline, run_command};
 use crate::mcp::CasCore;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Retry {
     pub task: String,
     pub worktree: String,
@@ -37,6 +37,10 @@ pub(crate) struct Retry {
     pub ci_rerun: Vec<u64>,
     #[serde(default)]
     pub fast_lane: bool,
+    /// GH #2833: the target's PR head whose in-flight gate run or QA walk
+    /// queued this merge; it lands once that run finishes.
+    #[serde(default)]
+    pub gate_hold: Option<String>,
 }
 
 pub(crate) const CI_CANCELLED_STOP: &str =
@@ -63,7 +67,9 @@ pub(crate) fn arm(root: &Path, request: &Retry) -> Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
     serde_json::to_writer(std::io::Write::by_ref(&mut temporary), request)?;
     temporary.as_file().sync_all()?;
-    if crate::factory_delivery_wake::full_sha(&request.ci_sha)
+    // A gate hold waits on the target's run, not this delivery's own CI.
+    if request.gate_hold.is_none()
+        && crate::factory_delivery_wake::full_sha(&request.ci_sha)
         && let Ok(supervisor) = crate::store::open_agent_store(root)?.get(&request.supervisor)
     {
         crate::factory_delivery_wake::arm_task_id(root, &request.task, &request.supervisor);
@@ -225,6 +231,7 @@ pub async fn retry_pending(root: &Path, session: &str) -> Result<()> {
     if lock.try_lock_exclusive().is_err() {
         return Ok(());
     }
+    let mut requests = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
         let path = match entry {
             Ok(entry) => entry.path(),
@@ -254,7 +261,25 @@ pub async fn retry_pending(root: &Path, session: &str) -> Result<()> {
         if request.session != session {
             continue;
         }
-        match attempt(root, &request).await {
+        requests.push((path, request));
+    }
+    // GH #2833: decide each held target's release once, before any merge.
+    // The batch's first push starts a new run; that run must not re-hold the
+    // rest of the batch.
+    let mut released = std::collections::HashMap::new();
+    for (_, request) in &requests {
+        if request.gate_hold.is_some() {
+            released.entry((request.repo.clone(), request.target.clone())).or_insert_with(|| {
+                crate::mcp::tools::core::workflow::gate_hold::in_flight(root, &request.repo, &request.target).is_none()
+            });
+        }
+    }
+    for (path, request) in requests {
+        let gate_released = released.get(&(request.repo.clone(), request.target.clone())) == Some(&true);
+        if request.gate_hold.is_some() && !gate_released && !expired(&request) {
+            continue;
+        }
+        match attempt(root, &request, gate_released).await {
             Ok(false) => {}
             Ok(true) => {
                 // A newer supervisor request may have replaced this file while
@@ -318,7 +343,22 @@ fn current_supervisor(
         .cloned()
 }
 
-async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
+fn expired(request: &Retry) -> bool {
+    request.armed_at.is_none_or(|start| chrono::Utc::now() - start >= chrono::Duration::hours(2))
+}
+
+/// GH #2833: one notice when a CI-green retry joins its target's gate-run queue.
+fn hold_notice(root: &Path, request: &Retry, detail: &str) -> Result<()> {
+    let key = format!("merge-gate-hold:{}:{}", request.task, request.sha);
+    crate::store::open_prompt_queue_store(root)?.enqueue_idempotent(
+        &key, "supervisor", detail, Some(&request.session),
+        Some("Merge queued behind a gate run"), Some(cas_store::NotificationPriority::Normal),
+        &key, Some(&cas_store::QueueOrigin::Daemon),
+    )?;
+    Ok(())
+}
+
+async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bool> {
     let agents = crate::store::open_agent_store(root)?;
     let supervisor = match agents.get(&request.supervisor) {
         Ok(supervisor) => supervisor,
@@ -373,10 +413,7 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
     if task.status != cas_types::TaskStatus::AwaitingMerge
         || task.deliverables.factory_branch_anchor.as_deref() != Some(&request.sha)
     { return Ok(true); }
-    if request
-        .armed_at
-        .is_none_or(|start| chrono::Utc::now() - start >= chrono::Duration::hours(2))
-    {
+    if expired(request) {
         notice(
             root,
             request,
@@ -449,13 +486,21 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             request.allow_trunk,
             request.cleanup,
             Some(request),
+            None,
+            gate_released,
         )
         .await;
+    let refused = result.as_ref().err().and_then(|error| error.data.as_ref())
+        .and_then(|data| data["reason"].as_str()).map(str::to_owned);
     match result {
         // CI may change again between the poll and admission. Leave that
         // refused request queued, preserving the fresh exact-SHA check.
-        Err(error) if error.data.as_ref().and_then(|data| data["reason"].as_str())
-            == Some(CI_PENDING_RETRY_ARMED) => Ok(false),
+        Err(_) if refused.as_deref() == Some(CI_PENDING_RETRY_ARMED) => Ok(false),
+        // Admission re-armed this intent behind its target's in-flight run.
+        Err(error) if refused.as_deref() == Some(crate::mcp::tools::core::workflow::gate_hold::GATE_HOLD_QUEUED) => {
+            hold_notice(root, request, &error.message)?;
+            Ok(false)
+        }
         Err(error) => {
             notice(
                 root,
@@ -541,7 +586,7 @@ async fn reopened_merge_intent_retires_without_worker_blocker_cas_ae2c() {
     let request = Retry { task: task.id, worktree: "worker".into(), branch: "factory/worker".into(),
         sha: "a".repeat(40), ci_sha: "a".repeat(40), target: "epic/train".into(), repo: temp.path().into(),
         supervisor: supervisor.id, session: "ci-retry".into(), force: false, allow_trunk: false,
-        cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false };
-    assert!(attempt(&root, &request).await.unwrap());
+        cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false, gate_hold: None };
+    assert!(attempt(&root, &request, false).await.unwrap());
     assert!(crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap().is_empty());
 }
