@@ -110,6 +110,11 @@ fn codex_servers(codex_dir: &Path) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// The contradiction for a registered server on the removed list; such a server is never seeded.
+fn removed_server(name: &str, source: String) -> Option<Contradiction> {
+    removed_mcp::find(name).map(|removed| Contradiction { kind: ContradictionKind::ForbiddenMcpRegistered, source, detail: removed.detail() })
+}
+
 /// Build the manifest the sources describe and every contradiction among them.
 /// `home` holds the user's `.cas` and `.codex`; `user_proxy_config` is the
 /// user-level proxy file.
@@ -146,13 +151,8 @@ pub fn seed(project_root: &Path, home: Option<&Path>, user_proxy_config: Option<
     }
     for (label, names) in &registrations {
         for name in names.iter().filter(|name| !CASSY_SERVERS.contains(&name.as_str())) {
-            // A removed server is reported, never seeded as a tool agents may use.
-            if let Some(removed) = removed_mcp::find(name) {
-                contradictions.push(Contradiction {
-                    kind: ContradictionKind::ForbiddenMcpRegistered,
-                    source: format!("{label}.{name}"),
-                    detail: removed.detail(),
-                });
+            if let Some(found) = removed_server(name, format!("{label}.{name}")) {
+                contradictions.push(found);
                 continue;
             }
             let tool = tools.entry(name.clone()).or_default();
@@ -165,6 +165,10 @@ pub fn seed(project_root: &Path, home: Option<&Path>, user_proxy_config: Option<
 
     let proxy = proxy_facts(project_root, user_proxy_config);
     for (name, (source, command)) in &proxy.servers {
+        if let Some(found) = removed_server(name, format!("{source}#servers.{name}")) {
+            contradictions.push(found);
+            continue;
+        }
         let tool = tools.entry(name.clone()).or_default();
         tool.surface = tool.surface.max(Level::Proxied);
         if tool.purpose.is_empty() {
@@ -241,7 +245,7 @@ pub fn init(project_root: &Path, home: Option<&Path>, user_proxy_config: Option<
 }
 
 /// The user-level proxy config path, when the proxy is built in.
-fn user_proxy_config() -> Option<PathBuf> {
+pub(super) fn user_proxy_config() -> Option<PathBuf> {
     #[cfg(feature = "mcp-proxy")]
     {
         cmcp_core::config::Scope::User.config_path().ok()
@@ -385,7 +389,11 @@ url = "https://admin.example/mcp"
         write(root, ".cas/config.toml", "[factory]\nworker_denied_clis = [\"gh\"]\nworker_denied_mcp_tools = [\"*vercel*\", \"mcp__github__*\"]\n");
         write(home.path(), ".cas/config.toml", "[factory]\n");
         write(root, ".mcp.json", r#"{"mcpServers":{"context7":{"command":"npx"},"neon":{"command":"npx"}}}"#);
-        write(root, ".cas/proxy.toml", "[servers.canva]\ntransport = \"stdio\"\ncommand = \"https\"\n");
+        write(
+            root,
+            ".cas/proxy.toml",
+            "[servers.canva]\ntransport = \"stdio\"\ncommand = \"https\"\n\n[servers.context7]\ntransport = \"http\"\nurl = \"https://mcp.context7.com/mcp\"\n",
+        );
         write(root, ".claude/skills/neon-database/SKILL.md", NEON_SKILL);
 
         let report = init(root, Some(home.path()), None).unwrap();
@@ -399,9 +407,9 @@ url = "https://admin.example/mcp"
                 (ContradictionKind::ForbiddenMcpRegistered, ".mcp.json#mcpServers.context7"),
                 (ContradictionKind::ForbiddenMcpRegistered, ".mcp.json#mcpServers.neon"),
                 (ContradictionKind::MalformedProxyServer, ".cas/proxy.toml#servers.canva"),
+                (ContradictionKind::ForbiddenMcpRegistered, ".cas/proxy.toml#servers.context7"),
             ]
         );
-        // A removed server is flagged, never seeded as a tool agents may use.
         let manifest = ToolsManifest::load(&root.join(".cas")).unwrap().unwrap();
         assert!(!manifest.tools.contains_key("context7"));
     }

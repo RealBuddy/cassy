@@ -63,15 +63,27 @@ impl Plan {
     }
 }
 
+/// How a config file lists its MCP servers.
+#[derive(Clone, Copy)]
+enum Format {
+    /// Claude's JSON: `mcpServers` at the top and under each project.
+    Json,
+    /// A TOML table of servers: Codex's `mcp_servers`, the proxy's `servers`.
+    Toml(&'static str),
+}
+
 /// What dropping the removed servers from `file` would do; `None` when it registers none.
-pub fn plan(file: &Path) -> Result<Option<Plan>> {
+fn plan(file: &Path, format: Format) -> Result<Option<Plan>> {
     let modified = std::fs::metadata(file).and_then(|metadata| metadata.modified()).ok();
     let original = ifs::read_capped(file)?;
-    let toml = file.extension().is_some_and(|extension| extension == "toml");
     // The parse errors are dropped: a TOML one quotes the offending line, which may hold a credential.
-    let stripped = if toml { strip_toml(&original) } else { strip_json(&original) };
-    let (rewritten, names) = stripped
-        .ok_or_else(|| anyhow!("invalid {} in {}", if toml { "TOML" } else { "JSON" }, file.display()))?;
+    let stripped = match format {
+        Format::Json => strip_json(&original),
+        Format::Toml(table) => strip_toml(&original, table),
+    };
+    let (rewritten, names) = stripped.ok_or_else(|| {
+        anyhow!("invalid {} in {}", if matches!(format, Format::Json) { "JSON" } else { "TOML" }, file.display())
+    })?;
     if names.is_empty() {
         return Ok(None);
     }
@@ -83,33 +95,40 @@ pub fn plan(file: &Path) -> Result<Option<Plan>> {
 }
 
 /// The config files that can register an MCP server for this project or this
-/// user: the project's `.mcp.json` and Codex config, Claude's `.claude.json`
-/// for the default profile and each account, and the Codex configs (the shared
-/// base the accounts link to, and any account that keeps its own).
-fn config_files(project_root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
-    let mut files = vec![project_root.join(".mcp.json"), project_root.join(".codex/config.toml")];
+/// user: the project's `.mcp.json`, Codex config and proxy config, the user's
+/// proxy config, Claude's `.claude.json` for the default profile and each
+/// account, and the Codex configs (the shared base the accounts link to, and
+/// any account that keeps its own).
+fn config_files(project_root: &Path, home: Option<&Path>, user_proxy: Option<&Path>) -> Vec<(PathBuf, Format)> {
+    let (codex, proxy) = (Format::Toml("mcp_servers"), Format::Toml("servers"));
+    let mut files = vec![
+        (project_root.join(".mcp.json"), Format::Json),
+        (project_root.join(".codex/config.toml"), codex),
+        (project_root.join(".cas/proxy.toml"), proxy),
+    ];
+    files.extend(user_proxy.map(|file| (file.to_path_buf(), proxy)));
     if let Some(home) = home {
-        files.push(home.join(".claude.json"));
-        files.push(Provider::Codex.base_dir(home).join("config.toml"));
-        for (provider, name) in [(Provider::Claude, ".claude.json"), (Provider::Codex, "config.toml")] {
+        files.push((home.join(".claude.json"), Format::Json));
+        files.push((Provider::Codex.base_dir(home).join("config.toml"), codex));
+        for (provider, name, format) in [(Provider::Claude, ".claude.json", Format::Json), (Provider::Codex, "config.toml", codex)] {
             let homes = accounts::discover(provider, home).unwrap_or_default();
-            files.extend(homes.into_iter().map(|account| account.path.join(name)));
+            files.extend(homes.into_iter().map(|account| (account.path.join(name), format)));
         }
     }
-    files.sort();
-    files.dedup();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
     // A symlink is another file's business: the Codex accounts link to the shared base, which is listed.
-    files.retain(|file| ifs::is_regular_file(file));
+    files.retain(|(file, _)| ifs::is_regular_file(file));
     files
 }
 
 /// Every config file for this project and user that registers a removed
 /// server, and a note for each file that could not be read.
-pub fn scan(project_root: &Path, home: Option<&Path>) -> (Vec<Plan>, Vec<String>) {
+pub fn scan(project_root: &Path, home: Option<&Path>, user_proxy: Option<&Path>) -> (Vec<Plan>, Vec<String>) {
     let mut plans = Vec::new();
     let mut unreadable = Vec::new();
-    for file in config_files(project_root, home) {
-        match plan(&file) {
+    for (file, format) in config_files(project_root, home, user_proxy) {
+        match plan(&file, format) {
             Ok(Some(found)) => plans.push(found),
             Ok(None) => {}
             Err(error) => unreadable.push(format!("{error:#}")),
@@ -118,12 +137,12 @@ pub fn scan(project_root: &Path, home: Option<&Path>) -> (Vec<Plan>, Vec<String>
     (plans, unreadable)
 }
 
-/// `text` without the removed members of its `mcp_servers` table, edited in
+/// `text` without the removed members of its `table` of servers, edited in
 /// place so comments, order and every other table stay as written.
-fn strip_toml(text: &str) -> Option<(String, Vec<String>)> {
+fn strip_toml(text: &str, table: &str) -> Option<(String, Vec<String>)> {
     let mut document: toml_edit::DocumentMut = text.parse().ok()?;
     let mut removed = Vec::new();
-    if let Some(servers) = document.get_mut("mcp_servers").and_then(|item| item.as_table_like_mut()) {
+    if let Some(servers) = document.get_mut(table).and_then(|item| item.as_table_like_mut()) {
         let names: Vec<String> = servers
             .iter()
             .map(|(name, _)| name.to_string())
@@ -137,8 +156,8 @@ fn strip_toml(text: &str) -> Option<(String, Vec<String>)> {
     Some((document.to_string(), removed))
 }
 
-/// `text` without the removed members of its top-level `mcpServers` object.
-/// Only those members' bytes (and the comma beside them) are cut: a
+/// `text` without the removed members of its `mcpServers` objects, the
+/// top-level one and each project's. Only those members' bytes (and the comma beside them) are cut: a
 /// round-trip through a JSON value would rewrite the escapes, spacing and
 /// number forms of everything else in a file the harness owns.
 fn strip_json(text: &str) -> Option<(String, Vec<String>)> {
@@ -165,22 +184,38 @@ struct Member {
     end: usize,
 }
 
+/// Where each `mcpServers` object of a Claude config opens: the top-level
+/// one and each entry of `projects` (any other nesting is not a registration).
+fn server_objects(text: &str) -> Vec<usize> {
+    let named = |list: &[Member], key: &str| -> Vec<usize> {
+        list.iter().filter(|member| member.key == key).map(|member| member.value).collect()
+    };
+    let top = members(text, skip_space(text.as_bytes(), 0)).unwrap_or_default();
+    let mut opens = named(&top, "mcpServers");
+    for projects in named(&top, "projects") {
+        for project in members(text, projects).unwrap_or_default() {
+            opens.extend(named(&members(text, project.value).unwrap_or_default(), "mcpServers"));
+        }
+    }
+    opens
+}
+
 /// The first removed `mcpServers` member, and the bytes to cut so its
 /// neighbours keep their commas and layout.
 fn next_removal(text: &str) -> Option<(String, Range<usize>)> {
     let bytes = text.as_bytes();
-    let top = members(text, skip_space(bytes, 0))?;
-    let servers = top.iter().find(|member| member.key == "mcpServers")?;
-    let list = members(text, servers.value)?;
-    let index = list.iter().position(|member| find(&member.key).is_some())?;
-    let cut = if index > 0 {
-        list[index - 1].end..list[index].end
-    } else if list.len() > 1 {
-        list[0].start..list[1].start
-    } else {
-        (servers.value + 1)..skip_space(bytes, list[0].end)
-    };
-    Some((list[index].key.clone(), cut))
+    server_objects(text).into_iter().find_map(|open| {
+        let list = members(text, open)?;
+        let index = list.iter().position(|member| find(&member.key).is_some())?;
+        let cut = if index > 0 {
+            list[index - 1].end..list[index].end
+        } else if list.len() > 1 {
+            list[0].start..list[1].start
+        } else {
+            (open + 1)..skip_space(bytes, list[0].end)
+        };
+        Some((list[index].key.clone(), cut))
+    })
 }
 
 /// The members of the JSON object that opens at `open`. `text` is valid JSON.
@@ -285,8 +320,8 @@ mod tests {
             ("{\"mcpServers\":{\"b\":2, \"neon\": [1,{\"q\":\"\\\"}\"}] }}", "{\"mcpServers\":{\"b\":2 }}", 1),
             ("{\n  \"mcpServers\": {\n    \"context7\": {}\n  }\n}\n", "{\n  \"mcpServers\": {}\n}\n", 1),
             ("{\n  \"mcpServers\": {\n    \"neon\": 1,\n    \"vercel\": 2,\n    \"keep\": 3,\n    \"Context7-docs\": 4\n  }\n}", "{\n  \"mcpServers\": {\n    \"keep\": 3\n  }\n}", 3),
-            // A project-scoped table or a non-ASCII escape is another file's business.
-            ("{\"projects\":{\"p\":{\"mcpServers\":{\"context7\":{}}}},\"note\":\"\\u2192\"}", "{\"projects\":{\"p\":{\"mcpServers\":{\"context7\":{}}}},\"note\":\"\\u2192\"}", 0),
+            // Each project's table is cut too; any other nesting is not a registration.
+            ("{\"other\":{\"mcpServers\":{\"neon\":{}}},\"projects\":{\"p\":{\"mcpServers\":{\"context7\":{},\"k\":1}},\"q\":{\"mcpServers\":{\"neon\":{}}}}}", "{\"other\":{\"mcpServers\":{\"neon\":{}}},\"projects\":{\"p\":{\"mcpServers\":{\"k\":1}},\"q\":{\"mcpServers\":{}}}}", 2),
         ];
         for (before, after, count) in cases {
             let (text, removed) = strip_json(before).unwrap();
