@@ -11,9 +11,6 @@ use crate::coordination::external_work::{
     SqliteRequestJournal, VioletThreadResolver,
 };
 
-/// cas-6628: how often an idle daemon replays the journal for a held claim due
-/// to renew. The job runs every loop pass; a lease is 300 s and a renewal is
-/// due every 100 s, so five seconds of lag costs nothing.
 const RENEW_CHECK_EVERY_MS: i64 = 5_000;
 static NEXT_RENEW_CHECK_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
@@ -27,11 +24,6 @@ fn renew_check_due(now_ms: i64) -> bool {
 }
 
 // gate[W-67 watchdog]: External-work reconcile against Cloud and Violet
-/// Settle journaled thread work for the factory's live supervisor, and renew
-/// the Slack thread claims it holds (cas-6628): Cloud's claim is a 300 s idle
-/// lease, so a supervisor quiet for that long would lose owner routing. A
-/// renewal is the time-critical remote call and goes first; at most one remote
-/// operation runs per job.
 pub(crate) fn reconcile_due(cas_dir: &Path, supervisor_name: &str) -> Result<usize, String> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let journal = SqliteRequestJournal::open(cas_dir).map_err(|error| error.to_string())?;
@@ -46,15 +38,11 @@ pub(crate) fn reconcile_due(cas_dir: &Path, supervisor_name: &str) -> Result<usi
     }
 
     use crate::store::AgentStore;
-    // The daemon is not an MCP session, so it acts for the factory's live
-    // supervisor by registry presence rather than by a session id.
     let Some(presence) = super::violet_activity::supervisor_presence(cas_dir, supervisor_name) else {
         return Ok(0);
     };
     let agents = crate::store::open_agent_store(cas_dir).map_err(|error| error.to_string())?;
     let agent = agents.get(&presence.agent_id).map_err(|error| error.to_string())?;
-    // A shut-down registration that still has a process counts as present, but
-    // it ended the supervisor's claims: nothing renews on its behalf.
     if agent.status == crate::types::AgentStatus::Shutdown {
         return Ok(0);
     }
@@ -67,7 +55,6 @@ pub(crate) fn reconcile_due(cas_dir: &Path, supervisor_name: &str) -> Result<usi
         .clone()
         .filter(|token| !token.is_empty())
         .ok_or_else(|| "external-work reconciliation requires Cassy Cloud login".to_string())?;
-    // A renewal never resolves a Slack permalink, so it skips the Violet proxy.
     let mut service = ExternalWorkService::new(
         journal,
         Arc::new(HttpCloudCoordinationPort::new(cloud.endpoint, token)),
@@ -85,8 +72,6 @@ pub(crate) fn reconcile_due(cas_dir: &Path, supervisor_name: &str) -> Result<usi
     reconcile_service_due(&service, now_ms)
 }
 
-/// Renew the held claim most due. A refusal is logged and journaled, which is
-/// what stops further renewal of that claim.
 fn renew_service_due(service: &ExternalWorkService) -> Result<usize, String> {
     let results = service.renew_due().map_err(|error| error.to_string())?;
     for result in &results {
@@ -97,8 +82,6 @@ fn renew_service_due(service: &ExternalWorkService) -> Result<usize, String> {
     Ok(results.len())
 }
 
-/// Resolver for a service that only renews, releases or settles: it never reads
-/// Slack, so any attempt to is a refusal.
 struct NoViolet(&'static str);
 
 impl VioletThreadResolver for NoViolet {

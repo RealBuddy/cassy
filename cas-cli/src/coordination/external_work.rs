@@ -27,13 +27,7 @@ pub const RECONCILE_LEASE: Duration = Duration::from_secs(
 // A daemon reconciliation job has the shared eight-second budget. Reconcile
 // one operation per job so a multi-row batch cannot multiply that wait.
 pub const RECONCILE_BATCH_LIMIT: usize = 1;
-/// cas-6628: how often the daemon renews a thread claim its supervisor holds.
-/// Cloud's idle lease is 300 s and "renewed by the client about every 100
-/// seconds", which leaves two missed ticks of slack.
 pub const CLAIM_RENEW_EVERY: Duration = Duration::from_secs(100);
-/// cas-6628: the newest claim-family rows one renewal check replays. A claim
-/// not extended within its lease has expired, so a bounded tail still covers
-/// every claim that can be held while renewals add a row each.
 const CLAIM_REPLAY_ROWS: i64 = 256;
 
 pub const EXTERNAL_WORK_SCHEMA_STATEMENTS: &[&str] = &[
@@ -81,7 +75,6 @@ pub struct JournalOperation {
     pub next_retry_ms: Option<i64>,
 }
 
-/// cas-6628: a held thread claim whose next renewal is due.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueRenewal {
     pub resource_id: String,
@@ -495,17 +488,12 @@ impl SqliteRequestJournal {
         .map_err(|error| JournalError::Storage(error.to_string()))
     }
 
-    /// cas-6628: the thread claims `registration_id` (any registration for
-    /// `None`) still holds that are due to renew at `now`, most urgent first.
-    ///
-    /// A claim qualifies only while the newest operation on its newest
-    /// generation is a settled claim, renew or accept that left it owned by
-    /// that registration, unexpired and at least [`CLAIM_RENEW_EVERY`] old. A
-    /// release, a handoff offer, a newer claim by anyone, a refusal (a refused
-    /// renewal is never retried) and an operation still in flight therefore
-    /// all end renewal. A settled operation with no resource (a lookup that
-    /// found nothing) never happened and is skipped, so an outage that lost
-    /// one renewal does not end the next.
+    /// Held thread claims due to renew at `now`, most urgent first. A claim
+    /// qualifies only while the newest operation on its newest generation is a
+    /// settled claim, renew or accept that left `registration_id` (any for
+    /// `None`) its unexpired owner at least [`CLAIM_RENEW_EVERY`] ago; a
+    /// release, handoff offer, newer owner, refusal or in-flight operation
+    /// ends renewal.
     pub fn claims_due_for_renewal(
         &self,
         registration_id: Option<&str>,
@@ -538,8 +526,6 @@ impl SqliteRequestJournal {
                 .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
                 .map(|at| at.with_timezone(&Utc))
         };
-        // resource id -> (generation, order) of its newest operation, and the
-        // (observed, expires) of that operation when it is a live extension.
         type Newest = ((u64, usize), Option<(DateTime<Utc>, DateTime<Utc>)>);
         let mut newest: std::collections::HashMap<String, Newest> =
             std::collections::HashMap::new();
@@ -1741,12 +1727,8 @@ impl ExternalWorkService {
         Ok(results)
     }
 
-    /// cas-6628: renew the held claim most due, through the same generation-
-    /// checked `renew_claim` an explicit command uses. One renewal per call
-    /// keeps a daemon job inside its single remote budget, like
-    /// [`Self::reconcile_due`]; the next pass takes the next claim. A refused
-    /// or still-unresolved renewal is never repeated: the journal replay in
-    /// [`SqliteRequestJournal::claims_due_for_renewal`] stops at it.
+    /// Renew the held claim most due, one per call, through the generation-
+    /// checked `renew_claim` an explicit command uses.
     pub fn renew_due(&self) -> Result<Vec<Value>, ExternalWorkError> {
         let due = self
             .journal
@@ -3396,9 +3378,6 @@ mod tests {
         assert_eq!(violet.calls.load(Ordering::SeqCst), 0);
     }
 
-    // cas-6628: a Cloud whose thread claim is a 300 s idle lease, on a fake
-    // clock the service shares, so held-claim behaviour is checked over
-    // minutes of quiet without waiting.
     thread_local! {
         static LEASE_ELAPSED_SECS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     }
@@ -3491,7 +3470,6 @@ mod tests {
         }
     }
 
-    /// A supervisor that claimed a thread at fake time zero and then goes quiet.
     fn held_claim() -> (Arc<LeaseCloud>, ExternalWorkService) {
         LEASE_ELAPSED_SECS.set(0);
         let cloud = Arc::new(LeaseCloud {
@@ -3517,7 +3495,6 @@ mod tests {
         (cloud, service)
     }
 
-    /// Two-second daemon passes over `secs` of quiet; `each` runs after every pass.
     fn quiet_for(service: &ExternalWorkService, secs: i64, mut each: impl FnMut()) {
         for _ in 0..secs / 2 {
             LEASE_ELAPSED_SECS.set(LEASE_ELAPSED_SECS.get() + 2);
@@ -3526,8 +3503,6 @@ mod tests {
         }
     }
 
-    /// cas-6628: a claim held by a supervisor that does nothing else outlives
-    /// its 300 s lease because the daemon renews it about every 100 s.
     #[test]
     fn a_quiet_supervisor_keeps_its_claim_by_background_renewal_cas_6628() {
         let (cloud, service) = held_claim();
@@ -3535,8 +3510,6 @@ mod tests {
         assert!((9..=10).contains(&cloud.renews()), "about one renewal per 100 s, got {}", cloud.renews());
     }
 
-    /// cas-6628: a released or handed-off claim is not renewed, and a refused
-    /// renewal (superseded by a newer owner, or no longer active) is tried once.
     #[test]
     fn renewal_stops_after_release_handoff_supersession_or_refusal_cas_6628() {
         for (end, renewals) in [("released", 0), ("handed off", 0), ("superseded", 1), ("refused", 1)] {
@@ -3568,8 +3541,6 @@ mod tests {
         }
     }
 
-    /// cas-6628: a renewal lost to a Cloud outage is not sent twice while it is
-    /// unresolved, and once reconciliation settles it the claim renews again.
     #[test]
     fn a_renewal_lost_to_an_outage_is_settled_then_renewed_again_cas_6628() {
         let (cloud, service) = held_claim();
