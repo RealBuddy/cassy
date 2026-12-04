@@ -43,6 +43,7 @@ export const USAGE_ACTIONS = {
   "show-work.toggle": "HUB-J25",
   "worker.timeline": "HUB-J25",
   "team.open": "HUB-J26",
+  "crown.bestow": "HUB-J28",
 } as const;
 
 export type UsageAction = keyof typeof USAGE_ACTIONS;

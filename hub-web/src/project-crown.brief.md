@@ -18,7 +18,7 @@ The crown is the only accent on its row and the only crown on its card. Non-hold
 
 ## Deliberately omitted
 
-No crown on non-holders, no outline "empty crown", no gold: amber is reserved for asks. No toast, confetti or modal: the confirmation opens under the row and the crown settles in over 320ms. No new screen, no usage counter, no history of past holders. No countdown while the holder renews.
+No crown on non-holders, no outline "empty crown", no gold: amber is reserved for asks. No toast, confetti or modal: the confirmation opens under the row and the crown settles in over 320ms. No new screen, no history of past holders. No countdown while the holder renews.
 
 ## Component map
 

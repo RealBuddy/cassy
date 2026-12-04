@@ -4999,6 +4999,7 @@ async function bestowProjectCrown(row: ConversationRow): Promise<void> {
   const connection = connections.get(row.machineId);
   if (!connection) throw new Error("this machine is not connected");
   const { outcome } = await connection.operation(row.session, { op_id: newOperationId(), op: { kind: "bestow_crown" }, expected: {} });
+  countUsage("crown.bestow");
   const prior = row.canBestow;
   if (prior) {
     const at = Math.max(Date.now(), Date.parse(prior.renewed_at) + 1);
