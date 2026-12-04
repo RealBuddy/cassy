@@ -93,8 +93,11 @@ fn delivery(repo: &Path, name: &str, path: &str) {
 
 #[test]
 fn identical_consecutive_red_runs_hold_the_branch_until_a_touching_fix_lands() {
-    let (project, root) = project();
-    let repo = project.path();
+    let (_project, root) = project();
+    // A repo of its own: `git add -A` in the project dir would commit `.cas`,
+    // and checking the held branch back out would delete the store.
+    let checkout = tempfile::tempdir().unwrap();
+    let repo = checkout.path();
     git(repo, &["init", "-q", "-b", BRANCH]);
     git(repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
     delivery(repo, "unrelated", "apps/backend/src/agency/agency.service.ts");
