@@ -60,6 +60,7 @@ mod output;
 mod neon_parsers_test;
 #[cfg(feature = "mcp-proxy")]
 pub mod proxy;
+pub mod removed_mcp;
 pub mod types;
 pub mod vercel;
 /// Machine-scoped Violet setup. Gated on `mcp-proxy` because the whole

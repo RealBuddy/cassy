@@ -32,6 +32,7 @@ mod communication;
 mod git_hooks;
 pub(crate) use git_hooks::verify_git_hooks_path;
 mod journeys;
+mod removed_mcp;
 #[cfg(feature = "mcp-proxy")]
 mod retired_tools;
 mod worker_names;
@@ -266,6 +267,7 @@ impl CheckGroup {
             | "mcp stdio upstreams"
             | "mcp upstream reachability"
             | "retired mcp references"
+            | "removed mcp servers"
             | "sync target"
             | "models"
             | "git hooks path"
@@ -2518,6 +2520,9 @@ pub fn execute(args: &DoctorArgs, cli: &Cli, cas_root: Option<&Path>) -> anyhow:
             if let Some(check) = stale_user_skills_autofix(args, cli) {
                 checks.push(check);
             }
+            if let Some(check) = removed_mcp::autofix(path, args.yes, cli) {
+                checks.push(check);
+            }
         }
         checks.extend(accounts::autofix(args.yes, cli));
     }
@@ -2812,6 +2817,7 @@ pub fn execute(args: &DoctorArgs, cli: &Cli, cas_root: Option<&Path>) -> anyhow:
         }
     }
 
+    checks.push(removed_mcp::check(&cas_root));
     #[cfg(feature = "mcp-proxy")]
     checks.push(proxy_stdio_commands_check(&cas_root));
     #[cfg(feature = "mcp-proxy")]
