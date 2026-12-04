@@ -45,6 +45,10 @@ pub enum SupervisorActionableState {
     AssembleGatePipeline {
         epic_id: String,
     },
+    /// cas-47d4: the supervisor is the only agent left and ready work waits.
+    /// It carries no task list so a ready queue that shifts between detection
+    /// and delivery cannot fail the delivery re-check.
+    IdleFactoryReadyWork,
 }
 
 impl SupervisorActionableState {
@@ -87,7 +91,16 @@ impl SupervisorActionableState {
             Self::AssembleGatePipeline { epic_id } => format!(
                 "Drive to the exit: all children of {epic_id} are terminal -> assemble the epic branch, run the integration gate, and queue the release/PR pipeline."
             ),
+            Self::IdleFactoryReadyWork => format!(
+                "Drive to the exit: no workers are running and ready work waits. Read `{tool_prefix}task action=ready` and spawn a worker per task, or ask the operator what should run."
+            ),
         }
+    }
+
+    /// The supervisor's own reminder is a wait, and an idle factory is what
+    /// sleeps through one (cas-47d4), so it never covers this state.
+    fn ignores_covering_reminder(&self) -> bool {
+        matches!(self, Self::IdleFactoryReadyWork)
     }
 }
 
@@ -243,7 +256,9 @@ impl SupervisorStallTracker {
         let silent = last_supervisor_mcp_call_at
             .map(|last| (now - last).num_seconds() >= stall_after_secs as i64)
             .unwrap_or(false);
-        let condition_true = actionable.is_some() && !covering_reminder;
+        let condition_true = actionable
+            .as_ref()
+            .is_some_and(|state| state.ignores_covering_reminder() || !covering_reminder);
 
         if condition_true {
             self.actionable_idle_started_at.get_or_insert(now);
@@ -661,10 +676,11 @@ pub(crate) fn supervisor_actionable_state_with_merge_classifier(
 /// `resolve_delivery` names each parked task's delivery branch and commit
 /// (production: [`task_delivery_ref`] over the task store, cas-58d3).
 ///
-/// cas-ee0a: only the focused epic's exit steps (merge, close, assemble) are
-/// supervisor stalls. A ready backlog alone is not: the operator decides what
+/// cas-ee0a: a ready backlog alone is not a stall: the operator decides what
 /// runs, and the old "spawn/assign ready work" nudge woke supervisors all
-/// night without staffing anything.
+/// night without staffing anything. Beyond the focused epic's exit steps
+/// (merge, close, assemble), only a factory with no workers at all and ready
+/// work waiting is one (cas-47d4).
 pub(crate) fn supervisor_actionable_state_with_classifiers(
     data: &DirectorData,
     focused_epic_id: Option<&str>,
@@ -679,24 +695,46 @@ pub(crate) fn supervisor_actionable_state_with_classifiers(
     ) -> Option<MergedCloseBlockedTask>,
     mut classify_delivery_hold: impl FnMut(&TaskSummary, &str) -> Option<DeliveryHold>,
 ) -> Option<SupervisorActionableState> {
-    let epic_id = focused_epic_id.filter(|epic_id| {
-        data.epic_tasks.iter().any(|epic| {
-            epic.id == *epic_id
-                && matches!(
-                    epic.status,
-                    TaskStatus::Open | TaskStatus::InProgress | TaskStatus::Blocked
-                )
+    focused_epic_id
+        .filter(|epic_id| {
+            data.epic_tasks.iter().any(|epic| {
+                epic.id == *epic_id
+                    && matches!(
+                        epic.status,
+                        TaskStatus::Open | TaskStatus::InProgress | TaskStatus::Blocked
+                    )
+            })
         })
-    })?;
-    focused_epic_exit_state(
-        data,
-        epic_id,
-        supervisor_name,
-        held_workers,
-        &mut resolve_delivery,
-        &mut classify_merged_close_blocked,
-        &mut classify_delivery_hold,
-    )
+        .and_then(|epic_id| {
+            focused_epic_exit_state(
+                data,
+                epic_id,
+                supervisor_name,
+                held_workers,
+                &mut resolve_delivery,
+                &mut classify_merged_close_blocked,
+                &mut classify_delivery_hold,
+            )
+        })
+        .or_else(|| idle_factory_ready_work_state(data, supervisor_name))
+}
+
+/// cas-47d4: no agent but the supervisor is live and a task `task action=start`
+/// would accept waits unassigned, focused epic or not. The wake is the
+/// supervisor's cue to staff it; the operator's open question or a project hold
+/// still silences it, and a full worker pool is checked at delivery.
+fn idle_factory_ready_work_state(
+    data: &DirectorData,
+    supervisor_name: &str,
+) -> Option<SupervisorActionableState> {
+    let no_workers = data.agents.iter().all(|agent| agent.name == supervisor_name);
+    let ready_work = data.ready_tasks.iter().any(|task| {
+        task.status == TaskStatus::Open
+            && task.task_type != cas_types::TaskType::Gate
+            && task.assignee.is_none()
+            && !data.start_gated_task_ids.contains(&task.id)
+    });
+    (no_workers && ready_work).then_some(SupervisorActionableState::IdleFactoryReadyWork)
 }
 
 /// The focused epic's own exit steps, in priority order: its parked
