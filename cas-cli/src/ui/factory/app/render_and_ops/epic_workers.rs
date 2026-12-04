@@ -9086,6 +9086,7 @@ mod tests {
         let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
         let conn = rusqlite::Connection::open(cas_dir.join("cas.db")).unwrap();
         let mut received = Vec::new();
+        let mut transport_only = 0;
         for (body, target, session, origin, surfaced, at) in [
             (
                 "PRE_CHECKPOINT",
@@ -9177,6 +9178,7 @@ mod tests {
                 .id();
             if surfaced {
                 if body == "TRANSPORT_ONLY" {
+                    transport_only = id;
                     queue
                         .record_recipient_transport_delivered(id, target)
                         .unwrap();
@@ -9312,6 +9314,12 @@ mod tests {
         assert!(
             brief.contains(&format!("notification_id={}", received[7].0)),
             "oversized answers retain an exact retrieval reference"
+        );
+        // cas-cab2 (GH #2574): a body the transport only claimed is not shown,
+        // but its id is named so a named read recovers it.
+        assert!(
+            brief.contains(&format!("#{transport_only} (handed off")),
+            "a transport-claimed decision is named by id: {brief}"
         );
         assert!(
             brief.len() < 16_000,
