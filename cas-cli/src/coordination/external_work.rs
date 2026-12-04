@@ -2250,7 +2250,7 @@ struct _ContractAnchor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     const REQUEST_ID: &str = "00000001-2222-4222-8222-000000000001";
     const RESOURCE_ID: &str = "6d1f0c3a-2b4e-4f6a-8c9d-0e1f2a3b4c5d";
@@ -3394,5 +3394,192 @@ mod tests {
         assert_eq!(posted[0].1, case["request"]["payload"]);
         assert_eq!((result["code"].as_str(), result["reason"].as_str()), (Some("rejected"), Some("claim_not_active")));
         assert_eq!(violet.calls.load(Ordering::SeqCst), 0);
+    }
+
+    // cas-6628: a Cloud whose thread claim is a 300 s idle lease, on a fake
+    // clock the service shares, so held-claim behaviour is checked over
+    // minutes of quiet without waiting.
+    thread_local! {
+        static LEASE_ELAPSED_SECS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn lease_now() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000 + LEASE_ELAPSED_SECS.get(), 0).unwrap()
+    }
+
+    fn lease_response(code: &str, reason: Option<&str>, state: &str, owned: bool, expires: Option<DateTime<Utc>>) -> Value {
+        json!({
+            "schema": CONTRACT_SCHEMA,
+            "code": code,
+            "reason": reason,
+            "guidance": "lease model",
+            "receipt": {
+                "operation_id": Uuid::new_v4().to_string(),
+                "resource": {"id": RESOURCE_ID, "kind": "slack_thread", "state": state},
+                "visible_owner": owned.then(|| json!({
+                    "slot_id": "a1a1a1a1-0000-4000-8000-00000000000a",
+                    "registration_id": "reg-supervisor-alpha-01"
+                })),
+                "generation": 1,
+                "expires_at": expires.map(|at| at.to_rfc3339()),
+                "observed_at": lease_now().to_rfc3339(),
+                "next_action": "proceed"
+            }
+        })
+    }
+
+    struct LeaseCloud {
+        expires: Mutex<Option<DateTime<Utc>>>,
+        posts: Mutex<Vec<String>>,
+        renew_reply: Mutex<Option<Value>>,
+        outage: AtomicBool,
+    }
+
+    impl LeaseCloud {
+        fn held(&self) -> bool {
+            self.expires.lock().unwrap().is_some_and(|at| lease_now() < at)
+        }
+
+        fn renews(&self) -> usize {
+            self.posts.lock().unwrap().iter().filter(|path| path.ends_with("/renew")).count()
+        }
+    }
+
+    impl CloudCoordinationPort for LeaseCloud {
+        fn post(&self, path: &str, _payload: &Value, _timeout: Duration) -> Result<Value, RemoteError> {
+            self.posts.lock().unwrap().push(path.to_string());
+            if self.outage.load(Ordering::SeqCst) {
+                return Err(RemoteError::unavailable("cloud is down"));
+            }
+            let now = lease_now();
+            let lease = Some(now + chrono::Duration::seconds(300));
+            let mut expires = self.expires.lock().unwrap();
+            let held = expires.is_some_and(|at| now < at);
+            Ok(match path.rsplit('/').next().unwrap() {
+                "claim" => {
+                    *expires = lease;
+                    lease_response("acquired", None, "claimed", true, lease)
+                }
+                "release" => {
+                    *expires = None;
+                    lease_response("completed", None, "released", false, None)
+                }
+                "handoffs" => lease_response("completed", None, "claimed", true, *expires),
+                "renew" => match self.renew_reply.lock().unwrap().clone() {
+                    Some(reply) => reply,
+                    None if held => {
+                        *expires = lease;
+                        lease_response("completed", None, "claimed", true, lease)
+                    }
+                    None => lease_response("rejected", Some("claim_not_active"), "unclaimed", false, None),
+                },
+                other => panic!("unexpected Cloud path {other}"),
+            })
+        }
+
+        fn lookup(&self, request_id: &str, _registration_id: &str, _timeout: Duration) -> Result<Value, RemoteError> {
+            Ok(json!({
+                "schema": CONTRACT_SCHEMA,
+                "code": "not_found",
+                "reason": "unknown_request",
+                "receipt": {
+                    "operation_id": null, "request_id": request_id, "resource": null,
+                    "visible_owner": null, "generation": null, "expires_at": null,
+                    "observed_at": lease_now().to_rfc3339(), "next_action": "none"
+                }
+            }))
+        }
+    }
+
+    /// A supervisor that claimed a thread at fake time zero and then goes quiet.
+    fn held_claim() -> (Arc<LeaseCloud>, ExternalWorkService) {
+        LEASE_ELAPSED_SECS.set(0);
+        let cloud = Arc::new(LeaseCloud {
+            expires: Mutex::new(None),
+            posts: Mutex::new(Vec::new()),
+            renew_reply: Mutex::new(None),
+            outage: AtomicBool::new(false),
+        });
+        let mut service = ExternalWorkService::new(
+            journal(),
+            cloud.clone(),
+            Arc::new(FakeViolet::ok()),
+            OperationContext {
+                project_id: "github.com/richards-llc/cassy".into(),
+                registration_id: "reg-supervisor-alpha-01".into(),
+            },
+        );
+        service.now = lease_now;
+        let claimed = service
+            .execute(claim(REQUEST_ID, "https://example.slack.com/archives/C08COORD01/p1760616000123456"))
+            .unwrap();
+        assert_eq!(claimed["code"], "acquired");
+        (cloud, service)
+    }
+
+    /// Two-second daemon passes over `secs` of quiet; `each` runs after every pass.
+    fn quiet_for(service: &ExternalWorkService, secs: i64, mut each: impl FnMut()) {
+        for _ in 0..secs / 2 {
+            LEASE_ELAPSED_SECS.set(LEASE_ELAPSED_SECS.get() + 2);
+            service.renew_due().unwrap();
+            each();
+        }
+    }
+
+    /// cas-6628: a claim held by a supervisor that does nothing else outlives
+    /// its 300 s lease because the daemon renews it about every 100 s.
+    #[test]
+    fn a_quiet_supervisor_keeps_its_claim_by_background_renewal_cas_6628() {
+        let (cloud, service) = held_claim();
+        quiet_for(&service, 1000, || assert!(cloud.held(), "the claim lapsed at {}s", LEASE_ELAPSED_SECS.get()));
+        assert!((9..=10).contains(&cloud.renews()), "about one renewal per 100 s, got {}", cloud.renews());
+    }
+
+    /// cas-6628: a released or handed-off claim is not renewed, and a refused
+    /// renewal (superseded by a newer owner, or no longer active) is tried once.
+    #[test]
+    fn renewal_stops_after_release_handoff_supersession_or_refusal_cas_6628() {
+        for (end, renewals) in [("released", 0), ("handed off", 0), ("superseded", 1), ("refused", 1)] {
+            let (cloud, service) = held_claim();
+            match end {
+                "released" => {
+                    let released = service
+                        .execute(ExternalWorkCommand::ReleaseClaim { resource_id: RESOURCE_ID.into(), expected_generation: 1, request_id: None })
+                        .unwrap();
+                    assert_eq!(released["code"], "completed");
+                }
+                "handed off" => {
+                    let offered = service
+                        .execute(ExternalWorkCommand::TransferClaim {
+                            resource_id: RESOURCE_ID.into(),
+                            expected_generation: 1,
+                            to_slot_id: "b2b2b2b2-0000-4000-8000-00000000000b".into(),
+                            offer_ttl_secs: Some(600),
+                            request_id: None,
+                        })
+                        .unwrap();
+                    assert_eq!(offered["code"], "completed");
+                }
+                "superseded" => *cloud.renew_reply.lock().unwrap() = Some(case_response("renew", "stale generation")),
+                _ => *cloud.renew_reply.lock().unwrap() = Some(case_response("renew", "expired idle claim")),
+            }
+            quiet_for(&service, 1000, || {});
+            assert_eq!(cloud.renews(), renewals, "{end}");
+        }
+    }
+
+    /// cas-6628: a renewal lost to a Cloud outage is not sent twice while it is
+    /// unresolved, and once reconciliation settles it the claim renews again.
+    #[test]
+    fn a_renewal_lost_to_an_outage_is_settled_then_renewed_again_cas_6628() {
+        let (cloud, service) = held_claim();
+        cloud.outage.store(true, Ordering::SeqCst);
+        quiet_for(&service, 200, || {});
+        assert_eq!(cloud.renews(), 1, "an unresolved renewal is not repeated");
+
+        cloud.outage.store(false, Ordering::SeqCst);
+        assert_eq!(service.reconcile_due(i64::MAX / 2).unwrap().len(), 1);
+        quiet_for(&service, 800, || assert!(cloud.held(), "the claim lapsed at {}s", LEASE_ELAPSED_SECS.get()));
+        assert!(cloud.renews() >= 2);
     }
 }

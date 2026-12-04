@@ -5896,6 +5896,7 @@ impl FactoryDaemon {
         loop_progress.enter(super::loop_watchdog::LoopPhase::RefreshDirector);
         let refresh_started = std::time::Instant::now();
         let cas_dir = self.app.cas_dir().to_path_buf();
+        let supervisor_name = self.app.supervisor_name().to_string();
         for completed in refresh.take_merge_alert_inbox(&mut self.queue_jobs) {
             self.finish_merge_alert_inbox(completed).await;
         }
@@ -5904,7 +5905,7 @@ impl FactoryDaemon {
         );
         self.relay_jobs.submit_external_work_reconciliation(
             &mut self.queue_jobs,
-            move || super::external_work_reconcile_jobs::reconcile_due(&cas_dir),
+            move || super::external_work_reconcile_jobs::reconcile_due(&cas_dir, &supervisor_name),
         );
         // cas-223f: health probes that finished since the last pass feed this
         // pass's stall confirmation.
