@@ -405,6 +405,81 @@ mod handoff_tests {
         assert_eq!(audit["previous_owner"], previous.id);
         assert_eq!(audit["owner"], successor.id);
     }
+
+    /// cas-bb5c: after a same-name supervisor restart, a dispatch whose
+    /// verifier ended with an ERROR verdict or a question stayed with the
+    /// retired owner: its launch was refused and answering it revived the
+    /// retired row beside the successor.
+    #[test]
+    fn restarted_supervisor_takes_over_errored_and_questioned_dispatches_cas_bb5c() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let project = env.home().join("restart-handoff");
+        std::fs::create_dir_all(&project).unwrap();
+        let root = crate::store::init_cas_dir(&project).unwrap();
+        env.set("CAS_ROOT", &root);
+        env.set("CAS_TEST_HUB_PATH", env.home().join("no-provider"));
+        use cas_store::AgentStore;
+        let agents = cas_store::SqliteAgentStore::open(&root).unwrap();
+        let machine = cas_types::Agent::get_or_generate_machine_id();
+        let supervisor = |id: &str| {
+            let mut agent = cas_types::Agent::new_with_role(
+                id.into(), "agile-hawk".into(), cas_types::AgentRole::Supervisor,
+            );
+            agent.machine_id = Some(machine.clone());
+            agent.factory_session = Some("steady-factory".into());
+            agent
+        };
+        let previous = supervisor("supervisor-before");
+        agents.register(&previous).unwrap();
+        let dispatch_for = |task_id: &str, status: cas_types::VerificationStatus, claimed: bool| {
+            let mut task = Task::new(task_id.into(), "Restart handoff".into());
+            task.status = cas_types::TaskStatus::AwaitingMerge;
+            task.pending_verification = true;
+            crate::store::open_task_store(&root).unwrap().add(&task).unwrap();
+            let dispatch = cas_store::create_verification_dispatch_bound(
+                &root, task_id, &previous.id, &previous.id,
+                &cas_types::VerificationProofBoundary::task(),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false,
+            ).unwrap();
+            if claimed {
+                let mut child = cas_types::Agent::new_sub_agent(
+                    "question-child".into(), "task-verifier".into(), previous.id.clone(),
+                );
+                child.machine_id = previous.machine_id.clone();
+                child.pid = Some(std::process::id());
+                cas_store::issue_server_verifier_handoff(&root, task_id, &dispatch.id, &previous.id, "attempt").unwrap();
+                cas_store::bind_server_verifier_handoff_and_register_child(&root, &previous.id, &child).unwrap();
+            }
+            let mut verdict = cas_types::Verification::new(format!("ver-{task_id}"), task_id.into());
+            verdict.status = status;
+            verdict.provenance = cas_types::VerificationProvenance::System;
+            verdict.dispatch_id = Some(dispatch.id.clone());
+            cas_store::add_system_verification(&root, &verdict).unwrap();
+            dispatch
+        };
+        let errored = dispatch_for("cas-bb5c-errored", cas_types::VerificationStatus::Error, false);
+        let questioned = dispatch_for("cas-bb5c-question", cas_types::VerificationStatus::SupervisorCall, true);
+        let claimed = cas_store::get_verification_dispatch(&root, &questioned.id).unwrap();
+        assert_eq!(claimed.state, cas_types::VerificationDispatchState::Claimed);
+        agents.register(&supervisor("supervisor-after")).unwrap();
+        let successor = agents.get("supervisor-after").unwrap();
+        crate::mcp::daemon::recover_supervisor_verification_dispatches(&root, &agents, &successor);
+        launch(&root, "steady-factory", &errored.id)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .expect("an unresolved dispatch must launch once")
+            .join().unwrap();
+        let current = |id: &str| cas_store::get_verification_dispatch(&root, id).unwrap();
+        assert_eq!(current(&errored.id).owner_agent_id, successor.id);
+        let question = current(&questioned.id);
+        assert_eq!(question.owner_agent_id, successor.id);
+        assert_eq!(question.state, claimed.state);
+        assert_eq!(question.verifier_agent_id, claimed.verifier_agent_id);
+        assert_eq!(question.capability_id, claimed.capability_id);
+        assert_eq!(agents.get(&previous.id).unwrap().status, cas_types::AgentStatus::Shutdown);
+        let live = agents.list(None).unwrap().into_iter()
+            .filter(|agent| agent.name == "agile-hawk" && agent.is_alive()).count();
+        assert_eq!(live, 1, "one live supervisor must remain");
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

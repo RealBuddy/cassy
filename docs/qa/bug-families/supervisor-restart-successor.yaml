@@ -1,0 +1,5 @@
+title: A supervisor restart leaves one live owner for its verification dispatches and waits
+statement: A same-name supervisor restart hands every unresolved dispatch, including one a verifier ended with an ERROR verdict, to the successor, which launches it on the first attempt. A dispatch awaiting a supervisor decision keeps its owner, and a wait a retired supervisor bound to a finished task ends without firing.
+tasks: [cas-bb5c]
+journeys: []
+invariants: []
