@@ -19,7 +19,7 @@ pub enum ContradictionKind {
     DenyListDrift,
     /// A Neon project is recorded but workers are not denied Neon.
     NeonNotDenied,
-    /// A Neon or Vercel MCP server is registered with a harness; both are used through their CLIs.
+    /// An MCP server on the removed list ([`super::removed_mcp::REMOVED`]) is registered with a harness.
     ForbiddenMcpRegistered,
     /// A proxy server's command is not something that can run (a URL scheme or a flag).
     MalformedProxyServer,

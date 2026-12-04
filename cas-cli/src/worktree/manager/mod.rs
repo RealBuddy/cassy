@@ -813,7 +813,7 @@ fn project_support_config(repo_root: &Path, worktree_path: &Path, worker: Option
     {
         use std::os::unix::fs::symlink;
 
-        // .mcp.json — MCP server definitions (Cassy, Context7, etc.)
+        // .mcp.json — MCP server definitions (Cassy, Playwright, etc.)
         let mcp_src = repo_root.join(".mcp.json");
         let mcp_dst = worktree_path.join(".mcp.json");
         let provisioned = if let Some(worker_name) = worker {

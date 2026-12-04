@@ -15,16 +15,13 @@ use anyhow::{Context, Result};
 use clap::Subcommand;
 
 use super::integrate::contradictions::{self, Contradiction, ContradictionKind};
+use super::integrate::removed_mcp;
 use crate::hooks::handlers::handlers_events::glob_matches;
 use crate::tools_manifest::{Access, Level, MANIFEST_FILE, RoleAccess, Tool, ToolsManifest};
 
 /// Cassy's own MCP server keys (Claude Code `cas`, Codex `cs`); the shared
 /// tool contract governs those, not the manifest.
 const CASSY_SERVERS: [&str; 2] = ["cas", "cs"];
-
-/// MCP servers the operator keeps out of every harness: Neon and Vercel are
-/// used through their CLIs.
-const CLI_ONLY_SERVERS: [&str; 2] = ["neon", "vercel"];
 
 const NEON_COPY_VIA: &str = "factory action=db_branch_create";
 
@@ -149,18 +146,19 @@ pub fn seed(project_root: &Path, home: Option<&Path>, user_proxy_config: Option<
     }
     for (label, names) in &registrations {
         for name in names.iter().filter(|name| !CASSY_SERVERS.contains(&name.as_str())) {
+            // A removed server is reported, never seeded as a tool agents may use.
+            if let Some(removed) = removed_mcp::find(name) {
+                contradictions.push(Contradiction {
+                    kind: ContradictionKind::ForbiddenMcpRegistered,
+                    source: format!("{label}.{name}"),
+                    detail: removed.detail(),
+                });
+                continue;
+            }
             let tool = tools.entry(name.clone()).or_default();
             tool.surface = tool.surface.max(Level::Registered);
             if tool.purpose.is_empty() {
                 tool.purpose = format!("MCP server `{name}` registered in {}", label.split('#').next().unwrap_or(label));
-            }
-            let lower = name.to_ascii_lowercase();
-            if CLI_ONLY_SERVERS.iter().any(|banned| lower.contains(banned)) {
-                contradictions.push(Contradiction {
-                    kind: ContradictionKind::ForbiddenMcpRegistered,
-                    source: format!("{label}.{name}"),
-                    detail: "Neon and Vercel are used through their CLIs; remove the MCP registration".into(),
-                });
             }
         }
     }
@@ -328,11 +326,11 @@ url = "https://admin.example/mcp"
         let project = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let root = project.path();
-        write(root, ".mcp.json", r#"{"mcpServers":{"cas":{"command":"cas"},"context7":{"command":"npx"}}}"#);
+        write(root, ".mcp.json", r#"{"mcpServers":{"cas":{"command":"cas"},"figma":{"command":"npx"}}}"#);
         write(
             root,
             ".codex/config.toml",
-            "[mcp_servers.cs]\ncommand = \"cas\"\n\n[mcp_servers.context7]\ncommand = \"npx\"\n\n[mcp_servers.playwright]\ncommand = \"npx\"\n",
+            "[mcp_servers.cs]\ncommand = \"cas\"\n\n[mcp_servers.figma]\ncommand = \"npx\"\n\n[mcp_servers.playwright]\ncommand = \"npx\"\n",
         );
         write(root, ".cas/proxy.toml", PROXY);
         write(root, ".claude/skills/neon-database/SKILL.md", NEON_SKILL);
@@ -353,8 +351,8 @@ url = "https://admin.example/mcp"
             seeded,
             [
                 ("admin", Level::Proxied, Access::None),
-                ("context7", Level::Registered, Access::Write),
                 ("exa", Level::Proxied, Access::Write),
+                ("figma", Level::Registered, Access::Write),
                 ("github", Level::Cli, Access::Write),
                 ("neon", Level::Cli, Access::Copy),
                 ("playwright", Level::Registered, Access::Write),
@@ -386,7 +384,7 @@ url = "https://admin.example/mcp"
         let root = project.path();
         write(root, ".cas/config.toml", "[factory]\nworker_denied_clis = [\"gh\"]\nworker_denied_mcp_tools = [\"*vercel*\", \"mcp__github__*\"]\n");
         write(home.path(), ".cas/config.toml", "[factory]\n");
-        write(root, ".mcp.json", r#"{"mcpServers":{"neon":{"command":"npx"}}}"#);
+        write(root, ".mcp.json", r#"{"mcpServers":{"context7":{"command":"npx"},"neon":{"command":"npx"}}}"#);
         write(root, ".cas/proxy.toml", "[servers.canva]\ntransport = \"stdio\"\ncommand = \"https\"\n");
         write(root, ".claude/skills/neon-database/SKILL.md", NEON_SKILL);
 
@@ -398,9 +396,13 @@ url = "https://admin.example/mcp"
                 (ContradictionKind::DenyListDrift, "factory.worker_denied_clis"),
                 (ContradictionKind::DenyListDrift, "factory.worker_denied_mcp_tools"),
                 (ContradictionKind::NeonNotDenied, "factory.worker_denied_clis/worker_denied_mcp_tools"),
+                (ContradictionKind::ForbiddenMcpRegistered, ".mcp.json#mcpServers.context7"),
                 (ContradictionKind::ForbiddenMcpRegistered, ".mcp.json#mcpServers.neon"),
                 (ContradictionKind::MalformedProxyServer, ".cas/proxy.toml#servers.canva"),
             ]
         );
+        // A removed server is flagged, never seeded as a tool agents may use.
+        let manifest = ToolsManifest::load(&root.join(".cas")).unwrap().unwrap();
+        assert!(!manifest.tools.contains_key("context7"));
     }
 }
