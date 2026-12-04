@@ -28,7 +28,7 @@ pub const RECONCILE_LEASE: Duration = Duration::from_secs(
 // one operation per job so a multi-row batch cannot multiply that wait.
 pub const RECONCILE_BATCH_LIMIT: usize = 1;
 pub const CLAIM_RENEW_EVERY: Duration = Duration::from_secs(100);
-const CLAIM_REPLAY_ROWS: i64 = 256;
+const CLAIM_REPLAY_WINDOW_SECS: i64 = 600;
 
 pub const EXTERNAL_WORK_SCHEMA_STATEMENTS: &[&str] = &[
     r#"
@@ -508,12 +508,14 @@ impl SqliteRequestJournal {
                 .prepare(
                     "SELECT kind, stage, input_json, response_json FROM external_work_operations
                      WHERE kind IN ('claim','renew_claim','release_claim','transfer_claim','accept_claim')
+                       AND updated_at >= ?2
                        AND (?1 IS NULL OR json_extract(input_json, '$.actor.registration_id') = ?1)
-                     ORDER BY rowid DESC LIMIT ?2",
+                     ORDER BY rowid",
                 )
                 .map_err(|error| JournalError::Storage(error.to_string()))?;
+            let since = (Utc::now() - chrono::Duration::seconds(CLAIM_REPLAY_WINDOW_SECS)).to_rfc3339();
             query
-                .query_map(params![registration_id, CLAIM_REPLAY_ROWS], |row| {
+                .query_map(params![registration_id, since], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                 })
                 .map_err(|error| JournalError::Storage(error.to_string()))?
@@ -529,16 +531,19 @@ impl SqliteRequestJournal {
         type Newest = ((u64, usize), Option<(DateTime<Utc>, DateTime<Utc>)>);
         let mut newest: std::collections::HashMap<String, Newest> =
             std::collections::HashMap::new();
-        for (order, (kind, stage, input, response)) in rows.into_iter().rev().enumerate() {
+        for (order, (kind, stage, input, response)) in rows.into_iter().enumerate() {
             let Ok(input) = serde_json::from_str::<Value>(&input) else { continue };
             let response = response
                 .and_then(|saved| serde_json::from_str::<Value>(&saved).ok())
                 .unwrap_or(Value::Null);
             let receipt = &response["receipt"];
             let settled = stage == "terminal";
+            let never_happened = settled
+                && response["code"] == "not_found"
+                && response["reason"] == "unknown_request";
             let Some(resource) = receipt["resource"]["id"]
                 .as_str()
-                .or(input["resource_id"].as_str().filter(|_| !settled))
+                .or(input["resource_id"].as_str().filter(|_| !never_happened))
             else {
                 continue;
             };
@@ -2403,6 +2408,9 @@ mod tests {
             "reply_intents" => include_str!(
                 "../../tests/fixtures/coordination_contract/v1/external_work--reply_intents.json"
             ),
+            "lookup" => include_str!(
+                "../../tests/fixtures/coordination_contract/v1/operations--lookup.json"
+            ),
             _ => panic!("unknown fixture {name}"),
         };
         serde_json::from_str(source).unwrap()
@@ -3386,25 +3394,11 @@ mod tests {
         DateTime::from_timestamp(1_800_000_000 + LEASE_ELAPSED_SECS.get(), 0).unwrap()
     }
 
-    fn lease_response(code: &str, reason: Option<&str>, state: &str, owned: bool, expires: Option<DateTime<Utc>>) -> Value {
-        json!({
-            "schema": CONTRACT_SCHEMA,
-            "code": code,
-            "reason": reason,
-            "guidance": "lease model",
-            "receipt": {
-                "operation_id": Uuid::new_v4().to_string(),
-                "resource": {"id": RESOURCE_ID, "kind": "slack_thread", "state": state},
-                "visible_owner": owned.then(|| json!({
-                    "slot_id": "a1a1a1a1-0000-4000-8000-00000000000a",
-                    "registration_id": "reg-supervisor-alpha-01"
-                })),
-                "generation": 1,
-                "expires_at": expires.map(|at| at.to_rfc3339()),
-                "observed_at": lease_now().to_rfc3339(),
-                "next_action": "proceed"
-            }
-        })
+    fn lease_receipt(mut response: Value, payload: &Value, expires: Option<DateTime<Utc>>) -> Value {
+        response["receipt"]["request_id"] = payload["request_id"].clone();
+        response["receipt"]["observed_at"] = json!(lease_now().to_rfc3339());
+        response["receipt"]["expires_at"] = json!(expires.map(|at| at.to_rfc3339()));
+        response
     }
 
     struct LeaseCloud {
@@ -3425,7 +3419,7 @@ mod tests {
     }
 
     impl CloudCoordinationPort for LeaseCloud {
-        fn post(&self, path: &str, _payload: &Value, _timeout: Duration) -> Result<Value, RemoteError> {
+        fn post(&self, path: &str, payload: &Value, _timeout: Duration) -> Result<Value, RemoteError> {
             self.posts.lock().unwrap().push(path.to_string());
             if self.outage.load(Ordering::SeqCst) {
                 return Err(RemoteError::unavailable("cloud is down"));
@@ -3437,36 +3431,28 @@ mod tests {
             Ok(match path.rsplit('/').next().unwrap() {
                 "claim" => {
                     *expires = lease;
-                    lease_response("acquired", None, "claimed", true, lease)
+                    lease_receipt(case_response("claim", "acquired"), payload, lease)
                 }
                 "release" => {
                     *expires = None;
-                    lease_response("completed", None, "released", false, None)
+                    lease_receipt(case_response("release", "released"), payload, None)
                 }
-                "handoffs" => lease_response("completed", None, "claimed", true, *expires),
+                "handoffs" => lease_receipt(case_response("handoff", "offered"), payload, *expires),
                 "renew" => match self.renew_reply.lock().unwrap().clone() {
-                    Some(reply) => reply,
+                    Some(reply) => lease_receipt(reply, payload, None),
                     None if held => {
                         *expires = lease;
-                        lease_response("completed", None, "claimed", true, lease)
+                        lease_receipt(case_response("renew", "renewed"), payload, lease)
                     }
-                    None => lease_response("rejected", Some("claim_not_active"), "unclaimed", false, None),
+                    None => lease_receipt(case_response("renew", "expired idle claim"), payload, None),
                 },
                 other => panic!("unexpected Cloud path {other}"),
             })
         }
 
         fn lookup(&self, request_id: &str, _registration_id: &str, _timeout: Duration) -> Result<Value, RemoteError> {
-            Ok(json!({
-                "schema": CONTRACT_SCHEMA,
-                "code": "not_found",
-                "reason": "unknown_request",
-                "receipt": {
-                    "operation_id": null, "request_id": request_id, "resource": null,
-                    "visible_owner": null, "generation": null, "expires_at": null,
-                    "observed_at": lease_now().to_rfc3339(), "next_action": "none"
-                }
-            }))
+            let unknown = case_response("lookup", "unknown request id");
+            Ok(lease_receipt(unknown, &json!({"request_id": request_id}), None))
         }
     }
 
@@ -3495,6 +3481,21 @@ mod tests {
         (cloud, service)
     }
 
+    fn unrelated_release_traffic(service: &ExternalWorkService, releases: usize) {
+        for _ in 0..releases {
+            let (other, request_id) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+            let release = ExternalWorkCommand::ReleaseClaim {
+                resource_id: other.clone(),
+                expected_generation: 1,
+                request_id: Some(request_id.clone()),
+            };
+            service.journal.prepare(&request_id, "release_claim", &release.input(&service.context)).unwrap();
+            let mut released = case_response("release", "released");
+            released["receipt"]["resource"]["id"] = json!(other);
+            service.journal.record_result(&request_id, &released, None).unwrap();
+        }
+    }
+
     fn quiet_for(service: &ExternalWorkService, secs: i64, mut each: impl FnMut()) {
         for _ in 0..secs / 2 {
             LEASE_ELAPSED_SECS.set(LEASE_ELAPSED_SECS.get() + 2);
@@ -3506,13 +3507,14 @@ mod tests {
     #[test]
     fn a_quiet_supervisor_keeps_its_claim_by_background_renewal_cas_6628() {
         let (cloud, service) = held_claim();
+        unrelated_release_traffic(&service, 300);
         quiet_for(&service, 1000, || assert!(cloud.held(), "the claim lapsed at {}s", LEASE_ELAPSED_SECS.get()));
         assert!((9..=10).contains(&cloud.renews()), "about one renewal per 100 s, got {}", cloud.renews());
     }
 
     #[test]
     fn renewal_stops_after_release_handoff_supersession_or_refusal_cas_6628() {
-        for (end, renewals) in [("released", 0), ("handed off", 0), ("superseded", 1), ("refused", 1)] {
+        for (end, renewals) in [("released", 0), ("handed off", 0), ("superseded", 1), ("refused", 1), ("unregistered", 1)] {
             let (cloud, service) = held_claim();
             match end {
                 "released" => {
@@ -3534,10 +3536,16 @@ mod tests {
                     assert_eq!(offered["code"], "completed");
                 }
                 "superseded" => *cloud.renew_reply.lock().unwrap() = Some(case_response("renew", "stale generation")),
-                _ => *cloud.renew_reply.lock().unwrap() = Some(case_response("renew", "expired idle claim")),
+                "refused" => *cloud.renew_reply.lock().unwrap() = Some(case_response("renew", "expired idle claim")),
+                _ => {
+                    let mut unregistered = case_response("lookup", "unknown request id");
+                    unregistered["reason"] = json!("unknown_registration");
+                    *cloud.renew_reply.lock().unwrap() = Some(unregistered);
+                }
             }
             quiet_for(&service, 1000, || {});
             assert_eq!(cloud.renews(), renewals, "{end}");
+            assert!(service.journal.claims_due_for_renewal(None, lease_now()).unwrap().is_empty(), "{end}");
         }
     }
 
