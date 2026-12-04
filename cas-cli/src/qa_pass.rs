@@ -2925,6 +2925,38 @@ mod tests {
         assert!(carry_verdict(cas.path(), repo, &task, &failed, &same_source, Some("main")).is_none());
     }
 
+    /// cas-7aed, replaying cas-4139: a backend delivery that a catalog journey
+    /// reaches had its visual evidence waived at T1. The worker pushes T2; the
+    /// waiver carries to T2, logged, instead of being asked for again. A
+    /// delivery that changes a rendered path of its own keeps the exact-tip rule.
+    #[test]
+    fn a_visual_waiver_carries_to_later_tips_only_without_rendered_paths_cas_7aed() {
+        let (dir, git) = dist_repo();
+        let repo = dir.path();
+        let cas = tempfile::tempdir().unwrap();
+        let waived = git(&["rev-parse", "HEAD"]);
+        let task = parked(&waived);
+        cas_store::waive_qa_pass(cas.path(), "cas-ui1", "supervisor", "worker", "factory/worker",
+            &waived, "backend only; the journey reaches it through the hub API", chrono::Utc::now()).unwrap();
+        std::fs::create_dir_all(repo.join("cas-cli/src/hub")).unwrap();
+        std::fs::write(repo.join("cas-cli/src/hub/session.rs"), "pub fn crown() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "crown backend follow-up"]);
+        let tip = git(&["rev-parse", "HEAD"]);
+        let qa = QaConfig::default();
+        let backend = paths(&["cas-cli/src/hub/session.rs"]);
+        let rendered = paths(&["cas-cli/src/hub/session.rs", "hub-web/src/styles.css"]);
+
+        assert!(tip_visual_waiver(cas.path(), repo, &task, &qa, &rendered, &tip).is_none());
+        let carried = tip_visual_waiver(cas.path(), repo, &task, &qa, &backend, &tip)
+            .expect("the waiver carries to the later tip");
+        assert_eq!(carried.bound_head, tip);
+        assert_eq!(carried.state, cas_types::QaPassState::Waived);
+        assert_eq!(carried.issuer_agent_id.as_deref(), Some("supervisor"));
+        let again = tip_visual_waiver(cas.path(), repo, &task, &qa, &backend, &tip).map(|pass| pass.id);
+        assert_eq!(again, Some(carried.id), "the exact tip is covered now; nothing more is recorded");
+    }
+
     /// Open and approve a QA round for `head`.
     fn approve(cas: &Path, head: &str) -> Vec<QaPass> {
         dispatch(cas, head);
