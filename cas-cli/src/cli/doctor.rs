@@ -32,6 +32,7 @@ mod communication;
 mod git_hooks;
 pub(crate) use git_hooks::verify_git_hooks_path;
 mod journeys;
+mod language_servers;
 mod removed_mcp;
 #[cfg(feature = "mcp-proxy")]
 mod provisioned_mcp;
@@ -281,6 +282,7 @@ impl CheckGroup {
                 Self::Integrations
             }
             name if name.starts_with("integration") => Self::Integrations,
+            name if name.starts_with("language server") => Self::Config,
             name if name.starts_with("provisioned mcp") => Self::Config,
             _ => Self::Store,
         }
@@ -2570,6 +2572,8 @@ pub fn execute(args: &DoctorArgs, cli: &Cli, cas_root: Option<&Path>) -> anyhow:
     recorder.mark("GitHub origin", &checks);
     checks.extend(git_hooks::checks(project_root));
     recorder.mark("Git hooks path", &checks);
+    checks.extend(language_servers::checks(project_root));
+    recorder.mark("language servers", &checks);
     if let Some(check) = managed_commits_check(project_root) { checks.push(check); }
     checks.push(managed_file_drift_check(project_root));
     recorder.mark("managed file drift", &checks);
