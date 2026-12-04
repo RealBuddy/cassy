@@ -5,7 +5,8 @@
 //! [`LOCAL_IMAGE_PREFIX`], through the existing session media ticket and
 //! content routes. This module is the only place it becomes a file, and it
 //! is not a file-read primitive: the path must lie under
-//! `[factory] artifacts_root/<project-key>/`, every component is opened with
+//! `[factory] artifacts_root/<project-key>/` (named by any path to that same
+//! directory, such as another mount of it), every component is opened with
 //! O_NOFOLLOW beneath that directory (no `..`, no symlinks, no re-resolution
 //! race), and the bytes themselves must be one of four image formats whose
 //! extension agrees, within a size cap.
@@ -37,6 +38,33 @@ fn sniff(head: &[u8]) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
+/// The part of `written` below its deepest ancestor that is `project` itself
+/// (same device and inode): a bind mount or other alias of the artifacts
+/// directory, which canonicalizing never resolves. Only the leading part may
+/// differ; the caller still opens the rest beneath the real directory. A `..`
+/// anywhere, or an ancestor that is itself a symlink, never matches.
+#[cfg(unix)]
+fn below_same_directory(written: &Path, project: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if !written.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) {
+        return None;
+    }
+    let target = std::fs::metadata(project).ok()?;
+    written
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| {
+            std::fs::symlink_metadata(ancestor).is_ok_and(|found| (found.dev(), found.ino()) == (target.dev(), target.ino()))
+        })
+        .and_then(|ancestor| written.strip_prefix(ancestor).ok())
+        .map(Path::to_path_buf)
+}
+
+#[cfg(not(unix))]
+fn below_same_directory(_written: &Path, _project: &Path) -> Option<PathBuf> {
+    None
+}
+
 /// Resolve a `local-…` reference for the project whose `.cas` is `cas_root`.
 /// Every refusal is the same opaque error; the route answers a generic 404.
 pub(crate) fn open_local_image(cas_root: &Path, reference: &str) -> anyhow::Result<(PublishedArtifact, File)> {
@@ -48,14 +76,17 @@ pub(crate) fn open_local_image(cas_root: &Path, reference: &str) -> anyhow::Resu
     let base = configured.canonicalize()?;
     let project = crate::config::project_factory_artifacts_root(cas_root, &base);
     let written = Path::new(written.trim());
-    // An absolute path must name this project's artifacts directory, as
-    // configured or canonical; a relative one is read inside it.
+    // An absolute path must lie under this project's artifacts directory: as
+    // configured, as canonical, or by another path to the same directory.
+    // A relative one is read inside it.
     let relative: PathBuf = if written.is_absolute() {
         written
             .strip_prefix(&project)
             .or_else(|_| written.strip_prefix(crate::config::project_factory_artifacts_root(cas_root, &configured)))
-            .map_err(|_| anyhow::anyhow!("image unavailable"))?
-            .to_path_buf()
+            .map(Path::to_path_buf)
+            .ok()
+            .or_else(|| below_same_directory(written, &project))
+            .ok_or_else(|| anyhow::anyhow!("image unavailable"))?
     } else {
         written.to_path_buf()
     };
@@ -121,7 +152,12 @@ mod tests {
         std::fs::write(artifacts.join("other-project/shot.png"), png).unwrap();
         let reference = |path: &str| format!("{LOCAL_IMAGE_PREFIX}{}", URL_SAFE_NO_PAD.encode(path));
         let absolute = project.join("cas-1/after/shot.png");
-        for served in ["cas-1/after/shot.png", absolute.to_str().unwrap()] {
+        // Another path to the same directory (a bind mount in production).
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&artifacts, &alias).unwrap();
+        let aliased = alias.join(project.file_name().unwrap()).join("cas-1/after/shot.png");
+        let dotted = format!("{}/../artifacts/{}/cas-1/after/shot.png", alias.display(), project.file_name().unwrap().to_str().unwrap());
+        for served in ["cas-1/after/shot.png", absolute.to_str().unwrap(), aliased.to_str().unwrap()] {
             let (record, _) = open_local_image(&root, &reference(served)).unwrap();
             assert_eq!((record.mime.as_str(), record.name.as_str(), record.size_bytes), ("image/png", "shot.png", png.len() as u64));
         }
@@ -129,6 +165,8 @@ mod tests {
             "cas-1/../../other-project/shot.png",
             "../other-project/shot.png",
             outside.to_str().unwrap(),
+            alias.join("other-project/shot.png").to_str().unwrap(),
+            dotted.as_str(),
             "/etc/passwd",
             "cas-1/link.png",
             "cas-1/page.png",
