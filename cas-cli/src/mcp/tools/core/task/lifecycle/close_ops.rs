@@ -25710,13 +25710,19 @@ pub(crate) fn release_generated_output(repo: &std::path::Path, path: &str) -> bo
 pub(crate) fn release_delivery_has_source(
     repo: &std::path::Path, base: &str, anchor: &str, task_id: &str,
 ) -> bool {
-    let Some(ranges) = task_attribution::first_parent_delivery_ranges(repo, base, anchor, anchor, task_id) else { return false };
-    let Some(net) = delivery_git::text(repo, &["diff", "--name-only", "--no-renames", "-z", base, anchor, "--"]) else { return false };
+    !release_delivery_source_paths(repo, base, anchor, task_id).is_empty()
+}
+
+fn release_delivery_source_paths(
+    repo: &std::path::Path, base: &str, anchor: &str, task_id: &str,
+) -> Vec<String> {
+    let Some(ranges) = task_attribution::first_parent_delivery_ranges(repo, base, anchor, anchor, task_id) else { return Vec::new() };
+    let Some(net) = delivery_git::text(repo, &["diff", "--name-only", "--no-renames", "-z", base, anchor, "--"]) else { return Vec::new() };
     let net: std::collections::HashSet<_> = net.split('\0').collect();
-    ranges.into_iter().filter_map(|(_, paths, _)| paths).flatten().any(|path| {
+    ranges.into_iter().filter_map(|(_, paths, _)| paths).flatten().filter(|path| {
         net.contains(path.as_str()) && !path.starts_with("changelog.d/")
-            && !release_generated_output(repo, &path)
-    })
+            && !release_generated_output(repo, path)
+    }).collect()
 }
 
 /// GH #2026: for an anchor already on the release commit, the line walk also
@@ -25728,11 +25734,15 @@ pub(crate) fn release_delivery_has_source(
 /// again. Any other drop is evolution. A revert inside the delivered range
 /// (the task's own, or a sibling's merged in) is already in the anchor's net
 /// range and reverts nothing the release shipped (GH #2410, v4.53.0 cas-faa9).
+/// A deletion that rides in the commit rewriting other source the delivery
+/// shipped is evolution too (cas-7b48, v4.56.0 cas-8a96: a sibling replaced
+/// the test and dropped its fixture logs); a delete-only commit stays a drop.
 pub(crate) fn release_dropped_path_reverted(
     repo: &std::path::Path,
     base: &str,
     anchor: &str,
     target: &str,
+    task_id: &str,
     path: &str,
 ) -> bool {
     use std::process::Command;
@@ -25743,12 +25753,21 @@ pub(crate) fn release_dropped_path_reverted(
         git(args).filter(|output| output.status.success())
             .and_then(|output| String::from_utf8(output.stdout).ok())
     };
-    let exists = |rev: &str| git(&["cat-file", "-e", &format!("{rev}:{path}")])
+    let exists = |rev: &str, file: &str| git(&["cat-file", "-e", &format!("{rev}:{file}")])
         .is_some_and(|output| output.status.success());
     if release_generated_output(repo, path) { return false; }
     let net_changes = git(&["diff", "--quiet", "--no-renames", base, anchor, "--", path])
         .is_some_and(|output| output.status.code() == Some(1));
-    if !net_changes || (exists(anchor) && !exists(target)) {
+    let deleted = exists(anchor, path) && !exists(target, path);
+    let evolved_deletion = || {
+        let range = format!("{base}..{target}");
+        let log = text(&["log", "--full-history", "--no-renames", "--diff-filter=D", "--format=%H", &range, "--", path])?;
+        let changed = text(&["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", log.lines().next()?])?;
+        let shipped = release_delivery_source_paths(repo, base, anchor, task_id);
+        Some(changed.split('\0').any(|other| other != path
+            && shipped.iter().any(|owned| owned == other) && exists(target, other)))
+    };
+    if !net_changes || (deleted && !evolved_deletion().unwrap_or(false)) {
         return true;
     }
     let (Some(delivered), Some(history)) = (
@@ -25762,8 +25781,9 @@ pub(crate) fn release_dropped_path_reverted(
             && delivery_evolution::is_revert_message(message));
     // The inverse patch applied in reverse is the delivery applied forward:
     // it applies only where the target again has the pre-delivery content.
-    imported_revert || reverse_delivery_path_applies_to_tree(repo, anchor, base, target, path)
-        .unwrap_or(true)
+    // A deleted path always does, so its revert is the revert commit alone.
+    imported_revert || (!deleted && reverse_delivery_path_applies_to_tree(repo, anchor, base, target, path)
+        .unwrap_or(true))
 }
 
 /// One release member's measured delivery: `(base, anchor, shipped, task_id)`

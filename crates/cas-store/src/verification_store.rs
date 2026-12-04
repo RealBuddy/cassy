@@ -321,12 +321,15 @@ impl SqliteVerificationStore {
         latest_repeated_rejection_with_conn(&conn, task_id)
     }
 
+    /// Live tasks with two or more rejections. An open task nobody holds is
+    /// shelved: it has no owner to hold, and starting it brings it back.
     pub fn tasks_with_repeated_rejections(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         let mut query = conn.prepare_cached(
             "SELECT verifications.task_id FROM verifications JOIN tasks ON tasks.id = verifications.task_id
              WHERE verifications.status = 'rejected' AND verifications.created_at <= ?1
                AND tasks.status NOT IN ('closed', 'cancelled')
+               AND NOT (tasks.status = 'open' AND COALESCE(tasks.assignee, '') = '')
              GROUP BY verifications.task_id HAVING COUNT(*) >= 2",
         )?;
         let rows = query.query_map(params![now.to_rfc3339()], |row| row.get(0))?;
