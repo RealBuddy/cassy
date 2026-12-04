@@ -33,6 +33,8 @@ mod git_hooks;
 pub(crate) use git_hooks::verify_git_hooks_path;
 mod journeys;
 #[cfg(feature = "mcp-proxy")]
+mod provisioned_mcp;
+#[cfg(feature = "mcp-proxy")]
 mod retired_tools;
 mod worker_names;
 
@@ -277,6 +279,7 @@ impl CheckGroup {
                 Self::Integrations
             }
             name if name.starts_with("integration") => Self::Integrations,
+            name if name.starts_with("provisioned mcp") => Self::Config,
             _ => Self::Store,
         }
     }
@@ -2818,6 +2821,8 @@ pub fn execute(args: &DoctorArgs, cli: &Cli, cas_root: Option<&Path>) -> anyhow:
     checks.push(retired_tools::check(&cas_root));
     #[cfg(feature = "mcp-proxy")]
     checks.push(proxy_upstream_reachability_check(&cas_root));
+    #[cfg(feature = "mcp-proxy")]
+    checks.extend(provisioned_mcp::checks(&cas_root));
 
     recorder.mark("config and proxy", &checks);
     // Check 6: Sync target
