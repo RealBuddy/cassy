@@ -1,0 +1,3 @@
+### Fixed — Factory
+
+- **Pre-merge verifier judges code, not test execution** — Was: a delivery merged while its lane CI was still running reached the verifier with no test results, so the verifier returned a call to the supervisor for the missing receipts and the supervisor waited for CI and pasted PASS lines by hand. Now: the verifier reviews the code against the acceptance criteria, runs in parallel with lane CI, and approves without test results or lane CI status; it no longer receives the lane-CI test-result lines. The merge's green-tip check still refuses a pending or red lane CI and alone decides test execution.
