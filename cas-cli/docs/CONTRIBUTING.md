@@ -3671,6 +3671,12 @@ contract-phrase requirements do not gate delivery or releases.
   `<!-- ci-steps-moved: <job> -->` (the job the steps left; `<file>.yml:<job>`
   scopes either to one workflow). It also runs the pinned actionlint with
   `.github/actionlint.yaml`; `CAS_ACTIONLINT` names another binary.
+- `gate-audit`: a push that changes `cas-cli/src`, `crates` or `scripts` runs
+  `cas gates audit`, the scan `gates::registry_tests` runs, with no test build.
+  It prints the same `file:line` gaps for an uncoded authority refusal or an
+  unclassified bypass flag. The row uses `CAS_BIN`, else a `cas` on PATH that
+  answers `gates audit --help`; with none it skips with a note and CI runs the
+  registry test.
 
 A failed row prints `FIX <row>: …` so lane CI or the merge queue identifies the
 row to repair.

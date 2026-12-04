@@ -198,7 +198,7 @@ class FastRows(unittest.TestCase):
                     "markdown-lint", "test-shape", "test-env", "builtin-doc-hygiene",
                     "journey-catalog", "builtin-skill-limits", "migration-registry",
                     "ci-script-tests-changed", "fixture-paths-src", "builtin-projections-src",
-                    "call-shapes", "release-notes-draft", "workflow-job-graph"):
+                    "call-shapes", "release-notes-draft", "workflow-job-graph", "gate-audit"):
             if row == "test-shape":
                 self.assertIn("SKIP test-shape", result.stdout)
             else:

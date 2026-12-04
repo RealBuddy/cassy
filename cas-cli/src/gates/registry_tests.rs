@@ -293,6 +293,30 @@ fn every_registered_refusal_site_emits_its_code() {
     assert!(codes_in(&String::from_utf8_lossy(&hook.stderr)).contains(&"H-38"));
 }
 
+/// cas-9293: `cas gates audit` is the fast check over the same scan. An uncoded
+/// authority refusal fails it at its file:line; the same source with its code passes.
+#[test]
+fn gates_audit_refuses_an_uncoded_refusal_and_accepts_a_coded_one() {
+    // clap's command builder outgrows the 2 MB test-thread stack in debug builds.
+    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        use clap::Parser;
+        let fixture = tempfile::tempdir().unwrap();
+        let source_dir = fixture.path().join("cas-cli/src/cli");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let audit = |refusal: &str| {
+            let source = format!("// gate[G-01 close]: Fixture policy\nfn other() {{ tag(\"G-01\", \"x\"); }}\nfn probe() {{\n    let role = std::env::var(\"CAS_AGENT_ROLE\");\n    if role == Worker {{ return {refusal}; }}\n}}\n");
+            std::fs::write(source_dir.join("gates_cmd.rs"), source).unwrap();
+            let root = fixture.path().to_str().unwrap();
+            let cli = crate::cli::Cli::try_parse_from(["cas", "gates", "audit", "--root", root]).unwrap();
+            let Some(crate::cli::Commands::Gates(command)) = &cli.command else { panic!("not a gates command"); };
+            crate::cli::gates_cmd::execute(command, &cli, None)
+        };
+        let error = format!("{:#}", audit(r#"Err("denied")"#).unwrap_err());
+        assert!(error.contains("cas-cli/src/cli/gates_cmd.rs:5"), "{error}");
+        audit(r#"Err(tag("G-01", "denied"))"#).unwrap();
+    }).unwrap().join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
 /// A refusal, its override and a declared false positive are counted under
 /// the refused code; a refusal with no code is counted as uncoded.
 #[test]
