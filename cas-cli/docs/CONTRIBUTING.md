@@ -5127,7 +5127,7 @@ the worker's checkout. The grant needs an existing file, so create the empty
 gitignored fixture first (`touch /absolute/worker/apps/backend/.env.test.local`):
 
 ```bash
-cas config grant-write --task <id> --path /absolute/worker/apps/backend/.env.example --mode edit --reason "Document the assigned feature flag"
+cas config grant-write --task <id> --path /absolute/worker/apps/backend/.env.test.local --mode edit --reason "Disposable loopback test fixture, dummy values only"
 ```
 
 H-33 then permits the assigned worker's file reads and edits while its task is
