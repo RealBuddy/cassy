@@ -195,7 +195,10 @@ impl DirectorRefreshRequest {
             director,
             requested_after: self.requested_after,
             facts,
-            session: self.session.as_deref().map(|session| stall_session_progress_named(&self.cas_dir, session)),
+            session: self.session.as_deref().map(|session| {
+                let epic = self.stall.as_ref().and_then(|stall| stall.epic_id());
+                stall_session_progress_named(&self.cas_dir, session, epic)
+            }),
             transcript_fingerprints: self
                 .transcript_paths
                 .iter()
@@ -397,7 +400,10 @@ impl DeliveryRequest {
             _ => None,
         };
         let session = match (&self.session, &facts) {
-            (Some(session), Some(_)) => Some(stall_session_progress_named(&self.cas_dir, session)),
+            (Some(session), Some(_)) => {
+                let epic = self.stall.as_ref().and_then(|stall| stall.epic_id());
+                Some(stall_session_progress_named(&self.cas_dir, session, epic))
+            }
             _ => None,
         };
         let (mut merge_alerts, mut worker_waits) = (HashMap::new(), HashMap::new());

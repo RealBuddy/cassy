@@ -2120,7 +2120,7 @@ impl FactoryApp {
             self.supervisor_actionable_from_evidence(
                 &self.unfiltered_director_data,
                 &evidence,
-                self.session_progress.held_workers.as_ref(),
+                &self.session_progress,
             )
         };
         let supervisor_ids = self
@@ -2196,7 +2196,7 @@ impl FactoryApp {
         if last_call.is_some_and(|last| last > detected_at) {
             return false;
         }
-        self.supervisor_actionable_from_evidence(data, evidence, session_progress.held_workers.as_ref())
+        self.supervisor_actionable_from_evidence(data, evidence, session_progress)
             .as_ref()
             == Some(next_step)
     }
@@ -2209,20 +2209,24 @@ impl FactoryApp {
         &self,
         data: &DirectorData,
         evidence: &delivery_evidence::DeliveryEvidenceMap,
-        held_workers: Option<&HashSet<String>>,
+        session_progress: &SessionProgressRead,
     ) -> Option<super::director::SupervisorActionableState> {
         let no_holds = HashSet::new();
         supervisor_actionable_state_with_classifiers(
             data,
             self.epic_state.epic_id().or(self.current_epic_id.as_deref()),
             &self.supervisor_name,
-            held_workers.unwrap_or(&no_holds),
+            session_progress.held_workers.as_ref().unwrap_or(&no_holds),
             |task, worker| delivery_evidence::evidence_delivery(evidence, task, worker),
             |task, _factory_branch, target_branch, _factory_tip| {
                 delivery_evidence::evidence_merged_close_blocked(evidence, task, target_branch)
             },
             |task, worker| delivery_evidence::evidence_hold(evidence, task, worker),
         )
+        .filter(|state| {
+            !matches!(state, super::director::SupervisorActionableState::AssembleGatePipeline { epic_id }
+                if session_progress.assembled_epic.as_deref() == Some(epic_id.as_str()))
+        })
     }
 
     /// Route worker panes whose registry rows are all non-live through the normal shutdown path.
@@ -4031,6 +4035,10 @@ pub(crate) struct SessionProgressRead {
     /// The worker hold set; `None` when the metadata is unavailable.
     pub(crate) held_workers: Option<HashSet<String>>,
     pub(crate) open_operator_ask: bool,
+    /// The focused epic, when its notes already carry a passing
+    /// `ASSEMBLY_PROOF` (GH #2825): its integration gate has run, so "assemble
+    /// the epic" is no next step however long its close stays held.
+    pub(crate) assembled_epic: Option<String>,
 }
 
 /// Read [`SessionProgressRead`] for one factory session. Blocks on the file.
@@ -4045,12 +4053,26 @@ pub(crate) fn session_progress_named(session: &str) -> SessionProgressRead {
         progress: Some((metadata.last_supervisor_mcp_call_at, metadata.supervisor_stall)),
         held_workers: Some(metadata.held_workers.into_iter().collect()),
         open_operator_ask: false,
+        assembled_epic: None,
     }
 }
 
-fn stall_session_progress_named(cas_dir: &std::path::Path, session: &str) -> SessionProgressRead {
+fn stall_session_progress_named(
+    cas_dir: &std::path::Path,
+    session: &str,
+    focused_epic: Option<&str>,
+) -> SessionProgressRead {
     let mut progress = session_progress_named(session);
     if progress.progress.is_none() { return progress }
+    progress.assembled_epic = focused_epic
+        .and_then(|epic| {
+            use cas_store::TaskStore as _;
+            crate::store::open_task_store(cas_dir).ok()?.get(epic).ok()
+        })
+        .filter(|epic| {
+            crate::mcp::tools::core::task::lifecycle::close_ops::assembly_proof_line(&epic.notes).is_some()
+        })
+        .map(|epic| epic.id);
     progress.open_operator_ask = crate::store::open_prompt_queue_store(cas_dir)
         .ok()
         .and_then(|queue| queue.conversation_open_attention(session, "*").ok())
@@ -6053,11 +6075,21 @@ mod tests {
         };
         assert!(!app.supervisor_stall_event_is_current(
             &already_detected, &app.unfiltered_director_data, &Default::default(),
-            &super::stall_session_progress_named(&cas, session),
+            &super::stall_session_progress_named(&cas, session, Some(&epic.id)),
         ));
         queue.record_terminal_operator_turn(session, &format!(
             "[CAS reply: explicitly acknowledges notification_id={ask}]\nProceed",
         )).unwrap();
+
+        // GH #2825: an epic whose supervisor recorded a passing ASSEMBLY_PROOF
+        // has run its integration gate; "assemble the epic" is not a wake
+        // while only its close is held.
+        let mut held = stores.task_store.get(&epic.id).unwrap();
+        held.notes = "ASSEMBLY_PROOF: head=abc result=PASS command=suite log=assembly.log".into();
+        stores.task_store.update(&held).unwrap();
+        assert!(refresh(&mut app).is_empty());
+        held.notes.clear();
+        stores.task_store.update(&held).unwrap();
         assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssembleGatePipeline {
             epic_id: epic.id,
         }]);
