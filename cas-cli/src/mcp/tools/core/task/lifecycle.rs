@@ -6473,9 +6473,101 @@ mod related_recall_response_tests {
         for required in ["EPIC INVENTORY WARNING", "DUPLICATE EPIC WARNING", "cas-local-search", "search-supervisor", "confirm_warning=true"] {
             assert!(warning.message.contains(required), "missing {required}: {warning:?}");
         }
+        assert!(warning.message.contains("http_status=503"), "the failed request's status is reported: {warning:?}");
         assert_eq!(store.list(None).unwrap().len(), 1, "outage and local overlap must both be reported before writing");
         core.cas_task_create_with_target(request, None, None, true).await.unwrap();
         assert_eq!(store.list(None).unwrap().len(), 2);
+    }
+
+    /// GH #2560: Cloud's whole project history (172 MB of tasks on cas-src)
+    /// outlived the admission deadline. With a completed pull on record, only
+    /// the changes since it are requested and merge over the local mirror.
+    #[tokio::test]
+    async fn epic_create_reads_only_cloud_changes_since_last_pull_gh2560() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _env = TestEnvGuard::with_optional_vars(&[
+            ("CAS_FACTORY_MODE", None), ("CAS_FACTORY_SESSION", None),
+        ]);
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id = \"gabber-studio\"\n").unwrap();
+        let core = CasCore::with_daemon(root.to_path_buf(), None, None);
+        let store = core.open_task_store().unwrap();
+        store.init().unwrap();
+        // The peer's child reached this machine with an earlier pull.
+        let mut child = Task::new("cas-open-child".into(), "Retire superseded legacy routes".into());
+        child.origin_project = Some("gabber-studio".into());
+        store.add(&child).unwrap();
+        let server = MockServer::start().await;
+        crate::cloud::CloudConfig {
+            endpoint: server.uri(), token: Some("fixture-token".into()),
+            team_id: Some("team-1".into()), ..Default::default()
+        }.save_to_cas_dir(root).unwrap();
+        let watermark = "2026-12-04T13:50:11.487Z";
+        let queue = crate::cloud::SyncQueue::open(root).unwrap();
+        queue.init().unwrap();
+        queue.set_metadata("last_team_pull_at_team-1_gabber-studio", watermark).unwrap();
+
+        let scope = "Map the live product and retire superseded legacy flows flags and code paths using 38 removal decisions from the live-product map.";
+        let mut epic = Task::new("cas-e88d".into(), "EPIC: Live-product cleanup — 10 live problems + removal decisions from the live-product map".into());
+        epic.task_type = TaskType::Epic;
+        epic.origin_project = Some("gabber-studio".into());
+        epic.description = scope.into();
+        epic.epic_verification_owner = Some("patient-badger-31".into());
+        let edge = crate::types::Dependency::new(child.id.clone(), epic.id.clone(), crate::types::DependencyType::ParentChild);
+        for (collection, mut row) in [
+            ("tasks", serde_json::to_value(&epic).unwrap()),
+            ("task_dependencies", serde_json::to_value(&edge).unwrap()),
+        ] {
+            row["project_id"] = serde_json::json!("gabber-studio");
+            // Requests without the watermark match nothing, so the whole
+            // history read the incident hit is a refusal here.
+            Mock::given(method("GET")).and(path("/api/teams/team-1/sync/pull"))
+                .and(query_param("project_id", "gabber-studio")).and(query_param("types", collection))
+                .and(query_param("since", watermark))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({(collection): [row]})))
+                .expect(1)
+                .mount(&server).await;
+        }
+
+        let warning = core.cas_task_create(Parameters(epic_request(
+            "EPIC: Legacy out — the current flow is the product; map every legacy flow, flag and code path it superseded, then retire them",
+            &format!("The current flow is the product. {scope}"),
+        ))).await.expect_err("the peer's changed epic must warn");
+        for required in ["cas-e88d", "patient-badger-31", "cas-open-child"] {
+            assert!(warning.message.contains(required), "missing {required}: {warning:?}");
+        }
+        assert_eq!(store.list(None).unwrap().len(), 1, "the delta must not be persisted");
+    }
+
+    /// GH #2560: the incident was a missed deadline, not a refusal. The
+    /// warning names the deadline so the operator can tell it from an outage.
+    #[tokio::test]
+    async fn epic_inventory_warning_names_the_missed_deadline_gh2560() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _env = TestEnvGuard::with_optional_vars(&[
+            ("CAS_FACTORY_MODE", None), ("CAS_FACTORY_SESSION", None),
+        ]);
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("config.toml"), "[project]\ncanonical_id = \"gabber-studio\"\n").unwrap();
+        let core = CasCore::with_daemon(root.to_path_buf(), None, None);
+        core.open_task_store().unwrap().init().unwrap();
+        let server = MockServer::start().await;
+        crate::cloud::CloudConfig {
+            endpoint: server.uri(), token: Some("fixture-token".into()),
+            team_id: Some("team-1".into()), ..Default::default()
+        }.save_to_cas_dir(root).unwrap();
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3)))
+            .mount(&server).await;
+
+        let warning = core.cas_task_create(Parameters(epic_request(
+            "Restore the product search index", "Rebuild missing conversation search documents.",
+        ))).await.expect_err("an unread inventory must require confirmation");
+        assert!(warning.message.contains("timeout=2s"), "the missed deadline is reported: {warning:?}");
     }
 
     #[tokio::test]

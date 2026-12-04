@@ -1,6 +1,8 @@
 //! Pre-write epic admission (GH #1316). A peer's claim must never hide its
 //! plan from another supervisor. Read Cloud's complete project inventory, not
-//! the assignable-task view, and leave both inventories untouched.
+//! the assignable-task view, and leave both inventories untouched. The local
+//! store mirrors Cloud as of the last team pull, so Cloud supplies only what
+//! changed since then (GH #2560).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -65,19 +67,25 @@ async fn cloud_inventory(
     root: &std::path::Path,
     project: Option<&str>,
 ) -> Result<CloudInventory, String> {
-    let config = CloudConfig::load_from_cas_dir(root).map_err(|_| inventory_warning())?;
+    let config = CloudConfig::load_from_cas_dir(root)
+        .map_err(|_| inventory_warning("the Cloud config could not be read"))?;
     if !config.is_logged_in() {
         return Ok(CloudInventory::default());
     }
     config
         .validate_team_only()
-        .map_err(|_| inventory_warning())?;
-    let project = project.ok_or_else(inventory_warning)?.to_owned();
+        .map_err(|reason| inventory_warning(&reason))?;
+    let project = project
+        .ok_or_else(|| inventory_warning("the project identity could not be resolved"))?
+        .to_owned();
     let root = root.to_owned();
     let budget = crate::cloud::peer_claims::PeerBudget::new(Duration::from_secs(5));
     let (project, remote_tasks, edges) = budget
         .run(move || {
-            let queue = Arc::new(SyncQueue::open_read_only(&root)?);
+            let queue = Arc::new(
+                SyncQueue::open_read_only(&root)
+                    .map_err(|error| format!("the sync state could not be opened: {error}"))?,
+            );
             let team = config.active_team_id();
             let syncer = CloudSyncer::new(
                 queue,
@@ -87,20 +95,25 @@ async fn cloud_inventory(
                     ..Default::default()
                 },
             );
-            let tasks = syncer.fetch_task_snapshot(team.as_deref(), &project)?;
-            let edges = syncer.fetch_dependency_snapshot(team.as_deref(), &project)?;
-            Ok::<_, crate::error::CasError>((project, tasks, edges))
+            let read = |collection: &str| {
+                syncer
+                    .fetch_changes_since_last_pull(team.as_deref(), &project, collection)
+                    .map_err(|error| error.to_string())
+            };
+            let tasks = read("tasks")?;
+            let edges = read("task_dependencies")?;
+            Ok::<_, String>((project, tasks, edges))
         })
         .await
-        .map_err(|_| inventory_warning())?
-        .map_err(|_| inventory_warning())?;
+        .map_err(|reason| inventory_warning(&reason))?
+        .map_err(|reason| inventory_warning(&reason))?;
     let mut tasks = Vec::new();
     for raw in remote_tasks {
         if !crate::cloud::entity_matches_project(&raw, &project, "task") {
             continue;
         }
         let task: Task = crate::cloud::syncer::pull::deserialize_pulled_entity(raw, "task")
-            .map_err(|_| inventory_warning())?;
+            .map_err(|_| inventory_warning("a Cloud task row could not be read"))?;
         if task.scope == Scope::Project {
             tasks.push(task);
         }
@@ -217,9 +230,12 @@ pub(super) async fn warning(
     }))
 }
 
-fn inventory_warning() -> String {
-    "EPIC INVENTORY WARNING (CLOUD UNAVAILABLE): could not read the current project's Cloud epic inventory. \
-     Local epic scope was still checked; any overlap is reported separately below. No epic was created. \
-     Restore Cloud access and retry, or explicitly accept the unchecked peer scope with confirm_warning=true."
-        .into()
+/// `reason` names the failed step and its HTTP status or deadline, never a URL,
+/// credential or response body.
+fn inventory_warning(reason: &str) -> String {
+    format!(
+        "EPIC INVENTORY WARNING (CLOUD UNAVAILABLE): could not read the current project's Cloud epic inventory ({reason}). \
+         Local epic scope was still checked; any overlap is reported separately below. No epic was created. \
+         Restore Cloud access and retry, or explicitly accept the unchecked peer scope with confirm_warning=true."
+    )
 }
