@@ -852,7 +852,6 @@ const PROGRESS_WINDOW: chrono::Duration = chrono::Duration::minutes(5);
 /// that deadline like the daemon sweep does, never past the one ceiling; a
 /// silent harness is still stopped at the deadline, and the sweep's one
 /// expiry relay names why.
-// gate[W-38 watchdog]: Daemon-owned verifier deadline extension on transcript progress
 fn run_harness(
     root: &Path,
     dispatch: &VerificationDispatch,
@@ -2138,6 +2137,73 @@ mod tests {
         let prompts = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap();
         assert_eq!(prompts.len(), 1, "{prompts:?}");
         assert!(prompts[0].prompt.contains(&format!("dispatch_id={}", dispatch.id)), "{:?}", prompts[0]);
+    }
+
+    /// cas-aeda replays cas-bf95 (Dec 4 3:48 PM ET): the daemon-owned review
+    /// was still working when the deadline read at launch killed it, and its
+    /// review was lost. A review whose output grows now runs past that
+    /// deadline and records its verdict; a silent review, and one at the
+    /// ceiling, are still stopped at their deadline before they print one.
+    #[test]
+    fn a_progressing_daemon_review_outlives_its_launch_deadline_until_the_ceiling_cas_aeda() {
+        use crate::ui::factory::daemon::runtime::lifecycle::DISPATCH_CEILING;
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(dir.path()).unwrap();
+        env.set("CAS_ROOT", &root);
+        let daemon = crate::mcp::daemon::EmbeddedDaemon::new(crate::mcp::daemon::EmbeddedDaemonConfig {
+            cas_root: root.clone(),
+            ..Default::default()
+        });
+        let core = CasCore::with_daemon(root.clone(), None, Some(std::sync::Arc::new(daemon)));
+        let owner = cas_types::Agent::new_with_role(
+            "owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
+        );
+        core.open_agent_store().unwrap().register(&owner).unwrap();
+        let verdict = r#"echo '{"status":"error","summary":"late review"}'"#;
+        // (task, seconds until the launch deadline, request already at the ceiling, harness)
+        let cases = [
+            ("cas-aeda-progressing", 3, false, format!("echo reviewing >&2; sleep 5; {verdict}")),
+            ("cas-aeda-stalled", 2, false, format!("sleep 5; {verdict}")),
+            ("cas-aeda-ceiling", 2, true,
+                format!("i=0; while [ $i -lt 25 ]; do echo reviewing >&2; sleep 0.2; i=$((i+1)); done; {verdict}")),
+        ];
+        let launched = cases.map(|(id, seconds, at_ceiling, script)| {
+            let task = Task::new(id.into(), id.into());
+            core.open_task_store().unwrap().add(&task).unwrap();
+            let dispatch = cas_store::create_verification_dispatch_bound(
+                &root, &task.id, &owner.id, &owner.id,
+                &cas_types::VerificationProofBoundary::task(),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false,
+            ).unwrap();
+            let directory = root.join("verification-runs").join(&dispatch.id);
+            std::fs::create_dir_all(&directory).unwrap();
+            let (db, dispatch_id) = (root.join("cas.db"), dispatch.id.clone());
+            let handle = launch_with_preparation(&core, &task, &dispatch, directory.join("verdict.json"), move |_| {
+                // The launch deadline starts with the harness, so building the
+                // prompt cannot use it up.
+                let deadline = chrono::Utc::now() + chrono::Duration::seconds(seconds);
+                let requested = at_ceiling.then(|| (deadline - DISPATCH_CEILING).to_rfc3339());
+                rusqlite::Connection::open(db).unwrap().execute(
+                    "UPDATE verification_dispatches SET deadline_at = ?2, requested_at = COALESCE(?3, requested_at) WHERE id = ?1",
+                    rusqlite::params![dispatch_id, deadline.to_rfc3339(), requested],
+                ).unwrap();
+                let mut command = Command::new("sh");
+                command.arg("-c").arg(&script);
+                Ok((command, None))
+            }).unwrap().expect("the verifier was launched");
+            (dispatch.id, directory, handle)
+        });
+        let [progressing, stalled, ceiling] = launched.map(|(id, directory, handle)| {
+            handle.join().unwrap();
+            let verdict = cas_store::get_verification_for_dispatch(&root, &id).unwrap();
+            let read = |name: &str| std::fs::read_to_string(directory.join(name)).unwrap();
+            (verdict, read("harness.stdout"), read("harness.log"))
+        });
+        assert!(progressing.0.is_some(), "a progressing review records its verdict after its launch deadline");
+        assert_eq!((stalled.0.is_none(), stalled.1.as_str()), (true, ""), "a silent review is stopped at its deadline");
+        assert!(!ceiling.2.is_empty(), "the ceiling review was progressing");
+        assert_eq!((ceiling.0.is_none(), ceiling.1.as_str()), (true, ""), "no extension passes the ceiling");
     }
 
     #[test]

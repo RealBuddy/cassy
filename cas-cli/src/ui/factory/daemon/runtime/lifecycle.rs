@@ -156,18 +156,21 @@ pub(super) fn record_operator_page(
 pub(crate) const DISPATCH_EXTENSION_LEAD: chrono::Duration = chrono::Duration::minutes(2);
 /// How far one extension moves the deadline from now.
 pub(crate) const DISPATCH_EXTENSION: chrono::Duration = chrono::Duration::minutes(10);
-/// The one hard ceiling after the request: no extension passes it (cas-aeda
-/// shares it with the daemon-owned harness wait).
-pub(crate) const DISPATCH_CEILING: chrono::Duration = chrono::Duration::minutes(60);
+/// The one hard ceiling after the request, shared with the daemon-owned
+/// harness wait (cas-aeda). It is the verifier credential's lifetime: the
+/// credential is issued at or after the request and refuses a verdict once it
+/// expires, so a deadline extended past it only wastes the review.
+pub(crate) const DISPATCH_CEILING: chrono::Duration =
+    chrono::Duration::minutes(cas_store::VERIFIER_CAPABILITY_TTL_MINUTES);
 
 /// cas-d4b7: a dispatch whose verifier is still alive and progressing keeps
 /// its deadline instead of expiring at ten minutes behind build admission.
 /// Progress is a verifier heartbeat or an active verifier-lane checkout at
 /// the bound head. Each sweep moves a due-soon deadline ten minutes out,
-/// never past an hour after the request. Returns how many were extended.
+/// never past [`DISPATCH_CEILING`]. Returns how many were extended.
 /// Known cost: a verifier that dies just after an extension is reported up
 /// to about twelve minutes late (the ten-minute extension plus the two-minute
-/// lead), never later than the hour cap.
+/// lead), never later than the ceiling.
 // gate[W-38 watchdog]: Verification dispatch deadline extension
 fn extend_progressing_verification_dispatches(
     cas_dir: &std::path::Path,
@@ -324,7 +327,7 @@ pub(super) fn escalate_expired_verification_dispatches(
                 )
             } else {
                 // cas-aeda: deadlines move only on observed progress, up to one
-                // ceiling, so a held claim that expired names which one stopped it.
+                // ceiling, so a held claim that expired names which stopped it.
                 let why = if dispatch.deadline_at >= dispatch.requested_at + DISPATCH_CEILING {
                     format!(" (verifier_review_ceiling: its verifier reached the {}-minute review ceiling)", DISPATCH_CEILING.num_minutes())
                 } else if dispatch.verifier_agent_id.is_some() {
@@ -2704,7 +2707,8 @@ pub(super) mod worker_attention_tests {
     /// cas-d4b7 replays cas-5597/cas-cff4/cas-4b22/cas-62c3: the verifier was
     /// still building behind admission when the ten-minute deadline passed.
     /// A live heartbeat or an active verifier lane keeps the dispatch out of
-    /// the expiry relay; silence still expires; an hour is the hard cap.
+    /// the expiry relay; silence still expires; the ceiling is hard. cas-aeda:
+    /// each expiry relay names whether no progress or the ceiling stopped it.
     #[test]
     fn a_progressing_verifier_keeps_its_dispatch_until_the_hard_cap_cas_d4b7() {
         let _env = crate::test_support::TestEnvGuard::with_vars(&[
@@ -2749,6 +2753,9 @@ pub(super) mod worker_attention_tests {
         let lane = dispatch("cas-lane");
         drop(crate::factory_review_scratch::create(&cas_dir, &repo, "cas-lane", Some(&lane.id), &head).unwrap());
         let silent = dispatch("cas-silent");
+        // Its verifier claimed it and was never heard from again.
+        cas_store::claim_verification_dispatch_bound(&cas_dir, &silent.id, "supervisor-id", "verifier-gone", "cap-gone")
+            .unwrap();
 
         // The deadline passed 30 s ago; the sweep is the only expiry alarm.
         let swept = now + chrono::Duration::seconds(90);
@@ -2758,24 +2765,31 @@ pub(super) mod worker_attention_tests {
             crate::store::open_prompt_queue_store(&cas_dir).unwrap().peek_all(10).unwrap()
         };
         let rows = relays(swept);
-        // pin: the relay names its exact dispatch id; that identity is the behavior under test
-        assert!(rows.len() == 1 && rows[0].prompt.contains(&silent.id), "only silence expires: {rows:?}");
+        // pin: the relay names its exact dispatch id and machine cause code; that is the behavior under test
+        assert!(rows.len() == 1 && rows[0].prompt.contains(&silent.id) && rows[0].prompt.contains("verifier_no_progress"),
+            "only silence expires, naming why: {rows:?}");
         for id in [&heartbeat.id, &lane.id] {
             let extended = cas_store::get_verification_dispatch(&cas_dir, id).unwrap();
             assert_eq!(extended.deadline_at, swept + chrono::Duration::minutes(10), "{id}");
         }
 
-        // Adversarial probe: a verifier that still heartbeats past the hour
-        // cap expires; the extension never moves the deadline into the past.
-        let capped = heartbeat.requested_at + chrono::Duration::minutes(61);
-        let mut verifier = agents.get("verifier-live").unwrap();
-        verifier.last_heartbeat = capped;
-        agents.update(&verifier).unwrap();
-        let rows = relays(capped);
-        // pin: the relay names its exact dispatch id; that identity is the behavior under test
-        assert!(rows.iter().any(|row| row.prompt.contains(&heartbeat.id)), "the hour cap is hard: {rows:?}");
-        assert_eq!(cas_store::get_verification_dispatch(&cas_dir, &heartbeat.id).unwrap().deadline_at,
-            swept + chrono::Duration::minutes(10));
+        // Adversarial probe: a verifier that still heartbeats is extended to
+        // the ceiling and no further; the extension never moves the deadline
+        // into the past, and the relay names the ceiling.
+        let ceiling = heartbeat.requested_at + DISPATCH_CEILING;
+        let beat = |at| {
+            let mut verifier = agents.get("verifier-live").unwrap();
+            verifier.last_heartbeat = at;
+            agents.update(&verifier).unwrap();
+            relays(at)
+        };
+        beat(ceiling - chrono::Duration::minutes(1));
+        assert_eq!(cas_store::get_verification_dispatch(&cas_dir, &heartbeat.id).unwrap().deadline_at, ceiling);
+        let rows = beat(ceiling + chrono::Duration::minutes(1));
+        // pin: the relay names its exact dispatch id and machine cause code; that is the behavior under test
+        assert!(rows.iter().any(|row| row.prompt.contains(&heartbeat.id) && row.prompt.contains("verifier_review_ceiling")),
+            "the ceiling is hard: {rows:?}");
+        assert_eq!(cas_store::get_verification_dispatch(&cas_dir, &heartbeat.id).unwrap().deadline_at, ceiling);
     }
 
     /// cas-b080: more expiries in the window than one sweep relays. The
