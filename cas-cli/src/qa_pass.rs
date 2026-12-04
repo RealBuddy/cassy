@@ -11,6 +11,7 @@ use std::process::Command;
 use cas_types::{QaPass, Task, TaskType};
 
 use crate::config::QaConfig;
+use crate::hooks::handlers::handlers_events::{git_subcommand_index, shell_command_invocations};
 
 pub mod github_gate;
 pub mod preflight;
@@ -717,22 +718,17 @@ pub fn first_user_facing_path<'a>(
 /// guard). `--abort`/`--continue`/`--quit` statements merge nothing new.
 pub fn factory_branches_merged_by(command: &str) -> Vec<String> {
     let mut branches = Vec::new();
-    for statement in command.split(['\n', ';', '|', '&']) {
-        let tokens: Vec<&str> = statement
-            .split_whitespace()
-            .map(|token| token.trim_matches(|ch: char| matches!(ch, '\'' | '"' | '`' | '(' | ')')))
-            .collect();
-        let Some(git) = tokens.iter().position(|token| *token == "git" || token.ends_with("/git"))
-        else {
+    for (name, words) in shell_command_invocations(command) {
+        if name != "git" {
+            continue;
+        }
+        let Some(merge) = git_subcommand_index(&words).filter(|index| words[*index] == "merge") else {
             continue;
         };
-        let Some(merge) = tokens[git + 1..].iter().position(|token| *token == "merge") else {
-            continue;
-        };
-        let args = &tokens[git + 1 + merge + 1..];
+        let args = &words[merge + 1..];
         if args
             .iter()
-            .any(|arg| matches!(*arg, "--abort" | "--continue" | "--quit"))
+            .any(|arg| matches!(arg.as_str(), "--abort" | "--continue" | "--quit"))
         {
             continue;
         }
@@ -2120,7 +2116,8 @@ mod tests {
         assert!(factory_branches_merged_by("git merge --abort").is_empty());
         assert!(factory_branches_merged_by("git merge epic/x").is_empty());
         assert!(factory_branches_merged_by("git log factory/a-1").is_empty());
-        assert!(factory_branches_merged_by("echo factory/a-1 merge").is_empty());
+        assert!(factory_branches_merged_by("echo 'git merge factory/a-1' | wl-copy").is_empty());
+        assert!(factory_branches_merged_by("git log --format 'merge' factory/a-1").is_empty());
     }
 
     #[test]
