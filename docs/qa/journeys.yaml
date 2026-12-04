@@ -3316,6 +3316,17 @@ bug_families:
     tasks: [cas-bb5c]
     journeys: []
     invariants: []
+  quoted-merge-command:
+    title: Quoted merge text is not a merge invocation
+    statement: >-
+      A quoted merge command copied to a clipboard, written to a file, or quoted
+      in an issue body does not trigger merge checks. A real invocation, including
+      after a shell separator, in a command substitution, or in a shell command
+      payload, still reaches the same merge checks.
+    tasks: [cas-1f54]
+    fixed_by: [cas-1f54]
+    journeys: [FACTORY-MERGE]
+    invariants: []
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

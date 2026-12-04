@@ -7,6 +7,37 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.74.1] - 2026-12-04
+
+### Fixed — Merge guards
+
+- **Copy merge commands without triggering the guard** — Cassy no longer mistakes quoted clipboard text, issue bodies, or notes for a merge invocation. Actual merge commands still go through the existing checks.
+
+### Added — Fixy
+
+- **Linked tasks write back to Fixy** — Was: a task created from a Fixy ticket stayed invisible to Fixy once you started or closed it. Now: starting or closing it moves the Fixy ticket to the matching active status (checked against the ticket's version, so a change someone made in Fixy meanwhile is reported, not overwritten), closing it posts one note with the close summary, and `cas fixy attach <task> <report.pdf>` attaches a SOW delivery report through Fixy's upload flow, replacing an earlier attachment of the same name. A write that fails leaves a note on the task and never blocks the close; `cas fixy sync` retries it.
+
+### Fixed — Factory
+
+- **A backend delivery's visual waiver is asked for once, not per tip** — Was: when a delivery with no rendered-surface paths of its own (only backend code a catalog journey reaches) got a logged supervisor visual waiver and the worker then pushed another commit, the pre-merge verifier saw no waiver for the new tip and asked the supervisor again (the crown backend needed three waivers by hand). Now: the latest waiver carries to a later tip that descends from the waived one, is recorded and logged on the task, and reaches the verifier as the waiver for that exact tip. A delivery that changes a rendered path itself, a rewritten tip, or a later failed or pending round still needs its own evidence or waiver.
+- **A working automatic review is no longer killed at ten minutes** — Was: Cassy's own pre-merge verifier was stopped at the deadline fixed when it launched, even while it was still reviewing, so its review was lost and the supervisor signed off by hand. Now: while the review's output or transcript keeps growing, Cassy extends its deadline ten minutes at a time up to one 30-minute ceiling, the verifier credential's lifetime (the daemon's extension for a heartbeating verifier now stops there too, since a later verdict could not be recorded). A silent review is still stopped at its deadline, and the supervisor's one expiry notice names why: `verifier_no_progress` or `verifier_review_ceiling`.
+
+### Added — Factory
+
+- **Workers learn about an uncoded refusal or bypass at push** — Was: an authority refusal without its gate code, or a bypass flag nobody classified, surfaced only when `gates::registry_tests` failed in a CI shard minutes later. Now: `cas gates audit` runs the same scan with no test build, and the `gate-audit` fast row runs it on pushes that change audited source, printing the same `file:line` gaps. A `cas` without the subcommand skips the row with a note, and CI still runs the registry test.
+
+### Fixed — Batch QA
+
+- **A release walk on the PR head unlocks the production merge** — Was: a release QA re-walk recorded as its own no-code task, with a PASS ledger whose `build:` was the PR head, could not satisfy the production merge gate: `verification batch_receipt` refused the walk task as having no delivery anchor and refused the epic's children because the ledger's `covers:` named only the walk, and the `PRODUCTION_BATCH_QA_REQUIRED` refusal named no way to record the receipt. Now: naming the ledger's own no-code walk task in `batch_receipt` at the PR head records the receipt for every deferred rendered delivery that head carries (each still passes the anchor, independence and build-bound journey checks), and the refusal names the exact `verification action=batch_receipt … staging_sha=<head>` command.
+
+### Added — Skills
+
+- **`cas-fixy` guides an agent from key to write-back** — Was: connecting a project to Fixy meant knowing which `cas fixy` commands exist, how the key must be saved and what a 401, 403, 409 or 429 means. Now: the builtin `cas-fixy` skill installs in every project and walks through saving `FIXY_API_KEY` once through the Commander secret card, mapping the project to its Fixy project by name or `fixy.project`, `cas fixy sync`, what writes back (status, close note) and `cas fixy attach` for a SOW report, with a fix for each failure.
+
+### Fixed — Verification
+
+- **A supervisor restart no longer drops a running review's verdict** — Was: when a supervisor restarted while an automatic pre-merge verifier was still reviewing, the new supervisor revoked that verifier's claim. The verdict, including a rejection, was then refused and lost without notice, and the dispatch later expired with no verdict. Now: a verifier still running in the factory daemon keeps its claim and only the owner changes, so its verdict records and reaches the new supervisor. If that verifier later ends without a verdict, the new supervisor can still release and retry the claim.
+
 ## [4.74.0] - 2026-12-04
 
 ### Added — Factory
