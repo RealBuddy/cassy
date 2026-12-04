@@ -226,7 +226,14 @@ export class HubDouble {
   /** cas-4634: account enrollments the hub verified, by device ID (absent = unenrolled). */
   readonly accountEnrollments = new Map<string, Record<string, unknown>>();
   readonly staleInstallationRefusals: string[] = [];
+  installationRefreshes = 0;
   private readonly installationSecrets = new Set<string>();
+  private readonly expiredInstallationSecrets = new Set<string>();
+  expireInstallation(deviceId: string): void {
+    const device = this.installations.get(deviceId);
+    if (!device) throw new Error("unknown installation");
+    this.expiredInstallationSecrets.add(device.credential);
+  }
   private readonly installationOperations = new Map<string, { candidate: InstallationRow; prior?: InstallationRow; phase: "prepared" | "committed" | "aborted" }>();
   private readonly installationHighwater = new Map<string, number>();
   /** The hub origin each pairing exchange was posted to, in order. */
@@ -1038,7 +1045,11 @@ export class HubDouble {
       this.staleInstallationRefusals.push(path);
       return this.unauthorizedFor(route, "unknown_credential", false);
     }
+    if (active && this.expiredInstallationSecrets.has(active.credential) && path !== "/v1/auth/refresh") {
+      return this.unauthorizedFor(route, "expired", false);
+    }
     if (path === "/v1/auth/refresh" && active) {
+      this.installationRefreshes++;
       const generation = (this.installationHighwater.get(active.device_id) ?? active.credential_generation) + 1;
       active.credential_generation = generation; active.credential_id = `refresh-${generation}`;
       active.credential = `journey-refreshed-${generation}`;
