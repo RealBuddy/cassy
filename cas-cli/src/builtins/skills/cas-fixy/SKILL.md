@@ -60,7 +60,7 @@ A workspace with custom statuses uses its active status named todo, open or back
 
 The note is cut at 1,500 characters and everyone on the ticket reads it, so write the close reason for them. It is posted once, even across retries.
 
-A failed write leaves one note on the task with the marker `fixy-writeback-failed` and prints `Fixy write-back failed (retries on the next sync)`; the same failure is noted once.
+A failed write leaves one note on the task with the marker `fixy-writeback-failed`, and `cas fixy sync` prints `Fixy write-back failed (retries on the next sync): <task>: <reason>` and still exits 0. The same failure is noted once.
 
 ## Attach a SOW report
 
@@ -74,7 +74,7 @@ Done when it prints `Wrote to Fixy: <task>: attached <file name>`. A failed atta
 | --- | --- | --- |
 | `Fixy refused the API key (401)` | the key is wrong or revoked | Ask the operator to delete the saved file `cas fixy connect` names, then repeat the card: the hub refuses an existing name. A key Fixy refuses is never saved. |
 | `Fixy denied access to this workspace (403)` | the key's owner is not a member of that workspace | Run `cas fixy workspaces` to see what the key reaches. Ask the operator to have the owner added in Fixy, or point `fixy.workspace` and `fixy.project` at a reachable one. |
-| `the Fixy item changed since it was read (409)` | someone changed the ticket between Cassy's read and its write | Nothing: the change stands, a note says so, and the next sync writes again from the new version. |
+| `the Fixy item changed (version … ) before the update; it was not overwritten` (Fixy's 409) | someone changed the ticket between Cassy's read and its write | Nothing: the write is noted on the task and the next sync writes again against the new version. |
 | `Fixy is still throttling after retries (429)` | Fixy allows 200 requests a minute; Cassy stays under 190, honours `Retry-After` and tries four times | Wait a minute and run the command once more. |
 | `outcome is unknown` | a write got a server error or lost its connection and was not resent | Run `cas fixy sync`: it checks the ticket, notes and attachments before writing again. |
 | `no Fixy project is named like this project` or `several Fixy projects match` | the name did not pick one project | Pin `fixy.project` as above. |
