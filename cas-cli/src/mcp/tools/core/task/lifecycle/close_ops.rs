@@ -7319,6 +7319,7 @@ impl CasCore {
         // appended from a detached task after that row commits.
         let mut deferred_epic_override_note = None;
         let mut epic_issue_warning = String::new();
+        let mut spec_acceptance_warning = String::new();
         if task.task_type == TaskType::Epic {
             if let Some(authority) = crate::qa_batch::release_close::parent_authority(&self.cas_root, &task.id) {
                 if let Some(owner) = task.epic_verification_owner.clone()
@@ -7767,9 +7768,11 @@ impl CasCore {
                 ))),
                 data: None,
             })?;
-            if let Some(message) = epic_spec_acceptance::at_close(&self.cas_root, &task, &subtasks) {
-                return Ok(close_refusal::gate("epic_spec_acceptance_unbound", "bind_spec_criteria",
-                    gate_preflight::refusal_reply(gate_refusals, message)));
+            // GH #2377: unbound spec criteria warn; the close proceeds and its response lists them.
+            if let Some(warning) = epic_spec_acceptance::at_close(&self.cas_root, &task, &subtasks) {
+                close_notes.record(&mut task, &warning);
+                crate::gates::facts::observe_refusal(&self.cas_root, Some(&task.id), &warning);
+                spec_acceptance_warning = warning;
             }
             // gate[G-127 epic-close integrity]: Gone epic branch fallback and child retarget
             let published = (task.delivery_mode != cas_types::DeliveryMode::LocalMerge)
@@ -11924,6 +11927,9 @@ impl CasCore {
             receipt.push_str(&format!("\n\n{summary}"));
         }
         receipt.push_str(&epic_issue_warning);
+        if !spec_acceptance_warning.is_empty() {
+            receipt.push_str(&format!("\n\n{spec_acceptance_warning}"));
+        }
         let routine_close = task.task_type != TaskType::Epic
             && auto_unblocked_tasks.is_empty()
             && held_blocked_tasks.is_empty()

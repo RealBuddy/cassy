@@ -1,6 +1,7 @@
-//! GH #2377: an epic that implements a source spec closes only when every
-//! acceptance criterion of that spec is bound to a delivering child lane or to
-//! a supervisor's ruling on the epic. Criteria are numbered `SC<n>` in the
+//! GH #2377: an epic that implements a source spec should close with every
+//! acceptance criterion of that spec bound to a delivering child lane or to
+//! a supervisor's ruling on the epic; an unbound criterion warns, and the
+//! close proceeds. Criteria are numbered `SC<n>` in the
 //! order the linked live specs list them; a delivered child names the id in
 //! its title, description or acceptance criteria, or a supervisor decision note
 //! on the epic names it with the disposition (delivered elsewhere, or unresolved).
@@ -44,19 +45,19 @@ fn unbound(cas_root: &Path, epic: &Task, children: &[Task]) -> Option<(Vec<Strin
     (!open.is_empty()).then_some((specs, total, open))
 }
 
-/// The refusal for an epic whose source spec still has unbound criteria. A spec store that
-/// cannot be read never blocks: the close has no spec to compare against.
-// gate[G-175 epic-close as-of]: Epic close needs each source-spec acceptance criterion bound to a delivered child or a supervisor ruling
+/// The close warning for an epic whose source spec still has unbound criteria. The close
+/// proceeds. A spec store that cannot be read yields no warning: there is no spec to compare.
+// gate[G-175 epic-close as-of]: Epic close warns when a source-spec acceptance criterion is bound to neither a delivered child nor a supervisor ruling
 pub(super) fn at_close(cas_root: &Path, epic: &Task, children: &[Task]) -> Option<String> {
     let (specs, total, open) = unbound(cas_root, epic, children)?;
     let listing = open.iter().map(|(id, text)| format!("- {id}: {text}")).collect::<Vec<_>>().join("\n");
     Some(crate::gates::tag("G-175", format!(
         "⚠️ SPEC ACCEPTANCE UNBOUND\n\n\
          Epic {epic_id} implements spec {specs}, and {count} of {total} acceptance criteria have neither a delivered child task nor a supervisor ruling:\n{listing}\n\n\
-         Bind each one: a closed child task names its id (for example `{first}`) in its title, description or acceptance criteria, \
+         The close proceeds. Do not tell a stakeholder the epic is done or clear; state the unresolved criteria to them. \
+         To bind one: a closed child task names its id (for example `{first}`) in its title, description or acceptance criteria, \
          or record a decision note on the epic that names the id and says where it was delivered or that it stays unresolved \
-         (`task action=notes id={epic_id} note_type=decision`). Until every id is bound, do not tell a stakeholder the epic is done or clear; \
-         state the unresolved criteria to them.",
+         (`task action=notes id={epic_id} note_type=decision`).",
         epic_id = epic.id, specs = specs.join(", "), count = open.len(), first = open[0].0,
     )))
 }
@@ -108,7 +109,7 @@ mod tests {
             lane("cas-l6", "Event tagging. Delivers SC3.", TaskStatus::Cancelled),
         ];
         assert_eq!(open_ids(root, &epic, &lanes), ["SC2", "SC3"]);
-        assert!(at_close(root, &epic, &lanes).is_some_and(|refusal| refusal.contains("G-175")));
+        assert!(at_close(root, &epic, &lanes).is_some_and(|warning| warning.contains("G-175")));
 
         supervisor_ruling(root, &epic, "SC2 stays unresolved: the stakeholder has not approved the wording.");
         assert_eq!(open_ids(root, &epic, &lanes), ["SC3"]);
