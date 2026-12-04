@@ -5130,6 +5130,16 @@ impl FactoryDaemon {
                             requeue_transport.as_ref().expect("set above").requeue(pr, head)
                         });
                         super::merge_queue_ejection::file_retry_flakes(&watch_cas_dir, &retry_flakes);
+                        // cas-a047: the same red twice on a shared branch holds it.
+                        if !ci_wakes.0.is_empty() {
+                            match super::ci_watch::GhCiTransport::from_project(&project) {
+                                Ok(transport) => crate::deterministic_red::observe(
+                                    &watch_cas_dir, &session_name, &transport,
+                                    ci_wakes.0.iter().flat_map(|wake| &wake.runs),
+                                ),
+                                Err(error) => tracing::debug!(%error, "deterministic-red check skipped"),
+                            }
+                        }
                         for (supervisor, task, filter) in ci_rearms {
                             if let Err(error) = crate::factory_delivery_wake::arm_event(
                                 &watch_cas_dir, &supervisor, &task, "ci_completed", &filter, true,

@@ -1,0 +1,20 @@
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:15.3744117Z   ● Console
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:15.3744766Z 
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:15.3745322Z     console.log
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:15.3746157Z       [CRON] resolveSignalCheckpoints EXECUTING
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:17.9474858Z FAIL src/ask-pulse/brand-ask.integration.spec.ts
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:17.9477687Z   ● brand Ask Pulse HTTP + PostgreSQL › opens from AX with pinned context, supplies it automatically, and resumes persisted ordered turns after sources change
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:17.9479216Z 
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:17.9479845Z     error: type "AgencyOpportunityKind" already exists
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:17.9480539Z 
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:20.6825756Z FAIL src/ax/ax.integration.spec.ts
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:20.6829237Z   ● AX records, lifecycle and regeneration on PostgreSQL › automatic regeneration tick › leases concurrent ticks and atomically links one pinned replacement (Learning Items: false)
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:20.6833631Z 
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:20.6834213Z     error: type "AgencyOpportunityKind" already exists
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:32:20.6834861Z 
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:33:29.6330331Z FAIL src/ask-pulse/adapt/ask-pulse-adapt.integration.spec.ts
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:33:29.6333262Z   ● Ask Pulse adaptation on PostgreSQL (stubbed Gemini) › adapts the same saved AX differently per constraint, persists immutable lineage and selection Brain events with attributed actual usage
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:33:29.6335045Z 
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:33:29.6335660Z     error: type "AgencyOpportunityKind" already exists
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:33:29.6336399Z 
+backend / Backend PostgreSQL contracts	UNKNOWN STEP	2026-12-04T21:36:38.6645752Z ##[error]Process completed with exit code 1.
