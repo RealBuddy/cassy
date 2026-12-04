@@ -5680,6 +5680,10 @@ async fn operations_stop_requires_factory_manage() {
             "9b080000-0000-4000-8000-000000000012",
             serde_json::json!({"kind": "recycle_worker", "worker": OPS_WORKER}),
         ),
+        (
+            "9b080000-0000-4000-8000-000000000014",
+            serde_json::json!({"kind": "bestow_crown"}),
+        ),
     ] {
         let (status, body) = operator
             .operate(serde_json::json!({
