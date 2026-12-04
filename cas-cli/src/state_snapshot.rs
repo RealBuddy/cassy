@@ -75,6 +75,13 @@ fn delivery_closed(
 }
 
 
+/// The repair flag outlives a re-park; it is live only while the delivery
+/// still sits at the tip that review rejected.
+fn changes_requested(task: &crate::types::Task) -> bool {
+    task.deliverables.premerge_repair.as_ref().is_some_and(|repair| {
+        task.deliverables.factory_branch_anchor.as_deref() == Some(repair.rejected_anchor.as_str())
+    })
+}
 
 fn ci_resolved(
     db: &Connection,
@@ -178,23 +185,27 @@ pub(crate) fn render(
             || blocked_task.is_some()
             || peer_ask
         {
-            let replied: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM prompt_queue_recipient_ack WHERE prompt_id=?1 AND recipient IN (?2,'supervisor') AND reply_prompt_id IS NOT NULL)",
+            let acked: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM prompt_queue_recipient_ack WHERE prompt_id=?1 AND recipient IN (?2,'supervisor'))",
                 params![row.id, recipient], |answer| answer.get(0),
             )?;
             let resolved = if let Some(task_id) = blocked_task {
+                let terminal = all_tasks
+                    .iter()
+                    .any(|task| task.id == task_id && task.is_terminal());
                 let transitioned: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM events WHERE entity_type='task' AND entity_id=?1 AND event_type IN ('task_started','task_completed') AND created_at>?2)",
                     params![task_id, row.created_at.to_rfc3339()], |event| event.get(0),
                 )?;
-                transitioned
-                    && all_tasks
-                        .iter()
-                        .any(|task| task.id == task_id && task.status != TaskStatus::Blocked)
+                terminal
+                    || (transitioned
+                        && all_tasks
+                            .iter()
+                            .any(|task| task.id == task_id && task.status != TaskStatus::Blocked))
             } else {
                 false
             };
-            if replied
+            if acked
                 || resolved
                 || crate::mcp::tools::core::task::block_hold::answered_blocker_alert(root, &row)
             {
@@ -229,8 +240,7 @@ pub(crate) fn render(
     let mut merge_error = None;
     for task in all_tasks.iter().filter(|task| {
         !task.is_terminal()
-            && (task.status == TaskStatus::AwaitingMerge
-                || task.deliverables.premerge_repair.is_some())
+            && (task.status == TaskStatus::AwaitingMerge || changes_requested(task))
     }) {
         let state = match tasks.get_execution_state(&task.id) {
             Ok(state) => state.unwrap_or_default(),
@@ -245,7 +255,7 @@ pub(crate) fn render(
         let held = state.get("merge_hold").filter(|hold| !hold.is_null());
         let reason = if task.deliverables.merge_conflicted {
             Some("conflict")
-        } else if task.deliverables.premerge_repair.is_some() {
+        } else if changes_requested(task) {
             Some("changes requested")
         } else {
             held.filter(|hold| {
@@ -1016,6 +1026,113 @@ mod tests {
                 .text
                 .contains(&format!("msg {id},"))
         );
+
+        // cas-b0e7a: the state line lists live facts only. An explicit ack
+        // without a reply settles an ask; an ask on a live task stays.
+        let state = || render(&root, "snapshot-factory", "snapshot-supervisor").unwrap().text;
+        let ask_line = |text: &str| {
+            text.lines()
+                .find(|line| line.starts_with("asks:"))
+                .unwrap()
+                .to_string()
+        };
+        let enqueue_ask = |body: &str| {
+            queue
+                .enqueue_with_session(
+                    "worker",
+                    "supervisor",
+                    &crate::supervisor_message_wakes::attach_waking_kind(body, "ask"),
+                    "snapshot-factory",
+                )
+                .unwrap()
+        };
+        let acked_only = enqueue_ask("acked without a reply");
+        let unanswered = enqueue_ask("nobody has answered this");
+        let shown = ask_line(&state());
+        assert!(shown.contains(&format!("msg {acked_only},")), "{shown}");
+        assert!(shown.contains(&format!("msg {unanswered},")), "{shown}");
+        queue
+            .acknowledge_for_recipients(acked_only, &["supervisor".into()], None)
+            .unwrap();
+        let shown = ask_line(&state());
+        assert!(!shown.contains(&format!("msg {acked_only},")), "{shown}");
+        assert!(shown.contains(&format!("msg {unanswered},")), "{shown}");
+
+        // A cancelled task emits no started/completed event, so only its
+        // terminal status can settle the blocked relay about it.
+        let emit_blocked = |fixture: &crate::types::Task| -> i64 {
+            emit_task_lifecycle_transition(
+                supervisor_queue.as_ref(),
+                Some(queue.as_ref()),
+                agents.as_ref(),
+                &fixture.id,
+                &fixture.title,
+                TaskStatus::InProgress,
+                TaskStatus::Blocked,
+                &worker.name,
+                Some("fixture blocker"),
+                LifecycleTransition::Blocked,
+                &fixture.updated_at.to_rfc3339(),
+            )
+            .unwrap();
+            queue
+                .peek_all(100)
+                .unwrap()
+                .into_iter()
+                .find(|row| {
+                    cas_types::parse_lifecycle_envelope(&row.prompt)
+                        .is_some_and(|event| event.task_id == fixture.id)
+                })
+                .unwrap()
+                .id
+        };
+        let mut cancelled =
+            crate::types::Task::new("cas-snapshot-cancelled".into(), "cancelled fixture".into());
+        cancelled.status = TaskStatus::Blocked;
+        tasks.add(&cancelled).unwrap();
+        let mut live = crate::types::Task::new("cas-snapshot-live".into(), "live fixture".into());
+        live.status = TaskStatus::Blocked;
+        tasks.add(&live).unwrap();
+        let cancelled_relay = emit_blocked(&cancelled);
+        let live_relay = emit_blocked(&live);
+        let shown = ask_line(&state());
+        for id in [unanswered, cancelled_relay, live_relay] {
+            assert!(shown.contains(&format!("msg {id},")), "{shown}");
+        }
+        cancelled.status = TaskStatus::Cancelled;
+        tasks.update(&cancelled).unwrap();
+        let shown = ask_line(&state());
+        assert!(
+            !shown.contains(&format!("msg {cancelled_relay},")),
+            "{shown}"
+        );
+        for id in [unanswered, live_relay] {
+            assert!(shown.contains(&format!("msg {id},")), "{shown}");
+        }
+
+        // "Changes requested" holds only at the rejected tip; a re-park at a
+        // new tip leaves the flag behind but not the merge row.
+        let merge_line = |text: &str| {
+            text.lines()
+                .find(|line| line.starts_with("merge:"))
+                .unwrap()
+                .to_string()
+        };
+        let mut repaired =
+            crate::types::Task::new("cas-snapshot-repair".into(), "repair fixture".into());
+        repaired.status = TaskStatus::AwaitingMerge;
+        repaired.deliverables.factory_branch_anchor = Some("rejected-tip".into());
+        repaired.deliverables.premerge_repair = Some(cas_types::PremergeRepair {
+            dispatch_id: "vd-fixture".into(),
+            rejected_anchor: "rejected-tip".into(),
+            repair_cycle: 1,
+            acceptance: None,
+        });
+        tasks.add(&repaired).unwrap();
+        assert!(merge_line(&state()).contains(&repaired.id));
+        repaired.deliverables.factory_branch_anchor = Some("repaired-tip".into());
+        tasks.update(&repaired).unwrap();
+        assert!(!merge_line(&state()).contains(&repaired.id));
     }
 
     /// cas-582dd: the daemon types only a wake line for a peer supervisor's
