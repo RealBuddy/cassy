@@ -1011,16 +1011,19 @@ pub(super) fn attention(
     if super::self_review::is_dispatch(&core.cas_root, &dispatch.id)? {
         return super::self_review::attention(core, dispatch, detail);
     }
-    notice(core, dispatch, detail, &format!("{}:{detail}", dispatch.id), "decision")
+    notice(core, dispatch, detail, &format!("{}:{detail}", dispatch.id), "decision", None)
 }
 
-/// Wakes the owner once per `occurrence`, whatever the `delivery_status`.
+/// Notifies the owner once per `occurrence`, whatever the `delivery_status`.
+/// `reason` is the hold's machine reason: the store classifier decides from it
+/// whether the notice wakes the supervisor or is readable state.
 fn notice(
     core: &CasCore,
     dispatch: &VerificationDispatch,
     detail: &str,
     occurrence: &str,
     delivery_status: &str,
+    reason: Option<&str>,
 ) -> Result<(), String> {
     let rows = core
         .open_agent_store()
@@ -1038,7 +1041,7 @@ fn notice(
         ),
         occurrence,
         Some(serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id,
-            "delivery_status":delivery_status})),
+            "delivery_status":delivery_status, "reason":reason})),
     )
     .map_err(|e| e.to_string())
 }
@@ -1081,8 +1084,8 @@ pub(super) async fn approved(
             let reason = other.as_ref().err().and_then(|error| error.data.as_ref())
                 .and_then(|data| data["reason"].as_str());
             let sent = match reason {
-                Some("ci_pending_retry_armed" | "candidate_preparation_pending" | "automatic_verifier_scheduled") =>
-                    notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved"),
+                Some(reason @ (cas_types::CI_PENDING_RETRY_ARMED | "candidate_preparation_pending" | "automatic_verifier_scheduled")) =>
+                    notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved", Some(reason)),
                 _ => attention(core, dispatch, &detail),
             };
             sent.map_err(fail)?;
@@ -1998,6 +2001,29 @@ mod tests {
         let recovered = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
         assert!(!owns(&root, &recovered));
         assert_eq!(recovered.state, cas_types::VerificationDispatchState::Pending);
+    }
+
+    /// cas-f5dc (Dec 4 8:59 AM ET): "Approved; automatic merge held ... Automatic
+    /// retry armed" woke an idle supervisor with nothing to do, since Cassy retries
+    /// the merge on green. That hold is readable state; another hold still wakes.
+    #[test]
+    fn approved_hold_with_ci_retry_armed_is_state_and_other_holds_wake_cas_f5dc() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let (_dir, core, _owner, dispatches) = contention_fixture(&["cas-f5dc-armed", "cas-f5dc-other"]);
+        env.set("CAS_ROOT", &core.cas_root);
+        let conn = rusqlite::Connection::open(core.cas_root.join("cas.db")).unwrap();
+        let cases = [
+            (cas_types::CI_PENDING_RETRY_ARMED, cas_store::DeliveryClass::State),
+            ("candidate_preparation_pending", cas_store::DeliveryClass::Wake),
+        ];
+        for ((_task, dispatch), (reason, class)) in dispatches.into_iter().zip(cases) {
+            let occurrence = format!("{}:approved", dispatch.id);
+            notice(&core, &dispatch, "Approved; automatic merge held", &occurrence, "approved", Some(reason)).unwrap();
+            let kind: Option<String> = conn
+                .query_row("SELECT kind FROM prompt_queue WHERE instr(prompt, ?1) > 0", [&dispatch.id], |row| row.get(0))
+                .unwrap();
+            assert_eq!(cas_store::delivery_class(kind.as_deref().unwrap_or("wake")), class, "{reason}");
+        }
     }
 
     /// GH #2141: Codex's safety filter refused a review of a credential-read
