@@ -31,6 +31,7 @@ pub(crate) mod operation_lessons;
 pub mod scorer;
 pub mod transcript;
 pub(crate) mod session_start_fallback;
+pub(crate) mod tool_card;
 pub(crate) mod turn_context;
 mod types;
 

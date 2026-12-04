@@ -561,15 +561,12 @@ pub fn handle_session_start(
         }
     }
 
-    // cas-b538: the supervisor learns the project's Neon database from the
-    // recorded neon-ids keep block, instead of reaching for credentials.
-    if is_supervisor
-        && let Some(binding) = cas_root.parent().and_then(|root| crate::db_branch::project_binding(root).ok())
+    // The role's tool card; it also carries the project's recorded Neon database.
+    if !suppress_custom_profile_context
+        && let Some(card) =
+            crate::hooks::tool_card::session_start_card(agent_role.as_deref(), cas_root)
     {
-        assembler.append_protected(format!(
-            "DB: Neon {}; workers get copies via db_branch_create",
-            binding.project_id
-        ));
+        assembler.append_protected(card);
     }
 
     // Phase 3 / cas-3efe: opt-in integrations staleness banner. Default
@@ -1412,6 +1409,11 @@ mod large_artifact_staging_tests {
                  budget; Claude Code would file it to disk and show a ~2 KB preview",
                 context.len()
             );
+            let card = crate::hooks::tool_card::session_start_card(role, tmp.path());
+            assert_eq!(card.is_some(), role.is_some(), "{label}: tool card presence");
+            if let Some(card) = card {
+                assert!(context.contains(&card), "{label} lost its tool card: {context}");
+            }
             assert_eq!(
                 context.contains("Current Handoff"), role != Some("worker"),
                 "{label} lost the handoff pointer entirely: {context}"
