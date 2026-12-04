@@ -77,7 +77,7 @@ td.id { font-family: var(--font-mono); white-space: nowrap; }
 footer { padding: 32px 0 48px; border-top: 1px solid var(--line); font-size: 14px; color: var(--ink-muted); }
 
 @media print {
-  body { background: #fff; color: #000; font-size: 11pt; }
+  body { print-color-adjust: exact; font-size: 11pt; }
   header.brand { padding: 4pt 0; }
   [data-section=verdict] { background: none; padding: 4pt 0; }
   [data-section=verdict] h1 { max-width: none; margin-bottom: 8pt; }
