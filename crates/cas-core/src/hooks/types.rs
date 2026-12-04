@@ -467,8 +467,8 @@ pub struct HookOutput {
 ///
 /// Each variant models one of the events that Claude Code's schema permits on
 /// `hookSpecificOutput`. Events that the schema *forbids* here
-/// (Stop / SubagentStop / PreCompact / SessionEnd / SubagentStart /
-/// Notification) intentionally have NO variant — it is a compile-time error
+/// (Stop / SubagentStop / PreCompact / SessionEnd / Notification)
+/// intentionally have NO variant — it is a compile-time error
 /// to construct one. Those events route context through
 /// `HookOutput::system_message` instead.
 ///
@@ -526,6 +526,12 @@ pub enum HookSpecificOutput {
     PostToolUse {
         #[serde(rename = "additionalContext", skip_serializing_if = "Option::is_none")]
         additional_context: Option<String>,
+    },
+    /// Context the subagent itself receives. A native subagent never fires
+    /// SessionStart, so this is its only startup context.
+    SubagentStart {
+        #[serde(rename = "additionalContext")]
+        additional_context: String,
     },
     SessionStart {
         #[serde(rename = "additionalContext")]
@@ -625,6 +631,17 @@ impl HookOutput {
         Self {
             hook_specific_output: Some(HookSpecificOutput::PostToolUse {
                 additional_context: Some(context),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// SubagentStart hookSpecificOutput — `additionalContext` reaches the
+    /// subagent being started.
+    pub fn with_subagent_start_context(context: String) -> Self {
+        Self {
+            hook_specific_output: Some(HookSpecificOutput::SubagentStart {
+                additional_context: context,
             }),
             ..Default::default()
         }

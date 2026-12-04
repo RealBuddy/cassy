@@ -748,7 +748,8 @@ pub fn handle_verifier_spawn_cleanup(
     Ok(HookOutput::empty())
 }
 
-/// Handle SubagentStart hook - bind task-verifier authority.
+/// Handle SubagentStart hook - bind task-verifier authority; any other
+/// subagent of a supervisor or worker gets the tool card's web line.
 ///
 /// Called when a Claude Code subagent (Task tool call) is about to start.
 /// A verifier spawn claims only the named task's durable dispatch. It never
@@ -775,7 +776,11 @@ pub fn handle_subagent_start(
     // agent_id/agent_type, but no Agent prompt or PreToolUse tool_use_id. Bind
     // only the sole durable sealed handoff for this exact registered parent.
     if input.agent_type.as_deref() != Some("task-verifier") {
-        return Ok(HookOutput::empty());
+        let path = std::env::var_os("PATH");
+        return Ok(
+            crate::hooks::tool_card::subagent_card(input.agent_role.as_deref(), path.as_deref())
+                .map_or_else(HookOutput::empty, HookOutput::with_subagent_start_context),
+        );
     }
 
     let parent_id = current_agent_id(input);

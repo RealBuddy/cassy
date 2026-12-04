@@ -3,6 +3,7 @@
 //! One short block per role, built from the shared tool contract, that names
 //! the real tools the reader can call and omits every line it cannot back.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TEST_RULE, WORKER_TOOLS};
@@ -22,13 +23,19 @@ pub(crate) struct CardFacts {
     pub(crate) neon_project: Option<String>,
 }
 
+const WEB_LINE: &str = "Web: `exa-search \"query\"` in the shell.";
+
+fn exa_installed(path: Option<&OsStr>) -> bool {
+    path.is_some_and(|path| {
+        std::env::split_paths(path).any(|dir| dir.join("exa-search").is_file())
+    })
+}
+
 /// The one source of the card's facts; `.cas/tools.toml` replaces this body.
 fn card_facts(cas_root: &Path) -> CardFacts {
     CardFacts {
         claude: crate::harness_policy::own_harness_from_env() == cas_mux::SupervisorCli::Claude,
-        exa: std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|dir| dir.join("exa-search").is_file())
-        }),
+        exa: exa_installed(std::env::var_os("PATH").as_deref()),
         neon_project: cas_root
             .parent()
             .and_then(|root| db_branch::project_binding(root).ok())
@@ -59,7 +66,7 @@ pub(crate) fn render(role: CardRole, prefix: &str, facts: &CardFacts) -> String 
         CardRole::Worker => format!("- Tests: {WORKER_TEST_RULE}"),
     });
     if facts.exa {
-        lines.push("- Web: `exa-search \"query\"` in the shell.".to_string());
+        lines.push(format!("- {WEB_LINE}"));
     }
     if let Some(project) = &facts.neon_project {
         lines.push(match role {
@@ -75,24 +82,36 @@ pub(crate) fn render(role: CardRole, prefix: &str, facts: &CardFacts) -> String 
     lines.join("\n")
 }
 
+fn card_role(role: Option<&str>) -> Option<CardRole> {
+    match role {
+        Some("supervisor") => Some(CardRole::Supervisor),
+        Some("worker") => Some(CardRole::Worker),
+        _ => None,
+    }
+}
+
 /// The card for this session's role and harness; none for any other role.
 pub(crate) fn session_start_card(role: Option<&str>, cas_root: &Path) -> Option<String> {
-    let role = match role {
-        Some("supervisor") => CardRole::Supervisor,
-        Some("worker") => CardRole::Worker,
-        _ => return None,
-    };
     Some(render(
-        role,
+        card_role(role)?,
         crate::harness_policy::own_tool_prefix(),
         &card_facts(cas_root),
     ))
+}
+
+/// What a native subagent of a supervisor or worker gets in place of the card:
+/// it never fires SessionStart, so without this its web lookups go to whatever
+/// built-in it finds first.
+pub(crate) fn subagent_card(role: Option<&str>, path: Option<&OsStr>) -> Option<String> {
+    card_role(role)?;
+    exa_installed(path).then(|| WEB_LINE.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::FactoryConfig;
+    use cas_core::hooks::types::{HookInput, HookSpecificOutput};
 
     const TOOL_CARD_MAX_CHARS: usize = 600;
 
@@ -130,5 +149,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A native subagent never fires SessionStart, so SubagentStart is where a
+    /// worker's or supervisor's subagent is told how to search the web.
+    #[test]
+    fn subagents_of_workers_and_supervisors_get_the_cards_web_line() {
+        let with_exa = tempfile::tempdir().unwrap();
+        std::fs::write(with_exa.path().join("exa-search"), "").unwrap();
+        let without_exa = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let handler_context = |role: Option<&str>, agent_type: &str| {
+            let input = HookInput {
+                session_id: "parent".into(),
+                agent_id: Some("child".into()),
+                agent_type: Some(agent_type.into()),
+                agent_role: role.map(str::to_string),
+                hook_event_name: "SubagentStart".into(),
+                ..HookInput::default()
+            };
+            match crate::hooks::handlers::handle_subagent_start(&input, Some(root.path()))
+                .unwrap()
+                .hook_specific_output
+            {
+                Some(HookSpecificOutput::SubagentStart { additional_context }) => {
+                    Some(additional_context)
+                }
+                _ => None,
+            }
+        };
+
+        let exa = CardFacts { exa: true, ..CardFacts::default() };
+        for (role, card_role) in [
+            ("worker", CardRole::Worker),
+            ("supervisor", CardRole::Supervisor),
+        ] {
+            let line = subagent_card(Some(role), Some(with_exa.path().as_os_str()))
+                .unwrap_or_else(|| panic!("{role}'s subagent got no context"));
+            assert!(render(card_role, "mcp__cas__", &exa).contains(&line), "{line}");
+        }
+        assert_eq!(subagent_card(None, Some(with_exa.path().as_os_str())), None);
+        assert_eq!(subagent_card(Some("worker"), Some(without_exa.path().as_os_str())), None);
+        assert_eq!(subagent_card(Some("worker"), None), None);
+
+        let host_path = std::env::var_os("PATH");
+        assert_eq!(
+            handler_context(Some("worker"), "general-purpose"),
+            subagent_card(Some("worker"), host_path.as_deref())
+        );
+        assert_eq!(handler_context(Some("worker"), "task-verifier"), None);
     }
 }

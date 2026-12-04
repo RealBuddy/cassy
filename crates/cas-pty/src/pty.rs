@@ -195,6 +195,8 @@ pub fn claude_worker_contract(worker_name: &str) -> String {
 /// The skills a factory worker's native listing keeps. Every other skill stays
 /// available by name through the `skill` MCP tool, which the contract names.
 /// Keep the native listing under 2,500 characters, including both test authors.
+/// `exa-search` is the machine's web search; naming a skill that is not
+/// installed hides and shows nothing.
 pub const WORKER_ROLE_SKILLS: &[&str] = &[
     "cas-diagnosing-bugs",
     "cas-resolving-merge-conflicts",
@@ -203,6 +205,7 @@ pub const WORKER_ROLE_SKILLS: &[&str] = &[
     "cas-playwright-tests",
     "cas-worker",
     "verify-before-claim",
+    "exa-search",
 ];
 
 /// The Codex worker contract, delivered as `--config developer_instructions`.
