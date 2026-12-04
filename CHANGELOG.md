@@ -7,6 +7,90 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.73.0] - 2026-12-04
+
+### Fixed — Tasks
+
+- **Epic creation reads Cloud's recent changes, and names a failed read** — Was: creating an epic downloaded the project's whole Cloud task history, hundreds of megabytes on a large project, and missed the 2-second deadline, so it refused with an opaque "Cloud unavailable" warning (GH #2560). Now: after a completed team sync it asks Cloud only for the tasks and links changed since then and merges them over the local copy. The refusal still stands when Cloud cannot be read, and it now names the failed request and its HTTP status or deadline.
+- **Epic close works on private GitHub Free repositories** — Was: closing an epic landed on a repository with no merge queue refused when GitHub could not return the branch's required checks (HTTP 403 "Upgrade to GitHub Pro", an unprotected branch, or none declared), so the successful CI and `ASSEMBLY_PROOF` fallbacks the refusal named never applied (GH #2825). Now: those answers mean the branch declares no required checks, and close accepts a main SHA whose every check-run succeeded, or an `ASSEMBLY_PROOF` for that SHA. A rate limit, a missing token scope or a failed read still refuses, and every refusal names the exact SHA and the `ASSEMBLY_PROOF` receipt it would accept, plus the SHA a recorded proof covers if it differs.
+- **No more "assemble the epic" wakes after the assembly is recorded** — Was: an epic whose children were all closed kept waking the supervisor every ten minutes to assemble it, even after a passing `ASSEMBLY_PROOF` was on the epic. Now: the passing proof ends that wake.
+
+### Fixed — Factory
+
+- **A held merge starts its pre-merge review as soon as its candidate is ready** — Was: when candidate preparation outlived its 20 second bound, `worktree_merge` held and a "candidate ready, retry the merge" notice told the supervisor to call it again, a second call that only dispatched the reviewer (13 merge calls for 6 deliveries on Dec 4). Now: the finished candidate dispatches the reviewer itself and approval lands the delivery, as an approved one already did; the held message says the merge continues automatically and not to retry. A moved delivery still starts nothing, and a review that cannot start reaches the supervisor as a failure notice.
+- **Workers and their subagents reach `exa-search`** — Was: a worker's skill
+  listing hid the `exa-search` skill, and a subagent a worker or supervisor
+  started never saw the session card's web line, so both fell back to the
+  built-in web search. Now: `exa-search` stays in the worker skill listing when
+  installed, and each such subagent starts with the card's web line.
+- **A supervisor notice's wake line names what happened** — Was: a merge outcome, pre-merge verification or candidate-ready notice woke the supervisor with "message from supervisor-notice:N", so each one needed an inbox read to learn its kind and task. Now: the wake line carries the notice kind, the task it names and the first clause of its outcome (at most 120 characters); a notice naming no task shows its kind and outcome.
+- **Closing an epic warns when its spec's acceptance criteria are unaccounted for** — Was: a supervisor could close an epic, and tell a stakeholder it was done, while acceptance criteria of the epic's linked spec had no delivering task; the unmet ones were re-labelled follow-ups and only surfaced when the operator asked (GH #2377). Now: closing an epic with a live linked spec still closes, and the close response carries a warning (G-175) that lists each criterion, numbered `SC1`, `SC2` and so on, that no delivered child task and no supervisor decision note on the epic names (a note says where it was delivered or that it stays unresolved), so the stakeholder is told what is unresolved.
+- **A terminal's reply no longer counts as an unsent draft** — Was: when the
+  harness asked the attached terminal what it was (Claude Code sends such a
+  version probe) and the terminal answered, the daemon read the reply as
+  typing, left the supervisor's empty composer marked as a draft, and held
+  every supervisor wake behind it ("inline pane has an active composer") until
+  someone pressed Enter. Now: replies to those queries are ignored by the
+  draft check; real typing, and an unfinished reply, still protect the
+  composer.
+- **Disposable test-fixture env files** — H-33 honors an operator's exact-file edit grant for an assigned, existing `.env.test` or `.env.test.local` (GH #2044), the same route as `.env.example`. Access requires an in-progress task and valid worker lease; `.env`, `.env.local`, every other env name and credential patterns remain protected.
+- **Pre-merge verifier judges code, not test execution** — Was: a delivery merged while its lane CI was still running reached the verifier with no test results, so the verifier returned a call to the supervisor for the missing receipts and the supervisor waited for CI and pasted PASS lines by hand. Now: the verifier reviews the code against the acceptance criteria, runs in parallel with lane CI, and approves without test results or lane CI status; it no longer receives the lane-CI test-result lines. The merge's green-tip check still refuses a pending or red lane CI and alone decides test execution.
+- **A new supervisor alert kind can no longer be parked as a quiet event by one side only** — Was: the daemon's wake gate kept its own hand-written list of alert kinds, separate from how the store classified the same rows, so a kind could wake in one and be refused by the other (an idle supervisor waited 10.6 hours on an expired verification dispatch). Now: one list in `cas-types` drives the gate, the store is tested against it, and the relay writer's debug check plus a gate test fail when a relayed kind is not on it.
+- **Idle supervisor now hears about an expired verification or an ejected merge** — Was: the daemon's own "verification dispatch expired" and "merge queue ejected" alerts were refused by the supervisor wake gate and parked every minute as quiet events, so an idle supervisor was never typed to (one waited 10.6 hours until its auto-clear restart). Now: both alerts qualify as wake envelopes and are typed into the idle supervisor like the other worker-attention alerts.
+- **A supervisor restart leaves one live supervisor that owns its reviews and waits** — Was: after a restart under the same name in the same factory session, a review whose verifier had ended with an error or a question stayed with the retired session, so its automatic launch was refused ("live registered supervisor required … Shutdown") and answering it revived the retired row beside the successor, which made worker status warn about ambiguous live successors; a wait the retired session had bound to a finished task kept firing at the successor. Now: the successor takes over that review when it registers, so it launches on the first attempt and a question stays answerable; a wait a retired supervisor bound to a finished task ends instead of firing.
+- **A recycled worker can find a supervisor decision it was only handed** — Was:
+  a supervisor reply that reached a worker's terminal just before a restart,
+  but was never confirmed shown, appeared nowhere in the worker's resume brief,
+  and a plain inbox check came back empty, so the worker could re-ask or
+  proceed without it. Now: the resume brief lists those messages by id (never
+  their text, up to 8) with the exact `inbox_poll notification_id=<id>` read
+  that returns the body.
+- **An approved merge waiting on CI no longer wakes the supervisor** — Was: when a verifier approved a delivery and the merge was held on pending CI with its automatic retry armed, the "Approved; automatic merge held" notice woke an idle supervisor with nothing to do, and a worker's task start was classed as a wake too. Now: both are readable state in the inbox. Red CI, a moved lane, a rejection and a verifier question still wake the supervisor.
+
+### Added — Factory
+
+- **Each worker owns a port range, and its task gets its own database branch** — Was: parallel workers on one web app all reached for the same dev-server port, `server_start`'s port was only advisory, and a worker had to ask the supervisor for a Neon database branch. Now: every worker is spawned with `CAS_PORT_BASE` and `CAS_PORT_COUNT` (20 ports, never shared, kept across a recycle, freed at shutdown); `server_start` refuses a port inside another worker's range or one a live server of another owner already expects, and names a free port from the caller's range. In a project that records a `dev` or `staging` Neon branch, a worker's task start has the supervisor create `.env.cas-db` from that branch (never production, no Neon credential reaches the worker); the task's close deletes it under the existing cap and 72 h limit.
+- **Park lists every comment line a delivery adds outside the no-comments keep list** — Was: workers parked deliveries carrying narration and incident-history comments, and each one cost the pre-merge reviewer a finding or a repair round (6 of 7 verdicts on Dec 4). Now: park records one advisory (G-176) naming the file and line, or line range, of each comment line the delivery adds in Rust, TypeScript, JavaScript, Python and shell files, so the worker deletes them or reshapes the code before review. SAFETY comments, license headers, public API docs, `clap` and `schemars` product text, issue and RFC links and `prettier-ignore` are skipped. It never refuses a park.
+- **Claude workers get exact definitions and post-edit type errors in TypeScript and Python projects** — Was: a worker working in a TypeScript or Python project searched by text and learned of a type error only from a later build or test run. Now: the worker settings file enables Anthropic's `typescript-lsp` or `pyright-lsp` plugin for a project holding TypeScript/JavaScript or Python files, giving go-to-definition, references and a diagnostic after each edit; other languages and harnesses are unchanged. `cas doctor` names a missing server binary or an uninstalled plugin with the command that closes it (the plugin stays inactive until both are in place; spawning is unaffected).
+- **Host-operations handoff** — Cassy refuses worker spawns for tasks labeled `host-operations` and directs supervisors to an authorized operator on the intended host. Worker privileges do not change.
+
+### Fixed — Releases
+
+- **A release cut leaves your checkout on main** — Was: `scripts/release.sh` switched the checkout it ran from onto `release/vX` and never switched back, so the main checkout sat on an old release branch hundreds of commits behind with its release reports left untracked, and supervisor sessions loaded stale instructions from it. Now: the cut runs in a temporary worktree, the checkout stays on main, and the generated `docs/release-reports` files go into the release commit. A session start also moves a clean main checkout that is on another branch or behind `origin` onto `origin/main`; a checkout with uncommitted changes or a diverged `main` is left alone with one notice naming its branch and how many commits it is behind.
+
+### Fixed — Coordination
+
+- **A held Slack thread stays owner-routed while its supervisor is quiet** — Was: Cloud's thread claim is a 300 s idle lease that only an explicit renew extended, so a supervisor that said nothing for five minutes lost the thread and the next human reply fanned out to every live supervisor. Now: the daemon renews each claim its live supervisor holds about every 100 s through the same generation-checked renew. Renewal stops on release, handoff offer, a newer owner, a refused renew (never retried in a loop) or when the supervisor's registration ends.
+
+### Added — Tools
+
+- **`cas tools init` registers chrome-devtools for every project** — Was: the
+  project proxy file held a chrome-devtools entry that could not run (its
+  command was `--help`), and nothing flagged it beyond a doctor warning, so no
+  agent had performance traces, Core Web Vitals or deep network and console
+  inspection. Now: `cas tools init` writes a working
+  `npx -y chrome-devtools-mcp@latest --headless --isolated --no-usage-statistics --no-performance-crux` server and its
+  routes into the project's proxy file (or the machine file when the project has
+  none), replaces an entry that cannot run, that turns headless or isolation off
+  (`--no-headless`, `--isolated=false`, a later `--headless=false`) or that
+  carries `--autoConnect` or a user-data dir, and seeds it in `.cas/tools.toml` with workers and verifiers
+  on read access. `cas doctor` starts it headless with a 30-second limit and
+  names the fix when Node/npx or Chrome is missing. The Playwright debug and QA
+  skills say when to reach for it and how to attach it and Playwright to one
+  headless Chrome.
+
+### Fixed — Database
+
+- **A read-only production login recorded on the old shared role is remade** — Was: once Cassy had made its read-only role on a production Neon branch, every later attempt to remake the login failed because the branch then had two roles and `neonctl connection-string` refused to choose one. Workers in that project were told the login was still being prepared indefinitely and never got `.env.cas-prod-ro`. Now: Cassy connects as the branch's owner role (`neondb_owner`, else the only role that is not a Cassy read-only login or a Data API role), so the login is remade under the per-root role and the next worker task start writes the env file.
+
+### Fixed — Supervisor state line
+
+- **State line lists only live asks and repairs** — Was: an ask the supervisor acknowledged without a reply, a blocked relay for a cancelled or closed task, and a re-parked delivery with a stale repair flag stayed listed. Now: an explicit acknowledgement settles the ask, a terminal task resolves its blocked relay, and "changes requested" shows only while the delivery sits at the rejected tip.
+
+### Changed — Tools
+
+- **Context7 is retired, and `cas doctor --fix` removes the MCP servers the operator keeps out of every harness** — Was: only Neon and Vercel were on that list, `cas tools init` was the one command that reported them as "CLI only", and a Context7 registration (16 project `.mcp.json` files, the user Claude config) stayed until someone edited each file by hand. Now: Neon, Vercel and Context7 sit in one removed-server table that `cas tools init` and `cas doctor` both read; Context7 is reported as removed with exa-search as the replacement and is no longer seeded into `.cas/tools.toml`. `cas tools init` skips Context7 in the proxy config too, and `cas doctor --fix` previews each registration in the project `.mcp.json`, Codex config and proxy config, in the user's proxy config, and in the user's Claude (top-level and per-project) and Codex configs, and with `--yes` cuts only those entries, leaving every other byte of each file as written. Cassy's own `.mcp.json` and Codex config no longer register Context7.
+
 ## [4.72.0] - 2026-12-04
 
 ### Added — CLI
