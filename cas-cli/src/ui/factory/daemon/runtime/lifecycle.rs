@@ -2590,6 +2590,7 @@ pub(super) mod worker_attention_tests {
     /// dispatch, and leaves due-later and day-old dispatches alone.
     #[test]
     fn an_expired_verification_dispatch_wakes_the_supervisor_once_gh1302() {
+        use super::super::queue_and_events::SupervisorWakeClass;
         let _env = crate::test_support::TestEnvGuard::with_vars(&[(
             "CAS_FACTORY_SESSION",
             "dispatch-expiry-test",
