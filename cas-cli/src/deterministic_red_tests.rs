@@ -204,6 +204,20 @@ fn a_push_that_writes_the_held_branch_of_the_watched_repo_is_refused() {
 }
 
 #[test]
+fn a_push_ending_in_an_option_that_takes_a_value_is_refused_and_writes_nothing() {
+    let (project, remotes, root) = held_checkout();
+
+    let command = format!("git push origin HEAD:{BRANCH} --repo");
+    assert_eq!(refusal_codes(&root, project.path(), &command), ["G-179"], "{command}");
+    let held = std::process::Command::new("git")
+        .current_dir(remotes.path().join("origin"))
+        .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{BRANCH}")])
+        .status()
+        .unwrap();
+    assert!(!held.success(), "the guard's own probe wrote the held branch");
+}
+
+#[test]
 fn a_push_that_writes_no_held_branch_of_the_watched_repo_is_allowed() {
     let (project, _remotes, root) = held_checkout();
     let repo = project.path();
