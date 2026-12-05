@@ -124,8 +124,8 @@ pub(crate) fn tier_for_paths(paths: &[String]) -> Option<(VerificationTier, Stri
     Some((VerificationTier::Mechanical, format!("All {} changed paths are docs or tests.", paths.len())))
 }
 
-/// The delivered tier, measured from the task's recorded start to its anchor.
-/// Commits merged in from the target can only raise the tier, never lower it.
+/// The delivered tier, measured on the delivery's own effect against its
+/// current target: nothing the target changed since is charged to it.
 /// cas-bc15: request_changes retires the anchor; the latest retired one is
 /// still the delivery a release verdict names.
 pub(crate) fn tier_for_delivery(task: &Task, repo: &std::path::Path) -> Option<TierDecision> {
@@ -134,16 +134,15 @@ pub(crate) fn tier_for_delivery(task: &Task, repo: &std::path::Path) -> Option<T
     }
     let tip = task.deliverables.factory_branch_anchor.as_deref()
         .or(task.deliverables.historical_factory_branch_anchors.last().map(String::as_str))?;
-    let start = task.deliverables.factory_branch_start.as_ref()?.base_sha.as_str();
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["diff", "--name-only", "--no-renames", start, tip])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let paths: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
-    let (mut tier, mut reason) = tier_for_paths(&paths)?;
+    let start = task.deliverables.factory_branch_start.as_ref();
+    let target = task.deliverables.work_target.as_ref().or(start.map(|start| &start.work_target))?;
+    let identity = crate::delivery_identity::DeliveryIdentity::measure(
+        repo,
+        tip,
+        &target.target_branch,
+        start.map(|start| start.base_sha.as_str()),
+    )?;
+    let (mut tier, mut reason) = tier_for_paths(&identity.paths)?;
     if tier == VerificationTier::Mechanical && task.labels.iter().any(|label| label == FORCE_VERIFIER_LABEL) {
         tier = VerificationTier::Standard;
         reason = format!("A supervisor set the {FORCE_VERIFIER_LABEL} label.");
@@ -254,17 +253,16 @@ mod tests {
         assert!(!ledger_records_adversarial_probe("Adversarial probes were not run.\n| M1 | Walk | ok | ok | PASS | fixture | a.txt | - |"));
     }
 
-    /// Through a real diff: an unmeasurable delivery keeps today's verifier, and
-    /// the supervisor's label overrides Tier 0.
-    #[test]
-    fn delivery_is_measured_from_its_recorded_start() {
+    /// The cas-b01a lane: `main` changed guard code after the lane's recorded
+    /// start, the lane synced with it and then delivered `path`.
+    fn delivery_after_main_changed_a_guard(path: &str) -> (tempfile::TempDir, Task) {
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git").arg("-C").arg(repo.path()).args(args).output().unwrap();
             assert!(output.status.success(), "{args:?}");
             String::from_utf8_lossy(&output.stdout).trim().to_string()
         };
-        git(&["init", "-q"]);
+        git(&["init", "-q", "-b", "main"]);
         let commit = |path: &str| {
             let file = repo.path().join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -274,23 +272,45 @@ mod tests {
             git(&["rev-parse", "HEAD"])
         };
         let start = commit("src/lib.rs");
-        let tip = commit("docs/guide.md");
+        git(&["branch", "factory/worker"]);
+        commit("cas-cli/src/hooks/guard.rs");
+        git(&["checkout", "-q", "factory/worker"]);
+        git(&["merge", "-q", "main"]);
+        let tip = commit(path);
 
         let mut task = Task::new("cas-tier".to_string(), "tier".to_string());
+        task.deliverables.factory_branch_anchor = Some(tip);
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: cas_types::WorkTarget { repo_selector: "project:test".into(), target_branch: "main".into() },
+            assignee: "worker".into(),
+            branch: "factory/worker".into(),
+            base_sha: start,
+        });
+        (repo, task)
+    }
+
+    /// The target's guard change is not the delivery's. An unmeasurable delivery
+    /// keeps today's verifier, and the supervisor's label overrides Tier 0.
+    #[test]
+    fn delivery_keeps_its_own_tier_when_main_changes_a_guard_cas_10da() {
+        let (repo, task) = delivery_after_main_changed_a_guard("hub-web/src/lanes.ts");
+        assert_eq!(tier_for_delivery(&task, repo.path()).unwrap().tier, VerificationTier::Standard);
+
+        let (repo, mut task) = delivery_after_main_changed_a_guard("docs/guide.md");
+        let tip = task.deliverables.factory_branch_anchor.take().unwrap();
         assert_eq!(tier_for_delivery(&task, repo.path()), None, "no anchor stays on today's path");
         task.deliverables.factory_branch_anchor = Some(tip.clone());
-        task.deliverables.factory_branch_start =
-            Some(cas_types::FactoryBranchStart {
-                work_target: cas_types::WorkTarget { repo_selector: "project:test".into(), target_branch: "main".into() },
-                assignee: "worker".into(),
-                branch: "factory/worker".into(),
-                base_sha: start,
-            });
         let measured = tier_for_delivery(&task, repo.path()).unwrap();
         assert_eq!(measured.tier, VerificationTier::Mechanical);
-        assert!(measured.note().contains(&tip), "{}", measured.note());
+        assert_eq!(measured.tip, tip);
 
         task.labels.push(FORCE_VERIFIER_LABEL.to_string());
         assert_eq!(tier_for_delivery(&task, repo.path()).unwrap().tier, VerificationTier::Standard);
+    }
+
+    #[test]
+    fn delivery_that_changes_a_guard_still_escalates() {
+        let (repo, task) = delivery_after_main_changed_a_guard("cas-cli/src/hooks/own.rs");
+        assert_eq!(tier_for_delivery(&task, repo.path()).unwrap().tier, VerificationTier::Adversarial);
     }
 }
