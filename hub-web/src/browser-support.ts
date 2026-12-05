@@ -38,7 +38,7 @@ export const REQUIRED_BROWSER_APIS: readonly BrowserRequirement[] = [
   { api: "ResizeObserver", usedBy: "main.ts", area: "app", since: { chrome: 64, edge: 79, firefox: 69, safari: "13.1" } },
   { api: "Popover API", usedBy: "app-switcher.ts, conversation-shell.ts, main.ts", area: "app", since: { chrome: 114, edge: 114, firefox: 125, safari: "17" } },
   { api: ":has()", usedBy: "styles.css", area: "app", since: { chrome: 105, edge: 105, firefox: 121, safari: "15.4" } },
-  { api: "::backdrop inheritance", usedBy: "styles.css, glass.css", area: "app", since: { chrome: 122, edge: 122, firefox: 120, safari: "17.4" } },
+  { api: "::backdrop inheritance", usedBy: "styles.css", area: "app", since: { chrome: 122, edge: 122, firefox: 120, safari: "17.4" } },
 ];
 
 type Probe = (api: string) => boolean;

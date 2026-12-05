@@ -1,74 +1,70 @@
 ---
 version: alpha
 name: Cassy Commander
-description: Glass, the one look of Cassy Commander, the hub web client; frosted panels over a still violet-to-teal aurora, light and dark.
-source: [hub-web/src/tokens.css, hub-web/src/glass.css, hub-web/public/cassy-tokens.css]
+description: Strata, the one look of Cassy Commander, the hub web client; flat tone steps on a banded page, one accent, five colourways, light and dark.
+source: [hub-web/design-tokens.json, hub-web/src/tokens.css, hub-web/public/cassy-tokens.css]
 inherits: petrastella
 colors:
-  primary: "#5B3FE0"
-  primary-dark: "#A897FF"
+  primary: "#2450B8"
+  primary-dark: "#8FB0FF"
   on-primary: "#FFFFFF"
-  on-primary-dark: "#120E2A"
-  bg: "#EFECFB"
-  bg-dark: "#0E0C20"
-  surface: "#FFFFFF"
-  surface-dark: "#1A1830"
-  surface-raised: "#F7F5FF"
-  surface-raised-dark: "#23203E"
-  glass: "rgba(255, 255, 255, 0.6)"
-  glass-dark: "rgba(22, 20, 44, 0.54)"
-  glass-strong: "rgba(255, 255, 255, 0.78)"
-  glass-strong-dark: "rgba(26, 23, 52, 0.74)"
-  line: "rgba(76, 61, 160, 0.16)"
-  line-dark: "rgba(190, 180, 255, 0.14)"
-  line-strong: "rgba(60, 48, 130, 0.42)"
-  line-strong-dark: "rgba(200, 190, 255, 0.4)"
-  ink: "#1A1830"
-  ink-dark: "#EEEBFF"
-  ink-muted: "#4A4762"
-  ink-muted-dark: "#B8B3D9"
-  evidence: "#4A4762"
-  evidence-dark: "#B8B3D9"
-  verdict: "#5B3FE0"
-  verdict-dark: "#A897FF"
-  verdict-soft: "rgba(91, 63, 224, 0.14)"
-  verdict-soft-dark: "rgba(180, 165, 255, 0.18)"
-  action: "#5B3FE0"
-  action-dark: "#A897FF"
-  focus: "#5B3FE0"
-  focus-dark: "#B9ABFF"
-  good: "#226845"
-  good-dark: "#5FC492"
-  warning: "#7F5504"
-  warning-dark: "#E2B14D"
-  danger: "#B3261E"
-  danger-dark: "#EF7B72"
-  idle: "#4F8A6A"
+  on-primary-dark: "#0A1B45"
+  bg: "#E5E9EF"
+  bg-dark: "#161A20"
+  band: "#D9DFE8"
+  band-dark: "#1C2129"
+  surface: "#F8FAFC"
+  surface-dark: "#252B34"
+  sunken: "#DCE2EA"
+  sunken-dark: "#0F1217"
+  line: "#C9D1DC"
+  line-dark: "#353D49"
+  line-strong: "#6C7889"
+  line-strong-dark: "#8C98AA"
+  ink: "#1A2029"
+  ink-dark: "#E8EDF4"
+  ink-muted: "#4A5564"
+  ink-muted-dark: "#A9B4C3"
+  evidence: "#4A5564"
+  evidence-dark: "#A9B4C3"
+  verdict: "#2149A8"
+  verdict-dark: "#8FB0FF"
+  select: "#D6E0F7"
+  select-dark: "#233457"
+  action: "#2450B8"
+  action-dark: "#8FB0FF"
+  focus: "#2450B8"
+  focus-dark: "#8FB0FF"
+  good: "#256F37"
+  good-dark: "#7CCB86"
+  warning: "#774C00"
+  warning-dark: "#F0BC57"
+  danger: "#A53024"
+  danger-dark: "#F08C80"
+  idle: "#4A8563"
   idle-dark: "#3E8A63"
-  disconnected: "#6B7280"
-  disconnected-dark: "#9AA1AF"
-  supervisor: "rgba(255, 255, 255, 0.9)"
-  supervisor-dark: "rgba(36, 33, 70, 0.92)"
-  on-supervisor: "#1A1830"
-  on-supervisor-dark: "#EEEBFF"
-  you: "#5B3FE0"
-  you-dark: "#6A4FF0"
-  on-you: "#FFFFFF"
-  on-you-dark: "#FFFFFF"
-  ask: "#FFC46E"
-  ask-dark: "#FFC46E"
+  disconnected: "#677283"
+  disconnected-dark: "#94A0B1"
+  supervisor: "#F8FAFC"
+  supervisor-dark: "#252B34"
+  on-supervisor: "#1A2029"
+  on-supervisor-dark: "#E8EDF4"
+  you: "#D6E0F7"
+  you-dark: "#233457"
+  on-you: "#1A2029"
+  on-you-dark: "#E8EDF4"
+  ask: "#F4B740"
+  ask-dark: "#F4B740"
   on-ask: "#2A1A05"
   on-ask-dark: "#2A1A05"
-  ask-deep: "#A1401F"
-  ask-deep-dark: "#7A3410"
-  crit: "#B3261E"
-  crit-dark: "#EF7B72"
-  on-crit: "#FFFFFF"
-  on-crit-dark: "#12141A"
-  crit-tint: "#B3261E"
-  crit-tint-dark: "#3A1F1E"
-  terminal: "#0C0E13"
-  terminal-dark: "#0C0E13"
+  crit: "#A53024"
+  crit-dark: "#F08C80"
+  on-crit: "#F8FAFC"
+  on-crit-dark: "#0F1217"
+  crit-tint: "#F8FAFC"
+  crit-tint-dark: "#252B34"
+  terminal: "#0F1217"
+  terminal-dark: "#0F1217"
 typography:
   brand:
     fontFamily: '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif'
@@ -102,14 +98,10 @@ typography:
     fontWeight: 400
     lineHeight: 1.35
 rounded:
-  inline: 4px
-  control: 12px
-  surface: 16px
-  glass: 22px
-  sheet: 24px
+  container: 16px
+  control: 10px
+  tag: 6px
   full: 999px
-  card: 12px
-  pane: 16px
 spacing:
   space-1: 4px
   space-2: 8px
@@ -121,22 +113,23 @@ spacing:
   space-16: 64px
 components:
   canvas: { backgroundColor: "{colors.bg}", textColor: "{colors.ink}" }
-  glass-panel: { backgroundColor: "{colors.glass}", rounded: "{rounded.glass}", padding: 8px }
-  dialog: { backgroundColor: "{colors.glass-strong}", textColor: "{colors.ink}", rounded: 24px }
-  card: { backgroundColor: "{colors.surface-raised}", textColor: "{colors.ink}", rounded: "{rounded.surface}", padding: 12px }
+  panel: { backgroundColor: "{colors.surface}", textColor: "{colors.ink}", rounded: "{rounded.container}", padding: 8px }
+  dialog: { backgroundColor: "{colors.surface}", textColor: "{colors.ink}", rounded: "{rounded.container}" }
+  card: { backgroundColor: "{colors.sunken}", textColor: "{colors.ink}", rounded: "{rounded.container}", padding: 12px }
   list-row: { textColor: "{colors.ink}", rounded: "{rounded.control}", height: 44px }
   button-primary: { backgroundColor: "{colors.primary}", textColor: "{colors.on-primary}", rounded: "{rounded.full}", height: 40px }
-  button-action: { backgroundColor: "{colors.glass-strong}", textColor: "{colors.ink}", rounded: "{rounded.full}", height: 32px }
+  button-action: { backgroundColor: "{colors.sunken}", textColor: "{colors.ink}", rounded: "{rounded.full}", height: 32px }
   pill-status: { backgroundColor: "{colors.surface}", textColor: "{colors.ink-muted}", typography: "{typography.eyebrow}", rounded: "{rounded.full}", height: 24px }
-  machine-chip: { backgroundColor: "{colors.surface-raised}", textColor: "{colors.ink}", typography: "{typography.label-md}", rounded: "{rounded.full}" }
+  machine-chip: { backgroundColor: "{colors.sunken}", textColor: "{colors.ink}", typography: "{typography.label-md}", rounded: "{rounded.full}" }
   provider-avatar: { backgroundColor: "{colors.surface}", textColor: "{colors.ink}", rounded: "{rounded.full}", width: 42px, height: 42px }
-  project-badge: { backgroundColor: "{colors.verdict-soft}", typography: "{typography.title-md}", rounded: "{rounded.control}" }
+  project-badge: { backgroundColor: "{colors.select}", typography: "{typography.title-md}", rounded: "{rounded.control}" }
   bubble-supervisor: { backgroundColor: "{colors.supervisor}", textColor: "{colors.on-supervisor}" }
   bubble-operator: { backgroundColor: "{colors.you}", textColor: "{colors.on-you}" }
   ask-card: { backgroundColor: "{colors.ask}", textColor: "{colors.on-ask}" }
-  ask-tray: { backgroundColor: "{colors.ask-deep}" }
+  ask-tray: { backgroundColor: "{colors.ask}", textColor: "{colors.on-ask}" }
   blocker-card: { backgroundColor: "{colors.crit}", textColor: "{colors.on-crit}" }
-  blocker-tint: { backgroundColor: "{colors.crit-tint}", textColor: "{colors.on-crit}" }
+  blocker-tint: { backgroundColor: "{colors.crit-tint}", textColor: "{colors.ink}" }
+  page-band: { backgroundColor: "{colors.band}", textColor: "{colors.ink}" }
   meta-text: { textColor: "{colors.ink-muted}", typography: "{typography.label-md}" }
   evidence-note: { textColor: "{colors.evidence}", typography: "{typography.mono-xs}" }
   link: { textColor: "{colors.action}" }
@@ -154,17 +147,16 @@ maps:
   primary: "--color-action"
   on-primary: "--accent-fg"
   bg: "--bg-root"
+  band: "--bg-band"
   surface: "--bg-panel"
-  surface-raised: "--bg-raised"
-  glass: "--look-glass"
-  glass-strong: "--look-glass-strong"
+  sunken: "--bg-raised"
   line: "--line-subtle"
   line-strong: "--line-strong"
   ink: "--ink"
   ink-muted: "--ink-mid"
   evidence: "--ink-mid"
   verdict: "--color-verdict"
-  verdict-soft: "--bg-active"
+  select: "--bg-active"
   action: "--color-action"
   focus: "--color-focus"
   good: "--state-ok"
@@ -178,7 +170,6 @@ maps:
   on-you: "--you-bubble-fg"
   ask: "--ask-bg"
   on-ask: "--ask-fg"
-  ask-deep: "--ask-deep"
   crit: "--crit-bg"
   on-crit: "--crit-fg"
   crit-tint: "--crit-tint"
@@ -190,22 +181,19 @@ maps:
   typography.eyebrow: "fontFamily --font-ui, fontSize --fs-xs, fontWeight --weight-semibold, letterSpacing --tracking-label"
   typography.mono-xs: "fontFamily --font-mono, fontSize --fs-xs, fontWeight --weight-regular"
   typography.terminal: "fontFamily --font-mono, fontSize --fs-terminal, fontWeight --weight-regular, lineHeight --line-terminal"
-  rounded.inline: "--radius-inline"
+  rounded.container: "--radius-container"
   rounded.control: "--radius-control"
-  rounded.surface: "--radius-surface"
-  rounded.glass: "--glass-radius"
-  rounded.sheet: "--radius-sheet"
+  rounded.tag: "--radius-tag"
   rounded.full: "--radius-pill"
-  rounded.card: "--radius-card"
-  rounded.pane: "--radius-pane"
 ---
 ## Overview
 
-Commander (hub-web) is a plain TypeScript client with one surface, Conversations: a list, a thread and a context rail, in the **Glass** look. Glass is the only look; there is no look switch.
-A still violet-to-teal aurora fills the window and the chrome floats over it as frosted glass: the conversation list, the conversation heading, the context rail and the composer. Reading surfaces (bubbles, cards, dialogs) stay nearly opaque. Send glows violet, and an open question is the warmest thing on screen, an amber-to-coral card.
-Light and dark both ship. The scheme follows the OS with light as the fallback; Appearance stores `system`, `light` or `dark` in `commander.scheme`, and `hub-web/src/scheme.ts` sets `html[data-scheme]`.
-Token sources, in cascade order: `hub-web/src/tokens.css` (generated from `docs/design/design-tokens.json` by `hub-web/scripts/generate-tokens.mjs`; the house roles), then `hub-web/src/glass.css` (imported after `styles.css`), whose token blocks re-colour most of them. The frontmatter records the value that wins in each scheme; `maps` names the variable that carries each role (a `spacing` step `space-N` is `--space-N`), and `hub-web/src/tokens.test.ts` fails when either drifts.
-Petrastella roles kept: the type pairing (display serif, Inter, JetBrains Mono), the 4px grid, `good`/`warning`/`danger` and the dark terminal well. Overridden: the warm-stone paper and Stella indigo become the Glass field and violet (`bg`, `verdict`, `action`). Not used: `surface-hero` (the aurora takes the hero's place; there is no sandstone surface) and `--fs-verdict` (a `clamp()`, which the format's dimension type cannot hold; only the connection title uses it).
+Commander (hub-web) is a plain TypeScript client with one surface, Conversations: a list, a thread and a context rail, in the **Strata** look. Strata is the only look; a colourway changes its colours, never its structure.
+Depth is tone, never blur. The page is `--bg-root` with soft bands of `--bg-band`; a panel or card is the lighter `--bg-panel`; a well or field is the deeper `--bg-raised`. Nothing is translucent and one shadow exists, for overlays.
+Four rules carry the look: **four radii** (container, control, tag, pill); **round means press** (only something you can press is a pill); **one accent** (action, link, selection and the operator's own bubble share it; it never marks status); **amber means needs you** (an open question, in every colourway).
+Light and dark both ship. The scheme follows the OS with light as the fallback; Appearance stores `system`, `light` or `dark` in `commander.scheme`, and `hub-web/src/scheme.ts` sets `html[data-scheme]`. Appearance also offers the colourways (`COLOURWAYS` in `scheme.ts`), stored in `commander.colourway` and set as `html[data-colourway]`; the default sets no attribute.
+Token source: `hub-web/design-tokens.json` holds the colourways, the shared status colours, the four radii and the one shadow; `docs/design/design-tokens.json` (the house file) supplies type, space and motion. `hub-web/scripts/generate-tokens.mjs` writes `hub-web/src/tokens.css` from both and refuses a colourway whose text pairs fall under 4.5:1 or whose marks fall under 3:1, naming the pair. The frontmatter records the default colourway's value in each scheme; `maps` names the variable that carries each role (a `spacing` step `space-N` is `--space-N`), and `hub-web/src/tokens.test.ts` fails when either drifts.
+Petrastella roles kept: the type pairing (display serif, Inter, JetBrains Mono), the 4px grid and the dark terminal well. Overridden: every colour, radius and shadow. Not used: `--fs-verdict` in the frontmatter (a `clamp()`, which the format's dimension type cannot hold; only the connection title uses it).
 Lint (`npx @google/design.md lint hub-web/DESIGN.md`) has no errors. Its remaining warnings are `orphaned-tokens`, one per `-dark` colour: the format has no scheme axis, so a component references the light value and the same component paints the `-dark` value in dark.
 
 ## Browser Support
@@ -214,19 +202,21 @@ Commander supports Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS
 
 ## Colors
 
-- **Field and glass.** `--bg-root` is the field under the aurora (#EFECFB light, #0E0C20 dark). Chrome panels are `--look-glass` (white 0.6 / indigo 0.54) with `--look-blur`; search fields and dialogs are `--look-glass-strong`. `--bg-panel` is the opaque fallback for every glass surface under more contrast, reduced transparency or forced colours.
-- **Cards.** `--bg-raised` is an opaque lavender-white (#F7F5FF) or deep indigo (#23203E): worker cards, the paired-machines row and dialog footers never read as grey slabs on glass. `--bg-hover` and `--bg-active` are violet washes, never grey.
-- **Ink.** `--ink`/`--text-hi` (#1A1830 / #EEEBFF) and `--ink-mid`/`--text-mid` (#4A4762 / #B8B3D9). There is no tertiary text step; timestamps and meta use `--ink-mid`.
-- **Violet is the one action colour.** `--color-action`, `--color-verdict` and `--color-focus` are the same violet (#5B3FE0 light; #A897FF and a lighter #B9ABFF focus in dark). Send, the compose button and every `.primary` carry the `--look-send` gradient (#7656FA → #5B3FE0 → #3E5BEA) with white text. Violet never marks status.
-- **Status.** `--state-ok`, `--state-warn`, `--state-crit`, `--state-idle` and `--state-off` are the house values; Glass leaves them alone. A message known **not sent** is critical (`--crit-bg` outline, glyph and label); one only **not confirmed** is caution (`--warn-text`), in the thread and on the dismissed-messages chip; a settled record drops to `--ink-mid`.
-- **Ask and blocker.** An open question is `--look-ask` (light #FFD983 → #FFA184) in `--ask-fg` #2A1A05 over an ember `--look-ask-tray`, in both schemes; its answer chips are opaque and stay opaque on hover (`--tray-chip-hover`). A blocker is a `--crit-bg` flood in light and, in dark, a `--crit-tint` #3A1F1E card in ink with a 4px salmon `--crit-edge`.
-- **Bubbles.** Supervisor bubbles are `--sup-bg` (0.9 alpha, no blur). The operator's bubble is the `--look-you` gradient; under more contrast it is the flat `--you-bubble-bg`.
-- **Machine accents.** `.machine-accent-0…4` (indigo, green, violet, teal, rose; `hub-web/src/machine-accent.ts`, append only) colour only each machine's avatar. Glass resets their `--sup-bg`, `--accent-soft` and `--lift-sup`, so they never tint bubbles or the selected row.
-- **Dark wells.** `--bg-terminal` #0C0E13 in both schemes. The generated dark-well scope (Raw output transcript, search and log `pre`, attention payloads) supplies dark ink so light ink never lands on the terminal colour.
+- **Roles.** A colourway is two families, each in light and dark. Neutral: `canvas`, `mark` (the band), `surface`, `sunken`, `line`, `edge`, `ink`, `ink2`, `off`. Accent: `action`, `on-action`, `link`, `select`, `you`, `on-you`. Status is shared by every colourway: `needs`, `on-needs`, `needs-ink`, `needs-mark`, `ok`, `danger`, `idle`. tokens.css carries them as `--light-<role>` and `--dark-<role>`; a scheme block points each product token at its scheme's role, so a colourway is 30 values and every surface follows.
+- **Colourways.** Slate (cool slate, cobalt) is the default; Petrol (sandstone, teal), Graphite (grey, violet), Midnight (blue-black, orchid) and Moss (sage, pine) are the others. The first in `hub-web/design-tokens.json` is the default. No colourway may use an amber or orange accent.
+- **Fields.** `--bg-root` is the page and `--bg-band` its band. `--bg-panel` is every panel, card, dialog and bubble; `--bg-raised` is every well and field. `--bg-hover` is the opaque band tone, so hovered text keeps a measured backdrop; `--bg-active` is the accent's `select` wash.
+- **Ink.** `--ink`/`--text-hi` and `--ink-mid`/`--text-mid`. There is no tertiary text step; timestamps and meta use `--ink-mid`. Both are measured on all four fields and on `select`.
+- **One accent.** `--color-action` and `--color-focus` are `action`; `--color-verdict` is `link`. Send, the compose button and every `.primary` are a flat `--you-bg` fill with `--you-fg` text and keep that fill on hover. The accent never marks status.
+- **Status.** `--state-ok`, `--state-warn` (amber ink), `--state-crit`, `--state-idle` and `--state-off`. `--state-idle` and `--state-off` are dots, measured at 3:1, never text: an offline label is `--ink-mid`. A message known **not sent** is critical (`--crit-bg` outline, glyph and label); one only **not confirmed** is caution (`--warn-text`), in the thread and on the dismissed-messages chip; a settled record drops to `--ink-mid`.
+- **Amber means needs you.** An open question is a flat `--ask-bg` card in `--ask-fg`, body and tray alike, in both schemes and every colourway; its answer chips are `--bg-panel` with ink. A blocker is a `--crit-tint` panel in ink with a 4px `--crit-edge`.
+- **Bubbles.** Supervisor bubbles are `--sup-bg` (the panel tone). The operator's bubble is `--you-bubble-bg`, the accent's pale `you` tone, in `--you-bubble-fg`.
+- **Machine accents.** `.machine-accent-0…4` (indigo, green, violet, teal, rose; `hub-web/src/machine-accent.ts`, append only) set `--accent` alone and colour only each machine's avatar. `on-action` is measured on all five.
+- **Dark wells.** `--bg-terminal` is the colourway's dark `sunken` in both schemes. The generated dark-well scope (Raw output transcript, search and log `pre`, attention payloads) supplies the dark roles so light ink never lands on the terminal colour.
+- **Washes.** `--tint-warn` and `--tint-crit` mix the status colour over `--tint-base`, which is transparent and becomes `--bg-panel` under more contrast or reduced transparency.
 
 ### Shared tokens
 
-`hub-web/scripts/build-cassy-tokens.mjs` (run by `npm run tokens` and the build) writes `hub-web/public/cassy-tokens.css`: the custom-property blocks of `tokens.css` and `glass.css`, with no component rules, machine accents or dark wells, under a `cassy-tokens-sha256:` header. The hub serves it at `/commander/cassy-tokens.css`. Explorer vendors it with `node hub-web/scripts/sync-cassy-tokens.mjs --to app/cassy-tokens.css` (`--check` in CI: exit 1 when edited or behind, 2 when the source hash is broken). It is also the palette every report and HTML document in this repo pastes (root `DESIGN.md`). `cassy-tokens.test.ts` pins that it is current, token-only and hash-intact. Change a token in `design-tokens.json` or `glass.css`, then run `npm run tokens`; never edit the artifact.
+`hub-web/scripts/build-cassy-tokens.mjs` (run by `npm run tokens` and the build) writes `hub-web/public/cassy-tokens.css`: the custom-property blocks of `tokens.css`, with no component rules, machine accents or dark wells, under a `cassy-tokens-sha256:` header. The hub serves it at `/commander/cassy-tokens.css`. Explorer vendors it with `node hub-web/scripts/sync-cassy-tokens.mjs --to app/cassy-tokens.css` (`--check` in CI: exit 1 when edited or behind, 2 when the source hash is broken). It is also the palette every report and HTML document in this repo pastes (root `DESIGN.md`). `cassy-tokens.test.ts` pins that it is current, token-only and hash-intact. Change a token in `hub-web/design-tokens.json`, then run `npm run tokens`; never edit the artifact.
 
 ## Typography
 
@@ -239,38 +229,35 @@ Commander supports Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS
 ## Layout
 
 - 4px grid: 4/8/12/16/24/32/48/64px (`--space-*`). Controls are `--button-height` 40px, card action pills `--pill-action-height` 32px, compact pane controls 28px.
-- Desktop: a floating 382px glass list (`--conversation-rail-width`; 374px of content inside an 8px `--glass-inset`), a reading column open to the aurora, and the glass context rail, which collapses to its 48px track.
+- Desktop: a 382px list open to the page (`--conversation-rail-width`; 374px of content standing 8px in from the window edge), a reading column open to the page, and the context rail, a panel that collapses to its 48px track.
 - The phone query is `(max-width: 53rem), (max-height: 30rem) and (pointer: coarse)` in CSS and in `hub-web/src/viewport.ts`; landscape uses the same short-axis query, so rotation keeps the phone layout.
-- Phone: list → full-width thread with an always-addressed composer. The list is full-bleed glass, the heading hangs from the top edge with rounded lower corners, every touch target is at least `--rail-item-min` 44px, and Tasks & progress, Waiting on you and Raw output open as sheets.
+- Phone: list → full-width thread with an always-addressed composer. The list fills the screen, the heading hangs from the top edge with rounded lower corners, every touch target is at least `--rail-item-min` 44px, and Tasks & progress, Waiting on you and Raw output open as sheets.
 - Installed (standalone) and sideways phones: every top-anchored surface adds `env(safe-area-inset-*)` to its own padding; `e2e/installed-safe-area.spec.ts` and HUB-J9 in `phone.journey.ts` fail when a control sits under a status bar or notch. Interior regions scroll inside the shell's `100dvh`.
 
 ## Elevation & Depth
 
-- **Aurora (level 0).** One still image behind the shell on a fixed layer: `--look-aurora`, a 320×200 JPEG that `hub-web/scripts/render-glass-aurora.mjs` paints from the `--look-aurora-source` gradients. It never moves; an animated backdrop re-blurs every frosted panel each frame (measured 30 fps instead of 59).
-- **Glass (level 1).** List, heading, context rail and composer: `--look-glass`, `--look-blur` (16px, saturate 160%; 26px measurably slowed timing journeys), a 1px `--look-glass-edge` drawn as an inset shadow (never a border, so geometry matches the base) and `--look-shadow-float`.
-- **Reading (level 2).** Bubbles and cards are nearly opaque and never blurred individually (a blur per bubble cost a quarter of a long thread's frame rate). Cards carry `--lift`; attention objects carry `--lift-strong`.
-- **Overlay (level 3).** Dialogs are `--look-glass-strong` with `--look-shadow-float` over a blurred `--look-scrim`; the toast is a solid `--bg-panel` with `--shadow-overlay`. Full-screen phone sheets are opaque and square.
-- Glass sets `--lift-edge` and `--lift-head` to `none`: the rail edge and thread header are separated by the glass itself, not a shadow.
-- Text sits only on a known colour: opaque cards, ≥ 0.6-alpha panels, or (timestamps and meta only) the aurora's pale middle in light and its near-black field in dark. `glass.test.ts` measures each pair at ≥ 4.5:1 composited over the aurora's stops.
-- Accessibility: all Glass decoration sits inside `@media (forced-colors: none)`. More contrast, reduced transparency or forced colours make every panel opaque `--bg-panel`, unblurred, with `--line-strong` edges; more contrast also darkens `--ink-mid` and drops the aurora. Glass adds no motion.
+- **Page (level 0).** `--bg-root` with four still bands of `--bg-band`, written as one gradient on a fixed layer behind the shell. The list and the reading column are open to it.
+- **Panel (level 1).** The conversation heading, context rail, composer, project cards and bubbles: opaque `--bg-panel`, no border and no shadow. The tone step is the separation.
+- **Well (level 2).** Fields, search, worker cards and Team lanes inside a panel: `--bg-raised`.
+- **Overlay (level 3).** Dialogs, menus, popovers, drawers, the emoji picker and the image viewer are `--bg-panel` with `--shadow-overlay`, the only shadow, over the `--overlay-backdrop` scrim. Full-screen phone sheets are square and carry no shadow.
+- ❌ No blur, gradient token, glow or second shadow. A new surface picks a tone step.
+- Accessibility: the bands and panel geometry sit inside `@media (forced-colors: none)`. More contrast firms `--ink-mid` and `--line-subtle`, draws card edges in `--line-strong` and removes the bands; more contrast or reduced transparency make the status washes opaque. Strata adds no motion.
 
 ## Shapes
 
-Glass has no square-cornered rectangles. Anything with its own fill or edge takes one step of the shape scale, chosen by what it is, never by its size:
+Four radii, chosen by what a thing is, never by its size:
 
 | Step | Token | Value | Use |
 | --- | --- | --- | --- |
-| inline | `--radius-inline` | 4px | Inline code, key hints (`Enter ↵`), focus-outline rounding. Never a card. |
-| control | `--radius-control` | 12px | Fields and selects, menu items, wells and rows nested inside a card, the project badge. |
-| surface | `--radius-surface` | 16px | Cards (project, worker, account, Needs you), conversation rows, search, code frames, evidence wells. |
-| glass | `--glass-radius` | 22px | The floating list and context rail; the conversation heading is 20px. |
-| sheet | `--radius-sheet` | 24px | Dialogs and sheets; phone bottom sheets round only their top corners. |
-| full | `--radius-pill` | 999px | Buttons, chips, badges, machine chips, status pills, avatars and dots. |
+| container | `--radius-container` | 16px | Panels, cards, dialogs, sheets, the composer, code frames; phone bottom sheets round only their top corners. |
+| control | `--radius-control` | 10px | Fields and selects, menu items, list rows, search, wells and rows nested inside a card, the project badge. |
+| tag | `--radius-tag` | 6px | Facts that cannot be pressed: status labels, counts, key hints. |
+| pill | `--radius-pill` | 999px | Anything you can press: buttons and chips. Avatars and dots are discs. |
 
-- Glass re-shapes the house `--radius-card` (4px) and `--radius-pane` (8px) to 12px and 16px, so every existing consumer inherits the scale; new rules name the semantic step (`--radius-control`, `--radius-surface`), not the house alias.
-- A nested shape is one step smaller than its parent (surface card → control rows), so corners never collide. Ledgers and tables inside a card stay ruled, never boxed.
-- Fixed shapes kept on purpose: bubbles are asymmetric (supervisor 8px 22px 22px 8px, operator 22px 8px 8px 22px), the composer bar is 26px, reply fields 23px (both composers), the PDF plate 7px.
-- ❌ Never write a literal radius below 12px on anything with a fill or an edge, except the `inline` step; never square a card's corners to fit a neighbour.
+- **Round means press.** A pill is a promise that pressing does something. A fact takes `--radius-tag`.
+- A nested shape is one step smaller than its parent (container card → control rows), so corners never collide. Ledgers and tables inside a card stay ruled, never boxed.
+- Fixed shapes kept on purpose: bubbles are asymmetric (supervisor 8px 22px 22px 8px, operator 22px 8px 8px 22px), reply fields 23px (both composers), the PDF plate 7px.
+- Rules written before Strata still carry literal radii and pill-shaped facts; they move to the four steps rule by rule. New rules name a step.
 - Lines: `--line-width` 1px hairlines, `--state-rule-width` 2px critical rules, `--rule-verdict` 2.5px and `--rule-hero` 3px (launch progress). The open conversation row has a 2px `--color-action` edge all round, never a left bar.
 - Focus: `--focus-ring-width` 2px in `--color-focus`, following the element's own radius.
 
@@ -278,16 +265,16 @@ Glass has no square-cornered rectangles. Anything with its own fill or edge take
 
 - **Shell.** `render()` in `hub-web/src/main.ts` builds the shell from `hub-web/src/conversation-shell.ts`; rows from `conversation-list.ts`, the thread from `conversation-view.ts` and `conversation-history.ts`.
 - **Project navigation** (`project-navigation.ts`). One outlined `--bg-raised` card per canonical project across machines, bounded with `--ink-mid` (at least 3:1). A full-width expanded-state toggle precedes clickable machine chips and known worker/merge-rate figures. Only running sessions form cards; a project with none disappears. During a machine outage, last-known running rows stay while the machine carries the recovery status once. Saved messages to stopped sessions use the existing critical Attention treatment and Details/Copy controls in the list when no conversation is open. Device-local collapse persists; search temporarily reveals matches. Needs you shortcuts lead the register and disappear when empty. All/Needs you/machine filter chips intersect search; the paired-machine footer opens the same filters beside machine management. Phone rows use `--space-1` vertical padding to keep six sessions visible while preserving 44px End controls.
-- **Conversation row** (`conversation-list.ts`). Optional harness marks, account email and a state dot identify supervisors inside project cards; absent metadata leaves a generic avatar without a blank line. Names and preview text stay available to assistive technology. Open: `--look-row-open` wash plus the 2px `--color-action` edge (5.7:1 light, 7.5:1 dark against the list). Hover is a faint `--bg-hover` wash with no edge, so hover can never look open.
+- **Conversation row** (`conversation-list.ts`). Optional harness marks, account email and a state dot identify supervisors inside project cards; absent metadata leaves a generic avatar without a blank line. Names and preview text stay available to assistive technology. Open: `--bg-active` wash plus the 2px `--color-action` edge (at least 3:1 against the list). Hover is a `--bg-hover` wash with no edge, so hover can never look open.
 - **Project crown** (`project-crown.ts`). One 14px crown in `--color-verdict`, its band on the baseline, after the holder's name is the only accent on its row and the only crown on its project card; non-holders carry no mark. A holder silent for four minutes shows "passes in N min" in `--ink-mid` after the machine name, wrapping under the name where the line is too short, `--warn-text` only under two minutes. A pairing with `factory:manage` gets a quiet Bestow text button in a trailing column of every other supervisor's row; its one confirmation opens under the row, names both supervisors and focuses Cancel first. In such a card End session is its power glyph in a trailing column at every width, so each row stays one line. The crown settles in over 320ms; no other motion.
-- **Primary button** (`styles.css`, `glass.css`). `--look-send` with `--look-send-glow`; hover deepens to `--look-send-hover` and never brightens.
-- **Dialog** (`glass.css`). Glass-strong sheet; its sticky action bar is a light `--look-glass-bar` frost with a hairline and a 12px gap, frosted only while fields scroll beneath it and otherwise the sheet itself; plain buttons (Close, Back) are outlined pills; a destructive Remove is a `--crit-bg` outlined pill.
+- **Primary button** (`styles.css`). A flat `--you-bg` pill with `--you-fg` text; hover keeps the fill and never brightens.
+- **Dialog** (`styles.css`). A `--bg-panel` sheet with `--shadow-overlay`; its sticky action bar is the sheet itself with a hairline and a 12px gap; plain buttons (Close, Back) are outlined pills; a destructive Remove is a `--crit-bg` outlined pill.
 - **Ask card and pinned ask** (`attention-view.ts`, `context-rail.ts`). The full stepped question lives once, in the thread; the "Waiting on you" bookmark points to it, and the context rail never repeats the pinned question. Only asks and blockers count as waiting on the operator.
 - **Conversation header.** Interrupt (`#conversation-interrupt`, `--state-crit` outline, `aria-disabled` with its reason when it cannot act) and Raw output (`dialog#raw-output`, a read-only `transcript-view.ts` on `--bg-terminal`: a 640px right sheet on desktop, a bottom sheet on a phone).
 - **Project badge.** `--bg-active` fill, `--color-action` text, 15px semibold, wraps; named from the catalog `project_dir` with an honest missing state.
 - **New session** (`#launch-dialog`, `launch-session.ts`). Three steps (project, supervisor, workers) under a rail that states the plan in a word per step; Start is its only `.primary` and is ready as soon as a project is chosen. Chosen rows and the chosen supervisor carry `.is-on`. The worker count is a stepper. A refusal sits on the step that caused it, or on the machine line, with a button, and marks that step in the rail; it is never a separate sheet and never a command to copy. The title is in the UI sans face. Progress is the plan as sent with a quiet elapsed count, never a spinner.
 - **Toast** (`#toast`, `main.ts`). Solid `--bg-panel`; slides but never fades through the page.
-- **Inbox reply composer** (`form.operator-inbox-composer`, `inbox/inbox-view.ts`; `styles.css`). The offline inbox's reply field reuses the conversation composer's rounded field so a reply looks the same in both places: a column with a `--space-2` gap; the textarea is full width with `--line-width` `--line-strong` edge, 23px radius, `--panel` fill (white 0.84 light, indigo rgba(32, 29, 60, 0.82) dark, opaque `--bg-panel` under more contrast, reduced transparency or forced colours), `--ink` text, inherited font at line-height 1.55 and `resize: none`. Text is inset `12px 22px` so no line touches the rounded edge, including a long reply that scrolls. Unlike the conversation field it carries no `--lift` and keeps `--panel` rather than Glass's `--look-glass-strong`, because it already sits on the glass-strong dialog. HUB-J19 (`e2e/journeys/operator-inbox.journey.ts`) compares the field's fill, edge, radius, ink, inset, line height and resize against these tokens.
+- **Inbox reply composer** (`form.operator-inbox-composer`, `inbox/inbox-view.ts`; `styles.css`). The offline inbox's reply field reuses the conversation composer's rounded field so a reply looks the same in both places: a column with a `--space-2` gap; the textarea is full width with `--line-width` `--line-strong` edge, 23px radius, `--panel` fill, `--ink` text, inherited font at line-height 1.55 and `resize: none`. Text is inset `12px 22px` so no line touches the rounded edge, including a long reply that scrolls. Unlike the conversation field it keeps `--panel` rather than `--bg-raised`. HUB-J19 (`e2e/journeys/operator-inbox.journey.ts`) compares the field's fill, edge, radius, ink, inset, line height and resize against these tokens.
 
 Work-step disclosures (`work-rows-view.ts`) use operation-first body text at `--fs-meta`, with named read/edit target lists, search-match scope, or command/working-directory/exit metadata. Exact tool input and output stays plain mono text inside the existing `--bg-raised` detail well; unknown wrapper tools keep their original label and raw record. Failures have words plus the critical dot. Routine turn-start/completion notices share a collapsed Turn activity disclosure; failed notices remain visible. Detail loads only on opening, and live metadata updates preserve focus and expansion in both the thread and worker timeline. See `src/work-rows.brief.md`.
 
@@ -295,10 +282,10 @@ Work-step disclosures (`work-rows-view.ts`) use operation-first body text at `--
 
 One card pattern serves the project register, Needs you, Tasks & progress worker cards, Team lanes and Accounts.
 
-- **Card.** `--bg-raised` fill, `--radius-surface`, a 1px `--line-subtle` edge, `--card-padding` (12px) inside and `--card-gap` (8px) between its lines and between sibling cards. Cards are separated by fill and spacing, never by a heavy outline: a card edge is `--line-strong` only under more contrast or forced colours. Severity is an edge colour on the card (`--state-warn` for Needs you, `--state-crit` for a blocker), never a fill some severities get and others do not (D8); selection is the 2px `--color-action` edge.
+- **Card.** `--bg-raised` fill (a project card on the open list is `--bg-panel`), `--radius-container`, no visible edge, `--card-padding` (12px) inside and `--card-gap` (8px) between its lines and between sibling cards. Cards are separated by fill and spacing, never by a heavy outline: a card edge is `--line-strong` only under more contrast or forced colours. Severity is an edge colour on the card (`--state-warn` for Needs you, `--state-crit` for a blocker), never a fill some severities get and others do not (D8); selection is the 2px `--color-action` edge.
 - **Card header.** One row: title (15px semibold, or mono for a codename), then status pills, then trailing actions pushed to the end with `margin-inline-start: auto`. The row wraps as a whole; an action never drops below the body text.
 - **Card body.** At most three text lines at `--fs-meta`: the work, then evidence (`--ink-mid`), then time. Identifiers stay mono inside prose.
-- **Row inside a card.** `--radius-control`, transparent until hover (`--bg-hover`) or open (`--look-row-open` plus the action edge), at least `--rail-item-min` 44px tall on a phone.
+- **Row inside a card.** `--radius-control`, transparent until hover (`--bg-hover`) or open (`--bg-active` plus the action edge), at least `--rail-item-min` 44px tall on a phone.
 - ❌ Never box a box: a card inside a card becomes rows; a list of cards inside a dialog has no extra frame around the list.
 
 ### Pills
@@ -309,7 +296,7 @@ Three kinds, distinguishable without reading them:
 - **Focus epic.** Offer titled live choices owned by the selected supervisor, with the release train first, then priority. Omit the current focus and terminal or foreign epics. Keep IDs in operation payloads; titles carry the menu and its progress, completion and Undo feedback. The desktop menu has a short scroll region; phone uses the existing searchable picker.
 - **Team attention.** Task titles lead each lane; worker name, harness and model are supporting evidence. Reported stalled or budget-stopped workers and blocked tasks move ahead of merge waits, with a critical left rule; merge waits use a warning rule. Equal-priority lanes keep catalog order. Needs you names the worker and reported reason, and its count includes stalled workers without counting their blocked task twice. A critical underline gives the count weight even in forced colors. Blocked task state takes precedence over worker Waiting in the shared rail/Team projection, with one critical badge. Worker focus is a quiet dotted ink inset, preserving the semantic edge. The task board labels its lifecycle as “Tasks in progress” to distinguish it from worker liveness. No elapsed-time threshold invents trouble.
 - **Team Waiting and Offline.** Waiting is live-idle and uses `--state-ok` text; Offline uses gray `--state-off`. In forced colours, Waiting is underlined `CanvasText` and Offline is `GrayText`, so the words and treatment distinguish them even when the system colours coincide.
-- **Action pill** (a `button` in a card header or row). `--pill-action-height` 32px, `--radius-pill`, `--look-glass-strong` fill with a 1px `--line-strong` edge, `--ink` text at `--fs-meta` 500; hover is `--bg-hover`, never brighter. On a phone its hit area reaches 44px with padding, not a taller face. Only one `.primary` (Send gradient) per surface; a destructive action is the `--crit-bg` outlined pill.
+- **Action pill** (a `button` in a card header or row). `--pill-action-height` 32px, `--radius-pill`, `--bg-raised` fill with a 1px `--line-strong` edge, `--ink` text at `--fs-meta` 500; hover is `--bg-hover`, never brighter. On a phone its hit area reaches 44px with padding, not a taller face. Only one `.primary` (the Send fill) per surface; a destructive action is the `--crit-bg` outlined pill.
 - **Chip** (filters, machine chips, badges). `--radius-pill`, 28–32px tall, `--bg-raised` fill with a `--line-subtle` edge; pressed filters take `--bg-active` and the action edge. A **machine chip** is a pill: the connection dot, the machine name in `--font-ui`, then the runtime in quiet mono `--ink-mid`; it never uses `--radius-control`.
 - Default and Recommended are verdict-coloured text badges (`--color-verdict` on `--bg-active`), never status colours.
 - ❌ Never set a 40px button beside a 24px status pill in one header row (the oversized "Activity" pill); never give a status pill a border that makes it read as a button.
@@ -365,25 +352,25 @@ A Markdown table in a reply (`renderBody`, `conversation-view.ts`) is a ruled le
 
 ### Brand
 
-`hub-web/public/favicon.svg` is the one brand asset: three interlocking ribbons (white, aurora blue #E6ECFF → #A9C2FF, aurora teal #B8F5EA → #6FE0D0) on a 512px tile (radius 114) filled with the `--look-send` gradient, the same in both schemes. `hub-web/src/cloud-brand.ts` renders it as a 32px `<img>` beside the "Cassy Cloud" wordmark (`--font-display`, 500, 21px, `--space-2` gap); the context rail repeats a 14px wordmark with a 24px mark. `hub-web/scripts/render-brand-icons.mjs` paints the favicons, the 180px apple-touch icon and the 192/512 install and maskable icons from it. The manifest names the app **Cassy** (`theme_color` #5B3FE0, `background_color` #0E0C20). The list screen is the only place the phone shows the lockup; the phone conversation header stays one row (about 56px).
+`hub-web/public/favicon.svg` is the one brand asset: three interlocking ribbons (white, pale blue #E6ECFF → #A9C2FF, pale teal #B8F5EA → #6FE0D0) on a 512px violet tile (radius 114), the same in both schemes and every colourway. `hub-web/src/cloud-brand.ts` renders it as a 32px `<img>` beside the "Cassy Cloud" wordmark (`--font-display`, 500, 21px, `--space-2` gap); the context rail repeats a 14px wordmark with a 24px mark. `hub-web/scripts/render-brand-icons.mjs` paints the favicons, the 180px apple-touch icon and the 192/512 install and maskable icons from it. The manifest names the app **Cassy** (`theme_color` is the default colourway's dark canvas). The list screen is the only place the phone shows the lockup; the phone conversation header stays one row (about 56px).
 
 - ❌ Never recolour the mark with `--color-action` or `currentColor`, draw it as flat ink, put the tile on another violet fill, or render it below 16px. Maskable icons keep every ribbon inside the centred 80% circle.
 
 ### App switcher
 
-The lockup at the top of the list is `button#app-switcher-toggle` ("Cassy Cloud apps"). Whenever the list header itself is 27rem (432px) wide or narrower, it shows the mark and chevron only, so pairing, Accounts and settings share one row. That includes the desktop rail at its usual width as well as the phone; the wordmark stays in the button's accessible name. It opens `nav#app-switcher`, a native popover: an opaque `--bg-panel` card, `--line-strong` edge, `--lift-strong`, 16px radius, 18rem wide, listing **Commander** then **Explorer** (15px semibold names, 13px `--ink-mid` hints, 44px rows). The current app is a `span[aria-current="page"]` with `--bg-active` and an inner 2px `--color-action` outline, never the Send gradient. The other app is a link to a named tab (`cassy-explorer` / `cassy-commander`) with `rel="noopener noreferrer"`, opening `<cloud origin>/explorer/tasks?project_id=<id>`. The URL carries only the origin, the path and `project_id`, never a key, code, session name or token (`app-switcher.test.ts`).
+The lockup at the top of the list is `button#app-switcher-toggle` ("Cassy Cloud apps"). Whenever the list header itself is 27rem (432px) wide or narrower, it shows the mark and chevron only, so pairing, Accounts and settings share one row. That includes the desktop rail at its usual width as well as the phone; the wordmark stays in the button's accessible name. It opens `nav#app-switcher`, a native popover: an opaque `--bg-panel` card, `--line-strong` edge, `--shadow-overlay`, 16px radius, 18rem wide, listing **Commander** then **Explorer** (15px semibold names, 13px `--ink-mid` hints, 44px rows). The current app is a `span[aria-current="page"]` with `--bg-active` and an inner 2px `--color-action` outline, never the Send fill. The other app is a link to a named tab (`cassy-explorer` / `cassy-commander`) with `rel="noopener noreferrer"`, opening `<cloud origin>/explorer/tasks?project_id=<id>`. The URL carries only the origin, the path and `project_id`, never a key, code, session name or token (`app-switcher.test.ts`).
 
 ## Do's & Don'ts
 
-- ✅ Change house values in `docs/design/design-tokens.json` and Glass values in `glass.css`'s token blocks, run `npm run tokens`, and update this frontmatter in the same commit; `tokens.test.ts` fails on any drift.
+- ✅ Change type, space and motion in `docs/design/design-tokens.json` and colour, radius and the shadow in `hub-web/design-tokens.json`, run `npm run tokens`, and update this frontmatter in the same commit; `tokens.test.ts` fails on any drift.
 - ❌ Never hand-edit `tokens.css` or `public/cassy-tokens.css`, add a `:root` palette to `styles.css`, or restore retired aliases (`--text-lo`, `--fs-sm`, `--space-5`, …).
-- ✅ Keep Glass's light block and its two dark blocks (the media block and `html[data-scheme="dark"]`) identical in shape; `glass.test.ts` pins pairs and the accessibility media rules.
-- ❌ Never put a gradient, blur or animation outside `@media (forced-colors: none)`, animate anything behind glass, or reintroduce a look switch (`data-look`, `?look=`).
-- ✅ Use violet only for actions, the selection edge and focus.
-- ❌ Never use violet, a machine accent or `--bg-hover` to mean status, and never brighten a control on a gradient on hover (white fell to 4.27:1).
-- ✅ Keep text on opaque or ≥ 0.6-alpha surfaces; give a new dark background a generated dark-well scope with `color.dark.*` foregrounds.
+- ✅ Add a colourway as one more entry in `hub-web/design-tokens.json` and `COLOURWAYS` (`scheme.ts`), in the same order; generation refuses it under AA and `tokens.test.ts` pins the order.
+- ❌ Never add a blur, a glow, a gradient token or a second shadow, or reintroduce a look switch (`data-look`, `?look=`).
+- ✅ Use the accent only for actions, links, the selection and focus; amber only for what needs the operator.
+- ❌ Never use the accent, a machine accent or `--bg-hover` to mean status, never give a colourway an amber or orange accent, and never make a fact a pill.
+- ✅ Keep text on one of the measured fields (`--bg-root`, `--bg-band`, `--bg-panel`, `--bg-raised`, `--bg-active`); give a new dark background the generated dark-well scope.
 - ❌ Never put light-scheme ink on `--bg-terminal` or wire ANSI colours to application tokens.
-- ✅ Make every `box-shadow` a token (`--lift*`, `--look-shadow-float`, `--shadow-overlay`); `invariants.test.ts` checks it.
+- ✅ The only shadow is `--shadow-overlay`, on overlays; an inset `box-shadow` may draw an edge. `tokens.test.ts` checks it.
 - ❌ Never render conversation content inside `.pane-host`, give it a visible size, or add a second presentation beside Conversations.
 - ❌ Never hand-edit or commit `hub-web/dist` on a factory lane. Journey tooling builds a scratch production snapshot bound to the committed source tip and records its content hash. The integration owner generates the committed release bundle from merged sources. Follow [the scratch-build workflow](../cas-cli/docs/CONTRIBUTING.md#scratch-builds-for-exact-tip-journeys).
 - ✅ The integration owner produces and commits canonical `hub-web/dist` during `scripts/release.sh` preparation, after merging sources and setting the release version. The queue builds every selected Commander tree; committed-output equality applies to version changes, dist changes and uncertain comparison inputs. A known unchanged-version, unchanged-dist source lane defers that equality to release preparation. Version-only release changes select the existing Commander check even when no web file changed.

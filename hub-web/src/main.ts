@@ -21,8 +21,6 @@ import { cassyLoaded, cassyLoadedBadge, LatestRelease, RELEASE_CHECK_INTERVAL, s
 import { CANT_REACH_RETRYING, machineFooterMarkup, orderPairedMachines, pairedMachinesDialogMarkup, renderPairedMachines, type PairedMachineRow } from "./paired-machines";
 import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning, sessionStopped, visibleCatalog } from "./worker-visibility";
 import "./styles.css";
-// Glass, Commander's look (cas-675e): re-colours the house tokens, adds depth.
-import "./glass.css";
 import { activityTime, filterConversationRows, groupConversationRows, machineActivityAt, machineName, plainActivity, type ConversationRow } from "./conversation-list";
 import { ProjectNavigation, sessionProjectKey } from "./project-navigation";
 import { projectCrown, updateCrownCountdowns } from "./project-crown";
@@ -46,7 +44,7 @@ import { artifactFailureFollowsConnection, artifactFailureIsAboutTheFile, artifa
 import { focusConversationAction, applyActionAvailability, arrangeConversationShell, contextSheetWhere, ensureConversationStage, rawOutputDrawerMarkup, type ConversationRegions, bindKeyboardViewport, conversationAttentionBadge, keyboardViewportHeight, conversationListState, conversationNoMatchText, conversationSearchPlaceholder, conversationSkeletonMarkup, KEYBOARD_HINT_MEDIA_QUERY, fitConversationHost } from "./conversation-shell";
 import { clockLabel } from "./thread-model";
 import { syncContextRail, waitingOnOperator } from "./context-rail";
-import { applyScheme, markAppearanceCommands, schemePreference, setScheme, type SchemePreference } from "./scheme";
+import { applyScheme, colourwayPreference, COLOURWAYS, markAppearanceCommands, schemePreference, setColourway, setScheme, type Colourway, type SchemePreference } from "./scheme";
 import { applyAttentionEnrichment, attentionUrl, coalesceAttention, createAttentionItem, dismissableInfoItems, groupAttention, machineEventAttention, machineEventRaisesAttention, mergeAttentionItem, type AttentionAction, type AttentionContent, type AttentionEnrichment } from "./attention";
 import { renderAttentionPanel } from "./attention-view";
 import { AuthenticationError, HubConnectionSupervisor, HubRequestError, type ConnectionState, type HubMachineInfo } from "./connection";
@@ -451,7 +449,6 @@ function scheduleConversationLayout(): void {
   });
 }
 
-/** cas-d043 H10: which edges of the rail have rows beyond them, for glass.css's edge fades. */
 function markRailEdges(rail: Element | null = document.querySelector(".conversation-context")): void {
   if (!(rail instanceof HTMLElement) || (phoneLayout() && !contextSheetOpen())) return;
   rail.toggleAttribute("data-more-above", rail.scrollTop > 1);
@@ -2601,12 +2598,8 @@ function selectedPane(): { key: string; machineId: string; session: string; pane
 }
 
 /** The header's Interrupt and Raw output follow what they can do now, without a shell rebuild. */
-/**
- * cas-d043 H15: the pair dialog's action bar frosts only while fields scroll
- * on beneath it; with nothing under it, it is the sheet itself (glass.css).
- */
 const pairBarBound = new WeakSet<HTMLElement>();
-function bindPairBarFrost(dialog: HTMLDialogElement): void {
+function bindPairBarRule(dialog: HTMLDialogElement): void {
   const scroller = dialog.querySelector<HTMLElement>(":scope > .pair-flow, :scope > #pair-form");
   const bar = scroller?.querySelector<HTMLElement>(":scope > .dialog-actions");
   if (!scroller || !bar || pairBarBound.has(scroller)) return;
@@ -4832,6 +4825,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
           <section class="palette-group" data-palette-group="appearance" role="group" aria-labelledby="palette-group-appearance">
             <h3 id="palette-group-appearance" class="palette-group-heading" data-testid="palette-group-heading">Appearance</h3>
             ${(["system", "light", "dark"] as const).map((scheme) => `<button type="button" class="palette-command" role="menuitemradio" aria-checked="${schemePreference() === scheme}" data-palette-scheme="${scheme}"><span>Appearance · ${scheme === "system" ? "System" : scheme === "light" ? "Light" : "Dark"}</span><small data-testid="palette-command-hint">${scheme === "system" ? "Follow this device" : "Use this scheme"}</small></button>`).join("")}
+            <div class="palette-colourways" role="group" aria-label="Colour">${COLOURWAYS.map(({ key, name, hint }) => `<button type="button" class="palette-command" role="menuitemradio" aria-checked="${colourwayPreference() === key}" data-palette-colourway="${key}"><span>Colour · ${name}</span><small data-testid="palette-command-hint">${hint}</small></button>`).join("")}</div>
           </section>
           <details class="palette-group palette-advanced" data-palette-group="advanced">
             <summary class="palette-group-heading" data-testid="palette-group-heading">Advanced</summary>
@@ -6459,6 +6453,9 @@ function bindEvents(): void {
       setScheme(next); markAppearanceCommands(palette); closePalette();
     };
   }
+  for (const command of palette.querySelectorAll<HTMLButtonElement>("[data-palette-colourway]")) {
+    command.onclick = () => { setColourway(command.dataset.paletteColourway as Colourway); markAppearanceCommands(palette); closePalette(); };
+  }
   const paletteDormant = palette.querySelector<HTMLButtonElement>("[data-palette-action='dormant']");
   if (paletteDormant) paletteDormant.onclick = () => { closePalette(); setDormantRevealed(!revealDormant); };
   const paletteQuality = palette.querySelector<HTMLButtonElement>("[data-palette-action='quality']");
@@ -6483,7 +6480,7 @@ function bindEvents(): void {
   const pairClose = document.querySelector<HTMLButtonElement>("#pair-close");
   const pairEmail = document.querySelector<HTMLInputElement>("#pair-email");
   const pairDialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-  if (pairDialog) bindPairBarFrost(pairDialog);
+  if (pairDialog) bindPairBarRule(pairDialog);
   if (pairDialog) bindPairingDialogCancel(
     pairDialog,
     () => ({
