@@ -31,17 +31,17 @@ const mark = (cli) => `<svg class="pm" viewBox="0 0 24 24" aria-hidden="true" fo
 const MACHINE = "soundwave";
 const PROJECTS = ["pulse-card", "gabber-studio", "closure-club", "homeschool-whisper"];
 const ACCOUNTS = [
-  { name: "support@gabber.studio", tag: "Recommended", line: "77% of 5 h left · 62% of the week left", short: "62% of the week left" },
-  { name: "daniel@petrastella.io", tag: "Default", line: "36% of 5 h left · 9% of the week left, under the floor", short: "9% of the week left" },
-  { name: "ops@petrastella.io", line: "96% of 5 h left · 88% of the week left", short: "88% of the week left" },
+  { name: "support@gabber.studio", tag: "Recommended", line: "77% of 5 h left · 62% of the week left" },
+  { name: "daniel@petrastella.io", tag: "Default", line: "36% of 5 h left · 9% of the week left, under the floor" },
+  { name: "ops@petrastella.io", line: "96% of 5 h left · 88% of the week left" },
   { name: "billing@petrastella.io", out: true },
 ];
 const base = { project: "pulse-card", account: ACCOUNTS[0].name, accounts: "ready", workers: 3, route: "gateway", gateway: true, step: 3 };
 const SCENARIOS = [
-  { key: "open", label: "Just opened", note: "Nothing is chosen. The supervisor, its account and the worker count come from the machine's defaults.", project: null, workers: 0, open: "project", step: 1 },
+  { key: "open", label: "Just opened", note: "Nothing is chosen. The supervisor is the machine's default, with the account it recommends and no workers.", project: null, workers: 0, open: "project", step: 1 },
   { key: "ready", label: "Ready to start", note: "pulse-card is chosen and the operator asked for three workers. This is the whole plan." },
   { key: "loading", label: "Accounts still loading", note: "The project was picked before soundwave answered with its accounts.", accounts: "loading", workers: 0, step: 2 },
-  { key: "signedout", label: "An account is signed out", note: "The operator opened the account choice. billing@petrastella.io is listed and cannot be picked until it signs in.", workers: 0, open: "supervisor", step: 2 },
+  { key: "signedout", label: "An account is signed out", note: "billing@petrastella.io is signed out on soundwave. It is listed and cannot be picked until it signs in.", workers: 0, open: "supervisor", step: 2 },
   { key: "gateway", label: "Gateway not running", note: "The home gateway is not running on soundwave, so workers go direct. Start still works.", gateway: false, route: "direct" },
   { key: "refaccount", label: "Refused: the account", note: "Start was pressed and soundwave answered that support@gabber.studio is signed out now.", refusal: "account", step: 2 },
   { key: "refmachine", label: "Refused: the machine", note: "Start was pressed and soundwave could not start the session. Nothing was started.", refusal: "machine" },
@@ -60,12 +60,12 @@ const workersWord = (count) => count ? `${count} ${count === 1 ? "worker" : "wor
 
 function head(s) {
   const machine = s.refusal === "machine"
-    ? `<div class="mline warn"><p><i class="mdot" role="img" aria-label="needs attention"></i><b>${MACHINE}</b> could not start the session. Nothing was started.</p>${acts(btn(`Check ${MACHINE}`))}</div>`
+    ? `<div class="mline warn"><p><i class="mdot" role="img" aria-label="needs attention"></i><span><b>${MACHINE}</b> could not start the session. Nothing was started.</span></p>${acts(btn(`Check ${MACHINE}`))}</div>`
     : `<p class="mline"><i class="mdot on" role="img" aria-label="online"></i><b>${MACHINE}</b>${s.starting ? "" : `<span class="lnk">Change</span>`}</p>`;
   return `<header class="ns-head"><strong class="ns-title">New session</strong><span class="ns-x" role="img" aria-label="Close">×</span></header>${machine}`;
 }
 
-const projectRows = (s) => PROJECTS.filter((name) => !s.starting || name === s.project).map((name) => `<div class="opt${name === s.project ? " on" : ""}">${s.starting ? "" : radio(name === s.project)}<span class="opt-t"><span class="opt-n">${name}</span><span class="opt-m mono">~/Petrastella/${name}</span></span></div>`).join("");
+const projectRows = (s) => PROJECTS.filter((name) => !s.starting || name === s.project).map((name) => `<div class="opt${name === s.project && !s.starting ? " on" : ""}">${s.starting ? "" : radio(name === s.project)}<span class="opt-t"><span class="opt-n">${name}</span><span class="opt-m mono">~/Petrastella/${name}</span></span></div>`).join("");
 const projectChooser = (s) => s.starting ? `<div class="opts">${projectRows(s)}</div>`
   : `<p class="search" role="img" aria-label="Filter field"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Filter projects</p>
 <div class="opts" role="group" aria-label="Projects">${projectRows(s)}</div>
@@ -73,12 +73,12 @@ const projectChooser = (s) => s.starting ? `<div class="opts">${projectRows(s)}<
 <p class="aside"><span>Not in the list?</span>${btn("Browse folders", "quiet")}</p>`;
 
 const cliChoice = (s) => s.starting ? "" : `<div class="seg" role="group" aria-label="Supervisor">${[["claude", "Claude"], ["codex", "Codex"], ["grok", "Grok"]].map(([id, label]) => `<span class="seg-o${id === "claude" ? " on" : ""}">${mark(id)}${label}</span>`).join("")}</div>`;
-function accountRows(s, compact = false) {
+function accountRows(s) {
   if (s.accounts === "loading") return `<div class="opts" role="img" aria-label="Three placeholder rows">${`<div class="opt sk"><i></i><i></i></div>`.repeat(3)}</div><p class="aside"><span>Finding accounts on ${MACHINE}. Start now uses its default account.</span></p>`;
   return `<div class="opts" role="group" aria-label="Accounts">${ACCOUNTS.filter((account) => !s.starting || account.name === s.account).map((account) => {
     if (signedOut(s, account)) return `<div class="opt out"><span class="opt-t"><span class="opt-n">${account.name}</span><span class="opt-m">Signed out on ${MACHINE}</span></span>${btn("Sign in", "quiet")}</div>`;
-    const on = account.name === s.account && s.refusal !== "account";
-    return `<div class="opt${on ? " on" : ""}">${s.starting ? "" : radio(on)}<span class="opt-t"><span class="opt-n">${account.name}${account.tag ? `<span class="tag">${account.tag}</span>` : ""}</span><span class="opt-m">${compact ? account.short : account.line}</span></span></div>`;
+    const on = account.name === s.account && s.refusal !== "account" && !s.starting;
+    return `<div class="opt${on ? " on" : ""}">${s.starting ? "" : radio(on)}<span class="opt-t"><span class="opt-n">${account.name}${account.tag && !s.starting ? `<span class="tag">${account.tag}</span>` : ""}</span><span class="opt-m">${account.line}</span></span></div>`;
   }).join("")}</div>`;
 }
 const stepper = (count) => `<span class="stepper" role="group" aria-label="Workers: ${count}"><span class="st-b${count ? "" : " off"}" aria-hidden="true">−</span><span class="st-n">${count}</span><span class="st-b" aria-hidden="true">+</span></span>`;
@@ -92,11 +92,11 @@ function routeLine(s) {
 function routeOptions(s) {
   const gateway = s.gateway
     ? `<div class="opt${s.route === "gateway" ? " on" : ""}">${radio(s.route === "gateway")}<span class="opt-t"><span class="opt-n">Home gateway</span><span class="opt-m">Claude workers go through it. The rest stay direct.</span></span></div>`
-    : `<div class="opt out"><span class="opt-t"><span class="opt-n">Home gateway</span><span class="opt-m">Not running on ${MACHINE}</span></span>${btn("Start the gateway", "quiet")}</div>`;
+    : `<div class="opt out"><span class="opt-t"><span class="opt-n">Home gateway</span><span class="opt-m">Not running</span></span>${btn("Start the gateway", "quiet")}</div>`;
   return `<div class="opts" role="group" aria-label="Workers' model traffic">${gateway}<div class="opt${s.route === "direct" ? " on" : ""}">${radio(s.route === "direct")}<span class="opt-t"><span class="opt-n">Direct</span><span class="opt-m">Every worker uses its own account.</span></span></div></div>`;
 }
 function foot(s, buttons = [btn("Cancel"), btn("Start", "primary")]) {
-  if (s.starting) return `<footer class="ns-foot going"><p class="prog"><span>Starting <b>${s.project}</b> on ${MACHINE}</span><span class="mono">12 s</span></p><p class="sub">You can close this. It keeps starting and shows up in your conversations.</p>${acts(btn("Close"))}</footer>`;
+  if (s.starting) return `<footer class="ns-foot going"><p class="prog"><span>Starting <b>${s.project}</b> on ${MACHINE}</span><span class="secs">12 s</span></p><p class="sub">You can close this. It keeps starting and shows up in your conversations.</p>${acts(btn("Close"))}</footer>`;
   return `<footer class="ns-foot">${acts(...buttons)}</footer>`;
 }
 const sheet = (concept, s, body, cls = "") => `<article class="ns ${concept.key}${cls ? ` ${cls}` : ""}" aria-label="${concept.name}: ${s.label}">${body}</article>`;
@@ -113,7 +113,7 @@ function planRows(s, concept, cls) {
     : s.refusal === "account" ? row("supervisor", "Supervisor", `${mark("claude")}Claude`, "", change, note(ACCOUNT_REFUSED, ...refusedButtons()))
     : s.open === "supervisor" ? row("supervisor", "Supervisor", `${mark("claude")}Claude · ${s.account}`, "", `<span class="lnk">Done</span>`, cliChoice(s) + accountRows(s))
     : row("supervisor", "Supervisor", `${mark("claude")}Claude · ${s.account}`, account.line, change);
-  const workers = row("workers", "Workers", workersWord(s.workers), `<span class="route">${routeLine(s)}</span>`, stepper(s.workers));
+  const workers = row("workers", "Workers", workersWord(s.workers), "", stepper(s.workers), `<p class="route pr-route">${routeLine(s)}</p>`);
   return sheet(concept, s, `${head(s)}<div class="plan">${project}${supervisor}${workers}</div>${foot(s)}`, cls);
 }
 
@@ -122,13 +122,16 @@ function steps(s, concept) {
   const answers = [s.project ?? "", "Claude", workersWord(s.workers)];
   const rail = `<ol class="rail">${["Project", "Supervisor", "Workers"].map((label, index) => {
     const number = index + 1;
-    const done = s.starting || number < s.step;
+    const current = number === s.step && !s.starting;
+    // Start was pressed before a refusal, so every other step already holds an answer. While starting, the
+    // summary below carries the answers and the rail only shows that all three are done.
+    const done = !current && (s.starting || number < s.step || Boolean(s.refusal));
     const warn = number === 2 && s.refusal === "account";
-    return `<li class="${done ? "done" : ""}${warn ? " warn" : ""}"${number === s.step && !s.starting ? ` aria-current="step"` : ""}><span class="n">${number}</span><span class="rail-t"><span class="k">${label}</span>${done || (number === s.step && s.refusal) ? `<span class="a">${answers[index]}</span>` : ""}</span></li>`;
+    return `<li class="${done ? "done" : ""}${warn ? " warn" : ""}"${current ? ` aria-current="step"` : ""}><span class="n">${number}</span><span class="rail-t"><span class="k">${label}</span>${done && !s.starting ? `<span class="a">${answers[index]}</span>` : ""}</span></li>`;
   }).join("")}</ol>`;
   const body = s.starting ? `<dl class="recap"><div><dt>Project</dt><dd>${s.project}</dd></div><div><dt>Supervisor</dt><dd>Claude · ${s.account}</dd></div><div><dt>Workers</dt><dd>${s.workers}, through the home gateway</dd></div></dl>`
     : s.step === 1 ? `<p class="q">Which project?</p>${projectChooser(s)}`
-    : s.step === 2 ? `<p class="q">Who supervises it?</p>${cliChoice(s)}${s.refusal === "account" ? note(ACCOUNT_REFUSED, btn("Sign in to support@gabber.studio")) : ""}${accountRows(s)}`
+    : s.step === 2 ? `<p class="q">Who supervises it?</p>${cliChoice(s)}${s.refusal === "account" ? note(ACCOUNT_REFUSED, ...refusedButtons()) : ""}${accountRows(s)}`
     : `<p class="q">How many workers?</p><p class="count-row"><span>${workersWord(s.workers)}</span>${stepper(s.workers)}</p>${s.workers ? `<p class="k sub-k">Their model traffic</p>${routeOptions(s)}` : ""}`;
   const buttons = s.step === 1 ? [btn("Cancel"), btn("Next", "primary")] : s.step === 2 && !s.refusal ? [btn("Back"), btn("Next", "primary")] : [btn("Back"), btn("Start", "primary")];
   return sheet(concept, s, `${head(s)}${rail}<div class="step">${body}</div>${foot(s, buttons)}`);
@@ -136,30 +139,30 @@ function steps(s, concept) {
 
 // ---------------------------------------------------------------- C: Side by side
 function side(s, concept) {
-  const account = s.refusal === "account" ? note(ACCOUNT_REFUSED) : "";
+  const account = s.refusal === "account" ? note(ACCOUNT_REFUSED, ...refusedButtons()) : "";
   return sheet(concept, s, `${head(s)}<div class="sbs"><div class="col"><p class="k">Project</p>${projectChooser(s)}</div>
-<div class="col"><p class="k">Supervisor</p>${cliChoice(s)}${account}${accountRows(s, true)}<p class="k sub-k">Workers</p><p class="count-row"><span>${workersWord(s.workers)}</span>${s.starting ? "" : stepper(s.workers)}</p><p class="route">${routeLine(s)}</p></div></div>${foot(s)}`);
+<div class="col"><p class="k">Supervisor</p>${cliChoice(s)}${account}${accountRows(s)}<p class="k sub-k">Workers</p><p class="count-row"><span>${workersWord(s.workers)}</span>${s.starting ? "" : stepper(s.workers)}</p><p class="route">${routeLine(s)}</p></div></div>${foot(s)}`);
 }
 
 // ---------------------------------------------------------------- page
 const CONCEPTS = [
-  { key: "plan", name: "Plan rows", eyebrow: "Concept A · Plan rows · the pick", title: "The sheet is the plan", render: planRows, pick: true,
-    lede: "Three rows state the session: the project, who supervises it, and how many workers. Each row is one line with a Change button that opens it in place, one at a time. The supervisor, its account and the worker count arrive filled in from the machine's defaults, so the usual path is to pick a project and press Start. A problem turns its own row amber and brings its button." },
+  { key: "plan", name: "Plan rows", eyebrow: "Concept A · Plan rows", title: "The sheet is the plan", render: planRows, pick: true,
+    lede: "Three rows state the session: the project, who supervises it, and how many workers. Each row is one line with a Change button that opens it in place, one at a time. The supervisor, its account and the worker count arrive filled in, so the usual path is to pick a project and press Start. A refusal turns its own row amber and brings its button.", presses: 2 },
   { key: "steps", name: "Steps", eyebrow: "Concept B · Steps", title: "One question per screen", render: steps,
-    lede: "The same three decisions, asked one at a time: project, supervisor and account, then workers. A rail at the top holds the answers so far. The last step's button is Start. A refusal returns to the step it belongs to. It is the natural phone pattern and costs two extra presses of Next on every start." },
+    lede: "The same three decisions, asked one at a time: project, supervisor and account, then workers. A rail at the top holds the answers so far. The last step's button is Start. A refusal returns to the step it belongs to. It is the natural phone pattern and costs two extra presses of Next on every start.", presses: 4 },
   { key: "side", name: "Side by side", eyebrow: "Concept C · Side by side", title: "Today's layout, repaired", render: side,
-    lede: "The structure the sheet has today, with its faults removed: projects on the left, a settings column on the right in the order it is read, and one Start. Everything is visible at once on a desktop. On a phone the two columns become one long column, which is where today's sheet is weakest." },
+    lede: "The structure the sheet has today, with its faults removed: projects on the left, a settings column on the right in the order it is read, and one Start. Everything is visible at once on a desktop. On a phone the two columns become one long column, which is where today's sheet is weakest.", presses: 2 },
 ];
 
 // Measured headless from this page at 390x844 (the phone form of each sheet); re-measure after a CSS change.
 // `first` is px from the top of the sheet to the first project row in "Just opened"; `open` and `ready` are
 // the sheet heights in those two moments.
-const MEASURED = { plan: { first: 191, open: 745, ready: 475 }, steps: { first: 254, open: 637, ready: 548 }, side: { first: 191, open: 1010, ready: 1032 } };
+const MEASURED = { plan: { first: 191, open: 758, ready: 466 }, steps: { first: 254, open: 637, ready: 548 }, side: { first: 191, open: 1021, ready: 1042 } };
 const TODAY_FIRST = 465;
 const COMPARE = [
   ["Presses on the usual path, from open to started", "2: a project, then Start", "4: a project, Next, Next, Start", "2: a project, then Start"],
   ["Where the first project sits on a phone (today: 465 px down)", "{plan.first} px", "{steps.first} px", "{side.first} px"],
-  ["Sheet length on a phone, just opened (today: 1,776 px, 2.2 screens)", "{plan.open} px", "{steps.open} px", "{side.open} px"],
+  ["Sheet length on a phone, just opened (today: 1,776 px, more than two screens)", "{plan.open} px", "{steps.open} px", "{side.open} px"],
   ["Sheet length on a phone, ready to start", "{plan.ready} px", "{steps.ready} px", "{side.ready} px"],
   ["How often the plan is stated (today: 3 times)", "Once: the rows are the plan", "Once, in the rail, a word per step", "Once: the chosen rows"],
   ["Where a refused account shows (today: a different sheet)", "On the Supervisor row, with its two buttons", "Back on step 2, marked in the rail", "Above the account list"],
@@ -175,7 +178,8 @@ function page() {
   const opened = SCENARIOS[0];
   const pct = (px) => `${((px / 844) * 100).toFixed(2)}%`;
   const sections = CONCEPTS.map((concept, index) => `<section class="sec${concept.pick ? " pick" : ""}" id="${concept.key}" aria-labelledby="${concept.key}-h">
-<p class="eyebrow">${String(index + 1).padStart(2, "0")} / 04 · ${concept.eyebrow}</p><h2 id="${concept.key}-h">${concept.title}</h2><p class="lede">${concept.lede}</p>
+<p class="eyebrow">${String(index + 1).padStart(2, "0")} / 04 · ${concept.eyebrow}</p><h2 id="${concept.key}-h">${concept.title}${concept.pick ? ` <span class="picktag">The pick</span>` : ""}</h2><p class="lede">${concept.lede}</p>
+<p class="facts"><span class="eyebrow">On a phone</span><span><b>${MEASURED[concept.key].first} px</b> to the first project</span><span><b>${MEASURED[concept.key].open} px</b> long when it opens</span><span><b>${concept.presses}</b> presses to start</span></p>
 <div class="multiples m-${concept.key}">${SCENARIOS.map((scenario, n) => `<figure class="panel" data-concept="${concept.key}" data-scenario="${scenario.key}"><figcaption><span class="num">${n + 1}</span> ${scenario.label}<small>${esc(scenario.note)}</small></figcaption>${concept.render(scenario, concept)}</figure>`).join("")}</div></section>`).join("\n");
   return `<!doctype html>
 <html lang="en">
@@ -198,17 +202,17 @@ ${CSS}
 <div class="pair">
 <figure class="shot was"><figcaption><span class="eyebrow">Was · today</span></figcaption>
 <div class="phone-wrap"><i class="bar" style="height:${pct(TODAY_FIRST)}"></i><div class="phone"><picture><source media="(prefers-color-scheme: dark)" srcset="${capture("dark")}"><img src="${capture("light")}" width="390" height="844" alt="Today's New session sheet on a phone, just opened. A machine picker, a three-part summary, the Project label, two tabs and a filter come before the first project."></picture></div></div>
-<p class="count"><b>${TODAY_FIRST} px</b> before the first project.</p></figure>
+<p class="count"><b>${TODAY_FIRST} px</b> before the first project</p></figure>
 <figure class="shot now"><figcaption><span class="eyebrow verdict">Now · Plan rows</span></figcaption>
 <div class="phone-wrap"><i class="bar" style="height:${pct(MEASURED.plan.first)}"></i><div class="phone"><div class="zoom">${planRows(opened, CONCEPTS[0], "full")}</div></div></div>
-<p class="count"><b>${MEASURED.plan.first} px</b> before the first project.</p></figure>
-<aside class="hero-note"><p class="eyebrow">Same phone, same moment</p><p>The sheet has just opened on a 390 by 844 screen. The bar beside each phone runs from the top to the first project that can be picked.</p><p>Today the form restates the plan three times and runs 2.2 screens long. A refusal swaps it for a smaller sheet that tells the operator to run a command.</p><p>In Plan rows the project is the only question. The rest is filled in, and a problem shows on the row it belongs to, with a button.</p><p class="prov">Today is a headless capture of the production sheet at <span class="mono">ecfc0f1e77</span> with fixture data. <a href="2026-12-05-new-session-critique.md">The critique</a> · <a href="2026-12-05-new-session-states.md">every state</a></p></aside>
+<p class="count"><b>${MEASURED.plan.first} px</b> before the first project</p></figure>
+<aside class="hero-note"><p class="eyebrow">Same phone, same moment</p><p>The sheet has just opened on a 390 by 844 screen. The bar beside each phone runs from the top to the first project in the list. Today that row is a running project; the first one that can be chosen is another 100 px down.</p><p>Today the form restates the plan three times and runs 1,776 px, more than two screens. A refusal swaps it for a smaller sheet that tells the operator to run a command.</p><p>In Plan rows the project is the only question. The rest is filled in, and a problem shows on the row it belongs to, with a button. Three of those buttons need the hub to do something new; <a href="#compare">the comparison</a> says which.</p><p class="prov">Today is a headless capture of the production sheet at <span class="mono">ecfc0f1e77</span> with fixture data. <a href="2026-12-05-new-session-critique.md">The critique</a> · <a href="2026-12-05-new-session-states.md">every state</a></p></aside>
 </div>
 </header>
 ${sections}
 <section class="sec" id="compare" aria-labelledby="compare-h">
 <p class="eyebrow">04 / 04 · Comparison</p><h2 id="compare-h">Plan rows is the pick</h2>
-<p class="lede">Most starts change nothing but the project. Plan rows is the only concept built on that: it shows the plan first and opens a choice only when asked, and it is the same sheet on a phone and a desktop. All three already share the rules that fix what reads as unprofessional today: no command text, one violet button per sheet, a refusal stays on the form beside the choice it belongs to, workers are a stepper, and the plan is stated once.</p>
+<p class="lede">Most starts change nothing but the project. Plan rows is the only concept built on that: it shows the plan first and opens a choice only when asked, and it is the same sheet on a phone and a desktop. All three already share the rules that fix what reads as unprofessional today: no command text, never more than one violet button on a sheet, a refusal stays on the form beside the choice it belongs to, workers are a stepper, and the plan is stated once.</p>
 <table class="ledger"><thead><tr><th scope="col">Question</th><th scope="col" class="pickcol">A · Plan rows</th><th scope="col">B · Steps</th><th scope="col">C · Side by side</th></tr></thead>
 <tbody>${COMPARE.map(([question, a, b, c]) => `<tr><th scope="row">${fill(question)}</th><td data-label="A · Plan rows" class="pickcol">${fill(a)}</td><td data-label="B · Steps">${fill(b)}</td><td data-label="C · Side by side">${fill(c)}</td></tr>`).join("")}</tbody></table>
 <p class="lede after">The buttons that replace commands need the hub to do three things it does not do today: start an account's sign-in and hand back the link, start its home gateway, and run its own health check. Until then each button can open the place where that is done. Next step: build Plan rows on the existing sheet's data, then add those three.</p>
@@ -239,7 +243,7 @@ a{color:var(--color-action)}
 .lockup .eyebrow{margin-left:auto;text-align:right}
 h1{font:var(--weight-regular) clamp(26px,3.3vw,40px)/1.14 var(--font-display);letter-spacing:-.015em;margin:12px 0 14px;max-width:38ch}
 h1 em{color:var(--color-verdict)}
-.pair{--s:.62;display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:8px 32px;align-items:start}
+.pair{--s:.6;display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:8px 32px;align-items:start}
 .shot figcaption{display:flex;margin:0 0 6px 14px}
 .phone-wrap{position:relative;padding-left:14px}
 .bar{position:absolute;left:0;top:0;width:6px;border-radius:var(--radius-pill);background:var(--ink-mid)}
@@ -247,14 +251,20 @@ h1 em{color:var(--color-verdict)}
 .phone{width:calc(390px*var(--s));height:calc(844px*var(--s));overflow:clip;border-radius:12px;background:var(--bg-raised);box-shadow:0 0 0 1px var(--line-strong)}
 .phone img{display:block;width:100%;height:100%;border-radius:12px}
 .zoom{zoom:var(--s);width:390px;height:844px}
-.count{margin:6px 0 0 14px;font-size:13px;color:var(--ink-mid)}
-.count b{color:var(--ink);font-weight:var(--weight-semibold)}
+.count{margin:6px 0 0 14px;font-size:13px;line-height:1.2;color:var(--ink-mid)}
+.count b{margin-right:2px;color:var(--ink);font:var(--weight-regular) 26px/1.1 var(--font-display);letter-spacing:-.01em}
+.now .count b{color:var(--color-verdict)}
 .hero-note{display:flex;flex-direction:column;gap:10px;font-size:14px;line-height:1.45;border-left:1px solid var(--line-subtle);padding-left:24px;max-width:44ch}
 .hero-note .prov{font-size:12px;color:var(--ink-mid)}
 .sec{background:var(--bg-panel);color:var(--ink);border-radius:var(--glass-radius);box-shadow:var(--lift);padding:24px}
 .sec.pick{box-shadow:var(--lift),inset 0 3px 0 var(--color-verdict)}
 .sec h2{font:var(--weight-semibold) 22px/1.25 var(--font-ui);letter-spacing:-.01em;margin:4px 0 6px}
-.lede{max-width:72ch;margin-bottom:20px}
+.lede{max-width:72ch;margin-bottom:12px}
+.picktag{display:inline-block;margin-left:8px;padding:2px 10px;border-radius:var(--radius-pill);background:var(--bg-active);box-shadow:inset 0 0 0 1px var(--color-verdict);color:var(--color-verdict);font:var(--weight-semibold) 12px/1.5 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;vertical-align:middle}
+.facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 28px;margin-bottom:22px;font-size:13px;color:var(--ink-mid)}
+.facts b{margin-right:4px;color:var(--ink);font:var(--weight-regular) 24px/1.1 var(--font-display);letter-spacing:-.01em}
+.pick .facts b{color:var(--color-verdict)}
+#compare .lede{margin-bottom:20px}
 .lede.after{margin:20px 0 0}
 .multiples{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 24px;align-items:start}
 .m-side{grid-template-columns:minmax(0,1fr)}
@@ -271,12 +281,12 @@ h1 em{color:var(--color-verdict)}
 .ns-head{display:flex;align-items:center;justify-content:space-between;padding:14px 12px 0 20px}
 .ns-title{font:var(--weight-medium) var(--fs-lg)/1.2 var(--font-display)}
 .ns-x{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:var(--radius-pill);color:var(--ink);font-size:22px;line-height:1}
-.mline{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;margin:0 20px;padding-bottom:10px;border-bottom:var(--line-width) solid var(--line-subtle);color:var(--ink-mid);font-size:var(--fs-meta)}
+.mline{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;margin:0 8px;padding:0 12px 10px;border-bottom:var(--line-width) solid var(--line-subtle);color:var(--ink-mid);font-size:var(--fs-meta)}
 .mline b{color:var(--ink);font-weight:var(--weight-semibold)}
 .mline .lnk{margin-left:auto}
-.mline.warn{display:block;margin:0 12px 4px;padding:10px 12px;border:var(--line-width) solid var(--state-warn);border-radius:var(--radius-control);color:var(--ink)}
-.mline.warn p{display:block}
-.mline.warn .mdot{display:inline-block;margin-right:8px;background:var(--state-warn)}
+.mline.warn{display:block;margin:0 12px 4px;padding:10px 12px;border:calc(var(--line-width)*2) solid var(--state-warn);border-radius:var(--radius-control);color:var(--ink)}
+.mline.warn p{display:flex;align-items:flex-start;gap:8px}
+.mline.warn .mdot{margin-top:.45em;background:var(--state-warn)}
 .mdot{flex:none;width:8px;height:8px;border-radius:var(--radius-pill);background:var(--state-ok)}
 .lnk{color:var(--color-action);font:var(--weight-medium) var(--fs-meta)/1.4 var(--font-ui);white-space:nowrap}
 .k{display:block;color:var(--ink-mid);font:var(--weight-semibold) var(--fs-xs)/1.4 var(--font-ui);letter-spacing:var(--tracking-label);text-transform:uppercase}
@@ -285,7 +295,7 @@ h1 em{color:var(--color-verdict)}
 /* The violet gradient and its white label are glass.css:425, Commander's one primary. */
 .btn.primary{min-width:7rem;border-color:var(--color-transparent);background:var(--accent) var(--look-send);color:#FFFFFF;box-shadow:var(--look-send-glow)}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
-.note{margin:0 12px 10px;padding:10px 12px;border:var(--line-width) solid var(--state-warn);border-radius:var(--radius-control);color:var(--ink);font-size:var(--fs-meta)}
+.note{margin:0 12px 10px;padding:10px 12px;border:calc(var(--line-width)*2) solid var(--state-warn);border-radius:var(--radius-control);color:var(--ink);font-size:var(--fs-meta)}
 .note b{font-weight:var(--weight-semibold)}
 .note .acts,.mline .acts{margin-top:8px}
 .note .btn,.mline .btn{min-height:var(--pill-action-height);padding:0 12px;font-size:var(--fs-meta)}
@@ -304,7 +314,7 @@ h1 em{color:var(--color-verdict)}
 .opt.sk{flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;padding-left:38px}
 .opt.sk i{display:block;width:52%;height:10px;border-radius:var(--radius-pill);background:var(--bg-active)}
 .opt.sk i+i{width:34%;height:8px}
-.rd{flex:none;width:18px;height:18px;border:var(--line-width) solid var(--line-strong);border-radius:var(--radius-pill);background:var(--bg-panel)}
+.rd{flex:none;width:18px;height:18px;border:var(--line-width) solid var(--ink-mid);border-radius:var(--radius-pill);background:var(--bg-panel)}
 .rd.on{border:5px solid var(--color-action)}
 .tag{padding:1px 8px;border:var(--line-width) solid var(--line-subtle);border-radius:var(--radius-pill);color:var(--ink-mid);font:var(--weight-medium) var(--fs-xs)/1.4 var(--font-ui)}
 .aside{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;min-height:40px;margin:0 12px;padding:4px 8px;color:var(--ink-mid);font-size:var(--fs-meta)}
@@ -323,7 +333,7 @@ h1 em{color:var(--color-verdict)}
 .ns-foot.going{border-top:var(--rule-hero) solid var(--color-action)}
 .prog{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:var(--fs-md)}
 .prog b{font-weight:var(--weight-semibold)}
-.prog .mono{color:var(--ink-mid);font-size:var(--fs-meta);white-space:nowrap}
+.prog .secs{color:var(--ink-mid);font-size:var(--fs-meta);font-variant-numeric:tabular-nums;white-space:nowrap}
 .sub{margin:2px 0 12px;color:var(--ink-mid);font-size:var(--fs-meta)}
 
 .plan{display:flex;flex-direction:column;padding:0 0 8px}
@@ -338,6 +348,7 @@ h1 em{color:var(--color-verdict)}
 .pr.open{padding-bottom:10px}
 .pr .search,.pr .opts,.pr .aside,.pr .seg,.pr .note{margin-inline:4px}
 .pr .note{margin-bottom:12px}
+.pr-route{margin:-6px 12px 12px}
 
 .rail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:10px 20px 0}
 .rail li{display:flex;align-items:flex-start;gap:8px;min-height:44px;padding-top:8px;border-top:var(--rule-hero) solid var(--line-subtle)}
@@ -361,6 +372,7 @@ h1 em{color:var(--color-verdict)}
 .sbs .k{margin:0 20px 6px}
 .sbs .sub-k{margin-top:14px}
 .sbs .route{margin:0 20px}
+.sbs .count-row{min-height:44px;margin-bottom:0}
 @container ns (min-width:700px){
 .sbs{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
 .sbs .col+.col{border-left:var(--line-width) solid var(--line-subtle);padding-left:8px}
@@ -375,9 +387,11 @@ h1 em{color:var(--color-verdict)}
 .lnk{display:inline-flex;align-items:center;min-height:40px}
 .rail{grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,.9fr);gap:8px}
 .rail li{gap:5px}
+.recap div{grid-template-columns:minmax(0,1fr);gap:0}
 }
 
-.ledger{width:100%;border-collapse:collapse;font-size:14px;line-height:1.45}
+.ledger{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px;line-height:1.45}
+.ledger thead th:first-child{width:28%}
 .ledger th,.ledger td{padding:10px 12px;text-align:left;vertical-align:top;border-bottom:var(--line-width) solid var(--line-subtle)}
 .ledger thead th{font:var(--weight-semibold) 12px/1.4 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-mid);border-bottom-color:var(--line-strong)}
 .ledger tbody th{width:28%;font-weight:var(--weight-medium)}
@@ -400,6 +414,7 @@ h1{margin:8px 0 10px;font-size:25px}
 .panel figcaption small{min-height:0}
 .ledger thead{display:none}
 .ledger,.ledger tbody,.ledger tr,.ledger th,.ledger td{display:block;width:auto}
+.facts{gap:2px 18px;margin-bottom:16px}
 .ledger tbody th{width:auto;border-bottom:0;padding:12px 4px 4px}
 .ledger td{padding:4px 12px;border-bottom:0}
 .ledger td::before{content:attr(data-label);display:block;font:var(--weight-semibold) 12px/1.4 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-mid)}
