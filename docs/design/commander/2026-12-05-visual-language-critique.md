@@ -5,7 +5,7 @@ Captured headless from production code at tree `edf362f15b` on December 5, 2026,
 
 **Verdict:** Commander has two channels for meaning besides words, colour and shape, and today's look spends both on decoration. A third to a half of a phone screen is coloured before anything asks for the operator, and round is the shape of almost everything, so neither can say "this needs you" or "press this".
 
-**Was:** on a phone with one blocker and one question, 35% of the screen is colour in light and 46% in dark, and amber is 41% and 30% of that colour. One thread view draws eight corner radii, and 30 of its 54 painted boxes are pills or circles. **Now, in the pick:** 19% and 18% of the same screen is colour, and amber is 85% and 87% of it. Each concept has four radii, each with a named use.
+**Was:** on a phone with one blocker and one question, 35% of the screen is colour in light and 46% in dark, and amber is 41% and 30% of that colour. One thread view draws eight corner radii, and 30 of its 54 painted boxes are pills or circles. **Now, in the pick:** 18% of the same screen is colour in both themes, and amber is 85% and 88% of it. Each concept has at most four radii, each with a named use.
 
 On the operator's point about left highlights: I agree, and the bar is the smallest part of the problem. A coloured bar on the left edge is what a generated interface reaches for when it wants a box to look important and has no better idea. Commander has 23 of them and they mean four different things (finding 6). The same habit shows in the glass, the gradients, the pills and the glow: each is a default that looks finished and says nothing. Glass was a fair pick in October and it is consistent with itself. It is also the look every generated dashboard has had since.
 
@@ -21,8 +21,8 @@ Every pixel of the phone conversation was sorted by hue. A pixel counts as colou
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Today, light | 35% | 15% | 14% | 3% | 0.3% | 2% |
 | Today, dark | 46% | 4% | 14% | 20% | 5% | 3% |
-| The pick, light | 19% | 0.6% | 16% | 0.1% | 0.8% | 1% |
-| The pick, dark | 18% | 0.5% | 16% | 0% | 0.6% | 1% |
+| The pick, light | 18% | 0.5% | 16% | 0.1% | 0.7% | 0.9% |
+| The pick, dark | 18% | 0.4% | 16% | 0% | 0.5% | 0.9% |
 
 In light the spender is the red blocker. In dark it is the wallpaper: a violet, teal and pink aurora behind every panel. Amber covers about the same area in all four rows. What changes is how much else competes with it.
 
@@ -89,9 +89,9 @@ That transparent bar still shows. The card's gradient repeats under the 4px tran
 
 ### 7. Nearly everything is a pill
 
-The style sheets have 98 pill and circle sites. Sorted by selector, 48 are buttons, 27 are dots, avatars and meters, and 23 are things that are not pressed: tags, counts, a search field, dividers, status words. In the thread view 30 of 54 painted boxes are pills or circles.
+The style sheets have 98 pill and circle sites. Sorted by selector, 48 are buttons, 27 are dots, avatars and meters, and 23 are things that are not pressed: tags, counts, a search field, dividers, status words. (Glass then gives the search field 16px corners, `glass:383`.) In the thread view 30 of 54 painted boxes are pills or circles.
 
-When a count, a tag, a filter, a field and a button are all the same capsule, round stops meaning "press". The capture under 8 shows the Needs you filter, its count, the search field, four header buttons, the banner, the composer field and Send, all capsules.
+When a count, a tag, a filter, a field and a button are all the same capsule, round stops meaning "press". The capture under 8 shows the Needs you filter, its count, four header buttons, the banner, the composer field and Send, all capsules.
 
 ### 8. Eight corner radii in one view
 
@@ -114,7 +114,7 @@ Where: `css:2278-2280` (bubble), `css:2505` (composer), `glass:29` (panel); the 
 
 ### 9. Boxes inside boxes
 
-The list is a frosted panel with 22px corners. Inside it each project is a card with 16px corners. Inside the card the selected supervisor is a row with its own outline and 12px corners, and inside the row are a round avatar and a capsule count. That is four nested rounded shapes to show one name. The capture under 3 shows it.
+The list is a frosted panel with 22px corners. Inside it each project is a card with 16px corners. Inside the card the selected supervisor is a row with its own outline and 12px corners, and inside the row is a round avatar with a round dot on its corner. That is four nested rounded shapes to show one name. The left panel of the capture under 8 shows it, at the cas-src card.
 
 ## Surfaces and depth
 
@@ -126,7 +126,7 @@ The blur has a cost that is already on record: the radius was cut from 26px to 1
 
 Where: `glass:343`, `412`, `446`, `451`, `462`; `--look-glass` at `glass:69` and `146`.
 
-<img src="2026-12-05-visual-language/today/today-pairing-step-1-desktop-dark.png" alt="Desktop, dark. The Pair a machine dialog over a blurred copy of the app. The title Cassy Cloud is in a serif. A capsule field, a capsule Close and a violet gradient Create pairing code." width="640">
+<img src="2026-12-05-visual-language/today/today-pairing-step-1-desktop-dark.png" alt="Desktop, dark. The Pair a machine dialog over a blurred copy of the app. The title Cassy Cloud is in a serif. A field with rounded corners, a capsule Close and a violet gradient Create pairing code." width="640">
 
 ### 11. Gradients and glows on the things that are pressed
 
@@ -138,7 +138,7 @@ Where: `glass:76-80`, `glass:388`, `glass:397-399`, `glass:425`.
 
 ### 12. Control outlines are under 3:1
 
-The outline of a field or a quiet button is `--line-strong`, read 67 times. Glass sets it to a 42% violet. Over white that is `#ADA8CA`, 2.27:1. In dark it is `#605A83` over `#1A1830`, 2.71:1. The outline of a control needs 3:1. The house value that Glass replaced, `#8F8371`, is 3.7:1 on white.
+The outline of a field or a quiet button is `--line-strong`, read 67 times. Glass sets it to a 42% violet. Over white that is `#ADA8CA`, 2.3:1. In dark it is `#605A83` over `#1A1830`, 2.7:1. The outline of a control needs 3:1. The house value that Glass replaced, `#8F8371`, is 3.7:1 on white.
 
 This is the one contrast failure I found. Text passes: secondary text is 8.87:1 on white, the brown amber 6.56:1, white on the violet 6.50:1.
 
@@ -162,7 +162,7 @@ There are 152 tokens. `tokens.css` is generated from the house design tokens: wa
 
 ## Every template tell, and what replaces it
 
-The supervisor's list, checked against the code, with what each concept does instead.
+The tells named in the request, checked against the code, with what each concept does instead.
 
 | Tell | Today | A · Paper | B · Blueprint | C · Strata |
 | --- | --- | --- | --- | --- |
@@ -194,7 +194,7 @@ On the last row: the chrome uses line icons and the providers' own marks. Emoji 
 ## Limits
 
 - Captures are from the fixture site with fixture data, not a live hub. Ten views were captured; the Team tab, the operator inbox and the raw-output drawer were not.
-- The pixel count is of one screen, the phone conversation with a blocker and a question. Anti-aliased text adds about one point of red, blue and pink to every row.
+- The pixel count is of one screen, the phone conversation with a blocker and a question. Anti-aliased text adds about one point of red, blue and pink to every row. The pick's screen is a drawing of the thread and does not redraw today's tabs, header buttons and composer tools, so a small part of the drop is chrome that is not there. In light, the pale wallpaper falls under the chroma floor and counts as neutral.
 - The per-view table counts what the browser computed at rest, in light, on desktop. It includes boxes behind an open dialog.
 - Contrast is computed from token values, with translucent colours flattened over the surface named. Text over the aurora itself was not measured.
 - Hover, focus, motion and forced-colours rendering were read in the code and not captured.

@@ -45,14 +45,14 @@ const ROLES = [
 const set = (values) => Object.fromEntries(values.trim().split(/\s+/).map((hex, index) => [ROLES[index][0], hex]));
 const CONCEPTS = [
   { key: "a", name: "Paper", eyebrow: "Concept A · Paper", title: "Ruled, not boxed",
-    lede: "Flat warm paper with no shadow, blur or gradient. A card is a ruled section of the page and has no box. The accent is ink: the one filled button is black, links are underlined. A conversation is a transcript with speaker labels and no bubbles; your turns sit on a sunken band. “Needs you” is an amber highlighter over the words.",
+    lede: "Flat warm paper with no shadow, blur or gradient. A card is a ruled section of the page and has no box. The accent is ink: the one filled button is black, links are underlined. A conversation is a transcript with speaker labels and no bubbles; your turns sit on a sunken band. “Needs you” is an amber highlighter over its label.",
     shape: [["Container", "0", "0"], ["Control", "4px", "4px"], ["Tag", "2px", "2px"], ["Button", "4px", "4px"]],
     rules: ["Surfaces separate by a 2px ink rule above and space below.", "Nothing is round: there are no pills and no circles but the state dots.", "Hue appears only as amber (needs you), green (working) and red (blocked, not sent).", "Overlays have an ink hairline and no shadow.", "Inter for reading; mono small capitals for labels and tags. No serif."],
     light: set("#F4F1EA #F4F1EA #FCFAF5 #EAE6DB #D8D2C4 #8A8372 #1C1B18 #5A554A #1C1B18 #FCFAF5 #1C1B18 #EAE6DB #EAE6DB #1C1B18 #F2B632 #1C1B18 #7A5200 #A86400 #1F6B45 #A8261C #7A7467"),
     dark: set("#171614 #171614 #1F1E1B #272521 #35322C #8E8878 #ECE7DC #ACA697 #ECE7DC #171614 #ECE7DC #272521 #272521 #ECE7DC #EDB548 #1A1405 #EDB548 #EDB548 #6CC495 #F0857A #9C978B") },
   { key: "b", name: "Blueprint", eyebrow: "Concept B · Blueprint", title: "Line-drawn on a field",
-    lede: "The bold one. The page is a cobalt drafting sheet with an 8px grid; in light it is blue ink on vellum. Everything is a line drawing: square corners, 1px outlines, a double line round a sheet. A choice is marked by corner ticks, an offline machine by hatching, and each state has its own dot shape. Names, labels and buttons are uppercase mono. Amber is the complement of the field, so nothing on the sheet is louder.",
-    shape: [["Container", "0", "0"], ["Control", "0", "0"], ["Tag", "0", "0"], ["Button", "0", "0"]],
+    lede: "The bold one. The page is a cobalt drafting sheet with an 8px grid; in light it is blue ink on vellum. Everything is a line drawing: square corners, 1px outlines, a double line round a sheet. A choice is marked by corner ticks, an offline machine by hatching, and each state has its own dot shape. Names, labels and buttons are uppercase mono. Amber is the complement of the field.",
+    shape: [["Everything", "0", "0"]],
     rules: ["Surfaces separate by a 1px outline that clears 3:1.", "A selection is four corner ticks; a sheet has a double line; offline is hatched.", "State dots differ in shape: square working, hollow square idle, amber diamond needs you, red triangle blocked.", "One hue for the whole field. Amber is its complement.", "Mono uppercase for names, labels and buttons; Inter for sentences."],
     light: set("#F1EFE7 #E3E3E0 #FAF9F4 #E6E6E1 #B5C1DB #5F78AA #102F70 #44598A #123F9B #FFFFFF #123F9B #FAF9F4 #123F9B #FFFFFF #F6B52B #1B1300 #7A5000 #A86400 #1B6943 #A8261C #6A7892"),
     dark: set("#103A85 #1C4795 #0B2C68 #082254 #3A5FA6 #9DB6E6 #F4F7FD #C3D3F2 #F4F7FD #0B2C68 #F4F7FD #0B2C68 #F4F7FD #0B2C68 #FFB829 #1B1300 #FFC24A #FFB829 #86E6B4 #FFA79C #B4C3E0") },
@@ -127,15 +127,15 @@ const sheet = () => `<div class="surf"><p class="cap">New session, step 2</p>
 <div class="opt out"><span class="opt-t"><span class="opt-n">billing@petrastella.io</span><span class="opt-m">Signed out on soundwave</span></span><span class="lnk">Sign in</span></div></div>
 <footer class="foot"><span class="btn">Back</span><span class="btn fill">Next</span></footer></div></div>`;
 
-const thread = () => `<div class="surf"><p class="cap">Conversation</p>
+const thread = (reply = true) => `<div class="surf"><p class="cap">Conversation</p>
 <div class="thread" role="group" aria-label="Conversation with cas-src"><header class="th-head"><span class="av">${mark("claude")}</span><span class="th-t"><strong>cas-src</strong><span class="th-sub">Atlas · patient-pelican-9</span></span>${st("working", "Live")}</header>
 <div class="th-body"><p class="time">9:55 AM</p>
 <div class="msg you"><span class="spk">You</span><p>Did the tokens drift test move?</p></div>
 <div class="msg"><span class="spk">Atlas</span><p>No — unchanged since 3.25.3. The gate's only new failure is one lint warning.</p></div>
-<div class="msg blocker"><span class="spk">Atlas</span><span class="kind"><i class="sd danger"></i><span class="w">Blocked</span></span><p>The release gate went red. The train is held; nothing was tagged or pushed to main.</p><code class="ref">attention.rs:212 · needless_borrow</code></div>
+<div class="msg blocker"><span class="spk">Atlas</span><span class="kind"><i class="sd danger"></i><span class="w">Blocked</span></span><p>The release gate went red. The train is held; nothing was tagged or pushed to main.</p><code class="ref"><span>attention.rs:212</span> <span>· needless_borrow</span></code></div>
 <div class="ask"><span class="kind"><i class="sd needs"></i><span class="w">Needs you</span></span><p>Gate run 33512 failed on that one warning. Fix it in-train — one worker, about ten minutes — or ship 3.26.0 with it allowlisted?</p><div class="answers"><span class="btn">Fix in-train</span><span class="btn">Ship with allowlist</span></div></div>
 <p class="time">9:58 AM</p>
-<div class="msg you"><span class="spk">You</span><p>Fix it in-train.</p></div><p class="fail">Not sent · <span class="lnk">Try again</span></p></div>
+${reply ? `<div class="msg you"><span class="spk">You</span><p>Fix it in-train.</p></div><p class="fail">Not sent · <span class="lnk">Try again</span></p>` : ""}</div>
 <footer class="composer"><span class="field">Message the cas-src supervisor</span><span class="btn fill">Send</span></footer></div></div>`;
 
 const dialog = () => `<div class="surf"><p class="cap">Dialog</p>
@@ -170,7 +170,7 @@ const SURFACE_CSS = `
 .vl .lane-name{color:var(--c-ink);font-weight:600}
 .vl .brow{display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;gap:10px;padding-top:8px}
 .vl .av{width:22px;height:22px;color:var(--c-ink)}.vl .av svg{width:100%;height:100%}
-.vl .who{display:flex;flex-wrap:wrap;align-items:center;gap:1px 8px;min-width:0}
+.vl .who{display:flex;flex-wrap:wrap;align-items:center;gap:1px 8px;min-width:0}.vl .who .st{flex-basis:100%}
 .vl .role{font-weight:600;overflow-wrap:anywhere}
 .vl .crown{width:12px;height:12px;color:var(--c-ink2)}
 .vl .end{display:flex;align-items:center;gap:8px;color:var(--c-ink2);font-size:13px}
@@ -194,7 +194,7 @@ const SURFACE_CSS = `
 .vl .opt.out{grid-template-columns:minmax(0,1fr) auto;padding-left:36px}
 .vl .radio{width:16px;height:16px;border:1.5px solid var(--c-edge);border-radius:50%}.vl .radio.on{border:5px solid var(--c-action)}
 .vl .opt-t{display:grid;gap:1px;min-width:0}
-.vl .opt-n{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;font-weight:600;overflow-wrap:anywhere}
+.vl .opt-n{display:flex;flex-direction:column;align-items:flex-start;gap:2px 8px;font-weight:600;overflow-wrap:anywhere}
 .vl .opt-m,.vl .hint{color:var(--c-ink2);font-size:13px}
 .vl .tag{padding:1px 6px;border:var(--tag-bw,0) solid var(--c-edge);border-radius:var(--r-tag);background:var(--tag-bg,none);color:var(--c-ink2);font:var(--f-tag);letter-spacing:var(--ls-tag);text-transform:var(--tt-tag)}
 .vl .foot{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}
@@ -208,7 +208,7 @@ const SURFACE_CSS = `
 .vl .spk{display:none}
 .vl .kind{margin-bottom:4px;font-weight:600}
 .vl .blocker .kind{color:var(--c-danger)}
-.vl .ref{display:block;margin-top:8px;padding:6px 8px;border-radius:var(--r-tag);background:var(--c-sunken);color:var(--c-ink);font:13px/1.4 var(--mono);overflow-wrap:anywhere}
+.vl .ref{display:block;margin-top:8px;padding:6px 8px;border-radius:var(--r-tag);background:var(--c-sunken);color:var(--c-ink);font:13px/1.4 var(--mono);overflow-wrap:anywhere}.vl .ref span{white-space:nowrap}
 .vl .answers{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .vl .fail{align-self:flex-end;color:var(--c-danger);font-size:13px;font-weight:600}
 .vl .composer{display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid var(--c-line);background:var(--c-surface)}
@@ -216,7 +216,7 @@ const SURFACE_CSS = `
 .vl .field{flex:1;color:var(--c-ink2);font-size:14px;line-height:1.3}
 .vl .input{outline:2px solid var(--c-action);outline-offset:1px;overflow-wrap:anywhere}
 .vl .caret{flex:none;width:1.5px;height:18px;margin-left:1px;background:var(--c-ink)}
-.vl .scrim{padding:22px 18px;background:linear-gradient(rgb(0 0 0/.42),rgb(0 0 0/.42)),var(--c-bg)}
+.vl .scrim{padding:22px 18px;background:linear-gradient(rgb(0 0 0/.18),rgb(0 0 0/.18)),var(--c-bg)}
 .vl .dg-p{margin:6px 0 14px;color:var(--c-ink2)}
 .vl .lbl{display:block;margin-bottom:5px;color:var(--c-ink2);font:var(--f-tag);letter-spacing:var(--ls-tag);text-transform:var(--tt-tag)}
 .vl .hint{margin-top:7px}
@@ -260,7 +260,7 @@ const SURFACE_CSS = `
 .vl-b .th-head,.vl-b .composer{border-color:var(--c-edge)}
 
 /* C · Strata: depth by tone */
-.vl-c{${vars(CONCEPTS[2].light)};--c-bg:linear-gradient(180deg,var(--c-canvas) 0 21%,var(--c-mark) 21% 46%,var(--c-canvas) 46% 72%,var(--c-mark) 72%);--c-field:var(--c-sunken);
+.vl-c{${vars(CONCEPTS[2].light)};--c-bg:linear-gradient(180deg,var(--c-canvas) 0 18%,var(--c-mark) 24% 43%,var(--c-canvas) 49% 69%,var(--c-mark) 75%);--c-field:var(--c-sunken);
 --r-box:16px;--r-ctl:10px;--r-tag:6px;--r-btn:999px;--r-msg:16px;--sh-overlay:0 16px 40px rgb(20 16 10/.24);--td-link:none;--tag-bg:var(--c-sunken);
 --f-label:600 12px/1.4 var(--sans);--f-tag:600 11.5px/1.5 var(--sans);--f-name:650 16px/1.3 var(--sans);--f-title:650 20px/1.25 var(--sans);--f-btn:600 14px/1.1 var(--sans);--f-meta:500 12px/1.4 var(--sans)}
 .vl-c .pc,.vl-c .sheet,.vl-c .dialog,.vl-c .thread,.vl-c .msg,.vl-c .ask,.vl-c .th-head,.vl-c .composer,.vl-c .opt,.vl-c .btn,.vl-c .seg-o{border-color:transparent}
@@ -275,10 +275,10 @@ const SURFACE_CSS = `
 .vl-c .ask .kind{color:var(--c-on-needs)}.vl-c .ask .sd{background:var(--c-on-needs)}
 .vl-c .ask .btn{background:var(--c-surface);color:var(--c-ink)}
 ${dark(CONCEPTS.map((concept) => `.vl-${concept.key}{${vars(concept.dark)}}`).join(""))}
-@media print{.vl{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}`;
+@media print{.vl{print-color-adjust:exact;-webkit-print-color-adjust:exact}.vl .surf{break-inside:avoid}}`;
 
 // ---------------------------------------------------------------- hero images and the pixel count
-const FAMILIES = [["red", "red"], ["amber", "amber and orange"], ["green", "green"], ["teal", "teal"], ["blue", "blue"], ["violet", "violet"], ["pink", "pink"]];
+const FAMILIES = [["red", "red"], ["amber", "amber"], ["green", "green"], ["teal", "teal"], ["blue", "blue"], ["violet", "violet"], ["pink", "pink"]];
 const CHROMA = 0.05;
 const todayShot = (fixture, scheme) => readFileSync(join(here, `2026-12-05-visual-language/today/today-${fixture}-phone-${scheme}.png`));
 const browser = await chromium.launch({ headless: true });
@@ -289,7 +289,7 @@ try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: scheme, deviceScaleFactor: 1, reducedMotion: "reduce" });
     const page = await context.newPage();
     await page.setContent(`<!doctype html><meta name="color-scheme" content="light dark"><style>${FONTS}html,body{margin:0}${SURFACE_CSS}
-.vl{display:block;padding:0}.vl .cap{display:none}.vl .thread{display:flex;flex-direction:column;min-height:844px;border:0}.vl .th-body{flex:1}</style><div class="vl vl-${PICK}">${thread()}</div>`);
+.vl{display:block;padding:0}.vl .cap{display:none}.vl .thread{display:flex;flex-direction:column;min-height:844px;border:0}.vl .th-body{flex:1}</style><div class="vl vl-${PICK}">${thread(false)}</div>`);
     await page.evaluate(() => document.fonts.ready);
     const pick = await page.screenshot({ clip: { x: 0, y: 0, width: 390, height: 844 } });
     const count = (png) => page.evaluate(async ([data, floor]) => {
@@ -333,7 +333,8 @@ const picture = (name, alt) => `<picture><source media="(prefers-color-scheme: d
 const strip = (bins) => `<span class="strip" aria-hidden="true">${[["neutral"], ...FAMILIES].filter(([name]) => bins[name] > 0.05).map(([name]) => `<i class="h-${name}" style="flex-grow:${bins[name].toFixed(2)}"></i>`).join("")}</span>`;
 const phone = (which, label, alt) => `<div class="ph"><p class="ph-k">${label}</p>${picture(which, alt)}${both((scheme) => strip(census[scheme][which]))}
 <p class="ph-n">${both((scheme) => { const bins = census[scheme][which]; return `<b class="num">${pct(colour(bins))}%</b> of the screen is colour; amber is <b class="num">${pct((bins.amber / colour(bins)) * 100)}%</b> of that`; })}</p></div>`;
-const censusRows = SCHEMES.flatMap((scheme) => ["today", "pick"].map((which) => { const bins = census[scheme][which]; return `<tr><th scope="row">${which === "today" ? "Today" : "The pick"}, ${scheme}</th><td>${pct(bins.neutral)}</td>${FAMILIES.map(([name]) => `<td>${pct(bins[name])}</td>`).join("")}</tr>`; })).join("");
+const SCREENS = SCHEMES.flatMap((scheme) => [["today", scheme, `Today, ${scheme}`], ["pick", scheme, `The pick, ${scheme}`]]);
+const censusRows = [["neutral", "neutral"], ...FAMILIES].map(([name, label]) => `<tr><th scope="row">${label[0].toUpperCase()}${label.slice(1)}</th>${SCREENS.map(([which, scheme]) => `<td class="r mono">${census[scheme][which][name].toFixed(1)}</td>`).join("")}</tr>`).join("");
 
 // ---------------------------------------------------------------- page pieces
 const TELLS = [
@@ -341,7 +342,7 @@ const TELLS = [
   ["Frosted glass over a wallpaper", "11 blurs", "Opaque surfaces. Text never sits on a picture."],
   ["Gradient buttons with a glow", "45 gradient calls", "One flat filled button per sheet, in one colour."],
   ["Everything is a pill", "98 sites", "Shape has a job: in Strata round means press and nothing else is round."],
-  ["Eight corner radii in one thread", "64 literal radii", "Four radii per concept, each with a named use."],
+  ["Eight corner radii in one thread", "64 literal radii", "At most four radii per concept, each with a named use."],
   ["A serif title on a form", "10 uses", "Sans or mono titles; weight carries hierarchy."],
   ["A red flood for a blocker", "1 card", "A “Blocked” label in red on a neutral card."],
   ["Brown standing in for amber", "light theme", "Amber is a fill with dark text; the darker step is only for thin marks."],
@@ -350,8 +351,8 @@ const tokenTable = (concept) => `<table class="ledger tokens"><caption>${concept
 ${ROLES.map(([role, use]) => `<tr><th scope="row" class="mono">${kebab(role)}</th>${SCHEMES.map((scheme) => `<td class="mono"><i class="sw" style="background:${concept[scheme][role]}"></i>${concept[scheme][role]}</td>`).join("")}<td>${use}</td></tr>`).join("")}</tbody></table>`;
 const shapeFigure = (concept) => `<div class="shapes" role="img" aria-label="${concept.name} shape scale: ${concept.shape.map(([name, label]) => `${name} ${label}`).join(", ")}">${concept.shape.map(([name, label, radius]) => `<span class="shape"><i style="border-radius:${radius === "999px" ? "999px" : `${radius} 0 0 0`}"></i><span>${name}</span><span class="mono">${label}</span></span>`).join("")}</div>`;
 const contrastTable = (concept, rows) => `<table class="ledger contrast"><caption>${concept.name}: ${rows.length} pairs measured in each theme. Lowest text pair ${SCHEMES.map((scheme) => { const row = lowest(rows, scheme, 4.5); return `${fmt(row[scheme])}:1 in ${scheme} (${kebab(row.fg)} on ${kebab(row.bg)})`; }).join(", ")}.</caption>
-<thead><tr><th scope="col">Foreground on background</th><th scope="col">Where</th><th scope="col" class="r">Needs</th><th scope="col" class="r">Light</th><th scope="col" class="r">Dark</th><th scope="col">AA</th></tr></thead><tbody>
-${rows.map((row) => `<tr><th scope="row" class="mono">${kebab(row.fg)} on ${kebab(row.bg)}</th><td>${row.where}</td><td class="r mono">${row.min}</td><td class="r mono">${fmt(row.light)}</td><td class="r mono">${fmt(row.dark)}</td><td>pass</td></tr>`).join("")}</tbody></table>`;
+<thead><tr><th scope="col">Pair</th><th scope="col" class="r">Needs</th><th scope="col" class="r">Light</th><th scope="col" class="r">Dark</th><th scope="col" class="aa">AA</th><th scope="col" class="where">Where</th></tr></thead><tbody>
+${rows.map((row) => `<tr><th scope="row" class="mono">${kebab(row.fg)} on ${kebab(row.bg)}</th><td class="r mono">${row.min}</td><td class="r mono">${fmt(row.light)}</td><td class="r mono">${fmt(row.dark)}</td><td class="aa">pass</td><td class="where">${row.where}</td></tr>`).join("")}</tbody></table>`;
 const section = (concept, index) => `<section id="${concept.key}" class="concept"><header class="c-head"><p class="eyebrow">${concept.eyebrow}${concept.key === PICK ? ` <span class="picktag">The pick</span>` : ""}</p><h2>${concept.title}</h2><p class="lede">${concept.lede}</p></header>
 ${stage(concept.key)}
 <div class="c-spec"><div><h3>The rules</h3><ol class="rules">${concept.rules.map((rule) => `<li>${rule}</li>`).join("")}</ol><h3>Shape scale</h3>${shapeFigure(concept)}</div><div class="scroll">${tokenTable(concept)}</div></div>
@@ -366,8 +367,10 @@ const COMPARE = [
   ["Dark theme", "Warm near-black; the same ink logic inverted", "The field itself: white on cobalt", "Dark sandstone; surfaces step lighter"],
   ["Lowest text contrast, light and dark", ...[0, 1, 2].map((index) => `<span class="mono">${worst(index, "light")}</span> and <span class="mono">${worst(index, "dark")}</span>`)],
   ["Style rules to edit, beyond new token values", `<span class="mono">184</span>, and the thread is rebuilt as a transcript`, `<span class="mono">184</span>, and four new patterns (ticks, hatch, double line, dot shapes)`, `<span class="mono">136</span>, and no new component`],
-  ["Weakest point", "Reads as a document: a long thread has little rhythm, and rich content (images, code) has no frame", "Tiring over a day, and images, provider marks and code fight a saturated field", "The quietest of the three: tone alone is a small difference, so it leans on spacing being right"],
+  ["Weakest point", "Reads as a document: a long thread has little rhythm, images and code have no frame, and the question is the least marked of the three", "Tiring over a day; images, provider marks and code fight a saturated field, and the solid buttons are louder than the amber outline", "The quietest of the three: tone alone is a small difference, so it leans on spacing being right"],
 ];
+const short = (concept) => concept.eyebrow.replace("Concept ", "");
+const compareStack = `<dl class="cmp-stack">${COMPARE.map(([question, ...cells]) => `<div><dt>${question}</dt>${cells.map((cell, index) => `<dd${CONCEPTS[index].key === PICK ? ` class="pick"` : ""}><b>${short(CONCEPTS[index])}</b><span>${cell}</span></dd>`).join("")}</div>`).join("")}</dl>`;
 const compareTable = `<table class="ledger compare"><caption>The three languages against the same questions</caption><thead><tr><th scope="col">Question</th>${CONCEPTS.map((concept) => `<th scope="col"${concept.key === PICK ? ` class="pick"` : ""}>${concept.eyebrow.replace("Concept ", "")}${concept.key === PICK ? ` <span class="picktag">The pick</span>` : ""}</th>`).join("")}</tr></thead><tbody>
 ${COMPARE.map(([question, ...cells]) => `<tr><th scope="row">${question}</th>${cells.map((cell, index) => `<td${CONCEPTS[index].key === PICK ? ` class="pick"` : ""}>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 
@@ -413,7 +416,7 @@ section{margin-top:64px}section.hero{margin-top:0}
 .ledger caption{padding-bottom:8px;color:var(--ink);font:400 14px/20px var(--body);text-align:left}
 .ledger th,.ledger td{padding:6px 12px 6px 0;border-top:1px solid var(--line);text-align:left;vertical-align:top}
 .ledger thead th{border-top:0;color:var(--ink-muted);font:600 12px/16px var(--mono);letter-spacing:.08em;text-transform:uppercase}
-.ledger tbody th{font-weight:400}.ledger .r{text-align:right}
+.ledger tbody th{font-weight:400}.ledger tbody th.mono,.tokens td.mono,.nw{white-space:nowrap}.ledger .r{text-align:right}.contrast .where{width:99%}.contrast .aa{padding-left:12px}.census{max-width:680px}.census td,.census thead th{width:20%}
 .ledger .mono{font-size:13px}
 .sw{display:inline-block;width:14px;height:14px;margin-right:6px;border:1px solid var(--line-strong);vertical-align:-2px}
 .concept .vl{margin-top:24px;border:1px solid var(--line-strong)}
@@ -424,11 +427,13 @@ section{margin-top:64px}section.hero{margin-top:0}
 .shape i{display:block;width:64px;height:40px;margin-bottom:4px;border:2px solid var(--ink)}
 .picktag{display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid var(--verdict);color:var(--verdict);font:600 11px/16px var(--mono);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
 .compare td,.compare th{width:25%}.compare .pick{background:var(--verdict-soft);color:var(--ink);padding-left:10px}
-.compare thead .pick{border-top:3px solid var(--verdict);color:var(--ink)}
+.compare thead th{vertical-align:baseline}.compare thead .pick{border-top:3px solid var(--verdict);color:var(--ink)}
+.cmp-stack{display:none;margin:24px 0 0;font:400 14px/20px var(--body)}.cmp-stack>div{padding:10px 0;border-top:1px solid var(--line)}.cmp-stack dt{margin-bottom:6px;color:var(--ink-muted);font:600 12px/16px var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.cmp-stack dd{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px;margin:0;padding:3px 6px}.cmp-stack dd b{font-weight:600}.cmp-stack .pick{background:var(--verdict-soft)}
 .takes{max-width:68ch;margin:16px 0 0;padding-left:20px;font-size:15px;line-height:24px}
 @media (max-width:900px){body{font-size:16px}main{padding:0 16px 64px}.hero{margin:0 -16px;padding:16px 16px 14px}.hero-grid,.today-grid,.c-spec{grid-template-columns:minmax(0,1fr);gap:16px}
-.verdict{font-size:25px}.hero .note{display:none}.pair{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:340px}.ph{gap:5px}.ph-n{font-size:12px;line-height:16px}.vrule{margin:12px 0 8px}.eyebrow{margin-bottom:8px}
-section{margin-top:48px}.ledger{min-width:560px}.compare{min-width:760px}h2{font-size:23px;line-height:28px}}
+.verdict{font-size:25px}.hero-grid>div{display:contents}.verdict{order:1}.pair{order:2}.hero .note{order:3;margin:0}.pair{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:340px}.ph{gap:5px}.ph-n{font-size:12px;line-height:16px}.vrule{margin:12px 0 8px}.eyebrow{margin-bottom:8px}
+section{margin-top:48px}.ledger{min-width:560px}.census,.tokens{min-width:0}.tokens th,.tokens td{padding-right:8px}.tokens .mono{font-size:12px}.ledger caption{width:calc(100vw - 32px)}.hero .eyebrow{font-size:11px;letter-spacing:.06em}.contrast th,.contrast td{padding-right:8px;font-size:12px}.contrast .aa{padding-left:4px}.cmp-wide{display:none}.cmp-stack{display:block}h2{font-size:23px;line-height:28px}}
 @media print{body{background:#fff}.hero{background:none}section{break-before:page}section.hero{break-before:auto}.scroll{overflow:visible}}`;
 
 const html = `<!doctype html>
@@ -436,26 +441,26 @@ const html = `<!doctype html>
 <title>Commander visual language: three concepts</title>
 <style>${FONTS}${PAGE_CSS}${SURFACE_CSS}</style></head>
 <body><main>
-<section id="hero" class="hero"><p class="eyebrow">Commander · visual language · December 5, 2026</p>
+<section id="hero" class="hero"><p class="eyebrow">Commander · visual language · <span class="nw">December 5, 2026</span></p>
 <div class="hero-grid"><div><h1 class="verdict">Today amber shares the screen with red, violet and teal. Quiet the rest and <em>amber is the only loud thing left</em>.</h1>
-<p class="note">Both phones show the same moment: a blocker, then a question. Today the blocker is a red flood, the question is an orange gradient, and the question is said again in an amber banner. In Strata the blocker is a word on a neutral card and the question is the one amber thing on the screen. Three languages follow; each is a complete token set, light and dark, on the same four surfaces.</p></div>
+<p class="note">Both phones show the same moment: a blocker, then a question. Today the blocker is a red card, the question is an orange gradient, and the question is said again in an amber banner, all over a tinted wallpaper. In Strata the blocker is a word on a neutral card and the question is the one amber thing on the screen. Three languages follow; each is a complete token set, light and dark, on the same four surfaces.</p></div>
 <figure class="pair">${phone("today", "Today · Glass", "Today's Commander on a phone: a red blocker card, an orange question card and an amber banner over a violet, teal and pink wallpaper, with a violet send button.")}${phone("pick", "The pick · Strata", "The same conversation in Strata: sandstone surfaces, a red Blocked label on a neutral card, and one flat amber card for the question.")}</figure></div>
-<hr class="vrule"><p class="prov">Left: headless capture of production code at edf362f15b with fixture data. Right: this page's own markup under the Strata tokens. Strips: every pixel of each 390×844 screen, counted as colour at OKLCH chroma ${CHROMA} or more.</p></section>
+<hr class="vrule"><p class="prov">Left: headless capture of production code at edf362f15b with fixture data. Right: this page's own markup under the Strata tokens; it draws the thread and not today's tabs and header buttons. Strips: every pixel of each 390×844 screen, counted as colour at OKLCH chroma ${CHROMA} or more.</p></section>
 
 <section id="today"><p class="eyebrow">Today</p><h2>What today's look spends colour and shape on</h2>
 <p class="lede">Glass was a fair pick in October and it is consistent with itself. Its trouble is that every one of its moves is the current default of a generated interface, and together they use up the two channels Commander needs for meaning: colour and shape. The full critique, with file and line for each, is in the markdown beside this page.</p>
 <div class="today-grid"><ol class="tells">${TELLS.map(([tell, count, instead]) => `<li><b>${tell} <span class="n">${count}</span></b><span>${instead}</span></li>`).join("")}</ol>
 <figure class="shots">${picture("conversations-list", "Today's conversation list on a phone: frosted rows, a row with an amber outline and left bar, pill counts.")}${picture("launch-form", "Today's New session sheet on a phone: a serif title, pill fields and two violet gradient buttons.")}${picture("pairing-step-1", "Today's Pair a machine dialog on a phone: a frosted sheet with a pill field and a gradient button.")}
 <figcaption>The list, the New session sheet and the pairing dialog today, on a phone. The conversation is the left phone above.</figcaption></figure></div>
-<div class="scroll"><table class="ledger"><caption>The count behind the two strips: share of each screen's pixels, in percent. A pixel is colour when its OKLCH chroma is ${CHROMA} or more; a tinted grey is under that. The coloured fringe of anti-aliased text adds about one point, spread over red, blue and pink, to every row.</caption>
-<thead><tr><th scope="col">Screen</th><th scope="col">Neutral</th>${FAMILIES.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody class="mono">${censusRows}</tbody></table></div></section>
+<div class="scroll"><table class="ledger census"><caption>The count behind the two strips: share of each screen's pixels, in percent. A pixel is colour when its OKLCH chroma is ${CHROMA} or more; a tinted grey is under that. Amber includes orange. The coloured fringe of anti-aliased text adds about one point, spread over red, blue and pink, to every column.</caption>
+<thead><tr><th scope="col">Hue</th>${SCREENS.map(([, , label]) => `<th scope="col" class="r">${label}</th>`).join("")}</tr></thead><tbody>${censusRows}</tbody></table></div></section>
 
 ${CONCEPTS.map(section).join("\n")}
 
-<section id="compare"><p class="eyebrow">Comparison</p><h2>Pick C · Strata, with two rules taken from the others</h2>
+<section id="compare"><p class="eyebrow">Comparison</p><h2>Pick C · Strata, and what it takes from the others</h2>
 <p class="lede">Strata is the only one of the three that is both quiet enough for a tool that is open all day and plainly Petrastella: sandstone is the house paper, and the teal is already in the brand mark. It is also the cheapest to reach from today, because it changes values and deletes effects and adds no new component. Paper is the rigorous runner-up and the better choice if Commander should read as a ledger. Blueprint is the identity statement, and it is the one to revisit for a marketing page or a launch screen, not for the working rail.</p>
-<div class="scroll">${compareTable}</div>
-<h3>What Strata should take from the other two</h3>
+<div class="scroll cmp-wide">${compareTable}</div>${compareStack}
+<h3>What Strata should take from the others, and keep from today</h3>
 <ul class="takes"><li>From Paper: a state is a word with a dot, never a bar or an outline; lists of facts are ruled and not boxed.</li><li>From Blueprint: state dots that differ in shape as well as colour, and hatching for a machine that is offline.</li><li>From today: the provider marks, the crown, the density of the rail, and amber as the one attention colour.</li></ul>
 <p class="note">Limits: these are static drawings of four surfaces. Hover, focus order, motion and forced colours were not drawn. Contrast is computed from the token values; a browser's own text rendering was checked by the visual-QA run recorded in the brief.</p></section>
 </main></body></html>
