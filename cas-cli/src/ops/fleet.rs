@@ -405,7 +405,8 @@ pub(crate) fn restore_epic_focus(root: &Path, session: &str, epic_id: &str) -> S
         return format!("\nEpic focus could not be restored: {error}");
     }
     record_focus_epic_event(root, session, Some(&epic.id), Some(epic.delivery_mode));
-    format!("\nPinned epic focus to {} for factory session {session}.", epic.id)
+    let cadence = epic.epic_qa_walk_cadence().unwrap_or_default();
+    format!("\nPinned epic focus to {} for factory session {session} (qa_walk_cadence={cadence}).", epic.id)
 }
 
 pub(crate) fn bestow_crown(root: &Path, factory_session: &str) -> Result<serde_json::Value, OperationError> {
@@ -520,8 +521,9 @@ pub(crate) fn focus_epic(
         tracing::warn!(%error, epic_id, "integration overlap notice failed");
     }
 
+    let cadence = epic.epic_qa_walk_cadence().unwrap_or_default();
     Ok(format!(
-        "Pinned epic focus to {epic_id} for factory session {factory_session} (delivery_mode={delivery_mode}){branch_receipt}"
+        "Pinned epic focus to {epic_id} for factory session {factory_session} (delivery_mode={delivery_mode}, qa_walk_cadence={cadence}){branch_receipt}"
     ))
 }
 

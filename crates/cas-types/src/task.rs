@@ -590,9 +590,42 @@ pub struct SourceClaimOverride {
     pub reason: String,
 }
 
-/// Deliverables and durable lifecycle evidence for a task.
+/// Operator-selected timing for an epic's discretionary QA walks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QaWalkCadence {
+    #[default]
+    PerRelease,
+    FinalOnly,
+}
+
+impl fmt::Display for QaWalkCadence {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::PerRelease => "per_release",
+            Self::FinalOnly => "final_only",
+        })
+    }
+}
+
+impl FromStr for QaWalkCadence {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "per_release" => Ok(Self::PerRelease),
+            "final_only" => Ok(Self::FinalOnly),
+            _ => Err("expected per_release or final_only"),
+        }
+    }
+}
+
+/// Deliverables and durable lifecycle data for a task.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct TaskDeliverables {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa_walk_cadence: Option<QaWalkCadence>,
+
     /// Dataset, model-eval thresholds, measurements and bound run-log receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_eval: Option<Value>,
@@ -881,6 +914,8 @@ fn is_zero(value: &u32) -> bool {
 #[derive(Debug, Deserialize)]
 struct TaskDeliverablesObject {
     #[serde(default)]
+    qa_walk_cadence: Option<QaWalkCadence>,
+    #[serde(default)]
     model_eval: Option<Value>,
     #[serde(default)]
     phase_outcome: Option<Value>,
@@ -957,6 +992,7 @@ struct TaskDeliverablesObject {
 impl From<TaskDeliverablesObject> for TaskDeliverables {
     fn from(value: TaskDeliverablesObject) -> Self {
         Self {
+            qa_walk_cadence: value.qa_walk_cadence,
             model_eval: value.model_eval,
             phase_outcome: value.phase_outcome,
             epic_branch_origin: value.epic_branch_origin,
@@ -1465,7 +1501,8 @@ impl TaskDeliverables {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.epic_branch_origin.is_none()
+        self.qa_walk_cadence.is_none()
+            && self.epic_branch_origin.is_none()
             && self.split_takeover.is_none()
             && self.work_target.is_none()
             && !self.work_target_pinned
@@ -1657,6 +1694,12 @@ pub struct Task {
 }
 
 impl Task {
+    /// Effective discretionary QA cadence when this task is an epic.
+    pub fn epic_qa_walk_cadence(&self) -> Option<QaWalkCadence> {
+        (self.task_type == TaskType::Epic)
+            .then(|| self.deliverables.qa_walk_cadence.unwrap_or_default())
+    }
+
     /// Resolve the current factory lane while preserving an explicit integration base.
     /// A target replaces a recorded lane only when both retain this epic's id.
     pub fn effective_epic_branch(&self) -> Option<&str> {

@@ -8,4 +8,4 @@
 - Set `proof_scope_fix=true` and bind `known-repos` when a receipt names the wrong repository.
 - Carry the version bump, CHANGELOG section and release-notes draft as the epic branch's final commit, landed through its single integration PR before tagging.
 - Own the release cut; wait for the project's release build to finish before tagging or publishing.
-- The operator's QA walk cadence is recorded on the epic; a peer plan never overrides it.
+- Read the epic's `qa_walk_cadence` with `task action=show id=<epic-id>` before planning walks, including after a peer handoff. The operator sets it from their terminal with `cas task qa-walk <epic-id> final_only` or restores `per_release`. Use the current epic record when a plan or handoff disagrees. Apply the [batch QA rules](workflow.md#batch-qa).
