@@ -4421,6 +4421,7 @@ journeys:
   - hub-web/src/installation-inventory.ts
   - hub-web/src/launch-dropped.ts
   - hub-web/src/launch-session.ts
+  - hub-web/src/tabs.ts
   - hub-web/src/local-network-access.ts
   - hub-web/src/machine-accent.ts
   - hub-web/src/markdown-renderer.ts
