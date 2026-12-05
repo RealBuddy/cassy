@@ -96,6 +96,7 @@ pub(crate) fn read_normal_probe(
     row_id: i64,
     probe: NormalDeliveryProbe,
     agent_id: Option<String>,
+    supervisor_cli: Option<cas_mux::SupervisorCli>,
     live: Arc<AtomicBool>,
 ) -> NormalPrepared {
     let activity = crate::store::open_prompt_queue_store(cas_dir)
@@ -122,14 +123,22 @@ pub(crate) fn read_normal_probe(
     let mut evidence = NormalDeliveryTurnEvidence::Unavailable {
         pane_output_grew: false,
     };
-    if probe.startup_pane.is_some() {
+    // cas-00c6: a supervisor's turns are in its own transcript; without it
+    // the pane's echo of the payload would read as a started turn.
+    let supervisor_cli = match probe.startup_pane {
+        Some(_) => Some(cas_mux::SupervisorCli::Claude),
+        None => supervisor_cli.filter(|cli| {
+            *cli != cas_mux::SupervisorCli::OpenCode && activity == RecipientActivity::Absent
+        }),
+    };
+    if let Some(cli) = supervisor_cli {
         // Supervisor registrations carry the project root/native session and
         // supervisor_account_dir, not a worker clone or worker account.
         if let Some(path) = super::supervisor_commands::supervisor_transcript(
-            cas_dir, session, &probe.pane, cas_mux::SupervisorCli::Claude,
+            cas_dir, session, &probe.pane, cli,
         ).filter(|path| path.is_file()) {
             let latest = crate::mcp::tools::service::harness_observation::latest_turn_observations(
-                &path, cas_mux::SupervisorCli::Claude,
+                &path, cli,
             );
             evidence = classify_normal_delivery_turn(
                 probe.delivered_at_utc, None,
@@ -161,6 +170,9 @@ pub(crate) fn read_normal_probe(
         live,
     }
 }
+/// Restart requester for a supervisor that never took a delivered turn.
+pub(crate) const SUPERVISOR_RESTART_REQUESTER: &str = "delivery-watchdog";
+
 // gate[W-28 watchdog]: Worker delivery stalled after bounded retry (worker_delivery_stalled)
 pub(crate) fn write_normal_flag(
     cas_dir: &std::path::Path,
@@ -168,6 +180,7 @@ pub(crate) fn write_normal_flag(
     row_id: i64,
     probe: &NormalDeliveryProbe,
     evidence: NormalDeliveryTurnEvidence,
+    supervisor: bool,
     live: &Arc<AtomicBool>,
 ) -> bool {
     if !live.load(Ordering::Acquire) {
@@ -181,11 +194,29 @@ pub(crate) fn write_normal_flag(
         None => return false,
         Some(true) => {}
     }
-    let detail = normal_delivery_watchdog_flag_detail(evidence);
+    let detail = normal_delivery_watchdog_flag_detail(evidence, supervisor);
     if let Err(error) =
         queue.record_wake_attempt(row_id, cas_store::WakeAttempt::Failed, Some(&detail))
     {
         tracing::warn!(row_id, %error, "failed to record delivery watchdog flag");
+    }
+    if supervisor {
+        // cas-00c6: nobody above the supervisor can be flagged. The daemon
+        // replaces its pane only if it is still idle with an empty composer.
+        return match crate::factory_daemon_health::request_supervisor_restart(
+            cas_dir, session, SUPERVISOR_RESTART_REQUESTER,
+        ) {
+            Ok(()) => {
+                tracing::warn!(target: "cas::coordination", stage = "normal_delivery_watchdog_supervisor_restart",
+                    message_id = row_id, target_agent = %probe.pane, ?evidence,
+                    "supervisor started no harness turn after retry; restart requested");
+                true
+            }
+            Err(error) => {
+                tracing::warn!(row_id, %error, "failed to request supervisor restart");
+                false
+            }
+        };
     }
     let persisted = matches!(
         super::lifecycle::enqueue_worker_delivery_stalled_relay(
