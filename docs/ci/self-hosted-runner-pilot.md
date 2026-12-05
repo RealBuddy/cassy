@@ -389,10 +389,9 @@ opt-in.
 ## Mac CI slots (prowl)
 
 GitHub Free runs at most 20 hosted jobs at once across the organization, and
-one merge-queue run takes about 15 of them. cas-e870 adds four runner slots on
-prowl, the operator's Apple Silicon Mac (18 cores, 48 GB). They carry the
-`cas-mac-runner` label and run the macOS Check and the Commander journeys. The
-Rust suite stays on Linux.
+one merge-queue run takes about 15 of them. cas-e870 added four runner slots on
+prowl, the operator's Apple Silicon Mac (18 cores, 48 GB). They carried the
+`cas-mac-runner` label and ran the macOS Check and the Commander journeys.
 
 | Slot | Runner | LaunchDaemon | Work directory | sccache port |
 | --- | --- | --- | --- | ---: |
@@ -423,26 +422,14 @@ runs `/opt/cassy-ci/bin/job-started.sh` before every job. It accepts only
 `push`, `merge_group`, `schedule` and `workflow_dispatch` from
 `Richards-LLC/cassy` and fails any other job before checkout.
 
-**Routing.** `ci-diff` runs `scripts/mac-ci-route.sh` when repository variable
-`CASSY_MAC_RUNNERS` is exactly `enabled` and the event is a merge-queue run of
-`main`, a push to `main`, the schedule or a manual dispatch. The script
-dispatches `mac-ci-runner-probe.yml`, a no-op job on the `cas-mac-runner`
-label, and waits 60 seconds. If a slot starts the probe, the macOS Check and
-the journeys shards run on `[self-hosted, macOS, ARM64, cas-mac-runner]`.
-Otherwise the script cancels the probe and they run hosted (`macos-26` and
-`ubuntu-latest`). GitHub never moves a queued job off an offline self-hosted
-label, so the probe decides before any lane is queued. A busy, asleep or
-offline Mac costs one minute, not a stranded check. A Mac that drops after a
-slot started the probe can still strand that run's Mac jobs; the next run
-routes hosted. A push or queue entry that changes the release version routes
-hosted without probing (cas-1b63): that run makes the release runner compile
-the macOS release on prowl at Interactive priority, which stalled the
-Background slots and timed out four journeys on each release merge of
-2026-12-04 (runs 47433817480 and 47449496124). Any other variable value
-keeps both lanes hosted without probing. The release runner's route
-(`release-prebuild.yml`, `cas-mac-release`) works the same way.
+**Routing.** The Commander journey shards now run on `ubuntu-latest`. The
+Mac pilot's availability probe could report an idle Background-priority slot
+while an Interactive-priority release build used the same host. Dependency
+cache seeding can also compile on an ordinary main push, as in Release
+Prebuild run 47511646930. The release runner still uses the separate
+`cas-mac-release` label.
 
-Which lanes moved. Branch run 46528754519 put every candidate on the slots;
+Historical pilot results. Branch run 46528754519 put every candidate on the slots;
 runs 46549544220 and 46549547743 then took the probe route at the delivered
 tree. Hosted times are from queue run 46549468254.
 
@@ -464,7 +451,7 @@ Background priority costs speed. On prowl a single-thread loop takes 1.4 s at
 `nice 10` and 2.8–3.6 s under `taskpolicy -b`. The slots keep it, because
 prowl's agents come first.
 
-### Install
+### Pilot installation
 
 Fetch a registration token on soundwave, where `gh` is logged in. Then run the
 installer once on prowl with sudo, which is the only password prompt. The token
@@ -480,22 +467,11 @@ gh api -X POST repos/Richards-LLC/cassy/actions/runners/registration-token --jq 
 gh api repos/Richards-LLC/cassy/actions/runners --jq '.runners[] | [.name, .status] | @tsv'
 ```
 
-Then open the route:
+### Stop an installed slot
+
+Wait until the slot's job is done, then stop its LaunchDaemon.
 
 ```bash
-gh variable set CASSY_MAC_RUNNERS --repo Richards-LLC/cassy --body enabled
-```
-
-### Maintenance
-
-Set the variable to `disabled` first, so no new run probes the slots. Wait
-until no job is running on a `cas-mac-runner` slot, then stop the daemons.
-Stopped slots are safe even with the variable left `enabled`: the probe goes
-unstarted and the lanes run hosted. Only a job already running on a slot is
-lost.
-
-```bash
-gh variable set CASSY_MAC_RUNNERS --repo Richards-LLC/cassy --body disabled
 ssh -t prowl 'for n in 1 2 3 4; do sudo launchctl bootout system/dev.cassy.mac-ci-runner-$n; done'
 ```
 
