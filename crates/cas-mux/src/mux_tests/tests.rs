@@ -1079,10 +1079,11 @@ allowlist = ["vercel.get_runtime_errors"]
     assert!(stripped(&ungranted, "NEON_API_KEY"));
 }
 
-/// Stock worker launches strip the operator's Neon API key while keeping
-/// the task database file readable; no Neon service is contacted.
+/// Stock worker launches strip the operator's Neon API key and the
+/// supervisor's database login (cas-cf1fc) while keeping the task database
+/// file readable; no Neon or Postgres service is contacted.
 #[tokio::test]
-async fn default_workers_keep_task_database_access_without_the_neon_api_key() {
+async fn default_workers_get_only_the_handed_out_database_login() {
     let mut env = TestEnvGuard::temp_home();
     env.set("CAS_FACTORY_CLAUDE_SUPPORTED_FLAGS", "--mcp-config,--strict-mcp-config");
     let project = tempfile::tempdir().unwrap();
@@ -1090,8 +1091,11 @@ async fn default_workers_keep_task_database_access_without_the_neon_api_key() {
     std::fs::create_dir_all(&cas_root).unwrap();
     env.set("XDG_CONFIG_HOME", project.path());
     env.remove("CAS_CREDENTIALS_FILE");
-    env.remove("DATABASE_URL");
     env.set("NEON_API_KEY", "operator-neon-fixture");
+    env.set("DATABASE_URL", "postgresql://supervisor-prod.invalid/prod");
+    env.set("DIRECT_URL", "postgresql://supervisor-prod.invalid/prod");
+    env.set("PGHOST", "supervisor-prod.invalid");
+    env.set("PGPASSWORD", "supervisor-fixture");
     std::fs::write(project.path().join(".env.cas-db"),
         "DATABASE_URL=postgresql://task-db.invalid/task\n").unwrap();
     for cli in [SupervisorCli::Claude, SupervisorCli::Codex, SupervisorCli::Grok, SupervisorCli::OpenCode] {
@@ -1107,12 +1111,12 @@ async fn default_workers_keep_task_database_access_without_the_neon_api_key() {
             "{cli:?}: {:?}", env_value(&worker, "CAS_FACTORY_WORKER_LAUNCH_ERROR"));
         assert!(env_value(&worker, "NEON_API_KEY").is_none());
         assert!(worker.env_remove.iter().any(|name| name == "NEON_API_KEY"));
-        assert!(!worker.env_remove.iter().any(|name| name == "DATABASE_URL"));
         // Keep the actual environment/spawn path, replacing only the harness
-        // executable with a bounded local probe that sources its own DB file.
+        // executable with a bounded local probe: no launcher login arrives,
+        // and the handed-out DB file still sets the task's own URL.
         worker.command = "/bin/sh".into();
         worker.args = vec!["-c".into(),
-            "test -z \"${NEON_API_KEY+x}\" && . ./.env.cas-db && test \"$DATABASE_URL\" = postgresql://task-db.invalid/task && printf 'task-db-only\\n'".into()];
+            "test -z \"${NEON_API_KEY+x}${DATABASE_URL+x}${DIRECT_URL+x}\" && ! env | grep -q '^PG' && . ./.env.cas-db && test \"$DATABASE_URL\" = postgresql://task-db.invalid/task && printf 'task-db-only\\n'".into()];
         let mut pty = crate::pty::Pty::spawn("default-neon-policy-probe", worker).unwrap();
         let output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut output = Vec::new();
