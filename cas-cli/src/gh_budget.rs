@@ -244,7 +244,7 @@ pub(crate) fn shared_read<E>(
 
 /// [`shared_read`] where the cached answer decides how long it stays fresh
 /// (cas-0bc1): `ttl_for` sees the bytes and returns their lifetime, so a
-/// commit's unfinished checks can be re-read in a minute and its finished
+/// commit's unfinished checks can be re-read in three minutes and its finished
 /// ones in ten.
 pub(crate) fn shared_read_by<E>(
     key: &str,
@@ -299,10 +299,11 @@ pub(crate) fn invalidate(key: &str) {
     }
 }
 
-/// How long a commit's check-runs answer is shared (cas-0bc1): a minute while
-/// any check is unfinished, ten once all have completed. A finished commit's
-/// checks change only by a rerun or a new attempt, which the CI watch sees in
-/// the run list and answers with [`invalidate`]; the ten minutes bound a miss.
+/// How long a commit's check-runs answer is shared (cas-0bc1, cas-ce88): three
+/// minutes while any check is unfinished, ten once all have completed. The CI
+/// watch reads the run list every poll and answers any change in a commit's
+/// runs, a finish included, with [`invalidate`]; the lifetimes only bound a
+/// change it cannot see. Each pending commit costs about 20 reads an hour.
 pub(crate) fn check_runs_ttl(bytes: &[u8]) -> Duration {
     let finished = serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()
@@ -311,7 +312,7 @@ pub(crate) fn check_runs_ttl(bytes: &[u8]) -> Duration {
             !runs.is_empty()
                 && runs.iter().all(|run| run.get("status").and_then(|status| status.as_str()) == Some("completed"))
         });
-    Duration::from_secs(if finished { 600 } else { 60 })
+    Duration::from_secs(if finished { 600 } else { 180 })
 }
 
 /// A shared answer's lifetime less up to a tenth, by a fixed share of its key

@@ -1,0 +1,3 @@
+### Fixed — Factory CI watch
+
+- **A pending-CI merge retry no longer re-reads its commit's checks every 30 seconds** — Was: each armed retry asked GitHub for its commit's check runs on every watch pass, and a commit with unfinished checks was shared for only a minute across the other polls. At the Dec 4 evening peak that was 750 of the 1,560 core calls an hour for retries and another 500 for the shared misses. Now: a retry asks the commit's shared check-runs answer whether CI is still running, so every poll on the machine spends one read per commit, an unfinished answer is shared for three minutes (the CI watch still drops it the moment a commit's runs change), and a retry reads the checks fresh before it merges, stops or reruns.
