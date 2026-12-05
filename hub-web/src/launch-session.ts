@@ -14,6 +14,7 @@ import type { AccountWindow, UsageSource } from "./accounts-model";
 //   POST /v1/sessions {target, supervisor_cli, workers?}
 //        202/200 {session, attached} · error {error, detail} · 403 scope_denied
 import { escapeHtml, projectTitle } from "./cloud-brand";
+import { bindForm, fieldFeedback } from "./form-submit";
 import { announceTo } from "./live-region";
 import { LAUNCH_SCOPE, canEnableSessionLaunch } from "./pairing-scopes";
 import { providerMark } from "./provider-mark";
@@ -318,7 +319,7 @@ export function launchSheetMarkup(): string {
   const step = (number: Step, body: string) => `<div class="launch-step" role="group" data-launch-step="${number}" aria-labelledby="launch-q-${number}"${number === 1 ? "" : " hidden"}><h3 class="launch-q" id="launch-q-${number}" tabindex="-1">${STEPS[number - 1]!.question}</h3>${body}</div>`;
   const note = (number: Step) => `<div class="launch-note" data-launch-note="${number}" hidden></div>`;
   return `<dialog id="launch-dialog" class="launch-sheet" aria-labelledby="launch-title">
-  <form class="launch-form" novalidate>
+  <form class="launch-form">
     <header class="launch-head"><h2 id="launch-title" tabindex="-1">New session</h2><button type="button" class="launch-close" data-launch-action="close" aria-label="Close new session">×</button></header>
     <div class="launch-machine" data-testid="launch-machine" data-state="ok"></div>
     <ol class="launch-rail" data-testid="launch-rail" aria-label="Steps"></ol>
@@ -461,7 +462,10 @@ export class LaunchSheet {
       const active = this.doc.activeElement;
       if (!active || active === this.doc.body || !active.isConnected || dialog.contains(active)) this.host.returnFocus?.();
     });
-    dialog.querySelector("form")!.addEventListener("submit", (event) => { event.preventDefault(); void this.start(); });
+    const form = dialog.querySelector("form")!;
+    bindForm(form, () => { void this.start(); });
+    // The missing-project line sits above each list, where a long list can't push it off screen.
+    for (const list of form.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list, list.previousElementSibling!);
     dialog.addEventListener("click", (event) => {
       const control = (event.target as HTMLElement).closest<HTMLElement>("[data-launch-action], [data-launch-attach], [data-launch-folder], [data-launch-machine]");
       if (!control || control.getAttribute("aria-disabled") === "true") return;
@@ -537,7 +541,7 @@ export class LaunchSheet {
     this.denied = false;
     this.grantNeedsInvitation = false;
     this.grantFailure = undefined;
-    this.projectMissing = false;
+    this.clearProjectMissing();
     this.refusal = undefined;
     const machine = this.machine();
     if (!this.cliChosen) this.cli = defaultSupervisorCli(machine);
@@ -660,11 +664,10 @@ export class LaunchSheet {
     if (!this.usable() || this.step === 3) return;
     if (this.step === 1 && !this.selection) {
       this.projectMissing = true;
-      this.renderNotes();
       this.sync();
-      this.announce("Choose a project first.");
       const lists = this.$(this.browsing ? "[data-launch-browse]" : "[data-launch-known]");
-      (lists.querySelector<HTMLElement>("input[type=radio]") ?? lists.querySelector<HTMLElement>("input, button"))?.focus();
+      fieldFeedback(lists.querySelector<HTMLElement>("[data-launch-list]")!)
+        .show("Choose a project first.", lists.querySelector<HTMLElement>("input[type=radio]") ?? lists.querySelector<HTMLElement>("input, button")!);
       return;
     }
     this.go((this.step + 1) as Step);
@@ -737,7 +740,7 @@ export class LaunchSheet {
     for (const other of this.dialog!.querySelectorAll<HTMLInputElement>(`input[name="${input.name === "launch-project" ? "launch-folder" : "launch-project"}"]`)) other.checked = false;
     // The recommended account is per project, so an earlier hand-picked one no longer stands.
     this.accounts = {};
-    this.projectMissing = false;
+    this.clearProjectMissing();
     this.clearRefusal(1);
     this.renderNotes();
     // An account the machine just refused stays out: another project doesn't sign it in.
@@ -820,19 +823,18 @@ export class LaunchSheet {
     }).join("");
   }
 
-  /** Each step's note: a refusal that belongs to it with its buttons, or the missing project. */
+  private clearProjectMissing(): void {
+    this.projectMissing = false;
+    for (const list of this.dialog?.querySelectorAll<HTMLElement>("[data-launch-list]") ?? []) fieldFeedback(list).clear();
+  }
+
+  /** Each step's note: a refusal that belongs to it, with its buttons. */
   private renderNotes(): void {
     for (const { step } of STEPS) {
       const note = this.$(`[data-launch-note="${step}"]`);
       const refusal = this.refusal?.seat === step ? this.refusal : undefined;
-      const html = refusal ? `<p>${escapeHtml(refusal.text)}</p><p class="launch-acts">${this.refusalButtons(refusal)}</p>`
-        : step === 1 && this.projectMissing ? '<p id="launch-project-note">Choose a project first.</p>' : "";
-      note.hidden = !html;
-      this.fill(note, html);
-    }
-    for (const list of this.dialog!.querySelectorAll<HTMLElement>("[data-launch-list]")) {
-      if (this.projectMissing) { list.setAttribute("aria-invalid", "true"); list.setAttribute("aria-describedby", "launch-project-note"); }
-      else { list.removeAttribute("aria-invalid"); list.removeAttribute("aria-describedby"); }
+      note.hidden = !refusal;
+      this.fill(note, refusal ? `<p>${escapeHtml(refusal.text)}</p><p class="launch-acts">${this.refusalButtons(refusal)}</p>` : "");
     }
   }
 

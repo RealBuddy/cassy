@@ -815,9 +815,10 @@ main {
 .fleet-ops button.danger { color: var(--state-crit); }
 .fleet-ops .primary, .fleet-ops-header .primary { width: auto; min-height: var(--rail-item-min); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill); cursor: pointer; }
 .fleet-ops-menu { display: grid; gap: var(--space-1); min-width: 12rem; padding: var(--space-2); background: var(--bg-panel); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); z-index: 2; }
-.fleet-ops-epics[role="menu"] { max-block-size: min(20rem, 50dvh); overflow-y: auto; overflow-wrap: anywhere; }
-.fleet-ops-menu [role="menuitem"] { justify-self: stretch; text-align: left; border-color: transparent; }
-.fleet-ops-separator { height: var(--line-width); margin: var(--space-1) 0; background: var(--line-subtle); }
+.fleet-ops-menu-items { display: grid; gap: var(--space-1); }
+.fleet-ops-epics > .fleet-ops-menu-items { max-block-size: min(20rem, 50dvh); overflow-y: auto; overflow-wrap: anywhere; }
+.fleet-ops-menu-items > button { justify-self: stretch; text-align: left; border-color: transparent; }
+.fleet-ops-separator { width: 100%; height: var(--line-width); margin: var(--space-1) 0; border: 0; background: var(--line-subtle); }
 .fleet-ops-reason, .fleet-ops-instruction { display: block; color: var(--text-mid); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .fleet-ops-confirm, .fleet-ops-preview { display: grid; gap: var(--space-2); padding: var(--space-2); background: var(--bg-panel); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); }
 .fleet-ops-question, .fleet-ops-preview-lead { margin: 0; color: var(--text-hi); }
@@ -1240,7 +1241,7 @@ dialog::backdrop { background: var(--overlay-backdrop); }
 .palette-command small, .palette-empty { color: var(--text-mid); }
 
 /* Journey F20: the Appearance row in effect carries a check and "Current". */
-.palette-check { margin-inline-end: var(--space-2); color: var(--accent, var(--you-bg)); font-weight: var(--weight-semibold); }
+.palette-command[aria-checked="true"] > span::before, .conversation-more-menu [aria-checked="true"] .action-label::before { content: "✓" / ""; margin-inline-end: var(--space-2); color: var(--accent, var(--you-bg)); font-weight: var(--weight-semibold); }
 .palette-command small { justify-self: end; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* cas-786a (journey F30): the conversation already open leads its description
    with "Open now". The button is aria-current, so the words are visual only. */
@@ -1293,7 +1294,7 @@ dialog::backdrop { background: var(--overlay-backdrop); }
    that belongs to real controls. */
 .pair-flow[tabindex="-1"]:focus-visible { outline: none; }
 
-dialog form,
+dialog form:not(.fleet-ops-panel, .operator-inbox-composer),
 .pair-flow {
   display: grid;
   container-type: inline-size;
@@ -1583,8 +1584,13 @@ button.secondary {
 
 /* Every grid child in the dialog may shrink; a nowrap child otherwise sets
    the form's minimum width and scrolls the whole dialog sideways. */
-dialog form > *,
+dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .pair-flow > * { min-width: 0; }
+/* A field's error line, written by form-submit.ts. Empty, it leaves the flow. */
+.form-field-error { display: block; min-width: 0; color: var(--state-crit); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.form-field-error:empty { position: absolute; }
+.conversation-composer .form-field-error { grid-column: 1 / -1; }
+.obj.t-a.secret .form-field-error { flex-basis: 100%; }
 
 .pair-summary { color: var(--text-hi); font-family: var(--font-ui); }
 
@@ -2871,6 +2877,8 @@ button.chip:disabled { cursor: default; }
 .launch-note { margin: 0 var(--space-3) 10px; padding: 10px var(--space-3); border: calc(var(--line-width) * 2) solid var(--state-warn); border-radius: var(--radius-card); color: var(--ink); font-size: var(--fs-meta); }
 .launch-note p { color: inherit; overflow-wrap: anywhere; }
 /* The field's edge is --ink-mid, as on every dialog field: --line-strong is under 3:1 on the sheet. */
+/* "Choose a project first." sits above its list, in line with the rows' text. */
+.launch-step .form-field-error { margin: 0 var(--space-3) var(--space-2); padding-inline: var(--space-2); }
 .launch-search { display: flex; align-items: center; gap: var(--space-2); min-height: var(--button-height); margin: 0 var(--space-3) var(--space-2); padding: 0 var(--space-3); border: var(--line-width) solid var(--ink-mid); border-radius: var(--radius-card); background: var(--bg-panel); color: var(--ink-mid); }
 .launch-search svg { flex: none; width: 16px; height: 16px; }
 /* 16px at least, so a phone never zooms the page when the filter takes focus. */
@@ -3642,12 +3650,12 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-reload button.primary { width: auto; border-color: transparent; color: var(--you-fg); background: var(--you-bg); font-weight: var(--weight-semibold); }
 .conversation-reload button:disabled { color: var(--ink-mid); cursor: default; }
 .supervisor-command-palette > strong { display: block; margin-block-end: var(--space-2); font-size: var(--fs-meta); }
-.supervisor-command-palette > button {
+.supervisor-command-palette [data-supervisor-command] {
   display: flex; flex-direction: column; align-items: start; width: 100%; min-height: 44px;
   padding: var(--space-2); border: 0; border-radius: var(--radius-card);
   background: var(--color-transparent); color: var(--ink); text-align: start;
 }
-.supervisor-command-palette > button:hover { background: var(--bg-hover); }
+.supervisor-command-palette [data-supervisor-command]:hover { background: var(--bg-hover); }
 .supervisor-command-palette small { color: var(--ink-mid); }
 .supervisor-command-palette button:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: 2px; }
 .supervisor-command-receipt button { min-height: 44px; margin: var(--space-1); }

@@ -1,3 +1,6 @@
+import { isComposingKey } from "./form-submit";
+import { menuList, watchMenu } from "./menu";
+
 /** Fixed semantic controls; the hub and daemon independently enforce this list. */
 export type SupervisorCommand = "compact" | "clear" | "model" | "usage" | "exit" | "finish" | "standby" | "mcp";
 export type CommandKey = "previous" | "next" | "select" | "cancel";
@@ -53,6 +56,9 @@ interface CommandIntent {
 /** Owns only the mounted composer's local menu, never session or lease state. */
 export class SlashCommands {
   private readonly panel: HTMLElement;
+  private readonly items: HTMLElement;
+  private readonly navigation: ReturnType<typeof menuList>;
+  private stopWatching?: () => void;
   private open = false;
   private escaped = false;
   private anchor?: HTMLElement;
@@ -63,33 +69,28 @@ export class SlashCommands {
     this.panel.id = "supervisor-command-palette";
     this.panel.setAttribute("aria-label", "Supervisor commands");
     this.panel.hidden = true;
+    this.items = document.createElement("div");
+    this.items.setAttribute("aria-label", "Supervisor commands");
+    this.navigation = menuList(this.items, { entry: input, signal: this.events.signal });
     input.closest(".message")?.classList.add("has-supervisor-commands");
     input.parentElement!.insertBefore(this.panel, input);
     input.setAttribute("aria-controls", this.panel.id);
+    input.setAttribute("aria-expanded", "false");
     input.addEventListener("input", () => {
       const intent = this.options.session.intent;
       if (intent && intent.phase !== "failed") return;
       this.options.session.cancel();
       this.mountAtComposer(); this.open = false; this.escaped = false; this.sync();
     }, { signal: this.events.signal });
-    document.addEventListener("pointerdown", event => {
-      const target = event.target as Node;
-      if (this.anchor && !this.anchor.contains(target) && !this.visibleAnchor()?.contains(target) && !this.panel.contains(target)) this.close();
-    }, { signal: this.events.signal });
     window.addEventListener("resize", () => this.positionDropdown(), { signal: this.events.signal });
     input.addEventListener("keydown", event => {
-      if (event.isComposing) return;
-      if (event.key === "Escape" && !this.panel.hidden) { event.preventDefault(); this.close(); }
-      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !this.panel.hidden) {
-        const listed = [...this.panel.querySelectorAll<HTMLButtonElement>("[data-supervisor-command]")];
-        const target = event.key === "ArrowDown" ? listed[0] : listed.at(-1);
-        if (target) { event.preventDefault(); target.focus(); }
-      }
+      if (isComposingKey(event)) return;
       if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && this.submit()) {
         event.preventDefault();
       }
     }, { capture: true, signal: this.events.signal });
     this.panel.addEventListener("keydown", event => {
+      if (!this.options.session.intent) return;
       if (event.key === "Escape") { event.preventDefault(); this.dismiss(); return; }
       // cas-c009: the confirmation's actions are one roving group; Tab and
       // every arrow cycle inside it while it is open.
@@ -101,11 +102,6 @@ export class SlashCommands {
         if (step) { event.preventDefault(); actions[(at + step + actions.length) % actions.length]?.focus(); }
         return;
       }
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const buttons = [...this.panel.querySelectorAll<HTMLButtonElement>("[data-supervisor-command]")];
-      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      if (index < 0) return;
-      event.preventDefault(); buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length]?.focus();
     }, { signal: this.events.signal });
     this.panel.addEventListener("focusin", event => {
       const intent = this.options.session.intent;
@@ -115,22 +111,29 @@ export class SlashCommands {
     }, { signal: this.events.signal });
     this.sync();
   }
-  dispose(): void { this.anchor?.setAttribute("aria-expanded", "false"); this.events.abort(); this.panel.remove(); }
-  show(anchor?: HTMLElement): void {
-    if (anchor && this.anchor === anchor && !this.panel.hidden) { this.close(); return; }
+  dispose(): void { this.hide(); this.events.abort(); this.panel.remove(); }
+  show(anchor?: HTMLElement, enter?: "first" | "last", forceOpen?: boolean): void {
+    if (anchor && this.anchor === anchor && !this.panel.hidden) {
+      if (forceOpen) this.navigation.focus(enter); else this.dismiss();
+      return;
+    }
     const phase = this.options.session.intent?.phase;
     if (phase === "confirming" || phase === "sending") return;
     if (phase === "failed") this.close();
     if (anchor) this.mountAtAnchor(anchor); else this.mountAtComposer();
     this.open = true; this.escaped = false; this.sync(); this.positionDropdown();
-    this.panel.querySelector<HTMLButtonElement>("button")?.focus();
+    if (enter) this.navigation.focus(enter);
   }
   close(): void {
     if (this.options.session.intent?.phase === "sending") return;
     this.hide(); this.options.session.cancel();
   }
   private hide(): void {
-    this.open = false; this.escaped = true; this.panel.hidden = true; this.anchor?.setAttribute("aria-expanded", "false");
+    this.stopWatching?.();
+    this.open = false; this.escaped = true; this.panel.hidden = true;
+    this.input.setAttribute("aria-expanded", "false");
+    this.anchor?.setAttribute("aria-expanded", "false");
+    this.visibleAnchor()?.setAttribute("aria-expanded", "false");
   }
   private dismiss(origin: CommandOrigin = this.anchor ? "header" : "composer"): void {
     this.close(); this.returnFocus(origin);
@@ -141,8 +144,8 @@ export class SlashCommands {
   }
   private mountAtAnchor(anchor: HTMLElement): void {
     this.anchor = anchor;
-    document.body.append(this.panel); this.panel.classList.add("supervisor-command-dropdown");
-    anchor.setAttribute("aria-controls", this.panel.id); anchor.setAttribute("aria-expanded", "true");
+    this.visibleAnchor()?.after(this.panel); this.panel.classList.add("supervisor-command-dropdown");
+    anchor.setAttribute("aria-controls", this.panel.id);
   }
   private mountAtComposer(): void {
     this.anchor?.setAttribute("aria-expanded", "false"); this.anchor = undefined;
@@ -152,8 +155,7 @@ export class SlashCommands {
   /** An anchor inside a closed overflow menu stands in for its visible invoker (cas-e1db). */
   private visibleAnchor(anchor = this.anchor): HTMLElement | undefined {
     if (!anchor || anchor.getClientRects().length) return anchor;
-    const menu = anchor.closest<HTMLElement>("[popover]");
-    const invoker = menu?.id ? document.querySelector<HTMLElement>(`[popovertarget="${menu.id}"]`) : null;
+    const invoker = anchor.closest("#conversation-more-menu") ? document.getElementById("conversation-more") : null;
     return invoker?.getClientRects().length ? invoker : anchor;
   }
   private positionDropdown(): void {
@@ -179,6 +181,7 @@ export class SlashCommands {
     const anchor = intent.origin === "header" ? document.getElementById("conversation-commands") : null;
     if (anchor && anchor !== this.anchor) this.mountAtAnchor(anchor);
     this.panel.hidden = false;
+    this.stopWatching?.();
     if (this.panel.dataset.intentPhase !== intent.phase) {
       this.panel.dataset.intentPhase = intent.phase;
       this.panel.replaceChildren();
@@ -186,6 +189,11 @@ export class SlashCommands {
       if (intent.phase === "failed") this.notice(intent.message!);
       else if (command?.confirm) this.renderConfirmation(command, intent);
       else this.notice("Requesting command…");
+    }
+    if (intent.phase !== "sending") this.watch();
+    else {
+      (this.anchor ?? this.input).setAttribute("aria-expanded", "true");
+      this.visibleAnchor()?.setAttribute("aria-expanded", "true");
     }
     this.positionDropdown();
   }
@@ -195,7 +203,9 @@ export class SlashCommands {
     const query = !this.anchor && this.input.value.startsWith("/") ? this.input.value.slice(1).toLowerCase() : "";
     const suggestion = this.input.value.startsWith("/") && commands.some(command => commandMatches(command.id, query));
     this.panel.hidden = this.escaped || (!this.open && !suggestion);
+    this.stopWatching?.();
     if (this.panel.hidden) return;
+    this.watch();
     this.panel.replaceChildren();
     const heading = document.createElement("strong"); heading.textContent = `Commands · ${this.options.label()}`; this.panel.append(heading);
     const unavailable = this.options.unavailable();
@@ -204,12 +214,15 @@ export class SlashCommands {
     if (!shown.length) this.notice(COMMAND_ALIASES[query] === "mcp" || query === "mcp"
       ? `Reload Cassy is unavailable for ${this.options.harness() ?? "unknown"}. It requires Claude Code or Codex.`
       : "No supported command. Choose a listed command without arguments.");
+    this.items.replaceChildren();
+    if (shown.length) this.panel.append(this.items);
     for (const command of shown) {
       const button = document.createElement("button"); button.type = "button"; button.dataset.supervisorCommand = command.id;
       const name = document.createElement("span"); name.textContent = `/${command.id} · ${command.label}`;
       const effect = document.createElement("small"); effect.textContent = command.effect;
-      button.append(name, effect); button.onclick = () => this.choose(command); this.panel.append(button);
+      button.append(name, effect); button.onclick = () => this.choose(command); this.items.append(button);
     }
+    this.navigation.refresh();
   }
   /** Claim only exact supported command tokens; other text uses the normal send. */
   submit(): boolean {
@@ -228,6 +241,10 @@ export class SlashCommands {
     const supported = commandsForHarness(this.options.harness()).find(item => item.id === command.id);
     if (text.trimEnd() === token && supported) this.choose(supported);
     return true;
+  }
+  private watch(): void {
+    this.stopWatching = watchMenu(this.panel, this.anchor ?? this.input,
+      (restore) => { if (restore) this.dismiss(); else this.close(); }, this.visibleAnchor());
   }
   private notice(text: string): void {
     const notice = document.createElement("p"); notice.setAttribute("role", "status"); notice.textContent = text; this.panel.append(notice);

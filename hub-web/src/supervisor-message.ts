@@ -1,4 +1,5 @@
 import { SESSION_ENDED_GUIDANCE } from "./conversation-shell";
+import { isComposingKey } from "./form-submit";
 import type { HubSession, Scope } from "./types";
 
 export function supervisorTarget(session: HubSession | undefined): string | undefined {
@@ -35,6 +36,7 @@ export interface ComposerKeyEvent {
   readonly ctrlKey: boolean;
   readonly metaKey: boolean;
   readonly isComposing: boolean;
+  readonly keyCode?: number;
 }
 
 /**
@@ -44,7 +46,7 @@ export interface ComposerKeyEvent {
  */
 export function sendsOnEnter(event: ComposerKeyEvent): boolean {
   if (event.key !== "Enter") return false;
-  if (event.isComposing) return false;
+  if (isComposingKey(event)) return false;
   return !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
 }
 

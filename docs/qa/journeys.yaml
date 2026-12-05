@@ -702,7 +702,7 @@ bug_families:
     invariants: [FACTORY-MACHINE-COMMAND-SHAPE]
     journeys: [FACTORY-CLOSE]
   commander-accounts-inline-confirm:
-    title: An account removal confirms inside the card it acts on, with Confirm disabled until the typed text matches and no browser validation bubble; duplicate lines name the other account for people, and protected main accounts are never offered for cleanup
+    title: An account removal confirms inside the card it acts on, with a linked inline error instead of a browser validation bubble when the typed text does not match; duplicate lines name the other account for people, and protected main accounts are never offered for cleanup
     tasks: [cas-b2e9]
     invariants: [HUB-J13-ACCOUNT-MANAGEMENT]
     journeys: [HUB-J13]
@@ -3423,6 +3423,7 @@ owner_groups:
       CSS, composition and fixture hunks.
     globs:
     - hub-web/src/main.ts
+    - hub-web/src/form-submit.ts
     - hub-web/src/status-refresh.ts
     - hub-web/src/styles.css
     - hub-web/src/types.ts
@@ -3443,6 +3444,7 @@ owner_groups:
     globs:
     - hub-web/e2e/journeys/receipt-directory.mjs
     - hub-web/src/cloud-brand.ts
+    - hub-web/src/html.ts
     - hub-web/src/render-model.ts
     - hub-web/src/usage.ts
 invariants:
@@ -4395,7 +4397,6 @@ journeys:
   - hub-web/e2e/journeys/pair-code.journey.ts
   - hub-web/e2e/journeys/pairing-deadline.journey.ts
   - hub-web/e2e/journeys/responsive-goals.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -4472,7 +4473,6 @@ journeys:
   - hub-web/e2e/journeys/pairing-deadline.journey.ts
   - hub-web/e2e/journeys/pairing-feedback.journey.ts
   - hub-web/e2e/journeys/responsive-goals.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -4567,6 +4567,7 @@ journeys:
   - hub-web/src/conversation-list.ts
   - hub-web/src/provider-mark.ts
   - hub-web/src/palette-commands.ts
+  - hub-web/src/menu.ts
   - hub-web/src/worker-visibility.ts
   - hub-web/src/dormant-visibility.ts
   - hub-web/src/session-selection.ts
@@ -4582,7 +4583,6 @@ journeys:
   - hub-web/e2e/journeys/responsive-goals.ts
   - hub-web/src/machine-version.ts
   - hub-web/src/supervisor-version.brief.md
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/attachment-sheet.ts
   - hub-web/src/connection-diagnostics.ts
@@ -4677,7 +4677,6 @@ journeys:
   - hub-web/src/image-viewer.css
   - hub-web/src/image-viewer.brief.md
   - hub-web/e2e/journeys/read-history.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/connection-diagnostics.ts
   - hub-web/src/connection-state-view.ts
@@ -4754,7 +4753,6 @@ journeys:
   - hub-web/e2e/journeys/draft-diagnostic.ts
   - hub-web/e2e/journeys/reply-typed.journey.ts
   - hub-web/e2e/journeys/responsive-goals.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -4842,7 +4840,6 @@ journeys:
   - hub-web/src/composer-markup.ts
   - hub-web/src/supervisor-message.ts
   - hub-web/e2e/journeys/reply-voice.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/dpop.ts
   - hub-web/src/fragment.ts
   - hub-web/src/held-send-flush.ts
@@ -4924,7 +4921,6 @@ journeys:
   - hub-web/e2e/journeys/real-hub-server.mjs
   - hub-web/e2e/journeys/conversation-polish.journey.ts
   - hub-web/e2e/journeys/responsive-goals.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/attachment-sheet.ts
   - hub-web/src/attention.ts
@@ -5009,7 +5005,6 @@ journeys:
   - hub-web/src/worker-visibility.ts
   - hub-web/e2e/journeys/responsive-goals.ts
   - hub-web/e2e/journeys/switch-machines.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/connection-diagnostics.ts
   - hub-web/src/connection-state.ts
@@ -5070,6 +5065,7 @@ journeys:
   - hub-web/src/composer-markup.ts
   - hub-web/e2e/journeys/conversation-layout.journey.ts
   - hub-web/e2e/journeys/phone.journey.ts
+  - hub-web/src/menu.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/machine-accent.ts
   invariants:
@@ -5100,6 +5096,7 @@ journeys:
   - commander_dependencies
   owners:
   - hub-web/src/scheme.ts
+  - hub-web/src/theme-bootstrap.js
   - hub-web/src/appearanceFonts.ts
   - hub-web/src/cloud-brand.ts
   - hub-web/scripts/generate-tokens.mjs
@@ -5145,7 +5142,6 @@ journeys:
   owners:
   - hub-web/src/connection*.ts
   - hub-web/src/session-connection.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/deferred-render.ts
   - hub-web/src/browser-support.ts
   - hub-web/e2e/journeys/real-hub.journey.ts
@@ -5277,7 +5273,6 @@ journeys:
   - hub-web/e2e/journeys/network-switch.journey.ts
   - hub-web/e2e/journeys/opaque-auth.journey.ts
   - hub-web/e2e/journeys/protocol-clock.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -5359,6 +5354,7 @@ journeys:
   - commander_dependencies
   owners:
   - hub-web/src/accounts-panel.ts
+  - hub-web/src/menu.ts
   - hub-web/src/provider-mark.ts
   - hub-web/src/quality-panel.ts
   - hub-web/src/quality-panel.css
@@ -5385,7 +5381,6 @@ journeys:
   - crates/cas-pty/src/claude_binary.rs
   - cas-cli/src/ui/factory/daemon/runtime/queue_and_events.rs
   - cas-cli/src/ui/factory/daemon/runtime/supervisor_single_turn_tests.rs
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -5493,7 +5488,6 @@ journeys:
   - hub-web/src/provider-mark.ts
   - hub-web/src/connection.ts
   - hub-web/e2e/journeys/session-identity.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -5596,7 +5590,6 @@ journeys:
   - hub-web/src/conversation-shell.ts
   - hub-web/e2e/details-copy-row.ts
   - hub-web/e2e/journeys/delivery-notice.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -5711,6 +5704,7 @@ journeys:
   - commander_dependencies
   owners:
   - hub-web/src/fleet-ops.ts
+  - hub-web/src/menu.ts
   - hub-web/src/fleet-ops-view.ts
   - hub-web/src/fleet-permissions.ts
   - hub-web/src/paired-machines.ts
@@ -5718,7 +5712,6 @@ journeys:
   - hub-web/src/connection.ts
   - hub-web/src/styles.css
   - hub-web/e2e/journeys/fleet-ops.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -5817,7 +5810,6 @@ journeys:
   - hub-web/src/connection.ts
   - hub-web/src/early-thread.ts
   - hub-web/e2e/journeys/interrupt-raw-output.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -5899,7 +5891,6 @@ journeys:
   - hub-web/test/reply-grant-double.ts
   - hub-web/e2e/journeys/operator-cloud-route.ts
   - hub-web/e2e/journeys/operator-inbox.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/browser-label.ts
   - hub-web/src/dpop.ts
@@ -5965,7 +5956,6 @@ journeys:
   - hub-web/src/connection.ts
   - hub-web/src/styles.css
   - hub-web/e2e/journeys/write-grant.journey.ts
-  - hub-web/src/abort-signals.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/artifact-open.ts
   - hub-web/src/attachment-sheet.ts
@@ -6292,6 +6282,7 @@ journeys:
   owner_groups: [commander_runtime, commander_dependencies]
   owners:
   - hub-web/src/supervisor-commands.ts
+  - hub-web/src/menu.ts
   - hub-web/src/supervisor-commands.brief.md
   - hub-web/e2e/journeys/supervisor-commands.journey.ts
   - cas-cli/src/ui/factory/supervisor_commands.rs

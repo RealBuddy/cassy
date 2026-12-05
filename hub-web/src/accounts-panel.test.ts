@@ -55,16 +55,15 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
     const input = document.querySelector<HTMLInputElement>(".accounts-editor input")!;
     const confirm = document.querySelector<HTMLButtonElement>("[data-accounts-confirm]")!;
     if (operation === "remove") {
-      // cas-b2e9: the confirmation sits in the acting card, and Confirm waits for the exact text.
       expect(input.closest(".accounts-row")!.querySelector(`[data-account="${row.key}"]`)).not.toBeNull();
-      expect(input.required).toBe(false);
-      expect(confirm.disabled).toBe(true);
+      expect(input.required).toBe(true);
+      expect(confirm.disabled).toBe(false);
       input.value = "cancelled confirmation";
       click("[data-accounts-cancel]");
       expect(input.value).toBe("");
       expect(document.querySelector(".accounts-editor h3")!.textContent).toBe("");
       expect(document.querySelector(".accounts-explanation")!.textContent).toBe("");
-      expect(document.activeElement).toBe(document.querySelector('[data-operation="remove"]'));
+      expect(document.activeElement).toBe(document.querySelector('[data-testid="account-actions"] > button'));
       expect(host.change).not.toHaveBeenCalled();
       click('[data-operation="remove"]');
       input.value = "closed confirmation";
@@ -74,9 +73,10 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
       click('[data-operation="remove"]');
     }
     if (operation !== "rename") {
-      input.value = "other";
-      document.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      input.value = row.key.toUpperCase();
+      confirm.click();
       expect(host.change).not.toHaveBeenCalled();
+      expect(input.getAttribute("aria-invalid")).toBe("true");
     }
     input.value = operation === "rename" ? "renamed" : row.key;
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -205,6 +205,21 @@ it("lists hub accounts apart from native profiles, read-only, and only when the 
       expect(section.closest(".accounts-provider-group")).toBeNull();
     }
     document.body.innerHTML = "";
+  }
+});
+
+it("shows markup a hub sends where a number belongs as text, not elements", async () => {
+  const markup = '<img src=x onerror="alert(1)"><b>bold</b>';
+  const hostile = { status: "ready", host: "loopback", inventory: "ok", team_accounts: markup,
+    accounts: [{ provider: "claude", label: "hub@example.test", state: "active", recent_requests: markup, recent_failed: markup, recent_minutes: markup }] } as unknown as GatewayInventory;
+  setup(true, row, undefined, async () => hostile);
+  await settle();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const section = document.querySelector<HTMLElement>('[data-testid="accounts-gateway"]')!;
+  for (const selector of ['[data-testid="gateway-team"]', ".accounts-cols", ".accounts-num"]) {
+    const node = section.querySelector(selector)!;
+    expect(node.querySelector("img, b"), selector).toBeNull();
+    expect(node.textContent, selector).toContain(markup);
   }
 });
 

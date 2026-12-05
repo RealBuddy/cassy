@@ -1,12 +1,3 @@
-/**
- * Commander used to fail on an old engine by spinning forever with no
- * explanation (report cas-b652, defect D3). Every entry here is an API the app
- * actually calls, with the browser version that shipped it, so a browser that
- * cannot run this build is told so in one line instead of pretending to
- * connect. AbortSignal.any is deliberately absent: abort-signals.ts carries a
- * fallback, so it is no longer a floor.
- */
-
 export interface BrowserVersions {
   readonly chrome: number;
   readonly edge: number;
@@ -40,25 +31,50 @@ export interface BrowserSupport {
 
 export const REQUIRED_BROWSER_APIS: readonly BrowserRequirement[] = [
   { api: "AbortSignal.timeout", usedBy: "connection.ts", area: "transport", since: { chrome: 103, edge: 103, firefox: 100, safari: "16" } },
+  { api: "AbortSignal.any", usedBy: "connection.ts, installation-access.ts, inbox/wire.ts", area: "transport", since: { chrome: 116, edge: 116, firefox: 124, safari: "17.4" } },
   { api: "Array.prototype.toSorted", usedBy: "main.ts, attention-view.ts, launch-session.ts", area: "app", since: { chrome: 110, edge: 110, firefox: 115, safari: "16.4" } },
   { api: "HTMLDialogElement.prototype.showModal", usedBy: "main.ts, launch-session.ts", area: "app", since: { chrome: 37, edge: 79, firefox: 98, safari: "15.4" } },
   { api: "crypto.subtle", usedBy: "dpop.ts", area: "transport", since: { chrome: 37, edge: 79, firefox: 34, safari: "11" } },
   { api: "ResizeObserver", usedBy: "main.ts", area: "app", since: { chrome: 64, edge: 79, firefox: 69, safari: "13.1" } },
+  { api: "Popover API", usedBy: "app-switcher.ts, conversation-shell.ts, main.ts", area: "app", since: { chrome: 114, edge: 114, firefox: 125, safari: "17" } },
+  { api: ":has()", usedBy: "styles.css", area: "app", since: { chrome: 105, edge: 105, firefox: 121, safari: "15.4" } },
+  { api: "::backdrop inheritance", usedBy: "styles.css, glass.css", area: "app", since: { chrome: 122, edge: 122, firefox: 120, safari: "17.4" } },
 ];
 
 type Probe = (api: string) => boolean;
 
+function backdropInherits(): boolean {
+  if (!globalThis.document?.body || typeof globalThis.HTMLDialogElement?.prototype.showModal !== "function") return false;
+  const dialog = document.createElement("dialog");
+  const probeProperty = "--commander-backdrop-probe";
+  dialog.style.setProperty(probeProperty, "present");
+  document.body.append(dialog);
+  try {
+    dialog.showModal();
+    return getComputedStyle(dialog, "::backdrop").getPropertyValue(probeProperty).trim() === "present";
+  } finally {
+    dialog.close?.();
+    dialog.remove();
+  }
+}
+
 const DEFAULT_PROBES: Record<string, () => boolean> = {
   "AbortSignal.timeout": () => typeof (AbortSignal as unknown as { timeout?: unknown }).timeout === "function",
+  "AbortSignal.any": () => typeof AbortSignal.any === "function",
   "Array.prototype.toSorted": () => typeof (Array.prototype as unknown as { toSorted?: unknown }).toSorted === "function",
   "HTMLDialogElement.prototype.showModal": () =>
     typeof (globalThis as { HTMLDialogElement?: { prototype?: { showModal?: unknown } } }).HTMLDialogElement?.prototype?.showModal === "function",
   "crypto.subtle": () => typeof globalThis.crypto?.subtle?.importKey === "function",
   "ResizeObserver": () => typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === "function",
+  "Popover API": () => typeof globalThis.HTMLElement?.prototype.showPopover === "function"
+    && Boolean(globalThis.HTMLButtonElement && "popoverTargetElement" in globalThis.HTMLButtonElement.prototype)
+    && globalThis.CSS?.supports("selector(:popover-open)") === true,
+  ":has()": () => globalThis.CSS?.supports("selector(:has(*))") === true,
+  "::backdrop inheritance": backdropInherits,
 };
 
 function defaultProbe(api: string): boolean {
-  return DEFAULT_PROBES[api]?.() ?? true;
+  return DEFAULT_PROBES[api]?.() ?? false;
 }
 
 export function browserSupport(probe: Probe = defaultProbe, area?: BrowserArea): BrowserSupport {

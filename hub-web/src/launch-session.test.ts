@@ -223,12 +223,12 @@ describe("LaunchSheet", () => {
     foot(dialog(), "next").click();
     expect(shownSteps(dialog())).toEqual(["1"]);
     expect(rail(dialog())[0]!.hasAttribute("data-warn")).toBe(true);
-    expect(q(dialog(), '[data-launch-note="1"]').hidden).toBe(false);
     expect(list.getAttribute("aria-invalid")).toBe("true");
-    expect(dialog().querySelector(`#${list.getAttribute("aria-describedby")}`)).not.toBeNull();
+    expect(dialog().querySelector(`#${list.getAttribute("aria-describedby")}`)?.getAttribute("role")).toBe("alert");
     pick(dialog(), 'input[name="launch-project"]');
     expect(rail(dialog())[0]!.hasAttribute("data-warn")).toBe(false);
-    expect(list.hasAttribute("aria-invalid")).toBe(false);
+    expect(list.getAttribute("aria-invalid")).toBe("false");
+    expect(list.hasAttribute("aria-describedby")).toBe(false);
     foot(dialog(), "next").click();
     expect(shownSteps(dialog())).toEqual(["2"]);
     expect(rail(dialog()).map((item) => item.dataset.state)).toEqual(["done", "current", "todo"]);

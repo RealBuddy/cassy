@@ -8,18 +8,34 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const digest = createHash('sha256');
 for (const dir of ['src', 'public']) {
   for (const path of readdirSync(join(root, dir), { recursive: true }).map(String).sort()) {
-    if (/\.(ts|css|svg)$/.test(path) && !path.endsWith('.test.ts')) digest.update(path).update(readFileSync(join(root, dir, path)));
+    if (/\.(ts|js|css|svg|webmanifest)$/.test(path) && !path.endsWith('.test.ts')) digest.update(path).update(readFileSync(join(root, dir, path)));
   }
 }
 for (const file of ['index.html', 'vite.config.ts', 'package-lock.json']) digest.update(readFileSync(join(root, file)));
 const hubVersion = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(root, "../cas-cli/Cargo.toml"), "utf8"))![1];
 const hubBuild = digest.update(hubVersion).digest('hex').slice(0, 8);
+const themeBootstrapPath = 'src/theme-bootstrap.js';
+const themeBootstrap = readFileSync(join(root, themeBootstrapPath));
+const themeBootstrapName = `chunk-theme-bootstrap-${createHash('sha256').update(themeBootstrap).digest('hex').slice(0, 8)}.js`;
+const base = "/commander/";
 import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   define: { __HUB_BUILD__: JSON.stringify(hubBuild), __HUB_VERSION__: JSON.stringify(hubVersion) },
-  base: "/commander/",
+  base,
   plugins: [{
+    name: "theme-bootstrap",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, { server }) {
+        const src = base + (server ? themeBootstrapPath : themeBootstrapName);
+        return html.replace("<title>", `<script blocking="render" src="${src}"></script>\n    <title>`);
+      },
+    },
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: themeBootstrapName, source: themeBootstrap });
+    },
+  }, {
     name: "rich-content-licenses",
     apply: "build",
     renderChunk: {

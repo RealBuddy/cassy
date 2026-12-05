@@ -56,6 +56,66 @@ function atlasLaunch(): LaunchWorld {
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+for (const [width, colorScheme, phone] of [[1280, "light", false], [390, "dark", true]] as const) {
+  test.describe(`Field errors at ${width}`, () => {
+    test.use({ viewport: { width, height: 844 }, colorScheme, isMobile: phone, hasTouch: phone });
+    test(`HUB-J13 makes account confirmation and a missing project actionable at ${width}`, journeyPart, async ({ page, journey }) => {
+      const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "session-launch", "factory-manage"] }, launch: { atlas: atlasLaunch() } });
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,dpop,content-type", "access-control-allow-methods": "GET,POST,OPTIONS" };
+      const accounts = [{ key: "claude:work", provider: "claude", name: "work", display_name: "work", login_state: "logged_in", disabled: false, duplicate_of: null, is_default: false, recommendation: null, windows: [], usage_observed_at: null, capabilities: { remove: null, disable: null, enable: "Already enabled", rename: null, set_default: null } }];
+      const mutations: unknown[] = [];
+      await page.route(/^https:\/\/atlas\.test\/v1\/accounts$/, route => route.fulfill({ headers, json: { accounts } }));
+      await page.route(/^https:\/\/atlas\.test\/v1\/accounts\/operations$/, route => {
+        if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        mutations.push(route.request().postDataJSON());
+        return route.fulfill({ status: 400, headers, json: { error: "unexpected_operation" } });
+      });
+      await journey.open();
+      const editor = page.getByRole("dialog", { name: "Accounts", exact: true }).getByTestId("accounts-editor");
+      const confirmation = editor.getByRole("textbox");
+      await journey.stage("Wrong capitalization gets an error in the account card", async () => {
+        await page.getByRole("button", { name: "Accounts", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "Accounts", exact: true });
+        await dialog.getByRole("button", { name: "More actions for work", exact: true }).click();
+        await dialog.getByRole("menu", { name: "More actions for work", exact: true })
+          .getByRole("menuitem", { name: "Remove", exact: true }).click();
+        await confirmation.fill("Claude:work");
+        if (phone) await editor.getByRole("button", { name: "Confirm", exact: true }).click();
+        else await confirmation.press("Enter");
+        await expect(confirmation).toHaveAttribute("aria-invalid", "true");
+        await expect(confirmation).toBeFocused();
+        const alert = editor.getByRole("alert");
+        await expect(alert).toBeVisible();
+        await expect(confirmation).toHaveAccessibleDescription((await alert.textContent())!);
+        expect(mutations).toEqual([]);
+      });
+      await confirmation.fill(accounts[0]!.key);
+      await expect(confirmation).toHaveAttribute("aria-invalid", "false");
+      await page.getByRole("button", { name: "Close accounts" }).click();
+      const sheet = page.getByRole("dialog", { name: "New session", exact: true });
+      const projects = sheet.locator('[data-launch-list="known"]');
+      await journey.stage("Next without a project stays on step 1 and says so beside the list", async () => {
+        await newSession(page).click();
+        // Nothing to start yet, so Start is off; Next is the press that can be wrong.
+        await expect(footer(sheet, "Start")).toBeDisabled();
+        await expect(projects.getByRole("radio").first()).toBeVisible();
+        await footer(sheet, "Next").click();
+        await expect(projects).toHaveAttribute("aria-invalid", "true");
+        await expect(projects.getByRole("radio").first()).toBeFocused();
+        const alert = sheet.locator(`[id="${await projects.getAttribute("aria-describedby")}"]`);
+        await expect(alert).toHaveAttribute("role", "alert");
+        await expect(alert).toBeVisible();
+        await expect(railStep(sheet, 1)).toHaveAttribute("data-state", "current");
+        await expect(railStep(sheet, 1)).toHaveAttribute("data-warn");
+        expect(hub.launches).toEqual([]);
+      });
+      await projects.getByRole("radio").first().check();
+      await expect(projects).toHaveAttribute("aria-invalid", "false");
+      await expect(footer(sheet, "Start")).toBeEnabled();
+    });
+  });
+}
+
 // Independent goals have their own budget; each still enters through Commander.
 test("HUB-J13 grant launch and keep the permission across a reload", journeyPart, async ({ page, journey }) => {
   const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], launch: { atlas: atlasLaunch() } });
@@ -306,7 +366,7 @@ for (const cell of consentCells) {
 // and never switches the account because of a check. Provider data is a fixture.
 test("HUB-J13 check native account usage before starting without switching", journeyPart, async ({ page, journey }) => {
   const launch = atlasLaunch();
-  const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "session-launch"] }, launch: { atlas: launch } });
+  const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "session-launch", "factory-manage"] }, launch: { atlas: launch } });
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,dpop,content-type", "access-control-allow-methods": "GET,OPTIONS" };
   const calls: string[] = [];
   await page.route(/^https:\/\/atlas\.test\/v1\/accounts$/, route => route.fulfill({ headers, json: { accounts: ["claude", "codex"].map(provider => ({ key: `${provider}:main`, provider, name: "main", display_name: `${provider} main`, login_state: "logged_in", disabled: false, duplicate_of: null, is_default: true, recommendation: null, windows: [], usage_observed_at: null, capabilities: { remove: "Protected", disable: null, enable: "Already enabled", rename: "Protected", set_default: null } })) } }));
@@ -323,10 +383,22 @@ test("HUB-J13 check native account usage before starting without switching", jou
       await page.getByRole("button", { name: "Accounts", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Accounts", exact: true });
       for (const provider of ["claude", "codex"]) {
+        const trigger = dialog.getByRole("button", { name: `More actions for ${provider} main`, exact: true });
+        const menu = dialog.getByRole("menu", { name: `More actions for ${provider} main`, exact: true });
+        const first = menu.getByRole("menuitem", { name: width === 390 ? "Refresh usage" : "Set default", exact: true });
+        await trigger.press("ArrowDown");
+        await expect(first).toBeFocused();
+        await page.keyboard.press("End");
+        await expect(menu.getByRole("menuitem", { name: "Disable", exact: true })).toBeFocused();
+        await page.keyboard.press("Home");
+        await expect(first).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await expect(menu).toBeHidden();
         // A phone row keeps its width for the name: the check sits in the ⋯ menu there.
         if (width === 390) {
-          await dialog.getByLabel(`More actions for ${provider} main`, { exact: true }).click();
-          await dialog.locator(`[data-account-key="${provider}:main"] .accounts-menu`).getByRole("button", { name: "Refresh usage", exact: true }).click();
+          await trigger.press("Enter");
+          await first.press("Enter");
         } else await dialog.getByRole("button", { name: `Check usage for ${provider}:main`, exact: true }).click();
         // The check's windows land on the row's meters as "% left"; its reason reaches the status.
         const row = dialog.locator(`[data-account-key="${provider}:main"]`);

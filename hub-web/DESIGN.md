@@ -208,6 +208,10 @@ Token sources, in cascade order: `hub-web/src/tokens.css` (generated from `docs/
 Petrastella roles kept: the type pairing (display serif, Inter, JetBrains Mono), the 4px grid, `good`/`warning`/`danger` and the dark terminal well. Overridden: the warm-stone paper and Stella indigo become the Glass field and violet (`bg`, `verdict`, `action`). Not used: `surface-hero` (the aurora takes the hero's place; there is no sandstone surface) and `--fs-verdict` (a `clamp()`, which the format's dimension type cannot hold; only the connection title uses it).
 Lint (`npx @google/design.md lint hub-web/DESIGN.md`) has no errors. Its remaining warnings are `orphaned-tokens`, one per `-dark` colour: the format has no scheme axis, so a component references the light value and the same component paints the `-dark` value in dark.
 
+## Browser Support
+
+Commander supports Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS. Safari on iOS and iPadOS needs 18.3+ for outside-tap dismissal of popovers. Commander relies on native popovers for menus, `:has()` for focus and state styling, and custom property inheritance on `::backdrop` for dialog scrims. `src/browser-support.ts` checks browser capabilities, not version strings.
+
 ## Colors
 
 - **Field and glass.** `--bg-root` is the field under the aurora (#EFECFB light, #0E0C20 dark). Chrome panels are `--look-glass` (white 0.6 / indigo 0.54) with `--look-blur`; search fields and dialogs are `--look-glass-strong`. `--bg-panel` is the opaque fallback for every glass surface under more contrast, reduced transparency or forced colours.

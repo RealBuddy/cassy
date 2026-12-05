@@ -13,11 +13,11 @@ Commander meets the guides in 248 of 445 graded rows; 159 are partial and 38 fai
 
 ## Browser target (index.md)
 
-`index.md` says to take the browser target from `DESIGN.md`. `hub-web/DESIGN.md` states none. The effective floor is `src/browser-support.ts`: Chrome and Edge 110, Firefox 115, Safari 16.4.
+At audit time, `hub-web/DESIGN.md` stated no browser target. The effective floor in `src/browser-support.ts` was Chrome and Edge 110, Firefox 115, Safari 16.4.
 
-7 findings (10 rows) exist only because features newer than that floor ship with no fallback: popover (MENU-03, MENU-09), `:has()` (MENU-34, MENU-36, A11Y-25, A11Y-26) and custom properties on `::backdrop` (DARK-17). On current engines none of them shows. They were derived from the CSS and were not run on an old engine.
+Seven findings (ten rows) came from relying on features newer than that floor: popover (MENU-03, MENU-09), `:has()` (MENU-34, MENU-36, A11Y-25, A11Y-26), and custom properties on `::backdrop` (DARK-17). The original findings were derived from CSS, not reproduced on an old engine.
 
-The decision: raise the floor to where popover and `:has()` are available, or keep it and ship the fallbacks.
+Outcome (December 5, 2026): the supervisor recorded the decision, communicated to the operator, to raise the floor rather than ship fallbacks. [Commander’s design](../../hub-web/DESIGN.md#browser-support) now specifies Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS (18.3+ on iOS and iPadOS for outside-tap dismissal). The capability checks cover all three requirements; the seven findings and their duplicate rows are retired by the new support policy. The rows below preserve the original audit evidence.
 
 ## Coverage per guide
 
@@ -103,6 +103,8 @@ Every form-like flow is a real form with a submit button. One helper shows the e
 
 - **Retires (27):** FORM-02, FORM-05, FORM-07, FORM-41, FORM-61, FORM-79, FORM-80, VAL-02, VAL-03, VAL-06, VAL-09, VAL-10, VAL-11, REQ-03, REQ-05, REQ-06, REQ-07, REQ-12, REQ-13, ERR-01, ERR-04, ERR-06, ERR-07, ERR-09, ERR-11, ERR-12, ERR-14
 - **Also covers, no visible effect (4):** FORM-03, FORM-06, FORM-08, FORM-81
+- **FORM-06 deliberate exception (cas-5882):** Secret entry stays out of a native form so browsers and password managers are not prompted to save a secret. It uses the shared field feedback and composition guard.
+- **Pairing (ERR-01):** Update field validity on submit, not blur. Inserting an error above Technical details on blur moves the disclosure during a click or tap. Fields start with `aria-invalid="false"` and link the error on a failed submit.
 
 ### 2. One shared field helper
 
@@ -143,7 +145,7 @@ One open and close module for every modal: heading title, initial focus on a con
 
 ### 7. Browser floor decision
 
-Operator decision: raise the supported floor above the popover and `:has()` baselines, or ship fallbacks (popover polyfill or class-based open state, class-based focus ring, literal backdrop colour).
+Resolved by raising the supported floor; see [Browser target](#browser-target-indexmd) for the decision and versions.
 
 - **Retires (7):** MENU-03, MENU-09, MENU-34, MENU-36, A11Y-25, A11Y-26, DARK-17
 - **Same defect under another guide:** DLG-42 = MENU-09, DLG-44 = MENU-03, FORM-72 = A11Y-25
@@ -179,6 +181,8 @@ A tagged template that escapes every interpolation by default, used at every HTM
 
 - **Retires (1):** SAN-11
 - **Also covers, no visible effect (5):** SAN-15, SAN-16, SAN-19, SAN-20, SAN-21
+
+Outcome (December 5, 2026, cas-492e): `hub-web/src/html.ts` adds `html` (escapes every interpolation), `trustedHtml` (the marked exception) and `setHtml` (the one way to put `html` into an element). Closed by it: SAN-11 (the Accounts Home gateway section is built with `html`, so a string in `team_accounts`, `recent_requests`, `recent_failed` or `recent_minutes` shows as text), SAN-15 and SAN-16 (every builder and sink in `quality-panel.ts`), SAN-19 and SAN-20 (the footer refresh moves the parsed nodes with `replaceChildren`), SAN-21 (`main.ts` uses the `escapeHtml` that `cloud-brand.ts` re-exports from `html.ts`; its two local copies are deleted). Not migrated: the other raw `innerHTML`, `outerHTML` and `insertAdjacentHTML` sinks, 72 in 14 files, still escape by hand and were not retired as a class; `src/html.test.ts` holds each file at its current count, so no file can gain one and a migrated file lowers its own.
 
 ### 13. Print stylesheet forces the light roles
 

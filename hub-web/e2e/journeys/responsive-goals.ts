@@ -186,8 +186,8 @@ export async function phoneDark(page: Page, journey: Journey): Promise<void> {
     await expect(page.getByRole("log")).toContainText("Linux lane is green");
     await showConversationList(page);
     await activate(page, page.getByRole("button", { name: "Appearance & commands", exact: true }));
-    await expect(page.locator('#command-palette [data-palette-scheme="system"]')).toHaveAttribute("aria-current", "true");
-    await activate(page, page.getByRole("button", { name: /^Appearance · Dark/ }));
+    await expect(page.locator('#command-palette [data-palette-scheme="system"]')).toHaveAttribute("aria-checked", "true");
+    await activate(page, page.getByRole("menuitemradio", { name: /^Appearance · Dark/ }));
     await expect(page.locator("html")).toHaveAttribute("data-scheme", "dark");
   });
   await journey.stage("Return to the conversation and keep reading after a dark-theme reload", async () => {
