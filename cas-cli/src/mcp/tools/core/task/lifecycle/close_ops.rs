@@ -1128,15 +1128,10 @@ fn has_platform_command(lower: &str) -> bool {
 
 fn has_platform_marker(lower: &str, required_platform: &str) -> bool {
     if required_platform == "Linux" {
-        return lower
-            .split_once("] ")
-            .and_then(|(_, note)| note.strip_prefix("🧪 platform_proof "))
-            .is_some_and(|receipt| {
-                let mut platforms = receipt
-                    .split([';', ',', '|'])
-                    .filter_map(|field| field.trim().strip_prefix("platform="));
-                platforms.next() == Some("linux") && platforms.next().is_none()
-            });
+        let mut platforms = lower
+            .split([';', ',', '|'])
+            .filter_map(|field| field.trim().strip_prefix("platform="));
+        return platforms.next() == Some("linux") && platforms.next().is_none();
     }
     contains_word(lower, "macos")
 }
@@ -1237,18 +1232,14 @@ fn has_at_least_three_runs(lower: &str) -> bool {
     })
 }
 
-fn platform_proof_missing_evidence(notes: &str, required_platform: &str) -> Option<Vec<&'static str>> {
+fn platform_proof_missing_evidence(proofs: &[String], required_platform: &str) -> Option<Vec<&'static str>> {
     let (mut has_note, mut has_platform, mut has_command, mut has_result) =
         (false, false, false, false);
-    for line in notes
-        .lines()
-        .map(str::to_ascii_lowercase)
-        .filter(|line| line.contains("platform_proof"))
-    {
+    for receipt in proofs.iter().map(|receipt| receipt.to_ascii_lowercase().replace('\n', ";")) {
         has_note = true;
-        let platform = has_platform_marker(&line, required_platform);
-        let command = has_platform_command(&line);
-        let result = has_passing_result(&line);
+        let platform = has_platform_marker(&receipt, required_platform);
+        let command = has_platform_command(&receipt);
+        let result = has_passing_result(&receipt);
         if platform && command && result {
             return None;
         }
@@ -2458,7 +2449,7 @@ fn declared_risk_close_gaps(
 ) -> Vec<String> {
     let mut gaps = Vec::new();
     if task.risk.contains(&TaskRisk::Platform)
-        && let Some(missing) = platform_proof_missing_evidence(&task.notes, required_platform)
+        && let Some(missing) = platform_proof_missing_evidence(&task.deliverables.platform_proofs, required_platform)
     {
         gaps.push(format!(
             "platform_proof missing evidence: {}",
@@ -3013,7 +3004,7 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
     }
     // gate[G-78 park as-of]: Platform proof and platform-risk plausibility
     if task.risk.contains(&TaskRisk::Platform)
-        && let Some(missing) = platform_proof_missing_evidence(&task.notes, required_platform)
+        && let Some(missing) = platform_proof_missing_evidence(&task.deliverables.platform_proofs, required_platform)
     {
         let missing = missing.join(", ");
         let marker = if required_platform == "Linux" { "platform=linux" } else { "macOS" };
@@ -3562,7 +3553,8 @@ mod risk_proof_tests {
         task.risk = vec![TaskRisk::Platform, TaskRisk::Concurrency];
         assert!(validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err());
 
-        task.notes = "[2026-09-10] 🧪 PLATFORM_PROOF macOS command: cargo test -p cas --lib; result: PASS\n[2026-09-10] 🧪 LOADED_PROOF whole target under -j16, 3 loops; result: PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS command: cargo test -p cas --lib; result: PASS".into()];
+        task.notes = "[2026-09-10] 🧪 LOADED_PROOF whole target under -j16, 3 loops; result: PASS".into();
         validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
             .expect("complete proof notes should pass");
     }
@@ -3593,7 +3585,7 @@ mod risk_proof_tests {
         assert_eq!(task.risk, vec![TaskRisk::Platform], "the declared risk is never downgraded");
 
         // A satisfied platform proof still closes; the warning is advisory.
-        task.notes = "[2026-09-10] 🧪 PLATFORM_PROOF macOS command: cargo test -p cas --lib; result: PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS command: cargo test -p cas --lib; result: PASS".into()];
         validate_risk_close_proofs(&task, &web, std::path::Path::new("."))
             .expect("a complete receipt still satisfies the declared risk");
     }
@@ -3630,8 +3622,7 @@ mod risk_proof_tests {
     fn platform_proof_accepts_typed_xcodebuild_pass_receipt() {
         let mut task = Task::new("cas-xcodebuild-proof".into(), "xcodebuild proof".into());
         task.risk = vec![TaskRisk::Platform];
-        task.notes =
-            "[2026-09-14] 🧪 PLATFORM_PROOF macOS xcodebuild -scheme App test; PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS xcodebuild -scheme App test; PASS".into()];
 
         validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
             .expect("a typed xcodebuild PASS receipt should satisfy platform risk");
@@ -3645,17 +3636,16 @@ mod risk_proof_tests {
             "running_hub_without_public_origin_preserves_transport_failure_cause",
             "running_hub_fail_branch",
         ] {
-            task.notes = format!(
-                "[2026-09-23] 🧪 PLATFORM_PROOF macOS command: cargo test {test}; result: PASS; exit 0"
-            );
+            task.deliverables.platform_proofs =
+                vec![format!("macOS command: cargo test {test}; result: PASS; exit 0")];
             validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
                 .expect("failure words in test names must not veto a passing result");
         }
 
         for result in ["result: FAIL; exit 0", "result: PASS; exit 1"] {
-            task.notes = format!(
-                "[2026-09-23] 🧪 PLATFORM_PROOF macOS command: cargo test running_hub_without_public_origin_preserves_transport_failure_cause; {result}"
-            );
+            task.deliverables.platform_proofs = vec![format!(
+                "macOS command: cargo test running_hub_without_public_origin_preserves_transport_failure_cause; {result}"
+            )];
             assert!(
                 validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err(),
                 "a failed result must still be rejected: {result}"
@@ -3678,7 +3668,7 @@ mod risk_proof_tests {
     fn incomplete_typed_receipts_name_the_missing_evidence() {
         let mut task = Task::new("cas-incomplete-platform-proof".into(), "proof diagnostics".into());
         task.risk = vec![TaskRisk::Platform];
-        task.notes = "[2026-09-14] 🧪 PLATFORM_PROOF macOS result: PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS result: PASS".into()];
         let error = validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
             .expect_err("a platform receipt without a command must remain rejected");
 
@@ -3721,7 +3711,7 @@ mod risk_proof_tests {
         for receipt in platform_negatives {
             let mut task = Task::new("cas-platform-negative".into(), "platform proof".into());
             task.risk = vec![TaskRisk::Platform];
-            task.notes = format!("[2026-09-14] 🧪 PLATFORM_PROOF {receipt}");
+            task.deliverables.platform_proofs = vec![receipt.to_string()];
             assert!(
                 validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err(),
                 "contradictory platform receipt must be rejected: {receipt}"
@@ -3747,7 +3737,7 @@ mod risk_proof_tests {
         for receipt in platform_positives {
             let mut task = Task::new("cas-platform-positive".into(), "platform proof".into());
             task.risk = vec![TaskRisk::Platform];
-            task.notes = format!("[2026-09-14] 🧪 PLATFORM_PROOF {receipt}");
+            task.deliverables.platform_proofs = vec![receipt.to_string()];
             validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
                 .expect("valid coded-zero platform receipt should pass");
         }
