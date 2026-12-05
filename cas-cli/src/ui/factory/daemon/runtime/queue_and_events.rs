@@ -5483,10 +5483,8 @@ impl FactoryDaemon {
                 .into_iter()
                 .map(|(id, probe)| {
                     let live = self.queue_jobs.normal_probe_jobs.track(id, &probe);
-                    let supervisor_cli = (!normal_delivery_probe_targets_worker(
-                        &probe.pane, &probe.target, self.app.supervisor_name(),
-                    ))
-                    .then(|| self.app.harness_for(&probe.pane));
+                    let supervisor_cli = (probe.pane == self.app.supervisor_name())
+                        .then(|| self.app.harness_for(&probe.pane));
                     let agent_id = self
                         .app
                         .director_data()
@@ -5556,7 +5554,6 @@ impl FactoryDaemon {
         }
         for (row_id, probe, evidence, action, live) in actions {
             let pane = probe.pane.clone();
-            let target = probe.target.clone();
             match action {
                 NormalDeliveryProbeAction::Observed => {
                     self.normal_delivery_probes.remove(&row_id);
@@ -5605,12 +5602,8 @@ impl FactoryDaemon {
                     );
                 }
                 NormalDeliveryProbeAction::FlagSupervisor => {
-                    let supervisor_cli = (!normal_delivery_probe_targets_worker(
-                        &pane,
-                        &target,
-                        self.app.supervisor_name(),
-                    ))
-                    .then(|| self.app.harness_for(&pane));
+                    let supervisor_cli = (pane == self.app.supervisor_name())
+                        .then(|| self.app.harness_for(&pane));
                     let cas_dir = self.app.cas_dir().to_path_buf();
                     let session = self.session_name.clone();
                     self.relay_jobs.submit_blocking_write(
