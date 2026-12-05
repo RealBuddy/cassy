@@ -8122,5 +8122,84 @@ async fn epic_child_resolving_to_trunk_requires_allow_trunk_cas_c85e() {
     );
 }
 
+/// cas-afbc: a parked delivery with an approved review that a plain Git merge already landed in its
+/// target has nothing to merge, but `worktree_merge` still records the merge outcome and lets
+/// Cassy close it under that approval, instead of answering "nothing new" while close sends the
+/// supervisor back to `worktree_merge`.
+#[tokio::test]
+async fn cas_afbc_contained_parked_delivery_records_its_merge_outcome() {
+    let mut env = test_env();
+    let repo = GitRepo::new();
+    let remote = TempDir::new_in(cas::test_paths::runtime_fixture_parent()).unwrap();
+    run_git(&["init", "--bare", remote.path().to_str().unwrap()], &repo.root);
+    let origin = "https://github.com/org/contained-outcome.git";
+    run_git(&["remote", "add", "origin", origin], &repo.root);
+    run_git(&["config", &format!("url.{}.insteadOf", remote.path().display()), origin], &repo.root);
+    run_git(&["branch", "epic/outcome"], &repo.root);
+    run_git(&["push", "origin", "main", "epic/outcome"], &repo.root);
+    let cas_root = init_cas_dir(&repo.root, &mut env).unwrap();
+    disable_system_a(&cas_root);
+    std::fs::write(
+        cas_root.join("config.toml"),
+        "[verification]\nenabled = true\n[project]\ncanonical_id = \"contained-outcome\"\n",
+    ).unwrap();
+    cas::store::known_repos::register_repo_strict(&repo.root).unwrap();
+    register_delivery_agent(&cas_root, "outcome-supervisor", "supervisor", AgentRole::Supervisor, "outcome-session");
+    let worker = cas_root.join("worktrees/alice");
+    repo.add_worktree(&worker, "factory/alice");
+    std::fs::write(worker.join("delivery.rs"), "pub fn delivered() {}\n").unwrap();
+    run_git(&["add", "delivery.rs"], &worker);
+    run_git(&["commit", "-m", "parked delivery"], &worker);
+    let anchor = git_stdout(&worker, &["rev-parse", "HEAD"]);
+    run_git(&["push", "origin", "factory/alice"], &worker);
+    let task_id = "cas-afbc-contained";
+    let mut task = Task::new(task_id.into(), "Contained parked delivery".into());
+    task.status = TaskStatus::AwaitingMerge;
+    task.depth = TaskDepth::Deep;
+    task.assignee = Some("alice".into());
+    task.acceptance_criteria = "The delivery is reviewed before it lands.".into();
+    task.deliverables.factory_branch_anchor = Some(anchor);
+    task.deliverables.parked_branch = Some("factory/alice".into());
+    task.deliverables.parked_close_reason = Some("Parked after focused checks.".into());
+    task.deliverables.work_target = Some(WorkTarget {
+        repo_selector: "project:contained-outcome".into(),
+        target_branch: "epic/outcome".into(),
+    });
+    let tasks = open_task_store(&cas_root).unwrap();
+    tasks.add(&task).unwrap();
+    env.set(cas::github_issue_attach::GH_BIN_ENV, ci_check_run::green_ci(remote.path()));
+    let _env = env.enter_dir(&repo.root);
+    let service = delivery_service(&cas_root, "outcome-supervisor");
+    let mut request = coord_req("worktree_merge");
+    request.id = Some("factory/alice".into());
+    request.task_id = Some(task_id.into());
+    request.cleanup = Some(false);
+    service.factory(Parameters(request.clone())).await.expect_err("the review precedes the merge");
+    let dispatch = cas_store::get_latest_verification_dispatch(&cas_root, task_id).unwrap().unwrap();
+    let approved = service.verification(Parameters(verification_req(serde_json::json!({
+        "action": "add", "task_id": task_id, "dispatch_id": dispatch.id,
+        "status": "approved", "summary": "Candidate approved before the landing",
+    })))).await.unwrap();
+    assert!(!approved.is_error.unwrap_or(false), "{}", get_text(&approved));
+
+    // The supervisor lands the approved tip with a plain Git merge, outside `worktree_merge`.
+    run_git(&["switch", "epic/outcome"], &repo.root);
+    run_git(&["merge", "--no-ff", "factory/alice", "-m", "land the approved tip"], &repo.root);
+    run_git(&["push", "origin", "epic/outcome"], &repo.root);
+    let landed = git_stdout(&repo.root, &["rev-parse", "epic/outcome"]);
+
+    let result = get_text(&service.factory(Parameters(request)).await.unwrap());
+    assert!(result.contains("Already contained"), "{result}");
+    assert!(result.contains("Cassy close"), "the contained delivery is closed, not left parked: {result}");
+    assert_eq!(
+        tasks.get(task_id).unwrap().deliverables.green_merge_commit.as_deref(), Some(landed.as_str()),
+        "the landing is recorded as the merge outcome: {result}",
+    );
+    assert_eq!(
+        cas_store::get_latest_verification_dispatch(&cas_root, task_id).unwrap().map(|latest| latest.id),
+        Some(dispatch.id), "close reuses the approval; it opens no second review",
+    );
+}
+
 #[path = "../../crates/cas-core/src/test_child.rs"]
 mod child_test_evidence;

@@ -21492,7 +21492,6 @@ fn reanchored_delivery_content_in_parent(
             &delivery_parent,
             anchor,
             &integration,
-            None,
         )
         .ok()?
         {
@@ -25573,31 +25572,13 @@ pub(crate) enum DeliveryContentPresence {
     },
 }
 
-fn reverse_delivery_path_applies_to_tree(
-    repo_path: &std::path::Path,
-    delivery_parent: &str,
-    delivery_commit: &str,
-    target_tree: &str,
-    path: &str,
-) -> Result<bool, String> {
-    reverse_delivery_patch_applies_to_tree(
-        repo_path,
-        delivery_parent,
-        delivery_commit,
-        target_tree,
-        Some(path),
-    )
-}
-
 fn reverse_delivery_patch_applies_to_tree(
     repo_path: &std::path::Path,
     delivery_parent: &str,
     delivery_commit: &str,
     target_tree: &str,
-    selected_path: Option<&str>,
 ) -> Result<bool, String> {
     use std::process::Command;
-    let path = selected_path.unwrap_or("all delivery paths");
 
     let temp = tempfile::tempdir()
         .map_err(|error| format!("failed to create isolated target index: {error}"))?;
@@ -25625,23 +25606,20 @@ fn reverse_delivery_patch_applies_to_tree(
         delivery_commit,
         "--",
     ]);
-    if let Some(path) = selected_path {
-        patch_command.arg(path);
-    }
     let patch = patch_command
         .current_dir(repo_path)
         .measurement_output()
-        .map_err(|error| format!("failed to render delivery patch for `{path}`: {error}"))?;
+        .map_err(|error| format!("failed to render the delivery patch: {error}"))?;
     if !patch.status.success() || patch.stdout.is_empty() {
         return Err(format!(
-            "Git could not render the delivery patch for `{path}` (exit {})",
+            "Git could not render the delivery patch (exit {})",
             patch.status
         ));
     }
 
     let patch_path = temp.path().join("delivery.patch");
     std::fs::write(&patch_path, &patch.stdout)
-        .map_err(|error| format!("failed to store delivery patch for `{path}`: {error}"))?;
+        .map_err(|error| format!("failed to store the delivery patch: {error}"))?;
     Command::new("git")
         .args([
             "apply",
@@ -25657,7 +25635,7 @@ fn reverse_delivery_patch_applies_to_tree(
         .stderr(std::process::Stdio::null())
         .measurement_status()
         .map(|status| status.success())
-        .map_err(|error| format!("failed to verify delivery patch for `{path}`: {error}"))
+        .map_err(|error| format!("failed to verify the delivery patch: {error}"))
 }
 
 fn commit_changes_path(
@@ -25813,7 +25791,7 @@ pub(crate) fn release_dropped_path_reverted(
     // The inverse patch applied in reverse is the delivery applied forward:
     // it applies only where the target again has the pre-delivery content.
     // A deleted path always does, so its revert is the revert commit alone.
-    imported_revert || (!deleted && reverse_delivery_path_applies_to_tree(repo, anchor, base, target, path)
+    imported_revert || (!deleted && crate::delivery_identity::effect_stands(repo, anchor, base, target, path)
         .unwrap_or(true))
 }
 
@@ -26116,7 +26094,7 @@ fn delivery_content_presence_on_target_for_paths_raw(
         };
         match measured {
             Ok(Some(proof)) => Ok(proof),
-            Ok(None) => match reverse_delivery_path_applies_to_tree(repo_path, &delivery_parent, delivery_commit, &target, path) {
+            Ok(None) => match crate::delivery_identity::effect_stands(repo_path, &delivery_parent, delivery_commit, &target, path) {
                 Ok(true) => Ok(DeliveryContentPresence::Present { paths: vec![path.clone()] }),
                 Ok(false) => Ok(DeliveryContentPresence::Dropped { paths: vec![path.clone()] }),
                 Err(reason) => Err(reason),

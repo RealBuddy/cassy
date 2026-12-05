@@ -190,3 +190,41 @@ fn repeated_immutable_delivery_proof_avoids_git_spawns_cas_ac43() {
     assert!(matches!(proof(&reverted), DeliveryContentPresence::Dropped { .. }));
     assert_ne!(proof(&reverted), first);
 }
+
+/// cas-afbc (G-56): a deletion-only delivery has no added lines to follow, so its effect is judged
+/// on the lines it removed. A later rewrite of the lines beside them leaves it standing; putting
+/// the removed lines back does not.
+#[test]
+fn deletion_only_effect_stands_beside_a_later_rewrite_until_reverted_cas_afbc() {
+    use super::super::{DeliveryContentPresence, delivery_content_presence_on_target_for_paths};
+    let env = crate::test_support::TestEnvGuard::temp_home();
+    let repo = env.home().join("effect-stands");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.test"]);
+    let file = |render: &str, comments: &str| format!("function open() {{\n  start();\n{comments}{render}}}\n");
+    let comments = "  // binds the tab list\n  // to the panel\n";
+    std::fs::write(repo.join("launch.ts"), file("  render();\n", comments)).unwrap();
+    git(&["add", "launch.ts"]);
+    git(&["commit", "-qm", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("launch.ts"), file("  render();\n", "")).unwrap();
+    git(&["commit", "-qam", "fix(cas-afbc): drop the stale comments"]);
+    let anchor = git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("launch.ts"), file("  render(panel);\n  announce();\n", "")).unwrap();
+    git(&["commit", "-qam", "rewrite the lines beside the deletion"]);
+    let rewritten = git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("launch.ts"), file("  render(panel);\n  announce();\n", comments)).unwrap();
+    git(&["commit", "-qam", "put the comments back"]);
+    let restored = git(&["rev-parse", "HEAD"]);
+    let proof = |target: &str| delivery_content_presence_on_target_for_paths(
+        &repo, &anchor, target, None, false, &["cas-afbc"], Some(&base));
+    assert!(matches!(proof(&rewritten), DeliveryContentPresence::Present { .. }), "{:?}", proof(&rewritten));
+    assert!(matches!(proof(&restored), DeliveryContentPresence::Dropped { .. }), "{:?}", proof(&restored));
+}
